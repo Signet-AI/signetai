@@ -202,7 +202,10 @@ export function registerCoreMaintenanceRoutes(
 					Reflect.deleteProperty(payload, "principal");
 					payload.scope = {
 						...body.payload.scope,
-						principal,
+						principal:
+							body.payload.scope.kind === "agent" && c.get("organization")?.claimed_at
+								? { kind: "agent", agentId: body.payload.scope.agentId, userId: authenticated.userId }
+								: principal,
 						...(body.payload.scope.kind === "workspaceBackup"
 							? { audienceUserId: c.get("organization")?.claimed_at ? authenticated.userId : null }
 							: {}),

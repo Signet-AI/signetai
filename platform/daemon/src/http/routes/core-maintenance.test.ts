@@ -125,6 +125,18 @@ test("claimed organization backup authority cannot expose classified memory to a
 	const rows: { rows: readonly { row: { id: string } }[] } = await readable.json();
 	expect(rows.rows.map(({ row }) => row.id)).toEqual(["readable-memory", "readable-entity", "readable-relation"]);
 	expect((await request("offline.exportClose", { scope, snapshotId: token.snapshotId }, true)).status).toBe(200);
+	const agentScope = { kind: "agent", agentId: "agent-a", visibility: "global" };
+	const agentOpened = await request("offline.exportOpen", { scope: agentScope, budget }, true);
+	expect(agentOpened.status).toBe(200);
+	const agentToken: { snapshotId: string; audienceScoped: boolean } = await agentOpened.json();
+	expect(agentToken.audienceScoped).toBe(true);
+	const agentPage = await request("offline.exportPage", {
+		scope: agentScope, snapshotId: agentToken.snapshotId, maxRows: 1000, maxBytes: 1048576, includeEmbeddings: false,
+	}, true);
+	expect(agentPage.status).toBe(200);
+	const agentRows: { rows: readonly { row: { id: string } }[] } = await agentPage.json();
+	expect(agentRows.rows.map(({ row }) => row.id)).toEqual(["readable-memory"]);
+	expect((await request("offline.exportClose", { scope: agentScope, snapshotId: agentToken.snapshotId }, true)).status).toBe(200);
 });
 
 test("maintenance route derives identity and denies agent, disallowed ops and server paths", async () => {

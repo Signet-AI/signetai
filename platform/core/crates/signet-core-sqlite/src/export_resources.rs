@@ -253,6 +253,9 @@ impl Exports {
                 MaintenanceScope::WorkspaceBackup {
                     audience_user_id: Some(_),
                     ..
+                } | MaintenanceScope::Agent {
+                    principal: MaintenancePrincipal::Agent { .. },
+                    ..
                 }
             ),
             snapshot_id: token,
