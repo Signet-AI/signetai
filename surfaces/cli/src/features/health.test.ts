@@ -127,6 +127,7 @@ describe("protection availability", () => {
 		"env",
 		"status-error",
 		"status-timeout",
+		"status-invalid-json",
 		"status-body-stall",
 		"doctor-body-stall",
 		"status-health-body-stall",
@@ -178,6 +179,8 @@ describe("protection availability", () => {
 						}),
 						{ headers: { "content-type": "application/json" } },
 					);
+				if (path === "/api/status" && selection === "status-invalid-json")
+					return new Response("{", { headers: { "content-type": "application/json" } });
 				if (path === "/api/status" && selection === "status-timeout") return new Promise<Response>(() => {});
 				if (path === "/health/ready" && selection === "not-ready")
 					return Response.json({ status: "not_ready", reasons: ["worker paused"] }, { status: 503 });
@@ -258,6 +261,9 @@ describe("protection availability", () => {
 					expect(report.daemon.running).toBe(true);
 					expect(report.daemon.probe.status).toBe("healthy");
 					expect(report.daemon.probe.detail).toContain("/api/status did not return full metadata");
+					if (selection.endsWith("body-stall") || selection === "status-timeout")
+						expect(report.daemon.probe.detail).toContain("(timeout)");
+					if (selection === "status-invalid-json") expect(report.daemon.probe.detail).toContain("(invalid-json)");
 					expect(report.protectionStatus).toEqual({
 						state: "unavailable",
 						reason: "daemon workspace ownership unavailable",
