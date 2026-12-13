@@ -29,9 +29,15 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 	await owner.initialize(root);
 	const app = new Hono();
 	app.use("*", async (c, next) => {
+		const principal = localPrincipal();
 		c.set(
 			"principal",
-			c.req.header("x-agent") ? { ...localPrincipal(), kind: "legacy", boundAgentId: "agent-a" } : localPrincipal(),
+			c.req.header("x-agent")
+				? { ...principal, kind: "legacy", boundAgentId: "agent-a" }
+				: {
+						...principal,
+						credential: { ...principal.credential, id: c.req.header("x-operator") ?? principal.credential.id },
+					},
 		);
 		await next();
 	});
@@ -62,6 +68,14 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 	expect(snapshot.status).toBe(200);
 	const snapshotBody: { snapshotPath: string } = await snapshot.json();
 	const allocatedPath = snapshotBody.snapshotPath;
+	for (const headers of [{ "x-agent": "1" }, { "x-operator": "another-operator" }]) {
+		const release = await app.request(`/api/maintenance/core/snapshots/${basename(allocatedPath, ".db")}`, {
+			method: "DELETE",
+			headers,
+		});
+		expect(release.status).toBe(403);
+		expect(existsSync(allocatedPath)).toBe(true);
+	}
 	expect(snapshotBody).toMatchObject({
 		complete: true,
 		snapshotPath: expect.stringContaining(join(root, "backups", "core")),
