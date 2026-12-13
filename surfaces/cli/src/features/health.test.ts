@@ -64,6 +64,96 @@ function depsFor(basePath: string) {
 	};
 }
 
+describe("protection availability", () => {
+	it("requests protection from the selected daemon", async () => {
+		const root = mkdtempSync(join(tmpdir(), "health-selected-"));
+		const workspace = join(root, ".agents");
+		mkdirSync(workspace, { recursive: true });
+		const requests: string[] = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				const path = new URL(request.url).pathname;
+				requests.push(path);
+				if (path === "/api/status") return Response.json({ agentsDir: workspace, pid: process.pid, uptime: 1 });
+				if (path === "/api/protection") return Response.json({ marker: "selected-protection" });
+				return Response.json({ status: "ok", agentsDir: workspace });
+			},
+		});
+		try {
+			const preload = process.env.PROT_TEST_PRELOAD;
+			const child = Bun.spawn(
+				[
+					process.execPath,
+					...(preload ? ["--preload", preload] : []),
+					join(import.meta.dir, "../cli.ts"),
+					"status",
+					"--json",
+				],
+				{
+					env: { ...process.env, HOME: root, SIGNET_DAEMON_URL: server.url.origin },
+					stdout: "pipe",
+					stderr: "pipe",
+				},
+			);
+			const [output, error, code] = await Promise.all([
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+				child.exited,
+			]);
+			expect(code, error).toBe(0);
+			expect(requests.filter((path) => path === "/api/protection")).toEqual(["/api/protection"]);
+			expect(output).toContain("selected-protection");
+		} finally {
+			server.stop(true);
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 30000);
+
+	it("does not request protection for another workspace", async () => {
+		const root = mkdtempSync(join(tmpdir(), "health-protection-scope-"));
+		try {
+			const deps = depsFor(root);
+			let requests = 0;
+			const report = await getStatusReport(root, {
+				...deps,
+				getDaemonStatus: async () => ({
+					...(await deps.getDaemonStatus()),
+					running: true,
+					workspacePath: join(root, "other"),
+				}),
+				fetchProtection: async () => {
+					requests += 1;
+					return { enabled: true };
+				},
+			});
+			expect(requests).toBe(0);
+			expect(report.protection).toBeUndefined();
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("does not request protection without a daemon for the workspace", async () => {
+		const root = mkdtempSync(join(tmpdir(), "health-protection-"));
+		try {
+			let requests = 0;
+			const report = await getStatusReport(root, {
+				...depsFor(root),
+				fetchProtection: async () => {
+					requests += 1;
+					return { enabled: true };
+				},
+			});
+			expect(requests).toBe(0);
+			expect(report.protection).toBeUndefined();
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("status workspace schema", () => {
 	it("uses daemon-owned schema diagnostics and current workspace counts", async () => {
 		const root = mkdtempSync(join(tmpdir(), "health-schema-status-"));

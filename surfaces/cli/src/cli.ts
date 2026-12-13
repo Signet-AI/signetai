@@ -889,13 +889,9 @@ const healthDeps = {
 	extractPathOption,
 	formatUptime,
 	getDaemonStatus,
-	fetchProtection: async (port: number): Promise<unknown | null> => {
-		try {
-			const response = await fetch(`http://127.0.0.1:${port}/api/protection`);
-			return response.ok ? await response.json() : null;
-		} catch {
-			return null;
-		}
+	fetchProtection: async (basePath: string): Promise<unknown | null> => {
+		const result = await createDaemonClient(DEFAULT_PORT, basePath).fetchDaemonResult<unknown>("/api/protection");
+		return result.ok ? result.data : null;
 	},
 	normalizeAgentPath,
 	parseIntegerValue,

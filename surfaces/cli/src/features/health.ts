@@ -209,7 +209,7 @@ interface StatusDeps {
 	readonly normalizeAgentPath: (pathValue: string) => string;
 	readonly signetLogo: () => string;
 	readonly detectInstallations?: () => SignetInstallationReport;
-	readonly fetchProtection?: (port: number) => Promise<unknown | null>;
+	readonly fetchProtection?: (basePath: string) => Promise<unknown | null>;
 }
 
 function readCount(db: ReturnType<typeof Database>, sql: string, deps: StatusDeps): number | null {
@@ -238,11 +238,9 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 	const snapshot = getSnapshotProtection(basePath);
 	const openclawWorkspaceLinked = hasOpenClawWorkspaceLink(basePath);
 	const openclawRuntime = new OpenClawConnector().getRuntimeState();
-	const workspaceStats =
-		typeof daemon.workspacePath === "string" && deps.normalizeAgentPath(daemon.workspacePath) === basePath
-			? (daemon.workspaceStats ?? null)
-			: null;
-	const protection = deps.fetchProtection ? await deps.fetchProtection(deps.defaultPort) : null;
+	const owned = typeof daemon.workspacePath === "string" && deps.normalizeAgentPath(daemon.workspacePath) === basePath;
+	const workspaceStats = owned ? (daemon.workspaceStats ?? null) : null;
+	const protection = daemon.running && owned && deps.fetchProtection ? await deps.fetchProtection(basePath) : null;
 	const report: StatusReport = {
 		basePath,
 		installed,
