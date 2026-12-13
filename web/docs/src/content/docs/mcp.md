@@ -662,10 +662,10 @@ outcome is unknown after a transport failure, a 5xx response, or a crash.
 Signet does not resend on its own; use
 [`agent_message_retry`](#agent_message_retry).
 
-The tool waits at most 10 seconds for the daemon, even when `acp_timeout_ms`
-is longer ([#2473](https://github.com/Signet-AI/signetai/issues/2473)). When the ACP request takes longer, the tool returns a
-send error without the message ID, but the daemon has stored the message and
-may still deliver it. Find it with [`agent_message_inbox`](#agent_message_inbox)
+In the `signet-mcp` stdio server, which calls the daemon over HTTP, the
+request times out after 10 seconds, even when
+`acp_timeout_ms` is longer ([#2473](https://github.com/Signet-AI/signetai/issues/2473)). The tool then returns a send error without the
+message ID, but the daemon has stored the message and may still deliver it. Find it with [`agent_message_inbox`](#agent_message_inbox)
 and `include_sent` before sending again; a new send creates a separate message.
 
 **Daemon endpoint:** `POST /api/cross-agent/messages` ([Cross-agent message delivery](/api/sessions-hooks/#cross-agent-message-delivery))

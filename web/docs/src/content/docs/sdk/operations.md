@@ -55,7 +55,7 @@ const queue = await client.diagnostics("queue");
 
 The `/api/analytics/*` routes require the `analytics` permission. Error `stage` values are `extraction`, `decision`, `embedding`, `mutation`, `connector`, and `predictor`.
 
-`diagnostics()` without a domain returns the full report. Domains are `composite`, `queue`, `storage`, `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`, `openclaw`, `transcripts`, and `workloads`. On a daemon that is not in organization mode, another name returns HTTP 400. On an organization daemon, the call returns `{ status: "unavailable", reason: "scoped_totals_omitted" }` instead of a report, except for the `queue`, `openclaw`, and `workloads` domains. The method is typed as returning `unknown`.
+`diagnostics()` without a domain returns the full report. Domains are `composite`, `queue`, `storage`, `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`, `openclaw`, `transcripts`, and `workloads`. On a daemon that is not in organization mode, another name returns HTTP 400. On an organization daemon, most domains return `{ status: "unavailable", reason: "scoped_totals_omitted" }` instead of a report; `queue` returns scoped queue diagnostics. The method is typed as returning `unknown`.
 
 ## Telemetry
 
