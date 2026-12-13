@@ -1,7 +1,9 @@
+import { attempt } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
 	type PathLike,
 	appendFileSync,
+	readFileSync,
 	chmodSync,
 	linkSync,
 	mkdirSync,
@@ -20,6 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
 	ClientTranscriptRefusedError,
+	isPermanentTranscriptRefusal,
 	type ClientTranscriptRefusal,
 	isNetworkTranscriptPath,
 	readClientTranscriptFile,
@@ -281,18 +284,43 @@ describe("readClientTranscriptFile", () => {
 		expect((await readClientTranscriptFile(path, { agentsDir: [agentsDir] })).changed).toBe(false);
 	});
 
-	it.skipIf(process.platform === "win32")("refuses a file when the workspace layout cannot be checked", async () => {
-		const path = file("outside.jsonl", `${CLAUDE_LINE}\n`);
-		writeFileSync(join(agentsDir, "workspace-layout.json"), JSON.stringify({ version: 2 }));
-		chmodSync(agentsDir, 0o000);
+	it.skipIf(process.platform === "win32")(
+		"leaves a file retryable when the workspace layout cannot be checked",
+		async () => {
+			const path = file("outside.jsonl", `${CLAUDE_LINE}\n`);
+			writeFileSync(join(agentsDir, "workspace-layout.json"), JSON.stringify({ version: 2 }));
+			chmodSync(agentsDir, 0o000);
+			try {
+				if (attempt(() => statSync(join(agentsDir, "workspace-layout.json"))) !== undefined) return;
+				const error = await readClientTranscriptFile(path, { agentsDir: [agentsDir] }).then(
+					() => undefined,
+					(reason: unknown) => reason,
+				);
+				expect(error).toBeInstanceOf(Error);
+				expect(isPermanentTranscriptRefusal(error)).toBe(false);
+			} finally {
+				chmodSync(agentsDir, 0o700);
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")("leaves a file retryable when the layout file is unreadable", async () => {
+		const path = file("outside-layout.jsonl", `${CLAUDE_LINE}\n`);
+		const layout = join(agentsDir, "workspace-layout.json");
+		writeFileSync(layout, JSON.stringify({ version: 2 }));
+		chmodSync(layout, 0o000);
 		try {
-			const outcome = await readClientTranscriptFile(path, { agentsDir: [agentsDir] }).then(
-				() => "read",
-				(error: unknown) => (error instanceof ClientTranscriptRefusedError ? error.code : "error"),
-			);
-			expect(outcome).toBe("workspace_path");
+			if (attempt(() => readFileSync(layout)) !== undefined) return;
+			for (const check of [readClientTranscriptFile, statClientTranscriptFile]) {
+				const error = await check(path, { agentsDir: [agentsDir] }).then(
+					() => undefined,
+					(reason: unknown) => reason,
+				);
+				expect(error).toBeInstanceOf(Error);
+				expect(isPermanentTranscriptRefusal(error)).toBe(false);
+			}
 		} finally {
-			chmodSync(agentsDir, 0o700);
+			chmodSync(layout, 0o600);
 		}
 	});
 
@@ -679,6 +707,18 @@ describe("transcript first line", () => {
 			const bad = file("blank-bad.jsonl", "\n  \n\nnot json\n");
 			expect((await check(good)).realPath).toBe(good);
 			expect(await refusal(check(bad))).toBe("not_transcript");
+		});
+
+		it(`${name} variant accepts a small blank-only file and an empty file`, async () => {
+			const blank = file("blank-small.jsonl", " \n\t\r\n  \n");
+			const empty = file("empty.jsonl", "");
+			expect((await check(blank)).realPath).toBe(blank);
+			expect((await check(empty)).realPath).toBe(empty);
+		});
+
+		it(`${name} variant accepts a blank-only file over 1 MiB`, async () => {
+			const path = file("blank-big.jsonl", "\n".repeat(1024 * 1024 + 1));
+			expect((await check(path)).realPath).toBe(path);
 		});
 
 		it(`${name} variant skips a run of blank lines longer than 1 MiB`, async () => {
