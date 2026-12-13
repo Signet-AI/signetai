@@ -46,21 +46,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 async function snapshotRoot(workspace: string): Promise<string> {
-    const workspaceRoot = await realpath(workspace);
-    const root = join(workspaceRoot, "backups", "core");
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    const canonical = await realpath(root);
-    if (canonical !== resolve(root) || !canonical.startsWith(`${workspaceRoot}${sep}`))
-        throw new Error("Backup root escapes the admitted workspace");
-    return canonical;
+	const workspaceRoot = await realpath(workspace);
+	const root = join(workspaceRoot, "backups", "core");
+	await mkdir(root, { recursive: true, mode: 0o700 });
+	const canonical = await realpath(root);
+	if (canonical !== resolve(root) || !canonical.startsWith(`${workspaceRoot}${sep}`))
+		throw new Error("Backup root escapes the admitted workspace");
+	return canonical;
 }
 
 async function clearStaleSnapshots(workspace: string): Promise<void> {
-    const root = await snapshotRoot(workspace);
-    for (const entry of await readdir(root, { withFileTypes: true })) {
-        if (entry.isFile() && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.db(?:-wal|-shm)?$/.test(entry.name))
-            await rm(join(root, entry.name), { force: true });
-    }
+	const root = await snapshotRoot(workspace);
+	for (const entry of await readdir(root, { withFileTypes: true })) {
+		if (
+			entry.isFile() &&
+			/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.db(?:-wal|-shm)?$/.test(entry.name)
+		)
+			await rm(join(root, entry.name), { force: true });
+	}
 }
 
 export function registerCoreMaintenanceRoutes(
@@ -70,27 +73,33 @@ export function registerCoreMaintenanceRoutes(
 		readonly owner?: () => Promise<DbOwnerClient>;
 	},
 ): void {
-    const workspace = deps?.workspace ?? AGENTS_DIR;
-    const allocations = new Map<string, { readonly path: string; readonly operator: string }>();
-    const startup = clearStaleSnapshots(workspace).then(() => ({ error: undefined }), (error: unknown) => ({ error }));
-    app.use("/api/maintenance/core/*", async (c, next) => requirePermission("admin", authConfig)(c, next));
-    app.delete("/api/maintenance/core/snapshots/:id", async (c) => {
-        const authenticated = c.get("principal");
-        if (!authenticated || (authenticated.kind !== "local" && !unrestrictedAdministratorSession(authenticated)))
-            return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace administrator required" } }, 403);
-        const id = c.req.param("id");
-        const allocation = allocations.get(id);
-        const operator = `daemon:${authenticated.kind}:${authenticated.credential.id}`;
-        if (!allocation || allocation.operator !== operator)
-            return c.json({ error: { code: "UNAUTHORIZED", message: "Snapshot allocation is not owned by this principal" } }, 403);
-        try {
-            await rm(allocation.path, { force: true });
-            allocations.delete(id);
-            return c.json({ released: true });
-        } catch {
-            return c.json({ error: { code: "UNAVAILABLE", message: "Snapshot release failed" } }, 503);
-        }
-    });
+	const workspace = deps?.workspace ?? AGENTS_DIR;
+	const allocations = new Map<string, { readonly path: string; readonly operator: string }>();
+	const startup = clearStaleSnapshots(workspace).then(
+		() => ({ error: undefined }),
+		(error: unknown) => ({ error }),
+	);
+	app.use("/api/maintenance/core/*", async (c, next) => requirePermission("admin", authConfig)(c, next));
+	app.delete("/api/maintenance/core/snapshots/:id", async (c) => {
+		const authenticated = c.get("principal");
+		if (!authenticated || (authenticated.kind !== "local" && !unrestrictedAdministratorSession(authenticated)))
+			return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace administrator required" } }, 403);
+		const id = c.req.param("id");
+		const allocation = allocations.get(id);
+		const operator = `daemon:${authenticated.kind}:${authenticated.credential.id}`;
+		if (!allocation || allocation.operator !== operator)
+			return c.json(
+				{ error: { code: "UNAUTHORIZED", message: "Snapshot allocation is not owned by this principal" } },
+				403,
+			);
+		try {
+			await rm(allocation.path, { force: true });
+			allocations.delete(id);
+			return c.json({ released: true });
+		} catch {
+			return c.json({ error: { code: "UNAVAILABLE", message: "Snapshot release failed" } }, 503);
+		}
+	});
 	app.use(
 		"/api/maintenance/core",
 		bodyLimit({
@@ -114,11 +123,11 @@ export function registerCoreMaintenanceRoutes(
 			operatorId: `daemon:${authenticated.kind}:${authenticated.credential.id}`,
 		};
 		const payload: Record<string, unknown> = { ...body.payload, principal };
-        let allocation: { readonly id: string; readonly path: string } | undefined;
-        let retained = false;
+		let allocation: { readonly id: string; readonly path: string } | undefined;
+		let retained = false;
 		try {
-            const initialized = await startup;
-            if (initialized.error !== undefined) throw initialized.error;
+			const initialized = await startup;
+			if (initialized.error !== undefined) throw initialized.error;
 			if (isRecord(body.payload.scope)) {
 				Reflect.deleteProperty(payload, "principal");
 				payload.scope = { ...body.payload.scope, principal };
@@ -129,10 +138,10 @@ export function registerCoreMaintenanceRoutes(
 						{ error: { code: "INVALID_REQUEST", message: "Snapshot destinations are daemon allocated" } },
 						400,
 					);
-                if (allocations.size >= 64) throw new Error("Snapshot allocation limit reached");
-                const id = randomUUID();
-                allocation = { id, path: join(await snapshotRoot(workspace), `${id}.db`) };
-                payload.destination = allocation.path;
+				if (allocations.size >= 64) throw new Error("Snapshot allocation limit reached");
+				const id = randomUUID();
+				allocation = { id, path: join(await snapshotRoot(workspace), `${id}.db`) };
+				payload.destination = allocation.path;
 				payload.now = new Date().toISOString();
 			}
 			if (body.op === "offline.exportOpen") {
@@ -144,19 +153,19 @@ export function registerCoreMaintenanceRoutes(
 			if (!command.success)
 				return c.json({ error: { code: "INVALID_REQUEST", message: "Invalid maintenance request" } }, 400);
 			const owner = await (deps?.owner ?? getDbOwner)();
-            const result = await coreOperation(owner, command.data, { deadlineMs: 30000, signal: c.req.raw.signal });
-            if (allocation) {
-                allocations.set(allocation.id, { path: allocation.path, operator: principal.operatorId });
-                retained = true;
-            }
-            return c.json(result);
+			const result = await coreOperation(owner, command.data, { deadlineMs: 30000, signal: c.req.raw.signal });
+			if (allocation) {
+				allocations.set(allocation.id, { path: allocation.path, operator: principal.operatorId });
+				retained = true;
+			}
+			return c.json(result);
 		} catch (error) {
 			const code =
 				error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNAVAILABLE";
 			const message = error instanceof Error ? error.message : "Maintenance owner unavailable";
 			return c.json({ error: { code, message } }, code === "INVALID_REQUEST" || code === "LIMIT_EXCEEDED" ? 400 : 503);
-        } finally {
-            if (allocation && !retained) await rm(allocation.path, { force: true });
+		} finally {
+			if (allocation && !retained) await rm(allocation.path, { force: true });
 		}
 	});
 }

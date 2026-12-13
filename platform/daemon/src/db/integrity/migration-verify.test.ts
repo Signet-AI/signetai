@@ -385,25 +385,36 @@ describe("migration integrity verify gate", () => {
 		expect(published).toEqual(["corrupt"]);
 	});
 
-    test.each(["failed", "incomplete"] as const)("retains %s verdict before rejected checkpoint persistence and startup", async (phase) => {
-        const root = mkdtempSync(join(tmpdir(), "migration-sidecar-"));
-        const backupPath = join(root, "backup.db");
-        const status = phase === "failed" ? MIGRATION_VERIFY_FAILED_STATUS : MIGRATION_VERIFY_PARKED_STATUS;
-        const { store } = fakeStore(MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS - 1);
-        const failingStore: MigrationVerifyCheckpointStore = {
-            ...store,
-            markTerminal: async () => {
-                expect(readMigrationVerifySidecarStatus(backupPath)).toBe(status);
-                throw new Error("checkpoint persistence rejected");
-            },
-        };
-        try {
-            await expect(runMigrationIntegrityVerifyGate({ owner, backupPath, checkpointStore: failingStore, runAttempt: async () => attempt(phase), pruneBackup: () => {} })).rejects.toThrow("checkpoint persistence rejected");
-            expect(await readRetainedMigrationVerifyStatus(owner, "sidecar-failure", backupPath)).toBe(status);
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-        }
-    });
+	test.each(["failed", "incomplete"] as const)(
+		"retains %s verdict before rejected checkpoint persistence and startup",
+		async (phase) => {
+			const root = mkdtempSync(join(tmpdir(), "migration-sidecar-"));
+			const backupPath = join(root, "backup.db");
+			const status = phase === "failed" ? MIGRATION_VERIFY_FAILED_STATUS : MIGRATION_VERIFY_PARKED_STATUS;
+			const { store } = fakeStore(MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS - 1);
+			const failingStore: MigrationVerifyCheckpointStore = {
+				...store,
+				markTerminal: async () => {
+					expect(readMigrationVerifySidecarStatus(backupPath)).toBe(status);
+					throw new Error("checkpoint persistence rejected");
+				},
+			};
+			try {
+				await expect(
+					runMigrationIntegrityVerifyGate({
+						owner,
+						backupPath,
+						checkpointStore: failingStore,
+						runAttempt: async () => attempt(phase),
+						pruneBackup: () => {},
+					}),
+				).rejects.toThrow("checkpoint persistence rejected");
+				expect(await readRetainedMigrationVerifyStatus(owner, "sidecar-failure", backupPath)).toBe(status);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	test("publishes corruption before a terminal checkpoint write fails", async () => {
 		const { store } = fakeStore();

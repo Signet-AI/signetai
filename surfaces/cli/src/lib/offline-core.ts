@@ -172,19 +172,22 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 							code: "UNAVAILABLE",
 						}),
 					);
-                if (op === "storage.snapshot" && typeof result.data === "object" && result.data !== null) {
-                    const path: unknown = Reflect.get(result.data, "snapshotPath");
-                    if (typeof path === "string") snapshots.add(basename(path, ".db"));
-                }
+				if (op === "storage.snapshot" && typeof result.data === "object" && result.data !== null) {
+					const path: unknown = Reflect.get(result.data, "snapshotPath");
+					if (typeof path === "string") snapshots.add(basename(path, ".db"));
+				}
 				return result.data;
 			},
 			async close() {
-                if (closed) return;
-                for (const id of snapshots) {
-                    const result = await client.fetchDaemonResult(`/api/maintenance/core/snapshots/${encodeURIComponent(id)}`, { method: "DELETE", timeout: 5000 });
-                    if (!result.ok) throw new Error("Workspace snapshot release was not acknowledged");
-                    snapshots.delete(id);
-                }
+				if (closed) return;
+				for (const id of snapshots) {
+					const result = await client.fetchDaemonResult(`/api/maintenance/core/snapshots/${encodeURIComponent(id)}`, {
+						method: "DELETE",
+						timeout: 5000,
+					});
+					if (!result.ok) throw new Error("Workspace snapshot release was not acknowledged");
+					snapshots.delete(id);
+				}
 				closed = true;
 			},
 		};

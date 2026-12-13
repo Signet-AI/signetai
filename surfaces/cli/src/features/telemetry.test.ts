@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { migrate, openConnection } from "@signet/core-binding";
 
 function createDatabase(path: string, options?: { readonly readonly?: boolean }) {
@@ -69,6 +70,17 @@ describe("cli telemetry (issue #1280)", () => {
 		const probe = await openOfflineCoreHost(offlineCoreOptions(dir, "read"));
 		await probe.close();
 		await recordCommandInvoked(dir, "status");
+		const help = spawnSync(
+			process.execPath,
+			[new URL("../cli.ts", import.meta.url).pathname, "--local", "migrate-schema", "--help"],
+			{
+				env: { ...process.env, SIGNET_PATH: dir, SIGNET_WORKSPACE: dir },
+				encoding: "utf8",
+				timeout: 15000,
+			},
+		);
+		expect(help.status).toBe(0);
+		expect(help.stdout).toContain("migrate-schema");
 		const db = createDatabase(path, { readonly: true });
 		try {
 			expect(db.query("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 150 });
