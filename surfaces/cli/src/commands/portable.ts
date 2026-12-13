@@ -70,7 +70,7 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 
 				if (options.json) {
 					const outPath = options.output || `${defaultName}.json`;
-					writeFileSync(outPath, JSON.stringify(Object.fromEntries(fileMap), null, 2));
+					writeFileSync(outPath, JSON.stringify(Object.fromEntries(fileMap), null, 2), { mode: 0o600, flag: "wx" });
 					spinner.succeed(`Exported to ${chalk.cyan(outPath)}`);
 				} else {
 					const outDir = options.output || defaultName;
@@ -78,7 +78,7 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 					for (const [path, content] of fileMap) {
 						const fullPath = join(outDir, path);
 						mkdirSync(dirname(fullPath), { recursive: true });
-						writeFileSync(fullPath, content);
+						writeFileSync(fullPath, content, { mode: 0o600, flag: "wx" });
 					}
 					spinner.succeed(`Exported to ${chalk.cyan(`${outDir}/`)}`);
 				}

@@ -2,7 +2,16 @@ import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { open, openConnection, maintenanceCall, type OpenOfflineCoreHost } from "@signet/core-binding";
 import { resolveWorkspaceLayout } from "@signet/core";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+	symlinkSync,
+	statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -42,6 +51,31 @@ async function runImport(
 
 afterEach(() => {
 	process.exitCode = 0;
+});
+
+test("portable exports create private files even with a permissive umask", async () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-private-export-"));
+	const previous = process.umask(0);
+	try {
+		const workspace = join(root, "workspace");
+		mkdirSync(join(workspace, "memory"), { recursive: true });
+		open(join(workspace, "memory", "memories.db"), { networkFilesystem: false, now: new Date().toISOString() }).close();
+		for (const json of [false, true]) {
+			const program = new Command();
+			registerPortableCommands(program, {
+				AGENTS_DIR: workspace,
+				daemonOwnsWorkspace: async () => false,
+				openOfflineCoreHost: fixtureHost,
+			});
+			const output = join(root, json ? "bundle.json" : "bundle");
+			await program.parseAsync(["node", "signet", "export", "bundle", "--output", output, ...(json ? ["--json"] : [])]);
+			const path = json ? output : join(output, "memories.jsonl");
+			if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
+		}
+	} finally {
+		process.umask(previous);
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 describe("signet import <bundle>", () => {
