@@ -289,7 +289,7 @@ test("Dreaming and ACP pages preserve cutoff boundaries and unknown remote outco
 	);
 	assert.equal(step(handle, "acp_deliveries", { cutoff: "2026-12-12T11:59:30.000Z", limit: 1000 }).affected, 0);
 });
-test("lease repair emits one aggregate audit only with the final committed page", () => {
+test("lease repair audits each nonempty page atomically with running totals", () => {
 	const handle = host();
 	const db = handle.connection();
 	const leaseAudit = {
@@ -310,7 +310,16 @@ test("lease repair emits one aggregate audit only with the final committed page"
 	const first = step(handle, "lease_repair", input);
 	assert.equal(first.affected, 2);
 	assert.equal(first.complete, false);
-	assert.equal(db.prepare("SELECT count(*) n FROM memory_history").get()?.n, 0);
+	assert.equal(db.prepare("SELECT count(*) n FROM memory_history").get()?.n, 1);
+	const firstAudit = db.prepare("SELECT metadata FROM memory_history").get();
+	const firstMetadata: unknown = JSON.parse(String(firstAudit?.metadata));
+	assert.deepEqual(firstMetadata, {
+		repairAction: "releaseStaleLeases",
+		affected: 2,
+		message: "released 1 stale lease(s) back to pending and dead-lettered 1 exhausted job(s)",
+		runId: first.cursor ? JSON.parse(first.cursor).lease_run.id : null,
+		runningTotal: 2,
+	});
 	assert.ok(first.cursor);
 	assert.throws(() =>
 		step(handle, "lease_repair", { ...input, cursor: first.cursor, leaseAudit: { ...leaseAudit, actor: "other" } }),
@@ -329,14 +338,16 @@ test("lease repair emits one aggregate audit only with the final committed page"
 	assert.equal(final.complete, true);
 	assert.equal(final.affected, 1);
 	assert.deepEqual(step(handle, "lease_repair", finalInput), final);
-	const audits = db.prepare("SELECT changed_by,reason,request_id,metadata FROM memory_history").all();
-	assert.equal(audits.length, 1);
-	assert.equal(audits[0]?.changed_by, "operator");
-	assert.equal(audits[0]?.reason, "stale leases");
-	assert.equal(audits[0]?.request_id, "repair-run");
-	assert.deepEqual(JSON.parse(String(audits[0]?.metadata)), {
+	const audits = db.prepare("SELECT changed_by,reason,request_id,metadata FROM memory_history ORDER BY rowid").all();
+	assert.equal(audits.length, 2);
+	assert.equal(audits[1]?.changed_by, "operator");
+	assert.equal(audits[1]?.reason, "stale leases");
+	assert.equal(audits[1]?.request_id, "repair-run");
+	assert.deepEqual(JSON.parse(String(audits[1]?.metadata)), {
 		repairAction: "releaseStaleLeases",
-		affected: 3,
-		message: "released 2 stale lease(s) back to pending and dead-lettered 1 exhausted job(s)",
+		affected: 1,
+		message: "released 1 stale lease(s) back to pending",
+		runId: JSON.parse(first.cursor).lease_run.id,
+		runningTotal: 3,
 	});
 });

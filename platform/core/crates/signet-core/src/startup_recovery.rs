@@ -339,9 +339,9 @@ pub fn startup_step(
     if let (Some(audit), Some(run)) = (&request.lease_audit, &lease_run) {
         response.pending = Some(response.pending.unwrap_or(0));
         response.dead = Some(response.dead.unwrap_or(0));
-        if response.complete && run.pending + run.dead > 0 {
-            let pending = run.pending;
-            let dead = run.dead;
+        if response.affected > 0 {
+            let pending = response.pending.unwrap_or(0);
+            let dead = response.dead.unwrap_or(0);
             let message = if dead > 0 {
                 format!(
                     "released {pending} stale lease(s) back to pending and dead-lettered {dead} exhausted job(s)"
@@ -349,8 +349,8 @@ pub fn startup_step(
             } else {
                 format!("released {pending} stale lease(s) back to pending")
             };
-            let metadata = serde_json::json!({"repairAction":"releaseStaleLeases", "affected":pending+dead, "message":message});
-            tx.execute("INSERT INTO memory_history(id,memory_id,event,old_content,new_content,changed_by,reason,metadata,created_at,actor_type,request_id,agent_id,compartment_id) VALUES(?,'system','none',NULL,NULL,?,?,?,?,?,?,NULL,NULL)",Params::Positional(&[format!("repair:{}",run.id).into(),audit.actor.as_str().into(),audit.reason.as_str().into(),metadata.to_string().into(),request.now.as_str().into(),audit.actor_type.as_str().into(),Value::from(audit.repair_request_id.as_deref())]))?;
+            let metadata = serde_json::json!({"repairAction":"releaseStaleLeases", "affected":pending+dead, "message":message, "runId":run.id, "runningTotal":run.pending+run.dead});
+            tx.execute("INSERT INTO memory_history(id,memory_id,event,old_content,new_content,changed_by,reason,metadata,created_at,actor_type,request_id,agent_id,compartment_id) VALUES(?,'system','none',NULL,NULL,?,?,?,?,?,?,NULL,NULL)",Params::Positional(&[format!("repair:{}:{}",run.id,request.request_id).into(),audit.actor.as_str().into(),audit.reason.as_str().into(),metadata.to_string().into(),request.now.as_str().into(),audit.actor_type.as_str().into(),Value::from(audit.repair_request_id.as_deref())]))?;
         }
     }
     if !response.complete {
