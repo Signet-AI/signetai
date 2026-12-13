@@ -137,6 +137,9 @@ test("claimed organization backup authority cannot expose classified memory to a
 	const agentRows: { rows: readonly { row: { id: string } }[] } = await agentPage.json();
 	expect(agentRows.rows.map(({ row }) => row.id)).toEqual(["readable-memory"]);
 	expect((await request("offline.exportClose", { scope: agentScope, snapshotId: agentToken.snapshotId }, true)).status).toBe(200);
+	const ownerSnapshot = await request("storage.snapshot", { budget }, true);
+	expect(ownerSnapshot.status).toBe(403);
+	expect(await ownerSnapshot.text()).toContain("host-private");
 });
 
 test("maintenance route derives identity and denies agent, disallowed ops and server paths", async () => {

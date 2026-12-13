@@ -148,7 +148,8 @@ export function registerCoreMaintenanceRoutes(
 				["localhost", "127.0.0.1", "[::1]"].includes(host));
 		const organization = c.get("organization");
 		const principal = c.get("principal");
-		if (!local || (organization?.claimed_at && (!principal?.userId || principal.userId !== organization.claimed_by)))
+		const hostPrivate = principal?.kind === "local" && principal.credential.kind === "local" && localTransportIdentity()?.uid === process.getuid?.() && process.getuid !== undefined;
+		if (!local || (organization?.claimed_at && !hostPrivate && (!principal?.userId || principal.userId !== organization.claimed_by)))
 			return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace owner required" } }, 403);
 		c.set("coreMaintenanceLocal", local);
 		return next();
@@ -188,6 +189,15 @@ export function registerCoreMaintenanceRoutes(
 				return c.json({ error: { code: "INVALID_REQUEST", message: "Expected {op,payload}" } }, 400);
 			if (!schemas.has(body.op))
 				return c.json({ error: { code: "UNAUTHORIZED", message: "Operation is not online-capable" } }, 403);
+			const organization = c.get("organization");
+			if (organization?.claimed_at) {
+				if (body.op === "storage.snapshot") {
+					if (authenticated.kind !== "local" || authenticated.credential.kind !== "local" || process.getuid === undefined || localTransportIdentity()?.uid !== process.getuid())
+						return c.json({ error: { code: "UNAUTHORIZED", message: "Claimed-organization snapshots require the host-private Unix socket as the daemon user; run the CLI on the instance host" } }, 403);
+				} else if (!authenticated.userId || authenticated.userId !== organization.claimed_by) {
+					return c.json({ error: { code: "UNAUTHORIZED", message: "Organization owner required for audience-scoped maintenance" } }, 403);
+				}
+			}
 			const principal: MaintenancePrincipal = {
 				kind: "workspaceMaintenance",
 				local: c.get("coreMaintenanceLocal"),
