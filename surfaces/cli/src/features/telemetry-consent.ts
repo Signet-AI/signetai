@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "../lib/prompts.js";
 import chalk from "chalk";
 import { editYamlConfigFile, parseRuntimeYaml } from "@signet/core";
 import {

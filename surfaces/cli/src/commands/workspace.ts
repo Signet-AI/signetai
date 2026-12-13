@@ -1,4 +1,4 @@
-import { input, select } from "@inquirer/prompts";
+import { input, select } from "../lib/prompts.js";
 import chalk from "chalk";
 import type { Command } from "commander";
 import ora from "ora";

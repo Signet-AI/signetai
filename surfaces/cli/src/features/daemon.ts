@@ -2,7 +2,7 @@ import { DASHBOARD_HANDOFF_PARAM } from "../../../../libs/sdk/src/dashboard-hand
 import type { ChildProcess, DaemonRuntime } from "@signet/core";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "../lib/prompts.js";
 import { resolveDaemonRuntime, resolveWorkspaceLayout } from "@signet/core";
 import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import chalk from "chalk";

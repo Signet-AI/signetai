@@ -92,9 +92,7 @@ import {
 } from "./features/daemon.js";
 import { buildDesktopFromSource, installDesktopFromSource } from "./features/desktop.js";
 import { getStatusReport, showDoctor, showStatus } from "./features/health.js";
-import { importFromGitHub } from "./features/import.js";
 import { installNativeBinary, printNativeInstallResult } from "./features/native-install.js";
-import { setupWizard } from "./features/setup.js";
 import { copyDirRecursive, syncBuiltinSkills, syncTemplates } from "./features/sync.js";
 import { flushCliTelemetry, recordCommandInvoked } from "./features/telemetry.js";
 import { signetBanner } from "./lib/banner.js";
@@ -130,6 +128,9 @@ import {
 	stopDaemon,
 } from "./lib/runtime.js";
 import { openOfflineCoreHost } from "./lib/offline-core.js";
+
+const setupWizard = async (...args: Parameters<typeof import("./features/setup.js").setupWizard>) =>
+	(await import("./features/setup.js")).setupWizard(...args);
 
 const isDaemonEntrypoint = process.env.SIGNET_DAEMON_ENTRYPOINT === "1";
 function getTemplatesDir() {
@@ -989,8 +990,8 @@ const setupDeps: import("./features/setup-types.js").SetupDeps = {
 	getTemplatesDir,
 	gitAddAndCommit,
 	gitInit,
-	importFromGitHub: (basePath) =>
-		importFromGitHub(basePath, {
+	importFromGitHub: async (basePath) =>
+		(await import("./features/import.js")).importFromGitHub(basePath, {
 			copyDirRecursive,
 			gitAddAndCommit,
 			isGitRepo,

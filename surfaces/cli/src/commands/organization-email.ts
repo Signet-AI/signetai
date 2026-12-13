@@ -1,4 +1,4 @@
-import { password as passwordPrompt } from "@inquirer/prompts";
+import { password as passwordPrompt } from "../lib/prompts.js";
 import { Command } from "commander";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
 import type { NodeTransport } from "../../../../libs/sdk/src/node.js";

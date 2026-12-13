@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "../lib/prompts.js";
 import {
 	type IdentityMode,
 	type SkillsResult,

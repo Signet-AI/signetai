@@ -1,6 +1,6 @@
 import { SignetError } from "../../../../libs/sdk/src/index.js";
 import { readSecretFromStdin } from "../lib/stdin-secret.js";
-import { confirm, password } from "@inquirer/prompts";
+import { confirm, password } from "../lib/prompts.js";
 import chalk from "chalk";
 import type { Command } from "commander";
 import ora from "ora";

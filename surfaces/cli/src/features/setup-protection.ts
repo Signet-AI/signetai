@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { confirm, input, select } from "@inquirer/prompts";
+import { confirm, input, select } from "../lib/prompts.js";
 import chalk from "chalk";
 import {
 	createWorkspaceSnapshot,

@@ -1,4 +1,4 @@
-import { password as passwordPrompt } from "@inquirer/prompts";
+import { password as passwordPrompt } from "../lib/prompts.js";
 import type { Command } from "commander";
 import { SignetApiError, SignetError } from "../../../../libs/sdk/src/index.js";
 import { resolveCliTarget } from "../lib/organization-target.js";
