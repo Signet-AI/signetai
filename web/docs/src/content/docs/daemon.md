@@ -19,10 +19,10 @@ signet daemon logs
 
 `signet start`, `stop`, `restart`, `pause`, `resume`, and `logs` are top-level aliases that take the same options. Options for each command are in [Daemon commands](/cli/operations/#daemon-commands).
 
-- `start` does nothing if a daemon is already running for the workspace, unless you ask for a different runtime. When it launches a daemon, it reports success only after the daemon answers `/health/live` and then `/health/ready` reports `ready`. It fails if the daemon process exits or reports no startup progress for too long, and prints the last lines of the startup log.
+- `start` does nothing if a daemon is already running for the workspace, unless you pass a different `--runtime` or a `--daemon-js-path`; then it stops the running daemon first. When it launches a daemon, it reports success only after the daemon answers `/health/live` and then `/health/ready` reports `ready`. It fails if the daemon process exits or reports no startup progress for too long, and prints the last lines of the startup log.
 - `start` refuses a workspace whose status is `missing` or `incomplete`; see [Workspace state](#workspace-state).
 - `stop` stops every daemon process it can attribute to the workspace and removes the PID file. On macOS it also unloads the launchd job so that launchd does not start the daemon again.
-- `pause` and `resume` set the saved pipeline pause setting and restart the pipeline services, such as Dreaming, without stopping the daemon.
+- `pause` and `resume` set the saved pipeline pause setting. With the daemon running, they apply it through the API without stopping the daemon. If that request fails or returns `401`, `403`, or `404`, they save the setting and restart the daemon instead.
 
 ## Health and readiness
 
@@ -37,7 +37,7 @@ While the database is starting, before the full API is mounted, these probes ans
 A daemon that answers `/health/live` can still be not ready. After a restart, check readiness:
 
 ```bash
-curl -fsS http://127.0.0.1:3850/health/ready
+curl -sS http://127.0.0.1:3850/health/ready
 ```
 
 Response fields are in [Health and status API](/api/health-status/).
@@ -77,14 +77,13 @@ SIGNET_DAEMON_RUNTIME=compiled signet daemon restart
 
 - Only `compiled` and `bun-js` are accepted. The CLI rejects any other value before it starts anything, and a daemon started directly with an invalid value exits with an error.
 - `bun-js` needs a complete bundle: `daemon.js`, its worker bundles, the dashboard, the skills directory, its external dependencies, and the tokenizer WASM asset. If automatic discovery finds no complete bundle, start fails. A bundle selected with `SIGNET_DAEMON_JS_PATH` or `SIGNET_DIR` is not checked for completeness before launch. It does not fall back to TypeScript source or to the compiled executable.
-- Asking for a runtime other than the one running stops the daemon first.
-- The running runtime is reported as `runtime` by `/health`, `/health/live`, `/health/ready`, and `/api/status`.
+- After startup finishes, the running runtime is reported as `runtime` by `/health`, `/health/live`, `/health/ready`, and `/api/status`.
 
 Profiling with a custom bundle is in [Profile the daemon](/cli/profiling/).
 
 ## Configuration changes
 
-The daemon watches `agent.yaml`. When the file changes it validates it, and rejects an invalid change with an error in the log. A valid change to `auth` applies without a restart, as do inference configuration and the telemetry switch.
+The daemon watches `agent.yaml`. When the file changes it validates it, and rejects an invalid change with an error in the log. A valid change to `auth` applies without a restart, as do inference configuration and the telemetry switch. The daemon can refuse an `auth` mode change it cannot apply; it then keeps its current mode and logs the refusal.
 
 Other settings are read at startup. Restart after changing `network.mode`, the `SIGNET_*` environment, or pipeline worker settings. Do not assume a key is live because the file is watched; confirm the effect with `/api/status`, `/api/pipeline/status`, or `/health/ready`.
 
