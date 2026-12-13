@@ -220,17 +220,13 @@ function writeMetadata(fd: number): void {
 
 export function acquireSingleInstanceLock(
 	path: string,
-	options: { readonly writeMetadata?: boolean } = {},
+	options: { readonly writeMetadata?: boolean; readonly create?: boolean } = {},
 ): SingleInstanceLock | null {
-	mkdirSync(dirname(path), { recursive: true });
-
 	let fd: number;
 	try {
-		fd = openSync(
-			path,
-			options.writeMetadata === false ? LOCK_OPEN_FLAGS & ~fsConstants.O_RDWR : LOCK_OPEN_FLAGS,
-			0o600,
-		);
+		if (options.create !== false) mkdirSync(dirname(path), { recursive: true });
+		const flags = options.create === false ? LOCK_OPEN_FLAGS & ~fsConstants.O_CREAT : LOCK_OPEN_FLAGS;
+		fd = openSync(path, options.writeMetadata === false ? flags & ~fsConstants.O_RDWR : flags, 0o600);
 	} catch {
 		return null;
 	}

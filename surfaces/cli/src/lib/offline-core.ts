@@ -112,9 +112,12 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 	let startupLock: ReturnType<typeof acquireSingleInstanceLock> = null;
 	let handle: ReturnType<typeof open>;
 	try {
-		startupLock = acquireSingleInstanceLock(join(layout.runtime, "daemon.lock"), { writeMetadata: false });
-		if (!startupLock)
-			throw Object.assign(new Error("Workspace startup lock is owned or unavailable"), { code: "WORKSPACE_LOCK" });
+		const startupPath = join(layout.runtime, "daemon.lock");
+		if (!readonly || existsSync(startupPath)) {
+			startupLock = acquireSingleInstanceLock(startupPath, { writeMetadata: false, create: !readonly });
+			if (!startupLock)
+				throw Object.assign(new Error("Workspace startup lock is owned or unavailable"), { code: "WORKSPACE_LOCK" });
+		}
 		handle = open(database, {
 			now: options.now,
 			networkFilesystem: options.networkFilesystem,
@@ -133,7 +136,8 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 			!existsSync(database) ||
 			!(error instanceof Error) ||
 			!("code" in error) ||
-			error.code !== "WORKSPACE_LOCK"
+			error.code !== "WORKSPACE_LOCK" ||
+			error.message.includes("workspace is read-only: cannot take the workspace lock")
 		)
 			throw error;
 		const client = createDaemonClient(3850, workspace);
