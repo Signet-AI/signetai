@@ -237,7 +237,7 @@ function firstNonEmptyLine(text: string): FirstLine | undefined {
 		const end = text.indexOf("\n", start);
 		const stop = end === -1 ? text.length : end;
 		const line = text.slice(start, stop);
-		if (line.trim() !== "") return { line, terminated: end !== -1 };
+		if (!JSON_BLANK_LINE.test(line)) return { line, terminated: end !== -1 };
 		start = stop + 1;
 	}
 	return undefined;
@@ -260,9 +260,10 @@ async function readBounded(handle: FileHandle, sizeBytes: number, maxBytes: numb
 }
 
 const NEWLINE = 0x0a;
+const JSON_BLANK_LINE = /^[ \t\r]*$/;
 
 function isAsciiBlank(byte: number): boolean {
-	return byte === 0x20 || (byte >= 0x09 && byte <= 0x0d);
+	return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
 }
 
 function firstContentOffset(chunk: Buffer): number {
@@ -290,15 +291,9 @@ async function checkFirstLine(handle: FileHandle, sizeBytes: number): Promise<vo
 				continue;
 			}
 			const end = chunk.indexOf(NEWLINE);
-			line.push(end === -1 ? chunk : chunk.subarray(0, end));
+			line.push(Buffer.from(end === -1 ? chunk : chunk.subarray(0, end)));
 			if (end === -1) break;
 			const text = Buffer.concat(line).toString("utf8");
-			line.length = 0;
-			if (text.trim() === "") {
-				chunk = chunk.subarray(end + 1);
-				started = false;
-				continue;
-			}
 			terminated = true;
 			if (!isJsonObjectLine(text)) throw new ClientTranscriptRefusedError("not_transcript");
 		}
@@ -306,7 +301,7 @@ async function checkFirstLine(handle: FileHandle, sizeBytes: number): Promise<vo
 	if (terminated) return;
 	const complete = total >= sizeBytes || total < limit;
 	const text = Buffer.concat(line).toString("utf8");
-	const first = text.trim() === "" ? undefined : { line: text, terminated: false };
+	const first = started ? { line: text, terminated: false } : undefined;
 	if (!acceptsFirstLine(first, complete)) throw new ClientTranscriptRefusedError("not_transcript");
 }
 

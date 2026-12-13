@@ -29,7 +29,7 @@ import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressu
 import { getStoredSessionTranscriptInfoAsync } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
 import type { TranscriptSourceRead } from "../content/compute";
-import { isPermanentTranscriptRefusal, statClientTranscriptFile } from "./client-file";
+import { ClientTranscriptRefusedError, isPermanentTranscriptRefusal, statClientTranscriptFile } from "./client-file";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import { pruneTranscriptAudit } from "../store/audit";
 import { TranscriptCapturePendingError, captureTranscriptOwned } from "../store/lifecycle";
@@ -224,6 +224,12 @@ interface SourceMetadata {
 	readonly mtimeMs: number;
 }
 
+function fallsBackToStoredTranscript(error: unknown): boolean {
+	return (
+		error instanceof ClientTranscriptRefusedError && (error.code === "missing" || isPermanentTranscriptRefusal(error))
+	);
+}
+
 async function statSource(path: string, workspaceRoots: readonly string[]): Promise<SourceMetadata> {
 	const file = await statClientTranscriptFile(path, { agentsDir: workspaceRoots });
 	return { path: file.realPath, sizeBytes: file.sizeBytes, mtimeMs: file.mtimeMs };
@@ -245,7 +251,7 @@ export async function enqueueTranscriptCaptureJob(
 			source = await statSource(input.transcriptPath, input.workspaceRoots);
 		} catch (error) {
 			const sessionKey = input.sessionKey?.trim();
-			if (!sessionKey) throw error;
+			if (!sessionKey || !fallsBackToStoredTranscript(error)) throw error;
 			logger.warn("transcripts", "Transcript file unavailable; using stored transcript", {
 				sessionKey,
 				error: error instanceof Error ? error.message : String(error),
