@@ -140,7 +140,11 @@ signet migrate-vectors --yes --remove-zvec
 
 Back up the workspace and check which workspace is selected before you migrate.
 
-`signet migrate-schema` migrates an older database to the current schema. It is safe to run again. `-p, --path <path>` selects the workspace.
+`signet migrate-schema` checks the selected workspace through its current owner. With a running daemon it is inspect-only: it reports whether the schema is current or behind, and exits `1` if the schema is behind or inspection fails. It never stops or restarts the daemon. To apply an upgrade, stop the daemon explicitly, back up the workspace, and rerun the command offline. Offline migration holds the workspace lock; a held lock without a reachable owner is unavailable, not permission to open another writer. `-p, --path <path>` selects the workspace.
+
+Local bundle export and setup's workspace snapshots can use the running daemon without stopping it. Export pages read an immutable, scoped snapshot. Workspace snapshots exclude the daemon's temporary `backups/core` allocations, and release the allocated database after copying, including when the copy fails. Abandoned allocations are removed at the next daemon startup.
+
+Snapshot creation has a 30-second native deadline and a 1 GiB database-size limit. These bounds protect the shared maintenance owner from an unbounded copy or verification; they are not a promise that every database below the size limit can finish on slow storage. A deadline or verification failure is an error, removes the partial artifact, and never produces a successful backup receipt. Keep a separate verified backup if this bounded snapshot cannot finish.
 
 `signet migrate-vectors` rebuilds vector storage offline.
 

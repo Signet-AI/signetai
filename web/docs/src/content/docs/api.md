@@ -36,6 +36,10 @@ the daemon's OS user. Some organization host tasks work only through it. See
 - Errors are `{ "error": "human-readable message" }`. Some routes add fields
   such as `reason`, `status`, `code`, or `missingCapabilities`.
 
+## Local workspace maintenance
+
+`POST /api/maintenance/core` runs allowlisted typed inspections, snapshots, exports, and internal CLI telemetry through the existing DB owner. It cannot migrate a live workspace. Administrator authorization, request and response shapes, snapshot release, deadlines, and errors are documented in [Local core maintenance](/api/route-inventory/#local-core-maintenance).
+
 ## Authentication
 
 The daemon has three [auth modes](/auth/#modes), set in `agent.yaml`:
