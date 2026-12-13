@@ -69,7 +69,17 @@ describe("cli telemetry (issue #1280)", () => {
 		const { openOfflineCoreHost, offlineCoreOptions } = await import("../lib/offline-core.js");
 		const probe = await openOfflineCoreHost(offlineCoreOptions(dir, "read"));
 		await probe.close();
-		await recordCommandInvoked(dir, "status");
+		const warning = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await recordCommandInvoked(dir, "status");
+			await flushCliTelemetry(dir, "test");
+			expect(warning).toHaveBeenCalledTimes(1);
+			await recordCommandInvoked(dir, "doctor");
+			await flushCliTelemetry(dir, "test");
+			expect(warning).toHaveBeenCalledTimes(2);
+		} finally {
+			warning.mockRestore();
+		}
 		const help = spawnSync(
 			process.execPath,
 			[new URL("../cli.ts", import.meta.url).pathname, "--local", "migrate-schema", "--help"],
