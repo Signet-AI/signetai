@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { join } from "node:path";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { resolveDefaultBasePath, resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { runWriteTxAsync } from "../../db/owner/accessor";
@@ -223,8 +223,13 @@ interface SourceMetadata {
 	readonly mtimeMs: number;
 }
 
-async function statSource(path: string, agentsDir: string): Promise<SourceMetadata> {
-	const file = await statClientTranscriptFile(path, { agentsDir: [agentsDir] });
+function workspaceRootsFor(basePath: string): readonly string[] {
+	const current = resolveDefaultBasePath();
+	return current === basePath ? [basePath] : [basePath, current];
+}
+
+async function statSource(path: string, basePath: string): Promise<SourceMetadata> {
+	const file = await statClientTranscriptFile(path, { agentsDir: workspaceRootsFor(basePath) });
 	return { path: file.realPath, sizeBytes: file.sizeBytes, mtimeMs: file.mtimeMs };
 }
 
@@ -472,7 +477,13 @@ async function readCapturedSource(
 	signal?: AbortSignal,
 ): Promise<TranscriptSourceRead> {
 	const source = await computeContent(
-		{ op: "source", path, agentsDir: [basePath], harness: job.harness, expectedBytes: job.sourceSizeBytes },
+		{
+			op: "source",
+			path,
+			agentsDir: workspaceRootsFor(basePath),
+			harness: job.harness,
+			expectedBytes: job.sourceSizeBytes,
+		},
 		signal,
 	);
 	if (source.links > 1) {
