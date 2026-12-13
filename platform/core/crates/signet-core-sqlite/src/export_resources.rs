@@ -279,7 +279,7 @@ impl Exports {
             .ok_or_else(|| {
                 Error::Invalid("Export cursor does not match admitted progress".into())
             })?;
-        let page = signet_core::executor::run_pinned_read(&mut resource.conn, |tx| {
+        let page = signet_core::executor::run_read(&mut resource.conn, |tx| {
             tx.with_maintenance_budget(
                 &MaintenanceBudget {
                     max_bytes: request.max_bytes,

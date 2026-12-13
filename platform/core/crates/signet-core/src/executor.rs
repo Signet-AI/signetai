@@ -318,30 +318,20 @@ impl Drop for ReadPolicy<'_> {
     }
 }
 
-pub fn run_pinned_read<R>(
-    conn: &mut dyn Connection,
-    f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
-) -> Result<R> {
-    if conn.is_autocommit()
-        || conn
-            .query("PRAGMA query_only", Params::None)?
-            .first("query_only")
-            .and_then(Value::as_i64)
-            != Some(1)
-    {
-        return Err(Error::Invalid(
-            "Pinned reads require an active query-only transaction".into(),
-        ));
-    }
-    f(&mut Tx { conn })
-}
-
 pub fn run_read<R>(
     conn: &mut dyn Connection,
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
     if !conn.is_autocommit() {
-        return Err(Error::Invalid("nested core transaction".into()));
+        if conn
+            .query("PRAGMA query_only", Params::None)?
+            .first("query_only")
+            .and_then(Value::as_i64)
+            != Some(1)
+        {
+            return Err(Error::Invalid("nested core transaction".into()));
+        }
+        return f(&mut Tx { conn });
     }
     let policy = conn.query("PRAGMA query_only", Params::None)?;
     let restore = match policy.first("query_only").and_then(Value::as_i64) {
