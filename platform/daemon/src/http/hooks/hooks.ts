@@ -351,8 +351,6 @@ export interface UserPromptSubmitRequest {
 	userPrompt?: string;
 	lastAssistantMessage?: string;
 	sessionKey?: string;
-	transcriptPath?: string;
-	transcript?: string;
 	runtimePath?: "plugin" | "legacy";
 	memory_feedback?: unknown;
 	context?: unknown;

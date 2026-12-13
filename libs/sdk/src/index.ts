@@ -811,6 +811,10 @@ export {
 	SignetTimeoutError,
 } from "./errors.js";
 export type {
+	PreCompactionRequest,
+	PreCompactionResponse,
+	CheckpointExtractRequest,
+	CheckpointExtractResponse,
 	AccountingCoverage,
 	AccountingCoverageTotals,
 	AccountingProvenance,

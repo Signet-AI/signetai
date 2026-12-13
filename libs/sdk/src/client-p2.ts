@@ -42,6 +42,9 @@ import type {
 	MemorySafetyResponse,
 	PinEntityResponse,
 	PreCompactionResponse,
+	PreCompactionRequest,
+	CheckpointExtractRequest,
+	CheckpointExtractResponse,
 	RepairActionResponse,
 	SessionEndResponse,
 	SessionStartResponse,
@@ -196,14 +199,13 @@ export class SignetClientP2 {
 	): Promise<HookRecallResponse> {
 		return this.hookRecall(opts, control);
 	}
-	async preCompaction(
-		opts: {
-			readonly sessionKey: string;
-			readonly context: string;
-			readonly project?: string;
-		},
+	async checkpointExtract(
+		opts: CheckpointExtractRequest,
 		control?: RequestControl,
-	): Promise<PreCompactionResponse> {
+	): Promise<CheckpointExtractResponse> {
+		return this.transport.post<CheckpointExtractResponse>("/api/hooks/session-checkpoint-extract", opts, control);
+	}
+	async preCompaction(opts: PreCompactionRequest, control?: RequestControl): Promise<PreCompactionResponse> {
 		return this.transport.post<PreCompactionResponse>("/api/hooks/pre-compaction", opts, control);
 	}
 	async compactionComplete(

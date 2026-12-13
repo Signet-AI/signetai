@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
 import { SignetClient } from "../index.js";
 import type { SdkRecallOptions } from "../types.js";
+import type { CheckpointExtractRequest, CheckpointExtractResponse, PreCompactionRequest } from "../index.js";
 
 interface RecordedRequest {
 	readonly method: string;
@@ -71,6 +72,26 @@ afterEach(() => {
 });
 
 describe("SignetClient", () => {
+	test("typed checkpoint and pre-compaction upload references preserve their capture receipt", async () => {
+		const { client } = mockDaemon(() => ({ transcriptCaptureJobId: "capture-job", skipped: true }));
+		const checkpoint: CheckpointExtractRequest = {
+			harness: "openclaw",
+			agentId: "agent-a",
+			sessionKey: "conversation",
+			transcriptUpload: { uploadId: "upload-id" },
+		};
+		const result: CheckpointExtractResponse = await client.checkpointExtract(checkpoint);
+		expect(result.transcriptCaptureJobId).toBe("capture-job");
+		expect(lastRequest()).toMatchObject({
+			method: "POST",
+			path: "/api/hooks/session-checkpoint-extract",
+			body: checkpoint,
+		});
+		const compaction: PreCompactionRequest = { ...checkpoint, sessionContext: "existing context" };
+		expect((await client.preCompaction(compaction)).transcriptCaptureJobId).toBe("capture-job");
+		expect(lastRequest()).toMatchObject({ method: "POST", path: "/api/hooks/pre-compaction", body: compaction });
+	});
+
 	test("high-level calls carry cancellation without serializing control into evidence", async () => {
 		const { client } = mockDaemon();
 		const controller = new AbortController();

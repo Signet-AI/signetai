@@ -725,8 +725,12 @@ accepted for capture, not that indexing has completed. Poll
 `GET /api/hooks/transcript-capture/:jobId` for completion. Existing
 `sessionContext` and compaction guidelines remain available while capture runs.
 Upload failures fail the hook visibly rather than replacing its evidence with
-an older stored transcript. The SDK logs the route, agent, session, and byte
-size when delivery fails, and retains durable deliveries for retry.
+an older stored transcript. The Node SDK logs the route, agent, session, and byte
+size when delivery fails. The Node SDK retains session-end, checkpoint, and
+pre-compaction deliveries in its durable outbox for retry. The Hermes Python
+connector retains session-end and checkpoint deliveries; its checkpoints use
+the same UTF-8 byte cap and turn-upload reference. Other HTTP clients must
+implement their own retry storage.
 
 **Response**
 
