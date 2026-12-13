@@ -70,7 +70,7 @@ pub fn inspect(tx: &mut Tx<'_>, request: &OfflineInspectRequest) -> Result<Offli
                         };
                         tx.query(
                             &format!(
-                                "SELECT COUNT(*) AS count FROM memories WHERE agent_id=?{deleted}"
+                                "SELECT COUNT(*) AS count FROM memories WHERE COALESCE(NULLIF(agent_id,''),'default')=?{deleted}"
                             ),
                             Params::Positional(&[agent.as_str().into()]),
                         )?
@@ -110,7 +110,7 @@ pub fn inspect(tx: &mut Tx<'_>, request: &OfflineInspectRequest) -> Result<Offli
             .map_err(|_| Error::Invalid("Invalid memory count".into()))?,
         )
     } else if request.include_memory_count {
-        Some(0)
+        return Err(Error::Invalid("memories table not found".into()));
     } else {
         None
     };
