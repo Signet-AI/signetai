@@ -99,6 +99,7 @@ test("malformed stored events are quarantined without blocking later claims", ()
 		["bad-time", "0000-invalid", "{}"],
 		["bad-json", "2020-01-01T00:00:00Z", "{"],
 		["bad-size", "2021-01-01T00:00:00Z", JSON.stringify({ text: "x".repeat(65536) })],
+		[null, "2022-01-01T00:00:00Z", "{}"],
 	])
 		db.query(
 			"INSERT INTO telemetry_events(id,event,timestamp,properties,source,created_at) VALUES(?,'command.invoked',?,?,'cli',?)",
@@ -115,6 +116,15 @@ test("malformed stored events are quarantined without blocking later claims", ()
 	);
 	finish("first", "sent");
 	assert.deepEqual(claim("second").events, []);
+	assert.equal(enqueue("retention", { maxPending: 1 }).pruned, 4);
+	assert.equal(
+		db.query("SELECT count(*) AS n FROM telemetry_events WHERE source='cli-invalid'").get<{ n: number }>()?.n,
+		0,
+	);
+	assert.deepEqual(
+		rows().map((row) => row.id),
+		["retention", "valid"],
+	);
 });
 
 test("an empty claim establishes an install and replays without adding events", () => {
