@@ -245,6 +245,10 @@ test("Dreaming and ACP pages preserve cutoff boundaries and unknown remote outco
 		"INSERT INTO dreaming_passes(id,agent_id,status,started_at) VALUES('a','agent-a','running','2026-12-12 11:59:59'),('b','agent-b','running','2026-12-12 12:00:00'),('c','agent-b','completed','2026-12-12 11:59:59')",
 	).run();
 	assert.equal(step(handle, "dreaming_passes", { cutoff, limit: 1000 }).affected, 1);
+	assert.equal(
+		db.prepare("SELECT completed_at FROM dreaming_passes WHERE id='a'").get()?.completed_at,
+		"2026-12-12 12:00:00",
+	);
 	assert.deepEqual(db.prepare("SELECT id,agent_id,status FROM dreaming_passes ORDER BY id").all(), [
 		{ id: "a", agent_id: "agent-a", status: "failed" },
 		{ id: "b", agent_id: "agent-b", status: "running" },

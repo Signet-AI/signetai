@@ -100,7 +100,7 @@ fn apply_row(tx: &mut Tx<'_>, request: &RecoveryStartupStepRequest, id: &str) ->
             Params::Positional(&[identity]),
         )?,
         RecoveryPhase::DreamingPasses => tx.execute(
-            "UPDATE dreaming_passes SET status='failed',completed_at=?,
+            "UPDATE dreaming_passes SET status='failed',completed_at=datetime(?),
              error='Orphaned by daemon restart (startup recovery)'
              WHERE id=? AND status='running' AND started_at IS NOT NULL
              AND julianday(started_at)<julianday(?)",
