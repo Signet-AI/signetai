@@ -49,7 +49,37 @@ pub fn inspect(tx: &mut Tx<'_>, request: &OfflineInspectRequest) -> Result<Offli
     let memory_count = if request.include_memory_count && has("memories") {
         let rows = match &request.scope {
             MaintenanceScope::WorkspaceBackup { .. } => {
-                tx.query("SELECT COUNT(*) AS count FROM memories", Params::None)?
+                if let Some(agent) = &request.diagnostic_agent_id {
+                    if agent.trim().is_empty() {
+                        return Err(Error::Invalid("Diagnostic agent required".into()));
+                    }
+                    let columns = tx.table_columns("memories")?;
+                    let has_column = |name: &str| {
+                        columns
+                            .rows
+                            .iter()
+                            .any(|r| r.get(1).and_then(Value::as_str) == Some(name))
+                    };
+                    if matches!(schema_kind, MaintenanceSchemaKind::Unified)
+                        && has_column("agent_id")
+                    {
+                        let deleted = if has_column("is_deleted") {
+                            " AND (is_deleted=0 OR is_deleted IS NULL)"
+                        } else {
+                            ""
+                        };
+                        tx.query(
+                            &format!(
+                                "SELECT COUNT(*) AS count FROM memories WHERE agent_id=?{deleted}"
+                            ),
+                            Params::Positional(&[agent.as_str().into()]),
+                        )?
+                    } else {
+                        tx.query("SELECT COUNT(*) AS count FROM memories", Params::None)?
+                    }
+                } else {
+                    tx.query("SELECT COUNT(*) AS count FROM memories", Params::None)?
+                }
             }
             MaintenanceScope::Agent {
                 agent_id,

@@ -113,10 +113,15 @@ pub fn import_bundle(
             result.memories_skipped += 1;
             continue;
         }
-        let compartment = tx.offline_compartment(
-            agent_id,
-            &memory.id,
-            memory.source_id.as_deref(),
+        let compartment = tx.portable_compartment(
+            &crate::compartments::CompartmentWriteScope {
+                agent_id,
+                memory_id: Some(&memory.id),
+                source_id: memory.source_id.as_deref(),
+                session_key: memory.session_key.as_deref(),
+                parent_compartment: None,
+                principal_user_id: None,
+            },
             &request.now,
         )?;
         if memory.compartment_id.is_some() && memory.compartment_id != compartment {
@@ -160,6 +165,9 @@ pub fn import_bundle(
             ));
         }
         let compartment = tx.offline_compartment(agent_id, "", None, &request.now)?;
+        if entity.compartment_id.is_some() && entity.compartment_id != compartment {
+            return Err(Error::ClassifiedDestination);
+        }
         let values = [
             entity.id.as_str().into(),
             entity.name.as_str().into(),
@@ -348,15 +356,6 @@ fn export_access(alias: &str, entity: bool) -> Result<String> {
     ))
 }
 
-pub fn export_page(
-    _tx: &mut Tx<'_>,
-    _request: &OfflineExportPageRequest,
-) -> Result<OfflineExportPageResponse> {
-    Err(Error::Invalid(
-        "RESTART_REQUIRED: export snapshot must be resolved by the native resource owner".into(),
-    ))
-}
-
 pub fn export_snapshot_page(
     tx: &mut Tx<'_>,
     request: &OfflineExportPageRequest,
@@ -429,7 +428,7 @@ pub fn export_snapshot_page(
                 }
             ),
             1 => format!(
-                "SELECT e.id,e.name,e.canonical_name,e.entity_type,e.description,e.mentions,e.agent_id,e.created_at,e.updated_at FROM entities e WHERE e.id>?1{entity_filter} ORDER BY e.id LIMIT 1"
+                "SELECT e.id,e.name,e.canonical_name,e.entity_type,e.description,e.mentions,e.agent_id,e.compartment_id,e.created_at,e.updated_at FROM entities e WHERE e.id>?1{entity_filter} ORDER BY e.id LIMIT 1"
             ),
             _ => {
                 let scoped = match &request.scope {
@@ -450,7 +449,7 @@ pub fn export_snapshot_page(
                 "id,content,type,category,confidence,source_type,source_id,tags,importance,pinned,who,project,agent_id,scope,author_user_id,visibility,compartment_id,created_at,updated_at"
             }
             1 => {
-                "id,name,canonical_name,entity_type,description,mentions,agent_id,created_at,updated_at"
+                "id,name,canonical_name,entity_type,description,mentions,agent_id,compartment_id,created_at,updated_at"
             }
             _ => {
                 "id,source_entity_id,target_entity_id,relation_type,strength,mentions,confidence,metadata,created_at"
@@ -463,27 +462,13 @@ pub fn export_snapshot_page(
         if phase == 0 && request.include_embeddings {
             lengths.push("COALESCE(length(embedding),0)".into());
         }
-        let compartment = if phase == 1 {
-            ", (SELECT compartment_id FROM entities WHERE id=portable_row.id) AS entity_compartment"
-        } else {
-            ""
-        };
         let metadata = tx.query(
             &format!(
-                "SELECT {} AS row_bytes{compartment} FROM ({sql}) portable_row",
+                "SELECT {} AS row_bytes FROM ({sql}) portable_row",
                 lengths.join("+")
             ),
             Params::Positional(&args),
         )?;
-        if metadata
-            .first("entity_compartment")
-            .and_then(Value::as_i64)
-            .is_some()
-        {
-            return Err(Error::Invalid(
-                "Classified entity export requires portable compartment provenance".into(),
-            ));
-        }
         if metadata
             .first("row_bytes")
             .and_then(Value::as_i64)

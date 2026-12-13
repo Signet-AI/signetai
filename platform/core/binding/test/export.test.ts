@@ -1,7 +1,7 @@
 import { open as openCore, maintenanceCall, type CoreHandle, type MaintenanceClient } from "../index.ts";
 
 import type { Connection as Database } from "../index.ts";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,8 +23,14 @@ function importBundle(
 	return applyBundle(client(db), ...args);
 }
 
+const fixtures: Array<{ readonly root: string; readonly handle: CoreHandle }> = [];
+afterEach(() => {
+	for (const fixture of fixtures.splice(0)) { fixture.handle.close(); rmSync(fixture.root, { recursive: true, force: true }); }
+});
 function open(): Database {
-	const handle = openCore(":memory:", { now: "2026-12-12T00:00:00.000Z", networkFilesystem: false });
+	const root = mkdtempSync(join(tmpdir(), "portable-workspace-"));
+	const handle = openCore(join(root, "signet.db"), { now: "2026-12-12T00:00:00.000Z", networkFilesystem: false });
+	fixtures.push({ root, handle });
 	const db = handle.connection();
 	owners.set(db, handle);
 	return db;

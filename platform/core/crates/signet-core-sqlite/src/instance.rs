@@ -58,6 +58,7 @@ pub struct Instance {
     network_filesystem: bool,
     readonly: bool,
     repair: bool,
+    exports: crate::export_resources::Exports,
 }
 
 pub fn latest_version() -> u32 {
@@ -91,7 +92,14 @@ impl Instance {
         } else {
             signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
         };
+        let exports = crate::export_resources::Exports::new(
+            path,
+            &mut conn,
+            options.lock != Some(Lock::External)
+                && (!options.readonly || options.require_workspace_lock),
+        )?;
         Ok(Self {
+            exports,
             conn: signet_core::compartment_cache::CompartmentConnection::new(conn),
             epoch,
             checked: false,
@@ -178,7 +186,7 @@ impl Instance {
                     .saturating_add(request.bundle.relations.len())
                     > MAX_BUNDLE_RECORDS
                 {
-                    return Err(signet_core::Error::Invalid(
+                    return Err(signet_core::Error::LimitExceeded(
                         "Bundle exceeds record cap".into(),
                     ));
                 }
@@ -214,7 +222,7 @@ impl Instance {
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
                 if request.text.len() > MAX_LOG_CHUNK_BYTES {
-                    return Err(signet_core::Error::Invalid(
+                    return Err(signet_core::Error::LimitExceeded(
                         "Log chunk exceeds byte cap".into(),
                     ));
                 }
@@ -251,12 +259,8 @@ impl Instance {
                         "Export page exceeds native caps".into(),
                     ));
                 }
-                serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| {
-                    tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-                        signet_core::offline_portable::export_page(tx, &request)
-                    })
-                })?)
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                serde_json::to_value(self.exports.page(&request)?)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "offline.exportOpen" => {
                 let request: OfflineExportOpenRequest = serde_json::from_value(payload)
@@ -268,14 +272,8 @@ impl Instance {
                 }
                 request.scope.validate()?;
                 request.budget.validate()?;
-                serde_json::to_value(
-                    self.conn
-                        .inner_mut()
-                        .with_maintenance_budget(&request.budget, |_| {
-                            signet_core::maintenance_contract::export_open(&request)
-                        })?,
-                )
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                serde_json::to_value(self.exports.open(self.conn.inner_mut(), &request)?)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "offline.exportClose" => {
                 let request: OfflineExportCloseRequest = serde_json::from_value(payload)
@@ -286,14 +284,8 @@ impl Instance {
                     ));
                 }
                 request.scope.validate()?;
-                serde_json::to_value(
-                    self.conn
-                        .inner_mut()
-                        .with_maintenance_budget(&MaintenanceBudget::default(), |_| {
-                            signet_core::maintenance_contract::export_close(&request)
-                        })?,
-                )
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                serde_json::to_value(self.exports.close(&request)?)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "index.admissionRepairStep" => {
                 let request: IndexAdmissionRepairStepRequest = serde_json::from_value(payload)

@@ -87,6 +87,8 @@ export function hasPendingMigrations(connection: Connection): boolean {
 }
 
 function wirePayload(value: unknown): unknown {
+	if (typeof value === "number" && Number.isSafeInteger(value) && (value > 0xffff_ffff || value < -0x8000_0000))
+		return BigInt(value);
 	if (Array.isArray(value)) return value.map(wirePayload);
 	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
 		return value;

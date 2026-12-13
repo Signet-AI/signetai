@@ -267,6 +267,12 @@
         "requestId": {
           "type": "string"
         },
+        "resolveActiveStore": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "scope": {
           "$ref": "#/components/schemas/MaintenanceScope"
         },
@@ -1323,11 +1329,21 @@
         "budget": {
           "$ref": "#/components/schemas/MaintenanceBudget"
         },
+        "freeBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now": {
+          "type": "string"
+        },
         "scope": {
           "$ref": "#/components/schemas/MaintenanceScope"
         }
       },
       "required": [
+        "now",
+        "freeBytes",
         "scope",
         "budget"
       ],
@@ -1565,6 +1581,12 @@
     "OfflineInspectRequest": {
       "additionalProperties": false,
       "properties": {
+        "diagnosticAgentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "includeMemoryCount": {
           "type": "boolean"
         },
@@ -1674,6 +1696,9 @@
         "projection": {
           "$ref": "#/components/schemas/MaintenanceProjection"
         },
+        "store": {
+          "$ref": "#/components/schemas/MaintenanceVectorStore"
+        },
         "unresolved": {
           "format": "uint64",
           "minimum": 0,
@@ -1684,6 +1709,7 @@
         "partitioned",
         "count",
         "projection",
+        "store",
         "unresolved"
       ],
       "title": "OfflineVectorInspectResponse",
@@ -1742,6 +1768,13 @@
         "canonical_name": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "compartment_id": {
+          "format": "int64",
+          "type": [
+            "integer",
             "null"
           ]
         },

@@ -124,6 +124,18 @@ impl Tx<'_> {
         crate::shard_ops::vector_state(self, projection)
     }
 
+    pub(crate) fn portable_compartment(
+        &mut self,
+        scope: &crate::compartments::CompartmentWriteScope<'_>,
+        now: &str,
+    ) -> Result<Option<i64>> {
+        crate::compartments::compartment_for_write(self.conn, scope, now)
+    }
+
+    pub(crate) fn prepare_vector_writer(&mut self, base: &str, store: &str) -> Result<bool> {
+        crate::compartments::prepare_vector_admission_writer(self.conn, base, store, true)
+    }
+
     pub(crate) fn prepare_fts_writer(&mut self) -> Result<()> {
         fts_writer::prepare(self)
     }

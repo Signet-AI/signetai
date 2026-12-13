@@ -216,6 +216,8 @@ pub struct PortableMemory {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub compartment_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub r#type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
@@ -256,6 +258,9 @@ pub struct PortableMemory {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PortableEntity {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub compartment_id: Option<i64>,
     pub id: String,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -371,6 +376,9 @@ pub struct IntegrityCheckpoint {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfflineInspectRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub diagnostic_agent_id: Option<String>,
     pub scope: MaintenanceScope,
     pub include_memory_count: bool,
 }
@@ -405,6 +413,7 @@ pub struct OfflineVectorInspectResponse {
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub dimensions: Option<u32>,
     pub projection: MaintenanceProjection,
+    pub store: MaintenanceVectorStore,
     pub unresolved: u64,
 }
 
@@ -486,6 +495,8 @@ pub struct OfflineExportPageResponse {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfflineExportOpenRequest {
+    pub now: String,
+    pub free_bytes: u64,
     pub scope: MaintenanceScope,
     pub budget: MaintenanceBudget,
 }
@@ -518,6 +529,9 @@ pub struct OfflineExportCloseResponse {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IndexAdmissionRepairStepRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub resolve_active_store: Option<bool>,
     pub request_id: String,
     pub now: String,
     pub scope: MaintenanceScope,
@@ -933,16 +947,4 @@ impl MaintenanceScope {
             )),
         }
     }
-}
-
-pub fn export_open(
-    _request: &OfflineExportOpenRequest,
-) -> crate::Result<OfflineExportOpenResponse> {
-    Err(crate::Error::Unsupported("offline.exportOpen".into()))
-}
-
-pub fn export_close(
-    _request: &OfflineExportCloseRequest,
-) -> crate::Result<OfflineExportCloseResponse> {
-    Err(crate::Error::Unsupported("offline.exportClose".into()))
 }

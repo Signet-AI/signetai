@@ -29,6 +29,10 @@ pub enum Error {
     ClassifiedDestination,
     #[error("targetVersion is supported only by migrate")]
     TargetVersion,
+    #[error("Export snapshot expired")]
+    SnapshotExpired,
+    #[error("RESTART_REQUIRED: export snapshot unavailable after owner restart")]
+    RestartRequired,
     #[error("Core operation deadline exceeded")]
     Deadline,
     #[error("{0}")]

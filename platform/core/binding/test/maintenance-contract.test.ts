@@ -56,7 +56,7 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 				principal,
 				agentId: "agent-a",
 				authorUserId: "author-a",
-				file: "log.md",
+				file: "2026-12-12.md",
 				date: "2026-12-12",
 				text: "evidence",
 				sourceHash: "a".repeat(64),
@@ -67,7 +67,7 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 			op: "offline.exportPage",
 			payload: { scope, snapshotId: "snapshot-token", maxRows: 1000, maxBytes: 1048576, includeEmbeddings: false },
 		},
-		{ op: "offline.exportOpen", payload: { scope, budget } },
+		{ op: "offline.exportOpen", payload: { scope, now, freeBytes: 10_000_000_000, budget: { ...budget, maxBytes: 1073741824 } } },
 		{ op: "offline.exportClose", payload: { scope, snapshotId: "snapshot-token" } },
 		{
 			op: "index.admissionRepairStep",
@@ -121,12 +121,12 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 			},
 		},
 		{ op: "telemetry.cliFinish", payload: { ...mutation, principal, token: "claim-a", outcome: "release" } },
-		{ op: "storage.snapshot", payload: { principal, destination: join(root, "snapshot.db"), now, budget } },
+		{ op: "storage.snapshot", payload: { principal, destination: join(root, "snapshot.db"), now, budget: { ...budget, maxBytes: 1073741824 } } },
 	];
 }
 
 describe("frozen maintenance contract", () => {
-	test("implemented domains commit receipts while pending domains remain unsupported", () => {
+	test("implemented domains preserve receipts and resource admission", () => {
 		const handle = host(workspace());
 		const registered = handle.call<readonly { readonly name: string; readonly mutating: boolean }[]>("operations", {});
 		let committed = 0;
@@ -137,10 +137,13 @@ describe("frozen maintenance contract", () => {
 			const payload = mutating ? { ...command.payload, requestId } : command.payload;
 			if (command.op === "integrity.telemetryRepair") {
 				assert.throws(() => handle.call(command.op, payload, mutating ? requestId : undefined), /schema conflict/);
+			} else if (command.op === "offline.exportPage" || command.op === "offline.exportClose") {
+				assert.throws(() => handle.call(command.op, payload), { code: "RESTART_REQUIRED" });
 			} else if (
 				command.op.startsWith("integrity.") ||
 				command.op.startsWith("recovery.") ||
-				command.op.startsWith("telemetry.")
+				command.op.startsWith("telemetry.") ||
+                command.op.startsWith("offline.") || command.op.startsWith("index.") || command.op === "storage.snapshot"
 			) {
 				const result = handle.call(command.op, payload, mutating ? requestId : undefined);
 				assert.ok(result !== undefined, command.op);
@@ -208,11 +211,12 @@ describe("frozen maintenance contract", () => {
 					scope: { kind: "agent", agentId: "agent-a", visibility: "private", principal: agent },
 					includeMemoryCount: true,
 				}),
-			{ code: "UNSUPPORTED" },
+			{ code: "INVALID_REQUEST" },
 		);
 		assert.throws(
 			() =>
 				maintenanceCall(handle, "offline.exportOpen", {
+					now, freeBytes: 10_000_000_000,
 					scope,
 					budget: { ...budget, maxRows: MAINTENANCE_CAPS.maxBudgetRows + 1 },
 				}),

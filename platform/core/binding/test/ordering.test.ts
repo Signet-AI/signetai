@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { open } from "@signet/core-binding";
+import { open, coreOperationMutates } from "@signet/core-binding";
 
 const directories: string[] = [];
 const handles: ReturnType<typeof open>[] = [];
@@ -436,6 +436,9 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		"compartments.prepare_fts_admission_writer": () => ({}),
 		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
 	};
+	for (const operation of operations) {
+		assert.equal(coreOperationMutates(operation.name), operation.mutating, operation.name);
+	}
 	const mutations = operations.filter((operation) => operation.mutating);
 	assert.ok(mutations.length > 0);
 	for (const [index, operation] of mutations.entries()) {

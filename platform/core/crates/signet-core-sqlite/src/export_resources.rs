@@ -1,0 +1,272 @@
+use crate::{Sqlite, snapshot};
+use sha2::{Digest, Sha256};
+use signet_core::{Connection, Error, Params, Result, Value, maintenance_contract::*};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+struct Resource {
+    scope: String,
+    principal: String,
+    created: Instant,
+    path: PathBuf,
+    bytes: u64,
+    conn: Sqlite,
+}
+
+impl Resource {
+    fn remove(self) -> Result<()> {
+        let path = self.path.clone();
+        drop(self);
+        std::fs::remove_file(path).map_err(|e| Error::Invalid(e.to_string()))
+    }
+}
+
+pub struct Exports {
+    root: PathBuf,
+    secret: String,
+    resources: HashMap<String, Resource>,
+}
+
+fn identity(scope: &MaintenanceScope) -> Result<(String, String)> {
+    scope.validate()?;
+    let principal = match scope {
+        MaintenanceScope::WorkspaceBackup { principal }
+        | MaintenanceScope::Agent { principal, .. } => principal,
+    };
+    principal.require_workspace()?;
+    Ok((
+        serde_json::to_string(scope).map_err(|e| Error::Invalid(e.to_string()))?,
+        serde_json::to_string(principal).map_err(|e| Error::Invalid(e.to_string()))?,
+    ))
+}
+
+fn random(conn: &mut Sqlite) -> Result<String> {
+    conn.query("SELECT lower(hex(randomblob(32))) AS token", Params::None)?
+        .first("token")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Invalid("Export resource entropy unavailable".into()))
+}
+
+impl Exports {
+    pub fn new(path: &str, conn: &mut Sqlite, cleanup: bool) -> Result<Self> {
+        let root = if path == ":memory:" {
+            PathBuf::new()
+        } else {
+            Path::new(path)
+                .canonicalize()
+                .map_err(|e| Error::Invalid(e.to_string()))?
+                .with_extension("core-exports")
+        };
+        if cleanup && root.exists() {
+            Self::validate_root(&root)?;
+            for entry in std::fs::read_dir(&root).map_err(|e| Error::Invalid(e.to_string()))? {
+                let entry = entry.map_err(|e| Error::Invalid(e.to_string()))?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("export-")
+                    && name.ends_with(".db")
+                    && name.len() == 74
+                    && name[7..71].bytes().all(|v| v.is_ascii_hexdigit())
+                    && entry
+                        .file_type()
+                        .map_err(|e| Error::Invalid(e.to_string()))?
+                        .is_file()
+                {
+                    std::fs::remove_file(entry.path())
+                        .map_err(|e| Error::Invalid(e.to_string()))?;
+                }
+            }
+        }
+        Ok(Self {
+            root,
+            secret: random(conn)?,
+            resources: HashMap::new(),
+        })
+    }
+
+    fn validate_root(root: &Path) -> Result<()> {
+        let metadata =
+            std::fs::symlink_metadata(root).map_err(|e| Error::Invalid(e.to_string()))?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(Error::Invalid(
+                "Export scratch must be an owned directory".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn prefix(&self, scope: &str) -> String {
+        format!("{:x}", Sha256::digest(format!("{}:{scope}", self.secret)))
+    }
+
+    fn validate_token(&self, scope: &str, token: &str) -> Result<()> {
+        if token.len() != 129 || !token.starts_with(&format!("{}:", self.prefix(scope))) {
+            return Err(Error::RestartRequired);
+        }
+        Ok(())
+    }
+
+    fn expire(&mut self) -> Result<()> {
+        let tokens: Vec<_> = self
+            .resources
+            .iter()
+            .filter(|(_, r)| r.created.elapsed() >= Duration::from_secs(300))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for token in tokens {
+            if let Some(resource) = self.resources.remove(&token) {
+                resource.remove()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn open(
+        &mut self,
+        source: &mut Sqlite,
+        request: &OfflineExportOpenRequest,
+    ) -> Result<OfflineExportOpenResponse> {
+        if self.root.as_os_str().is_empty() {
+            return Err(Error::Invalid(
+                "Export snapshots require a file-backed workspace".into(),
+            ));
+        }
+        let (scope, principal) = identity(&request.scope)?;
+        request.budget.validate()?;
+        let now = time::OffsetDateTime::parse(
+            &request.now,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+        self.expire()?;
+        if self.resources.len() >= 64 || self.resources.values().any(|r| r.principal == principal) {
+            return Err(Error::LimitExceeded(
+                "An export is already open for this principal or the resource limit was reached"
+                    .into(),
+            ));
+        }
+        let metric = source.query(
+            "SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()",
+            Params::None,
+        )?;
+        let bytes = metric
+            .first("bytes")
+            .and_then(Value::as_i64)
+            .and_then(|v| u64::try_from(v).ok())
+            .ok_or_else(|| Error::Invalid("Export size unavailable".into()))?;
+        let allocated = self.resources.values().map(|r| r.bytes).sum::<u64>();
+        if allocated.saturating_add(bytes) > 1024 * 1024 * 1024
+            || bytes.saturating_add(16 * 1024 * 1024) > request.free_bytes
+            || bytes > request.budget.max_bytes
+        {
+            return Err(Error::LimitExceeded(
+                "Export temporary-byte or free-space admission failed".into(),
+            ));
+        }
+        if !self.root.exists() {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(&self.root)
+                .map_err(|e| Error::Invalid(e.to_string()))?;
+        }
+        Self::validate_root(&self.root)?;
+        let nonce = random(source)?;
+        let path = self.root.join(format!("export-{nonce}.db"));
+        let receipt = snapshot::snapshot(
+            source,
+            &StorageSnapshotRequest {
+                principal: match &request.scope {
+                    MaintenanceScope::WorkspaceBackup { principal }
+                    | MaintenanceScope::Agent { principal, .. } => principal.clone(),
+                },
+                destination: path.to_string_lossy().into_owned(),
+                now: request.now.clone(),
+                budget: request.budget.clone(),
+            },
+        )?;
+        let opened = Sqlite::open(&receipt.snapshot_path, true, false, false, false);
+        let conn = match opened {
+            Ok(conn) => conn,
+            Err(error) => {
+                std::fs::remove_file(&path).map_err(|e| Error::Invalid(e.to_string()))?;
+                return Err(error);
+            }
+        };
+        let token = format!("{}:{nonce}", self.prefix(&scope));
+        self.resources.insert(
+            token.clone(),
+            Resource {
+                scope,
+                principal,
+                created: Instant::now(),
+                path,
+                bytes,
+                conn,
+            },
+        );
+        Ok(OfflineExportOpenResponse {
+            snapshot_id: token,
+            schema_version: receipt.schema_version,
+            expires_at: (now + time::Duration::minutes(5))
+                .format(&time::format_description::well_known::Rfc3339)
+                .map_err(|e| Error::Invalid(e.to_string()))?,
+        })
+    }
+
+    pub fn page(
+        &mut self,
+        request: &OfflineExportPageRequest,
+    ) -> Result<OfflineExportPageResponse> {
+        let (scope, _) = identity(&request.scope)?;
+        self.validate_token(&scope, &request.snapshot_id)?;
+        if self
+            .resources
+            .get(&request.snapshot_id)
+            .is_some_and(|r| r.created.elapsed() >= Duration::from_secs(300))
+        {
+            if let Some(resource) = self.resources.remove(&request.snapshot_id) {
+                resource.remove()?;
+            }
+            return Err(Error::SnapshotExpired);
+        }
+        let resource = self
+            .resources
+            .get_mut(&request.snapshot_id)
+            .ok_or(Error::SnapshotExpired)?;
+        if scope != resource.scope {
+            return Err(Error::Invalid("Export scope changed".into()));
+        }
+        signet_core::executor::run_read(&mut resource.conn, |tx| {
+            tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                signet_core::offline_portable::export_snapshot_page(tx, request)
+            })
+        })
+    }
+
+    pub fn close(
+        &mut self,
+        request: &OfflineExportCloseRequest,
+    ) -> Result<OfflineExportCloseResponse> {
+        let (scope, _) = identity(&request.scope)?;
+        self.validate_token(&scope, &request.snapshot_id)?;
+        if let Some(resource) = self.resources.remove(&request.snapshot_id) {
+            resource.remove()?;
+        }
+        Ok(OfflineExportCloseResponse { closed: true })
+    }
+}
+
+impl Drop for Exports {
+    fn drop(&mut self) {
+        for (_, resource) in self.resources.drain() {
+            let _ = resource.remove();
+        }
+    }
+}

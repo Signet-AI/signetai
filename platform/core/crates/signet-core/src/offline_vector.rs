@@ -385,7 +385,19 @@ fn repair_step(
     request: &IndexAdmissionRepairStepRequest,
 ) -> Result<IndexAdmissionRepairStepResponse> {
     let base = projection_name(&request.projection);
-    let store = store_name(&request.store);
+    let store = if request.resolve_active_store == Some(true) {
+        let (projection, store) = active(tx)?;
+        if projection_name(&projection) == base {
+            store_name(&store)
+        } else {
+            match store {
+                MaintenanceVectorStore::Embeddings => "embeddings_staging",
+                MaintenanceVectorStore::EmbeddingsStaging => "embeddings",
+            }
+        }
+    } else {
+        store_name(&request.store)
+    };
     if !exists(tx, "vector_shard_repairs")? || !exists(tx, store)? {
         return Ok(IndexAdmissionRepairStepResponse {
             phase: VectorRepairPhase::Unavailable,
