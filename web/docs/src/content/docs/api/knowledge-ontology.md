@@ -1192,11 +1192,12 @@ prefix. Replace any `attention:$<index>` reference to a committed flag with
 `attention:<uuid>`, using that flag item's `result.attentionId`, and subtract
 `retryFrom` from references to flags that are retried.
 
-**Provenance by operation.** Content operations (claims, entities, links)
-need exact-quote evidence from a canonical episodic source. Archives and
-entity merges need hygiene attention provenance (`attention:$<index>` or
-`attention:<uuid>`). This route drops each operation's `provenance` field, so
-archives and entity merges sent here fail validation with `400`
+**Provenance by operation.** Content operations (claims, entities, entity
+aliases including `archive_entity_alias`, links) need exact-quote evidence
+from a canonical episodic source. Other archives and entity merges need
+hygiene attention provenance (`attention:$<index>` or `attention:<uuid>`).
+This route drops each operation's `provenance` field, so those archives and
+entity merges sent here fail validation with `400`
 ([#2455](https://github.com/Signet-AI/signetai/issues/2455)). `merge_aspects` and `rename_aspect` need only a
 `reason`; a `merge_aspects` that cites a hygiene flag also resolves it. An
 entity holds at most `memory.pipelineV2.traversal.maxWriteAspectsPerEntity`

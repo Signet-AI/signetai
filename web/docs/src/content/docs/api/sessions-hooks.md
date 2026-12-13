@@ -91,7 +91,8 @@ Continuity memories, and context for the harness system prompt.
 
 `claimOnly: true` is for recovering an already-running harness session after
 a daemon restart. It requires a runtime path (`400` otherwise) and a
-`sessionKey`, renews the claim, and returns only `{ "sessionKnown": true }`.
+`sessionKey`, renews the claim, and returns only `{ "sessionKnown": true }`
+(a bypassed session gets the `bypassed` response instead).
 Without `sessionKey` it returns the same body but claims nothing
 ([#2453](https://github.com/Signet-AI/signetai/issues/2453)). Do not inject startup
 memory into an existing conversation: its original context is already in the
@@ -761,8 +762,9 @@ daemon then writes a continuity checkpoint and resets the live continuity
 window. When `memory.pipelineV2.enabled` and `shadowMode` are both `false`,
 nothing is written.
 
-The response is always `{ "skipped": true }`, so it does not confirm that
-anything was saved. No extraction job is created.
+The response always includes `skipped: true` (see
+[Common rules](#common-rules) for the duplicate-path fields), so it does not
+confirm that anything was saved. No extraction job is created.
 Checkpoints reach Dreaming only after the transcript is completed by a session
 end.
 
@@ -1501,7 +1503,8 @@ Otherwise `{ "wake": false, "reason": "timeout" }`, where `reason` is:
 - `timeout`: no message arrived within `waitMs`.
 - `superseded`: a newer request for the same session replaced this one.
 - `rate_limited`: the session was woken 30 times in the past hour, or the
-  daemon's waiter capacity is full. `retryAfterMs` says when to retry.
+  daemon's waiter or wake-history capacity is full. `retryAfterMs` says when
+  to retry.
   Messages still arrive through normal hooks.
 - `aborted`: the client disconnected while waiting. Claimed messages are
   released when possible; otherwise they arrive through normal hooks.
@@ -1604,7 +1607,7 @@ Starts a thread with its first post.
 set. `scope=all` returns `400`: posts need an agent identity. `tags` is an
 array or a comma-separated string. `fromMessageId` promotes a cross-agent
 message the caller can read: its content is the default body and its first
-line (up to 120 characters) the default title.
+nonblank line, trimmed (up to 120 characters), the default title.
 
 **Response:** `201 { "thread": <thread>, "post": <post>, "projection":
 "projected" }`. `projection` is `pending` when the post has not yet been

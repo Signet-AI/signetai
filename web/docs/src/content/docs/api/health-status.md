@@ -178,7 +178,7 @@ startup the bootstrap body is returned instead (see the table above).
 
 A daemon that is live but not ready may be starting, migrating, or blocked by
 a failed gate. Do not start a second daemon; poll `GET /health/ready` and act
-on `reasons` that persist.
+on a `status`, `dbOwner.migration`, or `reasons` that stops changing.
 
 ### GET /health/ready
 
@@ -406,7 +406,7 @@ In organization mode returns `403` with `reason: "org_policy"`.
 | `dryRun` | boolean | Default `true`. Only `false` applies changes. |
 | `ids` | string[] | Limit to these job IDs. |
 | `tables` | string[] | `memory` and/or `capture`; default `memory`. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
-| `olderThanMs` | number > 0 | Only rows created more than this long ago. Default 30 days for `cancel`. `prune` ignores it and uses `retentionMs`. For captures, compared with the quarantine time. |
+| `olderThanMs` | number > 0 | Only rows created more than this long ago. Default 30 days for `cancel`. `prune` ignores it and uses `retentionMs`. For captures, compared with the capture's last update time. |
 | `errorPattern` | string | Substring match on the job error. |
 | `retentionMs` | number > 0 | `prune` age window; default 90 days. |
 | `maxBatch` | number > 0 | Rows to touch: default 50 for `requeue`; default and maximum 1,000 for `cancel` and `prune`. |
