@@ -32,7 +32,7 @@ const attributes = await client.getAspectAttributes("entity-id", "aspect-id", {
 | `getTraversalStatus()` | `GET /api/knowledge/traversal/status` | none |
 | `getConstellation()` | `GET /api/knowledge/constellation` | none |
 
-`listKnowledgeEntities` and `getPinnedEntities` return `{ items, limit, offset }`.
+`listKnowledgeEntities` returns `{ items, limit, offset }`. `getPinnedEntities` is typed with the same shape, but the daemon returns an array of `{ id, name, pinnedAt }` ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
 
 Some options are sent under names the daemon does not read, so they have no effect ([#2458](https://github.com/Signet-AI/signetai/issues/2458)):
 
@@ -75,7 +75,7 @@ The query-string methods convert their camelCase options to snake_case parameter
 - `type` is `assist_request`, `decision_update`, `info`, or `question`. `content` is limited to 65,536 characters.
 - With `via: "local"` (the default), set `toAgentId`, `toSessionKey`, or `broadcast: true`.
 - With `via: "acp"`, set `acp.baseUrl` and `acp.targetAgentName`; `acp.timeoutMs` and `acp.metadata` are optional.
-- The sender is taken from the caller's credential and session headers. The SDK has no field for it.
+- The SDK has no sender fields. The daemon resolves the sender agent from the caller's credential; no sender session is recorded.
 - The result is `{ message }`.
 
 `retryAgentMessage` resends an ACP message whose delivery outcome is unknown. The daemon returns HTTP 409 when a delivery is already in progress, the retry limit is reached, or the message is not in that state.

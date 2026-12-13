@@ -109,13 +109,13 @@ Credential precedence, first match wins:
 4. The registry entry's `keyFile`, only when the entry's URL has the same origin as the resolved URL.
 5. The stored login for the resolved origin.
 
-`SIGNET_API_KEY` and `SIGNET_API_KEY_FILE` are used only when neither `flagUrl` nor `SIGNET_DAEMON_URL` is set, or when `SIGNET_DAEMON_URL` has the same origin as the resolved URL. So an environment key is not sent to a `flagUrl` on another origin, or to a registry URL when `SIGNET_DAEMON_URL` names another origin.
+`SIGNET_API_KEY` and `SIGNET_API_KEY_FILE` are used only when neither `flagUrl` nor `SIGNET_DAEMON_URL` is set, or when `SIGNET_DAEMON_URL` has the same origin as the resolved URL.
 
 `resolveTarget` throws `TypeError` when `flagUrl` or `flagKey` is an empty string. For a non-loopback `http:` URL it prints one warning to stderr per process, because the credential travels in clear text. A key file is read once during resolution, so a missing or insecure file fails here instead of on the first request. Environment variables are listed in [Environment variables](/configuration/environment/).
 
 ## Login storage and refresh
 
-Credential files live under the configuration directory: `~/.config/signet` on macOS and Linux, `%APPDATA%\signet` on Windows. On POSIX the SDK creates files with mode 0600 and directories with mode 0700, and refuses to read a credential file that has any other mode or another owner. On Windows it refuses a credential file whose ACL is not private.
+Credential files live under the configuration directory: `~/.config/signet` on macOS and Linux, `%APPDATA%\signet` on Windows.
 
 ### Connector registry and key files
 
@@ -143,7 +143,6 @@ Refresh behavior:
 - `NodeTransport` refreshes once when a request returns 401 with reason `expired`, then repeats the request once.
 - Refresh runs under a file lock per origin, so concurrent processes do not refresh the same login twice.
 - An expired refresh token rejects with `SignetUnauthorizedError` (`expired`) without calling the daemon.
-- A refresh rejected with reason `revoked`, `refresh_reuse`, or `user_deactivated` marks the login dead. Later `load()` calls reject with `SignetUnauthorizedError` and that reason until `save()` stores a new login.
 - Network, timeout, and server errors from the refresh call reject with their own error types, not with a 401.
 - If the daemon issued a new pair but the SDK could not store it, the call rejects with `SignetCredentialError` and `reason: "refresh_in_doubt"`. The same `LoginStore` instance keeps the new pair in memory and tries to store it again on the next call before it refreshes again.
 
@@ -176,7 +175,7 @@ Delivery applies to `POST /api/hooks/session-end` and to any extra paths in `del
 3. Sends the request. On success it removes the entry and then flushes older entries.
 4. On failure the original call still rejects. Whether the entry stays queued depends on the response (see the rules below).
 
-A delivery call rejects with `TypeError` if it has query parameters, or per-call headers other than `Idempotency-Key` and the scope headers `x-signet-agent-id`, `x-signet-session-key`, `x-signet-session-id`, `x-signet-runtime-path`, and `x-signet-harness`. Put scope in the JSON body. Replay sends the recorded body and scope headers with the current credential, to the same origin only.
+A delivery call rejects with `TypeError` if it has query parameters, or per-call headers other than `Idempotency-Key` and the scope headers `x-signet-agent-id`, `x-signet-session-key`, `x-signet-session-id`, `x-signet-runtime-path`, and `x-signet-harness`. Put scope in the JSON body. Replay sends the recorded body and scope headers with the current credential.
 
 Transcripts on a remote target (`target.remote` is `true`):
 
@@ -189,7 +188,7 @@ On a loopback target the path is sent as is. If the daemon replies that it needs
 
 ### Outbox rules
 
-Each origin and harness pair has its own outbox, `outbox/<origin-hash>/<harness>/` under the configuration directory.
+The outbox directory is `outbox/<origin-hash>/<harness>/` under the configuration directory.
 
 | Outcome | Effect on the entry |
 |---|---|
@@ -202,7 +201,7 @@ Each origin and harness pair has its own outbox, `outbox/<origin-hash>/<harness>
 
 The outbox holds at most 200 entries and 64 MiB. When it is full, the oldest pending entries are evicted and counted. Claimed and quarantined entries are never evicted; if they alone fill the outbox, new deliveries fail with `SignetOutboxAdmissionError`.
 
-Outboxes from older SDK versions that were keyed by origin only are moved to a shared quarantine for that origin with reason `legacy_unattributed` and are never replayed automatically.
+Outboxes from older SDK versions that were keyed by origin only are moved to a shared quarantine for that origin with reason `legacy_unattributed`.
 
 ### Flush, status, and purge
 
@@ -214,7 +213,7 @@ Outboxes from older SDK versions that were keyed by origin only are moved to a s
 | `transport.outbox.purge({ includeLegacy? })` | Deletes every entry, claim, quarantine file, and counter for this outbox. Shared legacy records are deleted only with `includeLegacy: true`. |
 | `transport.outbox.recoverLegacy(file, harness)` | Moves one `legacy_unattributed` record into this outbox. `harness` must equal the outbox harness. |
 
-`flush` never throws. It returns `OutboxFlushResult`: `{ state, pending, sent, failure, quarantined?, dropped? }`, where `state` is `complete`, `deferred` (work remains, such as quarantined entries), or `failed`. `failure` is `{ code, status, reason }` or `null`. `pending: null` means the outbox could not be read; it does not mean zero.
+`flush` rejects with `RangeError` for an invalid `timeoutMs` or `deadline`; other failures are reported in its result. It returns `OutboxFlushResult`: `{ state, pending, sent, failure, quarantined?, dropped? }`, where `state` is `complete`, `deferred` (work remains, such as quarantined entries), or `failed`. `failure` is `{ code, status, reason }` or `null`. `pending: null` means the outbox could not be read; it does not mean zero.
 
 Ordinary requests never read the outbox. Call `flush()` yourself after login or reconnect, or rely on the flush that follows each successful delivery.
 
@@ -326,7 +325,7 @@ Other secret methods:
 
 | Method | Route |
 |---|---|
-| `listSecrets()` | `GET /api/secrets` (returns names, not values) |
+| `listSecrets()` | `GET /api/secrets` |
 | `storeSecret(name, value)` | `POST /api/secrets/:name` |
 | `deleteSecret(name)` | `DELETE /api/secrets/:name` |
 | `getBitwardenStatus()`, `connectBitwarden(session, { activate?, folderId? })`, `disconnectBitwarden()` | `/api/secrets/bitwarden/status`, `/api/secrets/bitwarden/connect` |
