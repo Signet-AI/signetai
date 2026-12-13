@@ -209,6 +209,7 @@ export function createFreshWorkspaceV2(
 	const overrides = { ...existing?.overrides, ...options.overrides };
 	const file = persistWorkspaceLayout(root, { version: WORKSPACE_LAYOUT_V2, overrides });
 	const layout = resolveWorkspaceLayout(root, options);
+	const runtimeExisted = existsSync(layout.runtime);
 	for (const directory of [
 		layout.files,
 		layout.data,
@@ -220,6 +221,6 @@ export function createFreshWorkspaceV2(
 	])
 		mkdirSync(directory, { recursive: true });
 	mkdirSync(layout.runtime, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
-	chmodSync(layout.runtime, PRIVATE_DIRECTORY_MODE);
+	if (!runtimeExisted) chmodSync(layout.runtime, PRIVATE_DIRECTORY_MODE);
 	return { ...layout, layoutFile: file };
 }
