@@ -768,6 +768,7 @@ dependencies = [
 name = "signet-core-sqlite"
 version = "1.0.1"
 dependencies = [
+ "getrandom",
  "libsqlite3-sys",
  "regex",
  "rmp-serde",

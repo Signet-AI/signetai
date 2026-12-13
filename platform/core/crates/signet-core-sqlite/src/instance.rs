@@ -94,7 +94,6 @@ impl Instance {
         };
         let exports = crate::export_resources::Exports::new(
             path,
-            &mut conn,
             options.lock != Some(Lock::External)
                 && (!options.readonly || options.require_workspace_lock),
         )?;

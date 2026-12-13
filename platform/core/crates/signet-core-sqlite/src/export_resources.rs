@@ -82,16 +82,15 @@ fn identity(scope: &MaintenanceScope, client_nonce: Option<&str>) -> Result<(Str
     ))
 }
 
-fn random(conn: &mut Sqlite) -> Result<String> {
-    conn.query("SELECT lower(hex(randomblob(32))) AS token", Params::None)?
-        .first("token")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| Error::Invalid("Export resource entropy unavailable".into()))
+fn random() -> Result<String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| Error::Invalid("Export resource entropy unavailable".into()))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 impl Exports {
-    pub fn new(path: &str, conn: &mut Sqlite, cleanup: bool) -> Result<Self> {
+    pub fn new(path: &str, cleanup: bool) -> Result<Self> {
         let root = if path == ":memory:" {
             PathBuf::new()
         } else {
@@ -138,8 +137,8 @@ impl Exports {
         Ok(Self {
             root,
             workspace,
-            secret: random(conn)?,
-            generation: random(conn)?.chars().take(32).collect(),
+            secret: random()?,
+            generation: random()?.chars().take(32).collect(),
             registry: Arc::new(Mutex::new(Registry {
                 resources: HashMap::new(),
             })),
@@ -287,7 +286,7 @@ impl Exports {
             std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
                 .map_err(|e| Error::Invalid(e.to_string()))?;
         }
-        let nonce = random(source)?;
+        let nonce = random()?;
         let path = self.root.join(format!("export-{nonce}.db"));
         let receipt = snapshot::snapshot(
             source,

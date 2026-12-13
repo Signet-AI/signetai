@@ -15,6 +15,7 @@ regex = "=1.13.2"
 rmp-serde = "=1.3.1"
 serde_json = "=1.0.157"
 sha2 = "=0.10.9"
+getrandom = "=0.4.4"
 rmpv = { version = "=1.3.0", features = ["with-serde"] }
 time = { version = "=0.3.47", features = ["formatting", "parsing"] }
 
