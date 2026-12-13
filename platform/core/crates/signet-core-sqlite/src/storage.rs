@@ -526,6 +526,24 @@ impl Connection for Sqlite {
                     ));
                 }
             };
+            {
+                let mut catalog = self
+                    .db
+                    .prepare_cached("SELECT s.name FROM sqlite_schema s JOIN pragma_table_list p ON p.schema='main' AND p.name=s.name WHERE p.type='virtual' AND instr(lower(s.sql),'fts5')>0 AND (?1 IS NULL OR s.name=?1)")
+                    .map_err(sqlite_error)?;
+                let mut tables = catalog.query([table]).map_err(sqlite_error)?;
+                while let Some(row) = tables.next().map_err(sqlite_error)? {
+                    let name: String = row.get(0).map_err(sqlite_error)?;
+                    self.db
+                        .prepare_cached(&format!(
+                            "SELECT rowid FROM \"{}\" LIMIT 1",
+                            name.replace('"', "\"\"")
+                        ))
+                        .map_err(sqlite_error)?
+                        .exists([])
+                        .map_err(sqlite_error)?;
+                }
+            }
             let mut messages = Vec::new();
             let mut bytes = 0u64;
             self.query_each(&sql, Params::None, &mut |_, row| {

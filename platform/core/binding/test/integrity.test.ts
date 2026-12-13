@@ -63,6 +63,33 @@ describe("Rust integrity operation owner", () => {
 			}),
 		).toThrow("principal");
 	});
+	it("checks cached FTS tables after another admitted writer commits", () => {
+		const handle = fixture();
+		const writer = open(handle.connection().filename, {
+			networkFilesystem: false,
+			now,
+			lock: "external",
+			joinEpoch: handle.epoch,
+		});
+		try {
+			for (const mode of ["quick", "full", "table"] as const) {
+				const table = `cached_fts_${mode}`;
+				writer.connection().exec(`CREATE VIRTUAL TABLE ${table} USING fts5(content)`);
+				handle.connection().query(`SELECT rowid FROM ${table}`).all();
+				writer.connection().prepare(`INSERT INTO ${table}(content) VALUES(?)`).run("committed evidence");
+				expect(check(handle, mode, mode === "table" ? table : undefined)).toMatchObject({
+					ok: true,
+					phase: "complete",
+					messages: ["ok"],
+				});
+			}
+			corrupt(handle);
+			expect(check(handle, "full").ok).toBe(false);
+		} finally {
+			writer.close();
+		}
+	});
+
 	it("visits digit-suffixed catalog objects in cursor order", () => {
 		const handle = fixture();
 		handle.connection().exec("CREATE TABLE zz(v); CREATE TABLE zz1(v); CREATE TABLE zz2(v); CREATE TABLE zz_x(v)");
