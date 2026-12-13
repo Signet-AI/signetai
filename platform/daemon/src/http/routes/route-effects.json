@@ -62,6 +62,10 @@
 		"POST /api/connectors/resync": "host",
 		"POST /api/harnesses/regenerate": "host"
 	},
+	"http/routes/core-maintenance.ts": {
+		"DELETE /api/maintenance/core/snapshots/:id": "host",
+		"POST /api/maintenance/core": "host"
+	},
 	"http/routes/dashboard.ts": {
 		"GET /": "records"
 	},

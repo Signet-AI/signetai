@@ -22,7 +22,9 @@ export const remoteHostFeaturesSchema = z
 	.max(HOST_FEATURES.length)
 	.refine((items) => new Set(items).size === items.length);
 export const NEVER_REMOTE_ROUTES = [
+	"DELETE /api/maintenance/core/snapshots/:id",
 	"GET /api/secrets/exec/:jobId",
+	"POST /api/maintenance/core",
 	"POST /api/graphiq/index",
 	"POST /api/hooks/compaction-complete",
 	"POST /api/hooks/notifications",
