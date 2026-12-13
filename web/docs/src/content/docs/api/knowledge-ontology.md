@@ -78,8 +78,8 @@ List active entities with structural counts. Same handler as
 
 Response: `{ "items": [...], "limit": n, "offset": n }`. Each item has
 `entity`, `aspectCount`, `attributeCount`, `constraintCount`, and
-`dependencyCount`. Pinned entities come first, then by mention count and
-recency.
+`dependencyCount`. Entities are ordered by pinned status, most recent pin
+time, mention count, update time, then name.
 
 ### GET /api/knowledge/navigation/entity
 
@@ -197,8 +197,7 @@ Return the bounded graph used by the dashboard Ontology constellation.
 | `dependency_limit` | `500` | 1–2000 |
 | `assertion_limit` | `250` | 1–1000 |
 
-The read includes the resolved agent and agents whose `read_policy` is
-`shared`. `agent_id=all` requires `admin` permission and returns every agent's
+`agent_id=all` requires `admin` permission and returns every agent's
 entities; the entity `limit` then applies across all agents, and
 `metadata.dreaming` describes the daemon's configured agent. Every entity
 carries its `agentId`.
@@ -224,9 +223,7 @@ UTC timestamps, or `null` when the stored value is missing or unparseable.
 The route probes the Dreaming episodic backlog, scanning at most 50 waiting
 sources. `metadata.dreaming.episodicTokensPending` is a number only when
 `episodicBacklogProbe.kind` is `exact`; it is `null` for `threshold-reached`
-or `indeterminate`. In organization mode, the Dreaming metadata fields are
-`null` (and `consecutiveFailures` is `0`) unless the caller reads all agents
-and all classifications; `null` is not a count of hidden work.
+or `indeterminate`.
 
 Responses carry an `ETag`. A request whose `If-None-Match` matches receives
 `304 Not Modified` with no body. The daemon still runs the read to compute
@@ -601,8 +598,7 @@ episodic source. Dry run by default.
 | `provider_max_tokens` | number | `4096` | 1–16000 |
 | `created_by` | string | `ontology-extract` | |
 
-The source is read in the caller's agent scope before any provider call;
-`404` when it is not found. Extraction never applies claims; saved proposals
+The route returns `404` when the source is not found. Extraction never applies claims; saved proposals
 wait for an explicit apply. Each proposal cites the source. When
 `use_provider` is true but the provider returns no valid proposals, or no
 provider is configured, the route falls back to deterministic extraction and
@@ -716,12 +712,12 @@ A `session_key` that differs from the `x-signet-session-key` header returns
 `400`; one the caller may not use returns `403`.
 
 Each premise must resolve to a canonical episodic source (`memory`,
-`artifact`, `transcript`, or `summary`) of the same agent. When a premise
+`artifact`, `transcript`, or `summary`). When a premise
 includes a `quote`, the quote must occur in the source content.
 
 | Status | When |
 |--------|------|
-| `403` | A premise is outside the caller's agent, project, or session |
+| `403` | A premise fails the caller's scope check |
 | `404` | The claim path is not found or has no versions |
 | `409` | A premise has no canonical `source_ref`, its source is missing, or its quote does not match |
 
@@ -914,12 +910,6 @@ are in [Pipeline configuration](/configuration/pipeline/#dreaming).
 `/api/dream/*` route requires `admin`. See [Agent selection](#agent-selection)
 for how the agent is chosen.
 
-Several fields are only available to the local daemon principal. For other
-callers (tokens, organization users), `scheduler` and
-`episodicTokensPending` in the status response are `null`,
-`GET /api/dream/evidence/coverage` returns `status: "unavailable"`, and
-`GET /api/dream/quality` returns `unavailable: true`.
-
 ### GET /api/dream/status
 
 Return the Dreaming worker state, configuration, recent passes, quarantined
@@ -974,9 +964,8 @@ send either back to Dreaming.
 ### GET /api/dream/evidence/coverage
 
 Report how much eligible episodic evidence Dreaming has delivered and
-reviewed for one agent. Read-only. Callers other than the local daemon
-principal receive `{ "agentId", "status": "unavailable", "reason":
-"scoped_totals_omitted" }`.
+reviewed for one agent. Read-only. The response can instead be
+`{ "agentId", "status": "unavailable", "reason": "scoped_totals_omitted" }`.
 
 ```json
 {
@@ -1067,7 +1056,7 @@ Accept: text/event-stream
 | `overflow` | The viewer fell behind its bounded queue, or the pass stopped being readable; carries `reason`, `after`, and `reconnect: true`. Reconnect from `after`. |
 | `error` | The live stream is unavailable |
 
-Event content is not redacted. Payloads are size-bounded and marked when
+Payloads are size-bounded and marked when
 truncated. A provider may omit reasoning events or send partial summaries.
 Heartbeats are sent as SSE comments. Live events are not stored; the
 persisted pass record and `GET /api/dream/passes/:passId/tools` are the
@@ -1110,8 +1099,7 @@ the entity-quality classifier and detects possessive duplicates.
 aspect rate, and the generic-aspect rate (`profile`, `details`, `general`,
 `information`).
 
-Returns `{ "agentId", "unavailable": true }` for callers other than the local
-daemon principal and for project-scoped credentials.
+The response can instead be `{ "agentId", "unavailable": true }`.
 
 ### POST /api/dream/exclusions/requeue
 
@@ -1167,7 +1155,7 @@ operation schemas listed under `apply_ontology_ops` in
   "operations": [
     {
       "operation": "set_claim_value",
-      "payload": { "entityId": "entity-id", "aspect": "role", "value": "Engineer" },
+      "payload": { "entityId": "entity-id", "aspectId": "aspect-id", "claimKey": "role", "value": "Engineer" },
       "reason": "The cited note explicitly identifies this role.",
       "evidence": [{ "source_ref": "artifact:note.md", "quote": "..." }],
       "confidence": 0.9
@@ -1272,13 +1260,15 @@ Invoke one capability. `input` must match the capability's `inputSchema`.
 
 | Body field | Type | Notes |
 |------------|------|-------|
-| `input` | object | Capability input; an `agentId` inside it must match the resolved agent |
+| `input` | object | Capability input |
 | `passId` | string | Optional; must be a non-empty string if present |
 | `agentId` | string | See [Agent selection](#agent-selection) |
 | `actor` | string | Default: `x-signet-actor`, then `dreaming-client` |
 
 A request with `passId` is served by that running pass's own tools, with the
-pass's capability set, scopes, write caps, evidence cursor, and trace. A
+pass's capability set, scopes, write caps, evidence cursor, and trace. In
+organization mode, read-only capabilities ignore `passId` and run as a request
+without one. A
 request without `passId` runs outside any pass: a write capability then needs
 `admin` permission and an explicit agent target, and `review_evidence` and
 `memory_head_commit` return an error result because they need a live pass.
@@ -1293,7 +1283,7 @@ Response: the capability result plus `agentId`.
 | `200` | The capability returned `ok: true` |
 | `400` | Malformed JSON, invalid `passId`, or a result with `ok: false` |
 | `403` | Agent scope mismatch, or a write without `passId` and an admin target |
-| `404` | Unknown capability, or `passId` is not a running pass of the agent |
+| `404` | Unknown capability, or (for callers other than the local daemon) `passId` is not a running pass of the agent |
 | `409` | The pass is not accepting tool calls |
 | `503` | A write failed after a committed prefix; `retryable: true`, `retryFrom`, and the committed `items`. Retry only `operations.slice(retryFrom)`. |
 

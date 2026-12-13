@@ -141,11 +141,11 @@ follow the organization rules instead. See
 An agent record has `id`, `name`, `read_policy`, `policy_group`, `created_at`,
 and `updated_at`. `read_policy` is one of:
 
-| Value | `effective_scope` | Meaning |
-|---|---|---|
-| `isolated` | `agent` | The agent reads its own memories. |
-| `shared` | `global` | The agent also reads other agents' global memories. |
-| `group` | `group` | The agent also reads global memories from agents with the same `policy_group`. |
+| Value | `effective_scope` |
+|---|---|
+| `isolated` | `agent` |
+| `shared` | `global` |
+| `group` | `group` |
 
 `policy_group` is required for `group` (1 to 128 characters) and must be
 absent or `null` for the other policies.
@@ -664,8 +664,9 @@ registered.
 ## Secrets
 
 Secrets belong to the bundled `signet.secrets` plugin. Local secrets are stored
-encrypted under `$SIGNET_WORKSPACE/.secrets/`. Routes return secret names, not
-values. See [Secrets](/secrets/) for the CLI and storage.
+encrypted under `$SIGNET_WORKSPACE/.secrets/`. `GET /api/secrets` lists secret
+names and the active provider; exec-job responses include command output. See
+[Secrets](/secrets/) for the CLI and storage.
 
 All secrets routes require `admin`. All are host routes except
 `GET /api/secrets`, `POST /api/secrets/:name`, and
@@ -761,14 +762,14 @@ Return a queued job.
 | `result` | On `completed`: `{ stdout, stderr, code, timedOut }`. |
 | `error` | On `failed`: why the job could not run, for example a missing secret. |
 
-Injected secret values are replaced with `[REDACTED]` in `stdout` and
-`stderr`. Each stream keeps at most 1 MiB and ends with a
+`stdout` and `stderr` each keep at most 1 MiB and end with a
 `[signet secret exec: stdout truncated]` or `stderr truncated` marker when cut.
 A timed-out command is stopped and finishes with `code: 124` and
 `timedOut: true`.
 
-Jobs are kept in daemon memory for one hour after they finish and are lost on
-restart. `404` if the job is unknown or expired.
+Jobs are kept in daemon memory for up to one hour after they finish; older
+finished jobs can be dropped sooner when too many are retained. All jobs are
+lost on restart. `404` if the job is unknown or expired.
 
 ### POST /api/secrets/:name/exec
 

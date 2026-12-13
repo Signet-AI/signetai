@@ -196,9 +196,7 @@ Returns `401` when no accepted credential is presented (including in `local`
 mode and for trusted loopback requests in `hybrid` mode) or the credential has
 expired.
 
-The daemon does not track session tokens. Revoking an API key stops new
-sessions from it but does not end sessions already made from it; those end at
-their `expiresAt`.
+The daemon does not track session tokens.
 
 ### POST /api/auth/handoff
 
@@ -295,8 +293,8 @@ a scope is rejected with `401 empty_scope` when used.
 
 ### GET /api/auth/api-keys
 
-Lists daemon API keys, newest first. Requires `admin`. Raw `sig_sk_...` values
-are never returned; the raw key appears only in the create response.
+Lists daemon API keys, newest first. Requires `admin`. The raw key appears
+in the create response.
 
 **Response**
 
@@ -428,7 +426,7 @@ organization is claimed, `GET /api/auth/sso/start` and
 
 Returns every `.md` and `.yaml` file at the top level of the workspace
 directory. Needs a credential in `team` mode and for non-loopback requests in
-`hybrid` mode; no specific permission. In an organization it returns `403` with
+`hybrid` mode. In an organization it returns `403` with
 `reason: "org_policy"`.
 
 Files are ordered `agent.yaml`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`,
@@ -461,8 +459,9 @@ Writes one workspace file. Requires `admin`.
 
 **Response**: `{ "success": true }`
 
-Saving `agent.yaml` or `config.yaml` (any letter case) also validates the
-memory pipeline config in `content`. When that file is the one the daemon reads
+Saving `agent.yaml` or `config.yaml` also validates the memory pipeline config
+in `content`. The name match ignores letter case, but the `.yaml` extension
+must be lowercase. When that file is the one the daemon reads
 its pipeline config from, the save must not change `memory.pipelineV2.paused`.
 Use [`POST /api/pipeline/pause`](/api/operations/#post-apipipelinepause) or
 [`POST /api/pipeline/resume`](/api/operations/#post-apipipelineresume), then
@@ -491,8 +490,8 @@ socket accepts only operator settings, not raw files. See
 ### GET /api/identity
 
 Returns the agent's display identity for the dashboard. Needs a credential in
-`team` mode and for non-loopback requests in `hybrid` mode; no specific
-permission. In an organization it returns `403` with `reason: "org_policy"`.
+`team` mode and for non-loopback requests in `hybrid` mode. In an organization
+it returns `403` with `reason: "org_policy"`.
 
 **Response**
 

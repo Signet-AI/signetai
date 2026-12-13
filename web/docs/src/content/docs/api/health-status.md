@@ -25,7 +25,7 @@ bootstrap handler answers every request:
 |---|---|---|
 | `GET /health/live`, `GET /api/status` | `200` | `status`, `pid`, `agentsDir`, `db: false`, `dbOwner` |
 | `GET /health`, `GET /health/ready` | `503` | same fields |
-| any other request | `503` | same fields plus `error: "database_initializing"` (an authentication error can be returned first) |
+| any other request | `503` | same fields plus `error: "database_initializing"`; a request with an `Authorization` or `Cookie` header gets only `{ "error": "database_initializing" }` (an authentication error can be returned first) |
 
 `status` is `starting`, `migrating`, `failed`, or `shutting_down`. `dbOwner`
 is the DB-owner health object described under [`GET /health`](#get-health);
@@ -104,7 +104,8 @@ above for earlier responses). The `status` field carries the result:
 | `state` | `unknown`, `healthy`, `repaired`, `corrupt`, `unavailable`, or `degraded`. |
 | `phase` | `pending`, `running`, `complete`, `timed_out`, or `degraded`. |
 | `checkedAt`, `durationMs` | Last check time and duration. |
-| `integrity`, `quickCheck`, `telemetryCheck` | Check results; each check is `{ ok, messages }`. |
+| `integrity` | Integrity check message, or `null`. |
+| `quickCheck`, `telemetryCheck` | Check results; each is `{ ok, messages }`. |
 | `rebuiltIndexes` | Index names rebuilt during the check. |
 | `repairGuidance` | Operator guidance, or `null`. |
 | `ownerState`, `ownerGeneration` | The `dbOwner.state` and `dbOwner.generation` from the same snapshot, or `null` when no owner is registered. |
@@ -137,8 +138,8 @@ is `null` when unavailable.
 | Status | Meaning |
 |---|---|
 | `loopback` | Bound to loopback only. |
-| `tailnet` | Team mode without an explicit bind address: loopback plus tailnet addresses. |
-| `unavailable` | Tailnet wanted but no tailnet address found; loopback only, `reason: "no_tailnet_address"`. |
+| `tailnet` | Team mode with `network.mode` other than `localhost`, no explicit bind address, and tailnet addresses found: loopback plus tailnet addresses. |
+| `unavailable` | The same setup with no tailnet address found; loopback only, `reason: "no_tailnet_address"`. |
 | `open` | Team mode with an explicit non-loopback bind address. |
 | `refused` | A non-loopback bind outside team mode. The daemon stays on loopback; `reason` is `auth_mode_<mode>`, for example `auth_mode_local`. |
 
@@ -192,7 +193,7 @@ otherwise `503` with `status: "not_ready"` and one entry per failure in
 | migrations | The database has pending migrations (`"pending migrations"`). |
 | queue | Outside organization mode: pending depth exceeds 50, dead-letter rate exceeds 0.01, or the oldest pending job is older than 300 seconds. |
 | embedding | The configured embedding provider does not answer within 2 seconds. Passes with `note: "disabled"` when the provider is `none`. |
-| inference | The extraction route status is `blocked`. A `degraded` route passes. |
+| inference | The inference config cannot be loaded. The extraction workload is retired and reports `status: "disabled"`, which passes. |
 | shutdown | Shutdown has begun (`"shutting_down"`). |
 
 **Response fields**
@@ -223,7 +224,7 @@ otherwise `503` with `status: "not_ready"` and one entry per failure in
     "db": true,
     "migrations": false,
     "embedding": { "provider": "none", "available": true, "note": "disabled" },
-    "inference": { "status": "active", "configured": "ollama", "effective": "ollama", "reason": null },
+    "inference": { "status": "disabled", "configured": null, "effective": "none", "reason": "Dreaming owns semantic writes" },
     "queue": { "score": 1, "status": "healthy", "depth": 0, "oldestAgeSec": 0, "deadRate": 0, "leaseAnomalies": 0 }
   },
   "reasons": ["pending migrations"]
@@ -259,26 +260,23 @@ startup with the bootstrap body, and while the DB owner is retired.
 | `logging` | `{ logDir, logFile }`. |
 | `activeSessions`, `bypassedSessions` | Live session counts. `bypassedSessions` counts active sessions with bypass enabled (see [Sessions and hooks API](/api/sessions-hooks/#sessions)). |
 | `sessions.lifecycle` | Session tracker statistics. |
-| `transcripts.capture` | `{ pending, processing, failed, dead, quarantined, stuckSessions, waiting, dropped }`. Omitted when the counts are unavailable or take longer than 100 ms. |
+| `transcripts.capture` | `{ pending, processing, failed, dead, quarantined, stuckSessions, waiting, dropped }`. Omitted when a capture lookup fails. The health counts share a 100 ms deadline. |
 | `health` | `{ score, status }` from a fresh cached diagnostics report; omitted when none is cached. |
 | `update` | `{ currentVersion, latestVersion, updateAvailable, pendingRestart, autoInstall, checkInterval, lastCheckAt, lastError, timerActive }`. `pendingRestart` is the pending version string or `null`. |
 | `embedding` | `{ provider, model, available?, usage, migration }`. `available` is present only when a recent provider check is cached. |
 
 **`providerResolution.extraction`**
 
-`configured`, `resolved`, and `effective` name the provider selection; they do
-not mean jobs are being serviced. Use `enabled`, `paused`, `ready`, and
-`status` (`active`, `degraded`, or `blocked`). `blockedBy` lists the first
-routing candidate's gate reasons when `status` is `blocked`, otherwise it is
-empty; `blockedReason` is set only for a blocked route. `workerRunning` is
-always `false`.
+The extraction workload is retired. It reports `status: "disabled"`,
+`enabled: false`, `ready: false`, `workerRunning: false`, and `resolved` and
+`effective` of `"none"`.
 
 **`transcripts.capture`**
 
 | Field | Meaning |
 |---|---|
-| `quarantined` | Captures that were running during two consecutive daemon crashes. They are not retried until requeued with [`POST /api/diagnostics/queue/repair`](#post-apidiagnosticsqueuerepair) (`tables: ["capture"]`). |
-| `stuckSessions` | Sessions holding 32 or more live turns that were not captured. |
+| `quarantined` | Captures quarantined after an interrupted run: two recorded daemon crashes during processing, or an interrupted run after the attempt budget was spent. They are not retried until requeued with [`POST /api/diagnostics/queue/repair`](#post-apidiagnosticsqueuerepair) (`tables: ["capture"]`). |
+| `stuckSessions` | Sessions with 32 or more live-turn capture jobs that are not dropped and not pending, processing, or deferred. |
 | `waiting` | Captures admitted more than two minutes ago that can still complete. |
 | `dropped` | Turns that were not captured. |
 
@@ -299,8 +297,7 @@ The response contains only `supervisor`, `restart`, `status`, `version`,
 `port`, `runtime`, `auth`, `audit` (`{ dropped }`), `content`
 (`{ status: "unavailable", reason: "scoped_totals_omitted" }`), and, when the
 caller is a signed-in user, `transcripts.capture` with `scope: "own"` and the
-`quarantined`, `stuckSessions`, `waiting`, and `dropped` counts for captures
-that user authored. The capture counts have the same 100 ms deadline; when it
+`quarantined`, `stuckSessions`, `waiting`, and `dropped` counts. The capture counts have the same 100 ms deadline; when it
 is exceeded the request fails instead of omitting the block
 ([#2443](https://github.com/Signet-AI/signetai/issues/2443)). Use `GET /health` for `binding` and
 `GET /api/inference/status` for inference status.
@@ -385,11 +382,12 @@ Per-queue job counts, oldest dead jobs, and thresholds. Requires the
 }
 ```
 
-- Each status count stops at 1,000 rows. `completeness` is `exact`,
-  `truncated` when a count hit the cap, or `unknown` when the queue table is
-  missing.
-- `thresholds` are the defaults shown, overridden by
-  `memory.pipelineV2.health.queue` in `agent.yaml`.
+- Each status count stops at 1,000. `completeness` is `truncated` when at
+  least one status has more than 1,000 matching rows, `unknown` when the
+  memory queue cannot be counted, and `exact` otherwise.
+- `thresholds` are the built-in defaults shown. The loader does not keep
+  `memory.pipelineV2.health.queue` from `agent.yaml`, so that block does not
+  override them ([#2447](https://github.com/Signet-AI/signetai/issues/2447)).
 - The `summary` queue and summary thresholds are kept for older clients and
   report no live work.
 - Returns `503 { "error": "..." }` when the snapshot cannot be read.
