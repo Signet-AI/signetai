@@ -378,7 +378,7 @@ pub fn export_snapshot_page(
     }
     let mut rows = Vec::new();
     let mut bytes = 0_u64;
-    while phase < 3 {
+    'page: while phase < 3 {
         if phase > 0 && matches!(request.scope, MaintenanceScope::Agent { .. }) {
             phase = 3;
             break;
@@ -410,17 +410,22 @@ pub fn export_snapshot_page(
                 )
             }
         };
+        let page_limit = request.max_rows as usize - rows.len() + 1;
         let sql = match phase {
             0 => format!(
-                "SELECT m.id,m.content,m.type,m.category,m.confidence,m.source_type,m.source_id,m.tags,m.importance,m.pinned,m.who,m.project,m.agent_id,m.scope,m.author_user_id,m.visibility,m.compartment_id,m.created_at,m.updated_at{} FROM memories m INDEXED BY sqlite_autoindex_memories_1 WHERE m.is_deleted=0 AND m.id>?1{memory_filter} ORDER BY m.id LIMIT 1",
+                "SELECT m.id,m.content,m.type,m.category,m.confidence,m.source_type,m.source_id,m.tags,m.importance,m.pinned,m.who,m.project,m.agent_id,m.scope,m.author_user_id,m.visibility,m.compartment_id,m.created_at,m.updated_at{} FROM memories m INDEXED BY sqlite_autoindex_memories_1 WHERE m.is_deleted=0 AND m.id>?1{memory_filter} ORDER BY m.id LIMIT {page_limit}",
                 if request.include_embeddings {
                     ", (SELECT e.vector FROM embeddings e WHERE e.source_type='memory' AND e.source_id=m.id AND e.content_hash=m.content_hash AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id LIMIT 1) embedding"
                 } else {
                     ""
                 }
             ),
-            1 => "SELECT e.id,e.name,e.canonical_name,e.entity_type,e.description,e.mentions,e.agent_id,e.compartment_id,e.created_at,e.updated_at FROM entities e WHERE e.id>?1 ORDER BY e.id LIMIT 1".into(),
-            _ => "SELECT r.id,r.source_entity_id,r.target_entity_id,r.relation_type,r.strength,r.mentions,r.confidence,r.metadata,r.created_at FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id>?1 ORDER BY r.id LIMIT 1".into(),
+            1 => format!(
+                "SELECT e.id,e.name,e.canonical_name,e.entity_type,e.description,e.mentions,e.agent_id,e.compartment_id,e.created_at,e.updated_at FROM entities e WHERE e.id>?1 ORDER BY e.id LIMIT {page_limit}"
+            ),
+            _ => format!(
+                "SELECT r.id,r.source_entity_id,r.target_entity_id,r.relation_type,r.strength,r.mentions,r.confidence,r.metadata,r.created_at FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id>?1 ORDER BY r.id LIMIT {page_limit}"
+            ),
         };
         let fields = match phase {
             0 => {
@@ -447,66 +452,81 @@ pub fn export_snapshot_page(
             ),
             Params::Positional(&args),
         )?;
-        if metadata
-            .first("row_bytes")
-            .and_then(Value::as_i64)
-            .is_some_and(|size| size > request.max_bytes as i64)
-        {
-            return Err(Error::LimitExceeded(
-                "Export row exceeds page byte limit".into(),
-            ));
+        let mut admitted = 0;
+        let mut raw_bytes = 0_u64;
+        for index in 0..metadata.rows.len() {
+            let size = metadata
+                .value(index, "row_bytes")
+                .and_then(Value::as_i64)
+                .and_then(|size| u64::try_from(size).ok())
+                .ok_or_else(|| Error::Invalid("Invalid export row size".into()))?;
+            if size > request.max_bytes {
+                return Err(Error::LimitExceeded(
+                    "Export row exceeds page byte limit".into(),
+                ));
+            }
+            if raw_bytes.saturating_add(size) > request.max_bytes {
+                break;
+            }
+            raw_bytes += size;
+            admitted += 1;
         }
-        let selected = tx.query(&sql, Params::Positional(&args))?;
+        let selected = tx.query(
+            &format!("SELECT * FROM ({sql}) LIMIT {admitted}"),
+            Params::Positional(&args),
+        )?;
         if selected.is_empty() {
             phase += 1;
             last.clear();
             continue;
         }
-        let row = match phase {
-            0 => PortableExportRow::Memory(Box::new(record(&selected, 0)?)),
-            1 => PortableExportRow::Entity(record(&selected, 0)?),
-            _ => PortableExportRow::Relation(record(&selected, 0)?),
-        };
-        let size = serde_json::to_vec(&row)
+        for index in 0..selected.rows.len() {
+            let row = match phase {
+                0 => PortableExportRow::Memory(Box::new(record(&selected, index)?)),
+                1 => PortableExportRow::Entity(record(&selected, index)?),
+                _ => PortableExportRow::Relation(record(&selected, index)?),
+            };
+            let size = serde_json::to_vec(&row)
+                .map_err(|error| Error::Invalid(error.to_string()))?
+                .len() as u64;
+            let next_id = selected
+                .value(index, "id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Invalid("Missing export id".into()))?
+                .to_owned();
+            let next_cursor = serde_json::to_string(&(phase, &next_id))
+                .map_err(|error| Error::Invalid(error.to_string()))?;
+            if next_cursor.len() > 4096 {
+                return Err(Error::LimitExceeded(
+                    "Export key exceeds cursor limit".into(),
+                ));
+            }
+            let overhead = serde_json::to_vec(&OfflineExportPageResponse {
+                snapshot_id: request.snapshot_id.clone(),
+                rows: Vec::new(),
+                next_cursor: Some(next_cursor),
+                complete: false,
+            })
             .map_err(|error| Error::Invalid(error.to_string()))?
             .len() as u64;
-        let next_id = selected
-            .first("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Invalid("Missing export id".into()))?
-            .to_owned();
-        let next_cursor = serde_json::to_string(&(phase, &next_id))
-            .map_err(|error| Error::Invalid(error.to_string()))?;
-        if next_cursor.len() > 4096 {
-            return Err(Error::LimitExceeded(
-                "Export key exceeds cursor limit".into(),
-            ));
+            if overhead.saturating_add(size) > request.max_bytes {
+                return Err(Error::LimitExceeded(
+                    "Export row exceeds page byte limit".into(),
+                ));
+            }
+            if rows.len() >= request.max_rows as usize
+                || overhead
+                    .saturating_add(bytes)
+                    .saturating_add(size)
+                    .saturating_add(rows.len() as u64)
+                    > request.max_bytes
+            {
+                break 'page;
+            }
+            last = next_id;
+            bytes += size;
+            rows.push(row);
         }
-        let overhead = serde_json::to_vec(&OfflineExportPageResponse {
-            snapshot_id: request.snapshot_id.clone(),
-            rows: Vec::new(),
-            next_cursor: Some(next_cursor),
-            complete: false,
-        })
-        .map_err(|error| Error::Invalid(error.to_string()))?
-        .len() as u64;
-        if overhead.saturating_add(size) > request.max_bytes {
-            return Err(Error::LimitExceeded(
-                "Export row exceeds page byte limit".into(),
-            ));
-        }
-        if rows.len() >= request.max_rows as usize
-            || overhead
-                .saturating_add(bytes)
-                .saturating_add(size)
-                .saturating_add(rows.len() as u64)
-                > request.max_bytes
-        {
-            break;
-        }
-        last = next_id;
-        bytes += size;
-        rows.push(row);
     }
     Ok(OfflineExportPageResponse {
         snapshot_id: request.snapshot_id.clone(),

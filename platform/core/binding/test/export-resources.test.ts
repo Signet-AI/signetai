@@ -145,6 +145,40 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
 });
 
+test("byte-bounded export batches preserve every cursor continuation", () => {
+	const { core, scratch } = fixture();
+	const expected = Array.from({ length: 12 }, (_, index) => `bounded-${String(index).padStart(2, "0")}`);
+	const insert = core
+		.connection()
+		.prepare("INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES(?,?,'default','now','now')");
+	core.connection().transaction(() => {
+		for (const id of expected) insert.run(id, '"λ\n'.repeat(100));
+	})();
+	const resource = begin(core);
+	const ids: string[] = [];
+	let cursor: string | undefined;
+	let complete = false;
+	for (let turn = 0; turn < 20 && !complete; turn++) {
+		const result = maintenanceCall(core, "offline.exportPage", {
+			scope,
+			snapshotId: resource.snapshotId,
+			cursor,
+			maxRows: 4,
+			maxBytes: 1400,
+			includeEmbeddings: false,
+		});
+		assert.ok(result.rows.length <= 4);
+		assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 1400);
+		ids.push(...result.rows.map((row) => row.row.id));
+		cursor = result.nextCursor;
+		complete = result.complete;
+	}
+	assert.equal(complete, true);
+	assert.deepEqual(ids, expected);
+	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+	assert.equal(readdirSync(scratch).length, 0);
+});
+
 test("foreign workspace export tokens are unknown, not a restart signal", () => {
 	const a = fixture().core;
 	const b = fixture().core;
