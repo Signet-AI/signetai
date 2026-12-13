@@ -223,13 +223,41 @@ impl Sqlite {
         } else {
             let mut lock_path = Path::new(path).as_os_str().to_os_string();
             lock_path.push(".core.lock");
-            let file = OpenOptions::new()
-                .read(true)
-                .write(!readonly)
-                .create(!readonly)
-                .truncate(false)
-                .open(lock_path)
-                .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
+            let open_lock = |create| {
+                let mut options = OpenOptions::new();
+                options
+                    .read(true)
+                    .write(!readonly || create)
+                    .create(create)
+                    .truncate(false);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                options.open(&lock_path)
+            };
+            let file = match open_lock(!readonly) {
+                Err(error) if readonly && error.kind() == std::io::ErrorKind::NotFound => {
+                    open_lock(true)
+                }
+                result => result,
+            }
+            .map_err(|error| {
+                if readonly
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                    )
+                {
+                    Error::WorkspaceLock(format!(
+                        "workspace is read-only: cannot take the workspace lock: {error}"
+                    ))
+                } else {
+                    Error::WorkspaceLock(error.to_string())
+                }
+            })?;
             file.try_lock()
                 .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
             Some(file)
@@ -551,14 +579,13 @@ impl Connection for Sqlite {
                 let mut tables = catalog.query([table]).map_err(sqlite_error)?;
                 while let Some(row) = tables.next().map_err(sqlite_error)? {
                     let name: String = row.get(0).map_err(sqlite_error)?;
-                    self.db
+                    let _refresh = self
+                        .db
                         .prepare_cached(&format!(
                             "SELECT rowid FROM \"{}\" LIMIT 1",
                             name.replace('"', "\"\"")
                         ))
-                        .map_err(sqlite_error)?
-                        .exists([])
-                        .map_err(sqlite_error)?;
+                        .and_then(|mut statement| statement.exists([]));
                 }
             }
             let mut messages = Vec::new();

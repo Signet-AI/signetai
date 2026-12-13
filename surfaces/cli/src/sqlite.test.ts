@@ -5,7 +5,7 @@ import {
 } from "../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { expect, test } from "bun:test";
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -98,6 +98,48 @@ test("offline CLI opens preserve the native owner lock and staged schema lifecyc
 const principal = { kind: "workspaceMaintenance", operatorId: "test-cli", local: true } as const;
 const now = "2026-12-12T12:00:00.000Z";
 const budget = { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 };
+
+test.each(["read", "repairRead"] as const)("%s hosts recreate only the canonical core lock", async (access) => {
+	const root = mkdtempSync(join(tmpdir(), "signet-read-lock-"));
+	mkdirSync(join(root, "memory"));
+	const path = join(root, "memory", "memories.db");
+	open(path, { networkFilesystem: false, now }).close();
+	rmSync(`${path}.core.lock`);
+	try {
+		const host = await openOfflineCoreHost(offlineCoreOptions(root, access, "refuse"));
+		try {
+			expect(host.mode).toBe("offline");
+			expect(existsSync(`${path}.core.lock`)).toBe(true);
+			expect(existsSync(join(root, ".daemon"))).toBe(false);
+			expect(() => open(path, { networkFilesystem: false, now })).toThrow("WORKSPACE_LOCK");
+		} finally {
+			await host.close();
+		}
+		open(path, { networkFilesystem: false, now }).close();
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("read-only workspace lock failures remain structured instead of probing an unavailable owner", async () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-readonly-lock-"));
+	const memory = join(root, "memory");
+	mkdirSync(memory);
+	const path = join(memory, "memories.db");
+	open(path, { networkFilesystem: false, now }).close();
+	rmSync(`${path}.core.lock`);
+	chmodSync(memory, 0o500);
+	try {
+		await expect(openOfflineCoreHost(offlineCoreOptions(root, "read"))).rejects.toMatchObject({
+			code: "WORKSPACE_LOCK",
+			message: expect.stringContaining("workspace is read-only: cannot take the workspace lock"),
+		});
+		expect(existsSync(join(root, ".daemon"))).toBe(false);
+	} finally {
+		chmodSync(memory, 0o700);
+		rmSync(root, { recursive: true, force: true });
+	}
+});
 
 test("offline hosts respect the daemon startup lock before taking the core lock", async () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-startup-lock-"));

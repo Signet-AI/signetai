@@ -85,10 +85,10 @@ pub fn enqueue(
     let pruned = tx
         .execute(
             "DELETE FROM telemetry_events
-         WHERE source = 'cli' AND sent_to_posthog = 0 AND claim_token IS NULL
-           AND id NOT IN (
-               SELECT id FROM telemetry_events
-               WHERE source = 'cli' AND sent_to_posthog = 0 AND claim_token IS NULL
+         WHERE source IN ('cli', 'cli-invalid') AND sent_to_posthog = 0 AND claim_token IS NULL
+           AND rowid NOT IN (
+               SELECT rowid FROM telemetry_events
+               WHERE source IN ('cli', 'cli-invalid') AND sent_to_posthog = 0 AND claim_token IS NULL
                ORDER BY timestamp DESC, id DESC LIMIT ?
            )",
             Params::Positional(&[Value::from(i64::from(request.max_pending))]),

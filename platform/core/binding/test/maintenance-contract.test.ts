@@ -8,6 +8,7 @@ import {
 	mkdtempSync,
 	openSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeSync,
 } from "node:fs";
@@ -331,12 +332,15 @@ describe("frozen maintenance contract", () => {
 		);
 	});
 
-	test("readonly host refuses an absent lock without creating it", () => {
+	test("readonly host creates a missing canonical lock without initializing the database", () => {
 		const path = workspace();
-		assert.throws(() => host(path, { networkFilesystem: false, now, readonly: true, requireWorkspaceLock: true }), {
-			code: "WORKSPACE_LOCK",
-		});
-		assert.equal(existsSync(`${path}.core.lock`), false);
+		const reader = host(path, { networkFilesystem: false, now, readonly: true, requireWorkspaceLock: true });
+		assert.equal(reader.epoch, 0);
+		assert.equal(existsSync(`${path}.core.lock`), true);
+		if (process.platform !== "win32") assert.equal(statSync(`${path}.core.lock`).mode & 0o777, 0o600);
+		assert.throws(() => open(path, { networkFilesystem: false, now }), { code: "WORKSPACE_LOCK" });
+		reader.close();
+		open(path, { networkFilesystem: false, now }).close();
 	});
 
 	if (process.platform !== "win32" && process.getuid?.() !== 0)

@@ -12,12 +12,16 @@ import { organizationFromRow, type StoredOrganizationRow } from "../../auth/orga
 import { openOfflineCoreHost } from "../../../../../surfaces/cli/src/lib/offline-core";
 import { prepareJsonBody } from "../server/request-body";
 import { registerCoreMaintenanceRoutes } from "./core-maintenance";
+import { logger } from "../../runtime/logging/logger";
+
+const warningSpies: { mockRestore(): void }[] = [];
 
 let owner: DbOwnerClient | undefined;
 let root: string | undefined;
 afterEach(async () => {
 	await owner?.close();
 	owner = undefined;
+	for (const warning of warningSpies.splice(0)) warning.mockRestore();
 	if (root) rmSync(root, { recursive: true, force: true });
 	root = undefined;
 });
@@ -224,7 +228,8 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 	expect((await request("storage.snapshot", { destination: "/arbitrary/server.db" })).status).toBe(400);
 	const inspected = await request("offline.inspect", { scope, includeMemoryCount: true });
 	expect(inspected.status).toBe(200);
-	expect(existsSync(stale)).toBe(false);
+	expect(existsSync(stale)).toBe(true);
+	rmSync(stale);
 	expect(await inspected.json()).toMatchObject({ current: true, memoryCount: 0 });
 	const exportBudget = { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 };
 	const resources: string[] = [];
@@ -361,3 +366,102 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 		await server.stop(true);
 	}
 });
+
+async function snapshotFixture() {
+	const warning = spyOn(logger, "warn").mockImplementation(() => {});
+	warningSpies.push(warning);
+	root = mkdtempSync(join(tmpdir(), "snapshot-allocation-"));
+	mkdirSync(join(root, "memory"));
+	const database = join(root, "memory", "memories.db");
+	open(database, { networkFilesystem: false, now: new Date().toISOString() }).close();
+	owner = createDbOwnerClient({ dbPath: database });
+	await owner.initialize(root);
+	const client = owner;
+	const workspace = root;
+	const app = () => {
+		const instance = new Hono();
+		instance.use("*", async (c, next) => {
+			c.set("principal", localPrincipal());
+			await next();
+		});
+		registerCoreMaintenanceRoutes(instance, { workspace, owner: async () => client });
+		return instance;
+	};
+	return { workspace, app, warning };
+}
+function maintenanceRequest(app: Hono, op = "storage.snapshot") {
+	return app.request(
+		"http://localhost/api/maintenance/core",
+		{
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				op,
+				payload:
+					op === "storage.snapshot"
+						? { budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 } }
+						: { scope: { kind: "workspaceBackup" }, includeMemoryCount: true },
+			}),
+		},
+		{ incoming: { socket: { remoteAddress: "127.0.0.1" } } },
+	);
+}
+
+test("an unavailable snapshot directory does not poison inspection and can be repaired without restart", async () => {
+	const fixture = await snapshotFixture();
+	const previous = await maintenanceRequest(fixture.app());
+	expect(previous.status).toBe(200);
+	const abandoned: { snapshotPath: string } = await previous.json();
+	const directory = join(fixture.workspace, "backups", "core");
+	fs.renameSync(directory, `${directory}.held`);
+	writeFileSync(directory, "not a directory");
+	const app = fixture.app();
+	expect((await maintenanceRequest(app, "offline.inspect")).status).toBe(200);
+	expect((await maintenanceRequest(app)).status).toBe(503);
+	rmSync(directory);
+	fs.renameSync(`${directory}.held`, directory);
+	const retried = await maintenanceRequest(app);
+	expect(retried.status).toBe(200);
+	expect(existsSync(abandoned.snapshotPath)).toBe(false);
+	expect(fixture.warning).toHaveBeenCalledWith("maintenance", "Snapshot allocation cleanup skipped", {
+		error: expect.any(String),
+	});
+});
+
+test("restart cleanup removes recorded allocations but preserves unowned UUID files and skips a bad entry", async () => {
+	const fixture = await snapshotFixture();
+	const first = await maintenanceRequest(fixture.app());
+	expect(first.status).toBe(200);
+	const allocation: { snapshotPath: string } = await first.json();
+	const directory = join(fixture.workspace, "backups", "core");
+	const foreign = join(directory, "00000000-0000-4000-8000-000000000002.db");
+	writeFileSync(foreign, "user data");
+	writeFileSync(join(directory, "00000000-0000-4000-8000-000000000003.allocation"), "malformed");
+	const restarted = fixture.app();
+	expect((await maintenanceRequest(restarted)).status).toBe(200);
+	expect(existsSync(allocation.snapshotPath)).toBe(false);
+	expect(fs.readFileSync(foreign, "utf8")).toBe("user data");
+	expect(fixture.warning).toHaveBeenCalledWith("maintenance", "Snapshot allocation cleanup skipped", {
+		error: expect.stringContaining("Invalid snapshot allocation record"),
+	});
+});
+
+test("expired snapshot allocations release artifacts and the entire admission cap without client cleanup", async () => {
+	const fixture = await snapshotFixture();
+	const app = fixture.app();
+	const paths: string[] = [];
+	for (let i = 0; i < 64; i++) {
+		const response = await maintenanceRequest(app);
+		expect(response.status).toBe(200);
+		const result: { snapshotPath: string } = await response.json();
+		paths.push(result.snapshotPath);
+	}
+	expect((await maintenanceRequest(app)).status).toBe(503);
+	const clock = spyOn(performance, "now").mockReturnValue(performance.now() + 300001);
+	try {
+		expect((await maintenanceRequest(app)).status).toBe(200);
+		for (const path of paths) expect(existsSync(path)).toBe(false);
+	} finally {
+		clock.mockRestore();
+	}
+}, 30000);

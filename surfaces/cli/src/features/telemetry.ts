@@ -170,11 +170,19 @@ async function finishClaim(agentsDir: string, token: string, outcome: "sent" | "
 	});
 }
 
+let telemetryFailureReported = false;
+function reportTelemetryFailure(): void {
+	if (telemetryFailureReported) return;
+	telemetryFailureReported = true;
+	console.warn("Signet CLI telemetry unavailable; command continues.");
+}
+
 export async function recordCommandInvoked(
 	agentsDir: string,
 	commandName: string,
 	env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
+	telemetryFailureReported = false;
 	const settings = readTelemetrySettings(agentsDir, env);
 	if (!settings) return;
 
@@ -198,7 +206,7 @@ export async function recordCommandInvoked(
 			await queueCommandEvent(agentsDir, event);
 		}
 	} catch {
-		console.warn("Signet CLI telemetry unavailable; command continues.");
+		reportTelemetryFailure();
 	}
 }
 export async function flushCliTelemetry(
@@ -259,12 +267,12 @@ export async function flushCliTelemetry(
 		await finishClaim(agentsDir, claimToken, "sent");
 		claimToken = null;
 	} catch {
-		console.warn("Signet CLI telemetry unavailable; command continues.");
+		reportTelemetryFailure();
 		if (claimToken) {
 			try {
 				await finishClaim(agentsDir, claimToken, "release");
 			} catch {
-				console.warn("Signet CLI telemetry claim release unavailable; claim will expire.");
+				reportTelemetryFailure();
 			}
 		}
 	}

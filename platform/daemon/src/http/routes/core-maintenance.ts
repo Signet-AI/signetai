@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readdir, realpath, rm, statfs } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rm, statfs } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Hono } from "hono";
 
@@ -16,6 +16,26 @@ import type { DbOwnerClient } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
 import { coreOperation } from "../../db/maintenance/core-operation";
 import { AGENTS_DIR, authConfig } from "./state";
+import { logger } from "../../runtime/logging/logger";
+
+const SNAPSHOT_TTL_MS = 300_000;
+const SNAPSHOT_RECORD = "signet-core-snapshot-v1";
+type SnapshotAllocation = {
+	readonly id: string;
+	readonly path: string;
+	readonly operator: string;
+	readonly expiresAt: number;
+	timer?: ReturnType<typeof setTimeout>;
+};
+
+function snapshotWarning(error: unknown): void {
+	logger.warn("maintenance", "Snapshot allocation cleanup skipped", { error: String(error) });
+}
+
+async function removeSnapshot(path: string): Promise<void> {
+	for (const suffix of ["", "-wal", "-shm"]) await rm(`${path}${suffix}`, { force: true });
+	await rm(`${path.slice(0, -3)}.allocation`, { force: true });
+}
 
 declare module "hono" {
 	interface ContextVariableMap {
@@ -65,14 +85,25 @@ async function snapshotRoot(workspace: string): Promise<string> {
 	return canonical;
 }
 
-async function clearStaleSnapshots(workspace: string): Promise<void> {
+async function clearStaleSnapshots(workspace: string, active: ReadonlyMap<string, SnapshotAllocation>): Promise<void> {
 	const root = await snapshotRoot(workspace);
 	for (const entry of await readdir(root, { withFileTypes: true })) {
-		if (
-			entry.isFile() &&
-			/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.db(?:-wal|-shm)?$/.test(entry.name)
-		)
-			await rm(join(root, entry.name), { force: true });
+		if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.allocation$/.test(entry.name)) continue;
+		try {
+			const record = join(root, entry.name);
+			const id = entry.name.slice(0, -11);
+			if (active.has(id)) continue;
+			const metadata = await lstat(record);
+			if (
+				!metadata.isFile() ||
+				metadata.size > 128 ||
+				(await readFile(record, "utf8")) !== `${SNAPSHOT_RECORD}:${id}\n`
+			)
+				throw new Error(`Invalid snapshot allocation record: ${entry.name}`);
+			await removeSnapshot(join(root, `${id}.db`));
+		} catch (error) {
+			snapshotWarning(error);
+		}
 	}
 }
 
@@ -84,11 +115,28 @@ export function registerCoreMaintenanceRoutes(
 	},
 ): void {
 	const workspace = deps?.workspace ?? AGENTS_DIR;
-	const allocations = new Map<string, { readonly path: string; readonly operator: string }>();
-	const startup = clearStaleSnapshots(workspace).then(
-		() => ({ error: undefined }),
-		(error: unknown) => ({ error }),
-	);
+	const allocations = new Map<string, SnapshotAllocation>();
+	let startup: Promise<void> | undefined;
+	const retire = async (allocation: SnapshotAllocation) => {
+		await removeSnapshot(allocation.path);
+		clearTimeout(allocation.timer);
+		allocations.delete(allocation.id);
+	};
+	const expireAllocation = async (allocation: SnapshotAllocation) => {
+		try {
+			await retire(allocation);
+		} catch (error) {
+			snapshotWarning(error);
+		} finally {
+			clearTimeout(allocation.timer);
+			allocations.delete(allocation.id);
+		}
+	};
+	const expire = async () => {
+		for (const allocation of allocations.values()) {
+			if (performance.now() >= allocation.expiresAt) await expireAllocation(allocation);
+		}
+	};
 	const admission = async (c: import("hono").Context, next: import("hono").Next) => {
 		const authority = c.req.header("host") ?? new URL(c.req.url).host;
 		const host = attempt(() => new URL(`http://${authority}`).hostname);
@@ -121,8 +169,7 @@ export function registerCoreMaintenanceRoutes(
 				403,
 			);
 		try {
-			await rm(allocation.path, { force: true });
-			allocations.delete(id);
+			await retire(allocation);
 			return c.json({ released: true });
 		} catch {
 			return c.json({ error: { code: "UNAVAILABLE", message: "Snapshot release failed" } }, 503);
@@ -147,11 +194,10 @@ export function registerCoreMaintenanceRoutes(
 				operatorId: `daemon:${authenticated.kind}:${authenticated.credential.id}`,
 			};
 			const payload: Record<string, unknown> = { ...body.payload, principal };
-			let allocation: { readonly id: string; readonly path: string } | undefined;
+			let allocation: SnapshotAllocation | undefined;
 			let retained = false;
+			let recorded = false;
 			try {
-				const initialized = await startup;
-				if (initialized.error !== undefined) throw initialized.error;
 				if (isRecord(body.payload.scope)) {
 					Reflect.deleteProperty(payload, "principal");
 					payload.scope = {
@@ -168,9 +214,30 @@ export function registerCoreMaintenanceRoutes(
 							{ error: { code: "INVALID_REQUEST", message: "Snapshot destinations are daemon allocated" } },
 							400,
 						);
+					startup ??= clearStaleSnapshots(workspace, allocations).catch((error: unknown) => {
+						startup = undefined;
+						snapshotWarning(error);
+					});
+					await startup;
+					await expire();
+					const root = await snapshotRoot(workspace);
 					if (allocations.size >= 64) throw new Error("Snapshot allocation limit reached");
 					const id = randomUUID();
-					allocation = { id, path: join(await snapshotRoot(workspace), `${id}.db`) };
+					allocation = {
+						id,
+						path: join(root, `${id}.db`),
+						operator: principal.operatorId,
+						expiresAt: performance.now() + SNAPSHOT_TTL_MS,
+					};
+					allocations.set(id, allocation);
+					const record = await open(join(root, `${id}.allocation`), "wx", 0o600);
+					recorded = true;
+					try {
+						await record.writeFile(`${SNAPSHOT_RECORD}:${id}\n`);
+						await record.sync();
+					} finally {
+						await record.close();
+					}
 					payload.destination = allocation.path;
 					payload.now = new Date().toISOString();
 					const disk = await statfs(dirname(allocation.path));
@@ -185,7 +252,14 @@ export function registerCoreMaintenanceRoutes(
 				const owner = await (deps?.owner ?? getDbOwner)();
 				const result = await coreOperation(owner, command.data, { deadlineMs: 30000, signal: c.req.raw.signal });
 				if (allocation) {
-					allocations.set(allocation.id, { path: allocation.path, operator: principal.operatorId });
+					const completed = allocation;
+					allocation.timer = setTimeout(
+						() => {
+							void expireAllocation(completed);
+						},
+						Math.max(1, allocation.expiresAt - performance.now()),
+					);
+					allocation.timer.unref();
 					retained = true;
 				}
 				return c.json(result);
@@ -202,7 +276,10 @@ export function registerCoreMaintenanceRoutes(
 					code === "INVALID_REQUEST" || code === "LIMIT_EXCEEDED" ? 400 : 503,
 				);
 			} finally {
-				if (allocation && !retained) await rm(allocation.path, { force: true });
+				if (allocation && !retained) {
+					if (recorded) await expireAllocation(allocation);
+					else allocations.delete(allocation.id);
+				}
 			}
 		},
 	);
