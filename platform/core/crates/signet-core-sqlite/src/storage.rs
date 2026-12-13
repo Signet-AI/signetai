@@ -551,14 +551,13 @@ impl Connection for Sqlite {
                 let mut tables = catalog.query([table]).map_err(sqlite_error)?;
                 while let Some(row) = tables.next().map_err(sqlite_error)? {
                     let name: String = row.get(0).map_err(sqlite_error)?;
-                    self.db
+                    let _refresh = self
+                        .db
                         .prepare_cached(&format!(
                             "SELECT rowid FROM \"{}\" LIMIT 1",
                             name.replace('"', "\"\"")
                         ))
-                        .map_err(sqlite_error)?
-                        .exists([])
-                        .map_err(sqlite_error)?;
+                        .and_then(|mut statement| statement.exists([]));
                 }
             }
             let mut messages = Vec::new();

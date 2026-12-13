@@ -90,6 +90,45 @@ describe("Rust integrity operation owner", () => {
 		}
 	});
 
+	it("reports corrupt FTS structure records instead of losing the integrity result", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec("CREATE VIRTUAL TABLE damaged_fts USING fts5(content); INSERT INTO damaged_fts VALUES('evidence')");
+		db.query("SELECT rowid FROM damaged_fts").all();
+		const writer = open(db.filename, { networkFilesystem: false, now, lock: "external", joinEpoch: handle.epoch });
+		try {
+			writer
+				.connection()
+				.exec(
+					"UPDATE damaged_fts_data SET block=x'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff' WHERE id=10",
+				);
+		} finally {
+			writer.close();
+		}
+		const reader = open(db.filename, { networkFilesystem: false, now, readonly: true });
+		try {
+			for (const mode of ["quick", "full"] as const) {
+				const result = check(reader, mode);
+				expect(result.ok).toBe(false);
+				expect(result.phase).toBe("complete");
+				expect(result.messages.join(" ")).toContain('corrupt structure record for table "damaged_fts"');
+			}
+		} finally {
+			reader.close();
+		}
+	});
+
+	it("preserves PRAGMA results when an external-content FTS content table is absent", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(
+			"CREATE TABLE missing_content(body); CREATE VIRTUAL TABLE external_fts USING fts5(body,content='missing_content'); DROP TABLE missing_content",
+		);
+		for (const mode of ["quick", "full"] as const) {
+			expect(check(handle, mode)).toMatchObject({ ok: true, phase: "complete", messages: ["ok"] });
+		}
+	});
+
 	it("visits digit-suffixed catalog objects in cursor order", () => {
 		const handle = fixture();
 		handle.connection().exec("CREATE TABLE zz(v); CREATE TABLE zz1(v); CREATE TABLE zz2(v); CREATE TABLE zz_x(v)");
