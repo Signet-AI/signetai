@@ -71,11 +71,27 @@ describe("workspace private paths", () => {
 		expect(await isWorkspacePrivatePath(await resolvedPath(join(home, "notes", "a.md")), workspace)).toBe(false);
 	});
 
-	it("resolvedPath keeps a missing path and fails on other errors", async () => {
+	it("resolvedPath keeps a path that does not resolve", async () => {
 		const loop = join(home, "looped-file");
 		symlinkSync(loop, loop);
 		expect(await resolvedPath(join(home, "missing", "a.md"))).toBe(join(home, "missing", "a.md"));
-		await expect(resolvedPath(loop)).rejects.toThrow("ELOOP");
+		expect(await resolvedPath(loop)).toBe(loop);
+		expect(await resolvedPath(join(home, "bad\0path"))).toBe(join(home, "bad\0path"));
+		expect(await exposesWorkspacePrivatePath(loop, workspace, { skipsHiddenPaths: true })).toBe(false);
+	});
+
+	it("trims a user path but not a configured root", async () => {
+		const agentsDir = join(home, ".agents-spaced");
+		const spaced = join(agentsDir, "vault ");
+		mkdirSync(spaced, { recursive: true });
+		mkdirSync(join(agentsDir, "vault"), { recursive: true });
+		writeFileSync(
+			join(agentsDir, "workspace-layout.json"),
+			JSON.stringify({ version: 2, overrides: { secrets: "vault " } }),
+		);
+		expect(await isWorkspacePrivatePath(join(spaced, "x.jsonl"), agentsDir)).toBe(true);
+		expect(await isWorkspacePrivatePath(join(agentsDir, "vault", "x.jsonl"), agentsDir)).toBe(false);
+		expect(await resolvedPath(` ${join(home, "notes")} `)).toBe(join(home, "notes"));
 	});
 
 	it("matches every private root of each layout", async () => {
