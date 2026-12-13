@@ -15,7 +15,7 @@ import {
 } from "./hook-upload-routes";
 import { withStopAdmission } from "../hooks/stop-admission";
 import { existsSync } from "node:fs";
-import { emptyHookRecallResponse, hashPromptContext, withHookRecallCompat } from "@signet/core";
+import { attemptAsync, emptyHookRecallResponse, hashPromptContext, withHookRecallCompat } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { requestedAgentId, resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id";
@@ -1073,24 +1073,22 @@ function registerSessionEnd(app: Hono): void {
 				}
 				if (transcriptPath && sessionKey && !result.queued) {
 					const at = new Date().toISOString();
-					await enqueueTranscriptCaptureJob(getDbAccessor(), {
-						agentId,
-						harness: body.harness,
-						sessionKey,
-						sessionId: sessionKey,
-						project: project.project ?? null,
-						transcript: "",
-						transcriptPath,
-						basePath: AGENTS_DIR,
-						capturedAt: at,
-						endedAt: at,
-					}).catch((error: unknown) => {
-						logger.warn("hooks", "Could not queue transcript skill capture", {
+					const job = await attemptAsync(() =>
+						enqueueTranscriptCaptureJob(getDbAccessor(), {
 							agentId,
+							harness: body.harness,
 							sessionKey,
-							error: error instanceof Error ? error.message : String(error),
-						});
-					});
+							sessionId: sessionKey,
+							project: project.project ?? null,
+							transcript: "",
+							transcriptPath,
+							basePath: AGENTS_DIR,
+							capturedAt: at,
+							endedAt: at,
+						}),
+					);
+					if (job === undefined)
+						logger.warn("hooks", "Could not queue transcript skill capture", { agentId, sessionKey });
 				}
 				return c.json(result);
 			} catch (e) {
@@ -1556,24 +1554,23 @@ function registerPreCompaction(app: Hono): void {
 				upload,
 			);
 			if (transcriptPath && body.sessionKey) {
-				await enqueueTranscriptCaptureJob(getDbAccessor(), {
-					agentId,
-					harness: body.harness,
-					sessionKey: body.sessionKey,
-					sessionId: body.sessionKey,
-					project: sessionError.project ?? null,
-					transcript: "",
-					transcriptPath,
-					basePath: AGENTS_DIR,
-					capturedAt: new Date().toISOString(),
-					endedAt: null,
-				}).catch((error: unknown) => {
-					logger.warn("hooks", "Could not queue transcript skill capture", {
+				const sessionKey = body.sessionKey;
+				const job = await attemptAsync(() =>
+					enqueueTranscriptCaptureJob(getDbAccessor(), {
 						agentId,
-						sessionKey: body.sessionKey,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				});
+						harness: body.harness,
+						sessionKey,
+						sessionId: sessionKey,
+						project: sessionError.project ?? null,
+						transcript: "",
+						transcriptPath,
+						basePath: AGENTS_DIR,
+						capturedAt: new Date().toISOString(),
+						endedAt: null,
+					}),
+				);
+				if (job === undefined)
+					logger.warn("hooks", "Could not queue transcript skill capture", { agentId, sessionKey });
 			}
 			return c.json(result);
 		} catch (e) {
