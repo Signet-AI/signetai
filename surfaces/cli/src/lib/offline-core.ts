@@ -110,8 +110,8 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 			readonly,
 			requireWorkspaceLock: true,
 			deferMigrations: options.access === "write",
-			repair: options.access === "repairRead" || options.access === "repairWrite",
-			repairWrite: options.access === "repairWrite",
+			repair: options.access === "repairRead" || options.access === "repairWrite" || options.access === "currentWrite",
+			repairWrite: options.access === "repairWrite" || options.access === "currentWrite",
 			create: options.access === "write",
 		});
 	} catch (error) {
@@ -206,7 +206,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 			checkPrincipal(options, payload);
 			if (coreOperationMutates(op)) {
 				if (readonly) throw new Error("Read-only core host cannot mutate");
-				if (options.access === "write" && core.epoch === 0) await host.initialize(options.now);
+				if (core.epoch === 0) throw new Error("Write host requires explicit schema initialization");
 			}
 			const disk = op === "offline.exportOpen" ? statfsSync(dirname(database)) : undefined;
 			const admittedPayload = disk ? { ...payload, freeBytes: disk.bavail * disk.bsize } : payload;
@@ -223,5 +223,17 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 			}
 		},
 	};
+	if (options.access === "currentWrite") {
+		try {
+			const inspected = await host.call("offline.inspect", {
+				scope: { kind: "workspaceBackup", principal: options.principal },
+				includeMemoryCount: false,
+			});
+			if (!inspected.current) throw new Error("Current schema required; run migrate-schema explicitly");
+		} catch (error) {
+			await host.close();
+			throw error;
+		}
+	}
 	return host;
 };
