@@ -919,6 +919,8 @@ const showTargetStatus = async (options: { path?: string; json?: boolean }): Pro
 		);
 		return;
 	}
+	if (!mode.ok && mode.reason === "http" && (mode.status === 401 || mode.status === 403))
+		throw new Error("Organization host status requires the private socket or a signed-in remote target");
 	return showStatus(options, { ...healthDeps, daemonClient: client });
 };
 const setTargetPause = async (paused: boolean, options?: { path?: string; json?: boolean }): Promise<void> => {

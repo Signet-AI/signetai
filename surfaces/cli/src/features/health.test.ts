@@ -136,6 +136,8 @@ describe("protection availability", () => {
 		"socket",
 		"auth401",
 		"auth403",
+		"mode-auth401",
+		"mode-auth403",
 		"legacy",
 		"bad-config",
 		"broken-socket",
@@ -154,6 +156,8 @@ describe("protection availability", () => {
 			const handler = (request: Request) => {
 				const path = new URL(request.url).pathname;
 				requests.push(path);
+				if (path === "/api/mode" && selection.startsWith("mode-auth"))
+					return Response.json({ error: "Unauthorized" }, { status: selection === "mode-auth401" ? 401 : 403 });
 				if (path === "/health" && selection.startsWith("health-"))
 					return Response.json({ status: "starting", agentsDir: workspace }, { status: 500 });
 				if (path === "/health/live" && selection === "health-unreachable")
@@ -225,6 +229,13 @@ describe("protection availability", () => {
 					new Response(child.stderr).text(),
 					child.exited,
 				]).finally(() => clearTimeout(deadline));
+				if (selection.startsWith("mode-auth")) {
+					expect(code).toBe(1);
+					expect(error).toContain("Organization host status requires the private socket or a signed-in remote target");
+					expect(output).toBe("");
+					expect(requests.filter((path) => path.startsWith("/api/"))).toEqual(["/api/mode"]);
+					return;
+				}
 				expect(code, error).toBe(selection.startsWith("doctor") ? 1 : 0);
 				if (selection.endsWith("text")) {
 					expect(output).toContain("Protection: unavailable (auth)");
