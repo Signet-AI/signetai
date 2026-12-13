@@ -44,7 +44,10 @@ test("streamed JSON file strings preserve escapes and unicode across decoder bou
 	try {
 		const content = `${"a".repeat(65529)}😀\n\\"${"λ".repeat(40000)}`;
 		const path = join(root, "bundle.json");
-		writeFileSync(path, JSON.stringify({ "identity/SOUL.md": content, "memories.jsonl": "" }));
+		writeFileSync(
+			path,
+			JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/SOUL.md": content, "memories.jsonl": "" }),
+		);
 		const input = await openPortableInput(path, true);
 		try {
 			expect(input.metadata().get("identity/SOUL.md")).toBe(content);
