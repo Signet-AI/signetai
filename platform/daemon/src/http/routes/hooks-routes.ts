@@ -1060,19 +1060,16 @@ function registerSessionEnd(app: Hono): void {
 
 			try {
 				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
-				const boundary = normalizeSessionBoundaryReason(body.reason);
-				if (!upload && (boundary === null || boundary === "clear")) {
-					if (transcriptPath)
-						scheduleTranscriptSkillScan({
-							transcriptPath,
-							harness: body.harness,
-							agentId,
-							expectedSessionId: sessionKey,
-							signal: bindAbort.signal,
-						});
-					return c.json(result);
-				}
 				if (upload?.boundary === "turn") return c.json(result);
+				const boundary = normalizeSessionBoundaryReason(body.reason);
+				if (transcriptPath && !upload && (boundary === null || boundary === "clear"))
+					scheduleTranscriptSkillScan({
+						transcriptPath,
+						harness: body.harness,
+						agentId,
+						expectedSessionId: sessionKey,
+						signal: bindAbort.signal,
+					});
 				const wakeSince = requestStartedAt - SESSION_END_WAKE_GRACE_MS;
 				const woken = (): boolean =>
 					sessionKey !== undefined &&

@@ -820,7 +820,7 @@ memory:
 		["session-end", undefined],
 		["pre-compaction", undefined],
 	] as const)(
-		"%s %s refreshes skills without capturing or ending the session",
+		"%s %s refreshes skills without capturing the transcript",
 		async (hook: string, reason: string | undefined) => {
 			const sessionKey = `usage-only-${hook}-${reason ?? "missing"}`;
 			const tool = `tool-${sessionKey}`;
@@ -864,14 +864,15 @@ memory:
 				});
 				expect(response.status).toBe(200);
 				expect(await evidence()).toEqual([[], [], []]);
-				expect(getEndedSession?.(sessionKey)).toBeUndefined();
-				expect(listAgentPresenceForSession(sessionKey)).toHaveLength(1);
+				const ends = hook === "session-end";
+				expect(getEndedSession?.(sessionKey) !== undefined).toBe(ends);
+				expect(listAgentPresenceForSession(sessionKey)).toHaveLength(ends ? 0 : 1);
 				await entered.promise;
 				expect(await waitForSkillInvocation(tool)).toBeUndefined();
 				release.resolve();
 				expect((await waitForSkillInvocation(tool))?.agent_id).toBe("default");
 				expect(await evidence()).toEqual([[], [], []]);
-				expect(getEndedSession?.(sessionKey)).toBeUndefined();
+				expect(getEndedSession?.(sessionKey) !== undefined).toBe(ends);
 			} finally {
 				release.resolve();
 				gate.mockRestore();
@@ -936,7 +937,7 @@ memory:
 		}
 	});
 
-	it("does not capture an idle session-end assistant reply without a transcript path", async () => {
+	it("keeps an idle session-end assistant reply", async () => {
 		const sessionKey = "idle-assistant-no-capture";
 		const response = await app.request("/api/hooks/session-end", {
 			method: "POST",
@@ -951,10 +952,9 @@ memory:
 		expect(response.status).toBe(200);
 		expect(
 			await getDbAccessor?.().withReadDbAsync((db) =>
-				db.prepare("SELECT session_key FROM session_transcripts WHERE session_key = ?").all(sessionKey),
+				db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").all(sessionKey),
 			),
-		).toEqual([]);
-		expect(getEndedSession?.(sessionKey)).toBeUndefined();
+		).toEqual([{ content: "Assistant: This is not a final session boundary." }]);
 		releaseSession?.(sessionKey);
 	});
 
@@ -1948,7 +1948,7 @@ memory:
 			expect(await unmarkedEnd.json()).toMatchObject({
 				memoriesSaved: 0,
 			});
-			expect(getEndedSession?.(sessionKey)?.runtimePath).toBe("plugin");
+			expect(getEndedSession?.(sessionKey)?.runtimePath).toBeUndefined();
 		} finally {
 			releaseSession?.(sessionKey);
 		}

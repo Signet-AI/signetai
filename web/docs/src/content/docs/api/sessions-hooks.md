@@ -370,12 +370,12 @@ deduplicated in memory by agent and session key, for up to seven days and not
 across daemon restarts. A request without a recognized reason, including
 OpenCode's `session.idle`, emits `session.turn` telemetry, schedules deferred
 session bookkeeping, and returns `{ "memoriesSaved": 0, "queued": false }`
-without capturing the supplied transcript or ending the session.
+without capturing the supplied `transcript` or `transcriptPath`.
 `clear` resets the session's startup dedupe, recall epoch, and continuity state
-and returns `{ "memoriesSaved": 0 }`; it also does not capture or end the session.
-Neither case creates capture jobs, transcript rows, indexes, or audit artifacts.
-With a local `transcriptPath`, these calls only refresh skill usage in the
-background after the hook response. When no session key is supplied, invocation
+and returns `{ "memoriesSaved": 0 }` without capturing the transcript; the
+capture behavior below applies to the other recognized reasons.
+Neither case creates a capture job. With a local `transcriptPath`, these calls
+refresh skill usage in the background after the hook response. When no session key is supplied, invocation
 provenance uses each record's session identity from the transcript, as on the
 existing scan path; the resolved agent never changes. The scan uses bounded
 DB-owner batches, a 30-second deadline, and the session deletion fence. Scans
