@@ -398,7 +398,7 @@ fn repair_step(
     } else {
         store_name(&request.store)
     };
-    if !exists(tx, "vector_shard_repairs")? || !exists(tx, store)? {
+    if !exists(tx, "vector_shard_repairs")? || !exists(tx, store)? || !exists(tx, base)? {
         return Ok(IndexAdmissionRepairStepResponse {
             phase: VectorRepairPhase::Unavailable,
             cursor: None,
@@ -427,13 +427,6 @@ fn repair_step(
             "Embedding dimensions unavailable or invalid".into(),
         ));
     }
-    run(
-        tx,
-        &format!(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS {base} USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[{dims}] distance_metric=cosine)"
-        ),
-        &[],
-    )?;
     tx.prepare_vector_writer(base, store)?;
     let state = state(tx, base)?;
     let phase = text(&state, "phase")?;
