@@ -1,6 +1,8 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
+	attemptAsync,
 	findPipelineConfigFile,
 	PIPELINE_CONFIG_FILES,
 	parseSimpleYaml,
@@ -212,14 +214,11 @@ export function registerMiscRoutes(app: Hono): void {
 					return c.json({ error: error instanceof Error ? error.message : "Invalid memory pipeline config" }, 400);
 				}
 				const active = findPipelineConfigFile(AGENTS_DIR);
-				const sameExistingFile = (a: string, b: string): boolean => {
-					try {
-						const sa = statSync(a, { bigint: true });
-						const sb = statSync(b, { bigint: true });
-						return sa.dev === sb.dev && sa.ino === sb.ino;
-					} catch {
-						return false;
-					}
+				const sameExistingFile = async (a: string, b: string): Promise<boolean> => {
+					const stats = await attemptAsync(() =>
+						Promise.all([stat(a, { bigint: true }), stat(b, { bigint: true })]),
+					);
+					return stats !== undefined && stats[0].dev === stats[1].dev && stats[0].ino === stats[1].ino;
 				};
 				const rankOf = (name: string): number => {
 					const exact = PIPELINE_CONFIG_FILES.findIndex((candidate) => candidate === name);
@@ -228,7 +227,7 @@ export function registerMiscRoutes(app: Hono): void {
 				};
 				const rank = rankOf(file);
 				const activeRank = active === null ? -1 : rankOf(basename(active));
-				const sameAsActive = active !== null && sameExistingFile(filePath, active);
+				const sameAsActive = active !== null && (await sameExistingFile(filePath, active));
 				const selected = sameAsActive || (rank !== -1 && (activeRank === -1 || rank <= activeRank));
 				if (selected && paused !== readPipelinePauseState(AGENTS_DIR).paused) {
 					return c.json(
