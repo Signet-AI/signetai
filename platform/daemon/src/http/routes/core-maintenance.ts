@@ -154,7 +154,13 @@ export function registerCoreMaintenanceRoutes(
 				if (initialized.error !== undefined) throw initialized.error;
 				if (isRecord(body.payload.scope)) {
 					Reflect.deleteProperty(payload, "principal");
-					payload.scope = { ...body.payload.scope, principal };
+					payload.scope = {
+						...body.payload.scope,
+						principal,
+						...(body.payload.scope.kind === "workspaceBackup"
+							? { audienceUserId: c.get("organization")?.claimed_at ? authenticated.userId : null }
+							: {}),
+					};
 				}
 				if (body.op === "storage.snapshot") {
 					if ("destination" in body.payload)

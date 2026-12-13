@@ -310,7 +310,16 @@ pub fn import_log_chunk(
 }
 
 fn export_access(alias: &str) -> Result<String> {
-    let columns = crate::read_scope::ClassificationColumns::default();
+    let columns = if alias == "m" {
+        crate::read_scope::ClassificationColumns::default()
+    } else {
+        crate::read_scope::ClassificationColumns {
+            memory: Some(None),
+            session: Some(None),
+            source: Some(None),
+            ..Default::default()
+        }
+    };
     let pending = crate::read_scope::in_flight_classification_labels_sql(alias, &columns, None)?;
     let denied = crate::read_scope::missing_classification_audience_sql("label.classification_id")
         .replace('?', "?6");
@@ -366,7 +375,25 @@ pub fn export_snapshot_page(
         }
         let mut args = vec![last.as_str().into()];
         let memory_filter = match &request.scope {
-            MaintenanceScope::WorkspaceBackup { .. } => String::new(),
+            MaintenanceScope::WorkspaceBackup {
+                audience_user_id, ..
+            } => {
+                if let Some(user_id) = audience_user_id {
+                    args.extend([
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        user_id.as_str().into(),
+                    ]);
+                    format!(
+                        " AND {}",
+                        export_access(if phase == 0 { "m" } else { "e" })?
+                    )
+                } else {
+                    String::new()
+                }
+            }
             MaintenanceScope::Agent {
                 agent_id,
                 project,
@@ -402,11 +429,18 @@ pub fn export_snapshot_page(
                 }
             ),
             1 => format!(
-                "SELECT e.id,e.name,e.canonical_name,e.entity_type,e.description,e.mentions,e.agent_id,e.compartment_id,e.created_at,e.updated_at FROM entities e WHERE e.id>?1 ORDER BY e.id LIMIT {page_limit}"
+                "SELECT e.id,e.name,e.canonical_name,e.entity_type,e.description,e.mentions,e.agent_id,e.compartment_id,e.created_at,e.updated_at FROM entities e WHERE e.id>?1{memory_filter} ORDER BY e.id LIMIT {page_limit}"
             ),
-            _ => format!(
-                "SELECT r.id,r.source_entity_id,r.target_entity_id,r.relation_type,r.strength,r.mentions,r.confidence,r.metadata,r.created_at FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id>?1 ORDER BY r.id LIMIT {page_limit}"
-            ),
+            _ => {
+                let target_filter = if memory_filter.is_empty() {
+                    String::new()
+                } else {
+                    format!(" AND {}", export_access("t")?)
+                };
+                format!(
+                    "SELECT r.id,r.source_entity_id,r.target_entity_id,r.relation_type,r.strength,r.mentions,r.confidence,r.metadata,r.created_at FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id>?1{memory_filter}{target_filter} ORDER BY r.id LIMIT {page_limit}"
+                )
+            }
         };
         let mut selected = false;
         let mut full = false;

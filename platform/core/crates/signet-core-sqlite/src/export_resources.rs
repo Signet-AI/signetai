@@ -62,7 +62,7 @@ fn identity(scope: &MaintenanceScope, client_nonce: Option<&str>) -> Result<(Str
     }
     scope.validate()?;
     let principal = match scope {
-        MaintenanceScope::WorkspaceBackup { principal }
+        MaintenanceScope::WorkspaceBackup { principal, .. }
         | MaintenanceScope::Agent { principal, .. } => principal,
     };
     if matches!(scope, MaintenanceScope::WorkspaceBackup { .. }) {
@@ -242,6 +242,13 @@ impl Exports {
             },
         );
         Ok(OfflineExportOpenResponse {
+            audience_scoped: matches!(
+                &request.scope,
+                MaintenanceScope::WorkspaceBackup {
+                    audience_user_id: Some(_),
+                    ..
+                }
+            ),
             snapshot_id: token,
             schema_version,
             expires_at: (now + time::Duration::minutes(5))

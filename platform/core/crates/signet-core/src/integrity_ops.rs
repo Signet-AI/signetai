@@ -315,6 +315,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                         operator_id: scoped,
                         local: true,
                     },
+                ..
             },
             MaintenancePrincipal::WorkspaceMaintenance {
                 operator_id,

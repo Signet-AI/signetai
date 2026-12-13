@@ -5,7 +5,7 @@ use crate::{
 fn workspace(scope: &MaintenanceScope) -> Result<()> {
     scope.validate()?;
     match scope {
-        MaintenanceScope::WorkspaceBackup { principal } => principal.require_workspace(),
+        MaintenanceScope::WorkspaceBackup { principal, .. } => principal.require_workspace(),
         _ => Err(Error::Invalid(
             "Vector maintenance requires workspace scope".into(),
         )),

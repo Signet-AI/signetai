@@ -35,6 +35,18 @@ test("claimed organization backup authority cannot expose classified memory to a
 		INSERT INTO compartments(id,key) VALUES(901,'classified-export');
 		INSERT INTO compartment_members(compartment_id,classification_id) VALUES(901,'secret');
 		INSERT INTO memories(id,content,agent_id,visibility,compartment_id,created_at,updated_at) VALUES('secret-memory','classified payload','agent-a','global',901,'now','now');
+		INSERT INTO classifications(id,name) VALUES('allowed','Allowed');
+		INSERT INTO classification_audience VALUES('allowed','user','owner');
+		INSERT INTO compartments(id,key) VALUES(902,'readable-export');
+		INSERT INTO compartment_members(compartment_id,classification_id) VALUES(902,'allowed');
+		INSERT INTO memories(id,content,agent_id,visibility,compartment_id,created_at,updated_at) VALUES('readable-memory','readable payload','agent-a','global',902,'now','now');
+		INSERT INTO entities(id,name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES
+		('secret-entity','classified entity','concept','agent-a',901,'now','now'),
+		('readable-entity','readable entity','concept','agent-a',902,'now','now');
+		INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,created_at) VALUES
+		('hidden-source','secret-entity','readable-entity','related','now'),
+		('hidden-target','readable-entity','secret-entity','related','now'),
+		('readable-relation','readable-entity','readable-entity','related','now');
 	`);
 	const row = seed.connection().query("SELECT * FROM organization WHERE id=1").get<StoredOrganizationRow>();
 	if (!row) throw new Error("Missing organization");
@@ -84,7 +96,8 @@ test("claimed organization backup authority cannot expose classified memory to a
 	const scope = { kind: "workspaceBackup" };
 	const admitted = await request("offline.exportOpen", { scope, budget }, true);
 	expect(admitted.status).toBe(200);
-	const token: { snapshotId: string } = await admitted.json();
+	const token: { snapshotId: string; audienceScoped: boolean } = await admitted.json();
+	expect(token.audienceScoped).toBe(true);
 	for (const [op, payload] of [
 		["offline.exportOpen", { scope, budget }],
 		["storage.snapshot", { budget }],
@@ -103,7 +116,8 @@ test("claimed organization backup authority cannot expose classified memory to a
 		true,
 	);
 	expect(readable.status).toBe(200);
-	expect(await readable.text()).toContain("classified payload");
+	const rows: { rows: readonly { row: { id: string } }[] } = await readable.json();
+	expect(rows.rows.map(({ row }) => row.id)).toEqual(["readable-memory", "readable-entity", "readable-relation"]);
 	expect((await request("offline.exportClose", { scope, snapshotId: token.snapshotId }, true)).status).toBe(200);
 });
 

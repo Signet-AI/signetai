@@ -50,8 +50,12 @@ pub enum MaintenanceScope {
         visibility: MaintenanceVisibility,
         principal: MaintenancePrincipal,
     },
+    #[serde(rename_all = "camelCase")]
     WorkspaceBackup {
         principal: MaintenancePrincipal,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        audience_user_id: Option<String>,
     },
 }
 
@@ -512,6 +516,7 @@ pub struct OfflineExportOpenRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfflineExportOpenResponse {
     pub snapshot_id: String,
+    pub audience_scoped: bool,
     pub schema_version: u32,
     pub expires_at: String,
 }
@@ -942,7 +947,21 @@ impl MaintenancePrincipal {
 impl MaintenanceScope {
     pub fn validate(&self) -> crate::Result<()> {
         match self {
-            Self::WorkspaceBackup { principal } => principal.require_workspace(),
+            Self::WorkspaceBackup {
+                principal,
+                audience_user_id,
+            } => {
+                principal.require_workspace()?;
+                if audience_user_id
+                    .as_ref()
+                    .is_some_and(|id| id.trim().is_empty())
+                {
+                    return Err(crate::Error::Invalid(
+                        "Audience user must not be empty".into(),
+                    ));
+                }
+                Ok(())
+            }
             Self::Agent {
                 agent_id,
                 principal,

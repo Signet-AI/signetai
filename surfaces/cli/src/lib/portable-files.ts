@@ -28,6 +28,7 @@ export interface ExportOptions {
 export interface ExportManifest {
 	readonly version: string;
 	readonly exportedAt: string;
+	readonly audienceScoped: boolean;
 	readonly stats: {
 		readonly memories: number;
 		readonly entities: number;
@@ -146,6 +147,7 @@ export async function collectExportData(
 		manifest: {
 			version: "1.0",
 			exportedAt: new Date().toISOString(),
+			audienceScoped: snapshot.audienceScoped,
 			stats: {
 				memories: memories.length,
 				entities: entities.length,

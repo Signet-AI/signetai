@@ -3,7 +3,7 @@ use crate::{Error, Params, Result, Value, executor::Tx, maintenance_contract::*}
 pub fn inspect(tx: &mut Tx<'_>, request: &OfflineInspectRequest) -> Result<OfflineInspectResponse> {
     request.scope.validate()?;
     match &request.scope {
-        MaintenanceScope::WorkspaceBackup { principal }
+        MaintenanceScope::WorkspaceBackup { principal, .. }
         | MaintenanceScope::Agent { principal, .. } => principal.require_workspace()?,
     }
     let catalog = tx.query(
