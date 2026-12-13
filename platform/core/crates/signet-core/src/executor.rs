@@ -207,7 +207,6 @@ pub(crate) enum TransactionMode {
     ImportOpen,
     ImportChunk,
     ImportCommit,
-    ImportAbort,
 }
 
 pub(crate) fn transaction<R>(
@@ -217,7 +216,7 @@ pub(crate) fn transaction<R>(
 ) -> Result<R> {
     let continuation = matches!(
         mode,
-        TransactionMode::ImportChunk | TransactionMode::ImportCommit | TransactionMode::ImportAbort
+        TransactionMode::ImportChunk | TransactionMode::ImportCommit
     );
     if conn.is_autocommit() == continuation {
         return Err(Error::Invalid("invalid core transaction state".into()));
@@ -236,7 +235,6 @@ pub(crate) fn transaction<R>(
     let result = f(tx.conn).and_then(|value| {
         match mode {
             TransactionMode::ImportOpen | TransactionMode::ImportChunk => {}
-            TransactionMode::ImportAbort => tx.conn.execute_batch("ROLLBACK")?,
             _ => tx.conn.execute_batch("COMMIT")?,
         }
         Ok(value)
@@ -289,7 +287,6 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
         "offline.importOpen" => TransactionMode::ImportOpen,
         "offline.importChunk" => TransactionMode::ImportChunk,
         "offline.importCommit" if !conn.is_autocommit() => TransactionMode::ImportCommit,
-        "offline.importAbort" => TransactionMode::ImportAbort,
         _ => TransactionMode::Write,
     };
     transaction(conn, mode, |conn| {

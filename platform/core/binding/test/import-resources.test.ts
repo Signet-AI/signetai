@@ -78,6 +78,16 @@ test("chunks stay atomic through final failure and commit has a durable replay r
 	expect(reopened.call("offline.importCommit", commit, "commit-c")).toEqual(receipt);
 });
 
+test("unrelated calls are rejected without silently rolling back an active import", () => {
+	const handle = owner();
+	const importId = start(handle);
+	apply(handle, importId, "held-chunk", "held");
+	expect(() => handle.call("operations", {})).toThrow("import transaction is active");
+	const committed = handle.call("offline.importCommit", { now, principal, importId, requestId: "held-commit" }, "held-commit");
+	expect(committed).toMatchObject({ memoriesImported: 1 });
+	expect(handle.connection().query("SELECT id FROM memories").all()).toEqual([{ id: "held" }]);
+});
+
 test("abort and conflicting chunk replay discard the complete import", () => {
 	const handle = owner();
 	const first = start(handle);

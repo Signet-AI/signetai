@@ -274,13 +274,17 @@ enum CallOutput {
 }
 
 pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
+    let mut abort_on_error = true;
     let result = (|| -> Result<CallOutput> {
         if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
         }
         let envelope: Envelope =
             rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
-        instance.admit_import_call(&envelope.op)?;
+        if let Err(error) = instance.admit_import_call(&envelope.op) {
+            abort_on_error = false;
+            return Err(error);
+        }
         if !OPERATIONS.iter().any(|op| op.name == envelope.op)
             && !signet_core::shard_ops::MUTATING.contains(&envelope.op.as_str())
             && envelope.op != "compartments.vector_admission_state"
@@ -427,6 +431,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
         crate::helpers::value(result?).map(CallOutput::Value)
     })();
     let result = match result {
+        Err(cause) if !abort_on_error => Err(cause),
         Err(cause) => match instance.abort_import() {
             Ok(()) => Err(cause),
             Err(rollback) => Err(Error::Rollback {
