@@ -185,6 +185,21 @@ describe("workspace private paths", () => {
 		expect(await isWorkspacePrivatePath(inElsewhere, agentsDir)).toBe(true);
 	});
 
+	it("isWorkspacePath matches every layout directory moved outside the workspace", async () => {
+		const agentsDir = join(home, ".agents-layout");
+		const moved = ["data", "cache", "files", "imports", "skills"].map((name) => join(home, `outer-${name}`));
+		for (const folder of [agentsDir, ...moved]) mkdirSync(folder, { recursive: true });
+		writeFileSync(
+			join(agentsDir, "workspace-layout.json"),
+			JSON.stringify({
+				version: 2,
+				overrides: { data: moved[0], cache: moved[1], files: moved[2], imports: moved[3], skills: moved[4] },
+			}),
+		);
+		for (const folder of moved) expect(await isWorkspacePath(join(folder, "x.jsonl"), agentsDir)).toBe(true);
+		expect(await isWorkspacePath(join(home, "notes", "x.jsonl"), agentsDir)).toBe(false);
+	});
+
 	it("isWorkspacePath matches the whole workspace and private roots moved outside it", async () => {
 		const agentsDir = join(home, ".agents-whole");
 		const vault = join(home, "outer-vault");

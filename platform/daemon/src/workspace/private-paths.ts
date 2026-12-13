@@ -73,7 +73,15 @@ export function isWorkspacePrivatePath(realPath: string, agentsDir: string): Pro
 }
 
 export function isWorkspacePath(realPath: string, agentsDir: string): Promise<boolean> {
-	return isUnderRoots(realPath, agentsDir, (layout) => [layout.root, ...privateRootsOf(layout)]);
+	return isUnderRoots(realPath, agentsDir, (layout) => [
+		layout.root,
+		layout.data,
+		layout.cache,
+		layout.files,
+		layout.imports,
+		layout.skills,
+		...privateRootsOf(layout),
+	]);
 }
 
 export async function exposesWorkspacePrivatePath(
