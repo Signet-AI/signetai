@@ -95,6 +95,16 @@ pub fn import_chunk(
         record_size(memory, &format!("memories {}", memory.id))?;
         required(&memory.id, &format!("{label} id"))?;
         required(&memory.content, &format!("{label} content"))?;
+        let hash = format!("{:x}", Sha256::digest(memory.content.as_bytes()));
+        if memory
+            .content_hash
+            .as_ref()
+            .is_some_and(|value| value != &hash)
+        {
+            return Err(Error::Invalid(format!(
+                "{label} content_hash does not match content"
+            )));
+        }
         agent(target, memory.agent_id.as_deref(), &label)?;
         memory_visibility(memory, target, &label)?;
         if memory.session_key.is_some() && memory.session_key != memory.source_id {

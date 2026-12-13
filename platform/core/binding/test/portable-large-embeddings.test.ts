@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,8 +31,9 @@ test("a roughly fifty-megabyte embedding bundle round-trips through bounded chun
 		db.transaction(() => {
 			for (let i = 0; i < 1700; i++) {
 				const id = `m${String(i).padStart(5, "0")}`;
-				memory.run(id, `Evidence ${i}`, `hash-${i}`);
-				embedding.run(`e${i}`, `hash-${i}`, new Uint8Array(vector.buffer), id, `Evidence ${i}`);
+				const hash = createHash("sha256").update(`Evidence ${i}`).digest("hex");
+				memory.run(id, `Evidence ${i}`, hash);
+				embedding.run(`e${i}`, hash, new Uint8Array(vector.buffer), id, `Evidence ${i}`);
 			}
 		})();
 		const first = join(root, "first");

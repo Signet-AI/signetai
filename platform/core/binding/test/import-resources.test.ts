@@ -88,6 +88,17 @@ test("unrelated calls are rejected without silently rolling back an active impor
 	expect(handle.connection().query("SELECT id FROM memories").all()).toEqual([{ id: "held" }]);
 });
 
+test("mismatched content hashes reject the complete import", () => {
+	const handle = owner();
+	const importId = start(handle);
+	const requestId = "forged-hash";
+	expect(() => handle.call("offline.importChunk", {
+		now, principal, importId, requestId,
+		bundle: { memories: [{ id: "forged", content: "evidence", content_hash: "not-the-content-hash", agent_id: "alice", visibility: "private" }], entities: [], relations: [] },
+	}, requestId)).toThrow("content_hash");
+	expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
+});
+
 test("abort and conflicting chunk replay discard the complete import", () => {
 	const handle = owner();
 	const first = start(handle);

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +32,7 @@ function restore(handle: CoreHandle, model: string, dimensions: number, vector: 
 					{
 						id: "m",
 						content: "embedded evidence",
-						content_hash: "hash",
+						content_hash: createHash("sha256").update("embedded evidence").digest("hex"),
 						agent_id: "alice",
 						visibility: "private",
 						embedding: vector,
@@ -95,8 +96,8 @@ test("embedding IDs preserve delimiter-bearing memory identities", () => {
 					entities: [],
 					relations: [],
 					memories: [
-						{ id: "a:b", content_hash: "c" },
-						{ id: "a", content_hash: "b:c" },
+						{ id: "a:b", content_hash: createHash("sha256").update("evidence").digest("hex") },
+						{ id: "a", content_hash: createHash("sha256").update("evidence").digest("hex") },
 					].map((row) => ({
 						...row,
 						content: "evidence",
