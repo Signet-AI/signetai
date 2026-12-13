@@ -709,6 +709,13 @@ describe("transcript first line", () => {
 			expect(await refusal(check(bad))).toBe("not_transcript");
 		});
 
+		it(`${name} variant refuses a first line led by a vertical tab or form feed`, async () => {
+			const vt = file("vt.jsonl", `\v{}\n${CLAUDE_LINE}\n`);
+			const ff = file("ff.jsonl", `\f{}\n${CLAUDE_LINE}\n`);
+			expect(await refusal(check(vt))).toBe("not_transcript");
+			expect(await refusal(check(ff))).toBe("not_transcript");
+		});
+
 		it(`${name} variant accepts a small blank-only file and an empty file`, async () => {
 			const blank = file("blank-small.jsonl", " \n\t\r\n  \n");
 			const empty = file("empty.jsonl", "");
