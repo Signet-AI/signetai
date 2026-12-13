@@ -127,6 +127,13 @@ test("malformed stored events are quarantined without blocking later claims", ()
 	);
 });
 
+test("future-dated quarantined rows cannot evict live pending events", () => {
+	enqueue("live-a", { maxPending: 2 });
+	handle.connection().exec("INSERT INTO telemetry_events(id,event,timestamp,properties,source,created_at) VALUES('invalid','command.invoked','9999-invalid','{}','cli-invalid','garbage')");
+	enqueue("live-b", { maxPending: 2 });
+	assert.deepEqual(claim("live").events.map((value) => value.id), ["live-a", "live-b"]);
+});
+
 test("an empty claim establishes an install and replays without adding events", () => {
 	assert.deepEqual(claim("empty"), { installId: "claim-install", token: "empty", events: [] });
 	assert.deepEqual(claim("empty"), { installId: "claim-install", token: "empty", events: [] });
