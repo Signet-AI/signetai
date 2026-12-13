@@ -175,7 +175,7 @@ A match stores nothing new and returns `200` with the existing memory:
 }
 ```
 
-- `embedded` is always `true` on a deduplicated response, whether or not the existing memory has a vector. (BUGREF-c-memory-1)
+- `embedded` is always `true` on a deduplicated response, whether or not the existing memory has a vector ([#2439](https://github.com/Signet-AI/signetai/issues/2439)).
 - `structured`, `structured_applied`, `entities_linked`, and `hints_written` are omitted. Hints, `structured`, `transcript`, and `supersedes` are not applied.
 - On a `sourceId` or content match, temporal fields in the request (`occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`/`validUntil`) are added to the existing memory.
 - On an `idempotencyKey` match (a replay), nothing is changed. The response carries the stored `type`, `tags`, `pinned`, `importance`, and `content`. If any of those differ from the request, it adds `replayMismatch: true`; choose a new key if you meant a new memory. In organization mode a key matches only the same author's memories; if that author can no longer read the memory, the response is only `{ id, deduped: true }`.
@@ -214,7 +214,7 @@ of about `chunkTargetChars` (default 600). The response is:
 
 - Each chunk is its own memory with `sourceType: "chunk"` and the group ID as its `sourceId`. The group ID is `sourceId` when given, otherwise derived from `idempotencyKey`, otherwise random.
 - Every chunk gets the requested `type`; without one, the type is inferred per chunk.
-- Chunked writes ignore `createdAt`, the temporal facet fields, `hints`, and `transcript`. (BUGREF-c-memory-2)
+- Chunked writes ignore `createdAt`, the temporal facet fields, `hints`, and `transcript` ([#2440](https://github.com/Signet-AI/signetai/issues/2440)).
 - Each chunk's idempotency key is `<idempotencyKey>:chunk:<n>`. Retrying the same content with the same key returns the same chunk IDs with `deduped: true` and no `embedded` field.
 
 Chunk errors return `409`: `idempotencyKey already used for non-chunk content`,
@@ -661,8 +661,8 @@ Soft-delete a batch of memories in two steps: preview, then execute. Requires
 | `changed_by` | string | Actor label in `local` mode. |
 
 One of `ids`, `query`, or a filter is required. Outside organization mode,
-`ids` beyond `limit` are ignored; send `limit` up to 200 to cover them.
-(BUGREF-c-memory-3) In organization mode, `ids` are deduplicated, capped at
+`ids` beyond `limit` are ignored; send `limit` up to 200 to cover them
+([#2441](https://github.com/Signet-AI/signetai/issues/2441)). In organization mode, `ids` are deduplicated, capped at
 200, and all considered.
 
 **Preview response**

@@ -472,7 +472,7 @@ endpoint fields are rejected; see [Upgrading](/upgrading/).
 In `hybrid` mode, a loopback request without a credential can save other files
 but gets `403` for `agent.yaml` and `config.yaml`, even though
 [`GET /api/auth/whoami`](#get-apiauthwhoami) reports `admin` for it
-(BUGREF-g-core-1). Send an admin credential to save those files.
+([#2446](https://github.com/Signet-AI/signetai/issues/2446)). Send an admin credential to save those files.
 
 | Status | When |
 |---|---|

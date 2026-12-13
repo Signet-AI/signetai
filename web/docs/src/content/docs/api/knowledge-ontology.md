@@ -32,7 +32,7 @@ A credential scoped to one agent that names another gets `403`.
 parameter (ontology routes also accept `agent_id` in the JSON body;
 reflection routes read `agentId` from the query), then the credential's
 scoped agent, then `default`. They do not fall back to `SIGNET_AGENT_ID`
-(BUGREF-b-knowledge-1).
+([#2438](https://github.com/Signet-AI/signetai/issues/2438)).
 
 **Dreaming routes** (`/api/dream/*`) read the agent from `agentId` or
 `agent_id` in the JSON body or query, or `x-signet-agent-id`, then the
