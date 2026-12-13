@@ -64,6 +64,25 @@ afterEach(() => {
 });
 
 describe("workspace ordering through the native binding", () => {
+	test("read operations reuse query-only snapshots but reject open writable transactions", () => {
+		const handle = owner(workspace());
+		const db = handle.connection();
+		const payload = { scope: { kind: "workspaceBackup", principal: { kind: "workspaceMaintenance", operatorId: "nested-read", local: true } }, includeMemoryCount: true };
+		db.exec("PRAGMA query_only=ON; BEGIN");
+		try {
+			assert.equal(handle.call<{ memoryCount: number }>("offline.inspect", payload).memoryCount, 0);
+			assert.equal(db.inTransaction, true);
+		} finally {
+			db.exec("ROLLBACK; PRAGMA query_only=OFF");
+		}
+		db.exec("BEGIN");
+		try {
+			assert.throws(() => handle.call("offline.inspect", payload), /nested core transaction/);
+			assert.equal(db.inTransaction, true);
+		} finally {
+			db.exec("ROLLBACK");
+		}
+	});
 	test("handoff fences old writes and replay but preserves fresh reads", () => {
 		const path = workspace();
 		const first = owner(path);
