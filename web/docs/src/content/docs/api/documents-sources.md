@@ -73,7 +73,7 @@ current status:
 | `400` | Invalid JSON, invalid `source_type`, or missing `content`/`url`. |
 | `401` | No authenticated author. |
 | `403` | Agent or project scope refused. |
-| `500` | The document could not be stored. |
+| `500` | The request failed. The document can already be stored as `queued` with no ingest job; a retry for the same URL then returns it as `deduplicated`. ([#2470](https://github.com/Signet-AI/signetai/issues/2470)) |
 
 ### GET /api/documents
 
@@ -214,12 +214,11 @@ or update a source and queue an index job. They return `202`:
 
 `created` is `false` when an existing source with the same ID was updated.
 When an index job for the source is already queued or running, `job` is that
-job. The
-source ID is derived from the request, so posting the same root, guild set,
-repo set, `tokenRef`, or URL again updates the existing source. Validation
-failures return `400` with an `error` message and do not change the source
-config. Indexing runs after the response; fetch and sync failures surface in
-the source's `indexJob`, not in this response.
+job. The source ID is derived from the request, so posting the same root,
+guild set, repo set, `tokenRef`, or URL again updates the existing source.
+Validation failures return `400` with an `error` message and do not change the
+source config. Indexing runs after the response, so fetch and sync failures do
+not appear in it.
 
 The `source` object has `id`, `kind`, `name`, `root`, `enabled`, `mode`,
 `createdAt`, `updatedAt`, `lastIndexedAt`, `excludeGlobs`, `providerSettings`,
@@ -328,8 +327,8 @@ Return one source, its stats, and its health diagnostics.
 - `importExtraction` (`{ "documentEntityId": "..." }`) is present for
   `import` sources when the import outcome is recorded. `semantic` is the
   current source-attributed graph count and can include later Dreaming work.
-- Health returns status `unknown` when a source has more than 10,000 chunks
-  or artifact paths to inspect.
+- Health returns status `unknown` when a source has 10,000 or more chunks or
+  artifact paths to inspect.
 
 Returns `404 Source not found` when the source does not exist, is being
 deleted, or is not readable by the caller.
@@ -597,8 +596,10 @@ artifacts.
 [`GET /api/sources/:sourceId/snapshot`](#get-apisourcessourceidsnapshot). The
 general 10 MiB request body limit applies. `version` must be `1`, the
 snapshot's `source.id` and `source.kind` must match the target source, every
-artifact's `sourceId` must match, and each artifact's `sourceSha256` must match
-its content.
+artifact's `sourceId` must match, and each artifact's `sourceSha256` must be
+the SHA-256 of its content after line endings are normalized to `\n`, trailing
+spaces and tabs are stripped from each line, and trailing blank lines are
+dropped.
 
 **Response**
 
@@ -686,7 +687,7 @@ or `null`. Imports do not create aspects or claims directly.
 |--------|------|
 | `400` | Not a multipart form, no files, a `.jsonl` file, a non-loopback `paths` request, a private workspace path, an invalid `Idempotency-Key`, or an invalid `classificationId`. |
 | `403` | Agent scope refused, no author, or `paths` without `admin`. |
-| `409` | `Idempotency-Key` replayed with different content. |
+| `409` | `Idempotency-Key` replayed with different content. Files processed earlier in the request stay imported, but the response carries only `error`. ([#2471](https://github.com/Signet-AI/signetai/issues/2471)) |
 | `413` | More than 25 files, or the batch exceeds 100 MiB. |
 
 ## Durable transcript imports
@@ -718,7 +719,7 @@ is:
 
 | Status | When |
 |--------|------|
-| `409` | Conflicts and state errors (`code: "transcript_import_conflict"` unless a database error code applies): offset conflict (including a misaligned offset), stale generation, upload incomplete, job not staging. |
+| `409` | Conflict or wrong state: offset conflict (including a misaligned offset), stale generation, upload incomplete, job not staging, reset refused, or source busy. Some carry `code: "transcript_import_conflict"`; others carry only `error`. |
 | `413` | Invalid upload size or chunk (bad length or checksum), or a body over its limit. |
 | `503` | Database owner unavailable. Includes `retryable: true` and `Retry-After: 1`. |
 | `507` | Disk full (`code: "SQLITE_FULL"`). The acknowledged upload prefix stays resumable. |
@@ -726,11 +727,12 @@ is:
 **Record format and limits**
 
 The only schema is `signet-export` version 1. Each nonblank line is one JSON
-record with `id`, `source: "signet"`, `harness`, `agent_id`, `session_key`,
-`project` (string or `null`), `timestamp` (parseable date), `message_count`,
-and `messages` (`{ role, content }`, role one of `user`, `assistant`, `system`,
-`tool`, `unknown`). `message_count` must equal the number of messages and at
-least one message must be nonempty. Blank lines are skipped.
+record with nonempty `id`, `harness`, `agent_id`, and `session_key` strings,
+`source: "signet"`, `project` (string or `null`), `timestamp` (parseable
+date), `message_count`, and `messages` (`{ role, content }`, role one of
+`user`, `assistant`, `system`, `tool`, `unknown`). `message_count` must equal
+the number of messages and at least one message must be nonempty. Blank lines
+are skipped.
 
 | Limit | Value |
 |-------|-------|
@@ -963,9 +965,10 @@ Return the job's record counts by outcome.
 
 ### GET /api/sources/imports/export/transcripts
 
-Export the agent's stored conversations, one record at a time. Without
-`messagesOnly`, each record has the `signet-export` shape that transcript
-imports accept.
+Export the agent's stored conversations, one record at a time, in the
+`signet-export` shape. A conversation whose stored text has no recognizable
+messages exports with `messages: []`, which transcript imports reject.
+([#2472](https://github.com/Signet-AI/signetai/issues/2472))
 
 **Query parameters**
 
