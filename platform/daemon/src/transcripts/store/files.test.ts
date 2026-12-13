@@ -201,11 +201,10 @@ test("a giant record from another session is preserved byte for byte", async () 
 		const after = record(AGENT, KEY, 50, 3) + record(AGENT, "other", 50, 4);
 		const big = giant(AGENT, "other", 6 * 1024 * 1024, metadata);
 		const foreign = giant("agent-b", KEY, 5 * 1024 * 1024, metadata);
-		const prefixed = giant(AGENT, `session:${KEY}`, 5 * 1024 * 1024, metadata);
-		writeFileSync(path, before + big + foreign + prefixed + after);
+		writeFileSync(path, before + big + foreign + after);
 		const checkpoint = await drain();
 		expect(readFileSync(path, "utf8")).toBe(
-			record(AGENT, "other", 50, 2) + big + foreign + prefixed + record(AGENT, "other", 50, 4),
+			record(AGENT, "other", 50, 2) + big + foreign + record(AGENT, "other", 50, 4),
 		);
 		expect(checkpoint?.records).toBe(2);
 	}
@@ -217,7 +216,7 @@ test("a giant owned record is dropped even when its metadata follows the content
 		writeFileSync(
 			path,
 			record(AGENT, KEY, 50, 1) +
-				giant(AGENT, KEY, 9 * 1024 * 1024, metadata) +
+				giant(AGENT, `session:${KEY}`, 9 * 1024 * 1024, metadata) +
 				keep +
 				giant(AGENT, KEY, 4 * 1024 * 1024, metadata),
 		);
@@ -249,16 +248,16 @@ test("nested or escaped lookalike metadata does not claim a record", async () =>
 		"not json at all\n",
 		"\n",
 	];
-	const owned = `{"agent_id":"agent\\u002da","session\\u005fkey":null,"session_id":"${KEY}"}\n`;
+	const owned = `{"agent_id":"agent\\u002da","session\\u005fkey":null,"session_id":"session:${KEY}"}\n`;
 	writeFileSync(path, decoys.join("") + owned);
 	const checkpoint = await drain();
 	expect(readFileSync(path, "utf8")).toBe(decoys.join(""));
 	expect(checkpoint?.records).toBe(1);
 });
 
-test("a legacy markdown artifact with only session_id and agent_id is removed", async () => {
+test.each([KEY, `session:${KEY}`])("a legacy markdown artifact with session_id %s is removed", async (key: string) => {
 	const artifact = join(root, "transcripts", "legacy.md");
-	writeFileSync(artifact, `---\nagent_id: ${AGENT}\nsession_id: ${KEY}\n---\nbody\n`);
+	writeFileSync(artifact, `---\nagent_id: ${AGENT}\nsession_id: ${key}\n---\nbody\n`);
 	const result = await redactTranscriptFileBatch({
 		basePath: root,
 		path: "transcripts/legacy.md",
@@ -276,7 +275,6 @@ test("a legacy markdown artifact owned by another agent or key is left alone", a
 	for (const front of [
 		`agent_id: agent-b\nsession_id: ${KEY}`,
 		`agent_id: ${AGENT}\nsession_id: other`,
-		`agent_id: ${AGENT}\nsession_id: session:${KEY}`,
 		`session_id: ${KEY}`,
 	]) {
 		writeFileSync(artifact, `---\n${front}\n---\nbody\n`);

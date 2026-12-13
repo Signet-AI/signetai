@@ -67,7 +67,8 @@ describe("transcript import invariants", () => {
 			const sha = "a".repeat(64);
 			for (const [id, agentId, sessionKey, owner, actual] of [
 				["removed", "agent-a", "x", "source-a", "source-a"],
-				["prefixed", "agent-a", "session:x", "source-b", "source-b"],
+				["aliased", "agent-a", "session:x", "source-a", "source-a"],
+				["kept", "agent-a", "y", "source-b", "source-b"],
 				["foreign", "agent-b", "x", "source-b", "source-b"],
 				["replaced", "agent-a", "replaced", "source-a", "source-b"],
 			]) {
@@ -101,8 +102,8 @@ describe("transcript import invariants", () => {
 			expect(db.prepare("SELECT upload_id FROM hook_transcript_heads WHERE upload_id = 'removed'").all()).toEqual([]);
 			expect(db.prepare("SELECT session_key FROM hook_transcript_uploads WHERE id = 'removed'").all()).toEqual([]);
 			expect(
-				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id = 'removed'").get(),
-			).toEqual({ count: 24 });
+				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id IN ('removed','aliased')").get(),
+			).toEqual({ count: 48 });
 			for (let i = 0; i < 20; i++) {
 				db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
 				if (
@@ -123,8 +124,8 @@ describe("transcript import invariants", () => {
 			).toEqual([]);
 			expect(db.prepare("SELECT session_key FROM session_transcripts ORDER BY session_key").all()).toEqual([
 				{ session_key: "replaced" },
-				{ session_key: "session:x" },
 				{ session_key: "x" },
+				{ session_key: "y" },
 			]);
 			for (const [table, column] of [
 				["hook_transcript_heads", "upload_id"],
@@ -133,12 +134,12 @@ describe("transcript import invariants", () => {
 			])
 				expect(db.prepare(`SELECT ${column} AS id FROM ${table} ORDER BY id`).all()).toEqual([
 					{ id: "foreign" },
-					{ id: "prefixed" },
+					{ id: "kept" },
 					{ id: "replaced" },
 				]);
 			expect(db.prepare("SELECT DISTINCT file_id FROM hook_transcript_chunks ORDER BY file_id").all()).toEqual([
 				{ file_id: "foreign" },
-				{ file_id: "prefixed" },
+				{ file_id: "kept" },
 				{ file_id: "replaced" },
 			]);
 		} finally {
