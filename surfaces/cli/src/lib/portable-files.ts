@@ -131,7 +131,7 @@ export async function collectExportData(
 	if (options.includeSkills !== false) {
 		const skillsDir = join(agentsDir, "skills");
 		if (existsSync(skillsDir)) {
-			for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+			for (const entry of skillEntries(skillsDir)) {
 				if (entry.isSymbolicLink())
 					console.warn(`Skipping symbolic link during skill export: ${join(skillsDir, entry.name)}`);
 				if (!entry.isDirectory()) continue;
@@ -162,8 +162,17 @@ export async function collectExportData(
 	};
 }
 
+function skillEntries(dir: string) {
+	try {
+		return readdirSync(dir, { withFileTypes: true });
+	} catch (error) {
+		console.warn(`Skipping unreadable skill directory ${dir}: ${String(error)}`);
+		return [];
+	}
+}
+
 function collectSkillFiles(dir: string, prefix: string, out: Array<{ path: string; content: string }>): void {
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+	for (const entry of skillEntries(dir)) {
 		if (entry.isSymbolicLink()) {
 			console.warn(`Skipping symbolic link during skill export: ${join(dir, entry.name)}`);
 			continue;
@@ -171,8 +180,17 @@ function collectSkillFiles(dir: string, prefix: string, out: Array<{ path: strin
 		const fullPath = join(dir, entry.name);
 		const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
 		if (entry.isDirectory()) collectSkillFiles(fullPath, relPath, out);
-		else if (entry.isFile() && statSync(fullPath).size <= 1_000_000)
-			out.push({ path: relPath, content: readFileSync(fullPath, "utf-8") });
+		else if (entry.isFile()) {
+			try {
+				if (statSync(fullPath).size <= 1_000_000)
+					out.push({
+						path: relPath,
+						content: new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(fullPath)),
+					});
+			} catch (error) {
+				console.warn(`Skipping unreadable skill file ${fullPath}: ${String(error)}`);
+			}
+		}
 	}
 }
 export function serializeExportData(data: ExportData): ReadonlyMap<string, string> {
