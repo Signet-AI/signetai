@@ -302,6 +302,39 @@ test("export lifetime expires after five real monotonic minutes and removes the 
 		closed: true,
 	});
 });
+test("ten thousand memories export within independent page work budgets", () => {
+	const { core, scratch } = fixture();
+	core.connection().exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000)
+		INSERT INTO memories(id,content,agent_id,created_at,updated_at)
+		SELECT printf('memory-%05d',x),printf('Evidence %d',x),'default','now','now' FROM n`);
+	const resource = begin(core);
+	const ids: string[] = [];
+	let cursor: string | undefined;
+	try {
+		for (let i = 0; i < 11; i++) {
+			const result = maintenanceCall(core, "offline.exportPage", {
+				scope,
+				snapshotId: resource.snapshotId,
+				cursor,
+				maxRows: 1000,
+				maxBytes: 1048576,
+				includeEmbeddings: false,
+			});
+			ids.push(...result.rows.map((row) => row.row.id));
+			if (result.complete) break;
+			assert.ok(result.nextCursor);
+			cursor = result.nextCursor ?? undefined;
+		}
+		assert.deepEqual(
+			ids,
+			Array.from({ length: 10000 }, (_, i) => `memory-${String(i + 1).padStart(5, "0")}`),
+		);
+	} finally {
+		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+	}
+	assert.equal(readdirSync(scratch).length, 0);
+});
+
 test("export record limit includes memories, entities and relations and admits exactly ten thousand", () => {
 	const { core, scratch } = fixture();
 	core
