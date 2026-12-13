@@ -12,6 +12,7 @@ struct Resource {
     principal: String,
     client_nonce: Option<String>,
     created: Instant,
+    last_used: Instant,
     conn: Sqlite,
     progress: HashMap<Option<String>, usize>,
 }
@@ -32,7 +33,10 @@ impl Registry {
         let tokens: Vec<_> = self
             .resources
             .iter()
-            .filter(|(_, r)| r.created.elapsed() >= Duration::from_secs(300))
+            .filter(|(_, r)| {
+                r.last_used.elapsed() >= Duration::from_secs(300)
+                    || r.created.elapsed() >= Duration::from_secs(21600)
+            })
             .map(|(id, _)| id.clone())
             .collect();
         let mut failure = None;
@@ -242,6 +246,7 @@ impl Exports {
                 principal,
                 client_nonce: request.client_nonce.clone(),
                 created,
+                last_used: created,
                 conn,
                 progress: HashMap::from([(None, 0)]),
             },
@@ -276,7 +281,10 @@ impl Exports {
         if registry
             .resources
             .get(&request.snapshot_id)
-            .is_some_and(|r| r.created.elapsed() >= Duration::from_secs(300))
+            .is_some_and(|r| {
+                r.last_used.elapsed() >= Duration::from_secs(300)
+                    || r.created.elapsed() >= Duration::from_secs(21600)
+            })
         {
             registry.remove(&request.snapshot_id)?;
             return Err(Error::SnapshotExpired);
@@ -308,6 +316,7 @@ impl Exports {
         if let Some(cursor) = &page.next_cursor {
             resource.progress.insert(Some(cursor.clone()), total);
         }
+        resource.last_used = Instant::now();
         Ok(page)
     }
 

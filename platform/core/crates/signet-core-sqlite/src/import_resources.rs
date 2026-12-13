@@ -6,6 +6,7 @@ struct Resource {
     principal: String,
     target: Option<String>,
     created: Instant,
+    last_used: Instant,
     totals: OfflineImportBundleResponse,
 }
 
@@ -51,7 +52,9 @@ impl Imports {
 
     pub fn admit(&mut self, conn: &mut dyn Connection, op: &str) -> Result<()> {
         if let Some(resource) = &self.resource {
-            if resource.created.elapsed() >= Duration::from_secs(300) {
+            if resource.last_used.elapsed() >= Duration::from_secs(300)
+                || resource.created.elapsed() >= Duration::from_secs(21600)
+            {
                 self.abort(conn)?;
                 return Err(Error::SnapshotExpired);
             }
@@ -118,6 +121,7 @@ impl Imports {
                     principal: identity,
                     target: request.target_agent_id,
                     created: Instant::now(),
+                    last_used: Instant::now(),
                     totals: OfflineImportBundleResponse {
                         embeddings_restored: 0,
                         embeddings_skipped: 0,
@@ -158,6 +162,9 @@ impl Imports {
                         Ok(result)
                     },
                 )?;
+                if let Some(resource) = self.resource.as_mut() {
+                    resource.last_used = Instant::now();
+                }
                 encode(result)
             }
             "offline.importCommit" => {

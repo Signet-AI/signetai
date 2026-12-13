@@ -213,6 +213,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 	const core = handle;
 	let closed = false;
 	let importTimer: ReturnType<typeof setTimeout> | undefined;
+	let importStarted: number | undefined;
 	const host: OfflineCoreHost = {
 		mode: "offline",
 		get epoch() {
@@ -249,19 +250,27 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 			};
 			try {
 				const result = maintenanceCall(core, op, admittedPayload);
-				if (op === "offline.importOpen") {
+				if (op === "offline.importOpen") importStarted = performance.now();
+				if ((op === "offline.importOpen" || op === "offline.importChunk") && importStarted !== undefined) {
+					clearTimeout(importTimer);
 					importTimer = setTimeout(async () => {
 						const acknowledged = await attemptAsync(async () => {
 							await host.close();
 							return true;
 						});
 						if (acknowledged !== true) console.warn("Expired import cleanup was not acknowledged");
-					}, 300000);
+					}, Math.max(1, Math.min(300000, 21600000 - (performance.now() - importStarted))));
 					importTimer.unref();
-				} else if (op === "offline.importCommit" || op === "offline.importAbort") clearTimeout(importTimer);
+				} else if (op === "offline.importCommit" || op === "offline.importAbort") {
+					clearTimeout(importTimer);
+					importStarted = undefined;
+				}
 				return result;
 			} catch (error) {
-				clearTimeout(importTimer);
+				if (op.startsWith("offline.import") && op !== "offline.importOpen") {
+					clearTimeout(importTimer);
+					importStarted = undefined;
+				}
 				throw error;
 			}
 		},
