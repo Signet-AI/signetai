@@ -896,6 +896,8 @@ describe("migrate schema typed owner routing", () => {
 			});
 			const original = process.env.SIGNET_DAEMON_URL;
 			process.env.SIGNET_DAEMON_URL = `http://127.0.0.1:${server.port}`;
+			const previousExit = process.exitCode;
+			process.exitCode = 0;
 			const lifecycle: string[] = [];
 			const output: string[] = [];
 			const log = spyOn(console, "log").mockImplementation((value) => output.push(String(value)));
@@ -918,12 +920,14 @@ describe("migrate schema typed owner routing", () => {
 						},
 					}),
 				);
+				expect(process.exitCode).toBe(state === "current" ? 0 : 1);
 				expect(lifecycle).toEqual([]);
 				expect(owner.epoch).toBe(epoch);
 				expect(inspections).toBe(state === "unavailable" ? 0 : 1);
 				if (state === "behind") expect(output.join("\n")).toContain("Stop the daemon explicitly");
 				if (state === "unavailable") expect(output.join("\n")).toContain("unavailable");
 			} finally {
+				process.exitCode = previousExit;
 				log.mockRestore();
 				if (original === undefined) delete process.env.SIGNET_DAEMON_URL;
 				else process.env.SIGNET_DAEMON_URL = original;
