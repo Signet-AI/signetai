@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { maintenanceCall, open, type CoreHandle, type MaintenanceScope } from "../index.ts";
+import { maintenanceCall, open, MAINTENANCE_CAPS, type CoreHandle, type MaintenanceScope } from "../index.ts";
 
 const root = mkdtempSync(join(tmpdir(), "export-resource-"));
 const template = join(root, "template.db");
@@ -37,6 +37,11 @@ function page(core: CoreHandle, snapshotId: string, requestedScope = scope) {
 		includeEmbeddings: true,
 	});
 }
+
+test("export capabilities match reader quotas without obsolete temp admission", () => {
+	assert.equal(MAINTENANCE_CAPS.maxExportSnapshotsPerPrincipal, 4);
+	assert.equal("maxExportTempBytes" in MAINTENANCE_CAPS, false);
+});
 
 test("independent client invocations share a bounded principal export quota", () => {
 	const { core } = fixture();
@@ -215,7 +220,7 @@ test("rollback-journal exports require the offline workspace lock", () => {
 	);
 });
 
-test("export rejects raw and escaped rows larger than its page byte cap", () => {
+test("export emits one oversize record above its usual page budget", () => {
 	for (const content of ["x".repeat(1048577), "\n".repeat(700000)]) {
 		const { core } = fixture();
 		core
@@ -225,9 +230,47 @@ test("export rejects raw and escaped rows larger than its page byte cap", () => 
 			)
 			.run(content);
 		const resource = begin(core);
-		assert.throws(() => page(core, resource.snapshotId), { code: "LIMIT_EXCEEDED" });
+		const result = page(core, resource.snapshotId);
+		assert.equal(result.rows.length, 1);
+		const row = result.rows[0];
+		assert.equal(row?.kind, "memory");
+		if (row?.kind !== "memory") throw new Error("Missing oversize memory");
+		assert.equal(row.row.content, content);
+		assert.ok(Buffer.byteLength(JSON.stringify(result)) > 1048576);
 		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 	}
+});
+
+test("unrestorable export rows fail with the table and row identity", () => {
+	for (const bytes of [16 * 1024 * 1024, 64 * 1024 * 1024]) {
+		const { core } = fixture();
+		core
+			.connection()
+			.prepare(
+				"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('too-large',?,'default','now','now')",
+			)
+			.run("x".repeat(bytes));
+		core
+			.connection()
+			.exec(
+				"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('before','small','default','now','now')",
+			);
+		const resource = begin(core);
+		assert.throws(() => page(core, resource.snapshotId), /memories.*too-large.*record byte limit/);
+		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+	}
+});
+
+test("malformed export cells identify the table and row", () => {
+	const { core } = fixture();
+	core
+		.connection()
+		.exec(
+			"INSERT INTO memories(id,content,agent_id,pinned,created_at,updated_at) VALUES('malformed','bad','default','yes','now','now')",
+		);
+	const resource = begin(core);
+	assert.throws(() => page(core, resource.snapshotId), /memories.*malformed/);
+	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 });
 
 test("foreign workspace export tokens are unknown, not a restart signal", () => {

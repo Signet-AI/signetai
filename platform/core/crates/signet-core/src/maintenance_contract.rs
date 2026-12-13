@@ -1,4 +1,5 @@
 pub const MAX_MAINTENANCE_ENVELOPE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_PORTABLE_RECORD_BYTES: u64 = 16 * 1024 * 1024 - 65536;
 pub const MAX_BUNDLE_RECORDS: usize = 10_000;
 pub const MAX_PAGE_ROWS: u32 = 1_000;
 pub const MAX_EXPORT_PAGE_ROWS: u32 = 10_000;
@@ -12,8 +13,7 @@ pub const MAX_LOG_CHUNK_BYTES: usize = 64 * 1024;
 pub const MAX_TELEMETRY_PENDING: u32 = 5_000;
 pub const MAX_TELEMETRY_CLAIM: u32 = 500;
 pub const EXPORT_SNAPSHOT_TTL_MS: u64 = 300_000;
-pub const MAX_EXPORT_SNAPSHOTS_PER_PRINCIPAL: usize = 1;
-pub const MAX_EXPORT_TEMP_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_EXPORT_SNAPSHOTS_PER_PRINCIPAL: usize = 4;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
@@ -852,6 +852,7 @@ pub struct StorageSnapshotResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaintenanceCaps {
     pub max_envelope_bytes: usize,
+    pub max_portable_record_bytes: u64,
     pub max_bundle_records: usize,
     pub max_page_rows: u32,
     pub max_export_page_rows: u32,
@@ -865,12 +866,12 @@ pub struct MaintenanceCaps {
     pub max_telemetry_claim: u32,
     pub export_snapshot_ttl_ms: u64,
     pub max_export_snapshots_per_principal: usize,
-    pub max_export_temp_bytes: u64,
 }
 
 pub fn caps() -> MaintenanceCaps {
     MaintenanceCaps {
         max_envelope_bytes: MAX_MAINTENANCE_ENVELOPE_BYTES,
+        max_portable_record_bytes: MAX_PORTABLE_RECORD_BYTES,
         max_bundle_records: MAX_BUNDLE_RECORDS,
         max_page_rows: MAX_PAGE_ROWS,
         max_export_page_rows: MAX_EXPORT_PAGE_ROWS,
@@ -884,7 +885,6 @@ pub fn caps() -> MaintenanceCaps {
         max_telemetry_claim: MAX_TELEMETRY_CLAIM,
         export_snapshot_ttl_ms: EXPORT_SNAPSHOT_TTL_MS,
         max_export_snapshots_per_principal: MAX_EXPORT_SNAPSHOTS_PER_PRINCIPAL,
-        max_export_temp_bytes: MAX_EXPORT_TEMP_BYTES,
     }
 }
 

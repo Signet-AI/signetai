@@ -10,6 +10,17 @@ fn required<'a>(value: &'a str, label: &str) -> Result<&'a str> {
     Ok(value)
 }
 
+fn record_size(record: &impl serde::Serialize, label: &str) -> Result<()> {
+    let bytes =
+        serde_json::to_vec(record).map_err(|error| Error::Invalid(format!("{label}: {error}")))?;
+    if bytes.len() as u64 > MAX_PORTABLE_RECORD_BYTES {
+        return Err(Error::LimitExceeded(format!(
+            "{label} exceeds portable record byte limit"
+        )));
+    }
+    Ok(())
+}
+
 fn restore_admission(tx: &mut Tx<'_>, principal: &MaintenancePrincipal) -> Result<()> {
     principal.require_workspace()?;
     if !tx
@@ -81,6 +92,7 @@ pub fn import_bundle(
     }
     for (index, memory) in request.bundle.memories.iter().enumerate() {
         let label = format!("memories.jsonl line {}", index + 1);
+        record_size(memory, &format!("memories {}", memory.id))?;
         required(&memory.id, &format!("{label} id"))?;
         required(&memory.content, &format!("{label} content"))?;
         agent(target, memory.agent_id.as_deref(), &label)?;
@@ -91,6 +103,7 @@ pub fn import_bundle(
     }
     for (index, entity) in request.bundle.entities.iter().enumerate() {
         let label = format!("entities.jsonl line {}", index + 1);
+        record_size(entity, &format!("entities {}", entity.id))?;
         required(&entity.id, &format!("{label} id"))?;
         required(&entity.name, &format!("{label} name"))?;
         agent(target, entity.agent_id.as_deref(), &label)?;
@@ -185,6 +198,7 @@ pub fn import_bundle(
         result.entities_imported += inserted.changes;
     }
     for relation in &request.bundle.relations {
+        record_size(relation, &format!("relations {}", relation.id))?;
         required(&relation.id, "relation id")?;
         required(&relation.source_entity_id, "relation source_entity_id")?;
         required(&relation.target_entity_id, "relation target_entity_id")?;
@@ -444,54 +458,90 @@ pub fn export_snapshot_page(
         };
         let mut selected = false;
         let mut full = false;
-        tx.query_each(&sql, Params::Positional(&args), &mut |columns, values| {
-            selected = true;
-            let row = match phase {
-                0 => PortableExportRow::Memory(Box::new(record(columns, values)?)),
-                1 => PortableExportRow::Entity(record(columns, values)?),
-                _ => PortableExportRow::Relation(record(columns, values)?),
-            };
-            encoded.clear();
-            serde_json::to_writer(&mut encoded, &row)
-                .map_err(|error| Error::Invalid(error.to_string()))?;
-            let size = encoded.len() as u64;
-            let next_id = values
-                .first()
+        let selected_page =
+            tx.query_each(&sql, Params::Positional(&args), &mut |columns, values| {
+                selected = true;
+                let next_id = values
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Invalid("Missing export id".into()))?
+                    .to_owned();
+                let table = match phase {
+                    0 => "memories",
+                    1 => "entities",
+                    _ => "relations",
+                };
+                let decoded = (|| {
+                    Ok(match phase {
+                        0 => PortableExportRow::Memory(Box::new(record(columns, values)?)),
+                        1 => PortableExportRow::Entity(record(columns, values)?),
+                        _ => PortableExportRow::Relation(record(columns, values)?),
+                    })
+                })();
+                let row = decoded.map_err(|error: Error| {
+                    Error::Invalid(format!("{table} {next_id}: {error}"))
+                })?;
+                encoded.clear();
+                serde_json::to_writer(&mut encoded, &row)
+                    .map_err(|error| Error::Invalid(error.to_string()))?;
+                let size = encoded.len() as u64;
+                if size > MAX_PORTABLE_RECORD_BYTES {
+                    let label = format!("{table} {next_id}");
+                    match &row {
+                        PortableExportRow::Memory(memory) => record_size(memory, &label)?,
+                        PortableExportRow::Entity(entity) => record_size(entity, &label)?,
+                        PortableExportRow::Relation(relation) => record_size(relation, &label)?,
+                    }
+                }
+                let next_cursor = serde_json::to_string(&(phase, &next_id))
+                    .map_err(|error| Error::Invalid(error.to_string()))?;
+                if next_cursor.len() > 4096 {
+                    return Err(Error::LimitExceeded(
+                        "Export key exceeds cursor limit".into(),
+                    ));
+                }
+                let overhead = response_overhead
+                    + serde_json::to_vec(&next_cursor)
+                        .map_err(|error| Error::Invalid(error.to_string()))?
+                        .len() as u64
+                    - 2;
+                if rows.len() >= request.max_rows as usize
+                    || (!rows.is_empty()
+                        && overhead
+                            .saturating_add(bytes)
+                            .saturating_add(size)
+                            .saturating_add(rows.len() as u64)
+                            > request.max_bytes)
+                {
+                    full = true;
+                    return Ok(false);
+                }
+                last = next_id;
+                bytes += size;
+                rows.push(row);
+                Ok(true)
+            });
+        if matches!(&selected_page, Err(Error::LimitExceeded(message)) if message == "Query row exceeds maintenance byte budget")
+        {
+            args[0] = last.as_str().into();
+            let identity = tx.query(
+                &format!("SELECT id FROM ({sql}) LIMIT 1"),
+                Params::Positional(&args),
+            )?;
+            let id = identity
+                .first("id")
                 .and_then(Value::as_str)
-                .ok_or_else(|| Error::Invalid("Missing export id".into()))?
-                .to_owned();
-            let next_cursor = serde_json::to_string(&(phase, &next_id))
-                .map_err(|error| Error::Invalid(error.to_string()))?;
-            if next_cursor.len() > 4096 {
-                return Err(Error::LimitExceeded(
-                    "Export key exceeds cursor limit".into(),
-                ));
-            }
-            let overhead = response_overhead
-                + serde_json::to_vec(&next_cursor)
-                    .map_err(|error| Error::Invalid(error.to_string()))?
-                    .len() as u64
-                - 2;
-            if overhead.saturating_add(size) > request.max_bytes {
-                return Err(Error::LimitExceeded(
-                    "Export row exceeds page byte limit".into(),
-                ));
-            }
-            if rows.len() >= request.max_rows as usize
-                || overhead
-                    .saturating_add(bytes)
-                    .saturating_add(size)
-                    .saturating_add(rows.len() as u64)
-                    > request.max_bytes
-            {
-                full = true;
-                return Ok(false);
-            }
-            last = next_id;
-            bytes += size;
-            rows.push(row);
-            Ok(true)
-        })?;
+                .ok_or_else(|| Error::Invalid("Oversize export row identity unavailable".into()))?;
+            let table = match phase {
+                0 => "memories",
+                1 => "entities",
+                _ => "relations",
+            };
+            return Err(Error::LimitExceeded(format!(
+                "{table} {id} exceeds portable record byte limit"
+            )));
+        }
+        selected_page?;
         if full {
             break 'page;
         }

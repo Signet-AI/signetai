@@ -189,7 +189,7 @@ impl Exports {
             .filter(|r| r.principal == principal)
             .collect();
         if registry.resources.len() >= 64
-            || principal_resources.len() >= 4
+            || principal_resources.len() >= MAX_EXPORT_SNAPSHOTS_PER_PRINCIPAL
             || principal_resources
                 .iter()
                 .any(|r| r.client_nonce == request.client_nonce)
@@ -288,7 +288,7 @@ impl Exports {
         let page = signet_core::executor::run_read(&mut resource.conn, |tx| {
             tx.with_maintenance_budget(
                 &MaintenanceBudget {
-                    max_bytes: request.max_bytes,
+                    max_bytes: 2 * (MAX_PORTABLE_RECORD_BYTES + MAX_PAGE_BYTES),
                     ..MaintenanceBudget::default()
                 },
                 |tx| signet_core::offline_portable::export_snapshot_page(tx, request),

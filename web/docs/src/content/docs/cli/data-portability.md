@@ -23,9 +23,11 @@ Exports identity files, `agent.yaml`, memories, entities, relations, and install
 |---|---|---|
 | `-o, --output <path>` | `signet-export-<date>` | Output directory, or file with `--json`. |
 | `--json` | off | Write one JSON file instead of a directory. |
-| `--include-embeddings` | off | Meant to include embedding vectors. It currently writes none ([#2410](https://github.com/Signet-AI/signetai/issues/2410)). Vectors can be regenerated after import. |
+| `--include-embeddings` | off | Include stored embedding vectors. The current importer does not restore them; regenerate vectors after import. |
 
-It reads the database directly and fails if there is no database. The `--json` help text says the default is a ZIP file, but the default is a directory ([#2407](https://github.com/Signet-AI/signetai/issues/2407)).
+Local export uses the running daemon when available, otherwise an offline read host, and fails if there is no database. Export files are created privately (`0600` on Unix), and an existing destination file is never overwritten. Individual portable records are limited to 16 MiB minus 64 KiB; a single record larger than the normal 1 MiB page budget is exported on its own. An oversized or malformed record produces an error identifying its table and row rather than a successful partial bundle. Unreadable skill files and directories are skipped with warnings.
+
+A claimed organization's export through the running daemon's local maintenance API applies the signed-in owner's classification audience to memories, entities, and both relation endpoints, including classifications being applied. Its manifest records `audienceScoped: true`; it is not a full-workspace backup. Offline OS-level exports remain full-workspace backups, as do personal and unclaimed exports. The `--json` help text says the default is a ZIP file, but the default is a directory ([#2407](https://github.com/Signet-AI/signetai/issues/2407)).
 
 ### `signet export bundle` against an organization
 

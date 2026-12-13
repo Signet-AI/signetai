@@ -956,11 +956,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "maxExportTempBytes": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
         "maxLogChunkBytes": {
           "format": "uint",
           "minimum": 0,
@@ -973,6 +968,11 @@
         },
         "maxPageRows": {
           "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxPortableRecordBytes": {
+          "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
@@ -994,6 +994,7 @@
       },
       "required": [
         "maxEnvelopeBytes",
+        "maxPortableRecordBytes",
         "maxBundleRecords",
         "maxPageRows",
         "maxExportPageRows",
@@ -1006,8 +1007,7 @@
         "maxTelemetryPending",
         "maxTelemetryClaim",
         "exportSnapshotTtlMs",
-        "maxExportSnapshotsPerPrincipal",
-        "maxExportTempBytes"
+        "maxExportSnapshotsPerPrincipal"
       ],
       "title": "MaintenanceCaps",
       "type": "object"
