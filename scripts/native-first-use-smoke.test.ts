@@ -54,16 +54,27 @@ async function freePort(): Promise<number> {
 	return port;
 }
 
-async function waitForHealth(origin: string, child: ChildProcess, output: () => string, workspace: string): Promise<void> {
+async function waitForHealth(
+	origin: string,
+	child: ChildProcess,
+	output: () => string,
+	workspace: string,
+): Promise<void> {
 	const deadline = Date.now() + 90_000;
 	while (Date.now() < deadline) {
 		if (child.exitCode !== null) throw new Error(`native daemon exited ${child.exitCode}\n${output()}`);
 		try {
 			const response = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(1_000) });
 			if (response.ok) {
-                const health: unknown = await response.json();
-                if (typeof health === "object" && health !== null && Reflect.get(health, "pid") === child.pid && Reflect.get(health, "agentsDir") === workspace) return;
-            }
+				const health: unknown = await response.json();
+				if (
+					typeof health === "object" &&
+					health !== null &&
+					Reflect.get(health, "pid") === child.pid &&
+					Reflect.get(health, "agentsDir") === workspace
+				)
+					return;
+			}
 		} catch {}
 		await Bun.sleep(100);
 	}
@@ -220,7 +231,7 @@ process.stdout.write(JSON.stringify({ schemaVersion: native.latestSchemaVersion(
 				binary,
 				[
 					"setup",
-                    "--local",
+					"--local",
 					"--non-interactive",
 					"--path",
 					workspace,
@@ -289,12 +300,16 @@ process.stdout.write(JSON.stringify({ schemaVersion: native.latestSchemaVersion(
 			expect(doctor).not.toContain("Missing required identity files");
 			const status = parseJsonOutput(run(binary, ["status", "--local", "--json"], cliEnv, 30_000));
 			expect(status.validIdentity).toBe(true);
-            const inspection = await fetch(`${origin}/api/maintenance/core`, {
-                method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ op: "offline.inspect", payload: { scope: { kind: "workspaceBackup" }, includeMemoryCount: true } }),
-            });
-            expect(inspection.status).toBe(200);
-            expect(await inspection.json()).toMatchObject({ current: true });
+			const inspection = await fetch(`${origin}/api/maintenance/core`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					op: "offline.inspect",
+					payload: { scope: { kind: "workspaceBackup" }, includeMemoryCount: true },
+				}),
+			});
+			expect(inspection.status).toBe(200);
+			expect(await inspection.json()).toMatchObject({ current: true });
 
 			const sentence = "The native first-use release phrase is cobalt kestrel.";
 			const remembered = run(binary, ["remember", "--local", sentence], cliEnv, 30_000);

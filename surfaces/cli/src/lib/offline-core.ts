@@ -44,6 +44,16 @@ function checkPrincipal<K extends MaintenanceOperation>(
 		throw new Error("Core operation principal differs from admitted host");
 }
 
+function maintenanceError(body: unknown, fallback: Error): Error {
+	const detail: unknown = typeof body === "object" && body !== null ? Reflect.get(body, "error") : undefined;
+	if (typeof detail !== "object" || detail === null) return fallback;
+	const code: unknown = Reflect.get(detail, "code");
+	const message: unknown = Reflect.get(detail, "message");
+	return typeof code === "string" && typeof message === "string"
+		? Object.assign(new Error(message), { code })
+		: fallback;
+}
+
 const admissions = new Map<string, { tail: Promise<void>; pending: number }>();
 async function acquireHost(workspace: string): Promise<() => void> {
 	const entry = admissions.get(workspace) ?? { tail: Promise.resolve(), pending: 0 };
@@ -143,13 +153,24 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				if (readonly && coreOperationMutates(op)) throw new Error("Read-only core host cannot mutate");
 				const request: Record<string, unknown> = { ...payload };
 				if (op === "storage.snapshot") Reflect.deleteProperty(request, "destination");
-				const result = await client.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ op, payload: request }),
-					timeout: 30000,
-				});
-				if (!result.ok) throw new Error(`Workspace owner operation unavailable: ${result.error ?? result.reason}`);
+				const result = await client
+					.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ op, payload: request }),
+						timeout: 30000,
+					})
+					.catch((error: unknown) => {
+						if (error instanceof Error && "body" in error) throw maintenanceError(error.body, error);
+						throw error;
+					});
+				if (!result.ok)
+					throw maintenanceError(
+						result.body,
+						Object.assign(new Error(`Workspace owner operation unavailable: ${result.error ?? result.reason}`), {
+							code: "UNAVAILABLE",
+						}),
+					);
 				return result.data;
 			},
 			async close() {

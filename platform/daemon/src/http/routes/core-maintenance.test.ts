@@ -81,6 +81,15 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 		});
 		try {
 			expect(host.mode).toBe("online");
+			await expect(
+				host.call("offline.exportPage", {
+					scope: { kind: "workspaceBackup", principal },
+					snapshotId: "invented",
+					maxRows: 1,
+					maxBytes: 1048576,
+					includeEmbeddings: false,
+				}),
+			).rejects.toMatchObject({ code: "RESTART_REQUIRED" });
 			expect(
 				await host.call("offline.inspect", { scope: { kind: "workspaceBackup", principal }, includeMemoryCount: true }),
 			).toMatchObject({ current: true, memoryCount: 0 });
