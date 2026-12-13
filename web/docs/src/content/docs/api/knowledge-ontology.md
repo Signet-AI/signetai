@@ -48,6 +48,9 @@ binding returns `400` or `403`.
 `agent_id=all` is accepted by the read routes only outside organization mode
 and requires `admin` permission. In organization mode it returns `403`, except
 on `GET /api/knowledge/constellation`, which handles it separately.
+Checkpoint routes return `400` for `all`. Knowledge navigation and ontology
+reads resolve `all` to the `default` agent, so name an agent to read another
+agent's graph.
 
 ## Knowledge graph navigation
 
@@ -534,7 +537,8 @@ Create one pending proposal. Returns `201` with the proposal.
 
 Create up to 500 pending proposals in one transaction. Body: `proposals` (an
 array of objects shaped like the single-proposal body) plus top-level source
-fields and `created_by`, which each proposal may override. Returns `201` with
+fields and `created_by`, which each proposal may override (`created_by` only
+outside organization mode). Returns `201` with
 `{ "items": [...], "count": n }`. An empty array returns `400`.
 
 ### POST /api/ontology/proposals/:id/apply
@@ -1311,10 +1315,9 @@ read that classification. With `instructionSourceRef`, the daemon reads the
 complete instruction from that evidence; the directed pass runs even if the
 normal backlog is empty.
 
-An incremental trigger can start more than one pass, grouping agents by
-backlog up to `memory.dreaming.maxConcurrentPasses`; `passId` in the response
-is the first. A pass finishes when it no longer appears in
-`worker.activePasses` from `GET /api/dream/status`. Poll that route, or follow
+Each trigger starts one pass for the resolved agent. A pass finishes when it
+no longer appears in `worker.activePasses` from `GET /api/dream/status`. Poll
+that route, or follow
 [`GET /api/dream/passes/:passId/events`](#get-apidreampassespassidevents).
 Explicit triggers run the combined `incremental` runbook; `state.lastPassMode`
 records the runbook a pass actually ran.

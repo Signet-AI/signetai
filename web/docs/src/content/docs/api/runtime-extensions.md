@@ -18,8 +18,8 @@ credential in `hybrid` mode, permission checks pass. A denied request returns
 
 In a claimed organization, routes marked **host route** run only through the
 instance host's private socket, unless an administrator allows the matching
-remote host feature. Other callers get `403` with
-`reason: "host_operation_local_only"`. See
+remote host feature for unrestricted admin sessions. Other callers get `403`
+with `reason: "host_operation_local_only"`. See
 [Remote features](/api/organization/#remote-features).
 
 ## Connectors
