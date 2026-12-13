@@ -3430,6 +3430,43 @@ describe("transcript capture worker", () => {
 		}
 	});
 
+	it.skipIf(process.platform === "win32")("keeps retrying a job when the workspace layout is unreadable", async () => {
+		const jsonlPath = join(sources, "layout-unreadable.jsonl");
+		writeFileSync(jsonlPath, `${jsonlTranscript([["user", "layout content"]])}\n`, "utf8");
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: null,
+			sessionId: "layout-unreadable",
+			project: "/repo",
+			transcript: "",
+			transcriptPath: jsonlPath,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			endedAt: "2026-06-20T10:00:00.000Z",
+		});
+		if (!id) throw new Error("expected source capture job");
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE transcript_capture_jobs SET max_attempts = 5 WHERE id = ?").run(id);
+		});
+		const other = mkdtempSync(join(tmpdir(), "signet-transcript-capture-other-"));
+		const layout = join(other, "workspace-layout.json");
+		writeFileSync(layout, JSON.stringify({ version: 2 }));
+		chmodSync(layout, 0o000);
+		try {
+			if (attempt(() => readFileSync(layout)) !== undefined) return;
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir, undefined, () => [dir, other])).toBe(true);
+			const row = capturedJob(id);
+			expect(row.status).toBe("failed");
+			expect(row.attempts).toBe(1);
+			expect(row.error).toContain("EACCES");
+		} finally {
+			chmodSync(layout, 0o600);
+			rmSync(other, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps retrying a stored job whose transcript file is missing", async () => {
 		const jsonlPath = join(sources, "missing-later.jsonl");
 		writeFileSync(jsonlPath, `${jsonlTranscript([["user", "jsonl content"]])}\n`, "utf8");

@@ -53,9 +53,21 @@ export interface ClientTranscriptReadOptions {
 	readonly maxBytes?: number;
 }
 
+const UNRESOLVABLE_ROOT_CODES: ReadonlySet<unknown> = new Set([
+	"ELOOP",
+	"ENOTDIR",
+	"ENAMETOOLONG",
+	"ERR_INVALID_ARG_VALUE",
+]);
+
 async function isInsideWorkspace(path: string, agentsDir: readonly string[]): Promise<boolean> {
 	for (const dir of agentsDir) {
-		if ((await attemptAsync(() => isWorkspacePath(path, dir))) !== false) return true;
+		try {
+			if (await isWorkspacePath(path, dir)) return true;
+		} catch (error) {
+			if (!UNRESOLVABLE_ROOT_CODES.has(errorCode(error))) throw error;
+			return true;
+		}
 	}
 	return false;
 }
@@ -247,21 +259,55 @@ async function readBounded(handle: FileHandle, sizeBytes: number, maxBytes: numb
 	}
 }
 
+const NEWLINE = 0x0a;
+
+function isAsciiBlank(byte: number): boolean {
+	return byte === 0x20 || (byte >= 0x09 && byte <= 0x0d);
+}
+
+function firstContentOffset(chunk: Buffer): number {
+	let index = 0;
+	while (index < chunk.length && isAsciiBlank(chunk[index] ?? 0)) index++;
+	return index;
+}
+
 async function checkFirstLine(handle: FileHandle, sizeBytes: number): Promise<void> {
 	const limit = Math.min(sizeBytes, CLIENT_TRANSCRIPT_MAX_BYTES);
-	const chunks: Buffer[] = [];
+	const line: Buffer[] = [];
 	let total = 0;
-	let first: FirstLine | undefined;
-	while (total < limit && !first?.terminated) {
-		const buffer = Buffer.allocUnsafe(Math.min(Math.max(FIRST_LINE_CHUNK_BYTES, total), limit - total));
+	let terminated = false;
+	let started = false;
+	while (total < limit && !terminated) {
+		const buffer = Buffer.allocUnsafe(Math.min(FIRST_LINE_CHUNK_BYTES, limit - total));
 		const { bytesRead } = await handle.read(buffer, 0, buffer.length, total);
 		if (bytesRead === 0) break;
-		chunks.push(buffer.subarray(0, bytesRead));
 		total += bytesRead;
-		first = firstNonEmptyLine(Buffer.concat(chunks).toString("utf8"));
+		let chunk = buffer.subarray(0, bytesRead);
+		while (chunk.length > 0 && !terminated) {
+			if (!started) {
+				chunk = chunk.subarray(firstContentOffset(chunk));
+				started = chunk.length > 0;
+				continue;
+			}
+			const end = chunk.indexOf(NEWLINE);
+			line.push(end === -1 ? chunk : chunk.subarray(0, end));
+			if (end === -1) break;
+			const text = Buffer.concat(line).toString("utf8");
+			line.length = 0;
+			if (text.trim() === "") {
+				chunk = chunk.subarray(end + 1);
+				started = false;
+				continue;
+			}
+			terminated = true;
+			if (!isJsonObjectLine(text)) throw new ClientTranscriptRefusedError("not_transcript");
+		}
 	}
-	if (!acceptsFirstLine(first, total >= sizeBytes || total < limit))
-		throw new ClientTranscriptRefusedError("not_transcript");
+	if (terminated) return;
+	const complete = total >= sizeBytes || total < limit;
+	const text = Buffer.concat(line).toString("utf8");
+	const first = text.trim() === "" ? undefined : { line: text, terminated: false };
+	if (!acceptsFirstLine(first, complete)) throw new ClientTranscriptRefusedError("not_transcript");
 }
 
 export async function readClientTranscriptFile(
