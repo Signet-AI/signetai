@@ -5,7 +5,6 @@ description: "Recall, search, and find similar memories through the HTTP API."
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 import EndpointSpec from "~/components/EndpointSpec.astro";
-import SequenceDiagram from "~/components/SequenceDiagram.astro";
 import HairlineFigure from "~/components/HairlineFigure.astro";
 import Fields from "~/components/Fields.astro";
 
@@ -24,48 +23,18 @@ Four endpoints read memories. Use `POST /api/memory/recall` unless one of the ot
 | [`GET /memory/search`](#get-memorysearch) | Dashboard keyword search and the author list | Direct FTS5 |
 | [`GET /memory/similar`](#get-memorysimilar) | Memories close to one you already have | Vector only |
 
+[`POST /api/memory/feedback`](#post-apimemoryfeedback) rates memories that recall returned in a session.
+
 ## How recall runs
 
-The daemon validates the request, then hands the search to the recall owner, a separate process that holds the database. The owner embeds the query, gathers candidates from every enabled lane, authorizes them, ranks them, and returns the result.
+The daemon checks permission, resolves the agent and its read policy, and runs the search through the database owner with a 30 second deadline. If the owner is unavailable or misses the deadline, the request fails; the search does not run anywhere else. `minScore` is applied to the ranked result afterwards. How candidates are gathered and ranked is described in [How recall ranks candidates](/architecture/pipeline-storage/#how-recall-ranks-candidates).
 
-<SequenceDiagram
-	title="POST /api/memory/recall, from request to response. Optional stages depend on configuration."
-	participants={[
-		{ id: "client", label: "Client", sub: "CLI · SDK · MCP" },
-		{ id: "daemon", label: "Daemon", sub: "request process" },
-		{ id: "owner", label: "Recall owner", sub: "holds memories.db" },
-		{ id: "models", label: "Models", sub: "embed · rerank" },
-	]}
-	boundaries={[{ label: "signet daemon", from: "daemon", to: "owner" }]}
-	steps={[
-		{ from: "client", to: "daemon", label: "POST /api/memory/recall" },
-		{ from: "daemon", to: "daemon", label: "auth · recall permission" },
-		{ from: "daemon", to: "daemon", label: "resolve agent + read policy" },
-		{ from: "daemon", to: "owner", label: "recall job · 30 s" },
-		{ from: "owner", to: "models", label: "embed query" },
-		{ from: "models", to: "owner", label: "query vector", reply: true },
-		{ from: "owner", to: "owner", label: "FTS5 · hints · vector" },
-		{ frame: "opt graph", steps: [{ from: "owner", to: "owner", label: "paths · traversal" }] },
-		{ note: "authorize every candidate before reading content", over: ["owner"] },
-		{ frame: "opt reranker", steps: [
-			{ from: "owner", to: "models", label: "rerank (redacted)" },
-			{ from: "models", to: "owner", label: "scores", reply: true },
-		] },
-		{ from: "owner", to: "owner", label: "rank · hydrate · redact" },
-		{ frame: "opt sessionKey", steps: [{ from: "owner", to: "owner", label: "record in dedupe ledger" }] },
-		{ from: "owner", to: "daemon", label: "results + meta", reply: true },
-		{ from: "daemon", to: "daemon", label: "apply minScore" },
-		{ from: "daemon", to: "client", label: "200 results, meta", reply: true },
-	]}
-/>
+These errors are shared by `POST /api/memory/recall`, `GET /api/memory/search`, and `GET /memory/search`:
 
-The request process never opens the database. If the recall owner is unavailable or misses its deadline, the request fails; nothing runs the search elsewhere.
-
-In organization mode, keyword indexes are partitioned by agent, visibility, project, and effective classifications, just like vector admission. Unreadable memories, hints, transcripts, artifacts, and entities do not contribute to a caller's BM25 scores. Classification changes publish keyword and vector membership together. Local-mode keyword ranking is unchanged.
-
-The first organization-mode upgrade builds and verifies these derived indexes in resumable owner batches. Until verification finishes, recall can report `partial: true` with `degradation: "fts_incomplete"` and use bounded lexical fallback; it never searches a shared legacy keyword index for an organization caller.
-
-Large authority changes, including claiming an existing workspace, commit principals and identity grants atomically without waiting for derived keyword indexes to catch up. Repair is isolated to the affected agent, visibility, project, and compartment partition; writes and classification jobs outside the reader’s admitted partitions do not change its response. If a required shard is under repair and the request cannot return a degraded result, search returns HTTP `503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, and `Retry-After: 1`. Retry after that interval; bounded repair resumes automatically and survives daemon restarts. Rows written while the daemon is stopped, such as by an offline import, restore, or repair, are indexed after the next daemon start; until then only reads that cover their partitions return this status.
+| Status | Body | When |
+|---|---|---|
+| 503 | `{ error: "Keyword index repair pending", reason: "fts_shard_repair_pending", retryable: true, results: [] }` with `Retry-After: 1` | A keyword index partition the request needs is under repair and the request cannot return a partial result. Retry after the interval. |
+| 503 | `{ error: "another owner took over this workspace", code: "STALE_EPOCH", results: [] }` | Another database owner took over the workspace. Not retryable. `GET /memory/search` returns `{ error, code, retryable: false }` without `results` when the owner was already retired before the request, and otherwise reports this case as `500` `Search failed`. |
 
 ## POST /api/memory/recall
 
@@ -378,6 +347,7 @@ Every error body has an `error` string. Recall failures also return `results: []
 | 400 | `time.start is required...` and similar | `time` is malformed. The message names the field. |
 | 401 | `authentication required` | No bearer token outside `local` mode. |
 | 403 | `...lacks 'recall' permission` | The token's role cannot recall. |
+| 403 | `scope restricted to agent '...'` and similar | `agentId` or the session key names an agent or session the credential cannot use. |
 | 403 | `...lacks 'remember' permission` | An aggregate save without `remember`. Send `saveAggregate: false`. |
 | 403 | `project is required for this credential` | An aggregate save by a credential bound to several projects that names none. Send `project` or `saveAggregate: false`. |
 | 403 | `project_not_permitted` | An aggregate save into a project outside the credential's list. |
@@ -385,6 +355,7 @@ Every error body has an `error` string. Recall failures also return `results: []
 | 429 | `rate limit exceeded` | The `recallLlm` bucket is empty. Wait for `Retry-After`. |
 | 503 | `Recall unavailable while database integrity is unresolved` | The database is blocked pending repair. See `repairGuidance`. |
 | 503 | `Recall failed` | A required provider is down, such as the LLM reranker. |
+| 503 | `fts_shard_repair_pending`, `STALE_EPOCH` | See [How recall runs](#how-recall-runs). |
 | 500 | `Recall failed` | Any other failure, including a missed 30 s deadline. |
 
 ### Behavior
@@ -576,16 +547,20 @@ Results follow the requesting agent's read policy, the same scope recall uses. T
 - With `q`, `score` is the raw FTS5 BM25 value. Lower is better.
 - If `q` is not valid FTS5 syntax, the route falls back to a substring match ordered by newest, with no `score`.
 - With filters only, `score` is `1.0` for pinned rows and decayed importance otherwise.
-- With `distinct=who`, the response is `{ "values": ["alice", "bob"] }`.
+- With `distinct=who`, the response is `{ "values": ["alice", "bob"] }`, or `{ "values": [] }` if the lookup fails.
+- Without `q` and without any filter, the response is `{ "results": [] }`.
+- `content` has detected credentials replaced by `[redacted credential]`.
 
 | Status | `error` | When |
 |---|---|---|
 | 401, 403 | | Same as recall. Also 403 for `agentId=all` without `admin` permission. |
+| 413 | `Result is too large; request a smaller limit` | The result exceeded the owner's response size. |
+| 503 | | See [How recall runs](#how-recall-runs). |
 | 500 | `Search failed` | The query failed. |
 
 ## GET /memory/similar
 
-Returns memories whose embeddings are closest to an existing memory. The anchor and the results follow the requesting agent's read policy, resolved as for `GET /memory/search` (without `all`). Neighbors are taken from the nearest `4 × (k + 1)` candidates, at most 200, and then filtered to that scope, so fewer than `k` can come back. When that happens and the candidate cap was reached, the response includes `"truncated": true`: closer memories outside the scope filled the candidate window, and in-scope neighbors further out were not searched.
+Returns memories whose embeddings are closest to an existing memory. The anchor and the results follow the requesting agent's read policy, resolved as for `GET /memory/search` (without `all`). Deleted memories, memories superseded by one the caller can read, and saved aggregate-recall answers are excluded, both as the anchor and as results. Fewer than `k` results can come back. When a candidate found by the vector search is dropped by the final row check and fewer than `k` remain, the response includes `"truncated": true`.
 
 <EndpointSpec
 	rows={{
@@ -628,6 +603,7 @@ curl -s 'http://localhost:3850/memory/similar?id=6f1c2a9e-0d4b-4e7a-9a51-3c8f2b7
       "tags": ["editor"],
       "score": 0.87,
       "confidence": null,
+      "authorUserId": null,
       "created_at": "2026-02-22T09:30:00.000Z"
     }
   ],
@@ -635,11 +611,72 @@ curl -s 'http://localhost:3850/memory/similar?id=6f1c2a9e-0d4b-4e7a-9a51-3c8f2b7
 }
 ```
 
-The anchor is never in its own results. `completeness` and `searchedWindow` report how much of the vector index was scanned, as in `meta.vectorCompleteness`.
+The anchor is never in its own results. `completeness` and `searchedWindow` report how much of the vector index was scanned, as in `meta.vectorCompleteness`; when the vector index cannot be searched, the route returns `200` with `results: []` and `completeness: "unavailable"`.
 
 | Status | `error` | When |
 |---|---|---|
 | 400 | `id is required` | `id` is missing. |
 | 403 | | A scoped credential names another agent. |
-| 404 | `No embedding found for this memory` | The anchor has no embedding, is deleted or superseded, or is outside the agent's read scope. |
+| 404 | `No embedding found for this memory` | The anchor has no embedding, is deleted, superseded, or a saved aggregate answer, or is outside the agent's read scope. |
 | 500 | `Similarity search failed` | The search failed. |
+
+## POST /api/memory/feedback
+
+Rates memories that recall returned to a session, for the session's agent. Ratings feed the curator lists in [`GET /api/memories/curator-slices`](/api/memory/write-lifecycle/#get-apimemoriescurator-slices) and graph path feedback.
+
+<EndpointSpec
+	rows={{
+		Body: "JSON",
+		Clients: "MCP `memory_feedback`",
+	}}
+/>
+
+```bash
+curl -s http://localhost:3850/api/memory/feedback \
+  -H 'Content-Type: application/json' \
+  -d '{"sessionKey": "sess-1", "feedback": {"6f1c2a9e-0d4b-4e7a-9a51-3c8f2b7d1e40": 1}}'
+```
+
+<Fields>
+
+- `sessionKey` string · **required**
+
+  Session that received the memories.
+
+- `feedback` object · **required**
+
+  Map of memory ID to a number. Values are clamped to `-1..1`; entries whose value is not a finite number are ignored. At least one valid entry is required.
+
+- `agentId` string
+
+  Agent whose session it is. Resolved as for recall, including an `agent:<id>:` session key.
+
+- `paths`, `rewards` object
+
+  Optional maps of memory ID to the graph path and reward signals for that memory. Used by graph path feedback.
+
+</Fields>
+
+```json title="200 OK"
+{
+  "ok": true,
+  "recorded": 1,
+  "accepted": 1,
+  "rejected": 0,
+  "propagated": 0,
+  "cooccurrenceUpdated": 0,
+  "dependenciesUpdated": 0,
+  "acceptanceRule": "accepted means the memory id was recorded for this session and agent"
+}
+```
+
+- `recorded` is the number of valid entries in `feedback`. `accepted` counts those whose memory ID is recorded for this session and agent; `rejected` is the rest.
+- If path feedback fails, the ratings are still recorded and the response is `{ "ok": true, "recorded": n, "fallback": true }`.
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `Invalid JSON body` | The body is not a JSON object. |
+| 400 | `sessionKey and feedback required` | Either field is missing. |
+| 400 | `Invalid feedback format — expected map of ID to number (-1 to 1)` | `feedback` is not an object or has no numeric entries. |
+| 401 | `A write requires an explicit author` | The request has no identifiable author. |
+| 403 | | The agent or session is outside the credential's scope. |

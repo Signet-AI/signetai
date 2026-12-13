@@ -3,7 +3,7 @@ title: "HTTP API"
 description: "Signet daemon HTTP API overview: connection, conventions, errors, and the reference page index."
 ---
 
-The Signet [Daemon](/daemon/) serves a JSON HTTP API at
+The Signet [daemon](/daemon/) serves a JSON HTTP API at
 `http://localhost:3850` by default. The CLI, dashboard, SDK, MCP server, and
 harness connectors all use it.
 
@@ -31,10 +31,13 @@ the daemon's OS user. Some organization host tasks work only through it. See
 - Requests and responses are JSON unless a route says otherwise.
 - Authenticated requests send `Authorization: Bearer <credential>`, or, for
   organization browser sessions, session cookies.
+- Request bodies are limited to 10 MiB unless a route sets its own limit or
+  streams its body. A larger body returns `413`.
 - List routes take `limit` and `offset`, or a route-specific bounded limit.
   Out-of-range values return `400` or are clamped where noted.
-- Errors are `{ "error": "human-readable message" }`. Some routes add fields
-  such as `reason`, `status`, `code`, or `missingCapabilities`.
+- Errors are `{ "error": "human-readable message" }`. Many routes add a
+  machine-readable `reason` or `code`, and some add fields such as `status`,
+  `required`, `retryable`, or `missingCapabilities`.
 
 ## Authentication
 
@@ -45,6 +48,12 @@ The daemon has three [auth modes](/auth/#modes), set in `agent.yaml`:
   health checks and sign-in, do not.
 - `hybrid`: requests from localhost are trusted; other requests need a
   credential.
+
+A request that needs a credential and has none gets `401` with
+`reason: "missing_credential"`. A rejected credential gets `401` with
+`reason` `expired`, `revoked`, or `invalid_credential`. A credential without a
+route's permission gets `403` with `reason: "permission"` and `required` set to
+the missing permission.
 
 Sign-in, token, and API key routes are in
 [Core configuration](/api/core-configuration/#auth). Roles, permissions, and
@@ -61,51 +70,107 @@ sign-in, people, teams, and classifications are in the
 | `403` | The credential lacks a permission, or the route is not allowed for it. |
 | `404` | Not found, or not visible to this credential. |
 | `409` | Version conflict or invalid state. |
+| `413` | Request body too large. |
 | `429` | Rate limit. See [Rate limits](/auth/#rate-limits). |
-| `503` | Busy, starting, or blocked by the kill switch. Retry after `Retry-After`. |
+| `503` | Busy, starting, shutting down, or the database owner is unavailable. See below. |
 
 ### Busy responses
 
-Prompt submission (`/api/hooks/user-prompt-submit`), memory capture
-(`/api/memory/remember`), stop hooks (`/api/hooks/stop`), and MCP (`/mcp`) each
-run at most eight requests at once. Up to 64 more wait for at most two seconds,
-taking turns across callers.
+Four routes limit how many requests run at once:
 
-When a request cannot get a slot, the hook and capture routes return `503` with
-`{ "error": "...", "reason": "admission" }`, and MCP returns its JSON-RPC
-error with `reason: "admission"`. All include `Retry-After` (1 to 30 seconds).
-The capture or hook did not run; retry it if it must be delivered.
+- `POST /api/hooks/user-prompt-submit` (requests answered by a bypass skip the
+  limit)
+- `POST /api/memory/remember`
+- `POST /api/hooks/stop`
+- `/mcp`
 
-When the database owner is unavailable, routes return `503` with
-`Retry-After: 1`. Hook session-start, stop, and session-end responses add
-`retryable: true` and the owner `code`. A write that was already sent may or
-may not have completed.
+Each runs at most eight requests at once. Up to 64 more wait, each for at most
+two seconds. Waiting requests are admitted in turn across callers, so one
+caller cannot hold every slot while others wait. Callers are told apart by
+signed-in user or credential subject; requests without a credential count as
+one caller.
 
-If another owner takes over the workspace, writes return `503` with
-`code: "STALE_EPOCH"`. Health then reports `dbOwner.state: "retired"`, not an
-integrity failure. Reads, including recall, keep working until the retired
-owner exits; after that, routes return `503`. The daemon does not take
-ownership back on its own; resolve ownership before restarting it.
+A request that does not get a slot returns `503` with a `Retry-After` header
+of 1 to 30 seconds, based on the queue length and recent request time. The hook
+and capture routes return:
+
+```json
+{ "error": "Too many concurrent memory captures (max 8); retry shortly", "reason": "admission" }
+```
+
+`/mcp` returns a JSON-RPC error with `reason: "admission"`; see
+[`ALL /mcp`](/api/telemetry-logs/#all-mcp). The capture or hook did not run.
+Retry it if it must be delivered.
+
+### Other 503 responses
+
+| Body | Meaning |
+|---|---|
+| `{ "error": "server initializing" }` | `team` or `hybrid` mode and the auth secret is not loaded yet. |
+| `{ "error": "shutting down" }` | The daemon is stopping. Health routes still answer. |
+| `reason: "organization_requires_team_mode"` | The workspace is an organization but the daemon is not in `team` mode. Health routes still answer. |
+| `{ "error", "code", "retryable" }` with `Retry-After: 1` | The database owner is unavailable, for example busy, starting, or over its queue limit. `code` names the condition. Retry when `retryable` is `true`. |
+
+When a hook session-start, stop, or session-end request cannot be written
+because the database is under write pressure, it returns `503` with
+`retryable: true`, `Retry-After: 1`, and a `reason` or `code` when known. A
+write that was already sent before a `503` may or may not have completed.
+
+### Stale owner epoch
+
+If another daemon takes over database ownership of the workspace, this
+daemon's database owner is retired:
+
+- Writes fail with `503` and `code: "STALE_EPOCH"`. Hook session-start, stop,
+  and session-end, memory capture, `GET /api/memory/search`, and
+  `POST /api/memory/recall` return
+  `{ "error": "another owner took over this workspace", "code": "STALE_EPOCH" }`
+  (the search and recall routes add `results: []`). Other routes return the
+  general database-owner body with `retryable: false`.
+- `GET /health` reports `dbOwner.state: "retired"` and
+  `dbOwner.staleEpoch: true`. This is not reported as a database integrity
+  failure.
+- Reads that do not write keep working while the retired owner process runs.
+  After it exits, every route except `/health*` and `/api/status` returns `503`
+  with `code: "STALE_EPOCH"`.
+- The daemon does not take ownership back on its own. Stop whichever daemon
+  should not own the workspace, then restart the one that should.
 
 ## Reference pages
 
 | Page | Contents |
 |---|---|
-| [Health and status](/api/health-status/) | Health, status, and runtime feature routes. |
-| [Inference](/api/inference/) | Inference routing, execution, streaming, and the OpenAI-compatible gateway. |
-| [Core configuration](/api/core-configuration/) | Auth, config, and identity routes. |
-| [Organization](/api/organization/) | Organization sign-in, people, teams, agents, classifications, settings, and operator routes. |
-| [Memory](/api/memory/) | Memory, embedding, recall, and similarity routes. |
-| [Documents and sources](/api/documents-sources/) | Document ingestion and source-backed recall. |
-| [Runtime extensions](/api/runtime-extensions/) | Connectors, agents, skills, harnesses, plugins, and secrets. |
-| [Sessions and hooks](/api/sessions-hooks/) | Harness hooks, session lifecycle, and transcripts. |
-| [Operations](/api/operations/) | Git sync, updates, diagnostics, repair, and pipeline operations. |
-| [Knowledge and ontology](/api/knowledge-ontology/) | Knowledge navigation, ontology proposals, Dreaming, and checkpoints. |
-| [Telemetry and logs](/api/telemetry-logs/) | Analytics, telemetry, logs, and MCP. |
-| [Additional route inventory](/api/route-inventory/) | Support, dashboard, repair, marketplace, and runtime routes not covered elsewhere. |
+| [Health and status](/api/health-status/) | Health, status, and runtime feature endpoints. |
+| [Inference](/api/inference/) | Inference routing, execution, streaming, and OpenAI-compatible gateway endpoints. |
+| [Core configuration](/api/core-configuration/) | Auth, config, and identity endpoints. |
+| [Organization](/api/organization/) | Organization mode: sign-in, people, teams, agents, classifications, settings, and operator tasks. |
+| [Memory](/api/memory/) | Create, retrieve, revise, recall, and embed memories. |
+| [Documents and sources](/api/documents-sources/) | Document ingestion, source connections, file imports, and durable transcript imports. |
+| [Runtime extensions](/api/runtime-extensions/) | Connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and secret endpoints. |
+| [Sessions and hooks](/api/sessions-hooks/) | Harness hook and session lifecycle endpoints. |
+| [Operations](/api/operations/) | Git sync, updates, diagnostics, repair, and pipeline operation endpoints. |
+| [Knowledge and ontology](/api/knowledge-ontology/) | Knowledge navigation, ontology proposal, Dreaming, and checkpoint endpoints. |
+| [Telemetry and logs](/api/telemetry-logs/) | Analytics, telemetry, log, and MCP endpoints. |
 
 ## Maintenance
 
 When you add or change a daemon route, update the matching page under
 `web/docs/src/content/docs/api/` and run `bun scripts/doc-drift.ts --markdown`
-from the repository root. It reports routes missing from these pages.
+from the repository root.
+
+The script reads routes registered with `app.get`, `app.post`, and the other
+method helpers in `platform/daemon/src/daemon.ts`,
+`platform/daemon/src/http/routes/`, and `platform/daemon/src/http/mcp/route.ts`.
+It compares them with the routes documented in `api.md` and every page under
+`api/`. A route counts as documented only in one of two forms:
+
+- a level 2 or 3 heading with the method and path, such as
+  `### GET /api/auth/whoami`
+- a table row that starts with the method and the path in backticks, such as
+  ``| GET | `/api/auth/whoami` |``
+
+It reports routes missing from the docs and documented routes not found in
+source. It also checks the latest migration named in
+[Pipeline storage](/architecture/pipeline-storage/), key file paths in
+`CLAUDE.md`, and package tables. Without `--markdown` it prints JSON. It exits
+with status `1` when it finds drift.

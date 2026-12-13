@@ -1,121 +1,120 @@
 ---
 title: "Runtime extensions API"
-description: "Connector, agent, skill, harness, plugin, and secret endpoints."
+description: "Connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and secret endpoints."
 ---
 
-Connector, agent, skill, harness, plugin, and secret endpoints.
+Connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and
+secret endpoints.
 
 [Back to HTTP API overview](/api/).
 
+## Permissions on this page
+
+A permission listed for a route applies in `team` mode and to credentialed
+requests in `hybrid` mode. In `local` mode, and for loopback requests without a
+credential in `hybrid` mode, permission checks pass. A denied request returns
+`403` with `{ "error", "reason": "permission", "required" }`. See
+[Roles and scopes](/auth/#roles-and-scopes).
+
+In a claimed organization, routes marked **host route** run only through the
+instance host's private socket, unless an administrator allows the matching
+remote host feature. Other callers get `403` with
+`reason: "host_operation_local_only"`. See
+[Remote features](/api/organization/#remote-features).
+
 ## Connectors
 
-Connectors ingest documents from external sources on a schedule or on demand.
-Currently only the `filesystem` provider is operational; `github-docs` and
-`gdrive` are registered but not yet functional.
+Document connectors index documents from a source. Only the `filesystem`
+provider syncs; `github-docs` and `gdrive` can be registered, but sync requests
+for them return `501`.
 
-GET requests to connector endpoints are open. POST, DELETE, and mutation
-requests require `admin` permission (or `connectors` for operators).
+All connector routes are host routes. Methods other than `GET` require `admin`.
+
+A connector record has `id`, `provider`, `display_name`, `config_json`,
+`cursor_json`, `status` (`idle`, `syncing`, or `error`), `last_sync_at`,
+`last_error`, `created_at`, and `updated_at`.
 
 ### GET /api/connectors
 
-List all registered connectors.
+List registered connectors, newest first.
 
-**Response**
-
-```json
-{
-  "connectors": [
-    {
-      "id": "uuid",
-      "status": "idle",
-      "config_json": "{...}",
-      "cursor_json": "{...}",
-      "last_sync_at": "2026-02-21T09:00:00.000Z",
-      "last_error": null
-    }
-  ],
-  "count": 1
-}
-```
+**Response:** `{ "connectors": [ConnectorRecord], "count": number }`.
 
 ### POST /api/connectors
 
-Register a new connector. Requires `admin` permission.
+Register a connector. Requires `admin`.
 
-**Request body**
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `provider` | string | yes | `filesystem`, `github-docs`, or `gdrive`. |
+| `displayName` | string | no | Defaults to the provider name. |
+| `settings` | object | no | Provider settings. The filesystem connector reads `rootPath`. Defaults to `{}`. |
 
 ```json
 {
   "provider": "filesystem",
-  "displayName": "My Notes",
-  "settings": {
-    "rootPath": "/home/nicholai/notes",
-    "glob": "**/*.md"
-  }
+  "displayName": "Notes",
+  "settings": { "rootPath": "/home/me/notes" }
 }
 ```
 
-`provider` must be `filesystem`, `github-docs`, or `gdrive`.
+**Response:** `201` with `{ "id": "uuid" }`.
 
-**Response**
-
-```json
-{ "id": "uuid" }
-```
-
-Returns `201`.
+**Errors:** `400` for invalid JSON or an unsupported `provider`.
 
 ### GET /api/connectors/:id
 
-Get a single connector's details and current state.
+Return one connector record. `404` if it does not exist.
 
 ### POST /api/connectors/:id/sync
 
-Trigger an incremental sync for a filesystem connector. The sync runs in the
-background — poll `GET /api/connectors/:id` for status updates. Requires
-`admin` permission.
+Start an incremental sync in the background. Requires `admin`. Poll
+`GET /api/connectors/:id` or `GET /api/connectors/:id/health` for the result.
 
-**Response**
+**Response:** `{ "status": "syncing" }`, or
+`{ "status": "syncing", "message": "Already syncing" }` if a sync is already
+running.
 
-```json
-{ "status": "syncing" }
-```
-
-Returns `{ "status": "syncing", "message": "Already syncing" }` if a sync is
-already running.
+**Errors:** `404` if the connector does not exist or its stored config is
+invalid. `501` for providers other than `filesystem`.
 
 ### POST /api/connectors/:id/sync/full
 
-Trigger a full resync, discarding the cursor. Requires `?confirm=true` query
-parameter as a safety guard. Requires `admin` permission.
+Start a full resync that ignores the stored cursor. Requires `admin` and the
+query parameter `confirm=true`.
 
-**Response**
+**Response and errors:** same as `POST /api/connectors/:id/sync`, plus `400`
+when `confirm=true` is missing.
+
+### POST /api/connectors/resync
+
+Start an incremental sync for every registered connector. Requires `admin`.
+Takes no body.
+
+**Response:**
 
 ```json
-{ "status": "syncing" }
+{ "status": "ok", "total": 3, "started": 1, "alreadySyncing": 1, "unsupported": 1, "failed": 0 }
 ```
+
+`unsupported` counts connectors whose provider cannot sync. `failed` counts
+connectors whose stored config could not be read. On an internal error the
+route returns `500` with `status: "error"`, an `error` message, and zero
+counts.
 
 ### DELETE /api/connectors/:id
 
-Remove a connector from the registry. Requires `admin` permission.
+Remove a connector. Requires `admin`.
 
-**Query parameters**
+| Query | Description |
+|---|---|
+| `cascade` | `true` also marks documents whose source URL starts with the connector's `rootPath` as deleted. |
 
-| Parameter | Description                                              |
-|-----------|----------------------------------------------------------|
-| `cascade` | `true` — also soft-delete documents from this connector  |
-
-**Response**
-
-```json
-{ "deleted": true }
-```
+**Response:** `{ "deleted": true }`. `404` if the connector does not exist.
 
 ### GET /api/connectors/:id/health
 
-Lightweight health check for a connector, including document count.
-
-**Response**
+**Response:**
 
 ```json
 {
@@ -127,104 +126,94 @@ Lightweight health check for a connector, including document count.
 }
 ```
 
+`documentCount` counts documents under the connector's `rootPath`; it is `0`
+when no `rootPath` is set. `404` if the connector does not exist.
 
 ## Agents
 
-Multi-agent endpoints for managing the agent roster. All agents share one
-SQLite database; memories are scoped by `agent_id` and `visibility`. The
-read policy controls which other agents' global memories each agent can see.
-
-### GET /api/agents
-
-List all registered agents. Requires no permission (local mode) or `recall`.
-
-**Response**
-
-```json
-{
-  "agents": [
-    {
-      "id": "default",
-      "name": "default",
-      "read_policy": "shared",
-      "policy_group": null,
-      "created_at": "2026-03-24T00:00:00.000Z",
-      "updated_at": "2026-03-24T00:00:00.000Z"
-    },
-    {
-      "id": "alice",
-      "name": "alice",
-      "read_policy": "isolated",
-      "policy_group": null,
-      "created_at": "2026-03-24T12:00:00.000Z",
-      "updated_at": "2026-03-24T12:00:00.000Z"
-    }
-  ]
-}
-```
-
-`read_policy` is one of:
-- `isolated` — agent sees only its own memories
-- `shared` — agent sees all `visibility=global` memories from any agent
-- `group` — agent sees `visibility=global` memories from agents in the same `policy_group`
-
-### GET /api/agents/:name
-
-Get a single agent by name. Returns `404` if not found.
-
-**Response** — same shape as a single entry in `GET /api/agents`, plus
-`effective_scope` (`agent`, `global`, or `group`), the read scope that the
-policy resolves to.
+Agent roster routes. Each agent has a read policy that controls which other
+agents' memories it can read.
 
 In a claimed organization, `GET`, `POST`, `PATCH`, and `DELETE` on these routes
 follow the organization rules instead. See
 [Organization API: Agents](/api/organization/#agents).
 
+An agent record has `id`, `name`, `read_policy`, `policy_group`, `created_at`,
+and `updated_at`. `read_policy` is one of:
+
+| Value | `effective_scope` | Meaning |
+|---|---|---|
+| `isolated` | `agent` | The agent reads its own memories. |
+| `shared` | `global` | The agent also reads other agents' global memories. |
+| `group` | `group` | The agent also reads global memories from agents with the same `policy_group`. |
+
+`policy_group` is required for `group` (1 to 128 characters) and must be
+absent or `null` for the other policies.
+
+### GET /api/agents
+
+List agents, ordered by name.
+
+**Response:** `{ "agents": [AgentRecord] }`. `503` if the database is
+unavailable.
+
+### GET /api/agents/:name
+
+Return one agent by name, plus `effective_scope`.
+
+**Errors:** `404` if not found. `500` if the stored policy is invalid. `503`
+if the database is unavailable.
+
 ### POST /api/agents
 
-Register a new agent. Requires `remember` permission.
+Register an agent. Requires `remember`. Registering with `shared` or `group`
+also requires `admin`. A credential scoped to an agent can register only that
+agent; another `name` returns `403`.
 
-**Request body**
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `name` | string | yes | Also used as the agent `id`. |
+| `read_policy` | string | no | Default `isolated`. |
+| `policy_group` | string or null | for `group` | See above. |
 
-```json
-{
-  "name": "alice",
-  "read_policy": "isolated",
-  "policy_group": null
-}
-```
+**Response:** `201` with the created agent record.
 
-Only `name` is required. `read_policy` defaults to `"isolated"`. A credential
-scoped to an agent can only register that agent; another `name` gets `403`.
-`shared` and `group` widen what the agent can read, so registering with either
-requires `admin` permission.
-
-**Response** — the created agent record.
+**Errors:** `400` for invalid JSON, a missing `name`, or an invalid policy.
+`409` if the agent exists. `503` with `retryable: true` and `Retry-After` under
+write pressure.
 
 ### PATCH /api/agents/:name
 
-Change an agent's `read_policy` (or `memory`) and `policy_group`. Requires
-`admin` permission, because widening a read policy changes which memories that
-agent can read. The `default` agent cannot be modified.
+Change an agent's read policy and group. Requires `admin`. The `default` agent
+cannot be changed (`400`).
+
+| Field | Type | Notes |
+|---|---|---|
+| `memory` or `read_policy` | string | New read policy. `memory` wins if both are sent. Defaults to the current value. |
+| `group` or `policy_group` | string or null | New group. `group` wins if both are sent. Defaults to the current value. |
+
+Changing from `group` to another policy requires sending `group: null`, because
+the current group is kept otherwise.
+
+**Response:** the updated agent record plus `effective_scope`.
+
+**Errors:** `400` for invalid JSON or an invalid policy/group combination.
+`404` if the agent does not exist.
 
 ### DELETE /api/agents/:name
 
-Remove an agent from the roster in one database transaction. By default the
-agent is archived: its memories are marked `visibility='archived'`, its active
-entities, aspects, attributes, and dependencies move to `status='archived'`,
-and each newly archived memory gets an `archived` event in `memory_history`.
-Requires `admin` permission. The `default` agent cannot be removed.
+Remove an agent in one database transaction. Requires `admin`. The `default`
+agent cannot be removed (`400`).
 
-**Query parameters**
+By default the agent is archived: its memories and graph records are marked
+archived and kept. With `purge=true`, the agent's rows are deleted; each purged
+memory keeps a content-free `purged` history event.
 
-| Parameter | Description |
-|-----------|-------------|
-| `purge`   | Set to `true` to permanently delete every row whose `agent_id` is the agent, plus rows in tables without an `agent_id` column that reference its memories, entities, session summaries, or documents (mentions, relations, jobs, links, vectors). Each purged memory keeps one content-free `purged` event in `memory_history`. |
+| Query | Description |
+|---|---|
+| `purge` | `true` to delete instead of archive. |
 
-**Response**
-
-`rows` reports the number of rows changed per table. Keys such as
-`memory_history.purged` count the audit events written.
+**Response:**
 
 ```json
 {
@@ -235,267 +224,394 @@ Requires `admin` permission. The `default` agent cannot be removed.
 }
 ```
 
-If any step fails, nothing is committed and the route returns `500` with an
-`error` message.
+`rows` counts changed rows by kind; keys vary with what the agent owned.
 
+**Errors:** `404` if the agent does not exist. `500` with `error` if any step
+fails; nothing is committed.
 
 ## Skills
 
+Skills are directories under `$SIGNET_WORKSPACE/skills/` that contain a
+`SKILL.md` file. All routes except analytics are host routes.
+
 ### GET /api/skills
 
-List all installed skills from `$SIGNET_WORKSPACE/skills/`. Each skill must have a
-`SKILL.md` with YAML frontmatter.
+List installed skills.
 
-**Response**
+**Response:** `{ "skills": [Skill], "count": number }`. Each skill has `name`,
+`path`, and the frontmatter fields `description`, `version`, `author`,
+`maintainer`, `license`, `user_invocable`, `arg_hint`, `verified`, and
+`permissions` when present. On a read failure the route returns `200` with
+empty `skills` and an `error` field.
 
-```json
-{
-  "skills": [
-    {
-      "name": "browser-use",
-      "description": "Browser automation skill",
-      "version": "1.0.0",
-      "author": "browser-use",
-      "license": "MIT",
-      "user_invocable": true,
-      "arg_hint": "<url>",
-      "path": "/home/user/.agents/skills/browser-use"
-    }
-  ],
-  "count": 3
-}
-```
+### GET /api/skills/browse
+
+List installable skills from the bundled Signet skills, the skills.sh catalog,
+and the ClawHub catalog. Remote catalogs are cached for 10 minutes; a catalog
+that cannot be fetched contributes its cached entries or none.
+
+**Response:** `{ "results": [BrowseResult], "total": number }`, sorted by
+`popularityScore` descending. Each result has `name`, `fullName`, `catalogKey`,
+`installs` (display string), `installsRaw`, `popularityScore`, `description`,
+`installed`, `provider` (`signet`, `skills.sh`, or `clawhub`), and `category`.
+Optional fields: `stars`, `downloads`, `versions`, `author`, `maintainer`,
+`verified`, `permissions`, `official`, `builtin`.
+
+Pass `fullName` as `source` to `POST /api/skills/install`.
 
 ### GET /api/skills/search
 
-Search the skills.sh registry for installable skills.
+Search the bundled Signet skills, skills.sh, and the cached ClawHub catalog.
 
-**Query parameters**
+| Query | Required | Description |
+|---|---|---|
+| `q` | yes | Search text. |
 
-| Parameter | Description                     |
-|-----------|---------------------------------|
-| `q`       | Search query string (required)  |
-
-**Response**
-
-```json
-{
-  "results": [
-    {
-      "name": "browser-use",
-      "description": "browser-use/browser-use@browser-use (32.6K installs)",
-      "installed": false
-    }
-  ]
-}
-```
-
-### GET /api/skills/:name
-
-Get a single skill's metadata and full `SKILL.md` content.
-
-**Response**
-
-```json
-{
-  "name": "browser-use",
-  "description": "...",
-  "version": "1.0.0",
-  "path": "/home/user/.agents/skills/browser-use",
-  "content": "---\ndescription: ...\n---\n\n# Browser Use\n..."
-}
-```
-
-Returns `400` for invalid names (path traversal). Returns `404` if not
-installed.
-
-### POST /api/skills/install
-
-Install a skill via the configured package manager (bun, npm, or pnpm).
-Runs `skills add <pkg> --global --yes`. Times out after 60 seconds.
-
-**Request body**
-
-```json
-{
-  "name": "browser-use",
-  "source": "browser-use/browser-use@browser-use"
-}
-```
-
-`name` is required. `source` overrides the install package name if provided.
-
-**Response**
-
-```json
-{ "success": true, "name": "browser-use", "output": "..." }
-```
-
-Returns `500` with `{ "success": false, "error": "..." }` on failure.
-
-### DELETE /api/skills/:name
-
-Uninstall a skill by removing its directory from `$SIGNET_WORKSPACE/skills/`.
-
-**Response**
-
-```json
-{ "success": true, "name": "browser-use", "message": "Removed browser-use" }
-```
+**Response:** `{ "results": [BrowseResult] }`, same item shape as
+`GET /api/skills/browse`. `400` if `q` is missing.
 
 ### GET /api/skills/analytics
 
-Return usage analytics for skill invocations recorded by the daemon.
+Usage analytics for recorded skill invocations. Requires `analytics`.
 
-**Query parameters**
+| Query | Description |
+|---|---|
+| `agent_id` | Agent to report on. Defaults to the credential's agent or `default`. A scoped credential asking for another agent gets `403`. |
+| `since` | UTC timestamp in the form `YYYY-MM-DDTHH:MM:SS[.sss]Z`. |
+| `limit` | Number of top skills. Default `10`, clamped to `1`-`100`. |
 
-| Parameter  | Description |
-|------------|-------------|
-| `agent_id` | Optional agent scope override. Defaults to the request-scoped agent or `default`. |
-| `since`    | Optional ISO 8601 UTC timestamp filter, e.g. `2026-03-01T00:00:00Z`. |
-| `limit`    | Optional max number of top skills to return. Default `10`, range `1-100`. |
-
-**Response**
+**Response:**
 
 ```json
 {
   "totalCalls": 12,
   "successRate": 0.917,
-  "topSkills": [
-    {
-      "skillName": "web-search",
-      "count": 5,
-      "successCount": 5,
-      "avgLatencyMs": 184
-    }
-  ],
-  "latency": {
-    "p50": 160,
-    "p95": 310
-  }
+  "topSkills": [{ "skillName": "web-search", "count": 5, "successCount": 5, "avgLatencyMs": 184 }],
+  "latency": { "p50": 160, "p95": 310 }
 }
 ```
 
-Returns `400` if `since` is not an ISO 8601 UTC timestamp.
+**Errors:** `400` if `since` has another format. `500` if the query fails.
 
+### GET /api/skills/:name
+
+Return one skill's metadata and full `SKILL.md`. The daemon looks in the
+workspace, then in the bundled Signet skills, then on GitHub (`main` branch)
+for the repository given by the `source` query (`owner/repo@skill`) or the
+cached skills.sh entry.
+
+**Response:** `name`, frontmatter fields, and `content`. Installed skills add
+`path`; bundled skills add `official: true`.
+
+**Errors:** `400` if the name contains `..`, `/`, or `\`. `404` if not found.
+
+### POST /api/skills/install
+
+Install a skill.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `name` | string | yes | Letters, digits, `_`, `-`, `.`, and `/`. |
+| `source` | string | no | Package to install, for example a `fullName` from browse. `clawhub@<slug>` installs from ClawHub. |
+
+Non-ClawHub installs run `skills add <source or name> --global --yes` through
+the configured package manager, with a 60-second timeout. When `source` is
+`owner/repo` and differs from `name`, `--skill <name>` is added.
+
+**Response:** `{ "success": true, "name": "...", "output": "..." }`.
+
+**Errors:** `400` for invalid JSON, a missing `name`, or an invalid `name`.
+`500` with `{ "success": false, "error" }` if the install fails or times out.
+
+### DELETE /api/skills/:name
+
+Remove an installed skill's directory.
+
+**Response:** `{ "success": true, "name": "...", "message": "Removed <name>" }`.
+
+**Errors:** `400` for an invalid name. `404` if not installed. `500` if
+removal fails.
+
+## Marketplace reviews
+
+Local reviews of skills, stored in the workspace. Reviews can be sent to a
+sync endpoint. Only `skill` reviews are listed, changed, or synced.
+
+A review has `id`, `targetType` (`skill`), `targetId`, `displayName`, `rating`
+(integer 1 to 5), `title`, `body`, `source` (`local` or `synced`),
+`createdAt`, `updatedAt`, and `syncedAt`.
+
+### GET /api/marketplace/reviews
+
+List reviews, most recently updated first.
+
+| Query | Description |
+|---|---|
+| `type` | `skill`. Any other value returns `400`. |
+| `id` | Filter by `targetId`. |
+| `limit` | Default `20`, clamped to `1`-`100`. |
+| `offset` | Default `0`. |
+
+**Response:** `{ "reviews": [Review], "total", "limit", "offset", "summary": { "count", "avgRating" } }`.
+`total` and `summary` cover all filtered reviews, not only the page.
+
+### POST /api/marketplace/reviews
+
+Create a review. All fields are required: `targetType` (`skill`), `targetId`,
+`displayName`, `rating` (number, rounded, 1 to 5), `title`, `body`. Strings
+are trimmed and must not be empty.
+
+**Response:** `{ "success": true, "review": Review }`. `400` for invalid input.
+
+### PATCH /api/marketplace/reviews/:id
+
+Update `displayName`, `rating`, `title`, or `body`. Omitted fields keep their
+values. The update clears `syncedAt`, so the review syncs again.
+
+**Response:** `{ "success": true, "review": Review }`.
+
+**Errors:** `400` for invalid JSON or an invalid field. `404` if the review
+does not exist.
+
+### DELETE /api/marketplace/reviews/:id
+
+Delete a review. **Response:** `{ "success": true, "id": "..." }`. `404` if
+not found.
+
+### GET /api/marketplace/reviews/config
+
+**Response:**
+
+```json
+{
+  "enabled": false,
+  "endpointUrl": "https://reviews.signetai.sh/api/reviews/sync",
+  "lastSyncAt": null,
+  "lastSyncError": null,
+  "pending": 2
+}
+```
+
+`pending` counts reviews never synced or changed since their last sync.
+
+### PATCH /api/marketplace/reviews/config
+
+Update sync settings. `enabled` (boolean) and `endpointUrl` (string, trimmed)
+are optional; omitted or wrongly typed fields keep their values.
+
+**Response:** `{ "success": true, "config": ReviewsConfig }` (without
+`pending`).
+
+### POST /api/marketplace/reviews/sync
+
+Send pending reviews to `endpointUrl` as one JSON `POST`. Syncs run one at a
+time per workspace. The request times out after 15 seconds.
+
+**Response:** `{ "success": true, "sent": n, "synced": n, "syncedAt": "..." }`,
+or `{ "success": true, "sent": 0, "synced": 0, "message": "No pending reviews" }`.
+
+**Errors:**
+
+| Status | Meaning |
+|---|---|
+| `400` | Sync is disabled or `endpointUrl` is empty. |
+| `502` | The endpoint returned a non-2xx status, timed out, or failed. Pending reviews stay pending; `lastSyncError` records the failure. |
 
 ## Harnesses
 
-### GET /api/harnesses
-
-List supported harness connectors.
-
-**Response**
-
-- `harnesses`: one entry per connector with `name`, `id`, `icon`, `path`,
-  `exists`, and `lastSeen`. `exists` means the harness's configuration was
-  found on this machine, not that Signet is connected to it.
-- `connectors`: installation and health for each connector. `installed` means
-  Signet's integration files were found; `detected` means only that the harness
-  configuration exists. `inspectionStatus` is `complete` or `unavailable`.
-  Timeouts and failed checks report health `unknown`, not `unhealthy`.
-- `configuredHarnesses`: harness ids recorded as connected in `agent.yaml` by a
-  successful connect or `signet setup`. Use this field, not `exists`, to decide
-  whether setup is still needed. Older daemons omit it; treat that as unknown.
-
-### GET /api/harnesses/:id/health
-
-One connector's entry from `connectors`. Unknown ids return `404`.
-
-### POST /api/harnesses/:id/connect
-
-Installs Signet's integration for a harness on the daemon's machine, using the
-same connector code as the CLI. Requires `admin` permission. Takes no body.
+Harness connector routes report and change Signet's integration with agent
+harnesses on the daemon's machine. All harness routes are host routes.
 
 Supported ids: `claude-code`, `codex`, `hermes-agent`, `opencode`, `openclaw`,
 `gemini`, `pi`, `oh-my-pi`, `kimi`, `muse-code`, `forge`.
 
-Returns `{ success: true, id, action, message }`. Errors:
+A connector status has:
+
+| Field | Description |
+|---|---|
+| `id`, `displayName`, `icon`, `kind`, `description` | Identity. `kind` is `harness`. `icon` may be `null`. |
+| `available` | The connector code loaded. |
+| `configured` | The id is recorded as connected in `agent.yaml`. |
+| `detected` | The harness's configuration was found on this machine. |
+| `installed` | Signet's integration files were found. |
+| `relevant` | Any of `configured`, `detected`, `installed`, or a recorded `lastSeen`. |
+| `configPath` | Harness config path, or `null`. |
+| `lastSeen` | Last time the daemon saw this harness, or `null`. |
+| `capabilities` | `{ repair, reinitialize, reinitializeRequiresConfirmation }`. |
+| `inspectionStatus` | `complete`, or `unavailable` when inspection failed, timed out, or was cancelled. |
+| `health` | `{ status, message, checkedAt }`. `status` is `healthy`, `degraded`, `unhealthy`, `needs-auth`, or `unknown`. |
+
+Each inspection has a 5-second limit. Timeouts and failed checks report
+`inspectionStatus: "unavailable"` and health `unknown`, not `unhealthy`.
+
+### GET /api/harnesses
+
+List every supported harness.
+
+**Response:**
+
+- `harnesses`: one entry per id with `name` (the display name), `id`, `icon`,
+  `path` (config path or `""`), `exists` (same as `detected`), and `lastSeen`.
+  `exists` does not mean Signet is connected.
+- `connectors`: the full connector status for each id.
+- `configuredHarnesses`: ids recorded as connected in `agent.yaml` by a
+  successful connect or `signet setup`. Use this field, not `exists`, to decide
+  whether setup is still needed.
+
+### GET /api/harnesses/:id/health
+
+One connector status. `404` for an unsupported id.
+
+### POST /api/harnesses/:id/connect
+
+Install Signet's integration for a harness, using the same connector code as
+the CLI. Requires `admin`. Takes no body. One harness action runs at a time.
+
+**Response:** `{ "success": true, "id", "action": "connect", "message" }`.
 
 | Status | Meaning |
 |---|---|
 | `400` | Unsupported id. Use the CLI for that integration. |
-| `409` | Another installation is running. |
-| `500` | Installation failed, timed out after 30 seconds, or was cancelled. Partial files may remain; run the same action again. |
+| `409` | Another harness action is running. |
+| `500` | The action failed, timed out after 30 seconds, or was cancelled. Partial files may remain; run the same action again. |
 
 ### POST /api/harnesses/:id/disconnect
 
-Removes Signet's integration for a harness. It does not remove the harness or
-any memories. Same permission, response, and errors as connect.
+Remove Signet's integration for a harness. It does not remove the harness or
+any memories. Same permission, response shape, and errors as connect.
+
+### Repair and reinitialize
+
+`POST /api/harnesses/:id/repair` repairs Signet's integration for a harness.
+`POST /api/harnesses/:id/reinitialize` rewrites it. Both require `admin`, take
+no body (except the confirmation below), and run only when the connector's
+`capabilities` allow the action.
+
+When the connector reports `reinitializeRequiresConfirmation`, reinitialize
+needs the body `{ "confirm": true }`; otherwise it returns `400` with
+`confirmationRequired: true`.
+
+**Response:** `{ "success": true, "id", "action", "message", "warnings": [] }`.
+
+| Status | Meaning |
+|---|---|
+| `400` | Unsupported id, the connector does not support the action, or confirmation is missing. |
+| `409` | Another harness action is running. |
+| `500` | `{ "success": false, "id", "action", "error" }`. The action failed, timed out after 30 seconds, or was cancelled. |
+| `503` | The connector is unavailable. |
 
 ### POST /api/harnesses/regenerate
 
-Run the `generate-harness-configs.py` script from the scripts directory to
-rebuild all harness config files from source. The script must exist at
-`$SIGNET_WORKSPACE/scripts/generate-harness-configs.py`.
+Run `$SIGNET_WORKSPACE/scripts/generate-harness-configs.py` with Python 3 to
+rebuild harness config files. Times out after 10 seconds.
 
-**Response**
+**Response:** `{ "success": true, "message": "Configs regenerated successfully", "output": "..." }`.
 
-```json
-{ "success": true, "message": "Configs regenerated successfully", "output": "..." }
-```
+**Errors:** `404` if the script does not exist. `500` if Python 3 is not found
+or the script fails.
 
-Returns `404` if the script is not found.
+## GraphIQ
 
+GraphIQ is a code index used by the bundled `signet.graphiq` plugin. All
+GraphIQ routes require `admin` and are host routes. `POST /api/graphiq/index`
+never runs remotely.
 
-## Plugins
+### GET /api/graphiq/status
 
-Plugin diagnostics expose the daemon-owned Plugin SDK V1 registry. The
-first bundled core plugin is `signet.secrets`, which owns the existing
-Secrets API, CLI, MCP, dashboard, SDK, connector, and prompt-contribution
-surfaces. Diagnostics never include raw secret values.
-
-### GET /api/plugins
-
-List registered plugins and their lifecycle state, grants, pending
-capabilities, and active surface metadata. Active surface metadata is
-filtered by granted capabilities. Planned surfaces remain visible through
-plugin diagnostics.
-
-**Response**
+**Response:**
 
 ```json
 {
-  "plugins": [
-    {
-      "id": "signet.secrets",
-      "name": "Signet Secrets",
-      "state": "active",
-      "enabled": true,
-      "declaredCapabilities": ["secrets:list", "secrets:exec"],
-      "grantedCapabilities": ["secrets:list", "secrets:exec"],
-      "pendingCapabilities": [],
-      "surfaces": {
-        "daemonRoutes": [],
-        "cliCommands": [],
-        "mcpTools": [],
-        "dashboardPanels": [],
-        "sdkClients": [],
-        "connectorCapabilities": [],
-        "promptContributions": []
-      }
-    }
-  ]
+  "installed": true,
+  "pluginEnabled": true,
+  "pluginState": "active",
+  "activeProject": "/home/me/project",
+  "indexedProjects": [
+    { "path": "/home/me/project", "lastIndexedAt": "2026-12-01T10:00:00.000Z", "files": 120, "symbols": 900, "edges": 2400 }
+  ],
+  "installSource": "script"
 }
 ```
 
+`installed` means the GraphIQ binary was found. `pluginState` is
+`not-registered` when the plugin is missing. `files`, `symbols`, and `edges`
+may be absent.
+
+### POST /api/graphiq/install
+
+Install GraphIQ with the bundled install script (2-minute timeout) and enable
+the plugin. If the binary is already present, the route only enables the
+plugin.
+
+**Response:** `{ "success": true, "message", "source" }`; `source` is absent
+when GraphIQ was already installed.
+
+**Errors:** `500` with `{ "success": false, "error" }` if the script is missing
+or fails.
+
+### POST /api/graphiq/update
+
+Run the install script again to update GraphIQ.
+
+**Response:** `{ "success": true, "message": "GraphIQ updated via script" }`.
+`500` with `error` on failure.
+
+### POST /api/graphiq/uninstall
+
+Disable the GraphIQ plugin. The binary and indexes stay on disk.
+
+**Response:** `{ "success": true, "message": "GraphIQ plugin disabled" }`.
+
+### POST /api/graphiq/index
+
+Index a project directory and make it the active project. Installs GraphIQ
+first if needed. The index is written to `<path>/.graphiq/graphiq.db`.
+Indexing times out after 5 minutes.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `path` | string | yes | An existing, readable directory on the daemon's machine. |
+
+**Response:** `{ "success": true, "project": "/abs/path", "stats": { "files", "symbols", "edges" } }`.
+`stats` may be empty if the counts could not be read from GraphIQ's output.
+
+**Errors:** `400` if `path` is missing, does not exist, is not a directory, or
+is not readable. `500` if installation or indexing fails.
+
+## Plugins
+
+Plugin routes expose the daemon's plugin registry. Bundled plugins are
+`signet.secrets` and `signet.graphiq`. All plugin routes require `admin` and
+are host routes.
+
+A plugin record has `id`, `name`, `version`, `publisher`, `source`
+(`bundled`, `local`, or `marketplace`), `trustTier`, `enabled`, `state`
+(`installed`, `blocked`, `active`, `degraded`, or `disabled`), optional
+`stateReason`, `declaredCapabilities`, `grantedCapabilities`,
+`pendingCapabilities`, `surfaces`, optional `health`, `installedAt`, and
+`updatedAt`. `surfaces` has `daemonRoutes`, `cliCommands`, `mcpTools`,
+`dashboardPanels`, `sdkClients`, `connectorCapabilities`, and
+`promptContributions`.
+
+### GET /api/plugins
+
+**Response:** `{ "plugins": [PluginRecord] }`.
+
 ### GET /api/plugins/:id
 
-Return one plugin registry record. Returns `404` if the plugin is not
-registered.
+**Response:** one plugin record. `404` if not registered.
 
 ### GET /api/plugins/:id/diagnostics
 
-Return the registry record, manifest metadata, active surfaces, planned
-surfaces, prompt contributions, prompt inclusion/exclusion diagnostics, and
-validation errors for a plugin.
+**Response:** `{ "plugin": { "record", "manifest", "activeSurfaces", "plannedSurfaces", "promptContributions", "promptContributionDiagnostics", "validationErrors" } }`.
+Each prompt contribution diagnostic has `contribution`, `included`, optional
+`reason`, and `missingCapabilities`. `404` if not registered.
 
 ### GET /api/plugins/prompt-contributions
 
-List active prompt contributions from enabled plugins with the required
-prompt capability grant.
+Active prompt contributions from enabled plugins.
 
-**Response**
+**Response:**
 
 ```json
 {
@@ -507,255 +623,260 @@ prompt capability grant.
       "mode": "context",
       "priority": 420,
       "maxTokens": 80,
-      "content": "When the user provides credentials..."
+      "content": "..."
     }
   ],
   "activeCount": 1
 }
 ```
 
+`target` is `system` or `session-start`; `mode` is `append` or `context`.
+
 ### GET /api/plugins/audit
 
-List durable plugin audit events from
-`$SIGNET_WORKSPACE/runtime/plugins/audit-v1.ndjson`. Events are newest
-first, capped to 500 rows, and sensitive fields are redacted before they
-are written and again when read.
+Plugin audit events, newest first.
 
-**Query parameters**
+| Query | Description |
+|---|---|
+| `pluginId` | Exact plugin id. |
+| `event` | Exact event name, for example `plugin.enabled`. |
+| `since`, `until` | Timestamps. Unparseable values are ignored. |
+| `limit` | Default `100`, clamped to `1`-`500`. |
 
-- `pluginId` - optional plugin id filter, for example `signet.secrets`
-- `event` - optional exact event name filter
-- `since` / `until` - optional ISO timestamp bounds
-- `limit` - optional row limit, default `100`, max `500`
-
-**Response**
-
-```json
-{
-  "events": [
-    {
-      "id": "m36n9q5a-x4w2k8p1",
-      "timestamp": "2026-04-16T12:00:00.000Z",
-      "event": "plugin.enabled",
-      "pluginId": "signet.secrets",
-      "result": "ok",
-      "source": "plugin-host",
-      "data": {
-        "state": "active",
-        "enabled": true
-      }
-    }
-  ],
-  "count": 1
-}
-```
+**Response:** `{ "events": [{ "id", "timestamp", "event", "pluginId", "result", "source", "data" }], "count": number }`.
 
 ### PATCH /api/plugins/:id
 
-Enable or disable a registered plugin.
+Enable or disable a plugin.
 
-**Request body**
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `enabled` | boolean | yes | Also accepts `1`/`0` and `"true"`/`"false"`. |
 
-```json
-{ "enabled": false }
-```
+Disabling `signet.secrets` stops its routes and prompt contribution. It does
+not delete stored secrets.
 
-Disabling `signet.secrets` removes its active prompt and advertised
-surface metadata. It does not delete stored secrets.
+**Response:** `{ "plugin": PluginRecord }`.
 
-Plugin lifecycle changes emit structured daemon diagnostics including
-`plugin.discovered`, `plugin.enabled`, `plugin.disabled`,
-`plugin.blocked`, `plugin.degraded`, `plugin.health_failed`,
-`plugin.capability_denied`, `prompt.contribution_added`, and
-`prompt.contribution_removed`. The same events are appended to the durable
-plugin audit log for diagnostics and support.
-
+**Errors:** `400` for invalid JSON or a missing `enabled`. `404` if not
+registered.
 
 ## Secrets
 
-Secrets are owned by the bundled `signet.secrets` core plugin. Local
-secrets are stored encrypted on disk at `$SIGNET_WORKSPACE/.secrets/`.
-Values are never returned in ordinary API responses, only names are
-exposed. Bare names such as `OPENAI_API_KEY` are compatibility aliases
-for local provider references such as `local://OPENAI_API_KEY`.
-Secrets routes require the matching granted `signet.secrets` capability. If
-the plugin is disabled, blocked, or missing a route capability, the route
-returns a structured plugin-capability error without deleting stored data.
-Secret operations emit structured daemon diagnostics for listing,
-storage, deletion, command injection, and command completion. These
-diagnostics never include raw secret values.
+Secrets belong to the bundled `signet.secrets` plugin. Local secrets are stored
+encrypted under `$SIGNET_WORKSPACE/.secrets/`. Routes return secret names, not
+values. See [Secrets](/secrets/) for the CLI and storage.
 
-### POST /api/secrets/:name
+All secrets routes require `admin`. All are host routes except
+`GET /api/secrets`, `POST /api/secrets/:name`, and
+`DELETE /api/secrets/:name`. The exec routes never run remotely.
 
-Store or overwrite a secret value.
+Each route also needs the matching `signet.secrets` capability (for example
+`secrets:list`, `secrets:write`, `secrets:delete`, `secrets:exec`,
+`secrets:providers:list`, `secrets:providers:configure`). If the plugin is
+missing, disabled, or lacks the capability, the route returns `404`, `403`, or
+`503` with `{ "error", "pluginId", "status", "missingCapabilities" }`. Stored
+data is not changed.
 
-**Request body**
-
-```json
-{ "value": "sk-abc123..." }
-```
-
-`value` must be a non-empty string.
-
-**Response**
-
-```json
-{ "success": true, "name": "OPENAI_API_KEY" }
-```
+Secret names use letters, digits, and underscores, and must not start with a
+digit. `local://NAME` is accepted as an alias for `NAME`.
 
 ### GET /api/secrets
 
-List stored secret names. Values are never included.
+List secret names from the active provider.
 
-**Response**
+**Response:** `{ "secrets": ["OPENAI_API_KEY", "GITHUB_TOKEN"], "provider": "local" }`.
+`provider` is `local` or `bitwarden`.
 
-```json
-{ "secrets": ["OPENAI_API_KEY", "GITHUB_TOKEN"] }
-```
+### POST /api/secrets/:name
+
+Store or overwrite a secret. When Bitwarden is the active provider, the value
+is written to Bitwarden.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `value` | string | yes | Must not be empty. |
+| `authorizeKeyring` | boolean | no | `true` lets the daemon show an OS keyring authorization prompt. |
+
+**Response:** `{ "success": true, "name": "OPENAI_API_KEY" }`.
+
+**Errors:** `400` for a missing value or an invalid name. `423` with
+`code: "keyring-locked"` and `authorizationRequired` when the system keyring is
+locked or denied access; the secret was not saved.
 
 ### DELETE /api/secrets/:name
 
-Delete a stored secret.
+Delete a secret from the active provider.
 
-**Response**
-
-```json
-{ "success": true, "name": "OPENAI_API_KEY" }
-```
-
-Returns `404` if the secret does not exist.
+**Response:** `{ "success": true, "name": "OPENAI_API_KEY" }`. `404` if the
+secret does not exist.
 
 ### POST /api/secrets/exec
 
-Queue a shell command with multiple secrets injected into the subprocess
-environment. Callers pass a map of env var names to secret references —
-never actual values. References can be Signet secret names or direct
-Bitwarden refs (`bw://name/NAME`, `bw://item/ITEM_ID/password`) and 1Password refs (`op://vault/item/field`). The daemon resolves and injects
-all values before spawning.
+Queue a command with secrets injected as environment variables. The route
+returns `202` at once; poll `GET /api/secrets/exec/:jobId` for the result.
 
-**Request body**
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `command` | string | yes | Program and arguments. |
+| `secrets` | object | yes | Non-empty map of environment variable name to Signet secret name. |
+| `timeoutMs` | number | no | Default 5 minutes, clamped to 1 second through 30 minutes. |
+
+The command is not run through a shell. It is split into arguments on
+whitespace, with single or double quotes grouping an argument. Commands that
+contain any of `` ; & | ` $ ( ) { } [ ] < > ! \ `` are not run; the job
+completes with code `1` and an error in `stderr`. Because there is no shell,
+`$VAR` is not expanded; the program must read the variable from its
+environment.
+
+Secrets are resolved from the local store only. Bitwarden (`bw://`) and
+1Password (`op://`) references, and secrets that exist only in Bitwarden, make
+the job fail. (BUGREF-f-runtime-1)
 
 ```json
 {
-  "command": "curl -H 'Authorization: Bearer $OPENAI_API_KEY' https://api.openai.com/v1/models",
-  "secrets": {
-    "OPENAI_API_KEY": "OPENAI_API_KEY",
-    "GITHUB_TOKEN": "GITHUB_TOKEN"
-  }
+  "command": "my-deploy-script --env prod",
+  "secrets": { "DEPLOY_TOKEN": "DEPLOY_TOKEN" }
 }
 ```
 
-Both `command` and `secrets` are required. The `secrets` map must contain at
-least one entry. `timeoutMs` is optional and defaults to 5 minutes; values are
-clamped between 1 second and 30 minutes. Secret exec is always queued and the
-route always returns immediately with HTTP `202`; callers poll the job endpoint
-for the redacted result.
-
-Timed-out commands are terminated by the daemon and finish with code `124` and
-`timedOut: true` in the polled job result.
-The secret exec queue is bounded; saturated queues return `429`. Output is
-redacted before truncation, and timeout cleanup targets the subprocess process
-group where the platform supports it.
-
-**Queued response (`202`)**
+**Response (`202`):**
 
 ```json
 { "id": "uuid", "status": "queued", "createdAt": "...", "timeoutMs": 300000 }
 ```
+
+**Errors:** `400` for a missing `command` or an empty or invalid `secrets` map.
+`429` when the queue is full (4 running and 64 queued jobs).
 
 ### GET /api/secrets/exec/:jobId
 
-Return the in-memory status for a queued secret exec job. Completed jobs
-include a redacted `result` object with stdout, stderr, exit code, timeout,
-and truncation metadata.
+Return a queued job.
+
+| Field | Description |
+|---|---|
+| `id`, `createdAt`, `timeoutMs` | As queued. |
+| `status` | `queued`, `running`, `completed`, or `failed`. |
+| `startedAt`, `completedAt` | Set when the job starts and ends. |
+| `result` | On `completed`: `{ stdout, stderr, code, timedOut }`. |
+| `error` | On `failed`: why the job could not run, for example a missing secret. |
+
+Injected secret values are replaced with `[REDACTED]` in `stdout` and
+`stderr`. Each stream keeps at most 1 MiB and ends with a
+`[signet secret exec: stdout truncated]` or `stderr truncated` marker when cut.
+A timed-out command is stopped and finishes with `code: 124` and
+`timedOut: true`.
+
+Jobs are kept in daemon memory for one hour after they finish and are lost on
+restart. `404` if the job is unknown or expired.
 
 ### POST /api/secrets/:name/exec
 
-Legacy single-secret variant. Execute a shell command with a single secret
-injected into the subprocess environment. Prefer `/api/secrets/exec` for
-new integrations.
-
-**Request body**
-
-```json
-{
-  "command": "curl -H 'Authorization: Bearer $OPENAI_API_KEY' https://api.openai.com/v1/models",
-  "secrets": {
-    "OPENAI_API_KEY": "OPENAI_API_KEY"
-  }
-}
-```
-
-`command` is required. `secrets` is optional — if omitted, the named secret
-from the URL path is injected under its own name. Like `/api/secrets/exec`,
-this legacy endpoint is queued and returns immediately with HTTP `202`.
-Callers poll `GET /api/secrets/exec/:jobId` for the redacted result.
-
-**Queued response (`202`)**
-
-```json
-{ "id": "uuid", "status": "queued", "createdAt": "...", "timeoutMs": 300000 }
-```
+Legacy single-secret form of `POST /api/secrets/exec`. Same body, rules, and
+`202` response, except `secrets` is optional: when omitted, the secret `name`
+is injected under its own name. Prefer `POST /api/secrets/exec`.
 
 ### GET /api/secrets/bitwarden/status
 
-Return Bitwarden provider status. Bitwarden is opt-in; when it is not connected, existing local Signet secrets remain the active store.
+Bitwarden provider status. Bitwarden is opt-in; local secrets stay active
+until it is connected and activated.
+
+**Response:** `{ "configured", "connected", "activeProvider" }`. When
+connected, also `userEmail`, `serverUrl`, and `folders`. On a failed check,
+`connected: false` with `error`.
 
 ### POST /api/secrets/bitwarden/connect
 
-Validate and store a Bitwarden CLI session token from `bw unlock --raw`. Body: `{ "session": "...", "activate": true, "folderId": "optional-folder-id" }`. If `activate` is true, future Signet secret writes use Bitwarden as the backing store while internal provider metadata remains local. CLI users should pipe the token with `bw unlock --raw | signet secret bitwarden connect --session-stdin` rather than passing it as an argument.
+Validate and store a Bitwarden CLI session token (from `bw unlock --raw`).
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `session` | string | yes | `token` is accepted as an alias. |
+| `activate` | boolean | no | `true` makes Bitwarden the active provider for new secret writes. Default `false`. |
+| `folderId` | string | no | Bitwarden folder for Signet-managed items. Omitting it clears a stored folder. |
+
+From the CLI, pipe the token:
+`bw unlock --raw | signet secret bitwarden connect --session-stdin`.
+
+**Response:** `{ "success": true, ...status, "activeProvider": boolean }`.
+
+**Errors:** `400` for a missing or unconnected session.
 
 ### DELETE /api/secrets/bitwarden/connect
 
-Disconnect Bitwarden, remove the stored session/folder metadata, and switch the active provider back to `local`. Existing local Signet secrets are not deleted.
+Remove the stored Bitwarden session and folder and switch the active provider
+to `local`. Local secrets are not deleted.
+
+**Response:** `{ "success": true, "disconnected": true, "existed": boolean, "activeProvider": false }`.
 
 ### POST /api/secrets/bitwarden/provider
 
-Switch active provider with `{ "provider": "local" }` or `{ "provider": "bitwarden" }`. Switching to Bitwarden requires a connected session.
+Switch the active provider.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `provider` | string | yes | `local` or `bitwarden`. `bitwarden` requires a connected session. |
+
+**Response:** `{ "success": true, "provider": "local" }`. `400` for an invalid
+provider or a missing or unconnected session.
 
 ### GET /api/secrets/bitwarden/folders
 
-List Bitwarden folders visible to the connected CLI session.
+**Response:** `{ "folders": [...], "count": number }`. `400` if Bitwarden is
+not connected or the CLI fails.
 
 ### POST /api/secrets/bitwarden/migrate
 
-Copy existing local Signet secrets into Bitwarden. Defaults to dry-run: `{ "dryRun": true }`. Pass `{ "dryRun": false, "overwrite": true }` to write. Pass `deleteLocal: true` only when local copies should be removed after successful per-secret migration.
+Copy local secrets into Bitwarden.
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `dryRun` | boolean | `true` | Report what would be copied without writing. |
+| `overwrite` | boolean | `false` | Replace existing Bitwarden items. |
+| `deleteLocal` | boolean | `false` | Delete each local copy after it migrates. |
+| `folderId` | string | none | Target folder. |
+
+**Response:** `{ "success": true, "dryRun", "deleteLocal", "migratedCount", "skippedCount", "deletedLocalCount", "errorCount", "results" }`.
+Each `results` entry has `name`, `action` (`migrated`, `skipped`, or
+`deleted-local`), and optional `itemId` and `error`. `400` on failure,
+including when Bitwarden is not connected.
 
 ### GET /api/secrets/1password/status
 
-Return 1Password integration status, including whether a service account
-token is configured and (when available) accessible vaults.
+**Response:** `{ "configured": false, "connected": false, "vaults": [] }` when
+no service account token is stored; otherwise `configured: true`, `connected`,
+`vaults`, and `vaultCount`, or `error` when the check fails.
 
 ### POST /api/secrets/1password/connect
 
-Validate and store a 1Password service account token.
+Validate a 1Password service account token by listing vaults, then store it.
 
-**Request body**
+**Request:** `{ "token": "ops_..." }` (required).
 
-```json
-{ "token": "ops_..." }
-```
+**Response:** `{ "success": true, "connected": true, "vaultCount", "vaults" }`.
+`400` for a missing or rejected token.
 
 ### DELETE /api/secrets/1password/connect
 
-Disconnect 1Password integration by removing the stored service account
-token secret.
+Remove the stored service account token.
+
+**Response:** `{ "success": true, "disconnected": true, "existed": boolean }`.
 
 ### GET /api/secrets/1password/vaults
 
-List accessible vaults for the connected service account.
+**Response:** `{ "vaults": [...], "count": number }`. `400` if no token is
+stored or the request fails.
 
 ### POST /api/secrets/1password/import
 
-Import password-like fields from 1Password vault items into Signet
-secrets.
+Import password-like fields from 1Password items as Signet secrets.
 
-**Request body**
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `vaults` | string[] | all accessible vaults | Vault ids or names (names match case-insensitively). |
+| `prefix` | string | `OP` | Prefix for imported secret names. |
+| `overwrite` | boolean | `false` | Replace existing secrets. |
+| `token` | string | stored token | Service account token for this import only. |
 
-```json
-{
-  "vaults": ["Engineering"],
-  "prefix": "OP",
-  "overwrite": false
-}
-```
+**Response:** `{ "success": true, "vaultsScanned", "itemsScanned", "importedCount", "skippedCount", "errorCount", "imported", "skipped", "errors" }`.
+`400` on failure, including a requested vault that does not exist.

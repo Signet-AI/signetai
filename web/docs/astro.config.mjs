@@ -180,7 +180,6 @@ export default defineConfig({
 								{ label: "Operations", slug: "api/operations" },
 								{ label: "Knowledge and ontology", slug: "api/knowledge-ontology" },
 								{ label: "Telemetry and logs", slug: "api/telemetry-logs" },
-								{ label: "Route inventory", slug: "api/route-inventory" },
 							],
 						},
 						{

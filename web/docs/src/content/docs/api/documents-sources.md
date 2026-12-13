@@ -1,106 +1,112 @@
 ---
 title: "Documents and sources API"
-description: "Document ingestion and source-backed recall endpoints."
+description: "Document ingestion, source connections, file imports, and durable transcript imports."
 ---
 
-Document ingestion and source-backed recall endpoints.
+Request and response reference for documents, sources, file imports, and
+durable transcript imports. For connecting sources from the dashboard, see
+[Connect sources](/getting-started/connect-sources/) and [Sources](/sources/).
 
 [Back to HTTP API overview](/api/).
 
+Permissions are enforced in `team` and `hybrid` auth mode (see
+[Auth](/api/core-configuration/#auth)). A missing permission returns `403`
+with `{ "error": "...", "reason": "permission", "required": "<permission>" }`.
+Read routes that accept `agentId=all` require `admin` for that view.
+
 ## Documents
 
-The documents API ingests external content (text, URLs, files) for chunking
-and embedding. Each document generates linked memory records via the pipeline.
-All document endpoints require `documents` permission.
+Documents are text or URL content that the pipeline chunks and embeds into
+linked memory records. Every `/api/documents` route requires the `documents`
+permission. `POST` and `DELETE` also require an authenticated author; without
+one they return `401` with `reason: "missing_credential"`.
 
 ### POST /api/documents
 
-Submit a document for ingestion. The document is queued and processed
-asynchronously. A new request returns `201` with the queued document and job
-IDs. A duplicate URL returns the existing document's ID and its real current
-status when it is already active in the same agent and project scope.
-
-`project` (or `metadata.project`) sets the document's project. In
-organization mode a project-limited credential that names no project writes
-into its single bound project; a credential bound to several projects must
-name one (`403 project is required for this credential`), and a project
-outside its list is refused with `403 project_not_permitted`.
+Queue a document for ingestion.
 
 **Request body**
 
-```json
-{
-  "source_type": "text",
-  "content": "Full text content here",
-  "title": "My Document",
-  "content_type": "text/plain",
-  "connector_id": null,
-  "metadata": { "author": "example" }
-}
-```
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `source_type` | string | yes | `text`, `url`, or `file`. |
+| `content` | string | for `text` | Full text. |
+| `url` | string | for `url` | Page to fetch. Optional for `file`. |
+| `title` | string | no | |
+| `content_type` | string | no | |
+| `connector_id` | string | no | |
+| `metadata` | object | no | Stored as JSON. `metadata.project` is used when `project` is absent. |
+| `project` | string | no | Document project. |
+| `agentId` / `agent_id` | string | no | Target agent. Also read from the `agentId` query parameter or `x-signet-agent-id` header. |
 
-For `source_type: "url"`:
+A `file` document is accepted but never read: the worker has no file content
+and the document ends `failed` with `Empty content`
+([#2332](https://github.com/Signet-AI/signetai/issues/2332)). Import files with
+[`POST /api/sources/import`](#post-apisourcesimport) instead.
 
-```json
-{
-  "source_type": "url",
-  "url": "https://example.com/page",
-  "title": "Example Page"
-}
-```
-
-`source_type` is required and must be `text`, `url`, or `file`. `content` is
-required for `text`. `url` is required for `url`. The worker never reads a
-file, so a `file` document always ends `failed` with `Empty content`
-([#2332](https://github.com/Signet-AI/signetai/issues/2332)); import files with
-`POST /api/sources/import` instead.
+In organization mode, a credential limited to one project writes into that
+project when the request names none. A credential limited to several projects
+must name one (`403 project is required for this credential`); a project
+outside its list returns `403 project_not_permitted`.
 
 **Response**
+
+`201` for a new document:
 
 ```json
 { "id": "uuid", "status": "queued", "jobId": "memory-job-uuid" }
 ```
 
-Or if deduplicated:
+When the request has a URL and a document with the same URL, agent, and
+project exists and is not `failed` or `deleted`, the route returns `200` with
+the existing document and its current status:
 
 ```json
 { "id": "existing-uuid", "status": "chunking", "deduplicated": true }
 ```
 
+**Errors**
+
+| Status | When |
+|--------|------|
+| `400` | Invalid JSON, invalid `source_type`, or missing `content`/`url`. |
+| `401` | No authenticated author. |
+| `403` | Agent or project scope refused. |
+| `500` | The document could not be stored. |
+
 ### GET /api/documents
 
-List all documents with optional status filter.
+List documents, newest first. Deleted documents are never listed.
 
 **Query parameters**
 
-| Parameter | Description                              |
-|-----------|------------------------------------------|
-| `status`  | Filter by lifecycle status (`queued`, `extracting`, `chunking`, `embedding`, `indexing`, `done`, `failed`, `deleted`) |
-| `limit`   | Page size (default: 50, max: 500)        |
-| `offset`  | Pagination offset (default: 0)           |
+| Parameter | Default | Notes |
+|-----------|---------|-------|
+| `status` | none | Exact status: `queued`, `extracting`, `chunking`, `embedding`, `indexing`, `done`, or `failed`. |
+| `limit` | `50` | 1 to 500. |
+| `offset` | `0` | |
+| `agentId` | daemon agent | `all` requires `admin`. |
 
 **Response**
 
 ```json
-{
-  "documents": [...],
-  "total": 42,
-  "limit": 50,
-  "offset": 0
-}
+{ "documents": [...], "total": 42, "limit": 50, "offset": 0 }
 ```
 
-Each document includes all columns from the `documents` table.
+Each document has `id`, `source_url`, `source_type`, `content_type`, `title`,
+`status`, `connector_id`, `chunk_count`, `memory_count`, `metadata_json`,
+`agent_id`, `project`, `created_at`, `updated_at`, and `authorUserId`.
 
 ### GET /api/documents/:id
 
-Get a single document by ID.
-
-**Response** — full document row, or `404`.
+Return one document with the list fields plus `raw_content`. Returns `404`
+when the document does not exist, is deleted, or is outside the caller's read
+scope.
 
 ### GET /api/documents/:id/chunks
 
-List the memory records derived from this document, ordered by chunk index.
+List the non-deleted memory records derived from a document, ordered by chunk
+index, up to 1000.
 
 **Response**
 
@@ -112,6 +118,7 @@ List the memory records derived from this document, ordered by chunk index.
       "content": "Chunk text...",
       "type": "document_chunk",
       "created_at": "2026-02-21T10:00:00.000Z",
+      "authorUserId": null,
       "chunk_index": 0
     }
   ],
@@ -119,19 +126,22 @@ List the memory records derived from this document, ordered by chunk index.
 }
 ```
 
+Outside organization mode, an unknown document returns `200` with an empty
+`chunks` array. In organization mode it returns `404`.
+
 ### DELETE /api/documents/:id
 
-Soft-delete a document and its unshared derived memory records. The document is
-marked `deleted` and any pending document-ingest job is completed. A linked
-memory is soft-deleted with audit history only when no other non-deleted
-document still references it; shared memories remain available to their other
-documents.
+Soft-delete a document. The document is marked `deleted` with the reason, and
+any pending document-ingest job for it is completed. Each linked memory is
+soft-deleted, with a history entry, only when no other non-deleted document
+still links to it.
 
 **Query parameters**
 
-| Parameter | Description                    |
-|-----------|--------------------------------|
-| `reason`  | Required. Deletion reason.     |
+| Parameter | Required | Notes |
+|-----------|----------|-------|
+| `reason` | yes | Recorded on the document and in memory history. |
+| `agentId` | no | Target agent. |
 
 **Response**
 
@@ -139,29 +149,89 @@ documents.
 { "deleted": true, "memoriesRemoved": 12 }
 ```
 
-`memoriesRemoved` is the number of memories actually soft-deleted, not the
-number of chunk links on the document.
+`memoriesRemoved` counts memories actually soft-deleted, not the document's
+chunk links.
 
+**Errors**: `400` without `reason`; `404` when the document does not exist or
+is outside the caller's scope; `403` when agent scope is refused; `500` on a
+storage failure.
 
 ## Sources
 
-Sources connect read-only external knowledge bases to Signet recall without
-turning them into ordinary saved memories. Supported source kinds are
-`obsidian`, `discord`, `github`, `notion`, `web`, and `import`.
+A source connects a read-only external knowledge base to source-backed recall
+without turning it into saved memories. Source kinds are `obsidian`,
+`discord`, `github`, `notion`, `web`, and `import`.
 
-In `team` and `hybrid` mode, permissions apply as follows:
+**Permissions**
 
-- `POST /api/sources/import` requires `documents`. Its `paths` field requires `admin`.
-- Routes that read or browse the daemon host require `admin`: `POST /api/sources/obsidian`, `POST /api/sources/pick-files`, `POST /api/sources/pick-directory`, and `POST /api/sources/discord` with `syncMode: "desktop-cache"` or `desktopCachePath`.
-- Other source changes require `connectors`: `POST /api/sources/discord`, `github`, `notion`, and `web`, `POST /api/sources/:sourceId/snapshot/import`, and `DELETE /api/sources/:sourceId`.
-- `GET /api/sources/:sourceId/snapshot` requires `connectors`.
+| Route | Permission |
+|-------|------------|
+| `GET /api/sources`, `GET /api/sources/:sourceId/health` | No route permission; the caller's read scope applies. |
+| `POST /api/sources/obsidian`, `pick-files`, `pick-directory` | `admin` |
+| `POST /api/sources/discord` | `connectors`; also `admin` when `syncMode` is `desktop-cache` or `desktopCachePath` is set. |
+| `POST /api/sources/github`, `notion`, `web` | `connectors` |
+| `GET /api/sources/:sourceId/snapshot`, `POST /api/sources/:sourceId/snapshot/import` | `connectors` |
+| `DELETE /api/sources/:sourceId` | `connectors` |
+| `POST /api/sources/import` | `documents`; the `paths` field also requires `admin`. |
+| `/api/sources/imports` and everything below it | `modify` |
 
-In every auth mode, the daemon refuses an import path or folder root that is inside its own runtime, secrets, database, or transcript directories. It also refuses a folder root that contains one of them. For Obsidian sources, which never index hidden directories, a root is allowed when the private directory is below a hidden directory, so a vault rooted at `~` still works with the workspace at `~/.agents`. Paths are compared after `~` expansion and symlink resolution, and the request returns `400`.
+In organization mode, changing a source created before sources recorded an
+owning agent requires the `admin` role (`403 { "error": "permission",
+"required": "admin" }`).
+
+**Private workspace paths**
+
+In every auth mode, an Obsidian root, a Discord `desktopCachePath`, or an
+import `paths` entry is refused with `400` when it is inside Signet's private
+workspace data (runtime, secrets, database, or transcript directories). An
+Obsidian or Discord cache root that contains one of those directories is also
+refused. Because Obsidian never indexes hidden directories, an Obsidian root
+is allowed when the private directory sits below a hidden directory, so a
+vault rooted at `~` still works with the workspace at `~/.agents`. Paths are
+compared after `~` expansion and symlink resolution.
+
+**Concurrent changes**
+
+Source changes to the same source ID are serialized. A conflicting request,
+including one made while that source is being deleted, returns `409` with
+`Source operation is in progress; retry after it completes` or
+`Source deletion is in progress; retry after it completes`.
+
+### Add-source response
+
+`POST /api/sources/obsidian`, `discord`, `github`, `notion`, and `web` create
+or update a source and queue an index job. They return `202`:
+
+```json
+{
+  "source": { "id": "obsidian:abc123", "kind": "obsidian", "name": "Research Vault", "root": "/home/user/ObsidianVault" },
+  "created": true,
+  "indexed": 0,
+  "queued": true,
+  "job": { "id": "source-index:...", "sourceId": "obsidian:abc123", "status": "queued", "queuedAt": "2026-05-06T09:00:00.000Z" }
+}
+```
+
+`created` is `false` when an existing source with the same ID was updated.
+When an index job for the source is already queued or running, `job` is that
+job. The
+source ID is derived from the request, so posting the same root, guild set,
+repo set, `tokenRef`, or URL again updates the existing source. Validation
+failures return `400` with an `error` message and do not change the source
+config. Indexing runs after the response; fetch and sync failures surface in
+the source's `indexJob`, not in this response.
+
+The `source` object has `id`, `kind`, `name`, `root`, `enabled`, `mode`,
+`createdAt`, `updatedAt`, `lastIndexedAt`, `excludeGlobs`, `providerSettings`
+(with internal identity fields removed), and, when recorded, `agentId` and
+`authorUserId`. Outside organization mode it also has `generation`.
 
 ### GET /api/sources
 
-List configured sources and lightweight index stats for the current daemon
-agent.
+List configured sources visible to the resolved agent, with index stats,
+health, and current index job.
+
+**Query parameters**: `agentId` (`all` requires `admin`).
 
 **Response**
 
@@ -179,559 +249,41 @@ agent.
       "createdAt": "2026-05-06T09:00:00.000Z",
       "updatedAt": "2026-05-06T09:00:00.000Z",
       "lastIndexedAt": "2026-05-06T09:01:00.000Z",
-      "excludeGlobs": ["**/.obsidian/**", "**/.trash/**", "**/.hermes/**"],
-      "stats": { "artifacts": 42, "chunks": 108, "indexed": 42 },
-      "health": {
-        "status": "healthy",
-        "generatedAt": "2026-05-06T09:01:00.000Z",
-        "latestArtifactAt": "2026-05-06T09:01:00.000Z",
-        "latestCheckpointAt": null,
-        "chunkCoverage": 1,
-        "failures": { "total": 0, "recoverable": 0 },
-        "checkpoints": { "total": 0, "partial": 0, "stale": 0 },
-        "purge": { "deletedArtifacts": 0, "orphanChunks": 0 },
-        "semantic": {
-          "entities": 8,
-          "aspects": 3,
-          "attributes": 0,
-          "dependencies": 12,
-          "communities": 3,
-          "total": 26,
-          "documentEntityId": null
-        },
-        "permission": { "status": "clear", "issues": [] }
-      }
+      "excludeGlobs": ["**/.obsidian/**", "**/.trash/**", "**/.hermes/**", "**/.*/**", "**/.*"],
+      "stats": { "artifacts": 42, "chunks": 108, "indexed": 42, "hasEligibleUnconsumedEvidence": false },
+      "health": { "status": "healthy", "...": "see GET /api/sources/:sourceId/health" },
+      "indexJob": null
     }
   ]
 }
 ```
 
-For `import` sources, `health.importExtraction` is present when the daemon has
-the durable import outcome. It reports the source-document entity id. Imports
-do not create aspects or claims; Dreaming files those later. This is distinct
-from `health.semantic`, which remains the current source-attributed graph
-diagnostic and can include later Dreaming-derived work.
-
-For macOS sources whose configured paths are protected by TCC, `health.status`
-is `unhealthy` and `health.permission` is `{ "status": "denied", "issues":
-[{ "path": "...", "guidance": "..." }] }`. The guidance names Full Disk
-Access and includes the denied path. The daemon backs off denied paths until
-permission is restored.
-
-### POST /api/sources/import
-
-Import one or more files as durable, read-only source artifacts. The request is
-`multipart/form-data` with one or more `files` fields and an optional
-`duplicateMode` field. `duplicateMode` is `skip` by default and can also be
-`replace` or `reimport`.
-
-The dashboard importer accepts text, Markdown, JSON, HTML, CSV, and document
-formats supported by AnyDoc (`doc`, `docx`, `docm`, `odt`, `rtf`, `pdf`, `ppt`,
-`pptx`, `ppsx`, `odp`, `epub`, `xls`, `xlsx`, `xlsm`, and `ods`). JSON is stored
-as both a structured canonical artifact and a searchable projection. CSV keeps
-one table artifact and adds bounded searchable row-range chunks with row-range
-provenance. Document formats are converted to a Markdown projection. The original upload
-bytes are kept in the workspace's managed import storage (normally
-`data/imports/`).
-
-A local desktop daemon may also receive repeated `paths` fields instead of
-`files`; it reads those paths directly only for loopback requests from a caller
-with `admin` permission, and never from Signet's private workspace data. Remote clients must upload file bytes through `files`,
-so a desktop path is never interpreted by a remote daemon.
-
-Imported artifacts are available immediately through source-backed recall, with
-`source_id` and `source_path` pointing back to the imported source. Import
-completion queues a hygiene Dreaming attention for asynchronous semantic
-processing. Removing or replacing an imported source removes its searchable
-artifacts, preserves derived provenance rows, records an `unsupported`
-lifecycle marker, and queues another hygiene review rather than silently
-deleting derived ontology.
-
-The default safety bounds are 25 files per request, 25 MiB per file, and 100
-MiB per batch. Each file returns an individual result so a mixed batch can
-partially succeed.
-
-### Durable transcript imports
-
-Transcript imports are a separate durable API; they do not use the synchronous
-`POST /api/sources/import` document importer or `transcript_capture_jobs`.
-`POST /api/sources/imports` creates a job, `PUT
-/api/sources/imports/:jobId/files/:fileId` streams one JSONL file, and `POST
-.../:jobId/start` queues it. `GET .../:jobId`, `.../rejections`, and
-`.../reconciliation` report progress and outcomes. `pause`, `resume`, `retry`,
-and `cancel` are durable controls. All routes require `modify` permission and
-fail closed when `agentId` is not the daemon's resolved target agent.
-
-Transcript imports and imported-source deletion support Windows, Linux, and macOS.
-Raw JSONL bytes are retained in the workspace database by its single owner process.
-Uploads use checksummed, resumable 1 MiB requests and 64 KiB storage chunks. Files
-may be up to 64 GiB; admission reserves three times the declared size plus 64 MiB
-and leaves 1 GiB free. Other writers can still consume disk space, so a disk-full
-failure remains explicit and the acknowledged upload prefix remains resumable.
-
-Existing filesystem imports migrate on Linux or macOS: Signet verifies retained
-bytes before removing old files. Finish that migration before moving an older
-workspace to Windows. Migration failures remain visible and preserve evidence;
-new Windows imports do not require POSIX filesystem operations.
-
-### POST /api/sources/imports
-
-Creates a durable transcript import job.
-
-### GET /api/sources/imports
-
-Lists transcript import jobs for the resolved agent.
-
-### GET /api/sources/imports/:jobId
-
-Returns one job and its files, including `upload_offset`, `upload_generation`,
-`upload_size`, and the checksum chain `upload_digest`.
-
-### PUT /api/sources/imports/:jobId/files/:fileId
-
-Compatibility transport for one streamed JSONL file. Requires `upload-length`
-(or `content-length`); it uses the same bounded chunk writer.
-
-### PATCH /api/sources/imports/:jobId/files/:fileId
-
-Upload at most 1 MiB with `upload-length`, `upload-offset`, `upload-generation`
-(default `0`), and `upload-checksum` (hex SHA-256 of this request). Offsets and
-nonfinal chunks must align to 64 KiB. Identical replay is safe; conflicting
-bytes and stale generations fail. The reply acknowledges the durable offset.
-
-### POST /api/sources/imports/:jobId/files/:fileId/finalize
-
-Requires the complete declared upload. Verifies the retained bytes with a
-streaming SHA-256 pass, seals them, and registers the Source idempotently.
-Interrupted verification can be retried; no upload prefix is discarded.
-
-### POST /api/sources/imports/:jobId/files/:fileId/reset
-
-Discards an incomplete upload and increments its generation. The old generation
-cannot append to the replacement. An interrupted reset can be retried.
-
-### GET /api/sources/imports/:jobId/files/:fileId/content
-
-Streams exact retained bytes of a sealed file, including rejected and blank lines.
-
-### GET /api/sources/imports/export/transcripts
-
-Streams conversation JSONL (or `json=true`) through the database owner, one
-bounded record at a time. Supports `harness`, `since`, `until`, `limit`,
-`offset`, and `messagesOnly`; `agentId` must match the resolved agent.
-
-### POST /api/sources/imports/:jobId/start
-
-Queues the staged job for inventory and commit.
-
-### POST /api/sources/imports/:jobId/pause
-
-Invalidates the worker lease atomically. Work stops at its next bounded read or
-commit. Pausing a cancelled job returns `changed: false`.
-
-### POST /api/sources/imports/:jobId/resume
-
-Resumes a paused job.
-
-### POST /api/sources/imports/:jobId/retry
-
-Retries interrupted or retryable records in a job.
-
-### POST /api/sources/imports/:jobId/cancel
-
-Cancels further processing and reclaims incomplete uploads in bounded transactions.
-Sealed Sources retain their evidence until Source deletion. `cleanup_state`
-reports pending or complete cleanup; record counters retain partial progress.
-
-### GET /api/sources/imports/:jobId/rejections
-
-Lists at most 100 rejected records. Pass `cursor=nextCursor` for the next page.
-
-### GET /api/sources/imports/:jobId/reconciliation
-
-Returns the durable status-count reconciliation.
-
-The only accepted adapter is `signet-export` version `1` (`source: "signet"`).
-Each line is classified exactly once as `imported`, `duplicate`, or `rejected`;
-blank lines are ignored. Validation rejects malformed JSON, unknown
-roles, count mismatches, missing/nonempty-invalid messages, invalid timestamps,
-and records over 16 MiB or messages over 4 MiB. The hard limits are 25 records
-per database batch, 8 MiB canonical batch, 50,000 messages, and one active
-job/file. The response counters satisfy `total = imported + duplicate +
-rejected + pending` while a job is active and `pending = 0` when completed. Cancelled and failed jobs retain partial progress.
-
-Imported transcripts preserve message roles (`user`, `assistant`, `system`,
-`tool`, `unknown`), exact content whitespace and newlines, project, and the
-historical timestamp. The selected target agent owns the rows; embedded
-`agent_id` is provenance only. Source identity and content fingerprints make
-same-identity replay a duplicate and same-identity/different-content a
-`conversation_identity_conflict` rejection. Raw bytes, canonical conversation rows, and ledgers live under one database
-owner. Recovery resumes durable offsets; each interpretation batch atomically
-commits conversation evidence, record outcomes, audit entries, and its checkpoint.
-
-Removing an import Source purges its retained raw chunks,
-`session_transcripts`, artifacts, indexes, aggregates, and consumption/review
-rows. Bounded record fingerprints and audit tombstones remain. Derived
-knowledge is marked unsupported/stale and reviewed by the normal Dreaming path;
-transcript import creates one attention nudge per committed source batch, not
-one Dreaming job per conversation.
-
-**Create response**
-
-```json
-{ "id": "job-uuid", "jobId": "job-uuid", "agentId": "target", "state": "staging" }
-```
-
-**Reconciliation response**
-
-```json
-{ "jobId": "job-uuid", "reconciliation": [{ "status": "imported", "count": 42 }] }
-```
-
-**Response**
-
-```json
-{
-  "imported": 1,
-  "failed": 0,
-  "files": [
-    {
-      "fileName": "export.json",
-      "status": "imported",
-      "sourceId": "import:abc123",
-      "format": "json",
-      "duplicate": false,
-      "extraction": {
-        "documentEntityId": "entity-abc123"
-      }
-    }
-  ]
-}
-```
-
-For an imported result, `extraction` reports the source-document entity the
-import linked. A duplicate result also includes the persisted outcome when the
-existing source has a linked document entity. Failed results omit `extraction` and retain their structured
-error. Older daemons may omit this object; clients should show an unavailable
-state rather than infer zero counts.
-
-### POST /api/sources/pick-files
-
-Open the native multi-file picker on a local desktop daemon. This endpoint is
-loopback-only and returns filesystem paths for a subsequent `paths`-based import.
-On macOS, it returns `501` immediately with actionable guidance when no Aqua GUI
-session or Automation permission is available. A remote client must upload bytes
-through `POST /api/sources/import` instead.
-
-**Response**
-
-```json
-{
-  "paths": ["/home/user/Downloads/export.json"]
-}
-```
-
-### POST /api/sources/obsidian
-
-
-Add or update an Obsidian vault source and queue a source index job. The vault
-stays read-only; Signet writes only derived source artifacts, graph rows, and
-chunk embeddings to its own database.
-
-**Request body**
-
-```json
-{
-  "path": "/home/user/ObsidianVault",
-  "name": "Research Vault",
-  "excludeGlobs": ["private/**"]
-}
-```
-
-`root` is also accepted as an alias for `path`.
-
-**Response**
-
-```json
-{
-  "source": { "id": "obsidian:abc123", "kind": "obsidian" },
-  "created": true,
-  "indexed": 0,
-  "queued": true,
-  "job": { "status": "queued", "sourceId": "obsidian:abc123" }
-}
-```
-
-When a source artifact is indexed but its embedding provider is unavailable,
-`GET /api/sources` exposes `indexJob.statusMessage` as
-`"embeddings pending - provider down"` while embeddings wait for a bounded
-retry window.
-
-Each source may also expose an `indexJob` while its source scan is queued,
-running, complete, paused, or failed. A paused job is a partial scan stopped
-because the provider is unavailable. Its `partial` field is `true`, and
-`scanned` and `indexed` report the counts reached before the pause, including
-zero when the provider was unavailable before the first file. `pauseReason`
-identifies the cause, and `resumeFrontier` is the file path from which the next
-scan resumes, or `null` when no file was checkpointed. A paused scan does not
-update the source's `lastIndexedAt`.
-
-```json
-{
-  "indexJob": {
-    "status": "paused",
-    "partial": true,
-    "scanned": 2,
-    "indexed": 1,
-    "pauseReason": "provider_unavailable",
-    "resumeFrontier": "/home/user/ObsidianVault/permanent/Next.md"
-  }
-}
-```
-
-<a id="post-api-sources-discord"></a>
-
-### POST /api/sources/discord
-
-Add or update a Discord source and queue a shared source index job. REST and
-gateway modes require a bot token secret reference; raw Discord tokens are
-rejected at the config boundary. Desktop cache mode reads local Discord Desktop
-cache artifacts and does not require a token.
-
-**Request body**
-
-```json
-{
-  "guildIds": ["123456789012345678"],
-  "tokenRef": "DISCORD_BOT_TOKEN",
-  "name": "Team Discord",
-  "channelFilter": ["general", "234567890123456789"],
-  "maxMessagesPerChannel": 1000,
-  "includeThreads": true,
-  "includeArchivedThreads": true,
-  "includePrivateArchivedThreads": false,
-  "includeMembers": true,
-  "includeAttachments": true,
-  "includeAttachmentText": false,
-  "maxAttachmentTextBytes": 262144,
-  "includeEmbeds": true,
-  "includePolls": true,
-  "includeThreadMembers": true,
-  "since": "2026-01-01T00:00:00.000Z",
-  "syncMode": "rest"
-}
-```
-
-`guildId` is accepted as a single-guild alias. `channels` is accepted as an
-alias for `channelFilter`.
-
-For local Discord Desktop cache import:
-
-```json
-{
-  "name": "Local Discord Cache",
-  "syncMode": "desktop-cache",
-  "desktopCachePath": "/home/user/.config/discord",
-  "desktopCacheFullScan": false
-}
-```
-
-`desktopCachePath` is optional when the platform default Discord Desktop data
-folder exists. The selected cache root must be a known Discord-compatible
-application data folder. `desktopCacheFullScan` expands cache file scanning;
-the default scans LevelDB/log JSON and route-bearing Chromium cache entries.
-
-For live gateway tailing:
-
-```json
-{
-  "guildIds": ["123456789012345678"],
-  "tokenRef": "DISCORD_BOT_TOKEN",
-  "name": "Team Discord Tail",
-  "syncMode": "gateway-tail"
-}
-```
-
-**Response**
-
-```json
-{
-  "source": { "id": "discord:abc123", "kind": "discord" },
-  "created": true,
-  "indexed": 0,
-  "queued": true,
-  "job": { "status": "queued", "sourceId": "discord:abc123" }
-}
-```
-
-The REST sync path indexes guilds, categories, channels, announcement
-channels, forums, active and archived threads, member snapshots, thread member
-snapshots, per-message artifacts, message windows, mentions, attachment
-metadata, optional bounded text-like attachment contents, embeds, polls,
-checkpoints, and partial-failure artifacts. Partial Discord listings are not
-used as authoritative deletes. Attachment text extraction is opt-in and skips
-binary/media uploads by default.
-
-The gateway-tail sync path keeps the shared source job open while it listens for
-Discord gateway events. It indexes message create/update/delete lifecycle
-events, deleted-message tombstones, channel/thread upserts, member upserts,
-member removals, and per-channel tail checkpoints. Canceling or removing the
-source closes the gateway connection.
-
-The desktop-cache sync path indexes classifiable route-bearing cached messages,
-DMs under the synthetic guild id `@me`, cache-observed channel metadata, message
-windows, attachments, mentions, embeds, polls, checkpoints, and import stats.
-The index mirrors the current cache: after a complete scan, artifacts for
-messages no longer in the cache are removed.
-
-### POST /api/sources/github
-
-Add or update a GitHub source and queue a shared source index job. Without a
-token reference, GitHub sources default to issues, pull requests, and selected
-Markdown docs. Discussions require `tokenRef` because they use the GitHub
-GraphQL API. Raw GitHub tokens are rejected; pass a Signet secret name or
-external secret reference instead.
-
-**Request body**
-
-```json
-{
-  "repos": ["Signet-AI/signetai"],
-  "tokenRef": "GITHUB_TOKEN",
-  "name": "Signet GitHub",
-  "resourceTypes": ["issues", "pulls", "discussions", "docs"],
-  "state": "all",
-  "includeComments": true,
-  "labels": ["bug", "needs review"],
-  "docPaths": ["README.md", "docs/**/*.md"],
-  "maxItemsPerRepo": 500
-}
-```
-
-`repo` is accepted as a single-repository alias. `docPaths` are limited to
-Markdown files or Markdown globs so GitHub source indexing stays focused on
-chosen docs instead of broad source-code ingestion.
-
-**Response**
-
-```json
-{
-  "source": { "id": "github:abc123", "kind": "github" },
-  "created": true,
-  "indexed": 0,
-  "queued": true,
-  "job": { "status": "queued", "sourceId": "github:abc123" }
-}
-```
-
-The sync path indexes source-owned artifacts for issues, pull requests,
-discussions, selected Markdown docs, comments, and partial-failure artifacts.
-Partial GitHub failures cause the shared source job to report failure while
-preserving source-owned rows that were indexed successfully.
-
-### POST /api/sources/notion
-
-Add or update a Notion source and queue a shared source index job. The source
-indexes every page shared with the Notion internal integration whose token
-`tokenRef` resolves to. Raw Notion tokens are rejected; pass a Signet secret
-name or external secret reference instead. The source ID is derived from
-`tokenRef`, so posting the same `tokenRef` again updates the existing source
-and preserves omitted settings.
-
-**Request body**
-
-```json
-{
-  "tokenRef": "NOTION_TOKEN",
-  "name": "Team Notion",
-  "maxPages": 500
-}
-```
-
-`tokenRef` is required. `maxPages` is an integer from 1 to 10000 (default
-500); pages are enumerated most recently edited first. Malformed bodies and
-wrongly typed fields return `400` without changing source config.
-
-**Response**
-
-```json
-{
-  "source": { "id": "notion:abc123", "kind": "notion" },
-  "created": true,
-  "indexed": 0,
-  "queued": true,
-  "job": { "status": "queued", "sourceId": "notion:abc123" }
-}
-```
-
-The sync path writes one `source_notion_page` artifact per shared page, with
-database-entry properties rendered above the page Markdown, and
-`source_notion_failure` artifacts for failed page fetches, pages with blocks
-that could not be retrieved, and unconfirmed removals. Blocks the API cannot
-render become `[Unsupported Notion block: <type>]` placeholders. Pages whose edit minute has not changed since a completed
-fetch are not refetched, and pages no longer shared are removed after a complete
-enumeration once Notion confirms they are gone.
-
-### DELETE /api/sources/:sourceId
-
-Remove a source config and purge Signet-owned source artifacts, graph rows,
-and source chunk embeddings. Source files are not modified. The response is
-`200` when the config and source-owned data are removed:
-
-```json
-{
-  "source": { "id": "obsidian:abc123", "kind": "obsidian" },
-  "purged": 150
-}
-```
-
-Deletion is resumable. If an owner or provider cleanup step fails after the
-deletion tombstone is recorded, the source remains configured but is omitted
-from `GET /api/sources`, and the route returns `202` with `pending: true`:
-
-```json
-{
-  "source": { "id": "obsidian:abc123" },
-  "purged": 0,
-  "pending": true
-}
-```
-
-If a canceled source-index run is still finishing, a completed deletion returns
-`cleanupPending: true` while the finalizer completes in the background. A source
-mutation targeting that same source, including snapshot import or reconnect, is
-rejected with `409` until the active deletion phase ends; unrelated sources can
-continue to mutate. A reconnected source generation is not purged by the old
-canceled run.
-
-Retry the same `DELETE` request after the failed dependency is available, or
-restart the daemon to run deferred tombstone cleanup. If the source config has
-already been removed and only the tombstone file cannot be updated, deletion
-still returns `200` with `cleanupPending: true`; the daemon retries that marker
-after restart. A `500` is reserved for failures before the deletion tombstone
-can be recorded.
+Sources being deleted are omitted. In organization mode, `indexJob` is always
+`null` and `lastIndexedAt` is the latest artifact time.
+
+**Index job**
+
+`indexJob` is the most recent index job for the source, or `null`:
+
+| Field | Notes |
+|-------|-------|
+| `status` | `queued`, `running`, `complete`, `paused`, or `error`. |
+| `queuedAt`, `startedAt`, `finishedAt` | ISO timestamps. |
+| `scanned`, `total`, `indexed`, `currentPath` | Progress. |
+| `statusMessage` | For example `embeddings pending - provider down` while embeddings wait for the provider. |
+| `partial`, `pauseReason`, `resumeFrontier` | Set on a `paused` job: a partial scan stopped because the embedding provider is unavailable (`pauseReason: "provider_unavailable"`). `resumeFrontier` is the file path the next scan resumes from, or `null`. A paused scan does not update `lastIndexedAt`. |
+| `error` | Set on an `error` job. |
 
 ### GET /api/sources/:sourceId/health
 
-Return operational diagnostics for a configured source. The payload is the same
-health object embedded in `GET /api/sources`, plus the source config and index
-stats.
-
-Diagnostics include artifact/chunk counts, latest artifact and checkpoint
-timestamps, Discord partial-failure/checkpoint counts, stale checkpoint counts,
-purge residue, and source-provenance graph row counts. `status` is `healthy`,
-`degraded`, `empty`, `unhealthy` (permission denied), or `unknown`. If the
-diagnostic queries fail, the route returns `status: "unknown"` with an `error`
-field and placeholder counts instead of synthesizing a healthy source. Discord
-failure artifacts appear in `failures` but do not make a Discord source
-`degraded` ([#2331](https://github.com/Signet-AI/signetai/issues/2331)).
+Return one source, its stats, and its health diagnostics.
 
 **Response**
 
 ```json
 {
   "source": { "id": "discord:abc123", "kind": "discord", "name": "Team Discord" },
-  "stats": { "artifacts": 420, "chunks": 250, "indexed": 420 },
+  "stats": { "artifacts": 420, "chunks": 250, "indexed": 420, "hasEligibleUnconsumedEvidence": false },
   "health": {
     "status": "degraded",
     "generatedAt": "2026-05-24T00:00:00.000Z",
@@ -749,24 +301,259 @@ failure artifacts appear in `failures` but do not make a Discord source
       "communities": 2,
       "total": 27,
       "documentEntityId": "entity-abc123"
-    }
+    },
+    "permission": { "status": "clear", "issues": [] }
   }
 }
 ```
 
+| `health.status` | When |
+|-----------------|------|
+| `unhealthy` | `permission.status` is `denied`. |
+| `degraded` | Source failures, partial or stale Discord checkpoints, deleted artifacts, or orphan chunks. |
+| `empty` | No artifacts and no chunks. |
+| `healthy` | None of the above. |
+| `unknown` | Diagnostics failed; `error` explains why and the counts are placeholders. |
+
+- `checkpoints` and `latestCheckpointAt` are populated only for Discord. A
+  checkpoint is stale when it is more than 60 seconds older than the source's
+  `lastIndexedAt`.
+- Discord failure artifacts are counted in `failures` but do not make a
+  Discord source `degraded`
+  ([#2331](https://github.com/Signet-AI/signetai/issues/2331)).
+- `permission` applies to Obsidian and Discord sources. On macOS, a path
+  blocked by privacy protection gives `{ "status": "denied", "issues": [{
+  "path": "...", "guidance": "..." }] }`; the guidance names Full Disk Access
+  and the path.
+- `importExtraction` (`{ "documentEntityId": "..." }`) is present for
+  `import` sources when the import outcome is recorded. `semantic` is the
+  current source-attributed graph count and can include later Dreaming work.
+- Health returns status `unknown` when a source has more than 10,000 chunks
+  or artifact paths to inspect.
+
+Returns `404 Source not found` when the source does not exist, is being
+deleted, or is not readable by the caller.
+
+### POST /api/sources/pick-files
+
+Open the native multi-file picker on the daemon host and return the chosen
+paths, for use with a `paths`-based [`POST /api/sources/import`](#post-apisourcesimport).
+
+**Request body** (optional): `{ "title": "Choose files" }`
+
+**Response**: `{ "paths": ["/home/user/Downloads/export.json"] }`
+
+**Errors**: `400 Native file picking is local-only` for a non-loopback
+request; `501` when no picker is available. On macOS, `501` is returned
+immediately when there is no Aqua GUI session or no Automation permission for
+`osascript`. `SIGNET_FILE_PICKER` overrides the picker command.
+
+### POST /api/sources/pick-directory
+
+Open the native folder picker on the daemon host and return the chosen path.
+
+**Request body** (optional): `{ "title": "Choose Obsidian vault" }`
+
+**Response**: `{ "path": "/home/user/ObsidianVault" }`
+
+**Errors**: `501` when no picker is available, or on macOS when there is no
+Aqua GUI session or Automation permission. The error says how to fix it.
+`SIGNET_DIRECTORY_PICKER` overrides the picker command.
+
+### POST /api/sources/obsidian
+
+Add or update an Obsidian vault source. The vault is read-only; Signet writes
+only its own derived artifacts and embeddings.
+
+**Request body**
+
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `path` | string | yes | Vault directory. `root` is accepted as an alias. Must exist and be a directory. |
+| `name` | string | no | Display name. |
+| `excludeGlobs` | string[] | no | Added to the defaults `**/.obsidian/**`, `**/.trash/**`, `**/.hermes/**`, `**/.*/**`, `**/.*`. |
+
+**Response**: `202`, see [Add-source response](#add-source-response).
+
+<a id="post-api-sources-discord"></a>
+
+### POST /api/sources/discord
+
+Add or update a Discord source. `rest` and `gateway-tail` modes need a bot
+token secret reference; a raw Discord token is rejected. `desktop-cache` mode
+reads local Discord Desktop cache files and needs no token.
+
+**Request body**
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| `syncMode` | string | `rest` | `rest`, `gateway-tail`, or `desktop-cache`. |
+| `guildIds` | string[] | | Required except in `desktop-cache`. Discord snowflake IDs. `guildId` is a single-guild alias. |
+| `tokenRef` | string | | Required except in `desktop-cache`. Signet secret name or external secret reference. |
+| `name` | string | `Discord Source` | |
+| `channelFilter` | string[] | all | Channel names or IDs. `channels` is an alias. |
+| `maxMessagesPerChannel` | integer | `1000` | 1 to 10000. |
+| `includeThreads` | boolean | `true` | |
+| `includeArchivedThreads` | boolean | `true` | |
+| `includePrivateArchivedThreads` | boolean | `false` | |
+| `includeMembers` | boolean | `true` | |
+| `includeAttachments` | boolean | `true` | |
+| `includeAttachmentText` | boolean | `false` | Index bounded text-like attachment contents. Requires `includeAttachments`. |
+| `maxAttachmentTextBytes` | integer | `262144` | 1 to 1048576. |
+| `includeEmbeds` | boolean | `true` | |
+| `includePolls` | boolean | `true` | |
+| `includeThreadMembers` | boolean | `true` | |
+| `since` | string | | ISO date. |
+| `desktopCachePath` | string | platform default | `desktop-cache` only. Must be a Discord Desktop data directory. Requires `admin`. |
+| `desktopCacheFullScan` | boolean | `false` | `desktop-cache` only. Scan more cache files; the default scans LevelDB/log JSON and route-bearing Chromium cache entries. |
+
+Source IDs are `discord:<hash>` from the sorted guild IDs, or
+`discord-cache:<hash>` from the cache path.
+
+**Response**: `202`, see [Add-source response](#add-source-response).
+
+What each mode indexes:
+
+- `rest`: guilds, categories, channels, forums, active and archived threads,
+  member and thread member snapshots, messages and message windows, mentions,
+  attachment metadata, optional attachment text, embeds, polls, checkpoints,
+  and partial-failure artifacts. A partial Discord listing is never treated as
+  a deletion.
+- `gateway-tail`: keeps the index job open and indexes message create, update,
+  and delete events (with tombstones), channel and thread changes, member
+  changes, and per-channel checkpoints. Deleting the source closes the gateway
+  connection.
+- `desktop-cache`: cached messages with routes, DMs under the synthetic guild
+  ID `@me`, channel metadata seen in the cache, message windows, attachments,
+  mentions, embeds, polls, and checkpoints. After a complete scan, artifacts for
+  messages no longer in the cache are removed.
+
+### POST /api/sources/github
+
+Add or update a GitHub source. A raw GitHub token is rejected; pass a secret
+reference.
+
+**Request body**
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| `repos` | string[] | | Required. `owner/repo` or `owner/*`. `repo` is a single-repo alias. |
+| `tokenRef` | string | none | Secret reference. Required for `discussions`. |
+| `name` | string | | |
+| `resourceTypes` | string[] | `issues`, `pulls`, `docs` (plus `discussions` with `tokenRef`) | Any of `issues`, `pulls`, `discussions`, `docs`. |
+| `state` | string | `all` | `open`, `closed`, or `all`. |
+| `includeComments` | boolean | `true` | |
+| `labels` | string[] | none | |
+| `docPaths` | string[] | `README.md`, `CHANGELOG.md` | Relative Markdown file paths or Markdown globs only. |
+| `maxItemsPerRepo` | integer | `500` | 1 to 10000. |
+
+When updating an existing source, omitted fields keep their stored values.
+
+**Response**: `202`, see [Add-source response](#add-source-response).
+
+The index covers issues, pull requests, discussions, the selected Markdown
+docs, comments, and partial-failure artifacts. If any item fails, the index job
+ends with status `error` and the successfully indexed items stay.
+
+### POST /api/sources/notion
+
+Add or update a Notion source. It indexes every page shared with the Notion
+internal integration that `tokenRef` resolves to. A raw Notion token is
+rejected. The source ID is derived from `tokenRef`, so posting the same
+`tokenRef` again updates the source and keeps omitted settings.
+
+**Request body**
+
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `tokenRef` | string | yes | Secret reference. |
+| `name` | string | no | |
+| `maxPages` | integer | no | 1 to 10000, default `500`. Pages are read most recently edited first. |
+
+A body that is not an object or has a wrongly typed field returns `400`.
+
+**Response**: `202`, see [Add-source response](#add-source-response).
+
+Each shared page becomes one artifact, with database-entry properties above
+the page Markdown. Failed page fetches, pages with unreadable blocks, and
+unconfirmed removals produce failure artifacts. Blocks the Notion API cannot
+render become `[Unsupported Notion block: <type>]`. A page whose edit minute
+has not changed since its last complete fetch is not fetched again. A page no
+longer shared is removed after a complete enumeration once Notion confirms it
+is gone.
+
+### POST /api/sources/web
+
+Add or update a single public web page as a source. The page is fetched and
+indexed by the index job after the response.
+
+**Request body**
+
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `url` | string | yes | Public `http` or `https` URL, at most 2048 characters, without credentials. |
+| `name` | string | no | Defaults to the URL's hostname. |
+
+The URL fragment is dropped. A URL that points at a private, loopback,
+link-local, or reserved address, or at a host such as `localhost` or one ending
+in `.local`, `.internal`, `.test`, or `.invalid`, returns `400 Web page URL
+must be a public http(s) URL`. The source ID is `web:<hash>` of the normalized
+URL.
+
+**Response**: `202`, see [Add-source response](#add-source-response).
+
+Fetch limits: 15 seconds, 5 redirects, 5 MiB response, and `text/html` or
+`application/xhtml+xml` content only. Readable content is converted to
+Markdown and truncated at 750,000 characters. Fetch failures end the index job
+with status `error`.
+
+### DELETE /api/sources/:sourceId
+
+Remove a source and purge Signet-owned artifacts, graph rows, and chunk
+embeddings for it. Source files are not modified.
+
+**Response**
+
+`200` when the config and source-owned data are removed:
+
+```json
+{ "source": { "id": "obsidian:abc123", "kind": "obsidian" }, "purged": 150 }
+```
+
+`purged` is the number of rows removed.
+
+`202` with `pending: true` when a cleanup step failed after the deletion was
+recorded. The source stays configured but is hidden from `GET /api/sources`.
+Retry the same `DELETE`, or restart the daemon, which retries recorded
+deletions:
+
+```json
+{ "source": { "id": "obsidian:abc123" }, "purged": 0, "pending": true }
+```
+
+`200` with `cleanupPending: true` when the deletion completed but a cancelled
+index run for the source is still finishing, or the deletion record could not
+be cleared. The daemon finishes cleanup in the background or after restart.
+Until the index run finishes, other changes to the same source return `409`.
+
+**Errors**
+
+| Status | When |
+|--------|------|
+| `403` | No agent identity or author, or a pre-ownership source in organization mode without the `admin` role. |
+| `404` | Source not found for the caller's agent. |
+| `409` | A deletion or another operation is in progress for the source. |
+| `500` | The deletion could not be recorded. |
+
 ### GET /api/sources/:sourceId/snapshot
 
-Export source-owned artifact rows as a Signet source snapshot. Snapshots use
-`memory_artifacts` provenance instead of a provider-specific archive database.
+Export a source's artifacts as a portable snapshot.
 
 **Query parameters**
 
-| Parameter | Description |
-|-----------|-------------|
-| `includeLocalDiscord` | Include local Discord Desktop `@me` cache artifacts. Defaults to `false`. |
-
-By default, Discord Desktop cache DMs under the synthetic guild id `@me` are
-excluded so shared snapshots do not publish local-only private data.
+| Parameter | Default | Notes |
+|-----------|---------|-------|
+| `includeLocalDiscord` | `false` | `true` includes Discord Desktop cache artifacts under the synthetic guild `@me` (local DMs). |
 
 **Response**
 
@@ -774,13 +561,14 @@ excluded so shared snapshots do not publish local-only private data.
 {
   "version": 1,
   "exportedAt": "2026-05-24T00:00:00.000Z",
-  "source": { "id": "discord:abc123", "kind": "discord", "name": "Team Discord", "root": "discord://123" },
+  "source": { "id": "discord:abc123", "kind": "discord", "name": "Team Discord", "root": "discord://guilds/123" },
   "agentId": "default",
   "artifacts": [
     {
+      "sourceId": "discord:abc123",
       "sourcePath": "discord://guild/123/channel/456/message/789",
       "sourceKind": "source_discord_message",
-      "sourceId": "discord:abc123",
+      "sourceSha256": "...",
       "content": "# Discord Message\n..."
     }
   ],
@@ -788,50 +576,407 @@ excluded so shared snapshots do not publish local-only private data.
 }
 ```
 
+Each artifact also carries session, project, harness, timestamp, and
+provenance fields. `skipped.localDiscordArtifacts` counts `@me` artifacts left
+out.
+
+Returns `404 Source not found` when the source does not exist, is being
+deleted, or is not readable by the caller.
+
 ### POST /api/sources/:sourceId/snapshot/import
 
-Import a Signet source snapshot into an existing configured source. The import
-replaces source-owned artifact rows for that source and reuses the normal
-artifact upsert path so FTS and provenance stay consistent.
+Import a snapshot into an existing configured source, replacing that source's
+artifacts.
 
 **Query parameters**
 
-| Parameter | Description |
-|-----------|-------------|
-| `includeLocalDiscord` | Import local Discord Desktop `@me` cache artifacts from the snapshot. Defaults to `false`. |
+| Parameter | Default | Notes |
+|-----------|---------|-------|
+| `includeLocalDiscord` | `false` | `true` imports `@me` artifacts from the snapshot. By default incoming `@me` artifacts are skipped and existing local `@me` artifacts are kept. |
 
-Default imports preserve existing local `@me` Discord cache artifacts and skip
-any `@me` artifacts present in the incoming snapshot.
-
-**Request body**
-
-The JSON returned by `GET /api/sources/:sourceId/snapshot`.
+**Request body**: the JSON returned by
+[`GET /api/sources/:sourceId/snapshot`](#get-apisourcessourceidsnapshot). The
+general 10 MiB request body limit applies. `version` must be `1`, the
+snapshot's `source.id` and `source.kind` must match the target source, every
+artifact's `sourceId` must match, and each artifact's `sourceSha256` must match
+its content.
 
 **Response**
+
+```json
+{ "ok": true, "imported": 42, "skipped": { "localDiscordArtifacts": 3 } }
+```
+
+**Errors**
+
+| Status | When |
+|--------|------|
+| `400` | Invalid JSON or snapshot validation failed (`error` says which check). |
+| `403` | No agent identity or author, or a pre-ownership source in organization mode without the `admin` role. |
+| `404` | Source not found for the caller's agent. |
+| `409` | The source's index job is queued or running, or another operation on the source is in progress. |
+
+## File imports
+
+### POST /api/sources/import
+
+Import files as read-only `import` sources. Results are per file, so a batch
+can partly succeed. Requires `documents` and an authenticated author.
+
+**Request**: `multipart/form-data`.
+
+| Field | Notes |
+|-------|-------|
+| `files` | Repeated file parts. |
+| `paths` | Repeated local file paths, instead of or alongside `files`. Read on the daemon host only for a loopback request with `admin` permission. Remote clients must upload bytes through `files`. |
+| `duplicateMode` | `skip` (default), `replace`, or `reimport`. Any other value is treated as `skip`. |
+| `classificationId` | Optional, 1 to 200 characters. |
+
+**Headers**: `Idempotency-Key` (optional): 1 to 256 characters of
+`A-Z a-z 0-9 . _ : -`. Replaying a key with different content returns `409`.
+
+**Formats**
+
+| Format | Handling |
+|--------|----------|
+| `.txt`, `.text`, `.md`, `.markdown`, `text/*` | Stored as text or Markdown. |
+| `.json` | Structured canonical artifact plus a searchable pretty-printed projection. |
+| `.html`, `.htm` | Text projection. |
+| `.csv` | One table artifact plus searchable row-range chunks. |
+| `.doc`, `.docx`, `.docm`, `.odt`, `.rtf`, `.pdf`, `.ppt`, `.pptx`, `.ppsx`, `.odp`, `.epub`, `.xls`, `.xlsx`, `.xlsm`, `.ods` | Converted to a Markdown projection. |
+
+`.jsonl` files are refused with `400`; upload transcripts through
+[durable transcript imports](#durable-transcript-imports).
+
+**Limits**: 25 files per request, 25 MiB per file (also after conversion), and
+100 MiB per batch.
+
+**Response**: `201` when no file failed, `207` when any file failed.
 
 ```json
 {
-  "ok": true,
-  "imported": 42,
-  "skipped": { "localDiscordArtifacts": 3 }
+  "imported": 1,
+  "failed": 0,
+  "files": [
+    {
+      "fileName": "export.json",
+      "status": "imported",
+      "sourceId": "import:abc123",
+      "format": "json",
+      "duplicate": false,
+      "extraction": { "documentEntityId": "entity-abc123" }
+    }
+  ]
 }
 ```
 
-### POST /api/sources/pick-directory
+| `status` | Fields |
+|----------|--------|
+| `imported` | `sourceId`, `format`, `duplicate`, `extraction` |
+| `duplicate` | `sourceId`, and `extraction` when the existing source has a recorded outcome |
+| `failed` | `error` (for example `File is empty`, `Unsupported file format: .xyz`, or a size limit) |
 
-Best-effort local directory picker used by dashboard/browser flows. It returns
-`501` when no OS picker command is available or when macOS has no active Aqua
-GUI session or Automation permission. The error explains how to run the desktop
-app in a logged-in session or configure a picker override.
+`extraction.documentEntityId` is the source-document entity the import linked,
+or `null`. Imports do not create aspects or claims directly.
 
-**Request body**
+**Errors**
+
+| Status | When |
+|--------|------|
+| `400` | Not a multipart form, no files, a `.jsonl` file, a non-loopback `paths` request, a private workspace path, an invalid `Idempotency-Key`, or an invalid `classificationId`. |
+| `403` | Agent scope refused, no author, or `paths` without `admin`. |
+| `409` | `Idempotency-Key` replayed with different content. |
+| `413` | More than 25 files, or the batch exceeds 100 MiB. |
+
+## Durable transcript imports
+
+Durable transcript imports load Signet transcript export JSONL files as
+`import` sources. They are separate from `POST /api/sources/import`. The flow
+is:
+
+1. `POST /api/sources/imports` creates a job and returns a `fileId` for each
+   file.
+2. Upload each file, either in one `PUT` or in resumable `PATCH` chunks
+   followed by `finalize`.
+3. `POST /api/sources/imports/:jobId/start` queues the job.
+4. Poll `GET /api/sources/imports/:jobId`; read outcomes from `rejections` and
+   `reconciliation`.
+
+**Rules for every route below**
+
+- Permission: `modify`.
+- Agent: the target agent comes from `agentId` / `agent_id` query parameters
+  or the `x-signet-agent-id` header. Conflicting values, or (in `local` auth
+  mode) any agent other than the daemon's agent, return `403 agent scope
+  denied`. In organization mode, `GET` routes accept `agentId=all` only for an
+  admin principal not bound to an agent.
+- At most 4 file transfers (routes under `/files/`) run at once; more return
+  `429` with `code: "transcript_import_busy"`.
+- Errors return `{ "error": "...", "code": "..." }`:
+
+| Status | When |
+|--------|------|
+| `409` | Conflicts and state errors (`code: "transcript_import_conflict"` unless a database error code applies): offset conflict, stale generation, upload incomplete, job not staging. |
+| `413` | Invalid upload size or chunk (bad length, offset, alignment, or checksum), or a body over its limit. |
+| `503` | Database owner unavailable. Includes `retryable: true` and `Retry-After: 1`. |
+| `507` | Disk full (`code: "SQLITE_FULL"`). The acknowledged upload prefix stays resumable. |
+
+**Record format and limits**
+
+The only schema is `signet-export` version 1. Each nonblank line is one JSON
+record with `id`, `source: "signet"`, `harness`, `agent_id`, `session_key`,
+`project` (string or `null`), `timestamp` (parseable date), `message_count`,
+and `messages` (`{ role, content }`, role one of `user`, `assistant`, `system`,
+`tool`, `unknown`). `message_count` must equal the number of messages and at
+least one message must be nonempty. Blank lines are skipped.
+
+| Limit | Value |
+|-------|-------|
+| Files per job | 25 |
+| File size | 64 GiB |
+| Upload request | 1 MiB |
+| Record | 16 MiB |
+| Message content | 4 MiB |
+| Messages per record | 50,000 |
+| Canonical batch | 8 MiB |
+
+Each record ends as `imported`, `duplicate`, or `rejected`. Rejection codes:
+`malformed`, `schema_invalid`, `oversized_record`, `canonical_batch_too_large`,
+and `conversation_identity_conflict` (same agent, harness, and session key as
+an existing conversation but different content). The same record replayed is a
+`duplicate`. The job counters satisfy `total = imported + duplicate + rejected
++ pending`.
+
+Imported conversations keep message roles, exact content whitespace, project,
+and the original timestamp. The target agent owns them; the record's
+`agent_id` is kept as provenance. Each finalized file registers one `import`
+source, removable with
+[`DELETE /api/sources/:sourceId`](#delete-apisourcessourceid).
+
+### POST /api/sources/imports
+
+Create a transcript import job in state `staging`.
+
+**Request body** (JSON, at most 64 KiB)
+
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `files` | `{ name }[]` | yes | 1 to 25 entries. `name` is nonempty, at most 1024 characters. |
+| `schemaId` | string | no | Must be `signet-export` (the default). |
+| `duplicateMode` | string | no | `skip` (default), `replace`, or `reimport`. Other values return `400`. |
+| `classificationId` | string | no | 1 to 200 characters. |
+
+**Response**: `201`
 
 ```json
-{ "title": "Choose Obsidian vault" }
+{
+  "id": "job-uuid",
+  "jobId": "job-uuid",
+  "agentId": "default",
+  "state": "staging",
+  "duplicateMode": "skip",
+  "files": [{ "id": "file-uuid", "name": "export.jsonl" }]
+}
 ```
+
+### GET /api/sources/imports
+
+List up to 100 transcript import jobs for the agent, newest first.
+
+**Response**: `{ "imports": [job, ...] }`. Each job has `id`, `kind`,
+`agent_id`, `schema_id`, `adapter_version`, `state`, `control_request`,
+`generation`, `total`, `imported`, `duplicate`, `rejected`, `pending`,
+`error`, `created_at`, `updated_at`, `started_at`, `completed_at`, and
+`reconciled_at`.
+
+Job `state` is one of `staging`, `inventorying`, `queued`, `running`,
+`paused`, `completed`, `completed_with_rejections`, `cancelled`, or `failed`.
+
+### GET /api/sources/imports/:jobId
+
+Return one job and its files.
+
+**Response**: `{ "job": {...}, "files": [...] }`. Each file has `id`,
+`job_id`, `source_id`, `agent_id`, `ordinal`, `name`, `size_bytes`, `state`,
+`record_count`, `created_at`, `updated_at`, `upload_generation`,
+`upload_offset` (bytes acknowledged), `upload_size` (declared length),
+`upload_digest` (checksum chain), and `storage_state` (`uploading`, `sealed`,
+`purging`, `purged`, and others).
+
+Returns `404 import not found` for an unknown job.
+
+### PUT /api/sources/imports/:jobId/files/:fileId
+
+Upload a whole file in one streamed request, then finalize it.
+
+**Headers**
+
+| Header | Required | Notes |
+|--------|----------|-------|
+| `upload-length` | yes, or `content-length` | Total file size in bytes. Without either, returns `411`. |
+| `upload-generation` | no | Default `0`. |
+
+The body is the raw JSONL. It must match the declared length exactly.
+
+**Response**: same as [finalize](#post-apisourcesimportsjobidfilesfileidfinalize).
+
+### PATCH /api/sources/imports/:jobId/files/:fileId
+
+Upload one chunk of a resumable upload.
+
+**Headers**
+
+| Header | Required | Notes |
+|--------|----------|-------|
+| `upload-length` | yes | Total file size. Must stay the same for every chunk. |
+| `upload-offset` | yes | Byte offset of this chunk. A multiple of 65,536. |
+| `upload-checksum` | yes | Lowercase hex SHA-256 of this request body. |
+| `upload-generation` | no | Default `0`. Use the value returned by `reset`. |
+
+The body is 1 byte to 1 MiB. Every chunk except the last must be a multiple of
+64 KiB. The first chunk reserves disk space for three times the declared size
+plus 64 MiB and requires 1 GiB to stay free.
+
+**Response**: `{ "offset": 131072, "generation": 0 }`, where `offset` is the
+acknowledged byte count.
+
+Resending a chunk that was already stored with identical bytes returns the
+current offset. A chunk past the acknowledged offset, overlapping it with
+different bytes, or for a stale generation returns `409`. Read
+`upload_offset` from `GET /api/sources/imports/:jobId` to resume. A checksum
+mismatch returns `413` (BUGREF-d-sources-1).
+
+### POST /api/sources/imports/:jobId/files/:fileId/finalize
+
+Seal a fully uploaded file and register its source. The acknowledged offset
+must equal the declared length. The daemon re-reads and hashes
+the stored bytes before sealing; a retry after interruption is safe and keeps
+the uploaded bytes.
+
+**Headers**: `upload-generation` (default `0`).
+
+**Response**: `201`
+
+```json
+{ "fileId": "file-uuid", "sourceId": "import:abc123", "sizeBytes": 1048576, "contentHash": "sha256-hex" }
+```
+
+**Errors**: `409` when the upload is incomplete, the generation is stale, the
+job is no longer `staging`, or another operation on the source is running;
+`400` when the source cannot be registered.
+
+### POST /api/sources/imports/:jobId/files/:fileId/reset
+
+Discard an incomplete upload and start a new generation. Send the current
+generation in `upload-generation`. Chunks for the old generation are refused
+afterwards. A retry of an interrupted reset (sent with the old generation) is
+accepted.
+
+**Response**: the file's upload state: `upload_generation`, `upload_offset`
+(`0`), `upload_size` (`null`), `upload_digest`, `storage_state`
+(`uploading`), and `content_hash`.
+
+**Errors**: `409 only an incomplete upload can be reset` for a sealed file or
+a generation mismatch.
+
+### GET /api/sources/imports/:jobId/files/:fileId/content
+
+Stream a sealed file as `application/x-ndjson`.
+
+Outside organization mode, the response is the exact retained bytes,
+including blank and rejected lines, with `content-length`. In organization mode, the response
+is a record view (header `x-signet-import-view: readable-records`) rather than
+the exact file bytes.
+
+**Errors**: `409 source is not sealed`; `404 import not found` in organization
+mode.
+
+### POST /api/sources/imports/:jobId/start
+
+Queue a `staging` job. Every file must be sealed and finalized.
+
+### POST /api/sources/imports/:jobId/pause
+
+Pause a `queued`, `running`, or `inventorying` job. Work stops at its next
+bounded read or commit.
+
+### POST /api/sources/imports/:jobId/resume
+
+Requeue a `paused` job.
+
+### POST /api/sources/imports/:jobId/retry
+
+Requeue a `failed`, `completed`, `completed_with_rejections`, `paused`,
+`queued`, `running`, or `inventorying` job. Records rejected with any of the
+listed rejection codes stay rejected.
+
+### POST /api/sources/imports/:jobId/cancel
+
+Cancel a `staging`, `queued`, `running`, `inventorying`, `paused`, or `failed`
+job and remove its incomplete uploads. Sealed files that already registered a
+source keep it until that source is deleted. Counters keep partial progress.
+
+**Control response** (all five control routes): `200`
+
+```json
+{ "jobId": "job-uuid", "control": "pause", "changed": true }
+```
+
+`changed` is `false` when the job was not in an allowed state for the control,
+for example pausing a cancelled job.
+
+### GET /api/sources/imports/:jobId/rejections
+
+List rejected records, 100 per page, ordered by record ID.
+
+**Query parameters**: `cursor`, the `nextCursor` from the previous page.
 
 **Response**
 
 ```json
-{ "path": "/home/user/ObsidianVault" }
+{ "jobId": "job-uuid", "rejections": [{ "id": "...", "line_number": 7, "rejection_code": "malformed" }], "nextCursor": null }
 ```
+
+Each rejection has `id`, `job_id`, `file_id`, `source_id`, `agent_id`,
+`ordinal`, `line_number`, `byte_length`, `status`, `canonical_id`,
+`canonical_key`, `rejection_code`, `created_at`, and `updated_at`.
+`nextCursor` is set when the page is full.
+
+### GET /api/sources/imports/:jobId/reconciliation
+
+Return the job's record counts by outcome.
+
+```json
+{
+  "jobId": "job-uuid",
+  "reconciliation": [
+    { "status": "imported", "count": 42 },
+    { "status": "duplicate", "count": 3 },
+    { "status": "rejected", "count": 1 },
+    { "status": "pending", "count": 0 }
+  ],
+  "nextCursor": null
+}
+```
+
+### GET /api/sources/imports/export/transcripts
+
+Export the agent's stored conversations, one record at a time. Without
+`messagesOnly`, each record has the `signet-export` shape that transcript
+imports accept.
+
+**Query parameters**
+
+| Parameter | Default | Notes |
+|-----------|---------|-------|
+| `harness` | all | Repeatable, up to 25 values. |
+| `since` | none | Lower bound on the conversation time. |
+| `until` | none | Upper bound. A `YYYY-MM-DD` value includes that whole day. |
+| `limit` | unlimited | Non-negative integer. |
+| `offset` | `0` | 0 to 10000. |
+| `messagesOnly` | `false` | `true` emits only messages. |
+| `json` | `false` | `true` returns a JSON array (`application/json`); otherwise NDJSON (`application/x-ndjson`). |
+| `agentId` | | Must match the resolved agent, or the route returns `403`. |
+
+Invalid bounds return `400 invalid export bounds`. A failure after streaming
+starts ends the output with `{ "kind": "error", "error": "Transcript export failed" }`.
