@@ -1350,11 +1350,6 @@
             "null"
           ]
         },
-        "freeBytes": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
         "now": {
           "type": "string"
         },
@@ -1364,7 +1359,6 @@
       },
       "required": [
         "now",
-        "freeBytes",
         "scope",
         "budget"
       ],

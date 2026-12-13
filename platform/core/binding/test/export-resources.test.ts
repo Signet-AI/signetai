@@ -1,6 +1,6 @@
 import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { maintenanceCall, open, type CoreHandle, type MaintenanceScope } from "../index.ts";
@@ -26,7 +26,7 @@ function fixture() {
 	return { core, path, scratch: `${path}.core-exports` };
 }
 function begin(core: CoreHandle) {
-	return maintenanceCall(core, "offline.exportOpen", { scope, budget, now, freeBytes: 10_000_000_000 });
+	return maintenanceCall(core, "offline.exportOpen", { scope, budget, now });
 }
 function page(core: CoreHandle, snapshotId: string, requestedScope = scope) {
 	return maintenanceCall(core, "offline.exportPage", {
@@ -46,7 +46,6 @@ test("independent client invocations share a bounded principal export quota", ()
 			scope,
 			budget,
 			now,
-			freeBytes: 10_000_000_000,
 			clientNonce: `invocation-${i}`,
 		});
 		tokens.push(result.snapshotId);
@@ -57,7 +56,6 @@ test("independent client invocations share a bounded principal export quota", ()
 				scope,
 				budget,
 				now,
-				freeBytes: 10_000_000_000,
 				clientNonce: "invocation-4",
 			}),
 		{ code: "LIMIT_EXCEEDED" },
@@ -89,7 +87,7 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 	assert.throws(() => page(core, "invented"), { code: "INVALID_REQUEST", message: "unknown export token" });
 	const resource = begin(core);
 	assert.equal(Date.parse(resource.expiresAt) - Date.parse(now), 300000);
-	assert.equal(readdirSync(scratch).length, 1);
+	assert.equal(existsSync(scratch), false);
 	assert.throws(() => begin(core), { code: "LIMIT_EXCEEDED" });
 	const changedScope: MaintenanceScope = { kind: "agent", agentId: "other", visibility: "private", principal };
 	assert.throws(() => page(core, resource.snapshotId, changedScope), {
@@ -104,6 +102,11 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 	const first = page(core, resource.snapshotId);
 	assert.equal(first.rows.length, 1);
 	assert.equal(first.rows[0]?.row.id, "before");
+	core
+		.connection()
+		.exec(
+			"UPDATE entities SET name='Changed' WHERE id='classified-entity'; INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('later','later','default','now','now')",
+		);
 	const rest = maintenanceCall(core, "offline.exportPage", {
 		scope,
 		snapshotId: resource.snapshotId,
@@ -119,6 +122,11 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 	assert.equal(rest.complete, true);
 	const entity = rest.rows.find((row) => row.kind === "entity");
 	assert.equal(entity?.row.compartment_id, 901);
+	assert.equal(entity?.row.name, "Classified");
+	assert.equal(
+		rest.rows.some((row) => row.row.id === "later"),
+		false,
+	);
 	if (entity?.kind !== "entity") throw new Error("Missing classified export entity");
 	const target = fixture().core;
 	assert.throws(
@@ -141,7 +149,7 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 	assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
 		closed: true,
 	});
-	assert.equal(readdirSync(scratch).length, 0);
+	assert.equal(existsSync(scratch), false);
 	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
 });
 
@@ -176,7 +184,7 @@ test("byte-bounded export batches preserve every cursor continuation", () => {
 	assert.equal(complete, true);
 	assert.deepEqual(ids, expected);
 	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
-	assert.equal(readdirSync(scratch).length, 0);
+	assert.equal(existsSync(scratch), false);
 });
 
 test("foreign workspace export tokens are unknown, not a restart signal", () => {
@@ -186,61 +194,52 @@ test("foreign workspace export tokens are unknown, not a restart signal", () => 
 	assert.throws(() => page(b, resource.snapshotId), { code: "INVALID_REQUEST", message: "unknown export token" });
 });
 
-test("restart invalidates resources and startup cleanup touches only export artifacts", () => {
+test("restart invalidates resources and releases pinned readers", () => {
 	const { core, path, scratch } = fixture();
 	const resource = begin(core);
+	core
+		.connection()
+		.exec(
+			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('restart','evidence','default','now','now')",
+		);
 	core.close();
-	writeFileSync(join(scratch, "keep.txt"), "unowned");
-	writeFileSync(join(scratch, `export-${"a".repeat(64)}.db`), "abandoned");
 	const replacement = open(path, { now, networkFilesystem: false });
 	handles.push(replacement);
-	assert.deepEqual(readdirSync(scratch), ["keep.txt"]);
+	assert.equal(existsSync(scratch), false);
+	assert.equal(replacement.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number }>()?.busy, 0);
 	assert.throws(() => page(replacement, resource.snapshotId), { code: "RESTART_REQUIRED" });
 	assert.throws(() => maintenanceCall(replacement, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
 		code: "RESTART_REQUIRED",
 	});
 });
 
-test("export artifacts and existing scratch directories are private", () => {
-	const { core, scratch } = fixture();
-	let resource = begin(core);
-	if (process.platform !== "win32") {
-		assert.equal(statSync(join(scratch, readdirSync(scratch)[0] ?? "missing")).mode & 0o777, 0o600);
-		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
-		chmodSync(scratch, 0o755);
-		resource = begin(core);
-		assert.equal(statSync(scratch).mode & 0o777, 0o700);
-	}
-	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
-});
-
-test("invalid export scratch does not prevent workspace open", () => {
+test("export uses no scratch artifact or temporary-byte admission", () => {
 	const { core, path, scratch } = fixture();
 	core.close();
 	writeFileSync(scratch, "unowned");
 	const replacement = open(path, { now, networkFilesystem: false });
 	handles.push(replacement);
-	assert.throws(() => begin(replacement), /Export scratch must be an owned directory/);
+	const resource = maintenanceCall(replacement, "offline.exportOpen", { scope, budget, now });
+	assert.equal(page(replacement, resource.snapshotId).complete, true);
+	maintenanceCall(replacement, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 	assert.equal(replacement.connection().query("SELECT 1 n").get<{ n: number }>()?.n, 1);
 });
 
-test("temporary byte and free-space admission fail before allocating a snapshot", () => {
+test("pinned export blocks truncation without blocking writes and close releases it", () => {
 	const { core } = fixture();
-	assert.throws(() => maintenanceCall(core, "offline.exportOpen", { scope, budget, now, freeBytes: 1 }), {
-		code: "LIMIT_EXCEEDED",
-	});
-	assert.throws(
-		() =>
-			maintenanceCall(core, "offline.exportOpen", {
-				scope,
-				budget: { ...budget, maxBytes: 1 },
-				now,
-				freeBytes: 10_000_000_000,
-			}),
-		{ code: "LIMIT_EXCEEDED" },
-	);
+	core.connection().exec("PRAGMA busy_timeout=0");
 	const resource = begin(core);
+	core
+		.connection()
+		.exec(
+			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('pinned','new','default','now','now')",
+		);
+	assert.equal(core.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number }>()?.busy, 1);
+	assert.equal(page(core, resource.snapshotId).rows.length, 0);
 	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+	assert.equal(core.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number }>()?.busy, 0);
+	const fresh = begin(core);
+	assert.equal(page(core, fresh.snapshotId).rows[0]?.row.id, "pinned");
 });
 
 test("agent visibility export excludes ontology without visibility provenance", () => {
@@ -255,7 +254,7 @@ test("agent visibility export excludes ontology without visibility provenance", 
 		INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,created_at) VALUES('private-relation','private-entity','other-entity','secret','now');
 	`);
 	const scoped: MaintenanceScope = { kind: "agent", agentId: "agent-a", visibility: "global", principal };
-	const opened = maintenanceCall(core, "offline.exportOpen", { scope: scoped, budget, now, freeBytes: 10_000_000_000 });
+	const opened = maintenanceCall(core, "offline.exportOpen", { scope: scoped, budget, now });
 	const result = maintenanceCall(core, "offline.exportPage", {
 		scope: scoped,
 		snapshotId: opened.snapshotId,
@@ -282,7 +281,7 @@ test("agent export resources select only admitted evidence and reject changed pr
 		);
 	const principal = { kind: "agent", agentId: "agent-a", userId: "reader" } as const;
 	const scope: MaintenanceScope = { kind: "agent", agentId: "agent-a", visibility: "private", principal };
-	const opened = maintenanceCall(core, "offline.exportOpen", { scope, budget, now, freeBytes: 10_000_000_000 });
+	const opened = maintenanceCall(core, "offline.exportOpen", { scope, budget, now });
 	const first = page(core, opened.snapshotId, scope);
 	assert.deepEqual(
 		first.rows.map((row) => row.row.id),
@@ -297,40 +296,45 @@ test("agent export resources select only admitted evidence and reject changed pr
 				scope: { kind: "workspaceBackup", principal },
 				budget,
 				now,
-				freeBytes: 10_000_000_000,
 			}),
 		{ code: "INVALID_REQUEST" },
 	);
 	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId });
 });
 
-if (process.platform !== "win32" && process.getuid?.() !== 0)
-	test("failed export cleanup remains admitted until a successful close retry", () => {
-		const { core, scratch } = fixture();
-		const opened = begin(core);
-		chmodSync(scratch, 0o500);
-		try {
-			assert.throws(() => maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId }));
-			assert.throws(() => maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId }));
-			assert.throws(() => begin(core), { code: "LIMIT_EXCEEDED" });
-			assert.throws(() => page(core, opened.snapshotId), { code: "SNAPSHOT_EXPIRED" });
-			assert.equal(readdirSync(scratch).length, 1);
-		} finally {
-			chmodSync(scratch, 0o700);
-		}
-		assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId }), {
-			closed: true,
-		});
-		assert.equal(readdirSync(scratch).length, 0);
+test("export close releases its reader even when the obsolete scratch is inaccessible", () => {
+	const { core, scratch } = fixture();
+	const opened = begin(core);
+	writeFileSync(scratch, "unowned");
+	core
+		.connection()
+		.exec(
+			"PRAGMA busy_timeout=0; INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('close','new','default','now','now')",
+		);
+	assert.equal(core.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number }>()?.busy, 1);
+	assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId }), {
+		closed: true,
 	});
+	assert.equal(core.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number }>()?.busy, 0);
+	assert.throws(() => page(core, opened.snapshotId), { code: "SNAPSHOT_EXPIRED" });
+	const next = begin(core);
+	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: next.snapshotId });
+});
 
-test("export lifetime expires after five real monotonic minutes and removes the artifact", {
+test("export lifetime expires after five real monotonic minutes and releases the reader", {
 	timeout: 315000,
 }, async () => {
 	const { core, scratch } = fixture();
 	const resource = begin(core);
+	core
+		.connection()
+		.exec(
+			"PRAGMA busy_timeout=0; INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('expiry','new','default','now','now')",
+		);
+	assert.equal(core.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number }>()?.busy, 1);
 	await new Promise((resolve) => setTimeout(resolve, 301100));
-	assert.equal(readdirSync(scratch).length, 0);
+	assert.equal(core.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number }>()?.busy, 0);
+	assert.equal(existsSync(scratch), false);
 	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
 	assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
 		closed: true,
@@ -366,7 +370,7 @@ test("ten thousand memories export within independent page work budgets", () => 
 	} finally {
 		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 	}
-	assert.equal(readdirSync(scratch).length, 0);
+	assert.equal(existsSync(scratch), false);
 });
 
 test("export record limit includes memories, entities and relations and admits exactly ten thousand", () => {
@@ -412,5 +416,5 @@ test("export record limit includes memories, entities and relations and admits e
 	} finally {
 		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 	}
-	assert.equal(readdirSync(scratch).length, 0);
+	assert.equal(existsSync(scratch), false);
 });

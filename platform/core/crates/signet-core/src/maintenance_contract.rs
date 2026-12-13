@@ -502,7 +502,6 @@ pub struct OfflineExportOpenRequest {
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub client_nonce: Option<String>,
     pub now: String,
-    pub free_bytes: u64,
     pub scope: MaintenanceScope,
     pub budget: MaintenanceBudget,
 }

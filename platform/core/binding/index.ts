@@ -120,7 +120,9 @@ export function coreCall<T>(db: object, op: string, payload: unknown): T {
 
 function normalizeWireNumbers(value: object): void {
 	if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return;
-	for (const [key, entry] of Object.entries(value)) {
+	for (const key in value) {
+		if (!Object.hasOwn(value, key)) continue;
+		const entry: unknown = Reflect.get(value, key);
 		if (typeof entry === "bigint" && entry >= -9007199254740991n && entry <= 9007199254740991n) {
 			Reflect.set(value, key, Number(entry));
 		} else if (typeof entry === "object" && entry !== null) {

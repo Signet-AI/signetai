@@ -32,6 +32,69 @@ async function startOwner(initialize = true): Promise<DbOwnerClient> {
 }
 
 describe("typed maintenance owner transport", () => {
+	test("owner export pins one view across writes and releases its reader on close", async () => {
+		const client = await startOwner();
+		const query = async (sql: string) =>
+			client.submit<readonly Record<string, unknown>[]>(
+				{ kind: "query", statement: { sql, result: "all", readonly: false } },
+				{ lane: "write", operation: "export.concurrent-writer", deadlineMs: 10000 },
+			).result;
+		await query(
+			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('a','first','default','now','now'),('b','original','default','now','now')",
+		);
+		const resource = await coreOperation(
+			client,
+			{
+				op: "offline.exportOpen",
+				payload: {
+					scope,
+					now,
+					budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+				},
+			},
+			{ deadlineMs: 10000 },
+		);
+		const request = { scope, snapshotId: resource.snapshotId, maxRows: 1, maxBytes: 1048576, includeEmbeddings: false };
+		const first = await coreOperation(client, { op: "offline.exportPage", payload: request }, { deadlineMs: 10000 });
+		expect(first.rows.map((r) => r.row.id)).toEqual(["a"]);
+		await query("UPDATE memories SET content='changed' WHERE id='b';");
+		await query(
+			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('c','later','default','now','now')",
+		);
+		const second = await coreOperation(
+			client,
+			{ op: "offline.exportPage", payload: { ...request, cursor: first.nextCursor } },
+			{ deadlineMs: 10000 },
+		);
+		expect(second.rows.map((r) => r.row.id)).toEqual(["b"]);
+		expect(second.rows[0]?.row).toMatchObject({ content: "original" });
+		expect(second.complete).toBe(true);
+		const epoch = client.health().coreEpoch;
+		if (epoch === undefined) throw new Error("Missing owner epoch");
+		const observer = open(join(directory ?? "", "memory.db"), {
+			networkFilesystem: false,
+			now,
+			lock: "external",
+			joinEpoch: epoch,
+			maintenance: true,
+		});
+		try {
+			observer.connection().exec("PRAGMA busy_timeout=0");
+			expect(observer.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 1 });
+			await coreOperation(
+				client,
+				{ op: "offline.exportClose", payload: { scope, snapshotId: resource.snapshotId } },
+				{ deadlineMs: 10000 },
+			);
+			expect(observer.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({
+				busy: 0,
+				log: 0,
+				checkpointed: 0,
+			});
+		} finally {
+			observer.close();
+		}
+	});
 	test("dispatches every request family on the initialized locked handle without changing epoch", async () => {
 		const client = await startOwner();
 		const epoch = client.health().coreEpoch;

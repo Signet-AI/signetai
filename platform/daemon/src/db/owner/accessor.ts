@@ -2203,7 +2203,18 @@ function createAccessor(
 
 	function runCheckpointWal(): void {
 		assertDatabaseIntegrityWritesAllowed();
-		writeConn.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+		const result = writeConn.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
+		if (
+			!result ||
+			typeof result.busy !== "number" ||
+			typeof result.log !== "number" ||
+			typeof result.checkpointed !== "number"
+		) {
+			throw new Error("WAL checkpoint returned invalid progress");
+		}
+		if (result.busy !== 0 || result.checkpointed < result.log) {
+			console.warn("WAL checkpoint deferred by an active reader; export readers release on close or expiry", result);
+		}
 	}
 
 	function runIncrementalVacuum(): number {

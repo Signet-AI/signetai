@@ -49,7 +49,6 @@ test("claimed organization backup authority cannot expose classified memory to a
 		scope: deniedScope,
 		budget,
 		now,
-		freeBytes: 10_000_000_000,
 	});
 	expect(
 		seed.call<{ rows: readonly unknown[] }>("offline.exportPage", {

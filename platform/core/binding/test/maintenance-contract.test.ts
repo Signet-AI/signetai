@@ -79,7 +79,7 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 		},
 		{
 			op: "offline.exportOpen",
-			payload: { scope, now, freeBytes: 10_000_000_000, budget: { ...budget, maxBytes: 1073741824 } },
+			payload: { scope, now, budget: { ...budget, maxBytes: 1073741824 } },
 		},
 		{ op: "offline.exportClose", payload: { scope, snapshotId: "snapshot-token" } },
 		{
@@ -277,7 +277,6 @@ describe("frozen maintenance contract", () => {
 			() =>
 				maintenanceCall(handle, "offline.exportOpen", {
 					now,
-					freeBytes: 10_000_000_000,
 					scope,
 					budget: { ...budget, maxRows: MAINTENANCE_CAPS.maxBudgetRows + 1 },
 				}),

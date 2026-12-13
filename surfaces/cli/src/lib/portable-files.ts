@@ -1,4 +1,4 @@
-import { statfsSync, existsSync, readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -95,10 +95,8 @@ export async function collectExportData(
 	const entities: PortableEntity[] = [];
 	const relations: PortableRelation[] = [];
 	const scope: MaintenanceScope = { kind: "workspaceBackup", principal: portablePrincipal };
-	const disk = statfsSync(agentsDir);
 	const snapshot = await client.call("offline.exportOpen", {
 		now: new Date().toISOString(),
-		freeBytes: disk.bavail * disk.bsize,
 		scope,
 		budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
 	});

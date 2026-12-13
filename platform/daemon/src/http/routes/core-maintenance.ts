@@ -171,8 +171,6 @@ export function registerCoreMaintenanceRoutes(
 					payload.freeBytes = disk.bavail * disk.bsize;
 				}
 				if (body.op === "offline.exportOpen") {
-					const disk = await statfs(dirname(resolveWorkspaceLayout(workspace).database));
-					payload.freeBytes = disk.bavail * disk.bsize;
 					payload.now = new Date().toISOString();
 				}
 				const command = commandSchema.safeParse({ op: body.op, payload });

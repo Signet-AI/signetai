@@ -1,8 +1,8 @@
-use crate::{Sqlite, snapshot};
+use crate::Sqlite;
 use sha2::{Digest, Sha256};
 use signet_core::{Connection, Error, Params, Result, Value, maintenance_contract::*};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -12,17 +12,8 @@ struct Resource {
     principal: String,
     client_nonce: Option<String>,
     created: Instant,
-    path: PathBuf,
-    bytes: u64,
-    conn: Option<Sqlite>,
+    conn: Sqlite,
     progress: HashMap<Option<String>, usize>,
-}
-
-impl Resource {
-    fn remove(&mut self) -> Result<()> {
-        drop(self.conn.take());
-        snapshot::remove_artifact(&self.path)
-    }
 }
 
 struct Registry {
@@ -32,7 +23,7 @@ struct Registry {
 impl Registry {
     fn remove(&mut self, token: &str) -> Result<()> {
         if let Some(resource) = self.resources.get_mut(token) {
-            resource.remove()?;
+            resource.conn.execute_batch("ROLLBACK")?;
         }
         drop(self.resources.remove(token));
         Ok(())
@@ -56,7 +47,7 @@ impl Registry {
 }
 
 pub struct Exports {
-    root: PathBuf,
+    path: String,
     workspace: String,
     secret: String,
     generation: String,
@@ -90,52 +81,20 @@ fn random() -> Result<String> {
 }
 
 impl Exports {
-    pub fn new(path: &str, cleanup: bool) -> Result<Self> {
-        let root = if path == ":memory:" {
-            PathBuf::new()
+    pub fn new(path: &str) -> Result<Self> {
+        let path = if path == ":memory:" {
+            path.to_owned()
         } else {
-            let mut root = Path::new(path)
+            Path::new(path)
                 .canonicalize()
                 .map_err(|e| Error::Invalid(e.to_string()))?
-                .into_os_string();
-            root.push(".core-exports");
-            PathBuf::from(root)
+                .to_str()
+                .ok_or_else(|| Error::Invalid("Database path must be UTF-8".into()))?
+                .to_owned()
         };
-        if cleanup
-            && root.exists()
-            && match Self::validate_root(&root) {
-                Ok(()) => true,
-                Err(error) => {
-                    eprintln!("Warning: export scratch cleanup skipped: {error}");
-                    false
-                }
-            }
-        {
-            for entry in std::fs::read_dir(&root).map_err(|e| Error::Invalid(e.to_string()))? {
-                let entry = entry.map_err(|e| Error::Invalid(e.to_string()))?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                let base = name
-                    .strip_suffix("-wal")
-                    .or_else(|| name.strip_suffix("-shm"))
-                    .unwrap_or(&name);
-                if base.starts_with("export-")
-                    && base.ends_with(".db")
-                    && base.len() == 74
-                    && base[7..71].bytes().all(|v| v.is_ascii_hexdigit())
-                    && entry
-                        .file_type()
-                        .map_err(|e| Error::Invalid(e.to_string()))?
-                        .is_file()
-                {
-                    std::fs::remove_file(entry.path())
-                        .map_err(|e| Error::Invalid(e.to_string()))?;
-                }
-            }
-        }
-        let workspace = format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()));
+        let workspace = format!("{:x}", Sha256::digest(path.as_bytes()));
         Ok(Self {
-            root,
+            path,
             workspace,
             secret: random()?,
             generation: random()?.chars().take(32).collect(),
@@ -144,17 +103,6 @@ impl Exports {
             })),
             sweeper: None,
         })
-    }
-
-    fn validate_root(root: &Path) -> Result<()> {
-        let metadata =
-            std::fs::symlink_metadata(root).map_err(|e| Error::Invalid(e.to_string()))?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(Error::Invalid(
-                "Export scratch must be an owned directory".into(),
-            ));
-        }
-        Ok(())
     }
 
     fn prefix(&self, scope: &str) -> String {
@@ -216,10 +164,9 @@ impl Exports {
 
     pub fn open(
         &mut self,
-        source: &mut Sqlite,
         request: &OfflineExportOpenRequest,
     ) -> Result<OfflineExportOpenResponse> {
-        if self.root.as_os_str().is_empty() {
+        if self.path == ":memory:" {
             return Err(Error::Invalid(
                 "Export snapshots require a file-backed workspace".into(),
             ));
@@ -250,65 +197,30 @@ impl Exports {
                 "Export resource concurrency limit reached".into(),
             ));
         }
-        let metric = source.query(
-            "SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()",
-            Params::None,
+        let mut conn = Sqlite::open(&self.path, true, false, false, false)?;
+        conn.execute_batch(
+            "PRAGMA query_only=ON; PRAGMA busy_timeout=0; PRAGMA temp_store=MEMORY",
         )?;
-        let bytes = metric
-            .first("bytes")
-            .and_then(Value::as_i64)
-            .and_then(|v| u64::try_from(v).ok())
-            .ok_or_else(|| Error::Invalid("Export size unavailable".into()))?;
-        let allocated = registry.resources.values().map(|r| r.bytes).sum::<u64>();
-        if allocated.saturating_add(bytes) > 1024 * 1024 * 1024
-            || bytes.saturating_add(16 * 1024 * 1024) > request.free_bytes
-            || bytes > request.budget.max_bytes
-        {
-            return Err(Error::LimitExceeded(
-                "Export temporary-byte or free-space admission failed".into(),
-            ));
-        }
-        if !self.root.exists() {
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
+        let schema_version = conn.with_maintenance_budget(&request.budget, |conn| {
+            if conn
+                .query("PRAGMA journal_mode", Params::None)?
+                .first("journal_mode")
+                .and_then(Value::as_str)
+                != Some("wal")
             {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
+                return Err(Error::Invalid(
+                    "Export requires WAL snapshot isolation".into(),
+                ));
             }
-            builder
-                .create(&self.root)
-                .map_err(|e| Error::Invalid(e.to_string()))?;
-        }
-        Self::validate_root(&self.root)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| Error::Invalid(e.to_string()))?;
-        }
+            conn.execute_batch("BEGIN")?;
+            conn.query("SELECT rootpage FROM sqlite_schema LIMIT 1", Params::None)?;
+            conn.query("PRAGMA user_version", Params::None)?
+                .first("user_version")
+                .and_then(Value::as_i64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| Error::Invalid("Export schema version unavailable".into()))
+        })?;
         let nonce = random()?;
-        let path = self.root.join(format!("export-{nonce}.db"));
-        let receipt = snapshot::snapshot(
-            source,
-            &StorageSnapshotRequest {
-                free_bytes: request.free_bytes,
-                principal: MaintenancePrincipal::WorkspaceMaintenance {
-                    operator_id: "core-export-resource".into(),
-                    local: true,
-                },
-                destination: path.to_string_lossy().into_owned(),
-                now: request.now.clone(),
-                budget: request.budget.clone(),
-            },
-        )?;
-        let opened = Sqlite::open(&receipt.snapshot_path, true, false, false, false);
-        let conn = match opened {
-            Ok(conn) => conn,
-            Err(error) => {
-                std::fs::remove_file(&path).map_err(|e| Error::Invalid(e.to_string()))?;
-                return Err(error);
-            }
-        };
         let token = format!(
             "{}:{}:{}:{nonce}",
             self.workspace,
@@ -322,15 +234,13 @@ impl Exports {
                 principal,
                 client_nonce: request.client_nonce.clone(),
                 created,
-                path,
-                bytes,
-                conn: Some(conn),
+                conn,
                 progress: HashMap::from([(None, 0)]),
             },
         );
         Ok(OfflineExportOpenResponse {
             snapshot_id: token,
-            schema_version: receipt.schema_version,
+            schema_version,
             expires_at: (now + time::Duration::minutes(5))
                 .format(&time::format_description::well_known::Rfc3339)
                 .map_err(|e| Error::Invalid(e.to_string()))?,
@@ -366,14 +276,11 @@ impl Exports {
             .ok_or_else(|| {
                 Error::Invalid("Export cursor does not match admitted progress".into())
             })?;
-        let page = signet_core::executor::run_read(
-            resource.conn.as_mut().ok_or(Error::SnapshotExpired)?,
-            |tx| {
-                tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-                    signet_core::offline_portable::export_snapshot_page(tx, request)
-                })
-            },
-        )?;
+        let page = signet_core::executor::run_pinned_read(&mut resource.conn, |tx| {
+            tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                signet_core::offline_portable::export_snapshot_page(tx, request)
+            })
+        })?;
         let total = previous.saturating_add(page.rows.len());
         if total > MAX_BUNDLE_RECORDS {
             return Err(Error::LimitExceeded(
@@ -406,11 +313,7 @@ impl Drop for Exports {
             }
         }
         if let Ok(mut registry) = self.registry.lock() {
-            for (_, mut resource) in registry.resources.drain() {
-                if let Err(error) = resource.remove() {
-                    eprintln!("Warning: export shutdown cleanup failed: {error}");
-                }
-            }
+            registry.resources.clear();
         }
     }
 }

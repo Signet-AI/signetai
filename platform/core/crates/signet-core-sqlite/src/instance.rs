@@ -92,11 +92,7 @@ impl Instance {
         } else {
             signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
         };
-        let exports = crate::export_resources::Exports::new(
-            path,
-            options.lock != Some(Lock::External)
-                && (!options.readonly || options.require_workspace_lock),
-        )?;
+        let exports = crate::export_resources::Exports::new(path)?;
         Ok(Self {
             exports,
             conn: signet_core::compartment_cache::CompartmentConnection::new(conn),
@@ -271,7 +267,7 @@ impl Instance {
                 }
                 request.scope.validate()?;
                 request.budget.validate()?;
-                serde_json::to_value(self.exports.open(self.conn.inner_mut(), &request)?)
+                serde_json::to_value(self.exports.open(&request)?)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "offline.exportClose" => {
