@@ -29,8 +29,9 @@ depends on the route group.
 A credential scoped to one agent that names another gets `403`.
 
 **Ontology, pin, and reflection write routes** use the `agent_id` query
-parameter (ontology routes also accept `agent_id` in the JSON body;
-reflection routes read `agentId` from the query), then the credential's
+parameter (ontology routes also accept `agent_id` in the JSON body, except
+alias create and delete (BUGREF-F0-6); reflection routes read `agentId` from
+the query), then the credential's
 scoped agent, then `default`. They do not fall back to `SIGNET_AGENT_ID`
 ([#2438](https://github.com/Signet-AI/signetai/issues/2438)).
 
@@ -1188,12 +1189,15 @@ and `retryable` when set. Each item has `index`, `ok`, and `proposal` and
 
 On `503`, retry only `operations.slice(retryFrom)`, never the committed
 prefix. Replace any `attention:$<index>` reference to a committed flag with
-`attention:<uuid>`, using that flag item's `result.attentionId`.
+`attention:<uuid>`, using that flag item's `result.attentionId`, and subtract
+`retryFrom` from references to flags that are retried.
 
 **Provenance by operation.** Content operations (claims, entities, links)
 need exact-quote evidence from a canonical episodic source. Archives and
 entity merges need hygiene attention provenance (`attention:$<index>` or
-`attention:<uuid>`). `merge_aspects` and `rename_aspect` need only a
+`attention:<uuid>`). This route drops each operation's `provenance` field, so
+archives and entity merges sent here fail validation with `400`
+(BUGREF-F0-7). `merge_aspects` and `rename_aspect` need only a
 `reason`; a `merge_aspects` that cites a hygiene flag also resolves it. An
 entity holds at most `memory.pipelineV2.traversal.maxWriteAspectsPerEntity`
 aspects (default 20); creating one past the cap fails with the entity's
@@ -1285,7 +1289,7 @@ Response: the capability result plus `agentId`.
 | `403` | Agent scope mismatch, or a write without `passId` and an admin target |
 | `404` | Unknown capability, or (for callers other than the local daemon) `passId` is not a running pass of the agent |
 | `409` | The pass is not accepting tool calls |
-| `503` | A write failed after a committed prefix; `retryable: true`, `retryFrom`, and the committed `items`. Retry only `operations.slice(retryFrom)`. |
+| `503` | A write failed after a committed prefix; `retryable: true`, `retryFrom`, and the committed `items`. Retry only `operations.slice(retryFrom)`, rewriting `attention:$<index>` references as for [`POST /api/dream/operations`](#post-apidreamoperations). |
 
 ### POST /api/dream/trigger
 

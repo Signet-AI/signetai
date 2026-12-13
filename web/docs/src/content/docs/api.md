@@ -52,8 +52,8 @@ The daemon has three [auth modes](/auth/#modes), set in `agent.yaml`:
 A request that needs a credential and has none gets `401` with
 `reason: "missing_credential"`. A rejected credential gets `401` with
 `reason` `expired`, `revoked`, or `invalid_credential`. A credential without a
-route's permission gets `403` with `reason: "permission"` and `required` set to
-the missing permission.
+route's permission gets `403` with `reason: "permission"`. `required` names the
+missing permission or describes what the request needs.
 
 Sign-in, token, and API key routes are in
 [Core configuration](/api/core-configuration/#auth). Roles, permissions, and
@@ -85,10 +85,9 @@ Four routes limit how many requests run at once:
 - `/mcp`
 
 Each runs at most eight requests at once. Up to 64 more wait, each for at most
-two seconds. Waiting requests are admitted in turn across callers, so one
-caller cannot hold every slot while others wait. Callers are told apart by
-signed-in user or credential subject; requests without a credential count as
-one caller.
+two seconds. Waiting requests are admitted in turn across callers. Callers are
+told apart by signed-in user or credential subject; requests without a
+credential count as one caller.
 
 A request that does not get a slot returns `503` with a `Retry-After` header
 of 1 to 30 seconds, based on the queue length and recent request time. The hook

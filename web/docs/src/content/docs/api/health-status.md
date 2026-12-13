@@ -176,8 +176,9 @@ query the database.
 `status` is `healthy`, or `shutting_down` once shutdown has begun. During
 startup the bootstrap body is returned instead (see the table above).
 
-Treat a daemon that is live but not ready as starting or migrating: do not
-start a second daemon, and poll `GET /health/ready`.
+A daemon that is live but not ready may be starting, migrating, or blocked by
+a failed gate. Do not start a second daemon; poll `GET /health/ready` and act
+on `reasons` that persist.
 
 ### GET /health/ready
 
@@ -192,7 +193,7 @@ otherwise `503` with `status: "not_ready"` and one entry per failure in
 | integrity | `databaseIntegrity.state` is `corrupt` or `unavailable`. |
 | migrations | The database has pending migrations (`"pending migrations"`). |
 | queue | Outside organization mode: pending depth exceeds 50, dead-letter rate exceeds 0.01, or the oldest pending job is older than 300 seconds. |
-| embedding | The configured embedding provider does not answer within 2 seconds. Passes with `note: "disabled"` when the provider is `none`. |
+| embedding | The embedding config cannot be loaded, or the configured provider reports itself unavailable or does not answer within 2 seconds. Passes with `note: "disabled"` when the provider is `none`. |
 | inference | The inference config cannot be loaded. The extraction workload is retired and reports `status: "disabled"`, which passes. |
 | shutdown | Shutdown has begun (`"shutting_down"`). |
 
@@ -205,7 +206,7 @@ otherwise `503` with `status: "not_ready"` and one entry per failure in
 | `workspace` | `{ status, path, source, reasons }`. |
 | `db` | `true` when the DB-owner readiness probe returned. |
 | `dbReader`, `dbRuntime` | Same shapes as in `GET /health`. |
-| `migrations` | `true` when no migrations are pending. |
+| `migrations` | `true` when no migrations are pending. Also `false` when the DB check did not run. |
 | `databaseIntegrity` | Same shape as in `GET /health`. |
 | `embedding` | `{ provider, available, checkedAt?, error?, note?, migration? }`. `migration` is embedding index migration progress when present; it is not read in organization mode. |
 | `inference` | `{ status, configured, effective, reason }` for the extraction route. |
@@ -405,7 +406,7 @@ In organization mode returns `403` with `reason: "org_policy"`.
 | `dryRun` | boolean | Default `true`. Only `false` applies changes. |
 | `ids` | string[] | Limit to these job IDs. |
 | `tables` | string[] | `memory` and/or `capture`; default `memory`. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
-| `olderThanMs` | number > 0 | Only rows created more than this long ago. For captures, compared with the quarantine time. |
+| `olderThanMs` | number > 0 | Only rows created more than this long ago. Default 30 days for `cancel`. `prune` ignores it and uses `retentionMs`. For captures, compared with the quarantine time. |
 | `errorPattern` | string | Substring match on the job error. |
 | `retentionMs` | number > 0 | `prune` age window; default 90 days. |
 | `maxBatch` | number > 0 | Rows to touch: default 50 for `requeue`; default and maximum 1,000 for `cancel` and `prune`. |
