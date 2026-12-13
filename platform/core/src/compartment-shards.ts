@@ -737,29 +737,6 @@ export function vectorAdmissionProjectionReady(
 	return dimensions !== undefined && admission?.match(/embedding\s+FLOAT\[(\d+)\]/i)?.[1] === dimensions;
 }
 
-export function repairVectorAdmissionStepInTx(
-	db: MigrationDb,
-	base: VectorProjectionBase,
-	store: "embeddings" | "embeddings_staging",
-): { phase: string; updated: number } {
-	if (!shardSchema(db).tables.has("vector_shard_repairs") || !shardSchema(db).tables.has(base))
-		return { phase: "unavailable", updated: 0 };
-	prepareVectorAdmissionWriter(db, base, store);
-	const state = db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection=?").get(base);
-	if (!state) throw new Error("vector_repair_marker_missing");
-	if (state.job_id !== null) return { phase: "busy", updated: 0 };
-	if (state.phase === "ready") return { phase: "ready", updated: 0 };
-	if (state.phase === "pending") {
-		beginVectorAdmissionRepairInTx(db, base, store);
-		return { phase: "copying", updated: 0 };
-	}
-	if (state.phase === "prepared") {
-		publishVectorAdmissionRepairInTx(db, base);
-		return { phase: "ready", updated: 0 };
-	}
-	return stepVectorAdmissionRepairInTx(db, base);
-}
-
 const FTS_STATEMENT_CACHE = 128;
 function ftsPartitionTable(base: FtsBase, id: number): string {
 	if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid_fts_admission_key");

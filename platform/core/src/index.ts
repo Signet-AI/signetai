@@ -785,7 +785,6 @@ export {
 	stepVectorAdmissionRepairInTx,
 	publishVectorAdmissionRepairInTx,
 	cancelVectorAdmissionRepairInTx,
-	repairVectorAdmissionStepInTx,
 	vectorAdmissionProjectionReady,
 	admittedVectorPartitions,
 	VectorAdmissionLimitError,

@@ -1,10 +1,13 @@
+import {
+	fixtureVectorStep,
+	openVectorFixtureConnection,
+} from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
-import { openConnection } from "@signet/core-binding";
 import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compartmentFor, repairVectorAdmissionStepInTx } from "@signet/core";
+import { compartmentFor } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import type { ReadScope } from "../scope/read-scope";
 import type { RecallDedupeItem } from "./session-recall-dedupe";
@@ -510,7 +513,7 @@ describe("session recall ledger compartments", () => {
 		});
 		const path = join(dir, "memory", "memories.db");
 		await dbAccessor.closeDbAccessor();
-		const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+		const db = openVectorFixtureConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
 		try {
 			const extension = findSqliteVecExtension();
 			if (!extension) throw new Error("sqlite-vec required for classification fixture");
@@ -519,11 +522,7 @@ describe("session recall ledger compartments", () => {
 				["vec_embeddings", "embeddings"],
 				["vec_embeddings_staging", "embeddings_staging"],
 			] as const)
-				for (
-					let step = 0;
-					step < 100 && repairVectorAdmissionStepInTx(db, projection, store).phase !== "ready";
-					step++
-				);
+				for (let step = 0; step < 100 && fixtureVectorStep(db, projection, store).phase !== "ready"; step++);
 			const actor = {
 				userId: "carol",
 				groupIds: [],

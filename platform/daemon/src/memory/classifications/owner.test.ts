@@ -1,7 +1,11 @@
+import {
+	fixtureVectorStep,
+	openVectorFixtureConnection,
+} from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
 const dreamingPartitionMigration = migrationAt(179);
 import { classificationLabelsForJobsSql } from "../../../../core/src/read-scope";
-import { openConnection, type Connection as Database } from "@signet/core-binding";
+import type { Connection as Database } from "@signet/core-binding";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +14,6 @@ import {
 	bindVectorAdmissionWriters,
 	compartmentFor,
 	syncEmbeddingCompartment,
-	repairVectorAdmissionStepInTx,
 	resetVectorAdmissionProjection,
 	vectorSearchWithMetadata,
 	FTS_BASES,
@@ -503,7 +506,7 @@ test("hidden-agent vectors cannot delay another agent's classification publicati
 			db.exec(
 				"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES('hidden','Hidden','personal','bob','now','now')",
 			);
-			repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+			fixtureVectorStep(db, "vec_embeddings", "embeddings");
 			const memory = db.prepare(
 				"INSERT INTO memories(id,content,agent_id,author_user_id,created_at,updated_at) VALUES(?,'fixture','hidden','bob','now','now')",
 			);
@@ -559,7 +562,7 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 			raw.exec(
 				"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 			);
-			repairVectorAdmissionStepInTx(raw, "vec_embeddings", "embeddings");
+			fixtureVectorStep(raw, "vec_embeddings", "embeddings");
 			db.prepare(
 				"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('visible-vector','visible-hash','memory','m',?,3,'now','default','fixture')",
 			).run(new Float32Array([1, 0, 0]));
@@ -624,9 +627,10 @@ describe("classification cancellation durability", () => {
 		const { directory, path } = prepared;
 		const extension = findSqliteVecExtension();
 		if (!extension) throw Error("sqlite_vec_required");
-		const initial = openConnection(path, {
+		const initial = openVectorFixtureConnection(path, {
 			networkFilesystem: false,
 			repair: true,
+			repairWrite: true,
 			lock: "file",
 			now: new Date().toISOString(),
 		});
@@ -650,16 +654,17 @@ describe("classification cancellation durability", () => {
 				.all();
 		const open = (readonly = false) => {
 			const db = readonly
-				? openConnection(path, {
+				? openVectorFixtureConnection(path, {
 						networkFilesystem: false,
 						repair: true,
 						lock: "file",
 						now: new Date().toISOString(),
 						...{ readonly: true },
 					})
-				: openConnection(path, {
+				: openVectorFixtureConnection(path, {
 						networkFilesystem: false,
 						repair: true,
+						repairWrite: true,
 						lock: "file",
 						now: new Date().toISOString(),
 					});
@@ -701,7 +706,7 @@ describe("classification cancellation durability", () => {
 			initial.exec(
 				"UPDATE agents SET kind='organization' WHERE id='default';DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 			);
-			repairVectorAdmissionStepInTx(initial, "vec_embeddings", "embeddings");
+			fixtureVectorStep(initial, "vec_embeddings", "embeddings");
 			initial.exec("BEGIN");
 			for (let i = 0; i < 101; i++) {
 				const id = i === 0 ? "m" : `row-${i}`;
@@ -845,7 +850,7 @@ test("classification owner prepares vector membership before publishing its read
 		db.exec(
 			"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 		);
-		repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+		fixtureVectorStep(db, "vec_embeddings", "embeddings");
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
 		).run(new Float32Array([1, 0, 0]));
@@ -903,7 +908,7 @@ test("a second vector-staged classification waits for the projection instead of 
 		db.exec(
 			"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 		);
-		repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+		fixtureVectorStep(db, "vec_embeddings", "embeddings");
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
 		).run(new Float32Array([1, 0, 0]));
@@ -941,7 +946,7 @@ test("a second vector-staged classification waits for the projection instead of 
 		const first = enqueue("First");
 		const second = enqueue("Second");
 		for (let i = 0; i < 400; i++) {
-			repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+			fixtureVectorStep(db, "vec_embeddings", "embeddings");
 			for (const jobId of [first, second])
 				if (state(jobId)?.status !== "complete") executeClassification(db, { op: "execute", jobId });
 			if (state(first)?.status === "complete" && state(second)?.status === "complete") break;
@@ -1000,7 +1005,7 @@ function vectorStagedFixture() {
 	const job = (jobId: string) => db.prepare("SELECT kind,status,error FROM org_jobs WHERE id=?").get(jobId);
 	const projection = () =>
 		db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection='vec_embeddings'").get();
-	const maintain = () => repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+	const maintain = () => fixtureVectorStep(db, "vec_embeddings", "embeddings");
 	return { db, enqueue, read, job, projection, maintain };
 }
 
