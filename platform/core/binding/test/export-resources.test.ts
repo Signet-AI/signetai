@@ -43,16 +43,37 @@ test("independent client invocations share a bounded principal export quota", ()
 	const tokens: string[] = [];
 	for (let i = 0; i < 4; i++) {
 		const result = core.call<{ snapshotId: string }>("offline.exportOpen", {
-			scope, budget, now, freeBytes: 10_000_000_000, clientNonce: `invocation-${i}`,
+			scope,
+			budget,
+			now,
+			freeBytes: 10_000_000_000,
+			clientNonce: `invocation-${i}`,
 		});
 		tokens.push(result.snapshotId);
 	}
-	assert.throws(() => core.call("offline.exportOpen", {
-		scope, budget, now, freeBytes: 10_000_000_000, clientNonce: "invocation-4",
-	}), { code: "LIMIT_EXCEEDED" });
-	assert.throws(() => core.call("offline.exportPage", {
-		scope, snapshotId: tokens[0], clientNonce: "invocation-1", maxRows: 1, maxBytes: 1048576, includeEmbeddings: false,
-	}), { code: "INVALID_REQUEST" });
+	assert.throws(
+		() =>
+			core.call("offline.exportOpen", {
+				scope,
+				budget,
+				now,
+				freeBytes: 10_000_000_000,
+				clientNonce: "invocation-4",
+			}),
+		{ code: "LIMIT_EXCEEDED" },
+	);
+	assert.throws(
+		() =>
+			core.call("offline.exportPage", {
+				scope,
+				snapshotId: tokens[0],
+				clientNonce: "invocation-1",
+				maxRows: 1,
+				maxBytes: 1048576,
+				includeEmbeddings: false,
+			}),
+		{ code: "INVALID_REQUEST" },
+	);
 	for (const [i, snapshotId] of tokens.entries()) {
 		core.call("offline.exportClose", { scope, snapshotId, clientNonce: `invocation-${i}` });
 	}
@@ -71,7 +92,10 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 	assert.equal(readdirSync(scratch).length, 1);
 	assert.throws(() => begin(core), { code: "LIMIT_EXCEEDED" });
 	const changedScope: MaintenanceScope = { kind: "agent", agentId: "other", visibility: "private", principal };
-	assert.throws(() => page(core, resource.snapshotId, changedScope), { code: "INVALID_REQUEST", message: "unknown export token" });
+	assert.throws(() => page(core, resource.snapshotId, changedScope), {
+		code: "INVALID_REQUEST",
+		message: "unknown export token",
+	});
 	core
 		.connection()
 		.exec(
@@ -119,6 +143,13 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 	});
 	assert.equal(readdirSync(scratch).length, 0);
 	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
+});
+
+test("foreign workspace export tokens are unknown, not a restart signal", () => {
+	const a = fixture().core;
+	const b = fixture().core;
+	const resource = begin(a);
+	assert.throws(() => page(b, resource.snapshotId), { code: "INVALID_REQUEST", message: "unknown export token" });
 });
 
 test("restart invalidates resources and startup cleanup touches only export artifacts", () => {
@@ -192,10 +223,20 @@ test("agent visibility export excludes ontology without visibility provenance", 
 	const scoped: MaintenanceScope = { kind: "agent", agentId: "agent-a", visibility: "global", principal };
 	const opened = maintenanceCall(core, "offline.exportOpen", { scope: scoped, budget, now, freeBytes: 10_000_000_000 });
 	const result = maintenanceCall(core, "offline.exportPage", {
-		scope: scoped, snapshotId: opened.snapshotId, maxRows: 1000, maxBytes: 1048576, includeEmbeddings: false,
+		scope: scoped,
+		snapshotId: opened.snapshotId,
+		maxRows: 1000,
+		maxBytes: 1048576,
+		includeEmbeddings: false,
 	});
-	assert.deepEqual(result.rows.map((r) => r.row.id), ["public"]);
-	assert.equal(maintenanceCall(core, "offline.inspect", { scope: scoped, includeMemoryCount: true }).memoryCount, result.rows.length);
+	assert.deepEqual(
+		result.rows.map((r) => r.row.id),
+		["public"],
+	);
+	assert.equal(
+		maintenanceCall(core, "offline.inspect", { scope: scoped, includeMemoryCount: true }).memoryCount,
+		result.rows.length,
+	);
 });
 
 test("agent export resources select only admitted evidence and reject changed principals", () => {

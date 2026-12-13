@@ -57,6 +57,7 @@ impl Registry {
 
 pub struct Exports {
     root: PathBuf,
+    workspace: String,
     secret: String,
     generation: String,
     registry: Arc<Mutex<Registry>>,
@@ -133,10 +134,12 @@ impl Exports {
                 }
             }
         }
+        let workspace = format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()));
         Ok(Self {
             root,
+            workspace,
             secret: random(conn)?,
-            generation: random(conn)?,
+            generation: random(conn)?.chars().take(32).collect(),
             registry: Arc::new(Mutex::new(Registry {
                 resources: HashMap::new(),
             })),
@@ -161,17 +164,19 @@ impl Exports {
 
     fn validate_token(&self, scope: &str, token: &str) -> Result<()> {
         let parts: Vec<_> = token.split(':').collect();
-        if parts.len() != 3
-            || parts
-                .iter()
-                .any(|part| part.len() != 64 || !part.bytes().all(|v| v.is_ascii_hexdigit()))
+        if parts.len() != 4
+            || parts.iter().enumerate().any(|(index, part)| {
+                part.len() != if index == 1 { 32 } else { 64 }
+                    || !part.bytes().all(|v| v.is_ascii_hexdigit())
+            })
+            || parts[0] != self.workspace
         {
             return Err(Error::Invalid("unknown export token".into()));
         }
-        if parts[0] != self.generation {
+        if parts[1] != self.generation {
             return Err(Error::RestartRequired);
         }
-        if parts[1] != self.prefix(&format!("{scope}:{}", parts[2])) {
+        if parts[2] != self.prefix(&format!("{scope}:{}", parts[3])) {
             return Err(Error::Invalid("unknown export token".into()));
         }
         Ok(())
@@ -306,7 +311,8 @@ impl Exports {
             }
         };
         let token = format!(
-            "{}:{}:{nonce}",
+            "{}:{}:{}:{nonce}",
+            self.workspace,
             self.generation,
             self.prefix(&format!("{scope}:{nonce}"))
         );

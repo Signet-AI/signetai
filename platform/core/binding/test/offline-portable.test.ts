@@ -146,7 +146,7 @@ describe("offline portable transactions", () => {
 				maxBytes: 4096,
 				includeEmbeddings: false,
 			}),
-		).toThrow("RESTART_REQUIRED");
+		).toThrow("unknown export token");
 	});
 	test("a history failure rolls back memory, compartment writes and receipt", () => {
 		const handle = owner();
