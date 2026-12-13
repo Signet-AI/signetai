@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 use signet_core::{Connection, Error, Params, Result, Value, maintenance_contract::*};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 struct Resource {
@@ -22,11 +24,42 @@ impl Resource {
     }
 }
 
+struct Registry {
+    resources: HashMap<String, Resource>,
+}
+
+impl Registry {
+    fn remove(&mut self, token: &str) -> Result<()> {
+        if let Some(resource) = self.resources.get_mut(token) {
+            resource.remove()?;
+        }
+        drop(self.resources.remove(token));
+        Ok(())
+    }
+
+    fn expire(&mut self) -> Result<()> {
+        let tokens: Vec<_> = self
+            .resources
+            .iter()
+            .filter(|(_, r)| r.created.elapsed() >= Duration::from_secs(300))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut failure = None;
+        for token in tokens {
+            if let Err(error) = self.remove(&token) {
+                failure = Some(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+}
+
 pub struct Exports {
     root: PathBuf,
     secret: String,
     generation: String,
-    resources: HashMap<String, Resource>,
+    registry: Arc<Mutex<Registry>>,
+    sweeper: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
 }
 
 fn identity(scope: &MaintenanceScope) -> Result<(String, String)> {
@@ -100,7 +133,10 @@ impl Exports {
             root,
             secret: random(conn)?,
             generation: random(conn)?,
-            resources: HashMap::new(),
+            registry: Arc::new(Mutex::new(Registry {
+                resources: HashMap::new(),
+            })),
+            sweeper: None,
         })
     }
 
@@ -137,24 +173,36 @@ impl Exports {
         Ok(())
     }
 
-    fn remove(&mut self, token: &str) -> Result<()> {
-        if let Some(resource) = self.resources.get_mut(token) {
-            resource.remove()?;
-        }
-        drop(self.resources.remove(token));
-        Ok(())
+    fn registry(&self) -> Result<MutexGuard<'_, Registry>> {
+        self.registry
+            .lock()
+            .map_err(|_| Error::Invalid("Export registry unavailable".into()))
     }
 
-    fn expire(&mut self) -> Result<()> {
-        let tokens: Vec<_> = self
-            .resources
-            .iter()
-            .filter(|(_, r)| r.created.elapsed() >= Duration::from_secs(300))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for token in tokens {
-            self.remove(&token)?;
+    fn start_sweeper(&mut self) -> Result<()> {
+        if self.sweeper.is_some() {
+            return Ok(());
         }
+        let registry = Arc::clone(&self.registry);
+        let (stop, receiver) = mpsc::channel();
+        let task = std::thread::Builder::new()
+            .name("core-export-expiry".into())
+            .spawn(move || {
+                while matches!(
+                    receiver.recv_timeout(Duration::from_millis(500)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let Ok(mut registry) = registry.lock() else {
+                        eprintln!("Warning: export expiry registry unavailable");
+                        break;
+                    };
+                    if let Err(error) = registry.expire() {
+                        eprintln!("Warning: export expiry cleanup failed: {error}");
+                    }
+                }
+            })
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        self.sweeper = Some((stop, task));
         Ok(())
     }
 
@@ -176,8 +224,15 @@ impl Exports {
             &time::format_description::well_known::Rfc3339,
         )
         .map_err(|e| Error::Invalid(e.to_string()))?;
-        self.expire()?;
-        if self.resources.len() >= 64 || self.resources.values().any(|r| r.principal == principal) {
+        self.start_sweeper()?;
+        let mut registry = self.registry()?;
+        registry.expire()?;
+        if registry.resources.len() >= 64
+            || registry
+                .resources
+                .values()
+                .any(|r| r.principal == principal)
+        {
             return Err(Error::LimitExceeded(
                 "An export resource is still admitted for this principal or the resource limit was reached"
                     .into(),
@@ -192,7 +247,7 @@ impl Exports {
             .and_then(Value::as_i64)
             .and_then(|v| u64::try_from(v).ok())
             .ok_or_else(|| Error::Invalid("Export size unavailable".into()))?;
-        let allocated = self.resources.values().map(|r| r.bytes).sum::<u64>();
+        let allocated = registry.resources.values().map(|r| r.bytes).sum::<u64>();
         if allocated.saturating_add(bytes) > 1024 * 1024 * 1024
             || bytes.saturating_add(16 * 1024 * 1024) > request.free_bytes
             || bytes > request.budget.max_bytes
@@ -246,7 +301,7 @@ impl Exports {
             self.generation,
             self.prefix(&format!("{scope}:{nonce}"))
         );
-        self.resources.insert(
+        registry.resources.insert(
             token.clone(),
             Resource {
                 scope,
@@ -273,15 +328,16 @@ impl Exports {
     ) -> Result<OfflineExportPageResponse> {
         let (scope, _) = identity(&request.scope)?;
         self.validate_token(&scope, &request.snapshot_id)?;
-        if self
+        let mut registry = self.registry()?;
+        if registry
             .resources
             .get(&request.snapshot_id)
             .is_some_and(|r| r.created.elapsed() >= Duration::from_secs(300))
         {
-            self.remove(&request.snapshot_id)?;
+            registry.remove(&request.snapshot_id)?;
             return Err(Error::SnapshotExpired);
         }
-        let resource = self
+        let resource = registry
             .resources
             .get_mut(&request.snapshot_id)
             .ok_or(Error::SnapshotExpired)?;
@@ -321,15 +377,25 @@ impl Exports {
     ) -> Result<OfflineExportCloseResponse> {
         let (scope, _) = identity(&request.scope)?;
         self.validate_token(&scope, &request.snapshot_id)?;
-        self.remove(&request.snapshot_id)?;
+        self.registry()?.remove(&request.snapshot_id)?;
         Ok(OfflineExportCloseResponse { closed: true })
     }
 }
 
 impl Drop for Exports {
     fn drop(&mut self) {
-        for (_, mut resource) in self.resources.drain() {
-            let _ = resource.remove();
+        if let Some((stop, task)) = self.sweeper.take() {
+            let _ = stop.send(());
+            if task.join().is_err() {
+                eprintln!("Warning: export expiry task failed");
+            }
+        }
+        if let Ok(mut registry) = self.registry.lock() {
+            for (_, mut resource) in registry.resources.drain() {
+                if let Err(error) = resource.remove() {
+                    eprintln!("Warning: export shutdown cleanup failed: {error}");
+                }
+            }
         }
     }
 }

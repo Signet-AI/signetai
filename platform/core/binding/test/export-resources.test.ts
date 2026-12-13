@@ -234,9 +234,9 @@ test("export lifetime expires after five real monotonic minutes and removes the 
 }, async () => {
 	const { core, scratch } = fixture();
 	const resource = begin(core);
-	await new Promise((resolve) => setTimeout(resolve, 300100));
-	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
+	await new Promise((resolve) => setTimeout(resolve, 301100));
 	assert.equal(readdirSync(scratch).length, 0);
+	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
 	assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
 		closed: true,
 	});
