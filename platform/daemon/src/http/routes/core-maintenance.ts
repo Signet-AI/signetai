@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, realpath, statfs } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type { MaintenanceCommand, MaintenancePrincipal } from "@signet/core-binding";
+import { attemptAsync, resolveWorkspaceLayout } from "@signet/core";
 import components from "../../../../core/binding/generated/openapi-components.json";
 import { requirePermission } from "../../auth";
 import { unrestrictedAdministratorSession } from "../../auth/principal";
@@ -63,7 +64,7 @@ export function registerCoreMaintenanceRoutes(
 		const authenticated = c.get("principal");
 		if (!authenticated || (authenticated.kind !== "local" && !unrestrictedAdministratorSession(authenticated)))
 			return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace administrator required" } }, 403);
-		const body: unknown = await c.req.json().catch(() => null);
+		const body = await attemptAsync(() => c.req.json<unknown>());
 		if (!isRecord(body) || typeof body.op !== "string" || !isRecord(body.payload))
 			return c.json({ error: { code: "INVALID_REQUEST", message: "Expected {op,payload}" } }, 400);
 		if (!schemas.has(body.op))
@@ -96,7 +97,7 @@ export function registerCoreMaintenanceRoutes(
 				payload.now = new Date().toISOString();
 			}
 			if (body.op === "offline.exportOpen") {
-				const disk = await statfs(workspace);
+				const disk = await statfs(dirname(resolveWorkspaceLayout(workspace).database));
 				payload.freeBytes = disk.bavail * disk.bsize;
 				payload.now = new Date().toISOString();
 			}

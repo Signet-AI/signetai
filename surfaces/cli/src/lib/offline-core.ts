@@ -12,7 +12,7 @@ import {
 	type OpenOfflineCoreHost,
 } from "@signet/core-binding";
 import { dirname, resolve } from "node:path";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
 import { cliTarget } from "./organization-target.js";
@@ -208,7 +208,9 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				if (readonly) throw new Error("Read-only core host cannot mutate");
 				if (options.access === "write" && core.epoch === 0) await host.initialize(options.now);
 			}
-			return maintenanceCall(core, op, payload);
+			const disk = op === "offline.exportOpen" ? statfsSync(dirname(database)) : undefined;
+			const admittedPayload = disk ? { ...payload, freeBytes: disk.bavail * disk.bsize } : payload;
+			return maintenanceCall(core, op, admittedPayload);
 		},
 		async close() {
 			if (!closed) {

@@ -34,7 +34,9 @@ fn identity(scope: &MaintenanceScope) -> Result<(String, String)> {
         MaintenanceScope::WorkspaceBackup { principal }
         | MaintenanceScope::Agent { principal, .. } => principal,
     };
-    principal.require_workspace()?;
+    if matches!(scope, MaintenanceScope::WorkspaceBackup { .. }) {
+        principal.require_workspace()?;
+    }
     Ok((
         serde_json::to_string(scope).map_err(|e| Error::Invalid(e.to_string()))?,
         serde_json::to_string(principal).map_err(|e| Error::Invalid(e.to_string()))?,
@@ -189,9 +191,9 @@ impl Exports {
         let receipt = snapshot::snapshot(
             source,
             &StorageSnapshotRequest {
-                principal: match &request.scope {
-                    MaintenanceScope::WorkspaceBackup { principal }
-                    | MaintenanceScope::Agent { principal, .. } => principal.clone(),
+                principal: MaintenancePrincipal::WorkspaceMaintenance {
+                    operator_id: "core-export-resource".into(),
+                    local: true,
                 },
                 destination: path.to_string_lossy().into_owned(),
                 now: request.now.clone(),

@@ -134,6 +134,37 @@ test("temporary byte and free-space admission fail before allocating a snapshot"
 	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 });
 
+test("agent export resources select only admitted evidence and reject changed principals", () => {
+	const { core } = fixture();
+	core
+		.connection()
+		.exec(
+			"INSERT INTO memories(id,content,agent_id,author_user_id,visibility,created_at,updated_at) VALUES('a','a','agent-a','reader','private','now','now'),('b','b','agent-b','reader','private','now','now')",
+		);
+	const principal = { kind: "agent", agentId: "agent-a", userId: "reader" } as const;
+	const scope: MaintenanceScope = { kind: "agent", agentId: "agent-a", visibility: "private", principal };
+	const opened = maintenanceCall(core, "offline.exportOpen", { scope, budget, now, freeBytes: 10_000_000_000 });
+	const first = page(core, opened.snapshotId, scope);
+	assert.deepEqual(
+		first.rows.map((row) => row.row.id),
+		["a"],
+	);
+	assert.throws(() => page(core, opened.snapshotId, { ...scope, principal: { ...principal, userId: "other" } }), {
+		code: "RESTART_REQUIRED",
+	});
+	assert.throws(
+		() =>
+			maintenanceCall(core, "offline.exportOpen", {
+				scope: { kind: "workspaceBackup", principal },
+				budget,
+				now,
+				freeBytes: 10_000_000_000,
+			}),
+		{ code: "INVALID_REQUEST" },
+	);
+	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: opened.snapshotId });
+});
+
 test("export lifetime expires after five real monotonic minutes and removes the artifact", {
 	timeout: 315000,
 }, async () => {
