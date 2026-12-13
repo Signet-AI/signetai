@@ -10,7 +10,7 @@ The Signet SDK is a typed HTTP client for the Signet daemon. The root entry runs
 The workspace package is `@signet/sdk`. Release staging publishes it to npm as `@signetai/sdk` and rewrites the imports inside the published files to that name. The examples in this section use the published name.
 
 :::caution
-When this page was last checked, the public npm registry did not serve `@signetai/sdk`, while other `@signetai/*` packages were published. Run `npm view @signetai/sdk version` before you add the dependency. Inside the Signet monorepo, depend on the `@signet/sdk` workspace package instead.
+The public npm registry does not serve `@signetai/sdk` yet ([#2460](https://github.com/Signet-AI/signetai/issues/2460)). Inside the Signet monorepo, depend on the `@signet/sdk` workspace package instead.
 :::
 
 ```bash

@@ -21,7 +21,7 @@ The provider names are defined by `CONNECTOR_PROVIDERS` in `@signet/core`.
 
 Registering any other provider name returns `400`.
 
-A filesystem connector registered through `POST /api/connectors` fails to sync once its directory contains a matching file. The sync ends in `error` instead of writing documents (BUGREF-R3-1).
+A filesystem connector registered through `POST /api/connectors` fails to sync once its directory contains a matching file. The sync ends in `error` instead of writing documents ([#2462](https://github.com/Signet-AI/signetai/issues/2462)).
 
 ## Connector record
 
@@ -57,7 +57,7 @@ error   → syncing → idle     (next sync succeeded)
 
 Starting a sync sets `status` to `syncing` and clears `last_error`. A successful sync writes the new cursor, then sets `idle`. A failed sync sets `error` and `last_error` and leaves the cursor unchanged.
 
-The daemon does not reset `syncing` at startup. If the daemon stops during a sync, the connector stays `syncing` and every later sync request answers `Already syncing` (BUGREF-R3-5).
+The daemon does not reset `syncing` at startup. If the daemon stops during a sync, the connector stays `syncing` and every later sync request answers `Already syncing` ([#2466](https://github.com/Signet-AI/signetai/issues/2466)).
 
 ## Operations
 
@@ -79,7 +79,7 @@ For both sync routes:
 - A provider other than `filesystem` returns `501`.
 - The response does not include a sync result. Poll the health route or the connector record until `status` leaves `syncing`.
 
-`documentCount` counts document rows whose `source_url` starts with the connector's `settings.rootPath`, in any status. It is `0` if `rootPath` is not set. The match is a plain prefix, so it also counts documents under a sibling path such as `/notes-archive` for a root of `/notes` (BUGREF-R3-4).
+`documentCount` counts document rows whose `source_url` starts with the connector's `settings.rootPath`, in any status. It is `0` if `rootPath` is not set. The match is a plain prefix, so it also counts documents under a sibling path such as `/notes-archive` for a root of `/notes` ([#2465](https://github.com/Signet-AI/signetai/issues/2465)).
 
 ## Filesystem connector
 
@@ -115,7 +115,7 @@ curl -s -X POST http://127.0.0.1:3850/api/connectors \
 - Files and directories whose names start with `.` are skipped unless a pattern has a segment that starts with `.`.
 - Symbolic links are skipped.
 - A sync fails if one directory holds more than 1,000 files or if more than 50,000 files match in total.
-- If `rootPath` does not exist or cannot be read, the sync finds no files and still ends `idle` with no error. If `rootPath` is not set, the daemon scans its own working directory (BUGREF-R3-2).
+- If `rootPath` does not exist or cannot be read, the sync finds no files and still ends `idle` with no error. If `rootPath` is not set, the daemon scans its own working directory ([#2463](https://github.com/Signet-AI/signetai/issues/2463)).
 
 ### Documents
 
@@ -151,7 +151,7 @@ The filesystem connector uses only `lastSyncAt`.
 - **Incremental sync** processes files whose modification time is later than `lastSyncAt`. An existing document is updated only if the file's modification time is later than the document's `updated_at`. With no cursor, or a cursor without a string `lastSyncAt`, the cutoff is `1970-01-01T00:00:00.000Z`, so every file is processed.
 - **Full sync** ignores the cursor and rewrites every matching file's document, re-queuing it for ingest even when the file is unchanged.
 
-Both sync types end by storing a new cursor whose `lastSyncAt` is the time the sync finished, and setting `last_sync_at` to the same value. A file changed while a sync is running can be skipped by the next incremental sync (BUGREF-R3-3). Run a full sync to pick up such files.
+Both sync types end by storing a new cursor whose `lastSyncAt` is the time the sync finished, and setting `last_sync_at` to the same value. A file changed while a sync is running can be skipped by the next incremental sync ([#2464](https://github.com/Signet-AI/signetai/issues/2464)). Run a full sync to pick up such files.
 
 ## Error handling
 
@@ -166,7 +166,7 @@ Check `status` and `lastError` on the health route after each sync, and the daem
 
 `DELETE /api/connectors/:id` deletes the connector row. Without `cascade`, its documents and their memories are left in place.
 
-With `?cascade=true`, every document whose `source_url` starts with the connector's `rootPath` is set to status `deleted` with error `Connector removed` before the connector is removed. The match is the same plain prefix as `documentCount`, so it can also mark documents under a sibling path or from another source as deleted (BUGREF-R3-4). Cascade does nothing for a connector without `rootPath`.
+With `?cascade=true`, every document whose `source_url` starts with the connector's `rootPath` is set to status `deleted` with error `Connector removed` before the connector is removed. The match is the same plain prefix as `documentCount`, so it can also mark documents under a sibling path or from another source as deleted ([#2465](https://github.com/Signet-AI/signetai/issues/2465)). Cascade does nothing for a connector without `rootPath`.
 
 ## Building custom connectors
 

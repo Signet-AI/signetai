@@ -84,7 +84,7 @@ The root entry exports these type groups:
 - Secrets: `SecretListResponse`, `SecretExecJob`, `SecretExecOptions`, `SecretExecResult`, and the Bitwarden and 1Password result types.
 - Operations: plugin, skill, telemetry, timeline, pipeline, embedding, config, identity, harness, and git response types.
 
-Response types for the hook, connector, analytics, knowledge, repair, cross-agent, and board methods are not exported from the package entry (BUGREF-R1-5). To name one, derive it from the method, for example `Awaited<ReturnType<SignetClient["listConnectors"]>>`.
+Response types for the hook, connector, analytics, knowledge, repair, cross-agent, and board methods are not exported from the package entry ([#2459](https://github.com/Signet-AI/signetai/issues/2459)). To name one, derive it from the method, for example `Awaited<ReturnType<SignetClient["listConnectors"]>>`.
 
 `@signetai/sdk/node` exports `ResolveTargetOptions`, `ResolvedTarget`, `TargetCredential`, `ConnectorEntry`, `LoginCredential`, `LoginStoreOptions`, `LoginKeyring`, `NodeTransportOptions`, `OutboxEntry`, `OutboxRequest`, `OutboxOptions`, `OutboxStatus`, `OutboxFlushResult`, `FlushOptions`, `HookBoundary`, `HookLifecycleMapping`, and `StorageOptions`.
 

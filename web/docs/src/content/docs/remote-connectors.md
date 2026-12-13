@@ -28,7 +28,7 @@ auth:
   mode: team
 ```
 
-In `team` mode, `network.mode: tailscale` binds loopback plus the machine's tailnet addresses, not every interface. If the machine has no tailnet address, the daemon stays on loopback. Outside `team` mode, a non-loopback bind is refused. [Network binding](/daemon/#network-binding) covers the `SIGNET_BIND` override. Use `team`, not `hybrid`: `hybrid` skips the credential check for anything that reaches the daemon over loopback without forwarding headers, such as an SSH tunnel or port forward. See [Modes](/auth/#modes).
+Outside `team` mode, a non-loopback bind is refused. After the restart, check `binding.addresses` in `GET /health` to see which addresses the daemon bound. [Network binding](/daemon/#network-binding) covers the `SIGNET_BIND` override. Use `team`, not `hybrid`: `hybrid` skips the credential check for anything that reaches the daemon over loopback without forwarding headers, such as an SSH tunnel or port forward. See [Modes](/auth/#modes).
 
 ## 2. Sign in and connect
 
