@@ -33,6 +33,7 @@ export interface NodeTransportOptions
 		Omit<TransportConfig, "baseUrl" | "credentialProvider" | "cookieAuth"> {
 	readonly deliveryPaths?: readonly string[];
 	readonly hookLifecycle?: HookLifecycleMapping;
+	readonly onTranscriptFailure?: (message: string, details: Record<string, unknown>) => void;
 }
 export class NodeTransport extends SignetTransport {
 	readonly outbox: DurableOutbox;
@@ -352,7 +353,7 @@ export class NodeTransport extends SignetTransport {
 		const inline = Reflect.get(body, "transcript");
 		if (typeof file !== "string" && typeof inline !== "string") return;
 		const size = typeof file === "string" ? await attemptAsync(() => stat(file)) : undefined;
-		console.warn("Signet hook transcript delivery failed", {
+		(this.options.onTranscriptFailure ?? console.warn)("Signet hook transcript delivery failed", {
 			route: path,
 			agentId: Reflect.get(body, "agentId"),
 			sessionKey: Reflect.get(body, "sessionKey") ?? Reflect.get(body, "sessionId"),

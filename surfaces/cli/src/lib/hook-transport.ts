@@ -15,6 +15,7 @@ export async function createHookFetch(harness: string): Promise<HookFetch> {
 	const transport = new NodeTransport(target, {
 		headers: { "x-signet-runtime-path": "legacy" },
 		deliveryPaths: ["/api/hooks/stop"],
+		onTranscriptFailure: () => undefined,
 		hookLifecycle: Object.hasOwn(hookLifecycleMappings, harness) ? hookLifecycleMappings[harness] : undefined,
 	});
 	const fetch = async <T>(
