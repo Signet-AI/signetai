@@ -1,94 +1,122 @@
 ---
 title: "Knowledge and ontology API"
-description: "Knowledge navigation, ontology proposal, dreaming, and checkpoint endpoints."
+description: "Knowledge navigation, ontology proposal, reflection, Dreaming, and checkpoint endpoints."
 ---
 
-Knowledge navigation, ontology proposal, dreaming, and checkpoint endpoints.
+Knowledge navigation, ontology proposal, reflection, Dreaming, and checkpoint
+endpoints. For what the graph is, see [Knowledge graph](/knowledge-graph/). For
+the matching CLI, see [`signet knowledge`](/cli/knowledge/#signet-knowledge).
 
 [Back to HTTP API overview](/api/).
 
+## Agent selection
+
+Every route on this page works on one agent's graph. How the agent is chosen
+depends on the route group.
+
+**Read routes** (`GET /api/knowledge/*`, `GET /api/ontology/*`,
+`GET /api/reflections*`, `GET /api/checkpoints*`, and
+`POST /api/knowledge/expand`) use the first of:
+
+1. `agent_id` or `agentId` query parameter
+2. `x-signet-agent-id` header
+3. the agent in a session key of the form `agent:<id>:...`, from the
+   `sessionKey` or `session_key` query parameter or the `x-signet-session-key`
+   header
+4. the credential's scoped agent
+5. the daemon's configured agent (`SIGNET_AGENT_ID`, or `default`)
+
+A credential scoped to one agent that names another gets `403`.
+
+**Ontology, pin, and reflection write routes** use the `agent_id` query
+parameter (ontology routes also accept `agent_id` in the JSON body;
+reflection routes read `agentId` from the query), then the credential's
+scoped agent, then `default`. They do not fall back to `SIGNET_AGENT_ID`
+(BUGREF-b-knowledge-1).
+
+**Dreaming routes** (`/api/dream/*`) read the agent from `agentId` or
+`agent_id` in the JSON body or query, or `x-signet-agent-id`, then the
+credential's scoped agent, then the daemon's configured agent. On the read
+routes and `POST /api/dream/operations`, two different values among those
+sources return `400`.
+
+In a claimed organization, a request without an agent uses the credential's
+bound or default agent. A request that conflicts with the credential's agent
+binding returns `400` or `403`.
+
+`agent_id=all` is accepted by the read routes only outside organization mode
+and requires `admin` permission. In organization mode it returns `403`, except
+on `GET /api/knowledge/constellation`, which handles it separately.
+
 ## Knowledge graph navigation
 
-Signet exposes the structured memory graph as a navigable hierarchy for agents.
-Search discovers unknown paths; navigation inspects known paths without loading
-the full constellation graph.
+The navigation routes read the graph as a hierarchy:
 
 ```text
 Entity -> Aspect -> Group -> ClaimKey -> Attributes
 ```
 
-The house/filesystem analogy is intentional: entities are houses or top-level
-folders, aspects are rooms, groups are dressers, claim keys are drawers, and
-attributes are notes inside those drawers.
+Entities and aspects are addressed by name. Names are matched after
+normalization. Attributes without a `group_key` are listed under the group
+`general`.
 
-Most routes accept optional `agent_id`. Without it, a route uses the
-credential's scoped agent, then `default`. The constellation route falls back
-to the configured daemon agent instead, and the expansion routes resolve the
-agent as described under each one. A credential restricted to one agent
-gets `403` when it requests another; see
-[Agent scope](/knowledge-graph/#agent-scope) for when this check applies.
-
-In a claimed organization, a route without `agent_id` uses the credential's
-bound or default read agent. Organization-agent reads span active agents,
-while an explicit personal-agent view remains isolated.
-
-Organization reads apply the caller's classification audiences before pagination,
-traversal budgets, and counts. A hidden ID has the same 404 response as a missing
-ID. Community membership, cohesion, representative names, and entity mention
-counts are computed from readable rows rather than shared cached totals. Entity
-FTS reads only readable compartment shards and uses corpus-independent name
-ordering for restricted scopes. Project-bound credentials receive no graph rows
-from tables that do not carry a project label.
-
-Constellation and traversal metadata from unscoped background caches is `null` in
-organization mode; it is not a count of hidden work. Local metadata behavior is
-unchanged. Local `shared` and `group` policies do not widen graph or other
-derived tables that lack a visibility field: those rows remain own-agent only.
-Organization all-agent reach still crosses active agents.
-
-Readable rows do not authorize their linked targets. Hidden or missing memory,
-proposal, supersession, version-chain, and source references return `null` or
-are absent. A hidden replacement does not remove the readable original from
-current-claim queries. Structured evidence/proposal references are checked in
-bounded SQL before they are returned. Community IDs are stable keys derived
-from readable member IDs, not global cluster numbers. Scoped history text omits
-storage indexes, and tool-call sequence numbers are relative to readable calls.
-
-Public graph, ontology, Dreaming, reflection, and inspector responses omit
-compartment IDs, SQLite rowids, content hashes, normalized-content columns,
-vector clocks, and idempotency keys. Database samples also omit numeric storage
-IDs and shared revision/index columns. These internals are not public API fields.
+All navigation routes return `404` with `{ "error": ... }` when the named
+entity (or aspect) is not found, and `400` when a required parameter is
+missing.
 
 ### GET /api/knowledge/navigation/entities
 
-List entities with structural counts. Query parameters: `q`, `type`, `limit`,
-`offset`.
+List active entities with structural counts. Same handler as
+[`GET /api/knowledge/entities`](#get-apiknowledgeentities).
+
+| Query | Type | Default | Notes |
+|-------|------|---------|-------|
+| `q` | string | | Substring match on the canonical name |
+| `type` | string | | Exact entity type |
+| `limit` | integer | `50` | 1–200 |
+| `offset` | integer | `0` | Negative values become `0` |
+
+Response: `{ "items": [...], "limit": n, "offset": n }`. Each item has
+`entity`, `aspectCount`, `attributeCount`, `constraintCount`, and
+`dependencyCount`. Pinned entities come first, then by mention count and
+recency.
 
 ### GET /api/knowledge/navigation/entity
 
-Resolve one entity by name.
+Resolve one entity by name. `name` is required.
 
 ```text
 /api/knowledge/navigation/entity?name=Nicholai
 ```
 
+Response: `entity`, `aspectCount`, `attributeCount`, `constraintCount`,
+`dependencyCount`, `structuralDensity`, `incomingDependencyCount`, and
+`outgoingDependencyCount`.
+
 ### GET /api/knowledge/navigation/tree
 
-Return a compact entity outline for agent browsing. The tree includes aspects,
-groups, claim slots, counts, and active previews so agents can decide where to
-drill next without loading the full constellation graph. Query parameters:
-`entity`, `depth`, `max_aspects`, `max_groups`, `max_claims`, and
-`max_total_claims` (default `1000`, maximum `10000`). `max_claims` caps previews
-per group. `max_total_claims` caps claim summaries across the whole tree; previews
-are allocated across groups by claim rank so one large group cannot consume the
-entire budget. Groups with omitted claims return `claimsHasMore: true`.
+Return a compact outline of one entity: aspects, groups, claim slots, counts,
+and a preview of each claim's highest-ranked active value.
 
-This budget limits only claims embedded in the tree. It does not change search
-results or claim-list pages. Use `GET /api/knowledge/navigation/claims` to read
-remaining claims for a group.
+| Query | Type | Default | Bounds |
+|-------|------|---------|--------|
+| `entity` | string | required | |
+| `depth` | integer | `3` | 1–3 |
+| `max_aspects` | integer | `20` | 1–100 |
+| `max_groups` | integer | `20` | 1–100, per aspect |
+| `max_claims` | integer | `50` | 1–200, per group |
+| `max_total_claims` | integer | `1000` | 1–10000, across the tree |
 
-Depth controls how far the outline expands: `1` returns aspects, `2` returns
-aspects and groups, and `3` returns aspects, groups, and claim slots.
+`depth=1` returns aspects, `2` adds groups, and `3` adds claim slots.
+`max_total_claims` is shared across groups by claim rank, so one large group
+cannot use the whole budget. A group whose claims were cut returns
+`claimsHasMore: true`; read the rest with
+[`GET /api/knowledge/navigation/claims`](#get-apiknowledgenavigationclaims).
+
+Response: `{ "entity": ..., "items": [...], "limits": {...} }`. Each item has
+`aspect`, `attributeCount`, `constraintCount`, `groupCount`, `claimCount`, and
+`groups`. Each group has `groupKey`, counts, `latestUpdatedAt`, `claims`, and
+`claimsHasMore`.
 
 ```text
 /api/knowledge/navigation/tree?entity=Nicholai&depth=3
@@ -96,16 +124,17 @@ aspects and groups, and `3` returns aspects, groups, and claim slots.
 
 ### GET /api/knowledge/navigation/aspects
 
-List aspects for an entity.
+List an entity's active aspects with active attribute and constraint counts,
+ordered by weight. `entity` is required.
 
-```text
-/api/knowledge/navigation/aspects?entity=Nicholai
-```
+Response: `{ "entity": ..., "items": [{ "aspect", "attributeCount", "constraintCount" }] }`.
 
 ### GET /api/knowledge/navigation/groups
 
-List groups under an entity aspect. Attributes without `group_key` appear under
-`general` for backward compatibility.
+List groups under one aspect. `entity` and `aspect` are required.
+
+Response: `{ "entity", "aspect", "items": [...] }`. Each item has `groupKey`,
+`attributeCount`, `constraintCount`, `claimCount`, and `latestUpdatedAt`.
 
 ```text
 /api/knowledge/navigation/groups?entity=Nicholai&aspect=food
@@ -113,12 +142,19 @@ List groups under an entity aspect. Attributes without `group_key` appear under
 
 ### GET /api/knowledge/navigation/claims
 
-List claim slots under an entity/aspect/group path. Query parameters: `entity`,
-`aspect`, `group`, `limit`, and `offset`. The default page size is `50`, the
-maximum is `200`, and negative offsets are treated as `0`; larger offsets are
-clamped to JavaScript's maximum safe integer. The response
-includes `limit`, `offset`, and `hasMore`; when `hasMore` is `true`, request the
-next page with `offset` increased by the number of returned items.
+List claim slots under one group. `entity`, `aspect`, and `group` are
+required.
+
+| Query | Type | Default | Bounds |
+|-------|------|---------|--------|
+| `limit` | integer | `50` | 1–200 |
+| `offset` | integer | `0` | Negative values become `0` |
+
+Response: `entity`, `aspect`, `items`, `limit`, `offset`, and `hasMore`. Each
+item has `claimKey`, `groupKey`, `attributeCount`, `constraintCount`,
+`activeCount`, `supersededCount`, `latestUpdatedAt`, and `preview`. When
+`hasMore` is `true`, request the next page with `offset` increased by the
+number of returned items.
 
 ```text
 /api/knowledge/navigation/claims?entity=Nicholai&aspect=food&group=restaurants&limit=50&offset=0
@@ -126,209 +162,268 @@ next page with `offset` increased by the number of returned items.
 
 ### GET /api/knowledge/navigation/attributes
 
-List attributes under an entity/aspect/group/claim path. Defaults to
-`status=active`; pass `status=all` to include superseded history. Query
-parameters: `entity`, `aspect`, `group`, `claim`, `status`, `kind`, `limit`,
-`offset`. `status` accepts `active`, `superseded`, `deleted`, or `all`. `kind`
-accepts `attribute` or `constraint`; any other value, including `claim`, is
-ignored and returns every kind
-([#2359](https://github.com/Signet-AI/signetai/issues/2359)).
+List the values in one claim slot. `entity`, `aspect`, `group`, and `claim`
+are required.
+
+| Query | Type | Default | Notes |
+|-------|------|---------|-------|
+| `status` | string | `active` | `active`, `superseded`, `deleted`, or `all` |
+| `kind` | string | all kinds | `attribute` or `constraint` |
+| `limit` | integer | `50` | 1–200 |
+| `offset` | integer | `0` | |
+
+`kind=claim` and any other unrecognized `kind` are ignored and every kind is
+returned ([#2359](https://github.com/Signet-AI/signetai/issues/2359)). An
+unrecognized `status` falls back to `active`.
+
+Response: `{ "entity", "aspect", "items": [...], "limit", "offset" }`, newest
+first.
 
 ```text
 /api/knowledge/navigation/attributes?entity=Nicholai&aspect=food&group=restaurants&claim=favorite_restaurant
 ```
 
-For the matching CLI commands, see [`signet knowledge`](/cli/knowledge/#signet-knowledge).
-
 ### GET /api/knowledge/constellation
 
-Return the bounded graph overlay used by the dashboard Ontology constellation.
-Query parameters: `agent_id`, `limit`, `max_aspects_per_entity`,
-`max_attributes_per_aspect`, `max_attributes`, `dependency_limit`, and
-`assertion_limit`. When `agent_id` is
-omitted, the daemon uses the credential's scoped agent, then the configured
-daemon agent ID (`SIGNET_AGENT_ID`, or `default`). The read includes the requested agent plus agents whose
-`read_policy` is `shared`, and clamps limits so dashboard navigation cannot
-load the entire knowledge graph into one read response. `agentId` is accepted
-as an alias for `agent_id`.
+Return the bounded graph used by the dashboard Ontology constellation.
 
-`agent_id=all` returns every agent's graph in one view and requires `admin`
-permission outside local mode. The entity limit then applies across all agents,
-and `metadata` still describes the configured daemon agent. Every entity carries
-its owning `agentId`. For local sessions and credentials with `admin`
-permission, the dashboard graph opens on all agents and offers a picker to show
-one agent. Other credentials see their own agent scope without the picker. When
-more than one agent is shown, the graph colors each agent's entities and rings
-their aspects, claims, and evidence in the same color.
+| Query | Default | Bounds |
+|-------|---------|--------|
+| `agent_id` / `agentId` | see [Agent selection](#agent-selection) | `all` for every agent |
+| `limit` | `150` | 1–300 entities |
+| `max_aspects_per_entity` | `6` | 1–25 |
+| `max_attributes_per_aspect` | `4` | 1–250 |
+| `max_attributes` | `10000` | 1–10000, across the response |
+| `dependency_limit` | `500` | 1–2000 |
+| `assertion_limit` | `250` | 1–1000 |
 
-`max_attributes` caps the attributes returned across the whole response
-(default and maximum `10000`), because the per-entity and per-aspect bounds
-alone multiply to millions of rows. The budget is spent breadth-first: every
-aspect receives its highest-ranked attribute before any aspect receives a
-second.
+The read includes the resolved agent and agents whose `read_policy` is
+`shared`. `agent_id=all` requires `admin` permission and returns every agent's
+entities; the entity `limit` then applies across all agents, and
+`metadata.dreaming` describes the daemon's configured agent. Every entity
+carries its `agentId`.
 
-Responses carry an `ETag` computed from the body. A request with a matching
-`If-None-Match` header receives `304 Not Modified` with no body, so a client
-polling an unchanged graph does not download or parse it again. The daemon
-still runs the read to compute the tag.
+`max_attributes` is spent breadth-first: every aspect receives its
+highest-ranked attribute before any aspect receives a second.
+
+Response fields:
+
+| Field | Description |
+|-------|-------------|
+| `entities` | Entities with `aspects`, each with `attributes` |
+| `dependencies` | Links between returned entities |
+| `assertions` | Epistemic assertions about returned entities |
+| `proposals` | Recent ontology proposals |
+| `metadata.dreaming` | `episodicTokensPending`, `episodicBacklogProbe`, `consecutiveFailures`, `lastPassAt`, `lastPassId`, `lastPassMode`, `latestPass` |
+| `metadata.proposals` | `pending`, `appliedRecent`, `failedRecent` |
+| `metadata.truncated` | `entities`, `aspects`, `attributes`, `dependencies`, `assertions`: `true` when that part omits rows that exist |
 
 Entities, aspects, and attributes carry `createdAt` and `updatedAt` as ISO 8601
 UTC timestamps, or `null` when the stored value is missing or unparseable.
 
-`metadata.truncated` reports which bounds omitted rows that exist:
-`entities`, `aspects`, `attributes`, `dependencies`, and `assertions` are each
-`true` when that part of the response is incomplete.
+The route probes the Dreaming episodic backlog, scanning at most 50 waiting
+sources. `metadata.dreaming.episodicTokensPending` is a number only when
+`episodicBacklogProbe.kind` is `exact`; it is `null` for `threshold-reached`
+or `indeterminate`. In organization mode, the Dreaming metadata fields are
+`null` (and `consecutiveFailures` is `0`) unless the caller reads all agents
+and all classifications; `null` is not a count of hidden work.
 
-The dashboard requests 300 entities, matching the server limit, and a budget of
-6,000 attributes. It renders no more than 20,000 nodes at once and labels the
-view as limited when that display cap is reached or when `metadata.truncated`
-reports omitted rows.
-
-The dashboard saves the settled layout in the browser's IndexedDB, keyed by a
-digest of the dashboard scope. Later loads start from the saved positions,
-place new nodes beside their saved neighbors, and continue the simulation from
-its saved heat instead of laying out the graph from scratch.
-
-The route probes the Dreaming episodic backlog using the configured token
-threshold and tokenizes at most 50 entries (with one additional source row as
-a lookahead). The probe considers only sources still waiting for Dreaming, so
-already delivered or reviewed sources do not use up its 50 slots. In `metadata.dreaming`,
-`episodicTokensPending` is an exact number only when
-`episodicBacklogProbe.kind` is `exact`; it is `null` for a threshold result or
-an incomplete scan. The probe exposes its status, not a partial token count.
-The dashboard labels incomplete backlog counts rather than displaying them as
-exact.
-
-Defaults: `limit=150`, `max_aspects_per_entity=6`,
-`max_attributes_per_aspect=4`, and `dependency_limit=500`.
+Responses carry an `ETag`. A request whose `If-None-Match` matches receives
+`304 Not Modified` with no body. The daemon still runs the read to compute
+the tag.
 
 ### GET /api/knowledge/hygiene
 
-Return a report-only graph hygiene scan. Query parameters: `agent_id`, `limit`,
-and `memory_limit`.
+Report-only graph hygiene scan. It does not change graph data.
 
-The response includes suspicious entities, duplicate canonical entity groups,
-attribute rows missing `group_key` or `claim_key`, attributes without source
-memories, and safe mention-link candidates where an existing entity name appears
-in a memory that is not yet linked. This endpoint does not mutate graph data.
+| Query | Default | Bounds |
+|-------|---------|--------|
+| `limit` | `50` | 1–500 |
+| `memory_limit` | `200` | 1–1000 |
 
-MCP exposes the same report as `knowledge_hygiene_report`.
+Response: `agentId`, `suspiciousEntities`, `duplicateEntities`,
+`attributeSummary` (attributes missing `group_key` or `claim_key`, or without
+a source memory), and `safeMentionCandidates` (memories that name an existing
+entity but are not linked to it). MCP exposes the same report as
+`knowledge_hygiene_report`.
 
 ## Entities, stats, and expansion
 
-The entity and stats routes take the same optional `agent_id` as the navigation
-routes. The expansion routes resolve the agent as described under each one.
-
 ### GET /api/knowledge/entities
 
-Same handler as `GET /api/knowledge/navigation/entities`: list active entities
-with structural counts, pinned entities first. Query parameters: `q`, `type`,
-`limit` (default `50`, maximum `200`), and `offset`.
+List active entities with structural counts. Same query parameters and
+response as
+[`GET /api/knowledge/navigation/entities`](#get-apiknowledgenavigationentities).
 
 ### GET /api/knowledge/entities/:id
 
-Return one entity with aspect, attribute, constraint, and dependency counts,
-incoming and outgoing dependency counts, and structural density. Returns `404`
-when the entity is not in the agent scope.
+Return one entity by ID with the same fields as
+[`GET /api/knowledge/navigation/entity`](#get-apiknowledgenavigationentity).
+Returns `404` when the entity is not found for the agent.
 
 ### GET /api/knowledge/entities/:id/aspects
 
-List the entity's aspects with attribute and constraint counts.
+List the entity's active aspects. Response: `{ "items": [{ "aspect",
+"attributeCount", "constraintCount" }] }`.
 
 ### GET /api/knowledge/entities/:id/aspects/:aspectId/attributes
 
-List values under one aspect. Query parameters: `kind` (`attribute`, `claim`,
-or `constraint`), `status` (`active`, `superseded`, or `deleted`), `limit`
-(default `50`, maximum `200`), and `offset`.
+List values under one aspect.
+
+| Query | Default | Notes |
+|-------|---------|-------|
+| `kind` | all | `attribute`, `claim`, or `constraint`; other values are ignored |
+| `status` | all | `active`, `superseded`, or `deleted`; other values are ignored |
+| `limit` | `50` | 1–200 |
+| `offset` | `0` | |
+
+Response: `{ "items": [...], "limit", "offset" }`.
 
 ### GET /api/knowledge/entities/:id/dependencies
 
-List dependencies for an entity. Query parameter: `direction` (`incoming`,
-`outgoing`, or `both`; default `both`).
+List the entity's dependency links. `direction` is `incoming`, `outgoing`, or
+`both` (default `both`; any other value is treated as `both`).
+
+Response: `{ "items": [...] }`. Each item has `id`, `direction`,
+`dependencyType`, `strength`, `aspectId`, `reason`, `sourceEntityId`,
+`sourceEntityName`, `targetEntityId`, `targetEntityName`, `createdAt`, and
+`updatedAt`.
 
 ### GET /api/knowledge/entities/pinned
 
-List pinned entities with their `id`, `name`, and `pinnedAt`.
+List pinned active entities, most recently pinned first. Response: an array
+of `{ "id", "name", "pinnedAt" }`.
 
 ### POST /api/knowledge/entities/:id/pin
 
 Pin an entity. Requires `modify`. The route applies the audited `pin_entity`
-operation, so the change is recorded in `ontology_proposals`; the
-`x-signet-actor` header sets the actor (default `operator`). Returns
-`{ "pinned": true, "pinnedAt": ... }`, or `404` when the entity is not found.
+ontology operation, so the change is recorded as an applied proposal. The
+actor comes from the credential, or the `x-signet-actor` header for
+unauthenticated local requests (default `operator`).
+
+Response: `{ "pinned": true, "pinnedAt": "..." }`. Returns `404` when the
+entity is not found.
 
 ### DELETE /api/knowledge/entities/:id/pin
 
-Unpin an entity. Requires `modify`. Applies `unpin_entity` and returns
-`{ "pinned": false }`, including when the entity is not found.
+Unpin an entity. Requires `modify`. Applies `unpin_entity`. Returns
+`{ "pinned": false }`, also when the entity is not found.
 
 ### GET /api/knowledge/entities/health
 
-Per-entity predictor comparison health: comparison count, win rate, average
-margin, and trend (`improving`, `stable`, or `declining`). Query parameters:
-`since` (timestamp) and `min_comparisons` (default `3`). Returns an empty list
-when the `predictor_comparisons` table does not exist.
+Per-entity predictor comparison health.
+
+| Query | Default | Notes |
+|-------|---------|-------|
+| `since` | | Timestamp lower bound |
+| `min_comparisons` | `3` | Minimum `1` |
+
+Response: an array of `{ "entityId", "entityName", "comparisonCount",
+"winRate", "avgMargin", "trend" }`, where `trend` is `improving`, `stable`, or
+`declining`. Returns an empty array when no predictor comparisons have been
+recorded.
 
 ### GET /api/knowledge/stats
 
-Graph counts and coverage for the agent: entities, aspects, attributes,
-claims, constraints, dependencies, unassigned memories, coverage percent, and
-aspect-weight statistics.
+Graph counts for the agent: `entityCount`, `aspectCount`, `attributeCount`,
+`claimCount`, `constraintCount`, `dependencyCount`, `unassignedMemoryCount`,
+`coveragePercent`, `feedbackUpdatedAspectCount`, `averageAspectWeight`,
+`maxWeightAspectCount`, and `minWeightAspectCount`.
 
 ### GET /api/knowledge/communities
 
-List rows from `entity_communities` for the agent, largest first, with `id`,
-`name`, `cohesion`, `member_count`, and timestamps. The response is
-`{ "items": [...], "count": n }`.
+List entity communities for the agent, largest first. Response:
+`{ "items": [...], "count": n }`. Each item has `id`, `name`, `cohesion`,
+`member_count`, `created_at`, and `updated_at`.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/knowledge/traversal/status` | Traversal status. |
 
 ### POST /api/knowledge/expand
 
-Expand one entity with its constraints, aspects and values, dependencies, and
-related memories. Requires `recall`. The agent comes from the credential's
-scope, or `default`; this route does not read `agent_id`.
+Expand one entity into its constraints, aspects and values, dependencies, and
+related memories. Requires `recall`. The agent is chosen as for read routes
+(see [Agent selection](#agent-selection)); the body has no agent field.
 
-Body parameters: `entity` (required), `aspect` (optional aspect-name filter),
-and `maxTokens` (default `2000`, maximum `10000`).
+| Body field | Type | Default | Notes |
+|------------|------|---------|-------|
+| `entity` | string | required | Entity name |
+| `aspect` | string | | Aspect-name filter |
+| `maxTokens` | number | `2000` | Maximum `10000` |
 
-Traversal and hydration run on the database-owner boundary. A graph traversal
-timeout or failure returns the available result with `partial: true` and a
-`degradation` marker. An owner failure before focal resolution, or an owner
-read error while expanding the result, returns `503` with
-`code: "knowledge_graph_unavailable"`. When the exact name does not resolve,
-the route falls back to matching the name's words and adds pinned entities, so
-an unknown name can still expand a pinned entity; it returns `404` only when
-no focal entity is found.
+When the exact name does not resolve, the route matches the name's words and
+includes pinned entities, then expands the first match (pinned entities come
+first). It returns `404` only when no entity is found.
+
+Response: `entity` (`id`, `name`, `type`, `description`), `constraints`,
+`aspects` (each with `attributes`), `dependencies`, `memoryCount`, and
+`memories`. When graph traversal times out or fails, the response still
+returns what it has, with `partial: true` and `degradation` set to
+`graph_traversal_timeout` or `graph_traversal_failed`.
+
+| Status | When |
+|--------|------|
+| `400` | `entity` is missing or empty |
+| `404` | No entity matched; the body has `entity: null` and empty lists |
+| `503` | The graph could not be read; `code: "knowledge_graph_unavailable"` |
 
 ### POST /api/knowledge/expand/session
 
-Find session summaries that mention an entity. Requires `recall`. Body
-parameters: `entityName` (required), `agentId`, `sessionId`, `timeRange`
-(`last_week`, `last_month`, or a timestamp), and `maxResults` (default `10`,
-maximum `50`). The agent comes from `agentId` in the body or the
-`x-signet-agent-id` header; otherwise from a session key of the form
-`agent:<id>:...` in `sessionId` or `x-signet-session-key`; otherwise the
-configured daemon agent. A credential scoped to a different agent gets `403`,
-so a scoped caller should pass its agent explicitly. Project-scoped credentials only see their project's summaries.
-Summary content is returned with credentials redacted.
+Find session summaries that mention an entity, newest first. Requires
+`recall`.
+
+| Body field | Type | Default | Notes |
+|------------|------|---------|-------|
+| `entityName` | string | required | |
+| `agentId` | string | | Or the `x-signet-agent-id` header |
+| `sessionId` | string | | Restricts results to one session |
+| `timeRange` | string | | `last_week`, `last_month`, or a timestamp lower bound |
+| `maxResults` | number | `10` | 1–50 |
+
+The agent comes from `agentId` (or `x-signet-agent-id`), the `agent_id` query
+parameter, or the agent in a session key of the form `agent:<id>:...` from
+`sessionId` (or `x-signet-session-key`); different values among these return
+`400`. Outside organization mode, a request with none of them uses the
+daemon's configured agent, not the credential's scoped agent, so a credential
+scoped to another agent gets `403` unless it names its agent.
+
+Response: `{ "entityName", "summaries": [...], "total": n }`. Each summary has
+`id`, `sessionKey`, `harness`, `earliestAt`, `latestAt`, and `content`. An
+unknown entity returns `200` with empty `summaries`.
 
 ### POST /api/graph/impact
 
-Walk dependencies from one entity to show what it affects. Requires `recall`.
-Body parameters: `entityId` (required), `agentId`, `direction` (`downstream`
-or `upstream`; default `downstream`), and `maxDepth` (default `3`, maximum
-`10`). The response groups entities by depth.
+Walk dependency links from one entity to show what it affects. Requires
+`recall`.
+
+| Body field | Type | Default | Notes |
+|------------|------|---------|-------|
+| `entityId` | string | required | |
+| `agentId` | string | | Or the `agent_id` query parameter or `x-signet-agent-id` |
+| `direction` | string | `downstream` | `downstream` or `upstream` |
+| `maxDepth` | number | `3` | 1–10 |
+
+The walk stops after 200 ms and returns the layers found so far.
+
+Response: `{ "entityId", "entityName", "direction", "impact": [...] }`. Each
+layer has `depth`, `label` (`WILL BREAK` at depth 1, `LIKELY AFFECTED` at 2,
+`MAY NEED TESTING` at 3 and deeper), and `entities` (`id`, `name`, `type`).
+An unknown entity returns `200` with an empty `impact`.
 
 ## Entity aliases
 
-Entity aliases are reviewed ontology metadata used by prompt-submit entity
-detection and navigation tooling. They do not create duplicate entities. Active
-aliases are matched as exact normalized phrases and resolve back to the
-canonical entity current view.
+Entity aliases are reviewed alternate names. Prompt-submit entity detection
+matches active aliases as exact normalized phrases and resolves them to the
+canonical entity. Aliases do not create entities. Reads require `recall`;
+writes require `modify`.
 
 ### GET /api/ontology/entities/:id/aliases
 
-List aliases for an entity id. Query parameters: `agent_id` and `status`.
-`status` may be `active`, `archived`, or `all`; it defaults to `active`.
+List aliases for an entity ID. `status` is `active` (default), `archived`, or
+`all`; any other value returns `400`.
+
+Response: `{ "items": [...] }`, ordered by status and alias.
 
 ```text
 /api/ontology/entities/entity_signet/aliases?agent_id=ant&status=all
@@ -336,9 +431,14 @@ List aliases for an entity id. Query parameters: `agent_id` and `status`.
 
 ### POST /api/ontology/entities/:id/aliases
 
-Create an active alias for an entity id. Body parameters: `alias`,
-`confidence`, and `source`. `confidence` is clamped to `0..1` and defaults to
-`1.0`.
+Create an active alias through the audited `create_entity_alias` operation.
+
+| Body field | Type | Default | Notes |
+|------------|------|---------|-------|
+| `alias` | string | required | |
+| `confidence` | number | `1.0` | Clamped to 0–1 |
+| `source` | string | `null` | |
+| `created_by` | string | `operator` | Actor for unauthenticated local requests |
 
 ```json
 {
@@ -348,10 +448,15 @@ Create an active alias for an entity id. Body parameters: `alias`,
 }
 ```
 
+Returns `201` with `{ "item": {...} }`. Returns `400` when `alias` is missing,
+`404` when the entity is not found, and `409` when the alias already exists.
+
 ### DELETE /api/ontology/entities/:id/aliases/:aliasId
 
-Archive an alias. Archived aliases are retained for inspection but are ignored
-by prompt-submit entity matching.
+Archive an alias through the audited `archive_entity_alias` operation.
+Archived aliases remain readable with `status=archived` or `status=all` and
+are not used for entity detection. Returns `{ "item": {...} }`, or `404` when
+the alias is not found.
 
 CLI equivalents:
 
@@ -361,25 +466,37 @@ signet ontology entity alias add entity_signet SignetAI --confidence 0.95 --sour
 signet ontology entity alias archive entity_signet alias_123
 ```
 
-
 ## Ontology proposal loop
 
-Ontology maintenance writes reviewable proposals before mutating semantic graph
-state. Read routes require `recall`; mutation routes require `modify`. All
-routes accept optional `agent_id`.
+Ontology maintenance writes reviewable proposals before it changes semantic
+graph state. `GET` routes under `/api/ontology/proposals`,
+`/api/ontology/claims`, `/api/ontology/links`, `/api/ontology/assertions`, and
+`/api/ontology/contradictions` require `recall`. Every other route in this
+section requires `modify`.
+
+Proposal `status` is `pending`, `applied`, `rejected`, or `failed`. Errors
+return `{ "error": "..." }` with `400` (invalid input), `403` (agent or scope
+conflict), `404` (not found), or `409` (state conflict, such as a proposal
+that is no longer pending).
 
 ### GET /api/ontology/proposals
 
-List proposal records. Query parameters: `status`, `operation`, `limit`,
-`offset`.
+List proposals, most recently updated first.
+
+| Query | Default | Notes |
+|-------|---------|-------|
+| `status` | all | A proposal status; any other value returns `400` |
+| `operation` | | Exact operation name |
+| `limit` | `50` | 1–200 |
+| `offset` | `0` | 0–10000 |
+
+Response: `{ "items": [...], "limit", "offset" }`.
 
 ### GET /api/ontology/proposals/:id
 
-Return one ontology proposal by id, scoped to the resolved `agent_id`. Returns
-`404` when the proposal does not exist in that agent scope. Use this before
-apply/reject flows when an operator needs to inspect the exact operation,
-payload, rationale, risk, status, source provenance, and evidence that will be
-promoted or rejected.
+Return one proposal: operation, payload, rationale, confidence, risk, status,
+source provenance, and evidence. Returns `404` when it is not found for the
+agent.
 
 ```text
 /api/ontology/proposals/prop_123?agent_id=ant
@@ -387,62 +504,193 @@ promoted or rejected.
 
 ### GET /api/ontology/proposals/conflicts
 
-List pending `add_claim_value` proposal conflicts grouped by claim slot. Query
-parameters: `agent_id` and `limit`. Each conflict group includes the entity,
-aspect, group, claim key, competing values, and proposal ids so operators can
-review contradictory pending proposals before consolidation or apply.
+List pending `add_claim_value` proposals that compete for the same claim
+slot. `limit` defaults to `500` (1–1000). Each conflict group names the
+entity, aspect, group, claim key, competing values, and proposal IDs.
 
 ```text
 /api/ontology/proposals/conflicts?agent_id=ant&limit=100
 ```
 
-### GET /api/ontology/contradictions
-
-List persisted contradiction observations between competing applied claim
-values. The route is recall-authorized and always scoped to the resolved
-`agent_id`. It defaults to `status=active`; pass `status=resolved` or
-`status=all` to inspect resolved history. Optional filters are `entity`,
-`entity_id`, `aspect_id`, `group`, `claim`, `source_id`, `limit`, and `offset`.
-The response contains both claim ids and content, each side's confidence,
-scope/visibility, source provenance, evidence references, detector, and
-resolution metadata.
-
-```text
-/api/ontology/contradictions?agent_id=ant&entity=Signet&status=all
-```
-
-The initial persisted detector is deterministic and lexical only. An active
-row means both claim rows are still active in the same slot and continue to
-match the guard; it is not a third truth value and does not choose between
-sources. Source removal retains the contradiction snapshot and marks it
-resolved so callers can answer that evidence conflicted without reading a
-deleted claim row.
-
-### GET /api/ontology/contradictions/:id
-
-Read one contradiction observation by id in the resolved agent scope. Returns
-`404` when the id belongs to another agent or does not exist.
-
-CLI equivalent:
-
-```bash
-signet ontology contradictions --agent ant --status all
-signet ontology contradictions --entity Signet --group architecture --claim current_value
-```
-
 ### GET /api/ontology/proposals/:id/evidence
 
 Resolve a proposal's evidence references against session transcripts and
-indexed memory artifacts. The endpoint never reads arbitrary filesystem paths.
+indexed memory artifacts.
+
+### POST /api/ontology/proposals
+
+Create one pending proposal. Returns `201` with the proposal.
+
+| Body field | Type | Notes |
+|------------|------|-------|
+| `operation` | string | Required |
+| `payload` | object | Required, non-empty |
+| `confidence` | number | |
+| `rationale` | string | |
+| `evidence` | array | |
+| `risk` | string | |
+| `source_kind`, `source_id`, `source_path`, `source_root` | string | Source provenance |
+| `created_by` | string | Actor for unauthenticated local requests (default `operator`) |
+
+### POST /api/ontology/proposals/batch
+
+Create up to 500 pending proposals in one transaction. Body: `proposals` (an
+array of objects shaped like the single-proposal body) plus top-level source
+fields and `created_by`, which each proposal may override. Returns `201` with
+`{ "items": [...], "count": n }`. An empty array returns `400`.
+
+### POST /api/ontology/proposals/:id/apply
+
+Apply one pending proposal through its operation handler. Optional body
+field: `actor`. Returns `404` when the proposal is not found and `409` when
+it is not pending.
+
+### POST /api/ontology/proposals/:id/reject
+
+Reject one pending proposal without changing graph state. Optional body
+fields: `actor` and `reason`. Returns the updated proposal; `404` when not
+found, `409` when not pending.
+
+### POST /api/ontology/proposals/repair/duplicates
+
+Find duplicate same-agent entities and optionally write `merge_entities`
+proposals.
+
+| Body field | Type | Default | Notes |
+|------------|------|---------|-------|
+| `limit` | number | `25` | 1–100 |
+| `write_proposals` | boolean | `false` | Write proposals for candidates that are not blocked |
+| `created_by` | string | `operator` | |
+
+Response: `items` (candidates), `proposals`, `count`, `writtenCount`,
+`skippedCount`, and `dryRun`.
+
+### POST /api/ontology/proposals/repair/merge-plan
+
+Plan a merge of source entities into a target entity.
+
+| Body field | Type | Notes |
+|------------|------|-------|
+| `target_entity` or `target_entity_id` | string | Target by name or ID (`target`, `target_id` also accepted) |
+| `source_entities` or `source_entity_ids` | string[] | Sources by name or ID (`sources`, `source_ids` also accepted) |
+| `force` | boolean | Allow pinned sources and type mismatches |
+| `write_proposal` | boolean | Write a pending proposal |
+| `created_by`, `rationale` (or `reason`), `evidence` | | |
+
+Response: `operation` (`merge_entities`), `target`, `sources`, `payload`,
+`impact`, `warnings`, `blocked`, `confidence`, `rationale`, `evidence`, `risk`
+(`low`, `review_required`, or `blocked`), `dryRun`, and `proposal` when one
+was written. A pinned source or a source whose type differs from the target's
+adds a warning and blocks the plan unless `force` is true. The route writes a
+proposal only when `write_proposal` is true and the plan is not blocked;
+otherwise `dryRun` is `true`.
+
+### POST /api/ontology/extract
+
+Extract candidate ontology proposals and source-attributed assertions from one
+episodic source. Dry run by default.
+
+| Body field | Type | Default | Notes |
+|------------|------|---------|-------|
+| `from` | string | required | `memory:<id>`, `transcript:<id>` (or `session:`), `summary:<id>`, `artifact:<source_path>` (or `source:`); a bare value is tried as each kind |
+| `write_proposals` | boolean | `false` | Save the proposals as pending |
+| `write_assertions` | boolean | `false` | `true` returns `400` |
+| `limit` | number | `100` | 1–500 |
+| `use_provider` | boolean | `false` | Use the `memory_extraction` inference workload |
+| `provider_timeout_ms` | number | `90000` | 1000–600000 |
+| `provider_max_tokens` | number | `4096` | 1–16000 |
+| `created_by` | string | `ontology-extract` | |
+
+The source is read in the caller's agent scope before any provider call;
+`404` when it is not found. Extraction never applies claims; saved proposals
+wait for an explicit apply. Each proposal cites the source. When
+`use_provider` is true but the provider returns no valid proposals, or no
+provider is configured, the route falls back to deterministic extraction and
+adds a warning.
+
+Response: `source`, `proposals`, `items` (written proposals), `assertions`,
+`assertionItems` (always empty), `count`, `writtenCount`, `assertionCount`,
+`writtenAssertionCount`, `dryRun`, `extractionMode` (`mechanical`,
+`provider`, or `mixed`), `providerName`, `questions`, and `warnings`.
+`questions` lists open questions from the provider or the source; they are
+not stored.
+
+### POST /api/ontology/consolidate
+
+Consolidate proposals into higher-confidence pending proposals with the
+`memory_extraction` inference workload. It never changes graph state; with
+`write_proposals: true` it writes pending proposals only.
+
+| Body field | Type | Default | Notes |
+|------------|------|---------|-------|
+| `status` | string | `pending` | Which proposals to read; invalid values return `400` |
+| `limit` | number | `50` | 1–200 |
+| `use_provider` | boolean | `false` | Without it, the route returns a warning and no drafts |
+| `write_proposals` | boolean | `false` | |
+| `provider_timeout_ms` | number | `120000` | 1000–600000 |
+| `provider_max_tokens` | number | `4096` | 1–16000 |
+| `created_by` | string | `ontology-consolidate` | |
+
+### POST /api/ontology/operations/apply
+
+Run one ontology operation.
+
+| Body field | Type | Notes |
+|------------|------|-------|
+| `operation` | string | Required |
+| `payload` | object | Required, non-empty |
+| `actor` | string | Actor for unauthenticated local requests (default `operator`; `x-signet-actor` header also accepted) |
+| `reason` (or `rationale`), `evidence`, `confidence`, `risk` | | Recorded on the proposal |
+| `source_kind`, `source_id`, `source_path`, `source_root` | string | Source provenance |
+| `dry_run` | boolean | Apply inside a transaction, return the result, and roll back |
+| `propose` | boolean | Write a pending proposal instead of applying |
+
+`dry_run` and `propose` together return `400`. Otherwise the operation is
+applied and recorded as an applied proposal. Response: `{ "proposal",
+"result", "dryRun", "proposed" }`. Operation semantics, `force`, and write caps
+are in the [Knowledge graph reference](/knowledge-graph/#ontology-operations).
+
+### POST /api/ontology/operations/batch
+
+Run up to 500 operations. Body: `operations` (or `items`), each with
+`operation`, `payload`, and optional `reason`, `evidence`, `confidence`,
+`risk`, and source fields; plus top-level `actor`, source fields (used when an
+operation omits them), `dry_run`, and `propose`.
+
+An applied batch runs in one transaction; any failure rolls back the whole
+batch and returns the error. A dry-run batch reports per-operation failures
+in `errors` (`index`, `line`, `operation`, `error`, `status`) and rolls back.
+Response: `{ "items", "count", "dryRun", "proposed" }`, plus `errors` on a
+dry run with failures. An empty batch returns `400`.
+
+### GET /api/ontology/claims/versions
+
+List every version of one claim slot. `entity`, `aspect`, `group`, and
+`claim` are required; `kind` is optional (`attribute`, `claim`, or
+`constraint`; other values return `400`).
+
+### GET /api/ontology/claims/version
+
+Return one version of a claim slot. Same parameters as
+[`GET /api/ontology/claims/versions`](#get-apiontologyclaimsversions), plus a
+required positive integer `version`. Returns `404` when that version does not
+exist.
 
 ### GET /api/ontology/claims/evidence
 
-Resolve evidence for already-applied claim values from stored attribute
-provenance. Applied rows include the applying proposal id and copied proposal
-evidence when the value was promoted through the proposal loop, so this endpoint
-returns exact proposal lineage before broader source fallback evidence. Query
-parameters: `entity`, `aspect`, `group`, `claim`, `status`, `kind`, `limit`,
-`offset`.
+Resolve evidence for applied claim values from stored provenance. Values
+applied through a proposal return that proposal's ID and copied evidence
+before broader source evidence.
+
+| Query | Default | Notes |
+|-------|---------|-------|
+| `entity`, `aspect`, `group`, `claim` | required | |
+| `kind` | | `attribute`, `claim`, or `constraint` |
+| `status` | | `active`, `superseded`, `deleted`, or `all` |
+| `limit` | `20` | 1–200 |
+| `offset` | `0` | 0–10000 |
+
+Invalid `kind` or `status` returns `400`.
 
 ```text
 /api/ontology/claims/evidence?entity=Signet&aspect=architecture&group=ontology&claim=proposal_loop
@@ -450,40 +698,39 @@ parameters: `entity`, `aspect`, `group`, `claim`, `status`, `kind`, `limit`,
 
 ### GET /api/ontology/claims/explain
 
-Return one bounded, authorized claim trace over the existing ontology
-versions, linked epistemic assertions, proposal evidence, episodic sources,
-and `derived_memory_sources` reverse lineage. This endpoint is read-only and
-does not create a second provenance store or widen cross-agent recall.
+Return one bounded, read-only trace of a claim: its versions, linked
+epistemic assertions, proposal evidence, episodic sources, and the derived
+memories that depend on it.
 
-Required query parameters are `entity`, `aspect`, `group`, and `claim`.
-Optional parameters are `kind` (`attribute`, `claim`, or `constraint`),
-`version_limit` (1–50, default 20), `premise_limit` (1–100, default 50),
-`reverse_limit` (1–100, default 50), `max_depth` (0–3, default 3),
-`agent_id`, and `session_key`.
+| Query | Default | Bounds |
+|-------|---------|--------|
+| `entity`, `aspect`, `group`, `claim` | required | |
+| `kind` | | `attribute`, `claim`, or `constraint` |
+| `version_limit` | `20` | 1–50 |
+| `premise_limit` | `50` | 1–100 |
+| `reverse_limit` | `50` | 1–100 |
+| `max_depth` | `3` | 0–3 |
+| `session_key` | | Or `x-signet-session-key`; must name an existing session for the agent |
 
-The resolved agent follows the normal scoped-agent/recall permission path.
-Project-scoped tokens can only inspect linked claim memories, premises, and
-reverse dependents in their project. A supplied session key may also be sent
-as `x-signet-session-key`; conflicting values are rejected, and remote calls
-must bind the session to the resolved agent.
+A `session_key` that differs from the `x-signet-session-key` header returns
+`400`; one the caller may not use returns `403`.
 
-Premises must resolve to an existing same-agent canonical episodic source
-(`memory`, `artifact`, `transcript`, or `summary`). When a premise includes an
-exact `quote`, the quote must occur in the immutable source content. Fabricated
-or mismatched references return `409`; cross-agent, cross-project, or
-cross-session references return `403`. Session-scoped traces fail closed when
-the source session cannot be proven. Deleted, superseded, stale, and
-incomplete source records are reported as invalidated or unverified and are
-never returned as verified evidence.
+Each premise must resolve to a canonical episodic source (`memory`,
+`artifact`, `transcript`, or `summary`) of the same agent. When a premise
+includes a `quote`, the quote must occur in the source content.
 
-The response includes `current`, `versions`, `competing`, `assertions`,
-`premises`, `reverse`, `authorization`, `integrity`, `traversal`, and
-`latencyMs`. `versions`, `premises`, and `reverse` each expose their bounded
-items and truncation state. `integrity.status` is `verified`, `unverified`, or
-`invalidated` so consumers cannot silently treat an old explanation as current
-truth.
+| Status | When |
+|--------|------|
+| `403` | A premise is outside the caller's agent, project, or session |
+| `404` | The claim path is not found or has no versions |
+| `409` | A premise has no canonical `source_ref`, its source is missing, or its quote does not match |
 
-CLI and MCP equivalents:
+Response: `current`, `versions`, `competing`, `assertions`, `premises`,
+`reverse`, `authorization`, `integrity`, `traversal`, and `latencyMs`.
+`versions`, `premises`, and `reverse` include their items and whether they
+were truncated. `integrity.status` is `verified`, `unverified`, or
+`invalidated`; deleted, superseded, stale, or incomplete sources are reported
+as invalidated or unverified, not verified.
 
 ```bash
 signet ontology explain-claim Signet architecture ontology proposal_loop
@@ -494,26 +741,59 @@ MCP clients call `signet_explain_claim` with the same selectors and bounds.
 
 ### GET /api/ontology/links/:id/evidence
 
-Resolve evidence for an already-applied ontology link from stored dependency
-provenance. Links applied through proposals include the applying proposal id and
-copied proposal evidence before broader source fallback evidence.
+Resolve evidence for an applied ontology link from stored provenance. Links
+applied through a proposal return that proposal's ID and copied evidence
+before broader source evidence.
+
+### GET /api/ontology/contradictions
+
+List contradiction observations between competing applied claim values.
+
+| Query | Default | Notes |
+|-------|---------|-------|
+| `status` | `active` | `active`, `resolved`, or `all`; other values return `400` |
+| `entity`, `entity_id`, `aspect_id`, `group`, `claim`, `source_id` | | Filters |
+| `limit` | `50` | 1–200 |
+| `offset` | `0` | 0–10000 |
+
+Each observation has both claim IDs and their content, each side's
+confidence, scope and visibility, source provenance, evidence references, the
+detector, and resolution metadata.
+
+The detector is deterministic and lexical. An `active` observation means both
+claims are still active in the same slot; it does not choose between them.
+When a source is removed, the observation keeps its snapshot and becomes
+`resolved`.
+
+```text
+/api/ontology/contradictions?agent_id=ant&entity=Signet&status=all
+```
+
+### GET /api/ontology/contradictions/:id
+
+Read one contradiction observation. Returns `404` when it is not found for
+the agent.
+
+```bash
+signet ontology contradictions --agent ant --status all
+signet ontology contradictions --entity Signet --group architecture --claim current_value
+```
 
 ### GET /api/ontology/assertions
 
-List source-attributed epistemic assertions. Assertions record who claimed,
-believed, observed, decided, preferred, denied, or questioned something about an
-entity without promoting that statement into current ontology truth. Query
-parameters: `agent_id`, `observer_id`, `entity`, `entity_id`, `predicate`,
-`status`, `speaker`, `source_kind`, `source_id`, `query`, `limit`, and `offset`.
+List source-attributed epistemic assertions: who claimed, believed, observed,
+decided, preferred, denied, or questioned something about an entity, without
+making it current ontology truth.
 
-`observer_id` is the explicit observer-scoped projection for directional reads.
-In the current agent-only model it must match the authorized `agent_id`; arbitrary
-peer observer identities are rejected. Omitting it preserves the existing
-agent-scoped query behavior.
-
-Valid predicates are `claims`, `believes`, `observed`, `decided`, `prefers`,
-`denies`, and `questions`. Valid statuses are `active`, `archived`,
-`superseded`, and `all` for list reads.
+| Query | Default | Notes |
+|-------|---------|-------|
+| `observer_id` | | Must equal the resolved agent; any other value returns `403` |
+| `entity`, `entity_id` | | Subject filter |
+| `predicate` | | `claims`, `believes`, `observed`, `decided`, `prefers`, `denies`, or `questions`; other values return `400` |
+| `status` | `active` | `active`, `archived`, `superseded`, or `all`; other values return `400` |
+| `speaker`, `source_kind`, `source_id`, `query` | | Filters |
+| `limit` | `50` | 1–200 |
+| `offset` | `0` | 0–10000 |
 
 ```text
 /api/ontology/assertions?entity=Signet&observer_id=ant&predicate=believes&speaker=Nicholai
@@ -521,9 +801,8 @@ Valid predicates are `claims`, `believes`, `observed`, `decided`, `prefers`,
 
 ### GET /api/ontology/assertions/:id
 
-Return one epistemic assertion by id, scoped to the resolved `agent_id`.
-The optional `observer_id` query parameter must match that authorized agent
-scope. Returns `404` when the assertion does not exist in that agent scope.
+Return one assertion. `observer_id`, if given, must equal the resolved agent
+(`403` otherwise). Returns `404` when it is not found for the agent.
 
 ```text
 /api/ontology/assertions/assertion_123?agent_id=ant&observer_id=ant
@@ -531,380 +810,178 @@ scope. Returns `404` when the assertion does not exist in that agent scope.
 
 ### POST /api/ontology/assertions
 
-Create a source-attributed epistemic assertion. Body parameters: `agent_id`,
-`observer_id`, `entity` or `entity_id`, `predicate`, `content`, `speaker`,
-`asserted_at`, `confidence`, `evidence`, `source_kind`, `source_id`,
-`source_path`, `source_root`, `claim_attribute_id`, and `created_by`.
+Create an assertion. Returns `201` with the assertion.
 
-`observer_id` is optional and must match the authorized `agent_id`. It records
-the same agent-only observer projection returned by assertion queries; it does
-not authorize writing on behalf of another agent.
+| Body field | Type | Notes |
+|------------|------|-------|
+| `entity` or `entity_id` | string | Required subject |
+| `predicate` | string | Required; one of the predicates above |
+| `content` | string | Required |
+| `observer_id` | string | Must equal the resolved agent |
+| `speaker`, `asserted_at`, `confidence` | | |
+| `evidence` | array | Required unless source fields are given |
+| `source_kind`, `source_id`, `source_path`, `source_root` | string | Source provenance |
+| `claim_attribute_id` | string | Link to an active applied claim of the same subject |
+| `created_by` | string | Default `operator` |
 
-Every assertion must include either structured `evidence` or source provenance
-fields. If `claim_attribute_id` is supplied, the referenced applied claim value
-must be active and belong to the same agent and subject entity.
+Returns `400` when evidence and source provenance are both missing, `404`
+when the entity or claim attribute is not found, and `409` when the claim
+attribute belongs to a different entity.
 
 ### POST /api/ontology/assertions/:id/link-claim
 
-Link an existing assertion to an applied claim attribute. Body parameters:
-`agent_id` and `attribute_id`. The daemon rejects cross-agent and cross-entity
-links, and it only accepts active claim attribute rows.
+Link an assertion to an active applied claim attribute of the same agent and
+subject entity. Body: `attribute_id` (required).
 
 ### POST /api/ontology/assertions/:id/archive
 
-Archive an assertion without deleting evidence. Body parameters: `agent_id`,
-`actor`, and `reason`.
+Archive an assertion; evidence is kept. Body: `actor` and `reason`, both
+optional.
 
 ### POST /api/ontology/assertions/:id/supersede
 
-Create a replacement assertion and mark the old assertion `superseded`. Body
-parameters match assertion creation plus `agent_id`. Omitting `predicate`
-preserves the old assertion predicate; pass a predicate only when the epistemic
-meaning is intentionally changing. Omitting source fields inherits source
-provenance from the old assertion, but replacement content is still required.
-Supersede keeps the old subject entity; use a new assertion when the subject
-entity changes.
+Create a replacement assertion and mark the old one `superseded`. Body fields
+match assertion creation. `content` is required. Omitting `predicate` keeps
+the old predicate. Omitting source fields inherits the old assertion's
+provenance. Changing the subject entity returns `409`; create a new assertion
+instead.
 
 For the matching CLI commands, see [ontology assertions](/cli/knowledge/#assertions).
 
-### POST /api/ontology/extract
+## Reflections
 
-Extract candidate ontology proposals and source-attributed assertions from an
-agent-scoped transcript or memory artifact. Body parameters: `from`, `agent_id`,
-`write_proposals`, `write_assertions`, `created_by`, `limit`, `use_provider`,
-`provider_timeout_ms`, and `provider_max_tokens`. `from` accepts refs such as
-`transcript:<id>`, `artifact:<source_path>`, or `source:<source_path>`.
+Daily-brief reflections: a generated summary, patterns, and one question per
+reflection that the user can answer. Reads require `recall`; generation
+requires `admin`; answering requires `modify`.
 
-The route dry-runs by default. `write_proposals` saves pending proposals for a
-person to apply explicitly; extraction never applies claims or writes assertions.
-`write_assertions: true` is rejected. Sources are resolved under the caller's
-read scope before any provider call. Proposals and applied claims retain their
-source citations and inherit the source labels, including later reclassification.
-When `use_provider` is true, the route uses the configured
-`memory_extraction` inference workload and falls back to deterministic
-extraction if no valid provider proposals are returned. Provider-returned
-`questions` are surfaced in the response for review; this route does not persist
-first-class question objects yet.
+Each reflection has `id`, `date`, `summary`, `patterns`, `question`,
+`answer`, `answerMemoryId`, `createdAt`, and `answeredAt`.
 
-### POST /api/ontology/consolidate
+### GET /api/reflections/today
 
-Consolidate pending ontology proposals into higher-confidence pending proposals.
-Body parameters: `agent_id`, `status`, `limit`, `write_proposals`, `created_by`,
-`use_provider`, `provider_timeout_ms`, and `provider_max_tokens`. The route
-dry-runs by default. Provider-backed consolidation uses the configured
-`memory_extraction` inference workload and never mutates ontology state directly;
-it writes only pending proposals when `write_proposals` is true. Only proposals
-readable by the caller contribute to counts or provider inputs; consolidated
-proposals retain the supporting evidence and its labels.
+Return today's reflections. "Today" is computed in
+`pipelineV2.reflections.timezone`. `limit` defaults to `30` (maximum `100`).
 
-### POST /api/ontology/proposals
+Response: `{ "reflection": {...} | null, "reflections": [...] }`, where
+`reflection` is the first item.
 
-Create one pending ontology proposal.
+### GET /api/reflections
 
-### POST /api/ontology/proposals/batch
+List reflections. `limit` defaults to `30` (maximum `100`). Response:
+`{ "reflections": [...] }`.
 
-Create multiple pending proposals atomically.
+### POST /api/reflections/generate
 
-### POST /api/ontology/proposals/:id/apply
+Generate daily-brief questions now. Query parameter `count` defaults to
+`pipelineV2.reflections.count` and is capped at `6`.
 
-Apply one pending proposal through its explicit operation handler.
+Response: `{ "reflection", "reflections", "generated" }`. When there is no
+source material or no new non-duplicate question, the response is
+`{ "reflections": [], "generated": 0, "message": "..." }`.
 
-### POST /api/ontology/proposals/:id/reject
+| Status | When |
+|--------|------|
+| `400` | Reflections are disabled in the pipeline config |
+| `409` | No inference provider is set up; `reason: "inference_not_configured"` |
+| `500` | Generation failed |
+| `503` | Inference is still starting; `reason: "inference_starting"`, `Retry-After: 5` |
 
-Reject one pending proposal without mutating graph state.
+### POST /api/reflections/:id/answer
 
-### POST /api/ontology/proposals/repair/duplicates
+Answer a reflection. The answer is saved as a memory. Body: `answer`
+(required, non-empty, at most 10,000 characters after trimming).
 
-Detect duplicate same-agent entities and optionally write merge proposals.
+Response: `{ "success": true, "memoryId": "..." }`.
 
-### POST /api/ontology/proposals/repair/merge-plan
-
-Plan a merge of source entities into a target entity. Requires `modify`. Body
-parameters: `target_entity` or `target_entity_id`, `source_entities` or
-`source_entity_ids`, `force`, `write_proposal`, `created_by`, `rationale`, and
-`evidence`. The response lists the target, sources, impact counts, warnings,
-risk, and the `merge_entities` payload. Pinned sources or a type mismatch
-block the plan unless `force` is true. The route writes a pending proposal only
-when `write_proposal` is true and the plan is not blocked; otherwise it returns
-`dryRun: true`.
-
-### POST /api/ontology/operations/apply
-
-Run one ontology operation. Requires `modify`. Body parameters: `operation`,
-`payload` (required, non-empty), `agent_id`, `actor` (or the `x-signet-actor`
-header; default `operator`), `reason`, `evidence`, `confidence`, `risk`,
-`source_kind`, `source_id`, `source_path`, `source_root`, `dry_run`, and
-`propose`.
-
-`dry_run` applies the operation inside a transaction, returns the result, and
-rolls back. `propose` writes a pending proposal instead of applying. The two
-cannot be combined. Otherwise the operation is applied and recorded as an
-`applied` row in `ontology_proposals`. Operation semantics, `force`, and write
-caps are described in the [Knowledge Graph reference](/knowledge-graph/#ontology-operations).
-
-### POST /api/ontology/operations/batch
-
-Run up to 500 operations. Requires `modify`. Body parameters: `operations`
-(or `items`), each with `operation`, `payload`, and optional `reason`,
-`evidence`, `confidence`, `risk`, and source fields, plus top-level
-`agent_id`, `actor`, source fields, `dry_run`, and `propose`. An applied batch
-runs in one transaction, and any failure rolls back the whole batch. A dry-run
-batch reports per-operation failures in `errors`.
-
-### GET /api/ontology/claims/versions
-
-List every version of one claim slot. Requires `recall`. Query parameters:
-`entity`, `aspect`, `group`, and `claim` (all required), plus `kind`
-(`attribute`, `claim`, or `constraint`) and `agent_id`.
-
-### GET /api/ontology/claims/version
-
-Return one version of a claim slot. Same parameters as
-`GET /api/ontology/claims/versions`, plus a required `version` number. Returns
-`404` when that version does not exist.
-
+| Status | When |
+|--------|------|
+| `400` | Invalid JSON or missing `answer` |
+| `403` | The reflection belongs to another agent; `reason: "agent_binding_conflict"` |
+| `404` | Reflection not found |
+| `409` | Already answered |
+| `413` | `answer` is longer than 10,000 characters |
 
 ## Dreaming
 
-Dreaming is a periodic knowledge-graph consolidation process that uses a
-smart model to merge, prune, and enrich the entity graph.
+Dreaming is the knowledge-graph consolidation process that reads episodic
+evidence and writes cited ontology changes. How passes run is described in
+[Dreaming passes](/pipeline/extraction-decisions/#dreaming-passes); its
+settings, including per-pass-type policies under `memory.dreaming.policies`,
+are in [Pipeline configuration](/configuration/pipeline/#dreaming).
 
-Each pass type runs under a policy prompt: `hygiene` for
-`incremental-hygiene` passes, `content` for `incremental-content` passes, and
-`combined` for `incremental` and `compact` passes. Signet ships a default
-policy for each. To replace one, set it under `memory.dreaming.policies` in
-`agent.yaml`, or edit it under Settings → Advanced → Dreaming in the dashboard:
+`POST /api/dream/operations`, `GET /api/dream/tools`, and
+`POST /api/dream/tools/:capability` require `modify`. Every other
+`/api/dream/*` route requires `admin`. See [Agent selection](#agent-selection)
+for how the agent is chosen.
 
-```yaml
-memory:
-  dreaming:
-    policies:
-      content: |
-        File claims only for decisions and shipped changes.
-```
-
-- A configured policy replaces the default for its pass type. Pass types you
-  do not set keep the default.
-- A blank value keeps the default. A value that is not text, or is longer than
-  64,000 characters, keeps the default. An unknown pass type key is ignored.
-  The daemon logs a warning for each and reports it in
-  `config.policyProblems` from `GET /api/dream/status`, which the dashboard
-  shows next to the policy.
-- The daemon reads the policies and `enabled` when each pass starts, so an edit
-  applies to the next pass without a restart. Other Dreaming settings, such as
-  `tokenThreshold`, `timeout`, and `maxConcurrentPasses`, are read when the
-  daemon starts and need a restart.
-- `DREAMING.md` and `kind: dreaming` identity entries are retired. The daemon
-  ignores them and logs a warning at startup when `identity.special` still
-  lists one.
-- A policy cannot change the tools, their descriptions, or the write gate.
-  Citation, scope, and provenance checks apply to every pass.
-- After the policy, the daemon appends the pass's agent scopes when there is
-  more than one, the codemode note when `codemode` is on, a directed
-  instruction when one was given, the pass history, pending attention, and the
-  current time.
-- Each pass records the policy it ran under: `policySource` is `default` or
-  `custom`, and `policyHash` is the SHA-256 of the policy text. The text is
-  stored once per distinct policy and returned by
-  `GET /api/dream/passes/:passId/policy`. The dashboard shows it in the pass
-  details. Passes from before this record have `null` for both fields.
+Several fields are only available to the local daemon principal. For other
+callers (tokens, organization users), `scheduler` and
+`episodicTokensPending` in the status response are `null`,
+`GET /api/dream/evidence/coverage` returns `status: "unavailable"`, and
+`GET /api/dream/quality` returns `unavailable: true`.
 
 ### GET /api/dream/status
 
-In a claimed organization, passes and logs are visible only through the caller's
-agent reach and the pass compartment's audience. This also gates policy, runbook,
-tool-call, history, attention, and SSE reads. Hidden SSE attachment returns the
-same 404 as a missing pass. A stream emits a terminal `overflow` event before
-closing when its pass becomes unreadable or its scoped pending queue overflows.
-Unscoped `state`, `scheduler`, and `episodicTokensPending` values are `null` rather
-than exposing shared counters.
+Return the Dreaming worker state, configuration, recent passes, quarantined
+and reviewed evidence, and pending attention for one agent.
 
-Return the current dreaming worker state, configuration, recent passes,
-quarantined evidence, and pending agent-scoped semantic attention. Attention
-is operational context for work such as due reviews, hygiene, contested claims,
-or an explicitly requeued evidence source; it never copies or replaces
-episodic evidence. Requires `admin` permission.
+| Query | Notes |
+|-------|-------|
+| `agentId` / `agent_id` | See [Agent selection](#agent-selection) |
+| `measure` | `1` runs the bounded backlog probe now (local principal only) |
 
-**Query parameters**
+| Field | Description |
+|-------|-------------|
+| `worker` | `running`, `active`, `activeAgentId` (the requested agent while one of its passes runs, else `null`), `activePasses` (`passId` and `mode` of each running pass that includes the agent; in organization mode also its author, team, and classifications when recorded) |
+| `scheduler` | Scheduler state, or `null` |
+| `state` | `consecutiveFailures`, `lastFailureAt`, `lastPassAt`, `evidenceCursor`, `lastPassId`, `lastPassMode` |
+| `episodicTokensPending` | Token backlog, or `null` (see below) |
+| `config` | `tokenThreshold`, `maxPassTokens`, `backfillOnFirstRun`, `maxInputTokens`, `maxOutputTokens`, `maxConcurrentPasses`, `codemode`, `timeout`, `surprisal`, `policies`, `defaultPolicies`, `policyProblems` |
+| `passes` | The 10 most recent passes |
+| `attention` | Up to 20 pending attention items: `id`, `kind`, `subjectRef`, `details`, `priority`, `createdAt` |
+| `exclusions` | Quarantined evidence sources |
+| `reviewedEvidence` | Source revisions a completed pass fully reviewed and found to contain no durable fact |
 
-| Parameter  | Type   | Required | Description                                  |
-|------------|--------|----------|----------------------------------------------|
-| `agentId`  | string | no       | Agent ID (default: daemon configured agent)  |
-| `agent_id` | string | no       | Alias for `agentId`                          |
-| `measure`  | string | no       | `1` probes the episodic backlog now          |
+`episodicTokensPending` is the last fresh exact measurement for the agent, or
+`null` when none is cached. With `measure=1`, the route measures now: an exact
+count when at most 50 sources are waiting, `null` when more are. The route
+never runs an unbounded scan for this field.
 
-`episodicTokensPending` normally reports the last measurement, which is `null`
-when none is fresh. With `measure=1` the route runs the bounded backlog probe:
-an exact count when at most 50 sources are waiting, `null` when more are.
+Each pass has `agentId`, `id`, `mode`, `status`, `startedAt`, `completedAt`,
+token counters (`tokensConsumed`, `tokensInput`, `tokensOutput`,
+`tokensCacheRead`, `tokensCacheWrite`, `tokensPeakContext`, `tokensCost`),
+mutation counters (`mutationsApplied`, `mutationsSkipped`,
+`mutationsFailed`), `summary`, `error`, `policyHash`, and `policySource`
+(`default` or `custom`). `tokensConsumed` is the total the inference target
+reported for the pass, or `null` when it reported none. `policyHash` and
+`policySource` are `null` for passes recorded before policies were tracked.
 
-`config.policies` holds the policy each pass type runs under, and
-`config.defaultPolicies` holds the built-in ones. `config.policyProblems` maps
-each `agent.yaml` policy entry that is not in use, such as
-`dreaming.policies.content`, to the reason. It lists entries that are not
-text, are over 64,000 characters, or name an unknown pass type, and is empty
-when there are none. A null or blank entry keeps the default without a
-problem.
+`config.policies` holds the policy text each pass type uses, and
+`config.defaultPolicies` the built-in text. `config.policyProblems` maps each
+ignored `agent.yaml` entry, such as `dreaming.policies.content`, to the
+reason: not text, over 64,000 characters, or not a pass type. It is empty
+when there are none.
 
-**Response**
-
-```json
-{
-  "enabled": true,
-  "worker": {
-    "running": true,
-    "active": false,
-    "activeAgentId": null,
-    "activePasses": [
-      { "passId": "pass-uuid", "mode": "incremental" }
-    ]
-  },
-  "episodicTokensPending": 42000,
-  "state": {
-    "tokensSinceLastPass": 42000,
-    "lastPassAt": "2026-04-01T12:00:00.000Z",
-    "lastPassId": "abc-123",
-    "lastPassMode": "incremental"
-  },
-  "config": {
-    "tokenThreshold": 100000,
-    "maxPassTokens": 200000,
-    "backfillOnFirstRun": true,
-    "maxInputTokens": 128000,
-    "maxOutputTokens": null,
-    "maxConcurrentPasses": 2,
-    "codemode": false,
-    "timeout": 300000,
-    "policies": {
-      "hygiene": "You are a bounded Signet maintenance agent. ...",
-      "content": "File claims only for decisions and shipped changes.\n",
-      "combined": "You are a bounded Signet maintenance agent. ..."
-    },
-    "defaultPolicies": {
-      "hygiene": "You are a bounded Signet maintenance agent. ...",
-      "content": "You are a bounded Signet maintenance agent. ...",
-      "combined": "You are a bounded Signet maintenance agent. ..."
-    },
-    "policyProblems": {}
-  },
-  "passes": [
-    {
-      "id": "pass-uuid",
-      "mode": "incremental",
-      "status": "completed",
-      "startedAt": "2026-04-01T12:00:00.000Z",
-      "completedAt": "2026-04-01T12:05:00.000Z",
-      "tokensConsumed": 8000,
-      "mutationsApplied": 12,
-      "mutationsSkipped": 3,
-      "mutationsFailed": 1,
-      "summary": "Merged 3 duplicate entities, pruned 5 junk attributes",
-      "error": null,
-      "policyHash": "5be07c19a3d2f640…",
-      "policySource": "custom"
-    }
-  ],
-  "exclusions": [
-    {
-      "sourceKind": "artifact",
-      "sourceId": "sources/notebook/large-export.md",
-      "reason": "semantic_operation_rejected",
-      "failureClass": "quote_mismatch",
-      "retryCount": 0,
-      "passId": "pass-uuid",
-      "excludedAt": "2026-04-01 12:00:00",
-      "requeueRequestedAt": null,
-      "resolvedAt": null
-    }
-  ],
-  "attention": [
-    {
-      "id": "attention-uuid",
-      "kind": "review_due",
-      "subjectRef": "entity:aster",
-      "details": { "reason": "review_after reached" },
-      "priority": 90,
-      "createdAt": "2026-04-01 12:00:00"
-    }
-  ]
-}
-```
-
-The `episodicTokensPending` field is a number only when a recent exact
-backlog measurement is available for the resolved agent. It is `null` when the
-backlog has not been measured, the cached measurement was invalidated, or the
-measurement expired. The status endpoint does not perform an unbounded token
-scan to populate this field.
-
-A pass's `tokensConsumed` is the total token count its inference target
-reported for the pass. It is `null` when the target reported no usage. A pass
-recorded by an earlier release without reported usage holds an estimate of its
-prompt size instead.
-
-The status response also includes `reviewedEvidence`, containing immutable
-source revisions that a completed pass fully inspected and intentionally found
-to contain no durable fact. These rows are excluded from scan-first backlog
-accounting but remain available to direct evidence lookup and recall. The
-`reviewedEvidence` rows include `sourceCapturedAt`, `sourceEntryId`,
-`sourceRevision`, `reason`, `passId`, and `reviewedAt`, so the terminal decision
-is tied to one exact source revision rather than to a mutable source ID.
-
-An exclusion preserves only the source identity and processing status; it does
-not modify or discard the underlying episodic evidence. Current Dreaming passes
-record `semantic_operation_rejected` when the daemon rejects an agent's cited
-semantic operation. Oversized immutable evidence is instead resumed at a safe
-boundary across passes and is not quarantined.
-
-Transient exclusions are classified as `incomplete_transcript`,
-`source_projection`, `scope_mismatch`, or `quote_mismatch`. The worker compares
-the current canonical source fingerprint with the quarantined fingerprint and
-automatically requests a bounded retry when a repair is visible. Automatic
-retries use the repair cooldown and hourly budget, allow at most three attempts
-per exclusion, and mint the same scoped `evidence_requeue` attention as an
-explicit request. An unchanged source, an unknown failure, or a source outside
-the agent scope remains quarantined. The exclusion row stays auditable until a
-subsequent accepted citation resolves it.
-
-An attention item is selected with the next scoped pass and rendered as
-non-evidentiary context. It resolves when the pass applies a hygiene operation
-citing it, or when the agent explicitly declines it (the `decline_attention`
-operation, used when the agent inspects the target and judges it should stay as
-is). Records the agent could not complete stay pending, and a failed pass
-leaves everything pending. The worker can run for pending attention even
-when no new episodic evidence has arrived, while normal failure backoff still
-applies.
+Each exclusion has `sourceKind`, `sourceId`, `reason`, `failureClass`,
+`sourceFingerprint`, `retryCount`, `lastRequeuedAt`, `passId`, `excludedAt`,
+`requeueRequestedAt`, and `resolvedAt`. An exclusion does not change the
+underlying evidence. Each `reviewedEvidence` row identifies one exact source
+revision (`sourceCapturedAt`, `sourceEntryId`, `sourceRevision`) with
+`reason`, `passId`, and `reviewedAt`. Use
+[`POST /api/dream/exclusions/requeue`](#post-apidreamexclusionsrequeue) to
+send either back to Dreaming.
 
 ### GET /api/dream/evidence/coverage
 
-Organization callers receive `{ agentId, status: "unavailable", reason:
-"scoped_totals_omitted" }`; the legacy global delivery and token counters are not
-an audience-scoped coverage measure.
-
-Report how much eligible episodic evidence Dreaming has delivered and reviewed
-in one agent scope, using the same eligibility enumeration and evidence cursor
-the pass pipeline uses. Read-only; reads run through the database owner.
-Requires `admin` permission. Read the report after Dreaming has drained its
-backlog and ingestion has stopped: a source that becomes eligible mid-scan may
-fall outside the walked cursor window, and the walk reports such drift by
-setting `scanComplete` to false.
-
-**Query parameters**
-
-| Parameter  | Type   | Required | Description                                  |
-|------------|--------|----------|----------------------------------------------|
-| `agentId`  | string | no       | Agent ID (default: daemon configured agent)  |
-| `agent_id` | string | no       | Alias for `agentId`                          |
-
-**Response**
+Report how much eligible episodic evidence Dreaming has delivered and
+reviewed for one agent. Read-only. Callers other than the local daemon
+principal receive `{ "agentId", "status": "unavailable", "reason":
+"scoped_totals_omitted" }`.
 
 ```json
 {
   "agentId": "noam",
-  "sources": {
-    "eligible": 12,
-    "fullyReviewed": 10,
-    "partiallyReviewed": 1,
-    "neverDelivered": 1
-  },
+  "sources": { "eligible": 12, "fullyReviewed": 10, "partiallyReviewed": 1, "neverDelivered": 1 },
   "chars": {
     "eligible": 48000,
     "reviewed": 40000,
@@ -923,40 +1000,35 @@ setting `scanComplete` to false.
   "fullyReviewed": false,
   "byKind": {
     "memory": { "sources": { "eligible": 4 }, "chars": { "eligible": 9000 } },
-    "artifact": { "sources": { "eligible": 3 }, "chars": { "eligible": 7000 } },
-    "transcript": { "sources": { "eligible": 5 }, "chars": { "eligible": 32000 } }
+    "transcript": { "sources": { "eligible": 8 }, "chars": { "eligible": 39000 } }
   }
 }
 ```
 
 `dreamedFraction` is `chars.reviewed / chars.eligible`, or `null` when no
-evidence is eligible. Eligible evidence is the episodic sources the pass
-pipeline itself enumerates (requeued evidence is counted once, by cursor
-paging); reviewed characters come from the evidence cursor, which only
-advances through review. `consumedByCursorBasis` splits consumed characters by
-`dreaming_evidence_consumption.cursor_basis`: a `delivery` basis is legacy
-consumption without a matching review and is never counted as reviewed.
-`stalledRows` counts sources with `stalled_passes > 0`.
+evidence is eligible. `consumedByCursorBasis` splits consumed characters by
+how the cursor advanced; a `delivery` basis is consumption without a matching
+review and is not counted as reviewed.
 
-The scan walks the whole agent scope as a sequence of bounded database-owner
-jobs (100 sources, 100 passes, or 100 classifications per job) within an
-overall budget of 100,000 sources, 50,000 passes, and a two-minute deadline.
-`scanComplete` is false when the budget or deadline ran out, a bounded result
-was truncated, or the number of eligible sources changed during the scan.
-Treat an incomplete result as partial: sources added during the scan make the
-counts lower bounds, and sources that left the eligible set can leave counts
-above the current eligible population. `fullyReviewed` is true only when the scan
-completed, evidence was eligible, `chars.unreviewed` is zero, and
-`chars.consumedWithoutReview` is zero. Requests for an agent ID that is
-not registered return 404. Like `GET /api/dream/status`, the route requires
-`admin` permission; an `admin` token may read any agent's coverage, while a
-scoped non-admin token can only read its own scope.
+The scan has a budget of 100,000 sources, 50,000 passes, and two minutes.
+`scanComplete` is `false` when the budget ran out, a bounded result was
+truncated, or the number of eligible sources changed during the scan; treat
+such a result as partial. Read the report after Dreaming has drained its
+backlog and ingestion has stopped. `fullyReviewed` is `true` only when the
+scan completed, evidence was eligible, and both `chars.unreviewed` and
+`chars.consumedWithoutReview` are `0`.
+
+| Status | When |
+|--------|------|
+| `404` | The agent ID is not registered |
+| `503` | The database owner is unavailable; `retryable: true` and a `Retry-After` header |
 
 ### GET /api/dream/passes/active
 
-List the currently running passes in the resolved agent scope. This is the
-selection endpoint used by `signet dream attach`: the CLI attaches implicitly
-only when this list contains exactly one item. Requires `admin` permission.
+List the running passes for the agent, oldest first. Each item has the same
+fields as a pass in `GET /api/dream/status`; the example below is shortened.
+`signet dream attach` attaches implicitly only when this list has exactly one
+item.
 
 ```json
 {
@@ -975,184 +1047,46 @@ only when this list contains exactly one item. Requires `admin` permission.
 }
 ```
 
-The response is always scoped to the daemon's current agent context unless an
-agent selector is supplied through the existing scoped-agent headers/query
-parameters. A pass ID from another agent is never accepted by the live stream
-route.
-
 ### GET /api/dream/passes/:passId/events
 
-Open a read-only Server-Sent Events (SSE) stream for one agent-scoped pass.
-Requires `admin` permission. The optional `after` query parameter, or the
-`Last-Event-ID` header, resumes after a non-negative event cursor:
+Open a read-only Server-Sent Events stream for one pass. The optional `after`
+query parameter, or the `Last-Event-ID` header, resumes after a non-negative
+event cursor.
 
 ```text
 GET /api/dream/passes/pass-uuid/events?after=42
 Accept: text/event-stream
 ```
 
-The `snapshot` event includes the current pass metadata, replay window, and
-persisted token/cache/cost and mutation counters. Counters may be `null` until
-the pass writes its final measurements.
+| Event | Description |
+|-------|-------------|
+| `snapshot` | First event: pass metadata, replay window, and persisted token, cost, and mutation counters (`null` until the pass writes them) |
+| `gap` | The requested cursor is outside the in-memory replay window; carries `requestedCursor`, `availableFrom`, `availableTo`, and `reason`. Continue from the snapshot. |
+| live events | Assistant text, agent lifecycle, tool start/progress/end, `tool_trace`, session metadata, and provider reasoning deltas, each with a monotonic `id` |
+| `pass_completed`, `pass_failed` | Terminal event; the stream closes |
+| `overflow` | The viewer fell behind its bounded queue, or the pass stopped being readable; carries `reason`, `after`, and `reconnect: true`. Reconnect from `after`. |
+| `error` | The live stream is unavailable |
 
-Subsequent events carry a monotonic `id` and include visible assistant text,
-Pi lifecycle transitions, tool start/progress/end events, detailed `tool_trace`
-events, session metadata, and a terminal `pass_completed` or `pass_failed`
-event. Tool arguments, progress payloads, results, traces, session prompt data, full
-message frames, and provider-emitted reasoning deltas are available in the
-stream by default. The legacy `verbose` query value is accepted but does not
-change the event payload. In `signet dream attach`, reasoning deltas appear in
-the activity timeline as `Model reasoning`; **Ctrl+V** toggles the local raw
-event-data view without reconnecting. A provider may omit reasoning events or
-provide only partial summaries; the stream reports what it emits and does not
-promise a complete or faithful chain-of-thought transcript.
+Event content is not redacted. Payloads are size-bounded and marked when
+truncated. A provider may omit reasoning events or send partial summaries.
+Heartbeats are sent as SSE comments. Live events are not stored; the
+persisted pass record and `GET /api/dream/passes/:passId/tools` are the
+audit source.
 
-This admin-only diagnostic stream does not redact event content. Event payloads
-remain size-bounded; a truncated payload is marked as such. Tool traces and Pi
-events remain ephemeral; the durable `dreaming_passes` and
-`dreaming_tool_calls` rows are the audit source.
-
-When the requested cursor is outside the bounded in-memory replay window, the
-stream sends a `gap` event with `requestedCursor`, `availableFrom`,
-`availableTo`, and `reason`. The snapshot is authoritative and the client can
-continue from the latest cursor. Heartbeats are sent as SSE comments so idle
-connections remain detectable. Slow viewers are disconnected once their
-bounded stream queue fills and can reconnect from the last delivered cursor.
-
-### POST /api/dream/exclusions/requeue
-
-Request one quarantined or reviewed evidence source be considered again after
-correcting the model or configuration issue that caused it to be rejected, or
-after deciding that a previously reviewed source deserves another look.
-Requires `admin` permission.
-
-**Request body**
-
-```json
-{
-  "sourceKind": "artifact",
-  "sourceId": "sources/notebook/large-export.md",
-  "agentId": "noam"
-}
-```
-
-`sourceKind` must be one of `memory`, `artifact`, `transcript`, or `summary`.
-`sourceId` is the identifier returned by `GET /api/dream/status`. `agentId`
-uses the same scoped-agent resolution as Dreaming trigger requests.
-
-For `memory`, `artifact`, and `transcript`, returns `404` when neither the
-scoped transient exclusion nor a reviewed revision is active. When both states
-exist for those kinds, both are cleared. Summary sources retain their retired
-requeue behavior: a transient summary exclusion returns `410`, and a reviewed
-summary can be reopened only when no transient summary exclusion is active.
-Requeueing also records an `evidence_requeue` attention item, so it can wake a
-scoped Dreaming pass without waiting for unrelated new evidence. The same
-endpoint reopens a `reviewedEvidence` disposition for the requested source;
-the response includes `reviewedExcluded: true` when that state was cleared.
-
-### POST /api/dream/operations
-
-Apply a batch of cited ontology operations for an external Dreaming agent.
-Requires `modify` permission and a `passId` naming a running pass owned by the
-caller's agent whose partition the caller can read. An administrator may omit
-`passId` only when explicitly targeting an agent. Hidden, foreign, and absent
-citations return the same error and are rejected before any effects. Writes
-inherit cited evidence labels. Pass-bound tool calls enforce the same ownership
-and readability checks; knowing a pass ID is not authorization.
-
-**Request body**
-
-```json
-{
-  "agentId": "noam",
-  "actor": "dreaming-agent",
-  "operations": [
-    {
-      "operation": "set_claim_value",
-      "payload": { "entityId": "entity-id", "aspect": "role", "value": "Engineer" },
-      "reason": "The cited note explicitly identifies this role.",
-      "evidence": [{ "source_ref": "artifact:note.md", "quote": "..." }],
-      "confidence": 0.9
-    }
-  ]
-}
-```
-
-`operations` must contain 1–100 entries. Each entry must use one of the same closed,
-payload-validated ontology operation schemas exposed by `apply_ontology_ops`
-from `GET /api/dream/tools`; a write requires a canonical episodic source and
-an exact supporting quote. The daemon validates every input, citation, and
-resolvable target before it mints hygiene attention or writes graph state. It
-then applies operations in order through bounded, yielding write transactions.
-Each operation's savepoint, provenance, and attention resolution are atomic,
-while an application failure is reported without blocking later operations.
-The whole request is not an all-or-nothing transaction. If writer admission
-fails after earlier chunks committed, the response is `503` with the committed
-`items`, `retryable: true`, and `retryFrom`. Retry only the uncommitted suffix,
-never the returned prefix; replace any earlier `attention:$<index>` reference with `attention:<uuid>` built from the flag item’s returned `result.attentionId`. Other validation failures
-return `400`; a fully handled request returns `200`.
-`agentId` uses scoped-agent resolution and cannot cross the credential's agent
-scope.
-
-**Provenance by operation.** Content operations (claims, entities, links)
-require exact-quote evidence. Archives and entity merges require hygiene
-attention provenance (`attention:$<index>` or `attention:<uuid>`).
-`merge_aspects` and `rename_aspect` restructure an entity's existing aspects
-without adding facts, so any pass may apply them with a `reason` and no
-evidence or attention; a `merge_aspects` that cites a hygiene flag still
-resolves that flag. An entity holds at most
-`memory.pipelineV2.traversal.maxWriteAspectsPerEntity` aspects (default 20).
-Creating one past the cap fails with the entity's existing aspects listed, so
-the pass can file under one of them or merge or rename to make room.
-
-**Claim time.** `add_claim_value`, `set_claim_value`, and
-`supersede_claim_value` accept `occurredAt` and `occurredUntil` for an event,
-`validFrom` and `validUntil` for a state, and `timePrecision` (`day`, `week`,
-`month`, `year`, or `approximate`). Values are ISO dates or timestamps resolved
-against the cited source's capture time; a date-only value defaults to `day`
-precision. `supersede_claim_value` also accepts `reviewAfter`. The time is
-stored on the claim and returned in its version history, and the claim's
-semantic memory gets matching `occurred` and `valid` temporal edges, so
-temporal recall finds claims by when the event happened rather than when it
-was filed. An `occurred` edge without `occurredUntil` spans the precision:
-a day for `day` and `approximate`, a week, month, or year otherwise. Edges are derived from the claim and removed when its memory is
-purged.
-
-When a claim arrives for a slot whose active claim has a later evidence time
-(`validFrom`, else `occurredAt`), the incoming claim is recorded as already
-superseded by the active one and the result names it in
-`supersededByNewerEvidence`. When the evidence times are equal (two updates on
-the same day) or neither claim has one, the claim whose cited source was
-captured later stays current, so the order Dreaming happens to file sources in
-does not decide the current value. A claim whose source has no capture time
-falls back to the newest write.
-
-Claim text that contains a relative time such as "yesterday", "last
-weekend", or "three weeks ago" and no absolute date is rejected before any
-write, with an error asking for the absolute date and the matching time field.
-A relative phrase kept next to its resolved date ("the next week (week of
-2023-06-05)") is allowed, as are durations ("in one day") and vague times with
-no anchor ("recently").
-
-Claim text that names an ISO date (`2023-04-15`) must also set a claim time
-(`occurredAt`, `validFrom`, `validUntil`, or `reviewAfter`); otherwise that
-operation is rejected with an error asking for the time field, using
-`timePrecision: approximate` when the source is vague ("shortly before
-2023-04-15"). Without a stored time, date-filtered recall cannot find the
-claim.
+Returns `404` when the pass is not found for the agent and `400` when the
+cursor is not a non-negative integer.
 
 ### GET /api/dream/passes/:passId/tools
 
-Return the local, ordered Pi capability trace for one Dreaming pass: every
-tool's input, output, success result, and latency. The route is agent-scoped
-and requires `admin` permission. It is intended for reviewing whether the
-agent searched graph or episodic evidence before proposing semantic writes.
+Return the ordered capability trace for one pass: each tool call's input,
+output, result, and latency. Response: `{ "agentId", "passId", "items": [...] }`;
+an unknown pass returns empty `items`.
 
 ### GET /api/dream/passes/:passId/policy
 
-Return the policy one Dreaming pass ran under. The route is agent-scoped and
-requires `admin` permission. It returns `404` when the pass does not exist for
-the resolved agent, and `policy: null` for a pass recorded before policies were.
+Return the policy a pass ran under. Returns `404` when the pass is not found
+for the agent. `policy` is `null` for a pass recorded before policies were
+tracked.
 
 ```json
 {
@@ -1168,249 +1102,227 @@ the resolved agent, and `policy: null` for a pass recorded before policies were.
 
 ### GET /api/dream/quality
 
-Return deterministic, agent-scoped semantic quality measures for the current
-Dreaming graph. `citationCoverage` counts active claim values that retain an
-exact quote in canonical proposal evidence plus a resolvable episodic source;
-a source pointer without a quote is not citation coverage. `graphGarbageRate` applies the shared
-entity-quality classifier and detects possessive duplicates, excluding
-source-native topology. `structureQuality` reports the unknown entity-type
-rate, exact `profile` aspect rate, and generic-aspect rate (`profile`,
-`details`, `general`, and `information`) for model-ablation comparisons.
-Requires `admin` permission.
+Return deterministic semantic quality measures for the agent's graph.
+`citationCoverage` counts active claim values that keep an exact quote in
+proposal evidence and a resolvable episodic source. `graphGarbageRate` applies
+the entity-quality classifier and detects possessive duplicates.
+`structureQuality` reports the unknown entity-type rate, the `profile`
+aspect rate, and the generic-aspect rate (`profile`, `details`, `general`,
+`information`).
 
-### GET /api/dream/tools
+Returns `{ "agentId", "unavailable": true }` for callers other than the local
+daemon principal and for project-scoped credentials.
 
-List the canonical Dreaming capability registry, including each capability's
-JSON Schema. Pi sessions, restricted Dreaming MCP, and `signet dream` bind
-this same registry; clients must not reproduce a separate tool list. Requires
-`modify` permission.
+### POST /api/dream/exclusions/requeue
 
-`list_aspect_claims` returns each active claim with its evidence quote and
-`source_ref`; `include: ["contradictions"]` adds the aspect's persisted
-competing-claim observations, exposing claim snapshots and their source and
-evidence metadata without selecting a winner. Correction still goes through
-`apply_ontology_ops` and the normal proposal governance path. Dependency links
-come from `get_entity` with `include: ["links"]`. `walk_links`, `get_evidence`,
-and `list_contradictions` were removed from the registry; callers use these
-options instead.
+Send one quarantined or reviewed evidence source back to Dreaming, for
+example after fixing the model or configuration problem that caused the
+rejection.
 
-Each pass prompt also carries the pending attention for the pass's scopes
-(hygiene, review_due, contested_claim, evidence_requeue, and surprisal, as fits
-the pass mode), up to 20 records per kind with long text bounded, so a pass
-works its queue without polling `attention_list`. `attention_list` remains for
-kinds marked `"more": true` and for re-checking after the pass flags something.
-The prompt ends with the current date and time in the daemon's local timezone,
-for judging what is current, upcoming, or past due; relative times inside
-evidence still resolve against each source's `capturedAt`.
+```json
+{
+  "sourceKind": "artifact",
+  "sourceId": "sources/notebook/large-export.md",
+  "agentId": "noam"
+}
+```
 
-A `contested_claim` record with reason `source_changed` names a claim whose
-source was edited after the claim was filed and no longer contains the cited
-quote. Source re-indexing writes it instead of deleting the claim. A content
-pass reads the source's current text and keeps the claim (`decline_attention`),
-supersedes it with a quote from the new text, or archives it with
-`archive_claim_value` citing the record as `attention:<id>`, the one archive a
-content pass may make. Deleting a synced file or provider item writes the same
-record with reason `source_removed`, and the pass archives the claim unless other
-evidence still states it. Removing a whole source still purges its Dreaming rows.
+`sourceKind` is `memory`, `artifact`, `transcript`, or `summary`. `sourceId`
+is the identifier from `GET /api/dream/status`. For `memory`, `artifact`, and
+`transcript`, the route clears an active exclusion and a reviewed
+disposition, whichever exist, and records an `evidence_requeue` attention
+item so a pass can start without new evidence.
 
-`memory_head_commit` is the sole working-memory publication capability. Submit
-its complete retained entry set with exact source/quote support and the revision
-and hash from `memory_head_read`, under the active content pass. The owner renders
-the body and records removals for omitted entries. The rendered body, one
-`- text` line per entry, must be at most 1000 tokens. `memory_head_read` reports
-the head's `tokens` and `maxTokens`, plus `committedTokens` for the committed
-entries during a content pass. An over-budget commit returns `INVALID_HEAD`
-with its `tokens` and `maxTokens` and is not staged, so the pass can shorten the
-entries and commit again. `curate_memory_head` is retired
-and returns 404; historical freeform audit rows remain intact. Every content
-pass stages exactly one commit, even when nothing changes: resubmit the current
-entries, or an empty entry set while the head is still empty. An empty set never
-clears a published head. Record deferrals and no-change explanations with
-`runbook_write`.
+Response: `{ "requeued": true, "reviewedExcluded": true?, "agentId",
+"sourceKind", "sourceId" }`. `reviewedExcluded` is present when a reviewed
+disposition was cleared.
 
-### POST /api/dream/tools/:capability
+| Status | When |
+|--------|------|
+| `400` | Malformed JSON, invalid `sourceKind`, or missing `sourceId` |
+| `404` | Neither an active exclusion nor a reviewed disposition exists |
+| `410` | `summary` source with an active exclusion, or with no reviewed disposition; requeue the transcript instead |
+| `503` | Database owner maintenance is unavailable (summary sources) |
 
-Public organization reads use the same caller predicate as knowledge navigation,
-not an internal pass's broader derivation access. `memory_head_read` returns a
-scoped rendering with readable token counts and no global revision/hash metadata.
-`validate_proposal` reports `duplicateCheck: "unavailable"` when the legacy merge
-candidate detector cannot enforce that predicate; its scoped claim/conflict
-checks remain available. Internal pass writes keep their separate pass binding.
+### POST /api/dream/operations
 
-Invoke one canonical Dreaming capability through the daemon. This is the
-transport binding for restricted MCP and shell-driven harnesses; the daemon
-validates the registry schema and pins all reads and writes to the credential's
-agent scope. Requires `modify` permission.
+Apply a batch of cited ontology operations for an external Dreaming agent.
 
-**Request body**
+| Body field | Type | Notes |
+|------------|------|-------|
+| `operations` | array | Required, 1–100 entries |
+| `passId` | string | A running pass of the resolved agent; must be a non-empty string if present |
+| `agentId` | string | See [Agent selection](#agent-selection) |
+| `actor` | string | Default: `x-signet-actor` header, then `dreaming-agent` |
+
+Each operation has `operation`, `payload`, `reason` (or `rationale`),
+`evidence`, `confidence` (0–1), and `risk`. It must match one of the
+operation schemas listed under `apply_ontology_ops` in
+[`GET /api/dream/tools`](#get-apidreamtools).
 
 ```json
 {
   "agentId": "noam",
+  "passId": "pass-uuid",
+  "operations": [
+    {
+      "operation": "set_claim_value",
+      "payload": { "entityId": "entity-id", "aspect": "role", "value": "Engineer" },
+      "reason": "The cited note explicitly identifies this role.",
+      "evidence": [{ "source_ref": "artifact:note.md", "quote": "..." }],
+      "confidence": 0.9
+    }
+  ]
+}
+```
+
+Without `passId`, the caller needs `admin` permission and an explicit agent
+target; otherwise `403`. A `passId` that does not name a running pass of the
+agent returns `404`.
+
+The daemon validates every operation, citation, and target before it writes.
+A validation failure returns `400` and nothing is written. It then applies the
+operations in order in bounded write transactions; each operation is atomic
+on its own, and a failed operation does not stop later ones. The request as a
+whole is not atomic.
+
+Response: `{ "ok", "items": [...], "agentId" }`, plus `error`, `retryFrom`,
+and `retryable` when set. Each item has `index`, `ok`, and `proposal` and
+`result`, or `error` (with `retryable` when a retry may succeed).
+
+| Status | When |
+|--------|------|
+| `200` | At least one operation applied |
+| `400` | Validation failed, or no operation applied (`error: "No ontology operations applied"`) |
+| `403` | Agent scope conflict, or no `passId` without an admin target |
+| `404` | `passId` is not a running pass of the agent |
+| `503` | A write transaction failed after earlier ones committed; `retryable: true` and `retryFrom` |
+
+On `503`, retry only `operations.slice(retryFrom)`, never the committed
+prefix. Replace any `attention:$<index>` reference to a committed flag with
+`attention:<uuid>`, using that flag item's `result.attentionId`.
+
+**Provenance by operation.** Content operations (claims, entities, links)
+need exact-quote evidence from a canonical episodic source. Archives and
+entity merges need hygiene attention provenance (`attention:$<index>` or
+`attention:<uuid>`). `merge_aspects` and `rename_aspect` need only a
+`reason`; a `merge_aspects` that cites a hygiene flag also resolves it. An
+entity holds at most `memory.pipelineV2.traversal.maxWriteAspectsPerEntity`
+aspects (default 20); creating one past the cap fails with the entity's
+existing aspects listed.
+
+**Claim time.** `add_claim_value`, `set_claim_value`, and
+`supersede_claim_value` accept `occurredAt` and `occurredUntil` for an event,
+`validFrom` and `validUntil` for a state, and `timePrecision` (`day`, `week`,
+`month`, `year`, or `approximate`). `supersede_claim_value` also accepts
+`reviewAfter`. Values are ISO dates or timestamps resolved against the cited
+source's capture time; a date-only value defaults to `day` precision. The time
+is stored on the claim, returned in its version history, and added to the
+claim's semantic memory as `occurred` and `valid` temporal edges, so temporal
+recall finds claims by when the event happened. An `occurred` edge without
+`occurredUntil` spans the precision: a day for `day` and `approximate`,
+otherwise a week, month, or year.
+
+When an incoming claim's evidence time (`validFrom`, else `occurredAt`) is
+earlier than the active claim's, the incoming claim is recorded as already
+superseded and the result names it in `supersededByNewerEvidence`. When the
+times are equal or both missing, the claim whose cited source was captured
+later stays current. A claim whose source has no capture time falls back to
+the newest write.
+
+A claim value that contains a relative time ("yesterday", "last weekend",
+"three weeks ago") and no absolute date is rejected with an error asking for
+the absolute date and time field. A relative phrase next to its resolved
+date, a duration ("in one day"), or a vague time ("recently") is allowed. A
+claim value that names an ISO date (`2023-04-15`) must also set a claim time
+(`occurredAt`, `validFrom`, `validUntil`, or `reviewAfter`), or it is
+rejected.
+
+### GET /api/dream/tools
+
+List the Dreaming capability registry. Pi sessions, restricted Dreaming MCP,
+and `signet dream` use this same registry.
+
+Response: `{ "items": [...] }`. Each item has `id`, `title`, `description`,
+`readOnly`, and `inputSchema` (JSON Schema). The capabilities are
+`memory_head_read`, `memory_head_commit`, `search_entities`, `get_entity`,
+`list_aspect_claims`, `search_evidence`, `review_evidence`,
+`validate_proposal`, `zoom_history`, `runbook_write`, `attention_list`, and
+`apply_ontology_ops`.
+
+`get_entity` accepts `include: ["aspects", "links"]`. `list_aspect_claims`
+returns each active claim with its evidence quote and `source_ref`;
+`include: ["contradictions"]` adds the aspect's contradiction observations.
+`apply_ontology_ops` takes a cited `operations` batch, validated against a
+closed union of the audited operation schemas. `memory_head_commit` stages the
+complete `MEMORY.md` entry set for the running content pass; the rendered
+head must be at most 1000 tokens.
+
+### POST /api/dream/tools/:capability
+
+Invoke one capability. `input` must match the capability's `inputSchema`.
+
+```json
+{
+  "agentId": "noam",
+  "passId": "pass-uuid",
   "input": { "query": "deployment target" }
 }
 ```
 
-`passId` is optional. A request that names a pass is served by that running
-pass's own tools: the same capability set, agent scopes, write caps, evidence
-cursor, and tool-call trace an in-process agent gets. The daemon binds those
-tools while an ACPX agent runs the pass, and only for the pass's own agent.
-The response is `409` when the pass is not accepting tool calls, `404` for a
-capability the pass does not expose, and `403` for another agent's credential
-or a scope the pass does not allow. A `passId` that is not a non-empty string
-is rejected with `400`. A request without `passId` runs outside any pass and
-cannot use `review_evidence`, `runbook_write`, or `memory_head_commit`.
+| Body field | Type | Notes |
+|------------|------|-------|
+| `input` | object | Capability input; an `agentId` inside it must match the resolved agent |
+| `passId` | string | Optional; must be a non-empty string if present |
+| `agentId` | string | See [Agent selection](#agent-selection) |
+| `actor` | string | Default: `x-signet-actor`, then `dreaming-client` |
 
-`input` must satisfy the selected capability's schema from `GET /api/dream/tools`.
-For example, `search_entities` accepts `query`, `type`, `limit`, and `offset`;
-`apply_ontology_ops` accepts a cited `operations` batch. Its schema is a
-closed union of the 19 audited ontology operations and each operation's
-payload fields, so clients can validate an operation before attempting a
-write. The daemon bounds each write transaction by operation count and
-elapsed processing time, yielding between chunks while preserving request
-order. `check_entity_label`, `find_duplicate_entities`, and
-`check_contradiction` expose the daemon's read-only deterministic guards so a
-reasoner can consult them before proposing a write; cited operation validation
-and semantic writes remain daemon-owned. The request body cannot supply a
-second agent scope inside `input`. A writer failure after a committed prefix
-returns `503` with `retryable: true`, `retryFrom`, and the committed `items`;
-retry only `operations.slice(retryFrom)`, never the returned prefix.
-`runbook_write` stores one short structured note on a currently running pass.
-`zoom_history` opens a line of the scope's pass history (see **Pass history**
-below): `zoom_history(id, n)` returns the two lines it was merged from, and
-`n = 1` returns that pass's record (note, operation counts and failures,
-evidence window, unresolved quarantines). CLI callers supply that pass with `--pass-id`; the Pi
-and restricted ACPX bindings receive it from the daemon-owned pass context.
+A request with `passId` is served by that running pass's own tools, with the
+pass's capability set, scopes, write caps, evidence cursor, and trace. A
+request without `passId` runs outside any pass: a write capability then needs
+`admin` permission and an explicit agent target, and `review_evidence` and
+`memory_head_commit` return an error result because they need a live pass.
+`zoom_history` opens a line of the pass history; outside a pass, it addresses
+readable passes by zero-based position, and a range covers at most 128
+passes.
 
-**Pass history.** Each Dreaming pass starts with the scope's pass history in
-its prompt instead of reading recent pass logs: one line per earlier pass,
-oldest first, with older passes folded pairwise into coarser lines so the
-history stays within a fixed budget (24,000 bytes) however many passes have
-run. Lines read `id+n|text`, covering passes `id` through `id+n-1`. The prompt
-shows only the coarsest line covering each stretch of passes, so building it
-reads a few lines per level of folding rather than the whole history. After a
-pass finishes, while it still holds its slot, the daemon asks the same
-Dreaming model, in a fresh request with no tools and no pass context, to
-merge two adjacent lines while that scope set's history is over the full
-24,000-byte budget, and otherwise to compress the next finished pass's stored record into one line of
-at most 512 bytes; a line still over 512 bytes after three attempts is cut at
-the limit, and longer lines stored before that rule are shown cut, ending in
-`…`. Lines are stored in `dreaming_history_nodes` and derived from the
-pass records, which stay the verbatim source. A pass appears in the history
-once its line is built; a pass whose line could not be built is retried the
-next time the history of the same scope set is compacted, after a later pass
-in that scope set. The merged pair is the one most overdue: each pair's age in
-passes, divided by the number of passes it covers, so old fine-grained lines
-merge before old coarse ones and a coarse line can wait while newer pass lines
-merge. If the lines do not fit the budget, the prompt shows the newest lines
-that fit and a first line saying how many older lines it left out. History is
-kept per scope set: a pass sees only the history of passes whose scopes are
-all within its own. The prompt omits the `scopes=` heading only when the one
-scope set with history is exactly the pass's own; otherwise each scope set is
-shown under a `scopes=` heading, whose value is what `zoom_history` takes to
-open its lines. The budget, headings included, is split equally between those
-scope sets, its own first. Each one shown gets at least 2,048 bytes, and a
-note names how many scope sets it left out when they do not all fit. A scope
-set whose heading alone leaves less than 2,048 bytes is always left out, so
-it does not crowd out the ones after it. Lines
-left out only because several scope sets share the budget stay out until the
-pass sees fewer scope sets: compaction does not merge for a share.
-`zoom_history` refuses lines outside the pass's scopes.
+Response: the capability result plus `agentId`.
+
+| Status | When |
+|--------|------|
+| `200` | The capability returned `ok: true` |
+| `400` | Malformed JSON, invalid `passId`, or a result with `ok: false` |
+| `403` | Agent scope mismatch, or a write without `passId` and an admin target |
+| `404` | Unknown capability, or `passId` is not a running pass of the agent |
+| `409` | The pass is not accepting tool calls |
+| `503` | A write failed after a committed prefix; `retryable: true`, `retryFrom`, and the committed `items`. Retry only `operations.slice(retryFrom)`. |
 
 ### POST /api/dream/trigger
 
-Manually trigger a dreaming pass. Requires `admin` permission.
-An optional `compartmentId` selects its classification partition; omitting it or
-passing `null` selects unclassified evidence. A classified trigger requires the
-caller to belong to the entire partition audience and to have unrestricted project
-access. A partition outside the caller's audience is rejected before a pass is admitted.
-Returns `202 Accepted` immediately and runs the pass in the background
-(passes can take up to several minutes on large graphs).
-The daemon keeps the worker available for manual triggers when automatic
-Dreaming is disabled; scheduled sweeps remain idle. The pipeline must be
-enabled, must not be paused, and mutations must not be frozen. Returns 409 when
-no pass can start, 503 if the pipeline prevents worker startup, and 503 with
-`"No inference provider is connected"` when no inference route resolves.
+Start a Dreaming pass. Returns `202 Accepted` at once; the pass runs in the
+background.
 
-An incremental trigger may start several passes. The daemon splits the agents
-that are not already in a running pass into up to `memory.dreaming.maxConcurrentPasses`
-groups (default 2), balanced by evidence backlog, and runs one pass per group.
-A group holds at most `memory.dreaming.maxPassTokens` of measured backlog
-(default 200,000 tokens, range 10,000-2,000,000); an agent whose backlog alone
-exceeds it gets a group to itself. The same budget caps the evidence one pass is
-delivered: once the delivery queue has served about `maxPassTokens` of evidence
-(estimated at four characters per token), it closes (`deliveryClosed: true`) and
-the rest waits for the next pass, so even one agent with a very large backlog
-works through it in passes that can finish. Agents that do not fit wait for a later
-trigger or sweep, so every pass stays small enough to finish and commit before
-its `timeout`. Scheduled content sweeps use the same budget for their one pass
-and leave out agents with no backlog.
-It never starts more passes than `worker.maxLlmConcurrency` allows, because a
-pass waiting for a shared LLM permit would spend its own timeout waiting. The
-daemon allows that many Pi agent workers plus three for retained dashboard chats.
-Each pass may read and write only its own group's agents. Admission is partitioned
-by agent and classification compartment. By default, one pass runs per partition;
-`memory.dreaming.maxPassesPerScope` (1–16, default 1) allows extra incremental
-passes when a deep backlog and spare global inference slots permit them. Concurrent
-passes lease whole evidence sources through the database owner, receive disjoint
-queue pages, and cannot settle evidence held by a peer. Expired leases and leases
-from failed passes become available again. One shared pass handles a partition's
-attention queue; its peers focus on evidence.
+The body is read only when `Content-Type` is `application/json`.
 
-A pass has one classification label. Its queue contains only that exact label;
-historical evidence and graph reads can also use unclassified material and labels
-that are subsets of its own. New derivations inherit the pass label. Renaming,
-archiving, merging, superseding, or deleting another label's rows is rejected with
-`compartment_mismatch` before the operation changes anything. Classification changes
-invalidate running pass authority, so stale model context cannot authorize a later
-write. In an organization using personal agents, the organization agent is a read
-aggregator and does not Dream; with the single-agent model it Dreams normally.
+| Body field | Type | Notes |
+|------------|------|-------|
+| `mode` | string | `compact`; any other value runs `incremental` (default) |
+| `agentId` | string | See [Agent selection](#agent-selection) |
+| `compartmentId` | integer or `null` | Classification partition; `null` or omitted selects unclassified evidence |
+| `instructionSourceRef` | string | Up to 200 characters; recorded evidence in the agent's scope that holds a directed instruction |
 
-Connector-bound evidence identifies the human speaker and a person entity in the
-pass's agent. Account and grant management maintain one structural person entity
-per authorized human in that agent, with disambiguated names when needed. Entity
-responses include `personUserId` for these structural identities; ordinary entities
-omit it. Dreaming
-never creates, renames, merges, or archives these identities. An ordinary entity
-with the same name cannot block account creation, grants, or identity renames.
-A `create_entity` request for an existing person’s name resolves to that person
-without changing either entity; new claims attach to the person. Renaming an ordinary entity to a
-person’s name is rejected with `person_identity_immutable`. Self-disclosures are
-filed under the same person across classification partitions, even when a person
-never says their name. The identity remains unclassified; its claims, aliases, and
-other derived children retain their own pass label and audience. Missing identity
-state defers processing with `person_identity_missing`, rather than inventing a
-replacement person. Imported documents and conversations retain their external authors.
-History, tool traces, runbooks, and curated head streams retain their pass label.
-Only the unclassified curated head is projected to public `MEMORY.md`; a classified
-head remains in its scoped database stream.
+A `compartmentId` requires a caller with unrestricted project access who can
+read that classification. With `instructionSourceRef`, the daemon reads the
+complete instruction from that evidence; the directed pass runs even if the
+normal backlog is empty.
 
-The first pass starts immediately; the other groups start
-only after it completes a tool call, so an unavailable provider is not called once
-per group. The response's `passId` is the first pass. `worker.activePasses` in
-`GET /api/dream/status` lists every running pass that includes the requested
-agent, as `passId` and `mode` only (no other agent's id or scopes), and
-`worker.activeAgentId` is the requested agent while it is dreaming, otherwise `null`; the trigger is complete when it
-is empty. Compact passes, directed passes, and scheduled content and hygiene
-passes run alone. `maxOutputTokens` is unset by default, so each reply may use
-the model's own output limit. `maxInputTokens` (default 128,000) sizes evidence
-reads: a delivery-queue page holds up to a sixteenth of it (32,000 characters by
-default, at least 16,000), so most sessions arrive whole instead of in
-2,000-character fragments. Lower it for a model with a small context window.
-A Dreaming pass retries provider throttling and transient provider errors up to
-eight times with exponential backoff capped at 60 seconds (about four minutes in
-total) before the pass fails; interactive chat keeps the shorter default.
-`memory.dreaming.codemode` (default `false`) moves Dreaming's read-only lookups
-(`search_entities`, `get_entity`, `list_aspect_claims`, `validate_proposal`,
-`attention_list`, `zoom_history`)
-behind Pi's `codemode` tool, so a pass can batch them in one script. Evidence
-reads and writes stay direct calls, and scripts cannot call them. Nested calls
-run through the same audited tools and are traced like direct calls.
-
-Poll `GET /api/dream/status` and check `passes[0].status` for completion, or
-use `GET /api/dream/passes/:passId/events` for a live read-only view.
-
-**Request body**
+An incremental trigger can start more than one pass, grouping agents by
+backlog up to `memory.dreaming.maxConcurrentPasses`; `passId` in the response
+is the first. A pass finishes when it no longer appears in
+`worker.activePasses` from `GET /api/dream/status`. Poll that route, or follow
+[`GET /api/dream/passes/:passId/events`](#get-apidreampassespassidevents).
+Explicit triggers run the combined `incremental` runbook; `state.lastPassMode`
+records the runbook a pass actually ran.
 
 ```json
 {
@@ -1418,26 +1330,6 @@ use `GET /api/dream/passes/:passId/events` for a live read-only view.
   "agentId": "noam"
 }
 ```
-
-`mode` is `"incremental"` (default) or `"compact"`. `agentId` is optional
-and defaults to the daemon configured agent; `agent_id`, the `agentId` query
-parameter, the `agent_id` query parameter, and `x-signet-agent-id` are also
-accepted.
-
-Optional `instructionSourceRef` identifies already-recorded evidence in the resolved
-agent scope. The daemon retrieves the complete instruction from that evidence;
-inaccessible, missing, or fragmented instructions fail explicitly. A directed
-pass stays within that agent scope and runs even if its normal backlog is empty.
-The instruction uses the existing audited Dreaming tools and citation gates.
-
-Explicit triggers always run the combined `incremental` runbook (hygiene
-queue first, then content ingestion). The worker's scheduled sweep passes,
-in contrast, alternate between two focused runbooks when both kinds of work
-are pending — `incremental-hygiene` (attention queue only) and
-`incremental-content` (new evidence only) — so content ingestion gets a
-guaranteed turn even while the hygiene queue stays full (#1098). The pass
-row's `mode` column and the status response's `state.lastPassMode` record
-the runbook that actually ran.
 
 **Response** — `202 Accepted`
 
@@ -1451,49 +1343,38 @@ the runbook that actually ran.
 }
 ```
 
+| Status | When |
+|--------|------|
+| `400` | Malformed JSON, invalid `compartmentId`, or an invalid, missing, or too-long instruction |
+| `403` | Agent scope conflict, a project-restricted caller with `compartmentId`, or an unreadable classification |
+| `409` | A pipeline transition is in progress, or a pass is already running |
+| `500` | The pass could not start for another reason |
+| `503` | Pipeline disabled or paused, mutations frozen, worker not running, `"No inference provider is connected"`, or write pressure (`retryable: true`, `Retry-After`) |
 
 ## Checkpoints
 
-Session checkpoints track continuity state at compaction boundaries.
+Session checkpoints record continuity state at compaction boundaries. The
+agent is chosen as for read routes.
+
+Each checkpoint has `id`, `session_key`, `harness`, `project`,
+`project_normalized`, `trigger`, `digest`, `prompt_count`, `memory_queries`,
+`recent_remembers`, `focal_entity_ids`, `focal_entity_names`,
+`active_aspect_ids`, `surfaced_constraint_count`, `traversal_memory_count`,
+and `created_at`. List fields are JSON-encoded strings.
 
 ### GET /api/checkpoints
 
-List session checkpoints for a project.
+List checkpoints for a project.
 
-**Query parameters**
+| Query | Type | Required | Notes |
+|-------|------|----------|-------|
+| `project` | string | yes | Project path; resolved to its real path when it exists |
+| `limit` | integer | no | Default `10`, 1–100 |
 
-| Parameter | Type   | Required | Description                          |
-|-----------|--------|----------|--------------------------------------|
-| `project` | string | yes      | Project path to filter by            |
-| `limit`   | integer | no      | Max results (default: 10, max: 100)  |
-
-**Response**
-
-```json
-{
-  "checkpoints": [
-    {
-      "session_key": "abc-123",
-      "project": "/path/to/project",
-      "trigger": "periodic",
-      "created_at": "2026-02-21T10:00:00.000Z"
-    }
-  ],
-  "count": 1
-}
-```
+Response: `{ "checkpoints": [...], "count": n }`. Returns `400` when
+`project` is missing.
 
 ### GET /api/checkpoints/:sessionKey
 
-Get all checkpoints for a specific session.
-
-**Response**
-
-```json
-{
-  "checkpoints": [ ... ],
-  "count": 3
-}
-```
-
-For public `zoom_history` reads, `id` is a zero-based position among readable leaf passes, not a stored history index. Ranges contain at most 128 readable leaf passes. Internal Dreaming passes retain their compressed history-tree addressing. Hidden passes and physical rowid changes do not shift public positions.
+List up to 500 checkpoints for one session. Response:
+`{ "checkpoints": [...], "count": n }`.

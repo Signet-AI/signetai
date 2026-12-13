@@ -1,57 +1,151 @@
 ---
 title: "Health and status API"
-description: "Health, status, and runtime feature endpoints."
+description: "Health probes, daemon status, queue diagnostics, runtime features, and dashboard support endpoints."
 ---
 
-Health, status, and runtime feature endpoints.
+Health probes, daemon status, queue diagnostics, runtime features, and
+dashboard support endpoints.
 
 [Back to HTTP API overview](/api/).
 
+Other diagnostics routes (`GET /api/diagnostics`, workloads, transcripts,
+OpenClaw, and the database explorer) are documented in the
+[Operations API](/api/operations/#diagnostics).
+
 ## Health & Status
+
+`GET /health`, `GET /health/live`, `GET /health/ready`, and `GET /api/mode`
+require no credential. The other routes on this page use standard daemon
+authentication unless a permission is listed.
+
+While the daemon is starting, before application routes are mounted, a
+bootstrap handler answers every request:
+
+| Path | Status | Body |
+|---|---|---|
+| `GET /health/live`, `GET /api/status` | `200` | `status`, `pid`, `agentsDir`, `db: false`, `dbOwner` |
+| `GET /health`, `GET /health/ready` | `503` | same fields |
+| any other request | `503` | same fields plus `error: "database_initializing"` (an authentication error can be returned first) |
+
+`status` is `starting`, `migrating`, `failed`, or `shutting_down`. `dbOwner`
+is the DB-owner health object described under [`GET /health`](#get-health);
+while migrating, `dbOwner.migration` reports progress.
+
+After startup, two global conditions apply to every route except the paths
+noted:
+
+- While shutting down, every path except `/health*` returns
+  `503 { "error": "shutting down" }`.
+- When the DB owner state is `retired` (another owner took over the workspace)
+  and no owner process is running, every path except `/health*` and
+  `/api/status` returns `503` with `code: "STALE_EPOCH"` and
+  `retryable: false`. Restart the daemon.
 
 ### GET /health
 
-No authentication required. Legacy health check retained for backward
-compatibility. New integrations should prefer `GET /health/live` for liveness
-and `GET /health/ready` for readiness.
+Legacy combined health check. New integrations should use `GET /health/live`
+for liveness and `GET /health/ready` for readiness.
 
-While the daemon is still starting or migrating, `/health` returns 503 with
-`status` `starting` or `migrating`, `db: false`, `pid`, `agentsDir`, and
-`dbOwner.migration` progress (`version`, `name`, `completedOperations`). It
-returns 200 only once application routes serve requests, so `/health` answers
-"is it ready", not "is it running".
+Returns `200` once application routes are mounted (see the bootstrap table
+above for earlier responses). The `status` field carries the result:
 
-Clients decide whether a daemon is running from `GET /health/live`. A daemon
-that is live but not ready is starting or migrating: clients must not start a
-second daemon, must not report it as unresponsive, and wait for readiness for
-as long as the migration reports progress. The CLI (`signet daemon status`,
-`signet status`, `signet doctor`, `signet daemon start`, `signet dashboard`,
-setup and update), the desktop app and tray, the MCP stdio server, the SDK's
-`live()`, and the OpenClaw, Pi, and Hermes connectors follow this contract and
-report `starting` or `migrating`. They give up only when liveness fails or the
-migration reports no progress for 10 minutes.
+| `status` | When |
+|---|---|
+| `shutting_down` | Shutdown has begun. |
+| `migrating` | The DB owner is running migrations. |
+| `degraded` | DB owner maintenance is closing or unavailable, `db` is `false`, the workspace is `missing` or `incomplete`, `databaseIntegrity.state` is `corrupt`, `unavailable`, or `degraded`, or `organizationMode.blocked` is `true`. |
+| `healthy` | None of the above. |
 
-Database readiness does not imply that deferred workers have registered.
-`workers.dreaming.registered` becomes `true` when the pipeline owner registers
-Dreaming, including when automatic passes are disabled. It reports registration,
-not an active pass; paused pipelines can leave it `false`. After a restart,
-consumers that require Dreaming must observe this signal on the new daemon PID.
+**Response fields**
 
-`binding` reports the listeners: `{ addresses, status, reason }`, plus
-`unbound` when a planned address could not be bound. `status` is one of:
+| Field | Description |
+|---|---|
+| `status` | See above. |
+| `uptime` | Process uptime in seconds. |
+| `pid`, `version`, `runtime`, `port`, `agentsDir` | Process and install identity. `runtime` is `compiled` or `bun-js`; omitted when it cannot be resolved. |
+| `binding` | Listener plan: `{ addresses, status, reason }`, plus `unbound` when a planned address was not bound. `null` before planning. |
+| `localEndpoint` | `{ status: "available", path }` or `{ status: "unavailable", reason }` for the local Unix socket. |
+| `organizationMode` | `{ requiresTeam, blocked, refusedMode }`. |
+| `remoteFeatures` | Remote host feature policy status string: `ignored`, `valid`, or `invalid(<reason>)`. |
+| `workspace` | `{ status, path, source, reasons }`, captured when the routes were mounted. `status` is `fresh`, `ready`, `missing`, or `incomplete`; `source` is `env`, `config`, or `default`. `GET /health/ready` re-checks the workspace on each request. |
+| `db` | `true` when the DB owner state is `ready`, the database is ready, and the owner liveness sample is not stale. |
+| `workers.dreaming.registered` | `true` once the Dreaming worker is registered. It reports registration, not an active pass, and stays `false` while the pipeline is paused. |
+| `dbWriter` | Write queue pressure: `queued`, `maxQueue`, `oldestWaitMs`, `lastDurationMs`, `active`, `oldestOperation`, `rejected`, `cancelled`, `timedOut`, `lastQueueWaitMs`. `null` when unavailable. |
+| `dbReader` | Read admission pressure: `activeLeases`, `maxConnections`, `queued`, `maxQueue`, `oldestWaitMs`, `lastWaitMs`, `rejected`, `syncRejected`, `cancelled`, `timedOut`. `null` when unavailable. |
+| `dbRuntime` | Database operation metrics: `version`, `operations` and `queueWait` percentiles for `read` and `write`, current `queue` depths, counters (`cancelled`, `rejected`, `timedOut`, `failed`, `completed`), `eventLoopLag` percentiles, and `syncDb` attribution. |
+| `dbOwner` | DB-owner health, or `null` when no owner maintenance is registered. See below. |
+| `dbOwnerLiveness` | `{ checkedAtMs, ageMs, stale }`. `stale` is `true` when the owner has not been measured or the last sample is older than 5 seconds. |
+| `databaseIntegrity` | Integrity check status. See below. |
+| `eventLoop` | Event-loop liveness. See below. |
+| `shuttingDown` | Boolean. |
+| `updateAvailable` | From the last update check; `false` if none ran. |
+| `pendingRestart` | `true` when an installed update waits for a restart. |
+| `resources` | Resource snapshot. See below. |
+
+**`dbOwner`**
+
+| Field | Description |
+|---|---|
+| `state` | `starting`, `ready`, `dead`, `failed`, `closed`, or `retired`. `retired` means another DB owner took over the workspace (`STALE_EPOCH`). |
+| `initialization` | `not_started`, `running`, `migrating`, `ready`, or `failed`. |
+| `migration` | Migration progress while migrating, otherwise `null`. |
+| `databaseReady` | `true` when initialization is `ready` and the owner is not retired. |
+| `staleEpoch` | `true` after another owner took over. |
+| `coreEpoch` | Present while `state` is `ready`. |
+| `generation` | Owner lifecycle generation; changes when the owner is replaced or restarted. |
+| `pid`, `lastMeasuredAtMs`, `lastError` | Owner process, last liveness sample, last error. |
+| `queuedJobs`, `foregroundQueuedJobs`, `maintenanceQueuedJobs`, `foregroundOldestAgeMs`, `maintenanceOldestAgeMs`, `activeJobId`, `activeWorkloadClass` | Owner job queue state. |
+| `lanes` | Optional per-lane (`read`, `write`, `maintenance`) health with the same queue fields. |
+
+**`databaseIntegrity`**
+
+| Field | Description |
+|---|---|
+| `state` | `unknown`, `healthy`, `repaired`, `corrupt`, `unavailable`, or `degraded`. |
+| `phase` | `pending`, `running`, `complete`, `timed_out`, or `degraded`. |
+| `checkedAt`, `durationMs` | Last check time and duration. |
+| `integrity`, `quickCheck`, `telemetryCheck` | Check results; each check is `{ ok, messages }`. |
+| `rebuiltIndexes` | Index names rebuilt during the check. |
+| `repairGuidance` | Operator guidance, or `null`. |
+| `ownerState`, `ownerGeneration` | The `dbOwner.state` and `dbOwner.generation` from the same snapshot, or `null` when no owner is registered. |
+| `ftsVerification` | `pending`, `complete`, or `unverifiable`. |
+| `incrementalProgress` | Incremental check progress, including `skippedObjects` and `scannedObjects`, or `null`. |
+
+**`eventLoop`**
+
+| Field | Description |
+|---|---|
+| `status` | `ok` when the heartbeat is on schedule, `degraded` when it is late by less than 2 seconds, `wedged` when it is late by 2 seconds or more. A recent stall can still be reported after the loop has recovered. |
+| `stallMs`, `stallSeconds` | Time beyond the expected heartbeat interval. |
+| `lastHeartbeatAtMs`, `heartbeatIntervalMs` | Last heartbeat (epoch ms) and expected interval. |
+| `lagP95Ms`, `lagP99Ms` | Event-loop lag percentiles, or `null`. |
+| `latchId`, `syncDbCallSites` | Latched stall identifier and synchronous database call sites seen during it. |
+
+`eventLoop` is diagnostic only and does not change the HTTP status of any
+health route.
+
+**`resources`**
+
+`rss`, `heapUsed`, `physicalFootprint`, and `peakPhysicalFootprint` are MiB.
+`physicalFootprint` and `peakPhysicalFootprint` are macOS values and `null`
+elsewhere. `total`, `memoryMd`, `sockets`, `inotify`, `pipes`, `db`, and
+`other` are open file descriptor counts, `null` when unavailable. `cpuPercent`
+is `null` when unavailable.
+
+**`binding.status`**
 
 | Status | Meaning |
 |---|---|
 | `loopback` | Bound to loopback only. |
-| `tailnet` | Team mode with `network.mode: tailscale`: loopback plus tailnet addresses. |
-| `unavailable` | Tailnet wanted but no tailnet address at startup; loopback only, `reason: "no_tailnet_address"`. |
-| `open` | An explicit team-mode bind address. |
-| `refused` | A non-loopback bind outside team mode. The daemon stays on `127.0.0.1`; `reason` names the auth mode, such as `auth_mode_local`. |
+| `tailnet` | Team mode without an explicit bind address: loopback plus tailnet addresses. |
+| `unavailable` | Tailnet wanted but no tailnet address found; loopback only, `reason: "no_tailnet_address"`. |
+| `open` | Team mode with an explicit non-loopback bind address. |
+| `refused` | A non-loopback bind outside team mode. The daemon stays on loopback; `reason` is `auth_mode_<mode>`, for example `auth_mode_local`. |
 
-`localEndpoint` is `{ status: "available", path }` for the private Unix socket,
-or `{ status: "unavailable", reason }`. Windows has no socket.
-`GET /api/status` reports the same `binding`, except in organization mode, where
-it omits `binding`. Use `/health` there.
+### GET /health/live
+
+Liveness probe. Returns `200` while the process can answer HTTP. It does not
+query the database.
 
 **Response**
 
@@ -61,172 +155,7 @@ it omits `binding`. Use `/health` there.
   "uptime": 3600.5,
   "pid": 12345,
   "version": "0.124.5",
-  "port": 3850,
-  "agentsDir": "/home/user/.agents",
-  "db": true,
-  "workers": { "dreaming": { "registered": true } },
-  "dbWriter": {
-    "queued": 0,
-    "maxQueue": 64,
-    "oldestWaitMs": null,
-    "lastDurationMs": 2.1,
-    "active": false,
-    "oldestOperation": null,
-    "rejected": 0,
-    "cancelled": 0,
-    "timedOut": 0,
-    "lastQueueWaitMs": 0
-  },
-  "dbReader": {
-    "activeLeases": 2,
-    "maxConnections": 16,
-    "queued": 0,
-    "maxQueue": 64,
-    "oldestWaitMs": null,
-    "lastWaitMs": 0.4,
-    "rejected": 0,
-    "syncRejected": 0,
-    "cancelled": 0,
-    "timedOut": 0
-  },
-  "dbRuntime": {
-    "operations": {
-      "read": { "count": 10, "p50Ms": 1.2, "p95Ms": 4.5, "p99Ms": 5.1, "maxMs": 5.1 },
-      "write": { "count": 4, "p50Ms": 2.1, "p95Ms": 8.0, "p99Ms": 8.0, "maxMs": 8.0 }
-    },
-    "queueWait": {
-      "read": { "count": 10, "p50Ms": 0, "p95Ms": 12, "p99Ms": 12, "maxMs": 12 },
-      "write": { "count": 4, "p50Ms": 0, "p95Ms": 25, "p99Ms": 25, "maxMs": 25 }
-    },
-    "cancelled": 0,
-    "rejected": 0,
-    "timedOut": 0,
-    "failed": 0,
-    "completed": 14,
-    "eventLoopLag": {
-      "count": 20,
-      "p50Ms": 1.1,
-      "p95Ms": 3.2,
-      "p99Ms": 8.0,
-      "maxMs": 8.0
-    },
-    "queue": {
-      "readDepth": 0,
-      "readMaxDepth": 64,
-      "readOldestAgeMs": null,
-      "readActiveLeases": 2,
-      "writeDepth": 0,
-      "writeMaxDepth": 64,
-      "writeOldestAgeMs": null,
-      "writeActive": false
-    }
-  },
-  "eventLoop": {
-    "status": "ok",
-    "stallMs": 0,
-    "stallSeconds": 0,
-    "lastHeartbeatAtMs": 1771677600000,
-    "heartbeatIntervalMs": 2000,
-    "lagP95Ms": 3,
-    "lagP99Ms": 8
-  },
-  "shuttingDown": false,
-  "updateAvailable": false,
-  "pendingRestart": false,
-  "resources": {
-    "total": -1,
-    "memoryMd": 0,
-    "sockets": 0,
-    "inotify": 0,
-    "pipes": 0,
-    "db": 0,
-    "other": 0,
-    "rss": 169,
-    "heapUsed": 106,
-    "physicalFootprint": 2867,
-    "peakPhysicalFootprint": 3584
-  }
-}
-```
-
-`dbReader` reports active read leases, FIFO waiter depth and age, bounded
-admission limits, and cancellation/rejection counts. `syncRejected` counts
-legacy synchronous read attempts rejected at the hard connection cap. The
-`dbRuntime.queue` snapshot reports current read/write depth, queue age, and
-active leases; `eventLoopLag` is the bounded independent event-loop sample.
-
-The `dbOwner` block is read from the registered DB-owner maintenance authority. The
-legacy accessor is not a second health source. `/health` samples the owner after
-its bounded owner probe completes (including a failed probe), then projects that
-same snapshot into `databaseIntegrity.ownerState` and
-`databaseIntegrity.ownerGeneration`.
-
-`databaseIntegrity.ftsVerification` is `pending`, `complete`, or
-`unverifiable`. The incremental check skips FTS5 virtual tables because their
-native integrity check cannot be split into bounded work. Skipped objects do not
-make an otherwise healthy database unhealthy; their count is available in
-`databaseIntegrity.incrementalProgress.skippedObjects`.
-
-A table with more than 100,000 rows is too large to `quick_check` within one
-bounded owner job. The incremental check instead reads its records in rowid
-chunks, saving its position between slices so the sweep keeps moving. A read
-error marks the table failed. This scan does not verify the table's b-tree
-structure or indexes, so a completed sweep that used it reports their count in
-`databaseIntegrity.incrementalProgress.scannedObjects` and says so in
-`databaseIntegrity.quickCheck.messages`. If a table's size probe or whole-table
-check does not finish, for example because it hits the owner deadline, the next
-slice reads that table in chunks instead of retrying the same work. A table over
-the limit that cannot be addressed by rowid (a `WITHOUT ROWID` table, or one
-that declares columns named `rowid`, `_rowid_`, and `oid`) is counted in
-`skippedObjects`.
-
-`dbOwner.generation` identifies the owner lifecycle generation and changes when
-the owner is replaced or restarted. If no maintenance authority is registered,
-`dbOwner` is `null` and the integrity owner fields are also `null`; they do not
-retain values from a retired owner. Shutdown clears the registry before awaiting
-the old maintenance resource and waits for active registry leases, so a replacement
-must be registered explicitly rather than overwriting or using a closing owner. While
-maintenance is closing, health does not fall back to the raw accessor: `/health`
-reports a degraded database view and `/health/ready` remains not ready until a new
-owner is registered.
-
-The process-local `eventLoop` signal separates a responsive daemon from one
-whose event loop is falling behind. Its health semantics are:
-
-| Field | Meaning |
-| --- | --- |
-| `eventLoop.status` | `ok` when the heartbeat is on schedule, `degraded` when the loop is stalled for less than 2 seconds, or `wedged` when the stall is at least 2 seconds. |
-| `eventLoop.stallSeconds` | Seconds beyond the expected heartbeat interval. |
-| `eventLoop.lastHeartbeatAtMs` | Epoch-millisecond timestamp of the last heartbeat callback. |
-| `eventLoop.heartbeatIntervalMs` | Expected interval used to calculate the stall. |
-
-The signal is diagnostic only. It is held in module memory, does not query the
-database, and does not change the HTTP status of `/health/live`, which remains
-200 while the process can answer.
-
-Memory resource values are MiB. On macOS, `physicalFootprint` and
-`peakPhysicalFootprint` come from `proc_pid_rusage` and include compressed
-and driver-backed memory that RSS can miss. They are `null` on platforms
-where this metric is unavailable.
-
-### GET /health/live
-
-No authentication required. Cheap liveness probe: reports that the daemon
-process is up and serving HTTP. It never touches the database or any
-subsystem, and always returns 200 while the process is alive.
-
-While the daemon is starting or migrating, `/health/live` answers 200 with the
-same `status`, `pid`, `agentsDir`, `db: false`, and `dbOwner` fields as the
-503 `/health` body.
-
-**Response** (always 200)
-
-```json
-{
-  "status": "healthy",
-  "uptime": 3600.5,
-  "pid": 12345,
-  "version": "0.124.5",
+  "runtime": "compiled",
   "port": 3850,
   "shuttingDown": false,
   "eventLoop": {
@@ -236,354 +165,150 @@ same `status`, `pid`, `agentsDir`, `db: false`, and `dbOwner` fields as the
     "lastHeartbeatAtMs": 1771677600000,
     "heartbeatIntervalMs": 2000,
     "lagP95Ms": 3,
-    "lagP99Ms": 8
+    "lagP99Ms": 8,
+    "latchId": 0,
+    "syncDbCallSites": []
   }
 }
 ```
 
-The response includes a `workspace` object with `status`, `path`, `source`, and `reasons`. Its status is `fresh`, `ready`, `missing`, or `incomplete`. `/health` reports `degraded` for `missing` or `incomplete`; it does not recreate the selected workspace.
+`status` is `healthy`, or `shutting_down` once shutdown has begun. During
+startup the bootstrap body is returned instead (see the table above).
 
-`status` is `"healthy"`, or `"shutting_down"` once shutdown has begun. The
-`eventLoop` block is diagnostic only and does not make this independent probe
-depend on database availability. It reports the current heartbeat stall and
-bounded event-loop lag samples; `"degraded"` and `"wedged"` are possible while
-the process still returns 200.
-
-The `@signet/daemon` service-management API uses this liveness endpoint for
-`getDaemonStatus()` with a 1.2-second deadline. Its returned `status` is
-`"healthy"` when the probe succeeds, `"degraded"` when the service manager
-reports a running process but the probe fails or reports shutdown, and
-`"unavailable"` when no service is running.
+Treat a daemon that is live but not ready as starting or migrating: do not
+start a second daemon, and poll `GET /health/ready`.
 
 ### GET /health/ready
 
-In organization mode, this public readiness endpoint omits corpus-wide queue
-counts, oldest-job ages, and embedding migration progress. Queue backlog does
-not affect its public readiness response; administrators can inspect readable
-jobs through `/api/diagnostics/queue`.
+Readiness probe. Returns `200` with `status: "ready"` when every gate passes,
+otherwise `503` with `status: "not_ready"` and one entry per failure in
+`reasons`.
 
-No authentication required. Readiness probe: reports whether the daemon can
-actually serve work. Returns 200 only when every gate passes, otherwise 503
-with a human-readable `reasons` list. Gates:
+| Gate | Fails when |
+|---|---|
+| workspace | The selected workspace is `missing` or `incomplete`. Its recovery reasons are added. |
+| db | DB owner maintenance is unavailable or closing, or its readiness probe throws. |
+| integrity | `databaseIntegrity.state` is `corrupt` or `unavailable`. |
+| migrations | The database has pending migrations (`"pending migrations"`). |
+| queue | Outside organization mode: pending depth exceeds 50, dead-letter rate exceeds 0.01, or the oldest pending job is older than 300 seconds. |
+| embedding | The configured embedding provider does not answer within 2 seconds. Passes with `note: "disabled"` when the provider is `none`. |
+| inference | The extraction route status is `blocked`. A `degraded` route passes. |
+| shutdown | Shutdown has begun (`"shutting_down"`). |
 
-- `workspace` — the selected workspace is `ready`; `missing` and `incomplete`
-  states include recovery reasons and return 503.
-- `db` — the registered DB-owner maintenance authority answers a bounded readonly
-  `SELECT 1` probe. An unavailable or closing owner returns 503.
-- `migrations` — no pending database migrations.
-- `embedding` — the configured embedding provider is reachable. Passes with
-  `note: "disabled"` when the provider is intentionally `"none"`.
-- `inference` — the extraction route is not fully `blocked`; a `degraded`
-  route still passes readiness.
-- `queue` — durable queue depth, dead-letter rate, and oldest pending job age
-  are within thresholds. Becomes `{ "error": "database unavailable" }` when
-  the database check fails.
+**Response fields**
 
-**Response** (200 when ready)
+`status`, `version`, `runtime`, `shuttingDown`, `reasons`, and `checks`:
 
-```json
-{
-  "status": "ready",
-  "version": "0.124.5",
-  "shuttingDown": false,
-  "checks": {
-    "db": true,
-    "dbReader": {
-      "activeLeases": 1,
-      "maxConnections": 16,
-      "queued": 0,
-      "maxQueue": 64,
-      "oldestWaitMs": null,
-      "lastWaitMs": 0.4,
-      "rejected": 0,
-      "syncRejected": 0,
-      "cancelled": 0,
-      "timedOut": 0
-    },
-    "dbRuntime": {
-      "queue": {
-        "readDepth": 0,
-        "readMaxDepth": 64,
-        "readOldestAgeMs": null,
-        "readActiveLeases": 1,
-        "writeDepth": 0,
-        "writeMaxDepth": 64,
-        "writeOldestAgeMs": null,
-        "writeActive": false
-      }
-    },
-    "migrations": true,
-    "embedding": {
-      "provider": "ollama",
-      "available": true,
-      "checkedAt": "2026-02-21T10:00:00.000Z"
-    },
-    "inference": {
-      "status": "active",
-      "configured": "ollama",
-      "effective": "ollama",
-      "reason": null
-    },
-    "queue": {
-      "score": 1,
-      "status": "healthy",
-      "depth": 0,
-      "oldestAgeSec": 0,
-      "deadRate": 0,
-      "leaseAnomalies": 0
-    }
-  },
-  "reasons": []
-}
-```
+| `checks` field | Description |
+|---|---|
+| `workspace` | `{ status, path, source, reasons }`. |
+| `db` | `true` when the DB-owner readiness probe returned. |
+| `dbReader`, `dbRuntime` | Same shapes as in `GET /health`. |
+| `migrations` | `true` when no migrations are pending. |
+| `databaseIntegrity` | Same shape as in `GET /health`. |
+| `embedding` | `{ provider, available, checkedAt?, error?, note?, migration? }`. `migration` is embedding index migration progress when present; it is not read in organization mode. |
+| `inference` | `{ status, configured, effective, reason }` for the extraction route. |
+| `queue` | `{ score, status, depth, oldestAgeSec, deadRate, leaseAnomalies }`; `{ "error": "database unavailable" }` when the DB check failed; in organization mode `{ "status": "unavailable", "reason": "Use scoped queue diagnostics" }`. |
 
-**Response** (503 when not ready) — same shape, with `status: "not_ready"`
-and one entry per failing gate in `reasons`:
+**Response** (`503`)
 
 ```json
 {
   "status": "not_ready",
   "version": "0.124.5",
+  "runtime": "compiled",
   "shuttingDown": false,
   "checks": {
+    "workspace": { "status": "ready", "path": "/home/user/.agents", "source": "default", "reasons": [] },
     "db": true,
     "migrations": false,
     "embedding": { "provider": "none", "available": true, "note": "disabled" },
-    "inference": {
-      "status": "active",
-      "configured": "ollama",
-      "effective": "ollama",
-      "reason": null
-    },
-    "queue": {
-      "score": 1,
-      "status": "healthy",
-      "depth": 0,
-      "oldestAgeSec": 0,
-      "deadRate": 0,
-      "leaseAnomalies": 0
-    }
+    "inference": { "status": "active", "configured": "ollama", "effective": "ollama", "reason": null },
+    "queue": { "score": 1, "status": "healthy", "depth": 0, "oldestAgeSec": 0, "deadRate": 0, "leaseAnomalies": 0 }
   },
   "reasons": ["pending migrations"]
 }
 ```
 
-`signet doctor` consumes this probe as its runtime contract: `healthy` means
-`/health/ready` returned `ready` and local installation checks passed (`ok: true`,
-exit 0); `degraded` means the daemon is reachable but returned `not_ready`
-(`ok: false`, exit 2); `unavailable` means the required daemon or local
-installation is unavailable or invalid (`ok: false`, exit 1). A queue-caused
-periodic scheduler decision deferred for queue pressure includes an explicit
-Automatic Dreaming deferral finding with the queue age and last error. A queue
-readiness failure alone does not claim that Dreaming was deferred by the queue:
-the scheduler can instead defer for higher-priority system pressure.
+`dbReader`, `dbRuntime`, and `databaseIntegrity` are omitted from this example.
 
 ### GET /api/status
 
-Full daemon status including pipeline config, embedding provider, and a
-composite health score derived from diagnostics. Extraction provider
-runtime resolution persists startup degradation so operators can detect
-silent fallback or hard-blocked extraction after boot.
+Daemon status snapshot. Standard daemon authentication. Answers during
+startup with the bootstrap body, and while the DB owner is retired.
 
-**Response**
+**Response fields** (outside organization mode)
 
-```json
-{
-  "status": "running",
-  "version": "0.124.5",
-  "pid": 12345,
-  "uptime": 3600.5,
-  "startedAt": "2026-02-21T10:00:00.000Z",
-  "port": 3850,
-  "host": "127.0.0.1",
-  "bindHost": "127.0.0.1",
-  "networkMode": "localhost",
-  "agentId": "default",
-  "agentsDir": "/home/user/.agents",
-  "memoryDb": true,
-  "resources": {
-    "rss": 169,
-    "heapUsed": 106,
-    "physicalFootprint": 2867,
-    "peakPhysicalFootprint": 3584
-  },
-  "pipelineV2": {
-    "enabled": true,
-    "paused": false,
-    "shadowMode": false,
-    "mutationsFrozen": false,
-    "graph": {
-      "enabled": true
-    },
-    "autonomous": {
-      "enabled": true,
-      "allowUpdateDelete": true
-    },
-    "extraction": {
-      "provider": "llama-cpp",
-      "model": "qwen3:4b"
-    }
-  },
-  "pipeline": {
-    "queue": {
-      "memory": { "pending": 0, "leased": 0, "completed": 0, "failed": 0, "dead": 0, "oldestAgeSec": 0, "oldestDeadAgeSec": 0, "lastError": null, "completeness": "unknown" },
-      "summary": { "pending": 0, "leased": 0, "completed": 0, "failed": 0, "dead": 0, "oldestAgeSec": 0, "oldestDeadAgeSec": 0, "lastError": null, "completeness": "unknown" }
-    }
-  },
-  "dreaming": {
-    "enabled": true,
-    "workerRunning": false
-  },
-  "providerResolution": {
-    "extraction": {
-      "configured": "llama-cpp",
-      "resolved": "llama-cpp",
-      "effective": "llama-cpp",
-      "fallbackProvider": "llama-cpp",
-      "status": "active",
-      "degraded": false,
-      "fallbackApplied": false,
-      "reason": null,
-      "blockedBy": [],
-      "since": null,
-      "enabled": true,
-      "paused": false,
-      "workerRunning": false,
-      "ready": true,
-      "blockedReason": null
-    }
-  },
-  "logging": {
-    "logDir": "/home/user/.agents/runtime/logs",
-    "logFile": "/home/user/.agents/runtime/logs/signet-2026-04-29.log"
-  },
-  "activeSessions": 1,
-  "bypassedSessions": 1,
-  "agentCreatedAt": "2026-02-21T10:00:00.000Z",
-  "transcripts": {
-    "capture": {
-      "pending": 0,
-      "processing": 0,
-      "failed": 0,
-      "dead": 0,
-      "quarantined": 0,
-      "stuckSessions": 0,
-      "waiting": 0,
-      "dropped": 0
-    }
-  },
-  "health": { "score": 0.97, "status": "healthy" },
-  "update": {
-    "currentVersion": "0.124.5",
-    "latestVersion": null,
-    "updateAvailable": false,
-    "pendingRestart": null,
-    "autoInstall": false,
-    "checkInterval": 21600,
-    "lastCheckAt": null,
-    "lastError": null,
-    "timerActive": true
-  },
-  "embedding": {
-    "provider": "ollama",
-    "model": "nomic-embed-text",
-    "available": true,
-    "usage": {
-      "total": { "requests": 2084, "tokens": 812345 },
-      "today": { "requests": 12, "tokens": 4567 },
-      "bySource": [
-        { "source": "artifact-index", "requests": 2050, "tokens": 800000 },
-        { "source": "memory-capture", "requests": 30, "tokens": 12000 },
-        { "source": "recall", "requests": 4, "tokens": 345 }
-      ],
-      "byProvider": [
-        { "provider": "ollama", "requests": 2080, "tokens": 812000 },
-        { "provider": "llama-cpp", "requests": 4, "tokens": 345 }
-      ]
-    }
-  }
-}
-```
+| Field | Description |
+|---|---|
+| `status` | `"running"`. |
+| `version`, `runtime`, `pid`, `uptime`, `startedAt`, `port` | Process identity. |
+| `host`, `bindHost`, `networkMode`, `binding` | Network configuration. `networkMode` is `tailscale` when a non-loopback address is bound, otherwise `localhost`. `binding` has the same shape as in `GET /health`. |
+| `auth` | `{ hybridProxyDetected }`. |
+| `audit` | Audit runtime status. |
+| `agentId`, `agentsDir`, `agentCreatedAt` | Daemon agent and workspace. `agentCreatedAt` comes from `agent.created` in `agent.yaml`, or `null`. |
+| `memoryDb` | Whether the memory database file exists. |
+| `workspaceLayout` | Workspace layout status. |
+| `resources` | Same shape as in `GET /health`. |
+| `pipelineV2` | The resolved `memory.pipelineV2` config block. |
+| `telemetryDisabledByEnv` | Boolean. |
+| `pipeline.queue` | Queue counts for `memory` and `summary` (`pending`, `leased`, `completed`, `failed`, `dead`, `oldestAgeSec`, `oldestDeadAgeSec`, `lastError`, `completeness`). This snapshot does not block on the database; zero counts with `completeness: "unknown"` are not verified zeros. Use [`GET /api/diagnostics/queue`](#get-apidiagnosticsqueue) for counted values. |
+| `pipeline.dreaming` | The latest periodic Dreaming scheduler decision, or `null` before the worker starts. |
+| `dreaming` | `{ enabled, workerRunning, blockedBy }`. `blockedBy` is `disabled` (`memory.pipelineV2.enabled` is `false`), `paused`, `frozen`, `no_provider` (the scheduler reported `inference_unavailable`), or `null`. |
+| `providerResolution` | Provider resolution per workload. `providerResolution.extraction` is the extraction workload state. |
+| `logging` | `{ logDir, logFile }`. |
+| `activeSessions`, `bypassedSessions` | Live session counts. `bypassedSessions` counts active sessions with bypass enabled (see [Sessions and hooks API](/api/sessions-hooks/#sessions)). |
+| `sessions.lifecycle` | Session tracker statistics. |
+| `transcripts.capture` | `{ pending, processing, failed, dead, quarantined, stuckSessions, waiting, dropped }`. Omitted when the counts are unavailable or take longer than 100 ms. |
+| `health` | `{ score, status }` from a fresh cached diagnostics report; omitted when none is cached. |
+| `update` | `{ currentVersion, latestVersion, updateAvailable, pendingRestart, autoInstall, checkInterval, lastCheckAt, lastError, timerActive }`. `pendingRestart` is the pending version string or `null`. |
+| `embedding` | `{ provider, model, available?, usage, migration }`. `available` is present only when a recent provider check is cached. |
 
-The `embedding.usage` block reports embedding token consumption recorded at
-the shared embedding-fetch boundary (migration 108). Counts come from the
-real tokenizer (`countTokens`) applied to the text actually sent to the
-provider — never provider-reported usage, since Ollama's `/api/embeddings`
-returns none and the native ONNX path reports none either. `requests` counts
-successful embedding fetches; `tokens` sums their input token counts.
-`bySource` breaks totals down by `memory-capture`, `artifact-index`,
-`recall`, `dreaming`, and `other`; `byProvider` breaks them down by the
-provider that actually served (`ollama`, `llama-cpp`, `native`, `openai` —
-the native fallback chain reports the real serving provider). The block is
-omitted when the table does not exist (pre-migration database).
+**`providerResolution.extraction`**
 
-The `bypassedSessions` field reports how many active sessions currently have
-bypass enabled (see [Sessions and hooks API](/api/sessions-hooks/#sessions)).
-`providerResolution.extraction` is the canonical workload-state object. Its
-`configured`, `resolved`, and `effective` labels describe provider selection;
-they do not imply that jobs are being serviced. Use `enabled`, `paused`, and
-`ready` to determine whether extraction is actually available for work. The
-standalone extraction worker was retired under the Dreaming cutover (#946),
-so `workerRunning` is always `false` and `ready` reflects route resolution
-alone (`active` or `degraded`). `blockedReason` is populated only for a
-blocked route.
-Monitor `status` for `degraded` or `blocked` states when the configured
-extraction provider is unavailable or routed to a fallback target.
-When extraction is blocked, `providerResolution.extraction.blockedBy` contains
-the first routing candidate's policy and runtime gate reasons in evaluation
-order. The array is empty for non-blocked states.
-`pipeline.queue` is a nonblocking snapshot; its zero-valued counts have
-`completeness: "unknown"` and must not be read as verified zeros. Use
-`GET /api/diagnostics/queue` for bounded queue counts. `dreaming.enabled`
-reports configuration and `dreaming.workerRunning` reports the live worker
-state; they are separate from the most recent scheduler decision in
-`pipeline.dreaming`. `dreaming.blockedBy` names what keeps automatic Dreaming
-from running: `"disabled"` (`memory.pipelineV2.enabled` is `false`),
-`"paused"`, `"frozen"`, or `"no_provider"` (no inference route resolves for
-Dreaming). It is `null` when nothing blocks it.
-`pipeline.dreaming` records the latest periodic Dreaming scheduler decision.
-It is `null` before the worker starts. A `deferred` result with
-`reason: "queue_pressure"` means the scheduler itself yielded that sweep to
-queue health. It does not infer a queue deferral from another readiness gate.
-A `blocked` result with `reason: "inference_unavailable"` means no inference
-route resolved; the worker rechecks every 30 seconds and returns to `idle` once
-a provider is connected.
-The retired worker's load/overload telemetry is no longer reported.
-`transcripts.capture` exposes compact durable transcript-capture queue counts;
-use `GET /api/diagnostics/transcripts` for detailed artifact/audit diagnostics.
-`quarantined` counts captures that were running during two consecutive daemon
-crashes. They are not retried until an administrator requeues them.
-`waiting` counts captures admitted more than two minutes ago that can still
-complete. `dropped` counts turns that were not captured, because the agent's
-capture backlog was full or because the turn's session belongs to another
-person; each one left a gap in its transcript.
+`configured`, `resolved`, and `effective` name the provider selection; they do
+not mean jobs are being serviced. Use `enabled`, `paused`, `ready`, and
+`status` (`active`, `degraded`, or `blocked`). `blockedBy` lists the first
+routing candidate's gate reasons when `status` is `blocked`, otherwise it is
+empty; `blockedReason` is set only for a blocked route. `workerRunning` is
+always `false`.
 
-In organization mode the response omits workspace-wide totals but includes
-`transcripts.capture` with `scope: "own"`: the `quarantined`, `stuckSessions`,
-`waiting`, and `dropped` counts of the captures the caller authored, in every
-agent. Live turns count for the user who sent them, uploaded snapshots for the
-uploading principal, and captures with no recorded author for the owner of
-their agent. Any signed-in user gets their own counts; no `diagnostics`
-permission is needed, and other people's captures never change them.
-Use `GET /api/inference/status` for the shared inference control plane status.
+**`transcripts.capture`**
+
+| Field | Meaning |
+|---|---|
+| `quarantined` | Captures that were running during two consecutive daemon crashes. They are not retried until requeued with [`POST /api/diagnostics/queue/repair`](#post-apidiagnosticsqueuerepair) (`tables: ["capture"]`). |
+| `stuckSessions` | Sessions holding 32 or more live turns that were not captured. |
+| `waiting` | Captures admitted more than two minutes ago that can still complete. |
+| `dropped` | Turns that were not captured. |
+
+Use [`GET /api/diagnostics/transcripts`](/api/operations/#get-apidiagnosticstranscripts)
+for artifact and audit diagnostics.
+
+**`embedding.usage`**
+
+Embedding token usage recorded by the daemon: `total` and `today`
+(`{ requests, tokens }`), `bySource` (`memory-capture`, `artifact-index`,
+`recall`, `dreaming`, `other`), and `byProvider` (the provider that served the
+request). Token counts are computed by Signet's tokenizer on the text sent,
+not reported by the provider.
+
+**Organization mode**
+
+The response contains only `supervisor`, `restart`, `status`, `version`,
+`port`, `runtime`, `auth`, `audit` (`{ dropped }`), `content`
+(`{ status: "unavailable", reason: "scoped_totals_omitted" }`), and, when the
+caller is a signed-in user, `transcripts.capture` with `scope: "own"` and the
+`quarantined`, `stuckSessions`, `waiting`, and `dropped` counts for captures
+that user authored. The capture counts have the same 100 ms deadline; when it
+is exceeded the request fails instead of omitting the block
+(BUGREF-e-ops-3). Use `GET /health` for `binding` and
+`GET /api/inference/status` for inference status.
 
 ### GET /api/status/workspace
 
-Returns workspace statistics for the daemon's resolved agent. Callers cannot
-select a different agent or workspace. `memoryCount` excludes soft-deleted
-memories and is scoped to the daemon agent on current schemas; legacy
-python/cli-v1 schemas predate agent scoping and soft deletes, so the count is
-unscoped there while `needsMigration` still reports the upgrade path.
-`capturedSessionCount` counts distinct captured session keys and is
-`null` when the transcript table is unavailable. The ontology fields use the
-same agent-scoped knowledge statistics as `GET /api/knowledge/stats`;
-`coveragePercent` and `unassignedMemoryCount` describe memory IDs represented by
-active graph mentions; they do not count every stored workspace memory. Returns
-`schema` and `needsMigration` from the database owner, so schema diagnostics do
-not open the workspace database from the CLI process. `needsMigration` is true
-for recognized legacy schemas and false for the current or unknown schema.
-Returns `503` when the owner cannot provide a complete summary. Standard daemon
-authentication applies.
+Workspace statistics for the daemon's resolved agent. The caller cannot select
+another agent. Standard daemon authentication.
 
 **Response**
 
@@ -611,53 +336,33 @@ authentication applies.
 }
 ```
 
+- `memoryCount` excludes soft-deleted memories.
+- `capturedSessionCount` counts distinct captured session keys; `null` when
+  unavailable.
+- `ontology` uses the same statistics as `GET /api/knowledge/stats`.
+  `coveragePercent` and `unassignedMemoryCount` describe memories with active
+  graph mentions, not every stored memory.
+- `needsMigration` is `true` when `schema` is a recognized legacy schema
+  (neither `core` nor `unknown`).
+
+Returns `503 { "error": "Workspace statistics are unavailable" }` when the DB
+owner cannot provide a complete summary. In organization mode returns
+`{ "status": "unavailable", "reason": "scoped_totals_omitted" }`.
+
 ### GET /api/diagnostics/workloads
 
-Returns bounded in-flight workload pressure for one resolved agent. The
-inference snapshot covers background routed work and Pi agent sessions; the
-MCP snapshot covers stateless Streamable HTTP requests; the provider semaphore
-snapshot covers global LLM permit occupancy; and the Dreaming snapshot covers
-running passes plus pending attention. Counts are held in memory except for
-the Dreaming snapshot, which reads scoped durable rows. Ages are calculated
-from admission or persisted start/creation time, so this endpoint does not
-scan general-purpose durable queue tables. `agentId` may be supplied as a
-query parameter or `x-signet-agent-id` header; scoped deployments reject
-requests for another agent.
-
-**Response**
-
-```json
-{
-  "agentId": "default",
-  "inference": {
-    "active": 1,
-    "agentSessions": 1,
-    "oldestAgeMs": 3200,
-    "oldestAgentSessionAgeMs": 3200,
-    "byOperation": { "memory_extraction": 1 }
-  },
-  "mcp": { "inFlight": 0, "oldestAgeMs": null, "maxInFlight": 8 },
-  "pi": { "active": 1, "oldestAgeMs": 3200 },
-  "providerSemaphore": { "running": 1, "pending": 0, "limit": 2, "oldestPendingAgeMs": null },
-  "dreaming": {
-    "activePasses": 0,
-    "oldestPassAgeMs": null,
-    "pendingAttention": 0,
-    "oldestAttentionAgeMs": null
-  }
-}
-```
-
+Documented in the [Operations API](/api/operations/#get-apidiagnosticsworkloads).
 
 ### GET /api/diagnostics/queue
 
-Per-queue counts (memory / summary), oldest-dead job
-references, and threshold metadata. Counts are bounded at 1,000 rows per
-status; `completeness` is `truncated` when a counter is capped and `unknown`
-when the queue schema cannot be observed. Backend path uses the same shared
-threshold constants that `GET /api/status` and `/health/ready` consume.
+Per-queue job counts, oldest dead jobs, and thresholds. Requires the
+`diagnostics` and `admin` permissions.
 
-Admin permission required.
+**Query parameters**
+
+| Name | Description |
+|---|---|
+| `agentId` or `agent_id` | Agent whose read scope applies. |
 
 **Response**
 
@@ -669,7 +374,7 @@ Admin permission required.
     "summary": { "pending": 0, "leased": 0, "completed": 0, "failed": 0, "dead": 0, "oldestAgeSec": 0, "oldestDeadAgeSec": 0, "lastError": null, "completeness": "exact" }
   },
   "oldestDeadSummaryJob": null,
-  "oldestDeadMemoryJob": { "...": "..." },
+  "oldestDeadMemoryJob": null,
   "thresholds": {
     "memoryDeadWarn": 50, "memoryDeadFail": 500,
     "memoryOldestPendingWarnSec": 300, "memoryOldestPendingFailSec": 1800,
@@ -680,45 +385,32 @@ Admin permission required.
 }
 ```
 
-Counts default to `0` and `null` if a table does not exist on the running
-database. Historical `summary_jobs` rows are retired by migration 117 and are
-not reported as live work. The `summary` queue and summary thresholds remain
-zero/compatibility fields for older clients.
-
+- Each status count stops at 1,000 rows. `completeness` is `exact`,
+  `truncated` when a count hit the cap, or `unknown` when the queue table is
+  missing.
+- `thresholds` are the defaults shown, overridden by
+  `memory.pipelineV2.health.queue` in `agent.yaml`.
+- The `summary` queue and summary thresholds are kept for older clients and
+  report no live work.
+- Returns `503 { "error": "..." }` when the snapshot cannot be read.
 
 ### POST /api/diagnostics/queue/repair
 
-Dispatches a queue repair action. Admin permission required. The body
-shape covers `requeue` (extending `requeueDeadJobs`), `cancel`
-(audit-preserving soft cancel into `job_cancellations`), and `prune`
-(archive-preserving hard delete into `job_archive`).
+Run a queue repair action. Requires the `diagnostics` and `admin` permissions.
+In organization mode returns `403` with `reason: "org_policy"`.
 
 **Request body**
 
-```json
-{
-  "action": "cancel",
-  "dryRun": true,
-  "tables": ["memory"],
-  "olderThanMs": 2592000000,
-  "errorPattern": "timeout"
-}
-```
-
-- `action` — one of `requeue`, `cancel`, `prune`.
-- `dryRun` — boolean; defaults to `true` (safe preview).
-- `ids` — optional array of row ids; bypasses filter for max precision.
-- `tables` — optional array containing `memory` and/or `capture` (default:
-  `memory`). `capture` applies to `requeue` only: it returns `quarantined`
-  transcript captures to `pending` with a fresh attempt budget and wakes the
-  capture worker. For captures, `olderThanMs` compares the time the capture
-  was quarantined. The historical `summary` target is retired and returns HTTP
-  `410`.
-- `olderThanMs` — only match rows whose `created_at` is older than `now - olderThanMs`.
-- `errorPattern` — optional `LIKE %pattern%` over the `error` column.
-- `retentionMs` — optional override for `prune`'s default 90-day window.
-- `maxBatch` — optional hard cap on rows touched (default: 50 for
-  requeue; 1000 for cancel/prune).
+| Field | Type | Description |
+|---|---|---|
+| `action` | string, required | `requeue`, `cancel`, or `prune` (case-insensitive). |
+| `dryRun` | boolean | Default `true`. Only `false` applies changes. |
+| `ids` | string[] | Limit to these job IDs. |
+| `tables` | string[] | `memory` and/or `capture`; default `memory`. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
+| `olderThanMs` | number > 0 | Only rows created more than this long ago. For captures, compared with the quarantine time. |
+| `errorPattern` | string | Substring match on the job error. |
+| `retentionMs` | number > 0 | `prune` age window; default 90 days. |
+| `maxBatch` | number > 0 | Rows to touch: default 50 for `requeue`; default and maximum 1,000 for `cancel` and `prune`. |
 
 **Response**
 
@@ -733,40 +425,64 @@ shape covers `requeue` (extending `requeueDeadJobs`), `cancel`
 }
 ```
 
-Both queue endpoints require the `admin` permission in authenticated modes.
-When the policy gate denies an action, the response carries `success: false`
-and HTTP `429` (cooldown active / hourly budget exhausted / agents without
-`autonomous.enabled`). Wrong `action` values or malformed JSON return `400`.
-Cancel and prune apply requests require migrations 089 and 090; neither daemon
-creates audit tables from the request path, and a missing table is reported as
-a migration error.
+`preview` lists at most 100 rows.
 
+Optional headers: `x-signet-reason` (audit reason), `x-signet-request-id`, and
+`x-signet-actor-type` (`agent`, `daemon`, or `operator`; default `operator`).
+
+**Errors**
+
+| Status | When |
+|---|---|
+| `400` | Invalid JSON, or missing or unknown `action`. |
+| `403` | Organization mode. |
+| `410` | `tables` includes `summary`. |
+| `429` | `memory.pipelineV2.autonomous.frozen` is set; or the actor type is `agent` and `autonomous.enabled` is `false`, the action is in cooldown, or its hourly budget is used up. |
+| `500` | Other failures. |
 
 ### GET /api/features
 
-Returns all runtime feature flags.
-
-**Response**
-
-```json
-{
-  "featureName": true,
-  "anotherFeature": false
-}
-```
+Returns the runtime feature flags as an object of flag names to booleans.
+Standard daemon authentication.
 
 ### GET /api/mode
 
-Environment probe (issue #1001). Deliberately lightweight and **unauthenticated** — the dashboard uses it to distinguish "talking to a real daemon" (any hostname: localhost, Tailscale, `.local`, tunnel, LAN IP) from the marketing site or the cloud app. If this endpoint responds, there is a real daemon behind the URL.
-
-**Response**
+No authentication required. Returns the daemon auth mode so a client can tell
+it is talking to a Signet daemon.
 
 ```json
-{
-  "mode": "local",
-  "requiresAuth": false
-}
+{ "mode": "local", "requiresAuth": false }
 ```
 
-- `mode`: the daemon's auth mode (`local`, `team`, or `hybrid`).
-- `requiresAuth`: `false` in `local` mode, `true` in `team` and `hybrid` modes. The endpoint itself is always unauthenticated and carries no data beyond this documented shape. Authenticated data endpoints use Bearer tokens only, with no cookies.
+`mode` is `local`, `team`, or `hybrid`. `requiresAuth` is `false` only in
+`local` mode.
+
+## Dashboard
+
+The daemon serves the dashboard and a few dashboard support routes. The
+support routes use standard daemon authentication.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/` | Dashboard single-page app. See below. |
+| GET | `/api/home/greeting` | `{ greeting, cachedAt }`. A short time-of-day greeting generated from the first 500 characters of `SOUL.md` by the configured LLM provider (10-second timeout), or `good morning`/`good afternoon`/`good evening` as a fallback. Cached for one hour. |
+| GET | `/api/changelog` | `{ html, source, cachedAt }`. `CHANGELOG.md` rendered to HTML, limited to the 30 most recent releases. |
+| GET | `/api/roadmap` | `{ html, source, cachedAt }`. `ROADMAP.md` rendered to HTML. |
+| GET | `/api/readme` | `{ html, source, cachedAt }`. An overview extracted from `README.md`, rendered to HTML. |
+
+The changelog, roadmap, and readme routes fetch the file from the Signet
+GitHub repository `main` branch (8-second timeout) and fall back to a local
+copy in the install; `source` is `github` or `local`. Results are cached for 5
+minutes; `cachedAt` is epoch milliseconds. They return `503` when the file is
+unavailable from both sources and `500` on other errors.
+
+**Dashboard static files**
+
+The daemon looks for a built dashboard in `SIGNET_DASHBOARD_DIR`, then in its
+bundled locations. If one with an `index.html` is found, it serves the files
+from it: `/` and any path without a `.` return `index.html` for client-side
+routing. Otherwise the daemon serves dashboard assets embedded in its build,
+when present.
+`/api/*`, `/health`, and `/sse` are never handled as dashboard paths. If no
+dashboard is available, `GET /` returns a minimal HTML page with links to key
+API endpoints.

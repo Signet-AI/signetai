@@ -7,54 +7,88 @@ Auth, config, and identity endpoints.
 
 [Back to HTTP API overview](/api/).
 
-In organization mode, `GET /api/config` and `GET /api/identity` return `403`
-with `reason: "org_policy"`: workspace files do not carry content read scopes.
-
 ## Auth
 
-This section describes `local`, `hybrid`, and unclaimed `team` mode. In a
-claimed organization, sign-in, sessions, and API keys work differently; see
-[Organization API](/api/organization/#sign-in-and-sessions).
+This section covers `local`, `hybrid`, and unclaimed `team` mode. After an
+organization is claimed, `/api/auth/*` routes behave as described in
+[Organization API](/api/organization/#sign-in-and-sessions). Roles,
+permissions, scopes, and rate limits are defined in
+[Authentication](/auth/#roles-and-scopes).
+
+| Method | Path | Access |
+|---|---|---|
+| GET | `/api/auth/whoami` | Open |
+| GET | `/api/auth/methods` | Open |
+| POST | `/api/auth/login` | Open |
+| POST | `/api/auth/session` | Any accepted credential |
+| POST | `/api/auth/handoff` | Any accepted credential |
+| POST | `/api/auth/handoff/redeem` | Open |
+| POST | `/api/auth/token` | `admin` |
+| GET | `/api/auth/api-keys` | `admin` |
+| POST | `/api/auth/api-keys` | `admin` |
+| DELETE | `/api/auth/api-keys/:id` | `admin` |
+| GET | `/api/auth/sso/start` | Open. Returns `501`. |
+| GET | `/api/auth/sso/callback` | Open. Returns `501`. |
+| GET | `/api/auth/saml/start` | Open. Returns `501`. |
+| POST | `/api/auth/saml/acs` | Open. Returns `501`. |
+
+Signed tokens and session tokens are not JWTs. Treat them as opaque strings
+and send them as `Authorization: Bearer <token>`.
+
+Routes that take `admin` count against the `admin` rate limiter. Login and
+handoff redemption count against the `login` limiter. See
+[Rate limits](/auth/#rate-limits). `POST /api/auth/login`,
+`POST /api/auth/session`, and `POST /api/auth/handoff/redeem` are also limited
+to 20 requests per minute for each route and client address. A limited request
+gets `429` with `Retry-After`.
 
 ### GET /api/auth/whoami
 
-Returns the identity and claims of the current request's credential. This route
-is open so the dashboard can determine whether to show the login screen; if an
-`Authorization` header is present, the signed token or API key is validated the
-same way protected routes validate it. In `local` mode, `authenticated` is
-always `false` and `claims` is `null`. `effectiveAccess` remains a boolean: it is
-`true` when this request has access, including local and trusted hybrid requests.
-`accessMode` is `open`, `authenticated`, or `none`; organization clients use this
-field to distinguish trusted access, an authenticated identity, and sign-in. Organization sessions report `organization`, `user`,
-`credential`, and default read/write `agents`; legacy token claims are not the
-organization user record. `error` is the reason a presented
-credential was rejected, such as `token expired`, `invalid api key`,
-`api key revoked`, or `credential could not be verified` when the key store is
-unavailable, and `null` when none was presented or it was accepted.
-`permissions` lists what the daemon's policy grants this request: every
-permission in `local` mode or for trusted localhost requests in `hybrid` mode,
-otherwise the permissions the credential's role and permission list both allow.
-Clients can use it to show what a credential may do; the daemon still checks
-each route. `claims.name`, when present, is a display name: the API key's name,
-or the username for password sign-in. Other open
-routes, such as `/health` and `/api/mode`, do not look up API keys.
+Returns the identity of the request's credential and what it may do. The route
+is open. When an `Authorization` header is present and the mode is not `local`,
+the daemon verifies the signed token or API key the same way protected routes
+do. Other open routes, such as `/health` and `/api/mode`, do not look up API
+keys.
 
-**Response**
+**Response fields**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `authenticated` | boolean | `true` when a credential was presented and accepted. Always `false` in `local` mode. |
+| `trustedLocal` | boolean | `true` for a loopback request without a credential in `hybrid` mode. |
+| `effectiveAccess` | boolean | `true` when this request has access: `local` mode, a trusted loopback request, or an accepted credential. |
+| `accessMode` | string | `open` (`local` mode or trusted loopback), `authenticated`, or `none`. |
+| `claims` | object or `null` | The accepted credential's `sub`, `name` (when set), `role`, `scope`, `iat`, `exp`, and `permissions` (when the credential carries a list). `null` in `local` mode or without an accepted credential. |
+| `error` | string or `null` | Why a presented credential was rejected, for example `token expired`, `invalid api key`, `api key revoked`, `api key expired`, or `credential could not be verified`. `null` when none was presented or it was accepted. |
+| `permissions` | string[] | Permissions the daemon's policy grants this request: every permission in `local` mode or for a trusted loopback request, otherwise those that both the role and the credential's permission list allow. The daemon still checks each route. |
+| `mode` | string | `local`, `hybrid`, or `team`. |
+| `providers` | object[] | The `providers` list from [`GET /api/auth/methods`](#get-apiauthmethods) in `local` and `hybrid` mode. |
+| `organization`, `user` | `null` | Present outside `local` mode. Filled only after an organization is claimed. |
+| `credential` | object or `null` | Present outside `local` mode. `{ kind, id }`, where `kind` is `token`, `api_key`, or `local`. |
+| `agents` | object | Present outside `local` mode. `{ "defaultRead": "default", "defaultWrite": "default" }`. |
+| `hybridProxyDetected` | boolean | Present outside `local` mode. `true` after the daemon has seen a request with forwarding headers. |
+
+`claims.name` is the API key's name, or the username for password sign-in.
 
 ```json
 {
   "authenticated": true,
+  "trustedLocal": false,
+  "effectiveAccess": true,
+  "accessMode": "authenticated",
+  "organization": null,
+  "user": null,
+  "credential": { "kind": "api_key", "id": "key_abc123" },
+  "agents": { "defaultRead": "default", "defaultWrite": "default" },
+  "hybridProxyDetected": false,
   "claims": {
-    "sub": "token:operator",
+    "sub": "api-key:key_abc123",
     "name": "ci-runner",
     "role": "operator",
     "scope": { "project": "my-project" },
     "iat": 1740000000,
-    "exp": 1740086400
+    "exp": 2147483647
   },
-  "trustedLocal": false,
-  "effectiveAccess": true,
-  "accessMode": "authenticated",
   "error": null,
   "permissions": ["remember", "recall", "modify", "forget", "recover", "documents", "connectors", "diagnostics", "analytics"],
   "mode": "team",
@@ -66,26 +100,51 @@ routes, such as `/health` and `/api/mode`, do not look up API keys.
 }
 ```
 
-Profile, preferences, connector key, device, session, and invitation routes
-exist only in organization mode. See [Organization API](/api/organization/#sign-in-and-sessions).
+On an unclaimed `team` daemon, a non-admin credential without a scope gets
+`401 empty_scope` here too. See [`POST /api/auth/api-keys`](#post-apiauthapi-keys).
+
+Profile, preference, connector key, device, session-list, and invitation
+routes exist only in an organization. See
+[Organization API](/api/organization/#sign-in-and-sessions).
 
 ### GET /api/auth/methods
 
-Open route returning configured dashboard login providers. Password login is
-enabled when `SIGNET_ADMIN_PASSWORD`, `SIGNET_ADMIN_PASSWORD_HASH`, or
-`auth.login.password.passwordHash` is set. SSO and SAML entries are exposed as
-reserved provider paths for future implementation.
+Open. Lists the dashboard sign-in providers.
+
+In `local` and `hybrid` mode the response is:
+
+```json
+{
+  "mode": "hybrid",
+  "providers": [
+    { "id": "password", "type": "password", "enabled": true, "username": "admin" },
+    { "id": "sso", "type": "oidc", "enabled": false, "startPath": "/api/auth/sso/start" },
+    { "id": "saml", "type": "saml", "enabled": false, "startPath": "/api/auth/saml/start" }
+  ]
+}
+```
+
+The `password` provider is enabled when `SIGNET_ADMIN_PASSWORD`,
+`SIGNET_ADMIN_PASSWORD_HASH`, or `auth.login.password.passwordHash` is set.
+`username` is `SIGNET_ADMIN_USERNAME` or `auth.login.password.username`. See
+[Password login configuration](/auth/#password-login-configuration). The `sso`
+and `saml` entries are always disabled.
+
+In `team` mode, claimed or not, the route returns the organization shape
+`{ mode, organization: { name, claimed }, providers }` described in
+[Organization API](/api/organization/#sign-in-and-sessions).
 
 ### POST /api/auth/login
 
-Open route that exchanges the configured admin username and password for an
-admin session bearer token. Rate-limited to 5 attempts/minute.
+Open. Exchanges the configured admin username and password for an admin
+session token.
 
 **Request body**
 
-```json
-{ "username": "admin", "password": "..." }
-```
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `username` | string | yes | 1 to 128 characters. |
+| `password` | string | yes | 1 to 1024 characters. |
 
 **Response**
 
@@ -98,17 +157,26 @@ admin session bearer token. Rate-limited to 5 attempts/minute.
 }
 ```
 
-Returns `401` for invalid credentials, `429` when rate-limited, and `503` when
-password login has not been configured.
+The token has role `admin`, subject `dashboard:admin`, no scope, and lasts
+`auth.sessionTokenTtlSeconds` (default 86400).
+
+**Errors**
+
+| Status | When |
+|---|---|
+| `400` | The body is not a JSON object; `username` or `password` is missing, empty, or too long; or the daemon is in `local` mode (`auth secret not available`). |
+| `401` | Wrong username or password. |
+| `429` | Rate limited. Attempts count per username and client address, including failed ones. |
+| `503` | Password login is not configured. |
 
 ### POST /api/auth/session
 
-Exchanges the request's credential, a signed token or an API key, for a session
-token. Requires a valid credential. The session copies the credential's `sub`,
-`role`, `scope`, and `permissions`, so it can never grant more than the
-credential that minted it. It expires after `auth.sessionTokenTtlSeconds` or
-when the presented credential expires, whichever comes first. The dashboard uses
-this route so the browser stores a session instead of an API key.
+Exchanges the request's credential, a signed token or an API key, for a
+session token. The session copies the credential's `sub`, `name`, `role`,
+`scope`, and `permissions`. It expires after `auth.sessionTokenTtlSeconds` or
+when the presented credential expires, whichever is first. The dashboard uses
+this route so the browser holds a session instead of an API key. The body is
+ignored.
 
 **Response**
 
@@ -117,24 +185,28 @@ this route so the browser stores a session instead of an API key.
   "token": "<token>",
   "expiresAt": "2026-02-22T10:00:00.000Z",
   "role": "agent",
-  "sub": "api-key:key_..."
+  "sub": "api-key:key_abc123",
+  "name": "work laptop pi"
 }
 ```
 
-Returns `401` when no valid credential is presented or the credential has
-already expired.
+`name` falls back to `sub` when the credential has no name.
 
-Session tokens are not tracked by the daemon. Revoking an API key prevents new
-sessions from it but does not end sessions already minted from it; those end at
+Returns `401` when no accepted credential is presented (including in `local`
+mode and for trusted loopback requests in `hybrid` mode) or the credential has
+expired.
+
+The daemon does not track session tokens. Revoking an API key stops new
+sessions from it but does not end sessions already made from it; those end at
 their `expiresAt`.
 
 ### POST /api/auth/handoff
 
-Mints a session as `POST /api/auth/session` does and holds it behind a
-single-use code that expires after 60 seconds. `signet dashboard` uses this
-route to open the dashboard signed in without putting a credential in the URL.
-At most 32 codes can be pending at once, and at most 4 for one credential.
-Codes are held in daemon memory and do not survive a restart.
+Makes a session as [`POST /api/auth/session`](#post-apiauthsession) does and
+holds it behind a single-use code that expires after 60 seconds.
+`signet dashboard` uses this route to open the dashboard signed in without
+putting a credential in the URL. Codes live in daemon memory and do not survive
+a restart.
 
 **Response**
 
@@ -142,70 +214,89 @@ Codes are held in daemon memory and do not survive a restart.
 { "code": "<code>", "expiresAt": "2026-02-22T10:00:00.000Z" }
 ```
 
-Returns `401` without a valid credential and `429` when too many codes are
-pending.
+`expiresAt` is the code's expiry, not the session's.
+
+| Status | When |
+|---|---|
+| `401` | No accepted credential, or the credential has expired. |
+| `429` | 32 codes are already pending, or 4 for the same credential subject. |
 
 ### POST /api/auth/handoff/redeem
 
-Open route that returns the session held behind a handoff code, once. Shares
-the login rate limit.
+Open. Returns the session held behind a handoff code. Redemption takes two
+calls.
 
 **Request body**
 
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `code` | string | yes | 1 to 128 characters. |
+| `confirm` | `true` | no | Omit on the first call. Any other value returns `400`. |
+
+Without `confirm`, the code is not used up, and the response describes who it
+signs in:
+
 ```json
-{ "code": "<code>" }
+{
+  "confirmationRequired": true,
+  "user": { "id": "api-key:key_abc123", "displayName": "work laptop pi" },
+  "organization": { "name": "Signet" }
+}
 ```
 
-**Response**
+With `confirm: true`, the code is consumed and the response has the same shape
+as [`POST /api/auth/session`](#post-apiauthsession).
 
-Same shape as `POST /api/auth/session`. Returns `400` when `code` is missing or
-not a string, `401` when the code is unknown, expired, or already redeemed, and
-`429` when rate-limited.
-
-### GET /api/auth/sso/start
-### GET /api/auth/sso/callback
-### GET /api/auth/saml/start
-### POST /api/auth/saml/acs
-
-Open reserved provider paths. They currently return `501` until SSO/SAML
-providers are implemented.
+| Status | When |
+|---|---|
+| `400` | `code` is missing, not a string, empty, or too long; or `confirm` is present and not `true`. |
+| `401` | The code is unknown, expired, or already redeemed. |
+| `429` | Rate limited. |
 
 ### POST /api/auth/token
 
-Create a signed JWT. Requires `admin` permission. Rate-limited to 10
-requests/min.
+Creates a signed token. Requires `admin`. In a claimed organization this route
+always returns `403 org_policy`.
 
 **Request body**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `role` | string | yes | `admin`, `operator`, `agent`, or `readonly`. |
+| `scope` | object | no | `{ project?, agent?, user? }`. Default `{}` (no scope). |
+| `ttlSeconds` | number | no | Positive number. Default `auth.defaultTokenTtlSeconds` (604800, seven days). |
 
 ```json
 {
   "role": "agent",
-  "scope": { "project": "my-project", "agent": "claude", "user": "nicholai" },
+  "scope": { "agent": "claude" },
   "ttlSeconds": 86400
 }
 ```
-
-`role` is required and must be one of `admin`, `operator`, `agent`,
-`readonly`. `scope` is optional — an empty object creates an unscoped token.
-`ttlSeconds` defaults to the value in `authConfig.defaultTokenTtlSeconds`.
 
 **Response**
 
 ```json
 {
-  "token": "<jwt>",
+  "token": "<token>",
   "expiresAt": "2026-02-22T10:00:00.000Z"
 }
 ```
 
-Returns `400` if `role` is invalid or auth secret is unavailable (local
-mode). Returns `400` if the request body is missing or malformed.
+The token's subject is `token:<role>`, so all tokens with the same role share
+one rate-limit budget. On an unclaimed `team` daemon, a non-admin token without
+a scope is rejected with `401 empty_scope` when used.
+
+| Status | When |
+|---|---|
+| `400` | The body is not a JSON object, `role` is missing or invalid, or the daemon is in `local` mode (`auth secret not available`). |
+| `403` | The credential lacks `admin`. |
+| `429` | Rate limited. |
 
 ### GET /api/auth/api-keys
 
-List named daemon API keys. Requires `admin` permission. The response never
-includes raw `sig_sk_...` key values; raw keys are only returned once at
-creation time.
+Lists daemon API keys, newest first. Requires `admin`. Raw `sig_sk_...` values
+are never returned; the raw key appears only in the create response.
 
 **Response**
 
@@ -232,13 +323,31 @@ creation time.
 }
 ```
 
+The list includes revoked and expired keys. `lastUsedAt` is updated at most
+once a minute per key.
+
 ### POST /api/auth/api-keys
 
-Create a named API key for remote connectors or other daemon clients. Requires
-`admin` permission. The raw `key` is returned once in this response and is
-stored hashed at rest.
+Creates a named API key. Requires `admin`. Returns `201`. The raw `key` is in
+this response only; the daemon stores a hash.
 
 **Request body**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `name` | string | yes | Trimmed, 1 to 128 characters. |
+| `role` | string | no | `admin`, `operator`, `agent`, or `readonly`. Default `agent`. |
+| `scope` | object | no | `{ project?, agent?, user? }`. Default `{}`. |
+| `permissions` | string[] | no | Permission names. Unknown names are dropped; if none remain, the default applies. |
+| `connector` | string | no | Connector name, for example `pi`. |
+| `harness` | string | no | Defaults to `connector`. |
+| `agentId` | string | no | Stored on the key and returned in listings. |
+| `allowedProjects` | string[] | no | Stored on the key and returned in listings. |
+| `expiresAt` | string | no | ISO timestamp. Default: no expiry. |
+
+When `permissions` is omitted, a key with a `connector` or `harness` gets
+`recall`, `remember`, and `documents`. Other keys get no list, so their role
+alone applies.
 
 ```json
 {
@@ -246,25 +355,9 @@ stored hashed at rest.
   "connector": "pi",
   "role": "agent",
   "agentId": "pi-work-laptop",
-  "scope": { "agent": "pi-work-laptop" },
-  "allowedProjects": [],
-  "expiresAt": null
+  "scope": { "agent": "pi-work-laptop" }
 }
 ```
-
-`name` is required, at most 128 characters. `role` defaults to `agent` and must be one of `admin`,
-`operator`, `agent`, or `readonly` when provided. `connector`, `harness`,
-`agentId`, `allowedProjects`, `scope`, `permissions`, and `expiresAt` are
-optional. `agentId` is connector metadata; set `scope: { "agent": "..." }` to
-limit scope-guarded API surfaces to that agent. For connector keys,
-`scope.agent` should usually match `agentId`. On an unclaimed `team` daemon, a
-key with any role other than `admin` needs a scope such as `scope.agent`;
-without one, every request with the key is rejected with `401 empty_scope`
-([#2400](https://github.com/Signet-AI/signetai/issues/2400)). Run without an
-environment credential, `signet api-key create --agent-id <id>` sets
-`scope.agent` for you; with `SIGNET_API_KEY` set it does not
-([#2399](https://github.com/Signet-AI/signetai/issues/2399)). Connector keys
-default to the connector permission set: `recall`, `remember`, and `documents`.
 
 **Response**
 
@@ -290,48 +383,56 @@ default to the connector permission set: `recall`, `remember`, and `documents`.
 }
 ```
 
-Returns `400` if the request body is missing or malformed, `name` is empty,
-`role` is invalid, or `expiresAt` is not a valid ISO timestamp.
+On an unclaimed `team` daemon, a key with any role other than `admin` needs a
+scope with `agent`, `project`, or `user`. Without one, every request with the
+key is rejected with `401 empty_scope`
+([#2400](https://github.com/Signet-AI/signetai/issues/2400)). Run without an
+environment credential, `signet api-key create --agent-id <id>` sets
+`scope.agent` for you; with `SIGNET_API_KEY` set it does not
+([#2399](https://github.com/Signet-AI/signetai/issues/2399)). Keys created on an
+unclaimed `team` daemon stop working when the organization is claimed
+([#2398](https://github.com/Signet-AI/signetai/issues/2398)).
+
+| Status | When |
+|---|---|
+| `400` | The body is not a JSON object, `name` is empty or too long, `role` is invalid, or `expiresAt` is not a valid timestamp. |
+| `403` | The credential lacks `admin`. |
+| `429` | Rate limited. |
 
 ### DELETE /api/auth/api-keys/:id
 
-Revoke an API key by id or prefix. Requires `admin` permission. Revocation is
-idempotent for an existing key: already-revoked keys are returned with their
-original `revokedAt` timestamp.
+Revokes an API key by `id` or `prefix`. Requires `admin`. Revoking an
+already-revoked key succeeds and keeps its original `revokedAt`.
 
-**Response**
+**Response**: `{ "apiKey": { ... } }`, the key record as in
+[`GET /api/auth/api-keys`](#get-apiauthapi-keys), with `revokedAt` set.
 
-```json
-{
-  "apiKey": {
-    "id": "key_abc123",
-    "prefix": "1b363ad385e1",
-    "name": "work laptop pi",
-    "role": "agent",
-    "scope": { "agent": "pi-work-laptop" },
-    "permissions": ["recall", "remember", "documents"],
-    "connector": "pi",
-    "harness": "pi",
-    "agentId": "pi-work-laptop",
-    "allowedProjects": [],
-    "createdAt": "2026-06-11T04:02:17.922Z",
-    "lastUsedAt": null,
-    "revokedAt": "2026-06-11T05:00:00.000Z",
-    "expiresAt": null
-  }
-}
-```
+| Status | When |
+|---|---|
+| `403` | The credential lacks `admin`. |
+| `404` | No key has this id or prefix. |
+| `429` | Rate limited. |
 
-Returns `404` if the id or prefix does not match an API key.
+### SSO and SAML placeholders
 
+Outside an organization, the four `/api/auth/sso/*` and `/api/auth/saml/*`
+routes in the table above return `501` with
+`{ "error": "...", "provider": "sso" }` or `"provider": "saml"`. After an
+organization is claimed, `GET /api/auth/sso/start` and
+`GET /api/auth/sso/callback` perform OIDC sign-in; see
+[Organization API](/api/organization/#sign-in-and-sessions).
 
 ## Config
 
 ### GET /api/config
 
-Returns all `.md` and `.yaml` files from the agents directory (`$SIGNET_WORKSPACE/`),
-sorted by priority: `agent.yaml`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`,
-`USER.md`, then alphabetically.
+Returns every `.md` and `.yaml` file at the top level of the workspace
+directory. Needs a credential in `team` mode and for non-loopback requests in
+`hybrid` mode; no specific permission. In an organization it returns `403` with
+`reason: "org_policy"`.
+
+Files are ordered `agent.yaml`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`,
+`USER.md`, then the rest by name.
 
 **Response**
 
@@ -344,46 +445,54 @@ sorted by priority: `agent.yaml`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`,
 }
 ```
 
+If the directory cannot be read, the response is `200` with
+`{ "files": [], "error": "Failed to load config files" }`.
+
 ### POST /api/config
 
-Write a config file. File name must end in `.md` or `.yaml` and must not
-contain path separators.
+Writes one workspace file. Requires `admin`.
 
 **Request body**
 
-```json
-{
-  "file": "SOUL.md",
-  "content": "# Soul\n..."
-}
-```
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `file` | string | yes | File name ending in `.md` or `.yaml`. Must not contain `/` or `..`. |
+| `content` | string | yes | At most 1,048,576 characters. |
 
-**Response**
+**Response**: `{ "success": true }`
 
-```json
-{
-  "success": true
-}
-```
+Saving `agent.yaml` or `config.yaml` (any letter case) also validates the
+memory pipeline config in `content`. When that file is the one the daemon reads
+its pipeline config from, the save must not change `memory.pipelineV2.paused`.
+Use [`POST /api/pipeline/pause`](/api/operations/#post-apipipelinepause) or
+[`POST /api/pipeline/resume`](/api/operations/#post-apipipelineresume), then
+reload the file and retry. Retired `memory.pipelineV2` provider, model, and
+endpoint fields are rejected; see [Upgrading](/upgrading/).
 
-Returns `400` for invalid file names, path traversal attempts, or wrong file
-or payload types. Returns `403` when saving a guarded config file (`agent.yaml`,
-`AGENT.yaml`, `config.yaml`) without `admin` permission in team or hybrid auth
-mode. Returns `409` when an `agent.yaml` save would change
-`memory.pipelineV2.paused`; use [`POST /api/pipeline/pause`](/api/operations/#post-apipipelinepause)
-and [`POST /api/pipeline/resume`](/api/operations/#post-apipipelineresume), which
-also restart the pipeline runtime. Reload the file and retry the save.
+In `hybrid` mode, a loopback request without a credential can save other files
+but gets `403` for `agent.yaml` and `config.yaml`, even though
+[`GET /api/auth/whoami`](#get-apiauthwhoami) reports `admin` for it
+(BUGREF-g-core-1). Send an admin credential to save those files.
 
-Provider selection is configured through the canonical `inference` routing
-block. Retired `memory.pipelineV2` provider/model/endpoint fields are rejected
-by the daemon loader; use the migration guidance on the [upgrading page](/upgrading/).
+| Status | When |
+|---|---|
+| `400` | `file` or `content` is missing or not a string, the file name or extension is invalid, or `agent.yaml` or `config.yaml` has an invalid pipeline config. |
+| `403` | The credential lacks `admin`. |
+| `409` | The save would change `memory.pipelineV2.paused`. |
+| `413` | `Content-Length` or `content` exceeds 1,048,576. |
+| `500` | The file could not be written. |
 
+In an organization, a request that does not come through the daemon's local
+socket accepts only operator settings, not raw files. See
+[Operator settings](/api/organization/#operator-settings).
 
 ## Identity
 
 ### GET /api/identity
 
-Parses `IDENTITY.md` and returns the structured fields.
+Returns the agent's display identity for the dashboard. Needs a credential in
+`team` mode and for non-loopback requests in `hybrid` mode; no specific
+permission. In an organization it returns `403` with `reason: "org_policy"`.
 
 **Response**
 
@@ -395,5 +504,11 @@ Parses `IDENTITY.md` and returns the structured fields.
 }
 ```
 
-Returns defaults (`{ "name": "Unknown", "creature": "", "vibe": "" }`) if the
-file is missing or unreadable.
+| Field | Source |
+|---|---|
+| `name` | `agent.name` in `agent.yaml`, else the `name:` line in `IDENTITY.md`, else `Unknown`. |
+| `creature` | `agent.description` in `agent.yaml`, else the `creature:` or `role:` line in `IDENTITY.md`, else `""`. |
+| `vibe` | The `vibe:` line in `IDENTITY.md`, else `""`. |
+
+Missing or unreadable files fall back to these defaults; the route does not
+return an error for them.
