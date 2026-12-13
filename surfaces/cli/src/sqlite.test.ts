@@ -121,25 +121,28 @@ test.each(["read", "repairRead"] as const)("%s hosts recreate only the canonical
 	}
 });
 
-test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("read-only workspace lock failures remain structured instead of probing an unavailable owner", async () => {
-	const root = mkdtempSync(join(tmpdir(), "signet-readonly-lock-"));
-	const memory = join(root, "memory");
-	mkdirSync(memory);
-	const path = join(memory, "memories.db");
-	open(path, { networkFilesystem: false, now }).close();
-	rmSync(`${path}.core.lock`);
-	chmodSync(memory, 0o500);
-	try {
-		await expect(openOfflineCoreHost(offlineCoreOptions(root, "read"))).rejects.toMatchObject({
-			code: "WORKSPACE_LOCK",
-			message: expect.stringContaining("workspace is read-only: cannot take the workspace lock"),
-		});
-		expect(existsSync(join(root, ".daemon"))).toBe(false);
-	} finally {
-		chmodSync(memory, 0o700);
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+	"read-only workspace lock failures remain structured instead of probing an unavailable owner",
+	async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-readonly-lock-"));
+		const memory = join(root, "memory");
+		mkdirSync(memory);
+		const path = join(memory, "memories.db");
+		open(path, { networkFilesystem: false, now }).close();
+		rmSync(`${path}.core.lock`);
+		chmodSync(memory, 0o500);
+		try {
+			await expect(openOfflineCoreHost(offlineCoreOptions(root, "read"))).rejects.toMatchObject({
+				code: "WORKSPACE_LOCK",
+				message: expect.stringContaining("workspace is read-only: cannot take the workspace lock"),
+			});
+			expect(existsSync(join(root, ".daemon"))).toBe(false);
+		} finally {
+			chmodSync(memory, 0o700);
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
 
 test("offline hosts respect the daemon startup lock before taking the core lock", async () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-startup-lock-"));

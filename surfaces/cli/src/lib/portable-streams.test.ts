@@ -40,7 +40,11 @@ test("single-file exports publish only after the last page completes", async () 
 
 test("import cleanup reports both failures without hiding the primary error", async () => {
 	const root = mkdtempSync(join(tmpdir(), "portable-abort-"));
-	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString(), requireWorkspaceLock: true });
+	const handle = open(join(root, "signet.db"), {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+		requireWorkspaceLock: true,
+	});
 	try {
 		const client: MaintenanceClient = {
 			async call(op, payload) {
@@ -49,7 +53,9 @@ test("import cleanup reports both failures without hiding the primary error", as
 				return maintenanceCall(handle, op, payload);
 			},
 		};
-		await expect(importBundle(client, { memories: '{"id":"a","content":"evidence","agent_id":"a"}' })).rejects.toThrow("primary chunk failure; import abort failed: cleanup failure");
+		await expect(importBundle(client, { memories: '{"id":"a","content":"evidence","agent_id":"a"}' })).rejects.toThrow(
+			"primary chunk failure; import abort failed: cleanup failure",
+		);
 	} finally {
 		handle.close();
 		rmSync(root, { recursive: true, force: true });
@@ -58,10 +64,16 @@ test("import cleanup reports both failures without hiding the primary error", as
 
 test("native import diagnostics name the original file line after earlier chunks", async () => {
 	const root = mkdtempSync(join(tmpdir(), "portable-lines-"));
-	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString(), requireWorkspaceLock: true });
+	const handle = open(join(root, "signet.db"), {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+		requireWorkspaceLock: true,
+	});
 	try {
 		const client: MaintenanceClient = { call: async (op, payload) => maintenanceCall(handle, op, payload) };
-		const records = Array.from({ length: 1000 }, (_, index) => JSON.stringify({ id: `r-${index}`, content: "evidence", agent_id: "a", visibility: "private" }));
+		const records = Array.from({ length: 1000 }, (_, index) =>
+			JSON.stringify({ id: `r-${index}`, content: "evidence", agent_id: "a", visibility: "private" }),
+		);
 		records.push("", JSON.stringify({ id: "bad", content: " ", agent_id: "a", visibility: "private" }));
 		await expect(importBundle(client, { memories: records.join("\n") })).rejects.toThrow("memories.jsonl line 1002");
 	} finally {

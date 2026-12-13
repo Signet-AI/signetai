@@ -68,7 +68,14 @@ export function embeddingProfileFromManifest(text: string | undefined): Portable
 				version: z.literal("1.0").optional(),
 				exportedAt: z.iso.datetime().optional(),
 				audienceScoped: z.boolean().optional(),
-				stats: z.object({ memories: z.number().int().nonnegative(), entities: z.number().int().nonnegative(), relations: z.number().int().nonnegative(), skills: z.number().int().nonnegative() }).optional(),
+				stats: z
+					.object({
+						memories: z.number().int().nonnegative(),
+						entities: z.number().int().nonnegative(),
+						relations: z.number().int().nonnegative(),
+						skills: z.number().int().nonnegative(),
+					})
+					.optional(),
 				embeddingProfile: z
 					.object({ model: z.string().min(1).max(4096), dimensions: z.number().int().min(1).max(65536) })
 					.nullish(),
@@ -256,7 +263,10 @@ const portableBundle = z.custom<PortableBundle>(
 	"Invalid portable record or unsupported visibility",
 );
 
-async function* parseLines(file: string, input: string | AsyncIterable<string> | undefined): AsyncGenerator<{ readonly row: unknown; readonly line: number }> {
+async function* parseLines(
+	file: string,
+	input: string | AsyncIterable<string> | undefined,
+): AsyncGenerator<{ readonly row: unknown; readonly line: number }> {
 	async function* textLines(text: string) {
 		let start = 0;
 		for (;;) {
@@ -311,17 +321,26 @@ export async function importBundle(
 					relations: [],
 					[kind]: records,
 				});
-				await client.call("offline.importChunk", {
-					requestId: randomUUID(),
-					now: new Date().toISOString(),
-					principal: portablePrincipal,
-					importId: opened.importId,
-					targetAgentId: options.agentId,
-					bundle,
-				}).catch((error: unknown) => {
-					const message = error instanceof Error ? error.message : String(error);
-					throw new Error(message.replace(/(memories|entities|relations)\.jsonl line (\d+)/g, (label: string, file: string, offset: string) => lines[Number(offset) - 1] === undefined ? label : `${file}.jsonl line ${lines[Number(offset) - 1]}`), { cause: error });
-				});
+				await client
+					.call("offline.importChunk", {
+						requestId: randomUUID(),
+						now: new Date().toISOString(),
+						principal: portablePrincipal,
+						importId: opened.importId,
+						targetAgentId: options.agentId,
+						bundle,
+					})
+					.catch((error: unknown) => {
+						const message = error instanceof Error ? error.message : String(error);
+						throw new Error(
+							message.replace(
+								/(memories|entities|relations)\.jsonl line (\d+)/g,
+								(label: string, file: string, offset: string) =>
+									lines[Number(offset) - 1] === undefined ? label : `${file}.jsonl line ${lines[Number(offset) - 1]}`,
+							),
+							{ cause: error },
+						);
+					});
 				records = [];
 				lines = [];
 				bytes = 0;
@@ -347,7 +366,10 @@ export async function importBundle(
 		try {
 			await client.call("offline.importAbort", { principal: portablePrincipal, importId: opened.importId });
 		} catch (cleanup) {
-			throw new Error(`${error instanceof Error ? error.message : String(error)}; import abort failed: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`, { cause: error });
+			throw new Error(
+				`${error instanceof Error ? error.message : String(error)}; import abort failed: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`,
+				{ cause: error },
+			);
 		}
 		throw error;
 	}

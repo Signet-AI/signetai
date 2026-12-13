@@ -191,30 +191,33 @@ describe("portable bundle identity", () => {
 		).rejects.toThrow("unsupported visibility");
 	});
 });
-test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("skill export skips symlinks with warnings and preserves regular files", async () => {
-	const db = open();
-	const dir = mkdtempSync(join(tmpdir(), "skill-links-"));
-	const warn = spyOn(console, "warn").mockImplementation(() => {});
-	try {
-		const skill = join(dir, "skills", "safe");
-		mkdirSync(skill, { recursive: true });
-		writeFileSync(join(skill, "SKILL.md"), "# Safe skill");
-		writeFileSync(join(skill, "unreadable.md"), "unreadable");
-		chmodSync(join(skill, "unreadable.md"), 0);
-		writeFileSync(join(skill, "invalid.md"), Buffer.from([0xff]));
-		mkdirSync(join(skill, "unreadable-directory"));
-		chmodSync(join(skill, "unreadable-directory"), 0);
-		writeFileSync(join(dir, "outside.md"), "must not export");
-		symlinkSync(join(dir, "outside.md"), join(skill, "linked-file.md"));
-		symlinkSync(skill, join(skill, "linked-directory"), "dir");
-		const data = await collectExportData(dir, client(db));
-		expect(data.skills).toEqual([{ name: "safe", files: [{ path: "SKILL.md", content: "# Safe skill" }] }]);
-		expect(warn.mock.calls).toHaveLength(5);
-		expect(warn.mock.calls.flat().join(" ")).toContain("linked-file.md");
-		expect(warn.mock.calls.flat().join(" ")).toContain("linked-directory");
-	} finally {
-		warn.mockRestore();
-		chmodSync(join(dir, "skills", "safe", "unreadable-directory"), 0o700);
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+	"skill export skips symlinks with warnings and preserves regular files",
+	async () => {
+		const db = open();
+		const dir = mkdtempSync(join(tmpdir(), "skill-links-"));
+		const warn = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const skill = join(dir, "skills", "safe");
+			mkdirSync(skill, { recursive: true });
+			writeFileSync(join(skill, "SKILL.md"), "# Safe skill");
+			writeFileSync(join(skill, "unreadable.md"), "unreadable");
+			chmodSync(join(skill, "unreadable.md"), 0);
+			writeFileSync(join(skill, "invalid.md"), Buffer.from([0xff]));
+			mkdirSync(join(skill, "unreadable-directory"));
+			chmodSync(join(skill, "unreadable-directory"), 0);
+			writeFileSync(join(dir, "outside.md"), "must not export");
+			symlinkSync(join(dir, "outside.md"), join(skill, "linked-file.md"));
+			symlinkSync(skill, join(skill, "linked-directory"), "dir");
+			const data = await collectExportData(dir, client(db));
+			expect(data.skills).toEqual([{ name: "safe", files: [{ path: "SKILL.md", content: "# Safe skill" }] }]);
+			expect(warn.mock.calls).toHaveLength(5);
+			expect(warn.mock.calls.flat().join(" ")).toContain("linked-file.md");
+			expect(warn.mock.calls.flat().join(" ")).toContain("linked-directory");
+		} finally {
+			warn.mockRestore();
+			chmodSync(join(dir, "skills", "safe", "unreadable-directory"), 0o700);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	},
+);

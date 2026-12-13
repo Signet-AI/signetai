@@ -83,7 +83,11 @@ test("unrelated calls are rejected without silently rolling back an active impor
 	const importId = start(handle);
 	apply(handle, importId, "held-chunk", "held");
 	expect(() => handle.call("operations", {})).toThrow("import transaction is active");
-	const committed = handle.call("offline.importCommit", { now, principal, importId, requestId: "held-commit" }, "held-commit");
+	const committed = handle.call(
+		"offline.importCommit",
+		{ now, principal, importId, requestId: "held-commit" },
+		"held-commit",
+	);
 	expect(committed).toMatchObject({ memoriesImported: 1 });
 	expect(handle.connection().query("SELECT id FROM memories").all()).toEqual([{ id: "held" }]);
 });
@@ -92,10 +96,31 @@ test("mismatched content hashes reject the complete import", () => {
 	const handle = owner();
 	const importId = start(handle);
 	const requestId = "forged-hash";
-	expect(() => handle.call("offline.importChunk", {
-		now, principal, importId, requestId,
-		bundle: { memories: [{ id: "forged", content: "evidence", content_hash: "not-the-content-hash", agent_id: "alice", visibility: "private" }], entities: [], relations: [] },
-	}, requestId)).toThrow("content_hash");
+	expect(() =>
+		handle.call(
+			"offline.importChunk",
+			{
+				now,
+				principal,
+				importId,
+				requestId,
+				bundle: {
+					memories: [
+						{
+							id: "forged",
+							content: "evidence",
+							content_hash: "not-the-content-hash",
+							agent_id: "alice",
+							visibility: "private",
+						},
+					],
+					entities: [],
+					relations: [],
+				},
+			},
+			requestId,
+		),
+	).toThrow("content_hash");
 	expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
 });
 

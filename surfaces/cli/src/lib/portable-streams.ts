@@ -232,7 +232,8 @@ export async function openPortableInput(path: string, json: boolean): Promise<Po
 			for await (const event of fileMapEvents(path)) {
 				if (event.kind === "key") {
 					name = event.value;
-					if (files.has(name) || files.size >= 10000) throw new Error("Duplicate bundle file or file count exceeds limit");
+					if (files.has(name) || files.size >= 10000)
+						throw new Error("Duplicate bundle file or file count exceeds limit");
 					files.set(name, "");
 					bytes = 0;
 					parts = [];
@@ -241,7 +242,8 @@ export async function openPortableInput(path: string, json: boolean): Promise<Po
 						const size = Buffer.byteLength(event.value);
 						bytes += size;
 						totalMetadata += size;
-						if (bytes > MAINTENANCE_CAPS.maxPortableRecordBytes) throw new Error("Bundle metadata file exceeds byte limit");
+						if (bytes > MAINTENANCE_CAPS.maxPortableRecordBytes)
+							throw new Error("Bundle metadata file exceeds byte limit");
 						if (totalMetadata > metadataLimit) throw new Error("Bundle total metadata exceeds 32 MiB limit");
 						parts.push(event.value);
 					} else metadataText.set(name, parts.join(""));
@@ -263,7 +265,8 @@ export async function openPortableInput(path: string, json: boolean): Promise<Po
 			};
 			visit(path, "", 0);
 		}
-		if (!files.has("manifest.json")) throw new Error("Incomplete portable bundle: missing manifest.json completion marker");
+		if (!files.has("manifest.json"))
+			throw new Error("Incomplete portable bundle: missing manifest.json completion marker");
 		const input: ImportInput = Object.fromEntries(
 			recordFiles.map((name) => [
 				name.replace(".jsonl", ""),

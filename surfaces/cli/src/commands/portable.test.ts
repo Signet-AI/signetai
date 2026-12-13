@@ -125,7 +125,10 @@ describe("signet import <bundle>", () => {
 		try {
 			const workspace = join(root, "workspace");
 			const bundle = join(root, "bundle.json");
-			writeFileSync(bundle, JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/AGENTS.md": "# Imported\n" }));
+			writeFileSync(
+				bundle,
+				JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/AGENTS.md": "# Imported\n" }),
+			);
 
 			await runImport(workspace, bundle);
 
@@ -145,7 +148,10 @@ describe("signet import <bundle>", () => {
 			const bundle = join(root, "bundle.json");
 			mkdirSync(join(workspace, "memory"), { recursive: true });
 			writeFileSync(join(workspace, "memory", "memories.db"), "");
-			writeFileSync(bundle, JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/AGENTS.md": "# Imported\n" }));
+			writeFileSync(
+				bundle,
+				JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/AGENTS.md": "# Imported\n" }),
+			);
 
 			await runImport(workspace, bundle);
 
@@ -161,7 +167,10 @@ describe("signet import <bundle>", () => {
 		try {
 			const workspace = join(root, "workspace");
 			const bundle = join(root, "bundle.json");
-			writeFileSync(bundle, JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/AGENTS.md": "# Imported\n" }));
+			writeFileSync(
+				bundle,
+				JSON.stringify({ "manifest.json": '{"version":"1.0"}', "identity/AGENTS.md": "# Imported\n" }),
+			);
 
 			await runImport(workspace, bundle, [], true);
 
@@ -260,7 +269,13 @@ describe("signet import <bundle>", () => {
 		try {
 			const workspace = join(root, "workspace");
 			const bundle = join(root, "bundle.json");
-			writeFileSync(bundle, JSON.stringify({ "manifest.json": '{"version":"1.0"}', "memories.jsonl": JSON.stringify({ id: "m1", content: "legacy row" }) }));
+			writeFileSync(
+				bundle,
+				JSON.stringify({
+					"manifest.json": '{"version":"1.0"}',
+					"memories.jsonl": JSON.stringify({ id: "m1", content: "legacy row" }),
+				}),
+			);
 
 			await runImport(workspace, bundle, ["--agent", "bob"]);
 
