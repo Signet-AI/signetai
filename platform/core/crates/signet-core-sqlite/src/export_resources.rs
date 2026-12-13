@@ -22,10 +22,9 @@ struct Registry {
 
 impl Registry {
     fn remove(&mut self, token: &str) -> Result<()> {
-        if let Some(resource) = self.resources.get_mut(token) {
+        if let Some(mut resource) = self.resources.remove(token) {
             resource.conn.execute_batch("ROLLBACK")?;
         }
-        drop(self.resources.remove(token));
         Ok(())
     }
 
