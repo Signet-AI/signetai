@@ -419,9 +419,9 @@ fn repair_step(
     if initial.first("job_id") != Some(&Value::Null) {
         return response(tx, base, VectorRepairPhase::Busy, 0);
     }
-    let dims = vector_definition(tx, base)?
-        .or(dimensions(tx, store)?)
-        .ok_or_else(|| Error::Invalid("Embedding dimensions unavailable or invalid".into()))?;
+    let Some(dims) = vector_definition(tx, base)?.or(dimensions(tx, store)?) else {
+        return response(tx, base, VectorRepairPhase::Unavailable, 0);
+    };
     if !(1..=65536).contains(&dims) {
         return Err(Error::Invalid(
             "Embedding dimensions unavailable or invalid".into(),

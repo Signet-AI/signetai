@@ -18,7 +18,7 @@ impl Resource {
     fn remove(self) -> Result<()> {
         let path = self.path.clone();
         drop(self);
-        std::fs::remove_file(path).map_err(|e| Error::Invalid(e.to_string()))
+        snapshot::remove_artifact(&path)
     }
 }
 
@@ -54,10 +54,12 @@ impl Exports {
         let root = if path == ":memory:" {
             PathBuf::new()
         } else {
-            Path::new(path)
+            let mut root = Path::new(path)
                 .canonicalize()
                 .map_err(|e| Error::Invalid(e.to_string()))?
-                .with_extension("core-exports")
+                .into_os_string();
+            root.push(".core-exports");
+            PathBuf::from(root)
         };
         if cleanup && root.exists() {
             Self::validate_root(&root)?;
@@ -65,10 +67,14 @@ impl Exports {
                 let entry = entry.map_err(|e| Error::Invalid(e.to_string()))?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if name.starts_with("export-")
-                    && name.ends_with(".db")
-                    && name.len() == 74
-                    && name[7..71].bytes().all(|v| v.is_ascii_hexdigit())
+                let base = name
+                    .strip_suffix("-wal")
+                    .or_else(|| name.strip_suffix("-shm"))
+                    .unwrap_or(&name);
+                if base.starts_with("export-")
+                    && base.ends_with(".db")
+                    && base.len() == 74
+                    && base[7..71].bytes().all(|v| v.is_ascii_hexdigit())
                     && entry
                         .file_type()
                         .map_err(|e| Error::Invalid(e.to_string()))?
@@ -133,6 +139,7 @@ impl Exports {
                 "Export snapshots require a file-backed workspace".into(),
             ));
         }
+        let created = Instant::now();
         let (scope, principal) = identity(&request.scope)?;
         request.budget.validate()?;
         let now = time::OffsetDateTime::parse(
@@ -205,7 +212,7 @@ impl Exports {
             Resource {
                 scope,
                 principal,
-                created: Instant::now(),
+                created,
                 path,
                 bytes,
                 conn,

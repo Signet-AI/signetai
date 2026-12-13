@@ -14,70 +14,135 @@ const scope: MaintenanceScope = { kind: "workspaceBackup", principal };
 const handles: CoreHandle[] = [];
 let sequence = 0;
 before(() => open(template, { now, networkFilesystem: false }).close());
-afterEach(() => { for (const core of handles.splice(0)) core.close(); });
+afterEach(() => {
+	for (const core of handles.splice(0)) core.close();
+});
 after(() => rmSync(root, { recursive: true, force: true }));
 function fixture() {
-    const path = join(root, `${sequence++}.db`);
-    copyFileSync(template, path);
-    const core = open(path, { now, networkFilesystem: false });
-    handles.push(core);
-    return { core, path, scratch: path.replace(/\.db$/, ".core-exports") };
+	const path = join(root, `${sequence++}.db`);
+	copyFileSync(template, path);
+	const core = open(path, { now, networkFilesystem: false });
+	handles.push(core);
+	return { core, path, scratch: `${path}.core-exports` };
 }
 function begin(core: CoreHandle) {
-    return maintenanceCall(core, "offline.exportOpen", { scope, budget, now, freeBytes: 10_000_000_000 });
+	return maintenanceCall(core, "offline.exportOpen", { scope, budget, now, freeBytes: 10_000_000_000 });
 }
 function page(core: CoreHandle, snapshotId: string, requestedScope = scope) {
-    return maintenanceCall(core, "offline.exportPage", { scope: requestedScope, snapshotId, maxRows: 1, maxBytes: 1048576, includeEmbeddings: true });
+	return maintenanceCall(core, "offline.exportPage", {
+		scope: requestedScope,
+		snapshotId,
+		maxRows: 1,
+		maxBytes: 1048576,
+		includeEmbeddings: true,
+	});
 }
 
 test("immutable export pages bind scope, admit one principal and close idempotently", () => {
-    const { core, scratch } = fixture();
-    core.connection().exec("INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('before','before','default','now','now')");
-    const resource = begin(core);
-    assert.equal(Date.parse(resource.expiresAt) - Date.parse(now), 300000);
-    assert.equal(readdirSync(scratch).length, 1);
-    assert.throws(() => begin(core), { code: "LIMIT_EXCEEDED" });
-    const changedScope: MaintenanceScope = { kind: "agent", agentId: "other", visibility: "private", principal };
-    assert.throws(() => page(core, resource.snapshotId, changedScope), { code: "RESTART_REQUIRED" });
-    core.connection().exec("INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('after','after','default','now','now')");
-    const first = page(core, resource.snapshotId);
-    assert.equal(first.rows.length, 1);
-    assert.equal(first.rows[0]?.row.id, "before");
-    const rest = maintenanceCall(core, "offline.exportPage", { scope, snapshotId: resource.snapshotId, cursor: first.nextCursor, maxRows: 1000, maxBytes: 1048576, includeEmbeddings: false });
-    assert.equal(rest.rows.some((row) => row.row.id === "after"), false);
-    assert.equal(rest.complete, true);
-    assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), { closed: true });
-    assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), { closed: true });
-    assert.equal(readdirSync(scratch).length, 0);
-    assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
+	const { core, scratch } = fixture();
+	core
+		.connection()
+		.exec(
+			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('before','before','default','now','now');INSERT INTO compartments(id,key) VALUES(901,'export-classified');INSERT INTO entities(id,name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES('classified-entity','Classified','concept','default',901,'now','now')",
+		);
+	const resource = begin(core);
+	assert.equal(Date.parse(resource.expiresAt) - Date.parse(now), 300000);
+	assert.equal(readdirSync(scratch).length, 1);
+	assert.throws(() => begin(core), { code: "LIMIT_EXCEEDED" });
+	const changedScope: MaintenanceScope = { kind: "agent", agentId: "other", visibility: "private", principal };
+	assert.throws(() => page(core, resource.snapshotId, changedScope), { code: "RESTART_REQUIRED" });
+	core
+		.connection()
+		.exec(
+			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('after','after','default','now','now')",
+		);
+	const first = page(core, resource.snapshotId);
+	assert.equal(first.rows.length, 1);
+	assert.equal(first.rows[0]?.row.id, "before");
+	const rest = maintenanceCall(core, "offline.exportPage", {
+		scope,
+		snapshotId: resource.snapshotId,
+		cursor: first.nextCursor,
+		maxRows: 1000,
+		maxBytes: 1048576,
+		includeEmbeddings: false,
+	});
+	assert.equal(
+		rest.rows.some((row) => row.row.id === "after"),
+		false,
+	);
+	assert.equal(rest.complete, true);
+	const entity = rest.rows.find((row) => row.kind === "entity");
+	assert.equal(entity?.row.compartment_id, 901);
+	if (entity?.kind !== "entity") throw new Error("Missing classified export entity");
+	const target = fixture().core;
+	assert.throws(
+		() =>
+			maintenanceCall(target, "offline.importBundle", {
+				requestId: "classified-restore",
+				now,
+				principal,
+				bundle: { memories: [], entities: [entity.row], relations: [] },
+			}),
+		{ code: "classified_destination" },
+	);
+	assert.equal(
+		target.connection().query("SELECT count(*) n FROM entities WHERE id='classified-entity'").get<{ n: number }>()?.n,
+		0,
+	);
+	assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
+		closed: true,
+	});
+	assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
+		closed: true,
+	});
+	assert.equal(readdirSync(scratch).length, 0);
+	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
 });
 
 test("restart invalidates resources and startup cleanup touches only export artifacts", () => {
-    const { core, path, scratch } = fixture();
-    const resource = begin(core);
-    core.close();
-    writeFileSync(join(scratch, "keep.txt"), "unowned");
-    writeFileSync(join(scratch, `export-${"a".repeat(64)}.db`), "abandoned");
-    const replacement = open(path, { now, networkFilesystem: false });
-    handles.push(replacement);
-    assert.deepEqual(readdirSync(scratch), ["keep.txt"]);
-    assert.throws(() => page(replacement, resource.snapshotId), { code: "RESTART_REQUIRED" });
-    assert.throws(() => maintenanceCall(replacement, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), { code: "RESTART_REQUIRED" });
+	const { core, path, scratch } = fixture();
+	const resource = begin(core);
+	core.close();
+	writeFileSync(join(scratch, "keep.txt"), "unowned");
+	writeFileSync(join(scratch, `export-${"a".repeat(64)}.db`), "abandoned");
+	const replacement = open(path, { now, networkFilesystem: false });
+	handles.push(replacement);
+	assert.deepEqual(readdirSync(scratch), ["keep.txt"]);
+	assert.throws(() => page(replacement, resource.snapshotId), { code: "RESTART_REQUIRED" });
+	assert.throws(() => maintenanceCall(replacement, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
+		code: "RESTART_REQUIRED",
+	});
 });
 
 test("temporary byte and free-space admission fail before allocating a snapshot", () => {
-    const { core } = fixture();
-    assert.throws(() => maintenanceCall(core, "offline.exportOpen", { scope, budget, now, freeBytes: 1 }), { code: "LIMIT_EXCEEDED" });
-    assert.throws(() => maintenanceCall(core, "offline.exportOpen", { scope, budget: { ...budget, maxBytes: 1 }, now, freeBytes: 10_000_000_000 }), { code: "LIMIT_EXCEEDED" });
-    const resource = begin(core);
-    maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+	const { core } = fixture();
+	assert.throws(() => maintenanceCall(core, "offline.exportOpen", { scope, budget, now, freeBytes: 1 }), {
+		code: "LIMIT_EXCEEDED",
+	});
+	assert.throws(
+		() =>
+			maintenanceCall(core, "offline.exportOpen", {
+				scope,
+				budget: { ...budget, maxBytes: 1 },
+				now,
+				freeBytes: 10_000_000_000,
+			}),
+		{ code: "LIMIT_EXCEEDED" },
+	);
+	const resource = begin(core);
+	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 });
 
-test("export lifetime expires after five real monotonic minutes and removes the artifact", { timeout: 315000 }, async () => {
-    const { core, scratch } = fixture();
-    const resource = begin(core);
-    await new Promise((resolve) => setTimeout(resolve, 300100));
-    assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
-    assert.equal(readdirSync(scratch).length, 0);
-    assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), { closed: true });
+test("export lifetime expires after five real monotonic minutes and removes the artifact", {
+	timeout: 315000,
+}, async () => {
+	const { core, scratch } = fixture();
+	const resource = begin(core);
+	await new Promise((resolve) => setTimeout(resolve, 300100));
+	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
+	assert.equal(readdirSync(scratch).length, 0);
+	assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
+		closed: true,
+	});
 });

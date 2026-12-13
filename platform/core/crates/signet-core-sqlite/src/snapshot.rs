@@ -106,6 +106,9 @@ pub fn snapshot(
                 None,
             )));
         }
+        destination_db
+            .execute_batch("PRAGMA journal_mode=DELETE")
+            .map_err(sqlite_error)?;
         drop(destination_db);
         if started.elapsed() >= deadline {
             return Err(Error::Deadline);
@@ -166,7 +169,7 @@ pub fn snapshot(
         })
     })();
     if result.is_err() {
-        std::fs::remove_file(&destination).map_err(|e| {
+        remove_artifact(&destination).map_err(|e| {
             Error::Invalid(format!("Snapshot failed and artifact cleanup failed: {e}"))
         })?;
     }
@@ -180,4 +183,17 @@ pub fn snapshot(
         }
         error => error,
     })
+}
+
+pub(crate) fn remove_artifact(path: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        match std::fs::remove_file(name) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(Error::Invalid(error.to_string())),
+        }
+    }
+    Ok(())
 }
