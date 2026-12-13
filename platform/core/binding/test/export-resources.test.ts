@@ -158,6 +158,26 @@ test("temporary byte and free-space admission fail before allocating a snapshot"
 	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 });
 
+test("agent visibility export excludes ontology without visibility provenance", () => {
+	const { core } = fixture();
+	core.connection().exec(`
+		INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES
+		('public','public','agent-a','global','now','now'),('private','secret','agent-a','private','now','now');
+		INSERT INTO memories(id,content,agent_id,project,visibility,created_at,updated_at) VALUES('project-public','public','agent-a','other-project','global','now','now');
+		INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at) VALUES
+		('private-entity','Secret','concept','agent-a','now','now'),('other-entity','Other','concept','agent-a','now','now');
+		INSERT INTO memory_entity_mentions(memory_id,entity_id) VALUES('private','private-entity');
+		INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,created_at) VALUES('private-relation','private-entity','other-entity','secret','now');
+	`);
+	const scoped: MaintenanceScope = { kind: "agent", agentId: "agent-a", visibility: "global", principal };
+	const opened = maintenanceCall(core, "offline.exportOpen", { scope: scoped, budget, now, freeBytes: 10_000_000_000 });
+	const result = maintenanceCall(core, "offline.exportPage", {
+		scope: scoped, snapshotId: opened.snapshotId, maxRows: 1000, maxBytes: 1048576, includeEmbeddings: false,
+	});
+	assert.deepEqual(result.rows.map((r) => r.row.id), ["public"]);
+	assert.equal(maintenanceCall(core, "offline.inspect", { scope: scoped, includeMemoryCount: true }).memoryCount, result.rows.length);
+});
+
 test("agent export resources select only admitted evidence and reject changed principals", () => {
 	const { core } = fixture();
 	core
