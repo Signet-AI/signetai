@@ -379,7 +379,8 @@ refresh skill usage in the background after the hook response. When no session k
 provenance uses each record's session identity from the transcript, as on the
 existing scan path; the resolved agent never changes. The scan uses bounded
 DB-owner batches, a 30-second deadline, and the session deletion fence. Scans
-coalesce by agent and session: at most one runs, with one pending refresh for
+coalesce by agent, session, and transcript path: at most one runs, with one
+pending refresh for
 requests received while it runs. Daemon shutdown aborts running work and drops
 pending refreshes.
 Failures log a warning with the agent, session, and reason, without retrying;
@@ -391,8 +392,9 @@ session-end performs the existing lifecycle end check, end marking, and presence
 removal without capturing. The final capture behavior below applies to the
 other recognized reasons.
 `lastAssistantMessage` is an optional string (other types return `400`). The
-daemon appends it at a capturing session boundary only when the request has neither
-`transcriptPath` nor `transcript`, as with Muse Code. `signet hook session-end`
+daemon appends it to the live transcript only when the request has neither
+`transcriptPath` nor `transcript`, as with Muse Code. Non-ending calls such as
+`session.idle` append it too. `signet hook session-end`
 fills it from the hook payload's `last_assistant_message`.
 `cwd` is optional. With a project-scoped credential it must pass the
 credential's project scope check, and an omitted `cwd` uses the credential's
