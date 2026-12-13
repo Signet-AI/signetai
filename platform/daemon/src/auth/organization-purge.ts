@@ -20,6 +20,7 @@ import { auditStatement, organizationQuery, organizationWrite, statement } from 
 import { markDerivedMemoriesStaleForSourceInTx } from "../memory/derived-memory-provenance";
 import { enqueueDreamingAttentionInTx } from "../dreaming/passes/attention";
 import type { Principal } from "./principal";
+import { sessionKeyForms } from "../sessions/end-state";
 
 export interface PurgeBatchResult {
 	removed: number;
@@ -495,7 +496,7 @@ export async function runOffboardPurge(
 					const rows = await organizationQuery<{ rowid: number }[]>(
 						statement(
 							`SELECT rowid FROM ${table} WHERE agent_id=? AND session_key IN (?,?) LIMIT 100`,
-							[row.agent_id, row.session_key, `session:${row.session_key}`],
+							[row.agent_id, ...sessionKeyForms(row.session_key)],
 							"all",
 						),
 					);
