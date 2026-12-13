@@ -1076,7 +1076,7 @@ function registerSessionEnd(app: Hono): void {
 			}
 
 			try {
-				const result = await handleSessionEnd({ ...body, author: c.get("author") }, upload);
+				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
 				if (upload?.boundary === "turn") return c.json(result);
 				const wakeSince = requestStartedAt - SESSION_END_WAKE_GRACE_MS;
 				const woken = (): boolean =>

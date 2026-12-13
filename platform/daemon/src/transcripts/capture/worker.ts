@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { join } from "node:path";
-import { resolveDefaultBasePath, resolveWorkspaceLayout } from "@signet/core";
+import { resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { runWriteTxAsync } from "../../db/owner/accessor";
@@ -61,6 +61,7 @@ export interface TranscriptCaptureJobInput {
 	readonly rawTranscript?: string | null;
 	readonly transcriptPath?: string | null;
 	readonly basePath: string;
+	readonly workspaceRoots: readonly string[];
 	readonly capturedAt: string;
 	readonly endedAt: string | null;
 	readonly maxAttempts?: number;
@@ -223,13 +224,8 @@ interface SourceMetadata {
 	readonly mtimeMs: number;
 }
 
-function workspaceRootsFor(basePath: string): readonly string[] {
-	const current = resolveDefaultBasePath();
-	return current === basePath ? [basePath] : [basePath, current];
-}
-
-async function statSource(path: string, basePath: string): Promise<SourceMetadata> {
-	const file = await statClientTranscriptFile(path, { agentsDir: workspaceRootsFor(basePath) });
+async function statSource(path: string, workspaceRoots: readonly string[]): Promise<SourceMetadata> {
+	const file = await statClientTranscriptFile(path, { agentsDir: workspaceRoots });
 	return { path: file.realPath, sizeBytes: file.sizeBytes, mtimeMs: file.mtimeMs };
 }
 
@@ -246,7 +242,7 @@ export async function enqueueTranscriptCaptureJob(
 		source = { path: `signet-upload:${input.upload.fileId}`, sizeBytes: input.uploadBytes, mtimeMs: 0 };
 	} else if (input.transcriptPath?.trim()) {
 		try {
-			source = await statSource(input.transcriptPath, input.basePath);
+			source = await statSource(input.transcriptPath, input.workspaceRoots);
 		} catch (error) {
 			const sessionKey = input.sessionKey?.trim();
 			if (!sessionKey) throw error;
@@ -470,17 +466,19 @@ async function sessionTranscript(
 	};
 }
 
+export type WorkspaceRoots = () => readonly string[];
+
 async function readCapturedSource(
 	job: TranscriptCaptureJobRow,
 	path: string,
-	basePath: string,
+	workspaceRoots: WorkspaceRoots,
 	signal?: AbortSignal,
 ): Promise<TranscriptSourceRead> {
 	const source = await computeContent(
 		{
 			op: "source",
 			path,
-			agentsDir: workspaceRootsFor(basePath),
+			agentsDir: workspaceRoots(),
 			harness: job.harness,
 			expectedBytes: job.sourceSizeBytes,
 		},
@@ -498,7 +496,7 @@ async function readCapturedSource(
 async function resolveJobTranscript(
 	dbAccessor: DbAccessor,
 	job: TranscriptCaptureJobRow,
-	basePath: string,
+	workspaceRoots: WorkspaceRoots,
 	signal?: AbortSignal,
 ): Promise<ResolvedTranscript> {
 	const stored = await sessionTranscript(dbAccessor, job);
@@ -517,7 +515,7 @@ async function resolveJobTranscript(
 						sha256: upload.sha256,
 					},
 				}
-			: await readCapturedSource(job, job.transcriptPath, basePath, signal);
+			: await readCapturedSource(job, job.transcriptPath, workspaceRoots, signal);
 		if (
 			(job.sourceSha256 !== null && source.fingerprint.sha256 !== job.sourceSha256) ||
 			(job.sourceSizeBytes !== null && source.fingerprint.sizeBytes !== job.sourceSizeBytes) ||
@@ -612,6 +610,7 @@ async function writeCaptureAudit(
 async function processTranscriptCaptureJob(
 	dbAccessor: DbAccessor,
 	basePath: string,
+	workspaceRoots: WorkspaceRoots,
 	job: TranscriptCaptureJobRow,
 	signal?: AbortSignal,
 ): Promise<TranscriptCaptureResult | null> {
@@ -648,7 +647,7 @@ async function processTranscriptCaptureJob(
 		wakeCaptureWaiters(dbAccessor);
 		return committed ? null : liveResult;
 	}
-	const resolved = await resolveJobTranscript(dbAccessor, job, basePath, signal);
+	const resolved = await resolveJobTranscript(dbAccessor, job, workspaceRoots, signal);
 	signal?.throwIfAborted();
 	if (resolved.empty) {
 		logger.debug("transcripts", "Transcript capture job completed without canonical turns", {
@@ -798,6 +797,7 @@ export async function cleanupTranscriptCaptureStorage(
 async function runTranscriptCaptureOnceInternal(
 	dbAccessor: DbAccessor,
 	basePath: string,
+	workspaceRoots: WorkspaceRoots,
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	await settleFailures(dbAccessor);
@@ -817,7 +817,7 @@ async function runTranscriptCaptureOnceInternal(
 				locked = true;
 				if (!(await currentJobMatches(dbAccessor, job))) return true;
 				try {
-					const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
+					const result = await processTranscriptCaptureJob(dbAccessor, basePath, workspaceRoots, job, signal);
 					contendedJobs.get(dbAccessor)?.delete(job.id);
 					if (result) await markDone(dbAccessor, job, result);
 				} catch (error) {
@@ -939,9 +939,10 @@ export async function runTranscriptCaptureOnce(
 	dbAccessor: DbAccessor,
 	basePath: string,
 	signal?: AbortSignal,
+	workspaceRoots: WorkspaceRoots = () => [basePath],
 ): Promise<boolean> {
 	try {
-		return await runTranscriptCaptureOnceInternal(dbAccessor, basePath, signal);
+		return await runTranscriptCaptureOnceInternal(dbAccessor, basePath, workspaceRoots, signal);
 	} finally {
 		wakeCaptureWaiters(dbAccessor);
 	}
@@ -950,6 +951,7 @@ export async function runTranscriptCaptureOnce(
 export async function startTranscriptCaptureWorker(
 	dbAccessor: DbAccessor,
 	basePath: string,
+	workspaceRoots: WorkspaceRoots,
 ): Promise<TranscriptCaptureWorkerHandle> {
 	let stopped = false;
 	const stopping = new AbortController();
@@ -998,7 +1000,7 @@ export async function startTranscriptCaptureWorker(
 			do {
 				if (isSystemPressureHigh()) await awaitPressureClear(undefined, stopping.signal);
 				if (stopped) break;
-				processed = await runTranscriptCaptureOnce(dbAccessor, basePath, stopping.signal);
+				processed = await runTranscriptCaptureOnce(dbAccessor, basePath, stopping.signal, workspaceRoots);
 				if (processed && !stopped) {
 					processedThisTick++;
 					await yieldToEventLoop();

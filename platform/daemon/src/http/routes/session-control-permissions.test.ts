@@ -286,6 +286,7 @@ describe("session control permissions in team mode", () => {
 		const capturedAt = new Date().toISOString();
 		const job = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			...identity,
+			workspaceRoots: [agentsDir],
 			transcript: "User: quokka telescope new evidence",
 			capturedAt,
 			endedAt: capturedAt,

@@ -137,7 +137,7 @@ describe("transcript capture worker", () => {
 	it("stops promptly while startup pressure defers its drain", async () => {
 		reportStartupGrace(60_000);
 		try {
-			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 			await new Promise((resolve) => setTimeout(resolve, 50));
 			const started = performance.now();
 			await worker.stop();
@@ -207,7 +207,7 @@ describe("transcript capture worker", () => {
 			.map((record) => [record.role, record.content]);
 
 	it("a stop waiting on a delayed prompt capture is woken by the capture, not a polling timer", async () => {
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			reportStartupGrace(600);
 			const id = (
@@ -249,7 +249,7 @@ describe("transcript capture worker", () => {
 		await closeDbAccessor();
 		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		reportStartupGrace(600);
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			expect(await stopAfterPrompt("restarted-prompt")).toBeLessThanOrEqual(3);
 			expect(promptThenReply("restarted-prompt")).toEqual([
@@ -368,7 +368,7 @@ describe("transcript capture worker", () => {
 
 	it("a prompt commits its turn without indexing and the session is indexed once after it goes idle", async () => {
 		const requests = await ownerRequests();
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			const id = await prompt("idle-index", "The turn is searchable after the session idles.");
 			if (!id) throw new Error("Prompt evidence was not admitted");
@@ -421,7 +421,7 @@ describe("transcript capture worker", () => {
 		await closeDbAccessor();
 		await initTestDbAccessor(join(dir, "memory/memories.db"));
 		expect(liveJob(liveIndexId("restart-index"))).toMatchObject({ status: "pending", attempts: 0 });
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			const expected = "User: Indexed by the next daemon.\nAssistant: Reply in restart-index.";
 			expect(await waitFor(() => liveArtifact("restart-index")?.content === expected, 8_000)).toBe(true);
@@ -439,7 +439,7 @@ describe("transcript capture worker", () => {
 		ageLiveIndex("index-crash");
 		const indexId = liveIndexId("index-crash");
 		const index = await holdTranscriptIndex();
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			expect(await waitFor(index.indexing, 5_000)).toBe(true);
 			expect(liveJob(indexId)?.status).toBe("processing");
@@ -563,6 +563,7 @@ describe("transcript capture worker", () => {
 			project: "/repo",
 			transcript: "User: Asked before the session ended.\nAssistant: Reply in ended-live.",
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: new Date().toISOString(),
 			endedAt: new Date().toISOString(),
 		});
@@ -574,7 +575,7 @@ describe("transcript capture worker", () => {
 	});
 
 	it("a barrier woken near its deadline keeps time for its final owner check", async () => {
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		const owner = await getDbOwnerForAccessor(getDbAccessor());
 		const original = owner.submit.bind(owner);
 		let checks = 0;
@@ -628,7 +629,7 @@ describe("transcript capture worker", () => {
 		const before = Object.fromEntries(counts().map((row) => [row.status, row.count]));
 		expect(Object.values(before).reduce((total, count) => total + count, 0)).toBe(138);
 		expect(before.pending).toBe(128);
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			expect(await waitFor(() => counts().length === 0, 60_000)).toBe(true);
 		} finally {
@@ -690,7 +691,7 @@ describe("transcript capture worker", () => {
 						raw_transcript: string;
 					}[],
 			);
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			expect(await waitFor(() => liveRows().every((row) => row.status === "dropped"), 30_000)).toBe(true);
 		} finally {
@@ -807,7 +808,7 @@ describe("transcript capture worker", () => {
 						)
 						.all() as { status: string; error: string | null; bytes: number; raw_transcript: string }[],
 			);
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			expect(await waitFor(() => rows().every((row) => row.status === "dropped"), 30_000)).toBe(true);
 			expect(await reply("bound")).toEqual({ dropped: "speaker_conflict" });
@@ -855,6 +856,7 @@ describe("transcript capture worker", () => {
 			rawTranscript: "raw inline snapshot should never be stored ".repeat(200_000),
 			transcriptPath: sourcePath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		} as const;
@@ -952,6 +954,7 @@ describe("transcript capture worker", () => {
 		utimesSync(sourcePath, initialStat.atime, new Date(Math.trunc(initialStat.mtimeMs)));
 		const input = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "same-stat-session",
@@ -992,6 +995,7 @@ describe("transcript capture worker", () => {
 		writeFileSync(sourcePath, `${jsonlTranscript([["user", "first"]])}\n`, "utf8");
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "growing-session",
@@ -1030,6 +1034,7 @@ describe("transcript capture worker", () => {
 		writeFileSync(sourcePath, `${firstLine}\n${jsonlTranscript([["assistant", "second"]])}\n`, "utf8");
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "short-session",
@@ -1069,6 +1074,7 @@ describe("transcript capture worker", () => {
 		try {
 			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 				basePath: dir,
+				workspaceRoots: [dir],
 				agentId: "agent-a",
 				harness: "pi",
 				sessionKey: "linked-session",
@@ -1096,6 +1102,7 @@ describe("transcript capture worker", () => {
 		const sourcePath = join(sources, "stale-session.jsonl");
 		const input = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "stale-session",
@@ -1178,6 +1185,7 @@ describe("transcript capture worker", () => {
 
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "live-session",
@@ -1224,6 +1232,7 @@ describe("transcript capture worker", () => {
 
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "kept-live",
@@ -1264,6 +1273,7 @@ describe("transcript capture worker", () => {
 		writeFileSync(sourcePath, `${jsonlTranscript([["user", "recoverable"]])}\n`, "utf8");
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "legacy-session",
@@ -1322,7 +1332,7 @@ describe("transcript capture worker", () => {
 			await closeDbAccessor();
 			await initTestDbAccessor(join(dir, "memory/memories.db"));
 			reportStartupGrace(60_000);
-			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 			await worker.stop();
 			resetPressureState();
 			expect({ queued: payload(queued), held: payload(held) }).toEqual(before);
@@ -1424,7 +1434,7 @@ describe("transcript capture worker", () => {
 			});
 		}
 		expect(liveJob(held)?.status).toBe("quarantined");
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			await reply("ended-held");
 			expect(await prompt("ended-held", "Later question.")).toBeTruthy();
@@ -1450,6 +1460,7 @@ describe("transcript capture worker", () => {
 			project: "/repo",
 			transcript: ended,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: new Date().toISOString(),
 			endedAt: new Date().toISOString(),
 		});
@@ -1487,7 +1498,7 @@ describe("transcript capture worker", () => {
 				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
 			});
 		}
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			await reply("ended-gap");
 			expect(await prompt("ended-gap", "Later question.")).toBeTruthy();
@@ -1540,7 +1551,7 @@ describe("transcript capture worker", () => {
 		const later = await prompt("stuck-cap", "Question after the stuck turns.");
 		expect(later).toBeTruthy();
 		expect(await countStuckLiveTurnSessions(getDbAccessor(), "agent-a")).toBe(1);
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "stuck-cap");
 			expect(await reply("stuck-cap")).toBe(true);
@@ -1632,7 +1643,7 @@ describe("transcript capture worker", () => {
 		]);
 		await closeDbAccessor();
 		await initTestDbAccessor(join(dir, "memory/memories.db"));
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			const expected = "User: Question before the crash.\nAssistant: Reply in assistant-crash.";
 			expect(await waitFor(() => storedTranscript("assistant-crash")?.content === expected, 3_000)).toBe(true);
@@ -1665,7 +1676,7 @@ describe("transcript capture worker", () => {
 			});
 		}
 		expect(liveJob(held)?.status).toBe("quarantined");
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			const started = performance.now();
 			await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "held-turn");
@@ -1747,6 +1758,7 @@ describe("transcript capture worker", () => {
 	it("writes canonical JSONL and indexed database evidence without normal Markdown copies", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-1",
@@ -1783,6 +1795,7 @@ describe("transcript capture worker", () => {
 	it("keeps a bounded audit reference when normalized transcript has no conversation turns", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-raw",
@@ -1811,6 +1824,7 @@ describe("transcript capture worker", () => {
 	it("marks the job failed when the source lock cannot be taken", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-lock",
@@ -1844,6 +1858,7 @@ describe("transcript capture worker", () => {
 	it("resets attempts when reviving a dead capture job", async () => {
 		const input = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-retry",
@@ -1872,6 +1887,7 @@ describe("transcript capture worker", () => {
 	it("returns only the requesting agent's capture receipt", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-receipt",
@@ -1895,6 +1911,7 @@ describe("transcript capture worker", () => {
 	it("deduplicates stable session snapshots across delivery timestamps", async () => {
 		const base = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "claude-code",
 			sessionKey: "session-stable",
@@ -1965,6 +1982,7 @@ describe("transcript capture worker", () => {
 			rawTranscript: "",
 			transcriptPath: sourcePath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		} as const;
@@ -1981,6 +1999,7 @@ describe("transcript capture worker", () => {
 	it("concurrent workers claim one snapshot once", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-concurrent",
@@ -2019,6 +2038,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: sourcePath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		});
@@ -2060,11 +2080,12 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: sourcePath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		});
 		if (!id) throw new Error("expected large source capture job");
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		let stopped = false;
 		try {
 			const deadline = Date.now() + 10_000;
@@ -2109,6 +2130,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: sourcePath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		});
@@ -2125,7 +2147,7 @@ describe("transcript capture worker", () => {
 			}
 		};
 		for (let cycle = 0; cycle < 10; cycle++) {
-			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 			try {
 				await waitFor("processing");
 				await new Promise((resolve) => setTimeout(resolve, 50));
@@ -2134,7 +2156,7 @@ describe("transcript capture worker", () => {
 			}
 			expect(row()).toEqual({ status: "pending", attempts: 0, error: null });
 		}
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			await waitFor("completed");
 		} finally {
@@ -2176,6 +2198,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: sourcePath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		} as const;
@@ -2375,6 +2398,7 @@ describe("transcript capture worker", () => {
 		age([quarantined], "quarantined");
 		const sessionless = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-alice",
 			harness: "codex",
 			sessionKey: "alice-backlog",
@@ -2428,6 +2452,7 @@ describe("transcript capture worker", () => {
 	it("a clean completion resets the consecutive crash count", async () => {
 		const input = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "crash-reset",
@@ -2470,6 +2495,7 @@ describe("transcript capture worker", () => {
 	it("stops promptly while a capture waits for its source lock and consumes no attempt", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "source-locked",
@@ -2489,7 +2515,7 @@ describe("transcript capture worker", () => {
 			getDbAccessor().withReadDb((db) =>
 				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
 			) as { status: string; attempts: number; error: string | null };
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		let stopped = false;
 		try {
 			const deadline = Date.now() + 10_000;
@@ -2537,6 +2563,7 @@ describe("transcript capture worker", () => {
 		const { canonicalTranscriptPath } = await import("../store/jsonl");
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "contended",
@@ -2605,7 +2632,7 @@ describe("transcript capture worker", () => {
 			db.prepare("UPDATE transcript_capture_jobs SET status = 'processing', attempts = 1 WHERE id = ?").run(id);
 		});
 
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			const deadline = Date.now() + 2_000;
 			while (Date.now() < deadline) {
@@ -2712,6 +2739,7 @@ describe("transcript capture worker", () => {
 		const deliver = (upload: (typeof uploads)[number]) =>
 			enqueueTranscriptCaptureJob(getDbAccessor(), {
 				basePath: dir,
+				workspaceRoots: [dir],
 				agentId: upload.agentId,
 				harness: upload.harness,
 				sessionKey: upload.sessionKey,
@@ -2832,6 +2860,7 @@ describe("transcript capture worker", () => {
 		const deliver = () =>
 			enqueueTranscriptCaptureJob(getDbAccessor(), {
 				basePath: dir,
+				workspaceRoots: [dir],
 				agentId: upload.agentId,
 				harness: upload.harness,
 				sessionKey: upload.sessionKey,
@@ -3133,7 +3162,7 @@ describe("transcript capture worker", () => {
 					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = 'healthy'")
 					.get(),
 			);
-		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
 			const deadline = Date.now() + 5_000;
 			while (!(await stored()) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -3214,6 +3243,7 @@ describe("transcript capture worker", () => {
 				transcript: "",
 				transcriptPath,
 				basePath: dir,
+				workspaceRoots: [dir],
 				capturedAt: "2026-06-20T10:00:00.000Z",
 				endedAt: "2026-06-20T10:00:00.000Z",
 			});
@@ -3246,6 +3276,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: alias,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		});
@@ -3279,6 +3310,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: sourcePath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:01:00.000Z",
 			endedAt: "2026-06-20T10:01:00.000Z",
 		});
@@ -3322,6 +3354,7 @@ describe("transcript capture worker", () => {
 				transcript: "",
 				transcriptPath: jsonlPath,
 				basePath: dir,
+				workspaceRoots: [dir],
 				capturedAt: "2026-06-20T10:00:00.000Z",
 				endedAt: "2026-06-20T10:00:00.000Z",
 			});
@@ -3352,9 +3385,12 @@ describe("transcript capture worker", () => {
 				project: "/repo",
 				transcript: "",
 				basePath: startup,
+				workspaceRoots: [startup, dir],
 				capturedAt: "2026-06-20T10:00:00.000Z",
 				endedAt: "2026-06-20T10:00:00.000Z",
 			};
+			const startupPath = join(startup, "inside-startup.jsonl");
+			writeFileSync(startupPath, `${jsonlTranscript([["user", "startup workspace content"]])}\n`, "utf8");
 			const insidePath = join(dir, "inside-current.jsonl");
 			writeFileSync(insidePath, `${jsonlTranscript([["user", "current workspace content"]])}\n`, "utf8");
 			const outsidePath = join(sources, "outside-both.jsonl");
@@ -3362,6 +3398,14 @@ describe("transcript capture worker", () => {
 
 			await expect(
 				enqueueTranscriptCaptureJob(getDbAccessor(), { ...base, sessionId: "inside", transcriptPath: insidePath }),
+			).rejects.toMatchObject({ code: "workspace_path" });
+			await expect(
+				enqueueTranscriptCaptureJob(getDbAccessor(), {
+					...base,
+					basePath: dir,
+					sessionId: "session-end",
+					transcriptPath: startupPath,
+				}),
 			).rejects.toMatchObject({ code: "workspace_path" });
 			const accepted = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 				...base,
@@ -3377,7 +3421,7 @@ describe("transcript capture worker", () => {
 					 WHERE id = ?`,
 				).run(insidePath, accepted);
 			});
-			expect(await runTranscriptCaptureOnce(getDbAccessor(), startup)).toBe(true);
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), startup, undefined, () => [startup, dir])).toBe(true);
 			const row = capturedJob(accepted);
 			expect(row.status).toBe("dead");
 			expect(row.error).toContain("workspace_path");
@@ -3398,6 +3442,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: jsonlPath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		});

@@ -213,6 +213,7 @@ export async function flushDeferredSessionEndWorkForTests(): Promise<void> {
 
 function scheduleDeferredSessionEndWork(params: {
 	readonly sessionKey: string | undefined;
+	readonly workspaces: readonly string[];
 	readonly agentId: string;
 	readonly memoryCfg: ResolvedMemoryConfig;
 }): void {
@@ -222,7 +223,7 @@ function scheduleDeferredSessionEndWork(params: {
 	const work = deferredSessionEndWorkTail.then(async () => {
 		await yieldToEventLoop();
 		try {
-			await runTranscriptCaptureOnce(dbAccessor, basePath);
+			await runTranscriptCaptureOnce(dbAccessor, basePath, undefined, () => params.workspaces);
 		} catch (error) {
 			logger.warn("hooks", "Deferred transcript capture job failed", {
 				error: error instanceof Error ? error.message : String(error),
@@ -2098,6 +2099,7 @@ async function appendSessionEndAssistantTurn(
 
 async function captureSessionEndEvidence(
 	req: SessionEndRequest,
+	workspaces: readonly string[],
 	upload: HookUploadRow | undefined,
 	endedAt: string | null,
 ): Promise<SessionEndResponse> {
@@ -2128,6 +2130,7 @@ async function captureSessionEndEvidence(
 				transcript: req.transcriptPath ? "" : transcript,
 				transcriptPath: req.transcriptPath ?? null,
 				basePath: getAgentsDir(),
+				workspaceRoots: workspaces,
 				capturedAt,
 				endedAt,
 			});
@@ -2151,7 +2154,11 @@ async function captureSessionEndEvidence(
 	};
 }
 
-export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUploadRow): Promise<SessionEndResponse> {
+export async function handleSessionEnd(
+	req: SessionEndRequest,
+	workspaces: readonly string[],
+	upload?: HookUploadRow,
+): Promise<SessionEndResponse> {
 	requireWriteAuthor(req.author);
 	if (upload) {
 		const cached = hookUploadResult(upload);
@@ -2174,7 +2181,7 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 			if (replay) return replay;
 		}
 	}
-	if (upload?.boundary === "turn") return captureSessionEndEvidence(req, upload, null);
+	if (upload?.boundary === "turn") return captureSessionEndEvidence(req, workspaces, upload, null);
 	const sessionKey = req.sessionKey || req.sessionId;
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey || req.sessionId });
 	await ensureAgentRegistered(agentId);
@@ -2265,15 +2272,17 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 	if (boundaryReason === null) {
 		scheduleDeferredSessionEndWork({
 			sessionKey,
+			workspaces,
 			agentId,
 			memoryCfg,
 		});
 		return { memoriesSaved: 0, queued: false };
 	}
-	const captured = await captureSessionEndEvidence(req, upload, endedAt);
+	const captured = await captureSessionEndEvidence(req, workspaces, upload, endedAt);
 
 	scheduleDeferredSessionEndWork({
 		sessionKey,
+		workspaces,
 		agentId,
 		memoryCfg,
 	});
@@ -2318,6 +2327,7 @@ async function shouldDeferStaleSessionSweep(): Promise<boolean> {
 
 async function runStaleSessionSweep(options: {
 	staleOlderThanMs: number;
+	workspaces: readonly string[];
 	limit?: number;
 }): Promise<StaleSessionSweepResult> {
 	if (await shouldDeferStaleSessionSweep()) return { closed: 0, skipped: 0, totalMatching: 0 };
@@ -2334,15 +2344,18 @@ async function runStaleSessionSweep(options: {
 		await yieldToEventLoop();
 
 		try {
-			await handleSessionEnd({
-				author: await sessionFinalizerAuthor(getDbAccessor(), session.agentId, session.sessionKey),
-				harness: session.harness ?? "hermes-agent",
-				sessionKey: session.sessionKey,
-				agentId: session.agentId,
-				cwd: session.project ?? undefined,
-				transcript: "",
-				reason: "stale-session-sweep",
-			});
+			await handleSessionEnd(
+				{
+					author: await sessionFinalizerAuthor(getDbAccessor(), session.agentId, session.sessionKey),
+					harness: session.harness ?? "hermes-agent",
+					sessionKey: session.sessionKey,
+					agentId: session.agentId,
+					cwd: session.project ?? undefined,
+					transcript: "",
+					reason: "stale-session-sweep",
+				},
+				options.workspaces,
+			);
 			closed++;
 			await waitForCurrentDeferredSessionEndWork();
 		} catch (error) {
@@ -2364,6 +2377,7 @@ async function runStaleSessionSweep(options: {
 
 export async function sweepStaleSessions(options: {
 	staleOlderThanMs: number;
+	workspaces: readonly string[];
 	limit?: number;
 }): Promise<StaleSessionSweepResult> {
 	if (staleSessionSweepInFlight) return staleSessionSweepInFlight;

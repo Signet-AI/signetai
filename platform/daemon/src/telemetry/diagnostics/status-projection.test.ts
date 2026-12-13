@@ -130,6 +130,7 @@ function enqueue(
 ): Promise<string | null> {
 	return enqueueTranscriptCaptureJob(getDbAccessor(), {
 		basePath: dir,
+		workspaceRoots: [dir],
 		agentId,
 		harness: "pi",
 		sessionKey: `session-${sessionId}`,
@@ -231,6 +232,7 @@ describe("transcript capture status projection (#1670)", () => {
 	it("revives dead jobs through the enqueue upsert without corrupting counters", async () => {
 		const input = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-revive",

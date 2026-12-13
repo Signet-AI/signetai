@@ -95,6 +95,7 @@ memory:
 		captureWorker = await (await import("../../transcripts/capture/worker")).startTranscriptCaptureWorker(
 			dbAccessor.getDbAccessor(),
 			dir,
+			() => [dir],
 		);
 		const tracker = await import("../../sessions/tracker");
 		bypassSession = tracker.bypassSession;
