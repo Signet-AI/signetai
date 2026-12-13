@@ -12,6 +12,7 @@ struct Resource {
     path: PathBuf,
     bytes: u64,
     conn: Option<Sqlite>,
+    progress: HashMap<Option<String>, usize>,
 }
 
 impl Resource {
@@ -223,6 +224,7 @@ impl Exports {
                 path,
                 bytes,
                 conn: Some(conn),
+                progress: HashMap::from([(None, 0)]),
             },
         );
         Ok(OfflineExportOpenResponse {
@@ -255,14 +257,31 @@ impl Exports {
         if scope != resource.scope {
             return Err(Error::Invalid("Export scope changed".into()));
         }
-        signet_core::executor::run_read(
+        let previous = resource
+            .progress
+            .get(&request.cursor)
+            .copied()
+            .ok_or_else(|| {
+                Error::Invalid("Export cursor does not match admitted progress".into())
+            })?;
+        let page = signet_core::executor::run_read(
             resource.conn.as_mut().ok_or(Error::SnapshotExpired)?,
             |tx| {
                 tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
                     signet_core::offline_portable::export_snapshot_page(tx, request)
                 })
             },
-        )
+        )?;
+        let total = previous.saturating_add(page.rows.len());
+        if total > MAX_BUNDLE_RECORDS {
+            return Err(Error::LimitExceeded(
+                "Export bundle exceeds record cap".into(),
+            ));
+        }
+        if let Some(cursor) = &page.next_cursor {
+            resource.progress.insert(Some(cursor.clone()), total);
+        }
+        Ok(page)
     }
 
     pub fn close(
