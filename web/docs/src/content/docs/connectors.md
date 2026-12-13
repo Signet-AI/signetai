@@ -65,7 +65,7 @@ Write routes (`POST` and `DELETE`) require the `admin` permission.
 
 | Operation | Route | Behavior |
 | --- | --- | --- |
-| Register | `POST /api/connectors` | Body `{ provider, displayName?, settings? }`. Stores the connector as `idle` and returns `201` with `{ id }`. `settings` is stored as given; registration does not validate it or check that the path exists. |
+| Register | `POST /api/connectors` | Body `{ provider, displayName?, settings? }`. Stores the connector as `idle` and returns `201` with `{ id }`. An object `settings` is stored without validating its keys or checking that the path exists; any other value is stored as `{}`. |
 | Incremental sync | `POST /api/connectors/:id/sync` | Starts a sync in the background and returns `{ status: "syncing" }`. |
 | Full sync | `POST /api/connectors/:id/sync/full?confirm=true` | Starts a full sync in the background. Without `confirm=true` it returns `400`. |
 | Sync all | `POST /api/connectors/resync` | Starts an incremental sync for every connector. Returns `{ status: "ok", total, started, alreadySyncing, unsupported, failed }`. |

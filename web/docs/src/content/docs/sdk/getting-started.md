@@ -39,4 +39,4 @@ The root constructor needs `daemonUrl` or a `transport`; without either it throw
 
 ## Next steps
 
-Every method returns a promise, rejects with a typed error, and accepts an optional final request-control argument. See [Core client](/sdk/core-client/) for options, retries, deadlines, credentials, and durable delivery, and [Errors](/sdk/types-migration/#errors) for the error classes.
+Methods return promises and accept an optional final request-control argument. Most reject with an SDK error class; `sessionEndFireAndForget` returns nothing and discards errors, and the `OrThrow` helpers and the removed predictor methods reject with a plain `Error`. See [Core client](/sdk/core-client/) for options, retries, deadlines, credentials, and durable delivery, and [Errors](/sdk/types-migration/#errors) for the error classes.
