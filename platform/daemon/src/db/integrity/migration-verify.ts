@@ -319,6 +319,12 @@ export async function runMigrationIntegrityVerifyGate(
 	if (result.phase === "failed") {
 		options.publishStatus?.("corrupt", result.messages);
 
+		writeMigrationVerifyTerminalVerdict(
+			options.backupPath,
+			MIGRATION_VERIFY_FAILED_STATUS,
+			result.messages.length,
+			options.log,
+		);
 		let persistenceError: unknown;
 		try {
 			await store.markTerminal(MIGRATION_VERIFY_FAILED_STATUS);
@@ -331,12 +337,7 @@ export async function runMigrationIntegrityVerifyGate(
 		}
 		options.armWriteBlock?.();
 		if (persistenceError !== undefined) throw persistenceError;
-		writeMigrationVerifyTerminalVerdict(
-			options.backupPath,
-			MIGRATION_VERIFY_FAILED_STATUS,
-			result.messages.length,
-			options.log,
-		);
+
 		options.log?.("Global integrity check FAILED; rollback backup retained", {
 			messages: result.messages,
 			elapsedMs: result.elapsedMs,
@@ -349,13 +350,13 @@ export async function runMigrationIntegrityVerifyGate(
 		rollbackBackup: "retained",
 	});
 	if (attemptCount >= MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS) {
-		await store.markTerminal(MIGRATION_VERIFY_PARKED_STATUS);
 		writeMigrationVerifyTerminalVerdict(
 			options.backupPath,
 			MIGRATION_VERIFY_PARKED_STATUS,
 			result.messages.length,
 			options.log,
 		);
+		await store.markTerminal(MIGRATION_VERIFY_PARKED_STATUS);
 		options.log?.("degraded:integrity-unverified", {
 			attemptCount,
 			rollbackBackup: "retained",
