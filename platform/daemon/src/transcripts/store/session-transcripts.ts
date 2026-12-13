@@ -845,6 +845,7 @@ export function deleteSessionTranscriptInTx(
 			db,
 			"DELETE FROM skill_invocations WHERE id IN (SELECT id FROM skill_invocations WHERE agent_id = ? AND session_id = ? AND source = 'agent' AND origin = 'scan' LIMIT ?) RETURNING skill_name",
 		).all(input.agentId, input.sessionKey, budget);
+		const at = new Date().toISOString();
 		for (const skill of new Set(skills.map((item) => item.skill_name))) {
 			db.prepare(`UPDATE skill_meta SET
     use_count = (SELECT COUNT(*) FROM skill_invocations WHERE agent_id = ?1 AND skill_name = ?2),
@@ -853,7 +854,7 @@ export function deleteSessionTranscriptInTx(
     WHERE agent_id = ?1 AND entity_id IN (SELECT id FROM entities WHERE agent_id = ?1 AND lower(name) = ?2)`).run(
 				input.agentId,
 				skill,
-				row.watermark,
+				at,
 			);
 		}
 		add("skillInvocations", skills.length);

@@ -370,10 +370,15 @@ deduplicated in memory by agent and session key, for up to seven days and not
 across daemon restarts. A request without a recognized reason, including
 OpenCode's `session.idle`, emits `session.turn` telemetry, schedules deferred
 session bookkeeping, and returns `{ "memoriesSaved": 0, "queued": false }`
-without capturing the supplied `transcript` or `transcriptPath`.
+without queuing extraction of the supplied transcript. A local `transcriptPath`
+with a session key can still queue capture and skill scanning after session
+end-marking and presence cleanup. The scan does not delay or fail the hook
+response; its transient errors retry in the capture job. `queued` keeps its
+existing extraction meaning, not skill-scan progress.
 `clear` resets the session's startup dedupe, recall epoch, and continuity state
-and returns `{ "memoriesSaved": 0 }` without capturing the transcript; the
-capture behavior below applies to the other recognized reasons.
+and returns `{ "memoriesSaved": 0 }` without inline transcript capture; local
+path scanning uses the same background capture jobs. The final capture behavior
+below applies to the other recognized reasons.
 `lastAssistantMessage` is an optional string (other types return `400`). The
 daemon appends it to the live transcript only when the request has neither
 `transcriptPath` nor `transcript`, as with Muse Code. `signet hook session-end`
@@ -716,10 +721,10 @@ This endpoint does not advance the recall context epoch; only
 }
 ```
 
-`harness` is required. `sessionContext` and `messageCount` are optional.
-`transcriptPath` (or `transcript_path`) is optional. The daemon only scans it
-for skill invocations, with the same file rules as `session-end`, and skips
-files larger than 50 MiB. A refused file does not change the response.
+`harness` is required. `sessionContext` and `messageCount` are optional. A local
+`transcriptPath` queues capture and skill scanning after the hook work; scanning
+does not delay or fail the hook response. Transient scan errors retry in that
+capture job, not in the hook request.
 
 For remote file transcripts and inline-only transcripts, the Node SDK measures
 UTF-8 bytes. At most 4 MiB stays inline. Larger transcripts use the existing

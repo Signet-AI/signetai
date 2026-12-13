@@ -190,13 +190,14 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
-	it("skips oversized transcript files", async () => {
+	it("completes an oversized capture-job scan without retrying", async () => {
 		const oversizedPath = join(tmpdir(), `transcript-oversized-${crypto.randomUUID()}.jsonl`);
 		try {
 			writeFileSync(oversizedPath, "");
 			truncateSync(oversizedPath, MAX_TRANSCRIPT_SCAN_BYTES + 1);
 			await recordSkillsFromTranscript({
 				transcriptPath: oversizedPath,
+				captureJob: { id: "oversized-job", lifecycleToken: crypto.randomUUID() },
 				harness: "claude-code",
 				agentId: "default",
 				expectedSessionId: "sess-scan-1",
@@ -207,6 +208,21 @@ describe("recordSkillsFromTranscript", () => {
 		} finally {
 			rmSync(oversizedPath, { force: true });
 		}
+	});
+
+	it("retries an unreadable capture-job scan instead of treating it as skipped", async () => {
+		const scan = (): Promise<void> =>
+			recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+				captureJob: { id: "unreadable-job", lifecycleToken: "token" },
+			});
+		rmSync(fixturePath);
+		await expect(scan()).rejects.toThrow("unreadable");
+		writeFileSync(fixturePath, "unparsed transcript");
+		await expect(scan()).resolves.toBeUndefined();
 	});
 
 	it("scans a large transcript without blocking the event loop", async () => {

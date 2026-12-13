@@ -151,10 +151,9 @@ import {
 	readTranscriptCaptureJobScopeAsync,
 } from "../../transcripts/store/session-transcripts";
 import { recordSkillInvocation } from "../../transcripts/capture/skill-invocations";
-import { recordSkillsFromTranscript } from "../../transcripts/capture/skill-transcript-scan";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { validateTemporalTimeOptions } from "../../recall/temporal/recall";
-import { getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
+import { enqueueTranscriptCaptureJob, getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
 import { isRetryableWritePressure, transcriptCapturePressureReason } from "../../db/maintenance/write-pressure";
 import { autoConnectGraphiq } from "./graphiq-routes.js";
 import {
@@ -1058,16 +1057,6 @@ function registerSessionEnd(app: Hono): void {
 
 			try {
 				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
-				if (transcriptPath && sessionKey && !result.queued)
-					await recordSkillsFromTranscript({
-						transcriptPath,
-						harness: body.harness,
-						agentId,
-						origin: "scan",
-						expectedSessionId: sessionKey,
-						signal: c.req.raw.signal,
-						deadlineMs: 30_000,
-					});
 				if (upload?.boundary === "turn") return c.json(result);
 				const wakeSince = requestStartedAt - SESSION_END_WAKE_GRACE_MS;
 				const woken = (): boolean =>
@@ -1081,6 +1070,27 @@ function registerSessionEnd(app: Hono): void {
 						markSessionEnded(sessionKey, runtimePath, agentId);
 						removeAgentPresence(sessionKey, agentId);
 					}
+				}
+				if (transcriptPath && sessionKey && !result.queued) {
+					const at = new Date().toISOString();
+					await enqueueTranscriptCaptureJob(getDbAccessor(), {
+						agentId,
+						harness: body.harness,
+						sessionKey,
+						sessionId: sessionKey,
+						project: project.project ?? null,
+						transcript: "",
+						transcriptPath,
+						basePath: AGENTS_DIR,
+						capturedAt: at,
+						endedAt: at,
+					}).catch((error: unknown) => {
+						logger.warn("hooks", "Could not queue transcript skill capture", {
+							agentId,
+							sessionKey,
+							error: error instanceof Error ? error.message : String(error),
+						});
+					});
 				}
 				return c.json(result);
 			} catch (e) {
@@ -1165,6 +1175,9 @@ function registerSkillInvocation(app: Hono): void {
 			if (latencyMs === undefined) {
 				return c.json({ error: "latencyMs must be a non-negative integer" }, 400);
 			}
+
+			if (parseOptionalString(body.origin) === "scan")
+				return c.json({ error: "origin scan is reserved for transcript scans" }, 400);
 
 			const recorded = await recordSkillInvocation({
 				skillName,
@@ -1542,16 +1555,26 @@ function registerPreCompaction(app: Hono): void {
 				workspaceRoots(),
 				upload,
 			);
-			if (transcriptPath && body.sessionKey)
-				await recordSkillsFromTranscript({
-					transcriptPath,
-					harness: body.harness,
+			if (transcriptPath && body.sessionKey) {
+				await enqueueTranscriptCaptureJob(getDbAccessor(), {
 					agentId,
-					origin: "scan",
-					expectedSessionId: body.sessionKey,
-					signal: c.req.raw.signal,
-					deadlineMs: 30_000,
+					harness: body.harness,
+					sessionKey: body.sessionKey,
+					sessionId: body.sessionKey,
+					project: sessionError.project ?? null,
+					transcript: "",
+					transcriptPath,
+					basePath: AGENTS_DIR,
+					capturedAt: new Date().toISOString(),
+					endedAt: null,
+				}).catch((error: unknown) => {
+					logger.warn("hooks", "Could not queue transcript skill capture", {
+						agentId,
+						sessionKey: body.sessionKey,
+						error: error instanceof Error ? error.message : String(error),
+					});
 				});
+			}
 			return c.json(result);
 		} catch (e) {
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);

@@ -49,7 +49,11 @@ import {
 } from "./worker";
 import { transitionTranscriptCaptureInTx } from "./owner";
 import { canonicalTranscriptPath } from "../store/jsonl";
-import { recordSkillsFromTranscript, recordSkillsFromContent } from "./skill-transcript-scan";
+import {
+	MAX_TRANSCRIPT_SCAN_BYTES,
+	recordSkillsFromTranscript,
+	recordSkillsFromContent,
+} from "./skill-transcript-scan";
 import * as contentClient from "../content/client";
 import type { ContentComputeRequest, ContentComputeResult } from "../content/compute";
 import { recordSkillInvocation } from "./skill-invocations";
@@ -3247,6 +3251,51 @@ describe("transcript capture worker", () => {
 			),
 		).toEqual({ n: 20 });
 	});
+
+	it.each(["oversized", "unparsed"])(
+		"completes capture when the optional skill scan is %s",
+		async (kind: string) => {
+			const key = `skip-${kind}`;
+			const path = join(dir, `${key}.jsonl`);
+			const lines = [
+				JSON.stringify({ type: "user", sessionId: key, message: { role: "user", content: "Preserve this evidence." } }),
+			];
+			if (kind === "oversized") lines.push(JSON.stringify({ padding: "x".repeat(MAX_TRANSCRIPT_SCAN_BYTES) }));
+			if (kind === "unparsed") lines.push("not a skill transcript record");
+			writeFileSync(path, lines.join("\n"));
+			const at = new Date().toISOString();
+			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId: "agent-a",
+				harness: "claude-code",
+				sessionKey: key,
+				sessionId: key,
+				project: null,
+				transcript: "",
+				transcriptPath: path,
+				basePath: dir,
+				capturedAt: at,
+				endedAt: at,
+			});
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT status,attempts,error FROM transcript_capture_jobs WHERE id = ?").get(id),
+				),
+			).toEqual({ status: "completed", attempts: 1, error: null });
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?").get(key),
+				),
+			).toEqual({ content: kind === "unparsed" ? lines.join("\n") : "User: Preserve this evidence." });
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT id FROM skill_invocations WHERE agent_id = 'agent-a'").all(),
+				),
+			).toEqual([]);
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
+		},
+		30_000,
+	);
 
 	it.each([
 		["final", 1, false],

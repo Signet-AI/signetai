@@ -29,27 +29,32 @@ export async function recordSkillsFromTranscript(
 	if (args.transcriptPath.trim().length === 0) return;
 	await recordScan(args, args.transcriptPath, async (signal) => {
 		const expectedBytes = (await attemptAsync(() => stat(args.transcriptPath)))?.size ?? null;
-		return computeContent(
-			{ op: "skills", path: args.transcriptPath, maxBytes: MAX_TRANSCRIPT_SCAN_BYTES, expectedBytes },
-			signal,
-		);
+		return {
+			scan: await computeContent(
+				{ op: "skills", path: args.transcriptPath, maxBytes: MAX_TRANSCRIPT_SCAN_BYTES, expectedBytes },
+				signal,
+			),
+			size: expectedBytes,
+		};
 	});
 }
 
 export async function recordSkillsFromContent(
 	args: SkillScanTarget & { readonly raw: string; readonly size: number; readonly source: string },
 ): Promise<void> {
-	await recordScan(args, args.source, async (signal) =>
-		args.size > MAX_TRANSCRIPT_SCAN_BYTES
-			? { status: "skipped", reason: "oversized", size: args.size }
-			: computeContent({ op: "skills-content", raw: args.raw }, signal),
-	);
+	await recordScan(args, args.source, async (signal) => ({
+		scan:
+			args.size > MAX_TRANSCRIPT_SCAN_BYTES
+				? { status: "skipped", reason: "oversized", size: args.size }
+				: await computeContent({ op: "skills-content", raw: args.raw }, signal),
+		size: args.size,
+	}));
 }
 
 async function recordScan(
 	args: SkillScanTarget,
 	path: string,
-	run: (signal: AbortSignal) => Promise<TranscriptSkillScan>,
+	run: (signal: AbortSignal) => Promise<{ readonly scan: TranscriptSkillScan; readonly size: number | null }>,
 ): Promise<void> {
 	const deadline = performance.now() + (args.deadlineMs ?? 30_000);
 	const timeout = new AbortController();
@@ -66,11 +71,26 @@ async function recordScan(
 			deadlineMs: deadline - performance.now(),
 		});
 		if (scanGeneration < 0) throw new Error("Transcript skill scan session was deleted");
-		const scan = await run(signal);
+		const { scan, size } = await run(signal);
 		signal.throwIfAborted();
-		if (scan.status !== "parsed") {
-			if (args.captureJob) throw new Error(`Transcript skill scan unfinished: ${scan.status}`);
-			logger.warn("skills", "Transcript skill scan skipped", { path, status: scan.status });
+		if (scan.status === "skipped") {
+			logger.warn("skills", "Transcript skill scan skipped", {
+				agentId: args.agentId,
+				sessionKey: args.expectedSessionId,
+				path,
+				reason: scan.reason,
+				size: scan.size ?? size,
+			});
+			return;
+		}
+		if (scan.status !== "parsed") throw new Error(`Transcript skill scan unfinished: ${scan.status}: ${scan.error}`);
+		if (scan.records.length === 0) {
+			logger.info("skills", "Transcript skill scan completed without resolved calls", {
+				agentId: args.agentId,
+				sessionKey: args.expectedSessionId,
+				path,
+				size,
+			});
 			return;
 		}
 		let batch: SkillInvocationRecord[] = [];
