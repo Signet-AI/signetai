@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rm, statfs } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 
 import { z } from "zod";
 import type { MaintenanceCommand, MaintenancePrincipal } from "@signet/core-binding";
@@ -24,7 +24,7 @@ type SnapshotAllocation = {
 	readonly id: string;
 	readonly path: string;
 	readonly operator: string;
-	readonly expiresAt: number;
+	expiresAt: number;
 	timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -132,6 +132,14 @@ export function registerCoreMaintenanceRoutes(
 			allocations.delete(allocation.id);
 		}
 	};
+	const renewAllocation = (allocation: SnapshotAllocation) => {
+		clearTimeout(allocation.timer);
+		allocation.expiresAt = performance.now() + SNAPSHOT_TTL_MS;
+		allocation.timer = setTimeout(() => {
+			if (performance.now() >= allocation.expiresAt) void expireAllocation(allocation);
+		}, SNAPSHOT_TTL_MS);
+		allocation.timer.unref();
+	};
 	const expire = async () => {
 		for (const allocation of allocations.values()) {
 			if (performance.now() >= allocation.expiresAt) await expireAllocation(allocation);
@@ -148,8 +156,15 @@ export function registerCoreMaintenanceRoutes(
 				["localhost", "127.0.0.1", "[::1]"].includes(host));
 		const organization = c.get("organization");
 		const principal = c.get("principal");
-		const hostPrivate = principal?.kind === "local" && principal.credential.kind === "local" && localTransportIdentity()?.uid === process.getuid?.() && process.getuid !== undefined;
-		if (!local || (organization?.claimed_at && !hostPrivate && (!principal?.userId || principal.userId !== organization.claimed_by)))
+		const hostPrivate =
+			principal?.kind === "local" &&
+			principal.credential.kind === "local" &&
+			localTransportIdentity()?.uid === process.getuid?.() &&
+			process.getuid !== undefined;
+		if (
+			!local ||
+			(organization?.claimed_at && !hostPrivate && (!principal?.userId || principal.userId !== organization.claimed_by))
+		)
 			return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace owner required" } }, 403);
 		c.set("coreMaintenanceLocal", local);
 		return next();
@@ -157,11 +172,11 @@ export function registerCoreMaintenanceRoutes(
 	app.use("/api/maintenance/core/*", admission);
 	app.use("/api/maintenance/core", admission);
 	app.use("/api/maintenance/core/*", async (c, next) => requirePermission("admin", authConfig)(c, next));
-	app.delete("/api/maintenance/core/snapshots/:id", async (c) => {
+	const allocationOperation = async (c: Context) => {
 		const authenticated = c.get("principal");
 		if (!authenticated || (authenticated.kind !== "local" && !unrestrictedAdministratorSession(authenticated)))
 			return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace administrator required" } }, 403);
-		const id = c.req.param("id");
+		const id = c.req.param("id") ?? "";
 		const allocation = allocations.get(id);
 		const operator = `daemon:${authenticated.kind}:${authenticated.credential.id}`;
 		if (!allocation || allocation.operator !== operator)
@@ -170,12 +185,25 @@ export function registerCoreMaintenanceRoutes(
 				403,
 			);
 		try {
+			if (c.req.method === "POST") {
+				if (performance.now() >= allocation.expiresAt) {
+					await expireAllocation(allocation);
+					return c.json(
+						{ error: { code: "SNAPSHOT_EXPIRED", message: "Snapshot allocation expired before renewal" } },
+						409,
+					);
+				}
+				renewAllocation(allocation);
+				return c.json({ renewed: true });
+			}
 			await retire(allocation);
 			return c.json({ released: true });
 		} catch {
 			return c.json({ error: { code: "UNAVAILABLE", message: "Snapshot release failed" } }, 503);
 		}
-	});
+	};
+	app.post("/api/maintenance/core/snapshots/:id", allocationOperation);
+	app.delete("/api/maintenance/core/snapshots/:id", allocationOperation);
 	app.use("/api/maintenance/core", async (c, next) => requirePermission("admin", authConfig)(c, next));
 	app.post(
 		"/api/maintenance/core",
@@ -192,10 +220,27 @@ export function registerCoreMaintenanceRoutes(
 			const organization = c.get("organization");
 			if (organization?.claimed_at) {
 				if (body.op === "storage.snapshot") {
-					if (authenticated.kind !== "local" || authenticated.credential.kind !== "local" || process.getuid === undefined || localTransportIdentity()?.uid !== process.getuid())
-						return c.json({ error: { code: "UNAUTHORIZED", message: "Claimed-organization snapshots require the host-private Unix socket as the daemon user; run the CLI on the instance host" } }, 403);
+					if (
+						authenticated.kind !== "local" ||
+						authenticated.credential.kind !== "local" ||
+						process.getuid === undefined ||
+						localTransportIdentity()?.uid !== process.getuid()
+					)
+						return c.json(
+							{
+								error: {
+									code: "UNAUTHORIZED",
+									message:
+										"Claimed-organization snapshots require the host-private Unix socket as the daemon user; run the CLI on the instance host",
+								},
+							},
+							403,
+						);
 				} else if (!authenticated.userId || authenticated.userId !== organization.claimed_by) {
-					return c.json({ error: { code: "UNAUTHORIZED", message: "Organization owner required for audience-scoped maintenance" } }, 403);
+					return c.json(
+						{ error: { code: "UNAUTHORIZED", message: "Organization owner required for audience-scoped maintenance" } },
+						403,
+					);
 				}
 			}
 			const principal: MaintenancePrincipal = {
@@ -240,7 +285,7 @@ export function registerCoreMaintenanceRoutes(
 						id,
 						path: join(root, `${id}.db`),
 						operator: principal.operatorId,
-						expiresAt: performance.now() + SNAPSHOT_TTL_MS,
+						expiresAt: Number.POSITIVE_INFINITY,
 					};
 					allocations.set(id, allocation);
 					const record = await open(join(root, `${id}.allocation`), "wx", 0o600);
@@ -265,14 +310,7 @@ export function registerCoreMaintenanceRoutes(
 				const owner = await (deps?.owner ?? getDbOwner)();
 				const result = await coreOperation(owner, command.data, { deadlineMs: 30000, signal: c.req.raw.signal });
 				if (allocation) {
-					const completed = allocation;
-					allocation.timer = setTimeout(
-						() => {
-							void expireAllocation(completed);
-						},
-						Math.max(1, allocation.expiresAt - performance.now()),
-					);
-					allocation.timer.unref();
+					renewAllocation(allocation);
 					retained = true;
 				}
 				return c.json(result);

@@ -155,6 +155,25 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 			throw new Error("Workspace owner unavailable or belongs to another workspace");
 		let closed = false;
 		const snapshots = new Set<string>();
+		let snapshotTimer: ReturnType<typeof setInterval> | undefined;
+		let renewal: Promise<void> | undefined;
+		let renewalWarned = false;
+		const renewSnapshots = async () => {
+			const renewed = await attemptAsync(async () => {
+				for (const id of snapshots) {
+					const result = await client.fetchDaemonResult(`/api/maintenance/core/snapshots/${encodeURIComponent(id)}`, {
+						method: "POST",
+						timeout: 5000,
+					});
+					if (!result.ok) throw new Error("Snapshot renewal was not acknowledged");
+				}
+				return true;
+			});
+			if (renewed !== true && !renewalWarned) {
+				renewalWarned = true;
+				console.warn("Workspace snapshot renewal failed; the allocation may expire before copying completes");
+			}
+		};
 		return {
 			mode: "online",
 			epoch: health.data.epoch ?? 0,
@@ -192,12 +211,23 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 					);
 				if (op === "storage.snapshot" && typeof result.data === "object" && result.data !== null) {
 					const path: unknown = Reflect.get(result.data, "snapshotPath");
-					if (typeof path === "string") snapshots.add(basename(path, ".db"));
+					if (typeof path === "string") {
+						snapshots.add(basename(path, ".db"));
+						snapshotTimer ??= setInterval(() => {
+							if (renewal !== undefined) return;
+							renewal = renewSnapshots().finally(() => {
+								renewal = undefined;
+							});
+						}, 60000);
+						snapshotTimer.unref();
+					}
 				}
 				return result.data;
 			},
 			async close() {
 				if (closed) return;
+				clearInterval(snapshotTimer);
+				await renewal;
 				for (const id of snapshots) {
 					const result = await client.fetchDaemonResult(`/api/maintenance/core/snapshots/${encodeURIComponent(id)}`, {
 						method: "DELETE",
@@ -253,13 +283,16 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				if (op === "offline.importOpen") importStarted = performance.now();
 				if ((op === "offline.importOpen" || op === "offline.importChunk") && importStarted !== undefined) {
 					clearTimeout(importTimer);
-					importTimer = setTimeout(async () => {
-						const acknowledged = await attemptAsync(async () => {
-							await host.close();
-							return true;
-						});
-						if (acknowledged !== true) console.warn("Expired import cleanup was not acknowledged");
-					}, Math.max(1, Math.min(300000, 21600000 - (performance.now() - importStarted))));
+					importTimer = setTimeout(
+						async () => {
+							const acknowledged = await attemptAsync(async () => {
+								await host.close();
+								return true;
+							});
+							if (acknowledged !== true) console.warn("Expired import cleanup was not acknowledged");
+						},
+						Math.max(1, Math.min(300000, 21600000 - (performance.now() - importStarted))),
+					);
 					importTimer.unref();
 				} else if (op === "offline.importCommit" || op === "offline.importAbort") {
 					clearTimeout(importTimer);

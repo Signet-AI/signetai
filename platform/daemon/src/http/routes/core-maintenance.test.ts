@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -10,6 +11,8 @@ import { createDbOwnerClient, type DbOwnerClient } from "../../db/owner/client";
 import { localPrincipal } from "../../auth/principal";
 import { organizationFromRow, type StoredOrganizationRow } from "../../auth/organization-store";
 import { openOfflineCoreHost } from "../../../../../surfaces/cli/src/lib/offline-core";
+import { request as httpRequest } from "node:http";
+import { bindLocalEndpoint, localTransportIdentity } from "../server/local-endpoint";
 import { prepareJsonBody } from "../server/request-body";
 import { registerCoreMaintenanceRoutes } from "./core-maintenance";
 import { logger } from "../../runtime/logging/logger";
@@ -84,7 +87,12 @@ test("claimed organization backup authority cannot expose classified memory to a
 	const app = new Hono();
 	app.use("*", async (c, next) => {
 		const userId = c.req.header("x-owner") ? "owner" : "non-owner";
-		c.set("principal", { ...localPrincipal(), kind: "user", userId, credential: { kind: "session", id: userId } });
+		c.set(
+			"principal",
+			localTransportIdentity()
+				? localPrincipal()
+				: { ...localPrincipal(), kind: "user", userId, credential: { kind: "session", id: userId } },
+		);
 		c.set("organization", organization);
 		await next();
 	});
@@ -130,16 +138,51 @@ test("claimed organization backup authority cannot expose classified memory to a
 	expect(agentOpened.status).toBe(200);
 	const agentToken: { snapshotId: string; audienceScoped: boolean } = await agentOpened.json();
 	expect(agentToken.audienceScoped).toBe(true);
-	const agentPage = await request("offline.exportPage", {
-		scope: agentScope, snapshotId: agentToken.snapshotId, maxRows: 1000, maxBytes: 1048576, includeEmbeddings: false,
-	}, true);
+	const agentPage = await request(
+		"offline.exportPage",
+		{
+			scope: agentScope,
+			snapshotId: agentToken.snapshotId,
+			maxRows: 1000,
+			maxBytes: 1048576,
+			includeEmbeddings: false,
+		},
+		true,
+	);
 	expect(agentPage.status).toBe(200);
 	const agentRows: { rows: readonly { row: { id: string } }[] } = await agentPage.json();
 	expect(agentRows.rows.map(({ row }) => row.id)).toEqual(["readable-memory"]);
-	expect((await request("offline.exportClose", { scope: agentScope, snapshotId: agentToken.snapshotId }, true)).status).toBe(200);
+	expect(
+		(await request("offline.exportClose", { scope: agentScope, snapshotId: agentToken.snapshotId }, true)).status,
+	).toBe(200);
 	const ownerSnapshot = await request("storage.snapshot", { budget }, true);
 	expect(ownerSnapshot.status).toBe(403);
 	expect(await ownerSnapshot.text()).toContain("host-private");
+	if (process.platform !== "win32") {
+		const socketPath = join(root, "s");
+		const endpoint = await bindLocalEndpoint(socketPath, (request, env) => app.fetch(request, env));
+		try {
+			const status = await new Promise<number>((resolve, reject) => {
+				const request = httpRequest(
+					{
+						socketPath,
+						path: "/api/maintenance/core",
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+					},
+					(response) => {
+						response.resume();
+						response.once("end", () => resolve(response.statusCode ?? 0));
+					},
+				);
+				request.once("error", reject);
+				request.end(JSON.stringify({ op: "storage.snapshot", payload: { budget } }));
+			});
+			expect(status).toBe(200);
+		} finally {
+			await endpoint.close();
+		}
+	}
 });
 
 test("maintenance route derives identity and denies agent, disallowed ops and server paths", async () => {
@@ -363,8 +406,8 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 			expect(readdirSync(allocations)).toHaveLength(0);
 			rmSync(snapshot.root, { recursive: true, force: true });
 		}
-		const copy = fs.cpSync;
-		const failure = spyOn(fs, "cpSync").mockImplementation((source, target, options) => {
+		const copy = fsPromises.cp;
+		const failure = spyOn(fsPromises, "cp").mockImplementation(async (source, target, options) => {
 			if (String(source).startsWith(`${allocations}/`)) throw new Error("injected snapshot copy failure");
 			return copy(source, target, options);
 		});
@@ -396,13 +439,19 @@ async function snapshotFixture() {
 	await owner.initialize(root);
 	const client = owner;
 	const workspace = root;
-	const app = () => {
+	const app = (beforeOwner?: () => void) => {
 		const instance = new Hono();
 		instance.use("*", async (c, next) => {
 			c.set("principal", localPrincipal());
 			await next();
 		});
-		registerCoreMaintenanceRoutes(instance, { workspace, owner: async () => client });
+		registerCoreMaintenanceRoutes(instance, {
+			workspace,
+			owner: async () => {
+				beforeOwner?.();
+				return client;
+			},
+		});
 		return instance;
 	};
 	return { workspace, app, warning };
@@ -463,6 +512,93 @@ test("restart cleanup removes recorded allocations but preserves unowned UUID fi
 		error: expect.stringContaining("Invalid snapshot allocation record"),
 	});
 });
+
+test("snapshot creation time does not consume the client's allocation lifetime", async () => {
+	const fixture = await snapshotFixture();
+	const start = performance.now();
+	const clock = spyOn(performance, "now").mockReturnValue(start);
+	try {
+		const app = fixture.app(() => clock.mockReturnValue(start + 300001));
+		const response = await maintenanceRequest(app);
+		expect(response.status).toBe(200);
+		const snapshot: { snapshotPath: string } = await response.json();
+		expect((await maintenanceRequest(app)).status).toBe(200);
+		expect(existsSync(snapshot.snapshotPath)).toBe(true);
+	} finally {
+		clock.mockRestore();
+	}
+});
+
+test("snapshot renewals keep an allocation alive past its initial release deadline", async () => {
+	const fixture = await snapshotFixture();
+	const app = fixture.app();
+	const response = await maintenanceRequest(app);
+	const snapshot: { snapshotPath: string } = await response.json();
+	const start = performance.now();
+	const clock = spyOn(performance, "now").mockReturnValue(start + 200000);
+	try {
+		const path = `/api/maintenance/core/snapshots/${basename(snapshot.snapshotPath, ".db")}`;
+		const local = { incoming: { socket: { remoteAddress: "127.0.0.1" } } };
+		expect((await app.request(path, { method: "POST" }, local)).status).toBe(200);
+		clock.mockReturnValue(start + 310000);
+		expect((await maintenanceRequest(app)).status).toBe(200);
+		expect(existsSync(snapshot.snapshotPath)).toBe(true);
+		expect((await app.request(path, { method: "DELETE" }, local)).status).toBe(200);
+	} finally {
+		clock.mockRestore();
+	}
+});
+
+test("snapshot hosts renew allocations while a client copy is outstanding", async () => {
+	const fixture = await snapshotFixture();
+	const app = fixture.app();
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: (request) => {
+			if (new URL(request.url).pathname === "/health")
+				return Response.json({ agentsDir: fixture.workspace, epoch: owner?.health().coreEpoch });
+			return app.fetch(request, { incoming: { socket: { remoteAddress: "127.0.0.1" } } });
+		},
+	});
+	const previous = process.env.SIGNET_DAEMON_URL;
+	process.env.SIGNET_DAEMON_URL = `http://127.0.0.1:${server.port}`;
+	const host = await openOfflineCoreHost({
+		workspace: fixture.workspace,
+		principal: { kind: "workspaceMaintenance", local: true, operatorId: "copy-renewal" },
+		access: "read",
+		online: "prefer",
+		now: new Date().toISOString(),
+		networkFilesystem: false,
+	});
+	const start = performance.now();
+	const clock = spyOn(performance, "now");
+	try {
+		const snapshot = await host.call("storage.snapshot", {
+			principal: { kind: "workspaceMaintenance", local: true, operatorId: "copy-renewal" },
+			destination: join(fixture.workspace, "unused.db"),
+			now: new Date().toISOString(),
+			freeBytes: 1,
+			budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+		});
+		clock.mockReturnValue(start + 200000);
+		await Bun.sleep(61000);
+		clock.mockReturnValue(start + 310000);
+		expect((await maintenanceRequest(app)).status).toBe(200);
+		expect(existsSync(snapshot.snapshotPath)).toBe(true);
+		await host.close();
+		expect(existsSync(snapshot.snapshotPath)).toBe(false);
+	} finally {
+		clock.mockRestore();
+		try {
+			await host.close();
+		} finally {
+			if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
+			else process.env.SIGNET_DAEMON_URL = previous;
+			await server.stop(true);
+		}
+	}
+}, 70000);
 
 test("expired snapshot allocations release artifacts and the entire admission cap without client cleanup", async () => {
 	const fixture = await snapshotFixture();

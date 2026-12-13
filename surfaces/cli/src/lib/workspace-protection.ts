@@ -11,6 +11,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { cp } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { OpenClawConnector } from "@signet/connector-openclaw";
@@ -112,7 +113,7 @@ async function backupSqlite(workspace: string, targetDb: string): Promise<void> 
 			const artifact = realpathSync(result.snapshotPath);
 			if (!artifact.startsWith(`${admittedRoot}${sep}`))
 				throw new Error("Snapshot artifact escaped the admitted backup root");
-			cpSync(artifact, targetDb, { errorOnExist: true, force: false });
+			await cp(artifact, targetDb, { errorOnExist: true, force: false });
 		}
 		if (!result.complete || (host.mode === "offline" && realpathSync(result.snapshotPath) !== realpathSync(targetDb)))
 			throw new Error("Snapshot artifact was not verified at the requested destination");
