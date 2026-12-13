@@ -1,6 +1,6 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addImportedSource, loadSourcesConfig } from "@signet/core";
@@ -227,6 +227,24 @@ describe("import routes", () => {
 		expect(await remoteResponse.json()).toEqual({
 			error: "Filesystem path imports are only available on a local daemon",
 		});
+	});
+
+	it("records a path that cannot be resolved as that file's failure and keeps importing", async () => {
+		const good = join(dir, "good.json");
+		writeFileSync(good, '{"good":true}');
+		const loop = join(dir, "looped.json");
+		symlinkSync(loop, loop);
+		const form = new FormData();
+		for (const path of [join(dir, "bad\0path.json"), loop, good]) form.append("paths", path);
+		const response = await app().request(
+			"http://localhost/api/sources/import",
+			{ method: "POST", body: form },
+			{ incoming: { socket: { remoteAddress: "127.0.0.1" } } },
+		);
+		expect(response.status).toBe(207);
+		const body = await response.json();
+		expect(body.imported).toBe(1);
+		expect(body.failed).toBe(2);
 	});
 
 	it("reports duplicates without creating a second source", async () => {

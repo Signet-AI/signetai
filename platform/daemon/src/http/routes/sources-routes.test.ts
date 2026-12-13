@@ -1,6 +1,6 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -575,6 +575,29 @@ describe("Sources routes", () => {
 		expect(body.source.providerSettings?.includeAttachmentText).toBe(true);
 		expect(body.source.providerSettings?.maxAttachmentTextBytes).toBe(2048);
 		expect(loadSourcesConfig(dir).sources[0]?.kind).toBe("discord");
+	});
+
+	it("returns a JSON error for Obsidian and Discord paths that cannot be resolved", async () => {
+		const loop = join(dir, "looped-folder");
+		symlinkSync(loop, loop);
+		const unresolvable = [join(dir, "bad\0path"), loop];
+		for (const path of unresolvable) {
+			const obsidian = await makeApp().request("/api/sources/obsidian", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ path, name: "Unresolvable Vault" }),
+			});
+			expect(obsidian.status).toBe(400);
+			expect(typeof (await obsidian.json()).error).toBe("string");
+			const discord = await makeApp().request("/api/sources/discord", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ name: "Unresolvable Cache", desktopCachePath: path, syncMode: "desktop-cache" }),
+			});
+			expect(discord.status).toBe(400);
+			expect(typeof (await discord.json()).error).toBe("string");
+		}
+		expect(loadSourcesConfig(dir).sources).toHaveLength(0);
 	});
 
 	it("connects a Discord Desktop cache source without a bot token", async () => {
