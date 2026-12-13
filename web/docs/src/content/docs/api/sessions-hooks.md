@@ -93,7 +93,7 @@ Continuity memories, and context for the harness system prompt.
 a daemon restart. It requires a runtime path (`400` otherwise) and a
 `sessionKey`, renews the claim, and returns only `{ "sessionKnown": true }`.
 Without `sessionKey` it returns the same body but claims nothing
-(BUGREF-F0-5). Do not inject startup
+([#2453](https://github.com/Signet-AI/signetai/issues/2453)). Do not inject startup
 memory into an existing conversation: its original context is already in the
 system prompt, and changing it mid-conversation invalidates prompt caching.
 

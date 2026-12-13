@@ -30,7 +30,7 @@ A credential scoped to one agent that names another gets `403`.
 
 **Ontology, pin, and reflection write routes** use the `agent_id` query
 parameter (ontology routes also accept `agent_id` in the JSON body, except
-alias create and delete (BUGREF-F0-6); reflection routes read `agentId` from
+alias create and delete ([#2454](https://github.com/Signet-AI/signetai/issues/2454)); reflection routes read `agentId` from
 the query), then the credential's
 scoped agent, then `default`. They do not fall back to `SIGNET_AGENT_ID`
 ([#2438](https://github.com/Signet-AI/signetai/issues/2438)).
@@ -1197,7 +1197,7 @@ need exact-quote evidence from a canonical episodic source. Archives and
 entity merges need hygiene attention provenance (`attention:$<index>` or
 `attention:<uuid>`). This route drops each operation's `provenance` field, so
 archives and entity merges sent here fail validation with `400`
-(BUGREF-F0-7). `merge_aspects` and `rename_aspect` need only a
+([#2455](https://github.com/Signet-AI/signetai/issues/2455)). `merge_aspects` and `rename_aspect` need only a
 `reason`; a `merge_aspects` that cites a hygiene flag also resolves it. An
 entity holds at most `memory.pipelineV2.traversal.maxWriteAspectsPerEntity`
 aspects (default 20); creating one past the cap fails with the entity's
