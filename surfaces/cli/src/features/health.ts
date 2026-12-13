@@ -4,6 +4,7 @@ import {
 	type SignetInstallationReport,
 	type SchemaType,
 	detectSignetInstallations,
+	attemptAsync,
 	getMissingIdentityFiles,
 	hasValidIdentity,
 	inactivePackageManagerInstallations,
@@ -266,8 +267,11 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 			state: "unavailable",
 			reason: targetFailure ? protectionFailureReason(error) : "daemon workspace ownership unavailable",
 		};
+		const health = targetFailure
+			? null
+			: await attemptAsync(async () => client?.fetchDaemonResult("/health", { timeout: 1200 }));
 		daemon = {
-			running: false,
+			running: health?.ok === true,
 			error: error instanceof Error ? error.message : String(error),
 			pid: null,
 			uptime: null,
@@ -286,7 +290,7 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 	const owned = typeof daemon.workspacePath === "string" && deps.normalizeAgentPath(daemon.workspacePath) === basePath;
 	const workspaceStats = owned ? (daemon.workspaceStats ?? null) : null;
 	let protection: unknown;
-	if (daemon.running && !daemon.workspacePath) {
+	if (daemon.running && !daemon.workspacePath && !daemon.error) {
 		protectionStatus = daemon.probe?.metadataUnavailable
 			? { state: "unavailable", reason: "daemon workspace ownership unavailable" }
 			: { state: "not-applicable", reason: "daemon too old to report agentsDir" };
@@ -397,6 +401,7 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 			`  ${chalk.green("●")} Daemon ${chalk.green("running")}${chalk.dim(ver)}${readinessDegraded ? chalk.dim(" (live)") : ""}`,
 		);
 		console.log(chalk.dim(`    PID: ${report.daemon.pid ?? "unknown"}`));
+		if (report.daemon.error) console.log(chalk.yellow(`    Status unavailable: ${report.daemon.error}`));
 		console.log(chalk.dim(`    Runtime: ${report.daemon.runtime ?? "unknown"}`));
 		console.log(
 			chalk.dim(`    Uptime: ${report.daemon.uptime === null ? "unknown" : deps.formatUptime(report.daemon.uptime)}`),

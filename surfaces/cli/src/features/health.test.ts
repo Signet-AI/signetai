@@ -294,6 +294,50 @@ describe("protection availability", () => {
 		30000,
 	);
 
+	it("preserves running JSON when inspection fails for the selected live daemon", async () => {
+		const root = mkdtempSync(join(tmpdir(), "health-live-inspection-"));
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: () => Response.json({ status: "ok" }),
+		});
+		const previousUrl = process.env.SIGNET_DAEMON_URL;
+		const oldLog = console.log;
+		const lines: string[] = [];
+		try {
+			process.env.SIGNET_DAEMON_URL = server.url.origin;
+			const client = createDaemonClient(9, root);
+			console.log = (...args: unknown[]) => lines.push(args.join(" "));
+			const deps = {
+				...depsFor(root),
+				daemonClient: client,
+				getDaemonStatus: async () => {
+					throw new Error("status metadata unreadable");
+				},
+			};
+			await showStatus({ json: true }, deps);
+			const report = JSON.parse(lines.join("\n"));
+			expect(report.daemon.running).toBe(true);
+			expect(report.daemon.error).toBe("status metadata unreadable");
+			for (const render of [showStatus, showDoctor]) {
+				lines.length = 0;
+				await render({}, deps);
+				expect(lines.join("\n")).toContain("status metadata unreadable");
+				expect(lines.join("\n")).not.toContain("signet daemon start");
+			}
+			expect(report.protectionStatus).toEqual({
+				state: "unavailable",
+				reason: "daemon workspace ownership unavailable",
+			});
+		} finally {
+			console.log = oldLog;
+			if (previousUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
+			else process.env.SIGNET_DAEMON_URL = previousUrl;
+			server.stop(true);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps daemon inspection errors separate from protection failures", async () => {
 		const root = mkdtempSync(join(tmpdir(), "health-status-error-"));
 		const oldLog = console.log;
