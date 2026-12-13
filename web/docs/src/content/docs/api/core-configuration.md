@@ -395,7 +395,7 @@ unclaimed `team` daemon stop working when the organization is claimed
 
 | Status | When |
 |---|---|
-| `400` | The body is not a JSON object, `name` is empty or too long, `role` is invalid, or `expiresAt` is not a valid timestamp. An empty `expiresAt` creates a key that does not expire. |
+| `400` | The body is not a JSON object, `name` is empty or too long, `role` is invalid, or `expiresAt` is a string that is not a valid timestamp. An empty or non-string `expiresAt` (for example a number) creates a key that does not expire ([#2468](https://github.com/Signet-AI/signetai/issues/2468)). |
 | `403` | The credential lacks `admin`. |
 | `429` | Rate limited. |
 
@@ -463,9 +463,10 @@ Writes one workspace file. Requires `admin`.
 
 Saving `agent.yaml` or `config.yaml` also validates the memory pipeline config
 in `content`. The name match ignores letter case, but the `.yaml` extension
-must be lowercase. When the saved file is, or would become, the one the daemon
-reads its pipeline config from, the save must not change
-`memory.pipelineV2.paused`.
+must be lowercase. A save of any `agent.yaml` name, or of `config.yaml` when
+no `agent.yaml` or `AGENT.yaml` exists, must not change
+`memory.pipelineV2.paused`, even when the daemon reads the other agent file
+([#2469](https://github.com/Signet-AI/signetai/issues/2469)).
 Use [`POST /api/pipeline/pause`](/api/operations/#post-apipipelinepause) or
 [`POST /api/pipeline/resume`](/api/operations/#post-apipipelineresume), then
 reload the file and retry. Retired `memory.pipelineV2` provider, model, and

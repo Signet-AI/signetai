@@ -218,7 +218,8 @@ Install failures also return HTTP `200`, with `success: false`,
 
 Routes that accept an agent read it from the `agentId` or `agent_id` query
 parameter or the `x-signet-agent-id` header, defaulting to the credential's
-scoped agent, then the daemon agent. They return `403` when the credential
+scoped agent, then the daemon agent (in organization mode, the caller's
+default read agent). They return `403` when the credential
 cannot act for that agent.
 
 ### GET /api/diagnostics
@@ -556,7 +557,7 @@ batches.
 |---|---|---|---|
 | `agentId` | string | credential's agent, else daemon agent | Also accepted as `agent_id`, query parameter, or `x-signet-agent-id`. |
 | `batchSize` | positive integer | `20` | Values above 20 are reduced to 20. A non-integer or non-positive value returns `400`. |
-| `dryRun` | boolean | `false` | Report the batch size and unembedded total without calling the provider. |
+| `dryRun` | boolean | `false` | Report the batch size and unembedded total without calling the provider. Ignores `fullSweep` and `operationId`. |
 | `fullSweep` | boolean | `false` | Track progress in a durable operation that a later request resumes. |
 | `operationId` | string | | Resume a full sweep. Also accepted as `operation_id` or query parameter. |
 | `maxVectorBytes` | number | 4 MiB | Maximum 16 MiB. |
@@ -737,8 +738,9 @@ content, for one agent. Does not create entities and is not gated.
 ```
 
 `remaining` is the current number of unlinked memories. `projectedRemaining`
-(dry run only) is the number that would remain after applying the batch. Call
-again while `remaining` is above zero, but stop when a call links nothing:
+(dry run only) is the number that would remain after applying the batch. A dry
+run writes nothing, so repeat only live calls: call again while `remaining` is
+above zero, but stop when a call links nothing:
 each call selects the first unlinked memories again, so a batch with no
 matching entity repeats and later memories are never reached ([#2450](https://github.com/Signet-AI/signetai/issues/2450)).
 
@@ -889,7 +891,9 @@ agent-scoped. Returns `400` when `memory.pipelineV2.hints.enabled` is not
 still lack hints ([#2449](https://github.com/Signet-AI/signetai/issues/2449)); send a positive value.
 
 **Response**: `{ action: "backfill-hints", enqueued, remaining, message }`.
-Call again while `remaining` is above zero.
+`remaining` still counts memories whose hint job is queued, and a repeat call
+queues them again ([#1788](https://github.com/Signet-AI/signetai/issues/1788)). Wait for queued jobs to finish, then call
+again while `remaining` is above zero.
 
 ### POST /api/repair/backfill-skipped
 
