@@ -1513,7 +1513,10 @@
           "type": "string"
         },
         "authorUserId": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "chunkOrdinal": {
           "format": "uint32",
@@ -1546,7 +1549,6 @@
         "requestId",
         "now",
         "agentId",
-        "authorUserId",
         "file",
         "date",
         "text",

@@ -86,7 +86,7 @@ export type OpenOfflineCoreHost = (options: OfflineCoreHostOptions) => Promise<O
 
 export interface ImportLogRunInput {
 	readonly agentId: string;
-	readonly authorUserId: string;
+	readonly authorUserId: string | null;
 	readonly file: string;
 	readonly date: string;
 	readonly text: string;

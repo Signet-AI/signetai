@@ -231,7 +231,9 @@ pub fn import_log_chunk(
 ) -> Result<OfflineImportLogChunkResponse> {
     restore_admission(tx, &request.principal)?;
     required(&request.agent_id, "agentId")?;
-    required(&request.author_user_id, "authorUserId")?;
+    if let Some(author) = &request.author_user_id {
+        required(author, "authorUserId")?;
+    }
     required(&request.text, "text")?;
     if request.text.len() > MAX_LOG_CHUNK_BYTES {
         return Err(Error::LimitExceeded("Log chunk exceeds byte cap".into()));
@@ -255,7 +257,7 @@ pub fn import_log_chunk(
     let identity = serde_json::to_vec(&(
         &request.agent_id,
         &request.author_user_id,
-        "private",
+        "global",
         &request.source_hash,
         &request.file,
         &request.date,
@@ -263,7 +265,7 @@ pub fn import_log_chunk(
     ))
     .map_err(|error| Error::Invalid(error.to_string()))?;
     let key = format!("log:{:x}", Sha256::digest(identity));
-    let existing = tx.query("SELECT id,content FROM memories WHERE agent_id=? AND idempotency_key=? AND is_deleted=0 AND visibility='private' AND project IS NULL AND scope IS NULL AND author_user_id=? AND source_id=? LIMIT 1", Params::Positional(&[request.agent_id.as_str().into(), key.as_str().into(), request.author_user_id.as_str().into(), request.file.as_str().into()]))?;
+    let existing = tx.query("SELECT id,content FROM memories WHERE agent_id=? AND idempotency_key=? AND is_deleted=0 AND visibility='global' AND project IS NULL AND scope IS NULL AND author_user_id IS ? AND source_id=? LIMIT 1", Params::Positional(&[request.agent_id.as_str().into(), key.as_str().into(), Value::from(request.author_user_id.as_deref()), request.file.as_str().into()]))?;
     if let Some(id) = existing.first("id").and_then(Value::as_str) {
         if existing.first("content").and_then(Value::as_str) != Some(request.text.as_str()) {
             return Err(Error::Invalid(
@@ -292,10 +294,10 @@ pub fn import_log_chunk(
         request.now.as_str().into(),
         request.now.as_str().into(),
         request.agent_id.as_str().into(),
-        request.author_user_id.as_str().into(),
+        Value::from(request.author_user_id.as_deref()),
         compartment.into(),
     ];
-    tx.execute("INSERT INTO memories(id,type,category,content,confidence,source_type,source_id,idempotency_key,tags,created_at,updated_at,updated_by,vector_clock,manual_override,memory_kind,agent_id,author_user_id,compartment_id,visibility) VALUES(?,'daily-log',?,?,1,'import',?,?,'[\"imported\",\"daily-log\"]',?,?,'signet-import','{}',0,'episodic',?,?,?,'private')", Params::Positional(&values))?;
+    tx.execute("INSERT INTO memories(id,type,category,content,confidence,source_type,source_id,idempotency_key,tags,created_at,updated_at,updated_by,vector_clock,manual_override,memory_kind,agent_id,author_user_id,compartment_id,visibility) VALUES(?,'daily-log',?,?,1,'import',?,?,'[\"imported\",\"daily-log\"]',?,?,'signet-import','{}',0,'episodic',?,?,?,'global')", Params::Positional(&values))?;
     let history = format!("{id}:import");
     tx.execute("INSERT INTO memory_history(id,memory_id,event,new_content,changed_by,reason,created_at) VALUES(?,?,'created',?,'signet-import','memory-log import',?)", Params::Positional(&[history.into(), id.as_str().into(), request.text.as_str().into(), request.now.as_str().into()]))?;
     tx.repair_fts_writer("memories_fts")?;

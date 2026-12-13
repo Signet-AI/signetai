@@ -32,6 +32,25 @@ function chunk(requestId: string) {
 	};
 }
 describe("offline portable transactions", () => {
+	test("setup log import preserves the default agent, global visibility and absent author", () => {
+		const handle = owner();
+		const request = { ...chunk("legacy-log"), agentId: "default", authorUserId: null };
+		const first = maintenanceCall(handle, "offline.importLogChunk", request);
+		expect(first.imported).toBe(true);
+		expect(handle.connection().query("SELECT agent_id,visibility,author_user_id FROM memories").get()).toEqual({
+			agent_id: "default",
+			visibility: "global",
+			author_user_id: null,
+		});
+		expect(
+			maintenanceCall(handle, "offline.importLogChunk", {
+				...request,
+				requestId: "legacy-retry",
+				now: "2026-12-12T05:00:00.000Z",
+			}),
+		).toEqual({ imported: false, skipped: true, memoryId: first.memoryId });
+		expect(handle.connection().query("SELECT count(*) n FROM memory_history").get()?.n).toBe(1);
+	});
 	test("log imports commit memory and history once, including after receipt expiry", () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-durable-log-"));
 		const path = join(root, "memory.db");
@@ -60,7 +79,7 @@ describe("offline portable transactions", () => {
 			expect(handle.connection().query("SELECT count(*) n FROM memory_history").get()).toEqual({ n: 1 });
 			expect(
 				handle.connection().query("SELECT agent_id,author_user_id,source_id,visibility FROM memories").get(),
-			).toEqual({ agent_id: "alice", author_user_id: "author", source_id: "2026-12-11.md", visibility: "private" });
+			).toEqual({ agent_id: "alice", author_user_id: "author", source_id: "2026-12-11.md", visibility: "global" });
 		} finally {
 			handles.splice(handles.indexOf(handle), 1);
 			handle.close();

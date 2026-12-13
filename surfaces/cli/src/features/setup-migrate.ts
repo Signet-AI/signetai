@@ -468,7 +468,7 @@ export async function runExistingSetupWizard(
 							}
 							const result = await run(host, {
 								agentId: "default",
-								authorUserId: "signet-import",
+								authorUserId: null,
 								file,
 								date,
 								text,
