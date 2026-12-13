@@ -116,6 +116,16 @@ test("restart invalidates resources and startup cleanup touches only export arti
 	});
 });
 
+test("invalid export scratch does not prevent workspace open", () => {
+	const { core, path, scratch } = fixture();
+	core.close();
+	writeFileSync(scratch, "unowned");
+	const replacement = open(path, { now, networkFilesystem: false });
+	handles.push(replacement);
+	assert.throws(() => begin(replacement), /Export scratch must be an owned directory/);
+	assert.equal(replacement.connection().query("SELECT 1 n").get<{ n: number }>()?.n, 1);
+});
+
 test("temporary byte and free-space admission fail before allocating a snapshot", () => {
 	const { core } = fixture();
 	assert.throws(() => maintenanceCall(core, "offline.exportOpen", { scope, budget, now, freeBytes: 1 }), {

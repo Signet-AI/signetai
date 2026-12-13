@@ -64,8 +64,16 @@ impl Exports {
             root.push(".core-exports");
             PathBuf::from(root)
         };
-        if cleanup && root.exists() {
-            Self::validate_root(&root)?;
+        if cleanup
+            && root.exists()
+            && match Self::validate_root(&root) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("Warning: export scratch cleanup skipped: {error}");
+                    false
+                }
+            }
+        {
             for entry in std::fs::read_dir(&root).map_err(|e| Error::Invalid(e.to_string()))? {
                 let entry = entry.map_err(|e| Error::Invalid(e.to_string()))?;
                 let name = entry.file_name();
