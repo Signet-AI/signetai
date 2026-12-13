@@ -309,13 +309,17 @@ pub fn import_log_chunk(
 }
 
 fn record<T: DeserializeOwned>(rows: &Rows, index: usize) -> Result<T> {
-    let mut object = serde_json::Map::new();
-    for column in &rows.columns {
-        let value = match rows.value(index, column) {
-            Some(Value::Text(value)) => serde_json::json!(value),
-            Some(Value::Integer(value)) => serde_json::json!(value),
-            Some(Value::Real(value)) => serde_json::json!(value),
-            Some(Value::Blob(bytes)) if column == "embedding" => {
+    let values = rows
+        .rows
+        .get(index)
+        .ok_or_else(|| Error::Invalid("Missing export row".into()))?;
+    let mut object = Vec::with_capacity(rows.columns.len());
+    for (column, value) in rows.columns.iter().zip(values) {
+        let value = match value {
+            Value::Text(value) => serde_json::json!(value),
+            Value::Integer(value) => serde_json::json!(value),
+            Value::Real(value) => serde_json::json!(value),
+            Value::Blob(bytes) if column == "embedding" => {
                 if bytes.len() % 4 != 0 {
                     return Err(Error::Invalid("Invalid embedding BLOB".into()));
                 }
@@ -328,13 +332,15 @@ fn record<T: DeserializeOwned>(rows: &Rows, index: usize) -> Result<T> {
                         .collect::<Vec<_>>()
                 )
             }
-            Some(Value::Blob(_)) => return Err(Error::Invalid("Invalid portable BLOB".into())),
+            Value::Blob(_) => return Err(Error::Invalid("Invalid portable BLOB".into())),
             _ => serde_json::Value::Null,
         };
-        object.insert(column.clone(), value);
+        object.push((column.as_str(), value));
     }
-    serde_json::from_value(serde_json::Value::Object(object))
-        .map_err(|error| Error::Invalid(error.to_string()))
+    T::deserialize(
+        serde::de::value::MapDeserializer::<_, serde_json::Error>::new(object.into_iter()),
+    )
+    .map_err(|error| Error::Invalid(error.to_string()))
 }
 
 fn export_access(alias: &str) -> Result<String> {
@@ -378,6 +384,14 @@ pub fn export_snapshot_page(
     }
     let mut rows = Vec::new();
     let mut bytes = 0_u64;
+    let response_overhead = serde_json::to_vec(&OfflineExportPageResponse {
+        snapshot_id: request.snapshot_id.clone(),
+        rows: Vec::new(),
+        next_cursor: Some(String::new()),
+        complete: false,
+    })
+    .map_err(|error| Error::Invalid(error.to_string()))?
+    .len() as u64;
     'page: while phase < 3 {
         if phase > 0 && matches!(request.scope, MaintenanceScope::Agent { .. }) {
             phase = 3;
@@ -501,14 +515,11 @@ pub fn export_snapshot_page(
                     "Export key exceeds cursor limit".into(),
                 ));
             }
-            let overhead = serde_json::to_vec(&OfflineExportPageResponse {
-                snapshot_id: request.snapshot_id.clone(),
-                rows: Vec::new(),
-                next_cursor: Some(next_cursor),
-                complete: false,
-            })
-            .map_err(|error| Error::Invalid(error.to_string()))?
-            .len() as u64;
+            let overhead = response_overhead
+                + serde_json::to_vec(&next_cursor)
+                    .map_err(|error| Error::Invalid(error.to_string()))?
+                    .len() as u64
+                - 2;
             if overhead.saturating_add(size) > request.max_bytes {
                 return Err(Error::LimitExceeded(
                     "Export row exceeds page byte limit".into(),
