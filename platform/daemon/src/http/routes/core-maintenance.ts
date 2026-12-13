@@ -89,10 +89,14 @@ export function registerCoreMaintenanceRoutes(
 		(error: unknown) => ({ error }),
 	);
 	const admission = async (c: import("hono").Context, next: import("hono").Next) => {
-		const host = attempt(() => new URL(`http://${c.req.header("host") ?? new URL(c.req.url).host}`).hostname);
+		const authority = c.req.header("host") ?? new URL(c.req.url).host;
+		const host = attempt(() => new URL(`http://${authority}`).hostname);
 		const local =
 			localTransportIdentity() !== undefined ||
-			(isLoopbackRequest(c) && host !== undefined && ["localhost", "127.0.0.1", "[::1]"].includes(host));
+			(isLoopbackRequest(c) &&
+				!/[\s/@?#\\]/.test(authority) &&
+				host !== undefined &&
+				["localhost", "127.0.0.1", "[::1]"].includes(host));
 		const organization = c.get("organization");
 		const principal = c.get("principal");
 		if (!local || (organization?.claimed_at && (!principal?.userId || principal.userId !== organization.claimed_by)))
