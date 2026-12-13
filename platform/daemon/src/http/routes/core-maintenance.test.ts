@@ -36,9 +36,36 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 				? { ...principal, kind: "legacy", boundAgentId: "agent-a" }
 				: {
 						...principal,
-						credential: { ...principal.credential, id: c.req.header("x-operator") ?? principal.credential.id },
+						kind: c.req.header("x-session") ? "user" : principal.kind,
+						userId: c.req.header("x-session") ?? null,
+						credential: c.req.header("x-session")
+							? { kind: "session", id: "test-session" }
+							: { ...principal.credential, id: c.req.header("x-operator") ?? principal.credential.id },
 					},
 		);
+		if (c.req.header("x-organization"))
+			c.set("organization", {
+				id: 1,
+				name: "Organization",
+				claimed_at: "now",
+				claimed_by: "owner",
+				setup_token_hash: null,
+				agent_model: "personal",
+				personal_agents_self_service: 0,
+				password_login: 1,
+				require_sso: 0,
+				session_ttl_seconds: 3600,
+				refresh_ttl_seconds: 3600,
+				access_ttl_seconds: 3600,
+				connector_key_ttl_seconds: 3600,
+				legacy_key_deadline: null,
+				oidc_json: null,
+				audit_retention_days: 30,
+				public_url: null,
+				public_url_invalid: false,
+				organization_agent_id: "organization",
+				conversion_job_id: null,
+			});
 		await next();
 	});
 	const client = owner;
@@ -47,13 +74,46 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 	const stale = join(allocations, "00000000-0000-4000-8000-000000000001.db");
 	writeFileSync(stale, "stale");
 	registerCoreMaintenanceRoutes(app, { workspace: root, owner: async () => client });
+	const local = { incoming: { socket: { remoteAddress: "127.0.0.1" } } };
 	const request = (op: string, payload: unknown, agent = false) =>
-		app.request("/api/maintenance/core", {
-			method: "POST",
-			headers: { "content-type": "application/json", ...(agent ? { "x-agent": "1" } : {}) },
-			body: JSON.stringify({ op, payload }),
-		});
+		app.request(
+			"http://localhost/api/maintenance/core",
+			{
+				method: "POST",
+				headers: { "content-type": "application/json", ...(agent ? { "x-agent": "1" } : {}) },
+				body: JSON.stringify({ op, payload }),
+			},
+			local,
+		);
 	const scope = { kind: "workspaceBackup", principal: { kind: "agent", agentId: "untrusted", userId: "untrusted" } };
+	for (const [op, payload] of [
+		[
+			"offline.exportOpen",
+			{ scope, budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 } },
+		],
+		[
+			"storage.snapshot",
+			{ budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 } },
+		],
+	] as const) {
+		for (const [host, peer, headers] of [
+			["evil.example.com", "203.0.113.7", { "x-session": "non-owner" }],
+			["evil.example.com", "127.0.0.1", { "x-session": "non-owner" }],
+			["localhost", "203.0.113.7", { "x-session": "non-owner" }],
+			["localhost", "127.0.0.1", { "x-session": "non-owner", "x-organization": "1" }],
+		] as const) {
+			const denied = await app.request(
+				`http://${host}/api/maintenance/core`,
+				{
+					method: "POST",
+					headers: { "content-type": "application/json", host, ...headers },
+					body: JSON.stringify({ op, payload }),
+				},
+				{ incoming: { socket: { remoteAddress: peer } } },
+			);
+			expect(denied.status).toBe(403);
+		}
+	}
 	expect((await request("offline.inspect", { scope, includeMemoryCount: true }, true)).status).toBe(403);
 	expect((await request("offline.importBundle", {})).status).toBe(403);
 	expect((await request("storage.snapshot", { destination: "/arbitrary/server.db" })).status).toBe(400);
@@ -81,8 +141,13 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 		snapshotPath: expect.stringContaining(join(root, "backups", "core")),
 	});
 	expect(
-		(await app.request(`/api/maintenance/core/snapshots/${basename(allocatedPath, ".db")}`, { method: "DELETE" }))
-			.status,
+		(
+			await app.request(
+				`/api/maintenance/core/snapshots/${basename(allocatedPath, ".db")}`,
+				{ method: "DELETE" },
+				local,
+			)
+		).status,
 	).toBe(200);
 	expect(() => open(database, { networkFilesystem: false, now: new Date().toISOString() })).toThrow("WORKSPACE_LOCK");
 	const epoch = client.health().coreEpoch;
@@ -91,7 +156,7 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 		port: 0,
 		fetch: (request) => {
 			if (new URL(request.url).pathname === "/health") return Response.json({ agentsDir: root, epoch });
-			return app.fetch(request);
+			return app.fetch(request, local);
 		},
 	});
 	const originalUrl = process.env.SIGNET_DAEMON_URL;
