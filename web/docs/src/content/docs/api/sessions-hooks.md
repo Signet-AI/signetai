@@ -386,13 +386,15 @@ A staged upload replaces both `transcript` and `transcriptPath`; combining them
 returns `400`. Staged capture requires a recognized session boundary other
 than `clear`, such as `session_shutdown`.
 
-`transcriptPath` is an absolute path to a regular `.jsonl` file whose first
-non-empty line starts in the first 1 MiB and is a JSON object, outside the
+`transcriptPath` is an absolute path to a regular `.jsonl` file of at most
+50 MiB whose first non-empty line, however long, is a JSON object, outside the
 Signet workspace and any directory Signet uses for its own data. The daemon
 resolves symlinks first, so the resolved file must pass the same checks.
 Files with several hard links are accepted. A path the daemon cannot resolve
-or open, such as one with a NUL byte or one it lacks permission to read, is
-refused rather than retried. The daemon also scans the file for skill
+or open, such as one with a NUL byte or a symlink loop, or one it lacks
+permission to read, is refused at open rather than retried. A Signet workspace
+directory the daemon cannot resolve also refuses the file, because the daemon
+cannot show the file is outside it. The daemon also scans the file for skill
 invocations; that scan skips files larger than 50 MiB.
 
 The daemon checks `transcriptPath` when it accepts the request. If the check
@@ -796,8 +798,8 @@ to Dreaming until the transcript receives its completion marker.
 precedence over `transcriptPath`; both fall back to the stored session
 transcript from a prior `session-end` or `user-prompt-submit` call. Daemon
 file reads require `transcriptPath` to be an absolute path to a regular `.jsonl`
-file of at most 50 MiB whose first non-empty line starts in the first 1 MiB and
-is a JSON object, outside the Signet workspace and any directory Signet uses
+file of at most 50 MiB whose first non-empty line, however long, is a JSON
+object, outside the Signet workspace and any directory Signet uses
 for its own data. The daemon ignores any other path and falls back to the
 stored transcript.
 
