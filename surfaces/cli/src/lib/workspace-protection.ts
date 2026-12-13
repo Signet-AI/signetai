@@ -193,7 +193,10 @@ export async function createWorkspaceSnapshot(basePath: string, backupRoot?: str
 				force: false,
 				filter: (path) => {
 					const database = resolveWorkspaceLayout(source).database;
-					return ![database, `${database}-wal`, `${database}-shm`, `${database}.core.lock`].includes(resolve(path));
+					return (
+						!isWithin(join(source, "backups", "core"), path) &&
+						![database, `${database}-wal`, `${database}-shm`, `${database}.core.lock`].includes(resolve(path))
+					);
 				},
 			});
 

@@ -63,6 +63,22 @@ describe("Rust integrity operation owner", () => {
 			}),
 		).toThrow("principal");
 	});
+	it("visits digit-suffixed catalog objects in cursor order", () => {
+		const handle = fixture();
+		handle.connection().exec("CREATE TABLE zz(v); CREATE TABLE zz1(v); CREATE TABLE zz2(v); CREATE TABLE zz_x(v)");
+		const visited = new Set<string>();
+		for (let i = 0; i < 1500; i++) {
+			const result = mutation<IntegrityStepResponse>(handle, "integrity.step", `catalog-${i}`, {
+				checkpointKey: "catalog.order",
+				scope,
+				limits: budget,
+			});
+			visited.add(result.cursor);
+			if (!result.hasMore) break;
+		}
+		for (const name of ["zz", "zz1", "zz2", "zz_x"]) expect(visited.has(`${name}:table`)).toBe(true);
+	}, 20000);
+
 	it("increments attempts exactly once and refuses terminal regression and payload conflicts", () => {
 		const handle = fixture();
 		const payload = { checkpointKey: "migration.test", expectedStatus: "running" };
@@ -306,6 +322,33 @@ describe("Rust integrity operation owner", () => {
 		});
 	});
 
+	it("finishes the sweep and repairs telemetry despite unrelated physical corruption", () => {
+		const handle = fixture();
+		corrupt(handle);
+		const db = handle.connection();
+		db.exec("CREATE TABLE aaa_unrelated(value TEXT); INSERT INTO aaa_unrelated VALUES('evidence')");
+		const path = db.query("PRAGMA database_list").get<{ file: string }>()?.file;
+		const page = db
+			.query("SELECT rootpage FROM sqlite_schema WHERE name='aaa_unrelated'")
+			.get<{ rootpage: number }>()?.rootpage;
+		const size = db.query("PRAGMA page_size").get<{ page_size: number }>()?.page_size;
+		if (path === undefined || page === undefined || size === undefined) throw new Error("Missing corruption fixture");
+		db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory");
+		const file = openSync(path, "r+");
+		try {
+			writeSync(file, Buffer.from([0xff]), 0, 1, (page - 1) * size);
+		} finally {
+			closeSync(file);
+		}
+		const payload = { checkpointKey: "unrelated.sweep", scope, limits: budget };
+		let result = mutation<IntegrityStepResponse>(handle, "integrity.step", "unrelated-0", payload);
+		expect(result.failedTables).toBe(1);
+		for (let i = 1; result.hasMore && i < 1500; i++)
+			result = mutation<IntegrityStepResponse>(handle, "integrity.step", `unrelated-${i}`, payload);
+		expect(result).toMatchObject({ status: "complete", hasMore: false, failedTables: 1 });
+		expect(check(handle, "table", "telemetry_events").ok).toBe(true);
+	}, 20000);
+
 	it("repairs telemetry detected by the read scan only inside the fenced checkpoint commit", () => {
 		const handle = fixture();
 		corrupt(handle);
@@ -325,7 +368,13 @@ describe("Rust integrity operation owner", () => {
 			"DROP TRIGGER deny_sweep_audit; UPDATE db_integrity_checkpoints SET schema_version=(SELECT schema_version FROM pragma_schema_version) WHERE checkpoint_key='repair.step'",
 		);
 		const result = mutation<IntegrityStepResponse>(handle, "integrity.step", "sweep-repair", payload);
-		expect(result).toMatchObject({ status: "complete", failedTables: 0, checkpoint: { failedTables: 0 } });
+		expect(result).toMatchObject({
+			status: "complete",
+			failedTables: 0,
+			checkpoint: { failedTables: 0 },
+			messages: [],
+			reindexed: expect.arrayContaining(["fixture_telemetry_mismatch"]),
+		});
 		expect(check(handle, "table", "telemetry_events").ok).toBe(true);
 		expect(mutation(handle, "integrity.step", "sweep-repair", payload)).toEqual(result);
 		expect(db.query("SELECT count(*) n FROM audit_events WHERE id='integrity:sweep-repair'").get()).toEqual({ n: 1 });

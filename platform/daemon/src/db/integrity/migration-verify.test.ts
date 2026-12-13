@@ -1,4 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readRetainedMigrationVerifyStatus } from "./migration-startup";
+import { readMigrationVerifySidecarStatus, MIGRATION_VERIFY_FAILED_STATUS } from "./migration-verify";
 import type { DbOwnerClient } from "../owner/client";
 import { DbOwnerAdmissionError, DbOwnerDeadlineError } from "../owner/client";
 import { DB_OWNER_MAX_MAINTENANCE_DEADLINE_MS } from "../owner/protocol";
@@ -379,6 +384,37 @@ describe("migration integrity verify gate", () => {
 		expect(armed).toBe(1);
 		expect(published).toEqual(["corrupt"]);
 	});
+
+	test.each(["failed", "incomplete"] as const)(
+		"retains %s verdict before rejected checkpoint persistence and startup",
+		async (phase) => {
+			const root = mkdtempSync(join(tmpdir(), "migration-sidecar-"));
+			const backupPath = join(root, "backup.db");
+			const status = phase === "failed" ? MIGRATION_VERIFY_FAILED_STATUS : MIGRATION_VERIFY_PARKED_STATUS;
+			const { store } = fakeStore(MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS - 1);
+			const failingStore: MigrationVerifyCheckpointStore = {
+				...store,
+				markTerminal: async () => {
+					expect(readMigrationVerifySidecarStatus(backupPath)).toBe(status);
+					throw new Error("checkpoint persistence rejected");
+				},
+			};
+			try {
+				await expect(
+					runMigrationIntegrityVerifyGate({
+						owner,
+						backupPath,
+						checkpointStore: failingStore,
+						runAttempt: async () => attempt(phase),
+						pruneBackup: () => {},
+					}),
+				).rejects.toThrow("checkpoint persistence rejected");
+				expect(await readRetainedMigrationVerifyStatus(owner, "sidecar-failure", backupPath)).toBe(status);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	test("publishes corruption before a terminal checkpoint write fails", async () => {
 		const { store } = fakeStore();

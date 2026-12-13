@@ -132,6 +132,42 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 }
 
 describe("frozen maintenance contract", () => {
+	test("inspection refuses to count a database without memories", () => {
+		const handle = host(join(root, `missing-memories-${sequence++}.db`), {
+			networkFilesystem: false,
+			now,
+			deferMigrations: true,
+		});
+		handle.connection().exec("CREATE TABLE foo(value TEXT)");
+		assert.throws(
+			() => maintenanceCall(handle, "offline.inspect", { scope, includeMemoryCount: true }),
+			/memories table/,
+		);
+	});
+
+	test("diagnostic default-agent counts retain legacy empty and null ownership", () => {
+		const handle = host(join(root, `legacy-agents-${sequence++}.db`), {
+			networkFilesystem: false,
+			now,
+			deferMigrations: true,
+		});
+		handle
+			.connection()
+			.exec(
+				"CREATE TABLE memories(category TEXT,confidence REAL,source_id TEXT,vector_clock TEXT,agent_id TEXT,is_deleted INTEGER); INSERT INTO memories(agent_id,is_deleted) VALUES('',0),(NULL,0),('default',0),('other',0),('default',1)",
+			);
+		assert.equal(
+			maintenanceCall(handle, "offline.inspect", { scope, includeMemoryCount: true, diagnosticAgentId: "default" })
+				.memoryCount,
+			3,
+		);
+		assert.equal(
+			maintenanceCall(handle, "offline.inspect", { scope, includeMemoryCount: true, diagnosticAgentId: "other" })
+				.memoryCount,
+			1,
+		);
+	});
+
 	test("implemented domains preserve receipts and resource admission", () => {
 		const handle = host(workspace());
 		const registered = handle.call<readonly { readonly name: string; readonly mutating: boolean }[]>("operations", {});

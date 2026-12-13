@@ -145,7 +145,7 @@ pub fn claim(
         ]),
     )?;
     let rows = tx.query(
-        "SELECT id, event, timestamp, properties FROM telemetry_events
+        "SELECT rowid, id, event, timestamp, properties FROM telemetry_events
          WHERE claim_token = ? AND source = 'cli' AND event = ? AND sent_to_posthog = 0
          ORDER BY timestamp ASC, id ASC",
         Params::Positional(&[
@@ -160,15 +160,27 @@ pub fn claim(
                 .and_then(Value::as_str)
                 .ok_or_else(|| Error::Invalid("Invalid stored CLI telemetry event".into()))
         };
-        let event = CliTelemetryEvent {
-            id: text("id")?.to_owned(),
-            event: text("event")?.to_owned(),
-            timestamp: text("timestamp")?.to_owned(),
-            properties: serde_json::from_str(text("properties")?)
-                .map_err(|error| Error::Invalid(error.to_string()))?,
-        };
-        event_valid(&event)?;
-        events.push(event);
+        let parsed = (|| -> Result<CliTelemetryEvent> {
+            let event = CliTelemetryEvent {
+                id: text("id")?.to_owned(),
+                event: text("event")?.to_owned(),
+                timestamp: text("timestamp")?.to_owned(),
+                properties: serde_json::from_str(text("properties")?)
+                    .map_err(|error| Error::Invalid(error.to_string()))?,
+            };
+            event_valid(&event)?;
+            Ok(event)
+        })();
+        match parsed {
+            Ok(event) => events.push(event),
+            Err(_) => {
+                let rowid = rows
+                    .value(index, "rowid")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| Error::Invalid("Invalid telemetry rowid".into()))?;
+                tx.execute("UPDATE telemetry_events SET source='cli-invalid',claim_token=NULL,claimed_at=NULL WHERE rowid=? AND claim_token=?", Params::Positional(&[rowid.into(), request.token.as_str().into()]))?;
+            }
+        }
     }
     Ok(TelemetryCliClaimResponse {
         install_id,

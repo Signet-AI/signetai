@@ -25,12 +25,17 @@ function checks(dbPath: string): WorkerMessage["result"] {
 		maxWorkUnits: MAINTENANCE_CAPS.maxWorkUnits,
 		deadlineMs: MAINTENANCE_CAPS.maxDeadlineMs,
 	};
-	const check = (mode: "quick" | "full"): IntegrityCheckStatus => {
-		const result = handle.call<IntegrityCheckResponse>("integrity.check", { principal, mode, budget });
+	const check = (mode: "quick" | "table"): IntegrityCheckStatus => {
+		const result = handle.call<IntegrityCheckResponse>("integrity.check", {
+			principal,
+			mode,
+			budget,
+			...(mode === "table" ? { table: "telemetry_events" } : {}),
+		});
 		return { ok: result.ok && result.phase === "complete", messages: result.ok ? [] : result.messages };
 	};
 	try {
-		return { quickCheck: check("quick"), telemetryCheck: check("full") };
+		return { quickCheck: check("quick"), telemetryCheck: check("table") };
 	} finally {
 		handle.close();
 	}

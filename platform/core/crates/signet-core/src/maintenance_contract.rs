@@ -606,6 +606,9 @@ pub struct IntegrityStepRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrityStepResponse {
     pub checkpoint: IntegrityCheckpoint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub reindexed: Option<Vec<String>>,
     pub messages: Vec<String>,
     pub phase: IntegrityPhase,
     pub status: IntegrityCheckpointStatus,

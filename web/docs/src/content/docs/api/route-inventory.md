@@ -13,7 +13,11 @@ Support, dashboard, repair, marketplace, and runtime routes not expanded in the 
 
 The allowlist is `offline.inspect`, `offline.vectorInspect`, `storage.snapshot`, `offline.exportOpen`, `offline.exportPage`, `offline.exportClose`, and the internal CLI telemetry operations `telemetry.cliEnqueue`, `telemetry.cliClaim`, and `telemetry.cliFinish`. Import and mutating vector migration remain offline-only. An unavailable owner returns a structured error; the daemon does not open another workspace writer.
 
-Snapshot requests omit `destination`. The daemon allocates a new file below the workspace's `backups/core` directory and returns `snapshotPath` only after native verification. Arbitrary server paths are rejected.
+Snapshot requests omit `destination`. The daemon allocates a new file below the workspace's `backups/core` directory and returns `snapshotPath` only after native verification. Arbitrary server paths are rejected. The native copy and verification share a maximum 30-second deadline and a 1 GiB size limit; a failed copy leaves no partial artifact.
+
+`DELETE /api/maintenance/core/snapshots/:id` releases a successful allocation, where `id` is the UUID filename without `.db`. It requires the same authenticated maintenance principal that allocated it, accepts no filesystem path, and returns `{ "released": true }` after removal. An unknown or foreign allocation returns `403`; filesystem cleanup failures return `503` and keep the allocation available for retry. The CLI releases on host close after its copy succeeds or fails. Up to 64 allocations can be outstanding; abandoned UUID-named database allocations are removed at the next daemon startup. Workspace snapshots never include `backups/core`.
+
+Inspection returns `current`, `schemaKind`, `userVersion`, `latestVersion`, and the requested memory count. Asking for a count when `memories` is absent is an error, not `0`. The route returns structured `{ "error": { "code", "message" } }` failures: invalid bodies or exceeded request limits return `400`, denied operations or principals return `403`, and unavailable owner or native operation failures return `503`. Payloads are limited to 16 MiB.
 
 Export opens return a scope-bound snapshot token with a five-minute lifetime. Only one snapshot per principal can be open. Pages read the immutable artifact, not the changing live database. Close is idempotent until owner restart. Expired snapshots return `SNAPSHOT_EXPIRED`; tokens from another owner lifetime return `RESTART_REQUIRED`, so start a new export. Native export scratch is removed on close, expiration observation, or the next exclusive owner startup. Budget and temporary-space admission failures are reported rather than returning a partial export as complete. A failed close keeps its admission until cleanup succeeds; correct the filesystem error and retry the same close.
 
@@ -28,6 +32,7 @@ generated runtime route dump.
 | Method | Path | Source |
 |--------|------|--------|
 | POST | `/api/maintenance/core` | platform/daemon/src/http/routes/core-maintenance.ts |
+| DELETE | `/api/maintenance/core/snapshots/:id` | platform/daemon/src/http/routes/core-maintenance.ts |
 | GET | `/api/changelog` | platform/daemon/src/http/routes/changelog.ts |
 | GET | `/api/roadmap` | platform/daemon/src/http/routes/changelog.ts |
 | GET | `/api/readme` | platform/daemon/src/http/routes/changelog.ts |

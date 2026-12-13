@@ -1,7 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { createWorkspaceSnapshot } from "../../../../../surfaces/cli/src/lib/workspace-protection";
 import { Hono } from "hono";
 import { open } from "@signet/core-binding";
 import { createDbOwnerClient, type DbOwnerClient } from "../../db/owner/client";
@@ -27,13 +29,23 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 	await owner.initialize(root);
 	const app = new Hono();
 	app.use("*", async (c, next) => {
+		const principal = localPrincipal();
 		c.set(
 			"principal",
-			c.req.header("x-agent") ? { ...localPrincipal(), kind: "legacy", boundAgentId: "agent-a" } : localPrincipal(),
+			c.req.header("x-agent")
+				? { ...principal, kind: "legacy", boundAgentId: "agent-a" }
+				: {
+						...principal,
+						credential: { ...principal.credential, id: c.req.header("x-operator") ?? principal.credential.id },
+					},
 		);
 		await next();
 	});
 	const client = owner;
+	const allocations = join(root, "backups", "core");
+	mkdirSync(allocations, { recursive: true });
+	const stale = join(allocations, "00000000-0000-4000-8000-000000000001.db");
+	writeFileSync(stale, "stale");
 	registerCoreMaintenanceRoutes(app, { workspace: root, owner: async () => client });
 	const request = (op: string, payload: unknown, agent = false) =>
 		app.request("/api/maintenance/core", {
@@ -47,16 +59,31 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 	expect((await request("storage.snapshot", { destination: "/arbitrary/server.db" })).status).toBe(400);
 	const inspected = await request("offline.inspect", { scope, includeMemoryCount: true });
 	expect(inspected.status).toBe(200);
+	expect(existsSync(stale)).toBe(false);
 	expect(await inspected.json()).toMatchObject({ current: true, memoryCount: 0 });
 	const snapshot = await request("storage.snapshot", {
 		now: new Date().toISOString(),
 		budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
 	});
 	expect(snapshot.status).toBe(200);
-	expect(await snapshot.json()).toMatchObject({
+	const snapshotBody: { snapshotPath: string } = await snapshot.json();
+	const allocatedPath = snapshotBody.snapshotPath;
+	for (const headers of [{ "x-agent": "1" }, { "x-operator": "another-operator" }]) {
+		const release = await app.request(`/api/maintenance/core/snapshots/${basename(allocatedPath, ".db")}`, {
+			method: "DELETE",
+			headers,
+		});
+		expect(release.status).toBe(403);
+		expect(existsSync(allocatedPath)).toBe(true);
+	}
+	expect(snapshotBody).toMatchObject({
 		complete: true,
 		snapshotPath: expect.stringContaining(join(root, "backups", "core")),
 	});
+	expect(
+		(await app.request(`/api/maintenance/core/snapshots/${basename(allocatedPath, ".db")}`, { method: "DELETE" }))
+			.status,
+	).toBe(200);
 	expect(() => open(database, { networkFilesystem: false, now: new Date().toISOString() })).toThrow("WORKSPACE_LOCK");
 	const epoch = client.health().coreEpoch;
 	const server = Bun.serve({
@@ -79,6 +106,7 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 			now: new Date().toISOString(),
 			networkFilesystem: false,
 		});
+		let allocated: string | undefined;
 		try {
 			expect(host.mode).toBe("online");
 			await expect(
@@ -110,8 +138,32 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 				budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
 			});
 			expect(backup.snapshotPath).toStartWith(join(root, "backups", "core"));
+			allocated = backup.snapshotPath;
 		} finally {
 			await host.close();
+		}
+		if (allocated === undefined) throw new Error("Missing allocation");
+		expect(existsSync(allocated)).toBe(false);
+		expect(readdirSync(allocations)).toHaveLength(0);
+		for (let i = 0; i < 3; i++) {
+			const snapshot = await createWorkspaceSnapshot(root, join(root, "..", `snapshots-${basename(root)}`));
+			expect(existsSync(join(snapshot.path, "backups", "core"))).toBe(false);
+			expect(readdirSync(allocations)).toHaveLength(0);
+			rmSync(snapshot.root, { recursive: true, force: true });
+		}
+		const copy = fs.cpSync;
+		const failure = spyOn(fs, "cpSync").mockImplementation((source, target, options) => {
+			if (String(source).startsWith(`${allocations}/`)) throw new Error("injected snapshot copy failure");
+			return copy(source, target, options);
+		});
+		try {
+			await expect(createWorkspaceSnapshot(root, join(root, "..", `snapshots-${basename(root)}`))).rejects.toThrow(
+				"injected snapshot copy failure",
+			);
+			expect(readdirSync(allocations)).toHaveLength(0);
+		} finally {
+			failure.mockRestore();
+			rmSync(join(root, "..", `snapshots-${basename(root)}`), { recursive: true, force: true });
 		}
 		expect(client.health().coreEpoch).toBe(epoch);
 	} finally {

@@ -171,13 +171,14 @@ export async function migrateSchema(options: PathOptions, deps: Deps): Promise<v
 		host = await openOfflineCoreHost(options);
 		const info = await host.call("offline.inspect", {
 			scope: { kind: "workspaceBackup", principal: options.principal },
-			includeMemoryCount: true,
+			includeMemoryCount: false,
 		});
 		if (info.current) {
 			spinner.succeed("Database already on unified schema");
 			return;
 		}
 		if (host.mode === "online") {
+			process.exitCode = 1;
 			spinner.warn("Database schema is not current; online migration is inspect-only");
 			console.log(chalk.yellow("  Stop the daemon explicitly before running offline schema migration."));
 			return;
@@ -187,6 +188,7 @@ export async function migrateSchema(options: PathOptions, deps: Deps): Promise<v
 		const result = await host.initialize(new Date().toISOString());
 		spinner.succeed(`Migration complete (${result.fromVersion} → ${result.toVersion})`);
 	} catch (err) {
+		process.exitCode = 1;
 		spinner.fail("Migration failed");
 		console.log(chalk.red(`  ${readErr(err)}`));
 	} finally {

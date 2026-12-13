@@ -16,14 +16,6 @@ import {
 	updateDatabaseIntegrityStatus,
 } from "./integrity";
 import { createDbOwnerClient } from "../owner/client";
-import type { DbAccessor } from "../owner/accessor";
-
-function fakeAccessor(_options: object = {}): { readonly accessor: DbAccessor } {
-	const denied = (): never => {
-		throw new Error("Accessor fallback must not run");
-	};
-	return { accessor: { withReadDbAsync: denied, withWriteTxAsync: denied, withWriteDbAsync: denied, close: denied } };
-}
 
 async function ownerStatement(owner: ReturnType<typeof createDbOwnerClient>, sql: string): Promise<unknown> {
 	return owner.submit(
@@ -109,10 +101,27 @@ function incrementalProgress(overrides: Partial<DatabaseIntegrityProgress> = {})
 }
 
 afterEach(async () => {
-	await repairTelemetryIndexes(fakeAccessor({}).accessor);
+	await repairTelemetryIndexes();
 });
 
 describe("telemetry database integrity recovery (#1360)", () => {
+	it("the isolated worker reports only telemetry integrity as telemetryCheck", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "integrity-worker-scope-"));
+		const path = join(directory, "signet.db");
+		try {
+			const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+			db.exec(
+				"CREATE TABLE unrelated(a TEXT,b TEXT); INSERT INTO unrelated VALUES('one','two'); CREATE INDEX unrelated_mismatch ON unrelated(a); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX unrelated_mismatch ON unrelated(b)' WHERE name='unrelated_mismatch'; PRAGMA writable_schema=OFF",
+			);
+			db.close();
+			const result = await runDeferredIntegrityCheck(path, { timeoutMs: 5000 });
+			expect(result.quickCheck.ok).toBe(true);
+			expect(result.telemetryCheck.ok).toBe(true);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
 	it("runs quick_check and telemetry verification through the DB owner", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "integrity-owner-"));
 		const dbPath = join(dir, "memory.db");
@@ -120,7 +129,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 		const owner = createDbOwnerClient({ dbPath });
 		try {
 			await owner.initialize(dir);
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+			const result = await repairTelemetryIndexes({
 				owner,
 				repairTimeoutMs: 5_000,
 			});
@@ -143,7 +152,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 				owner,
 				"SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='telemetry_events' AND sql IS NOT NULL ORDER BY name",
 			);
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
+			const result = await repairTelemetryIndexes({ owner });
 			expect(result.state).toBe("repaired");
 			expect(result.quickCheck.ok).toBe(true);
 			expect(result.telemetryCheck.ok).toBe(true);
@@ -153,7 +162,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 
 	it("repairs through the owner and verifies committed indexes", async () => {
 		await withCorruptTelemetry(async (owner) => {
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+			const result = await repairTelemetryIndexes({
 				owner,
 				repairTimeoutMs: 5000,
 				actor: "test-owner",
@@ -173,7 +182,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 				{ lane: "read", operation: "test.audit", deadlineMs: 5000 },
 			).result;
 			expect(rows).toEqual({ n: 1 });
-			expect((await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner })).state).toBe("healthy");
+			expect((await repairTelemetryIndexes({ owner })).state).toBe("healthy");
 		});
 	});
 
@@ -189,7 +198,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 			const started = Date.now();
 			const timer = setTimeout(() => writer.exec("COMMIT"), 400);
 			try {
-				const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+				const result = await repairTelemetryIndexes({
 					owner,
 					repairTimeoutMs: 5000,
 				});
@@ -206,7 +215,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 
 	it("audits the repair inside the write transaction", async () => {
 		await withCorruptTelemetry(async (owner) => {
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+			const result = await repairTelemetryIndexes({
 				owner,
 				actor: "audit-test",
 				reason: "test index mismatch",
@@ -237,7 +246,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 				owner,
 				"CREATE TRIGGER fail_integrity_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'memory_history unavailable'); END",
 			);
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
+			const result = await repairTelemetryIndexes({ owner });
 			expect(result.state).toBe("corrupt");
 			expect(result.rebuiltIndexes).toEqual([]);
 			expect(result.telemetryCheck.messages).toContain("memory_history unavailable");
@@ -250,7 +259,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 				owner,
 				"CREATE TRIGGER fail_integrity_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'missing_repair_audit'); END",
 			);
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
+			const result = await repairTelemetryIndexes({ owner });
 			expect(result.state).toBe("corrupt");
 			expect(result.rebuiltIndexes).toEqual([]);
 			expect(result.telemetryCheck.messages.join(" ")).toContain("missing_repair_audit");
@@ -267,7 +276,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 				owner,
 				"CREATE TRIGGER fail_integrity_audit BEFORE INSERT ON audit_events BEGIN INSERT INTO rollback_repair_audit VALUES('attempt'); SELECT RAISE(ABORT,'nonexistent_repair_target'); END",
 			);
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
+			const result = await repairTelemetryIndexes({ owner });
 			expect(result.state).toBe("corrupt");
 			expect(result.telemetryCheck.messages.join(" ")).toContain("nonexistent_repair_target");
 			expect(await ownerStatement(owner, "SELECT * FROM rollback_repair_audit")).toEqual([]);
@@ -293,7 +302,7 @@ describe("telemetry database integrity recovery (#1360)", () => {
 					{ lane: "verify", operation: "integrity.check", deadlineMs: 10000 },
 				).result,
 			).rejects.toMatchObject({ sqliteCode: 11 });
-			const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner });
+			const result = await repairTelemetryIndexes({ owner });
 			expect(result.state).toBe("corrupt");
 			expect(result.quickCheck.ok).toBe(false);
 			expect(result.rebuiltIndexes).toEqual([]);
@@ -311,7 +320,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 			'process.stdout.write(JSON.stringify({ type: "result", result: { quickCheck: { ok: false, messages: ["database disk image is malformed"] } } }) + "\\n");\n',
 		);
 
-		const result = await runDeferredIntegrityCheck(fakeAccessor({}).accessor, "/tmp/not-used.db", {
+		const result = await runDeferredIntegrityCheck("/tmp/not-used.db", {
 			workerPath,
 			timeoutMs: 1000,
 		});
@@ -325,11 +334,11 @@ describe("deferred database integrity recovery (#1513)", () => {
 	it("uses the bounded worker for a healthy SQLite database", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "integrity-healthy-"));
 		const dbPath = join(dir, "memory.db");
-		const database = openConnection(dbPath, { repair: true, networkFilesystem: false, now: new Date().toISOString() });
+		const database = openConnection(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
 		database.exec("CREATE TABLE check_me (value TEXT)");
 		database.close();
 
-		const result = await runDeferredIntegrityCheck(fakeAccessor({}).accessor, dbPath, { timeoutMs: 5000 });
+		const result = await runDeferredIntegrityCheck(dbPath, { timeoutMs: 5000 });
 
 		expect(result.state).toBe("healthy");
 		expect(result.phase).toBe("complete");
@@ -346,7 +355,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 		const owner = createDbOwnerClient({ dbPath });
 		let childStarted = false;
 		try {
-			const result = await runDeferredIntegrityCheck(fakeAccessor({}).accessor, dbPath, {
+			const result = await runDeferredIntegrityCheck(dbPath, {
 				owner,
 				workerPath: join(dir, "must-not-launch.mjs"),
 				onWorkerStarted: () => {
@@ -366,7 +375,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 	});
 
 	it("handles worker construction failures as unavailable", async () => {
-		const result = await runDeferredIntegrityCheck(fakeAccessor({}).accessor, "/tmp/not-used.db", {
+		const result = await runDeferredIntegrityCheck("/tmp/not-used.db", {
 			workerPath: "/tmp/missing-database-integrity-worker.mjs",
 			timeoutMs: 1000,
 		});
@@ -399,7 +408,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 		const previous = keys.map((key) => [key, process.env[key]] as const);
 		for (const key of keys) process.env[key] = `test-${key}`;
 		try {
-			const result = await runDeferredIntegrityCheck(fakeAccessor({}).accessor, "/tmp/not-used.db", {
+			const result = await runDeferredIntegrityCheck("/tmp/not-used.db", {
 				workerPath,
 				timeoutMs: 1000,
 			});
@@ -422,10 +431,8 @@ describe("deferred database integrity recovery (#1513)", () => {
 			{ repairWorkerPath: "do-not-launch.mjs" },
 			{ dbPath: "do-not-open.db" },
 		]) {
-			const retired = { quickCheck: { ok: true, messages: [] }, ...options };
-			await expect(repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, retired)).rejects.toThrow(
-				"Repair children are retired; use the DB owner",
-			);
+			const retired = { owner: undefined, ...options };
+			await expect(repairTelemetryIndexes(retired)).rejects.toThrow("Repair children are retired; use the DB owner");
 		}
 	});
 
@@ -453,7 +460,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 
 		const startedAt = Date.now();
 		let scanStarted = false;
-		const result = await runDeferredIntegrityCheck(fakeAccessor({}).accessor, dbPath, {
+		const result = await runDeferredIntegrityCheck(dbPath, {
 			workerPath,
 			timeoutMs: 250,
 			onWorkerStarted: () => {
@@ -471,7 +478,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 		const dir = mkdtempSync(join(tmpdir(), "integrity-timeout-"));
 		const workerPath = join(dir, "slow-worker.mjs");
 		writeFileSync(workerPath, "setTimeout(() => {}, 1000);\n");
-		const result = await runDeferredIntegrityCheck(fakeAccessor({}).accessor, "/tmp/not-used.db", {
+		const result = await runDeferredIntegrityCheck("/tmp/not-used.db", {
 			workerPath,
 			timeoutMs: 10,
 		});
@@ -491,7 +498,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 			});
 			writer.exec("BEGIN IMMEDIATE");
 			try {
-				const result = await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, {
+				const result = await repairTelemetryIndexes({
 					owner,
 					repairTimeoutMs: 100,
 				});
@@ -506,12 +513,9 @@ describe("deferred database integrity recovery (#1513)", () => {
 
 	it("serializes concurrent repair requests on the same owner", async () => {
 		await withCorruptTelemetry(async (owner) => {
-			const results = await Promise.all([
-				repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner }),
-				repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner }),
-			]);
+			const results = await Promise.all([repairTelemetryIndexes({ owner }), repairTelemetryIndexes({ owner })]);
 			for (const result of results) expect(["healthy", "repaired"]).toContain(result.state);
-			expect((await repairTelemetryIndexes(fakeAccessor({}).accessor, undefined, { owner })).state).toBe("healthy");
+			expect((await repairTelemetryIndexes({ owner })).state).toBe("healthy");
 		});
 	});
 });
@@ -585,13 +589,11 @@ it("rejects retired repair child options before launching code", async () => {
 	);
 	try {
 		const retired = {
-			quickCheck: { ok: true, messages: [] },
+			owner: undefined,
 			dbPath: join(directory, "unused.db"),
 			repairWorkerPath: workerPath,
 		};
-		await expect(
-			repairTelemetryIndexes(fakeAccessor({ telemetryMessage: "index mismatch" }).accessor, undefined, retired),
-		).rejects.toThrow("Repair children are retired; use the DB owner");
+		await expect(repairTelemetryIndexes(retired)).rejects.toThrow("Repair children are retired; use the DB owner");
 		expect(existsSync(marker)).toBe(false);
 	} finally {
 		rmSync(directory, { recursive: true, force: true });

@@ -285,7 +285,6 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 		};
 	} catch (error) {
 		const inspectionError = error instanceof Error ? error.message : String(error);
-		console.warn(`Database inspection unavailable: ${inspectionError}`);
 		return { ...report, db: { ...report.db, inspectionError } };
 	} finally {
 		await host?.close();
@@ -295,6 +294,7 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 export async function showStatus(options: { path?: string; json?: boolean }, deps: StatusDeps): Promise<void> {
 	const basePath = deps.normalizeAgentPath(deps.extractPathOption(options) ?? deps.agentsDir);
 	const report = await getStatusReport(basePath, deps);
+	if (report.db.inspectionError) process.exitCode = 1;
 
 	if (options.json) {
 		const statusJson = JSON.stringify(
@@ -460,6 +460,8 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 		console.log(chalk.dim(`    Run ${chalk.bold("signet migrate-schema")} to upgrade`));
 	}
 
+	if (report.db.inspectionError)
+		console.log(chalk.yellow(`  Database inspection unavailable: ${report.db.inspectionError}`));
 	if (report.db.exists) {
 		console.log();
 		let displayedWorkspaceStats = false;

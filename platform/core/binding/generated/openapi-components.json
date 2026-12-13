@@ -715,6 +715,15 @@
         "phase": {
           "$ref": "#/components/schemas/IntegrityPhase"
         },
+        "reindexed": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "remaining": {
           "format": "uint64",
           "minimum": 0,

@@ -1,12 +1,15 @@
 import type { DbOwnerClient } from "../owner/client";
 
 import { readMigrationVerifyCheckpoint } from "./incremental";
+import { readMigrationVerifySidecarStatus } from "./migration-verify";
 
 export async function readRetainedMigrationVerifyStatus(
 	owner: DbOwnerClient,
 	checkpointKey: string,
-	_backupPath: string,
+	backupPath: string,
 ): Promise<string | null> {
+	const retained = readMigrationVerifySidecarStatus(backupPath);
+	if (retained !== undefined) return retained;
 	const checkpoint = await readMigrationVerifyCheckpoint(owner, checkpointKey);
 	return checkpoint.status === "running" ? null : checkpoint.status;
 }

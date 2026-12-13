@@ -136,7 +136,7 @@ async function telemetryCall<K extends MaintenanceOperation>(
 	const host = await openHost({
 		workspace: agentsDir,
 		principal: telemetryPrincipal,
-		access: "write",
+		access: "currentWrite",
 		online: "prefer",
 		now: new Date().toISOString(),
 		networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,

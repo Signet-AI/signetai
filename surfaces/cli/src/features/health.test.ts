@@ -1,5 +1,5 @@
 import "../../../../tests/support/connector-safety.js";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1538,6 +1538,33 @@ describe("dead-job backlog surfacing (#1048)", () => {
 			expect(jsonOut.exitCode).toBe(2);
 			expect(jsonOut.findings.some((finding) => finding.code === "dreaming_deferred_queue_pressure")).toBe(false);
 		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("status JSON reports inspection failure without stderr warnings", async () => {
+		const root = mkdtempSync(join(tmpdir(), "status-inspect-failure-"));
+		const lines: string[] = [];
+		const log = spyOn(console, "log").mockImplementation((value) => lines.push(String(value)));
+		const warning = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const workspace = createDoctorWorkspace(root);
+			writeFileSync(join(workspace, "memory", "memories.db"), "not a database");
+			await showStatus(
+				{ json: true },
+				{
+					...deadBacklogDeps(workspace),
+					detectExistingSetup: () => ({ agentsDir: true, agentsMd: true, agentYaml: true, memoryDb: true }),
+				},
+			);
+			expect(warning).not.toHaveBeenCalled();
+			expect(process.exitCode).toBe(1);
+			const output: { db: { memoryCount: number | null; inspectionError: string } } = JSON.parse(lines.join("\n"));
+			expect(output.db.memoryCount).toBeNull();
+			expect(output.db.inspectionError).toBeString();
+		} finally {
+			log.mockRestore();
+			warning.mockRestore();
 			rmSync(root, { recursive: true, force: true });
 		}
 	});

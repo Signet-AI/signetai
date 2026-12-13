@@ -76,7 +76,7 @@ export interface OfflineCoreHost extends MaintenanceClient {
 export interface OfflineCoreHostOptions {
 	readonly workspace: string;
 	readonly principal: Wire.MaintenancePrincipal;
-	readonly access: "read" | "write" | "repairRead" | "repairWrite";
+	readonly access: "read" | "write" | "currentWrite" | "repairRead" | "repairWrite";
 	readonly online: "prefer" | "refuse";
 	readonly now: string;
 	readonly networkFilesystem: boolean;
