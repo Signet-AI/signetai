@@ -520,7 +520,7 @@ Not gated.
 ```
 
 `affected` is the sum of the `details` counts except the two transcript
-capture counts (BUGREF-F0-3). Returns
+capture counts ([#2451](https://github.com/Signet-AI/signetai/issues/2451)). Returns
 `503 { "error": "retention worker unavailable" }` when the worker is not
 running.
 
@@ -740,7 +740,7 @@ content, for one agent. Does not create entities and is not gated.
 (dry run only) is the number that would remain after applying the batch. Call
 again while `remaining` is above zero, but stop when a call links nothing:
 each call selects the first unlinked memories again, so a batch with no
-matching entity repeats and later memories are never reached (BUGREF-F0-2).
+matching entity repeats and later memories are never reached ([#2450](https://github.com/Signet-AI/signetai/issues/2450)).
 
 ### POST /api/repair/prune-generic-entities
 
@@ -886,7 +886,7 @@ agent-scoped. Returns `400` when `memory.pipelineV2.hints.enabled` is not
 **Request body** (optional): `batchSize` (default 50, maximum 200). A negative
 `batchSize` is not rejected and removes the limit ([#1788](https://github.com/Signet-AI/signetai/issues/1788)).
 `batchSize: 0` enqueues nothing and reports `remaining: 0` even when memories
-still lack hints (BUGREF-F0-1); send a positive value.
+still lack hints ([#2449](https://github.com/Signet-AI/signetai/issues/2449)); send a positive value.
 
 **Response**: `{ action: "backfill-hints", enqueued, remaining, message }`.
 Call again while `remaining` is above zero.

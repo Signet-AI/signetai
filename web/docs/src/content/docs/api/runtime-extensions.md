@@ -407,7 +407,7 @@ are optional; omitted or wrongly typed fields keep their values.
 Send pending reviews to `endpointUrl` as one JSON `POST`. Syncs run one at a
 time per workspace. The request times out after 15 seconds. Do not create,
 edit, or delete reviews while a sync runs: a successful sync writes back the
-review list it read at the start, overwriting those changes (BUGREF-F0-8).
+review list it read at the start, overwriting those changes ([#2456](https://github.com/Signet-AI/signetai/issues/2456)).
 
 **Response:** `{ "success": true, "sent": n, "synced": n, "syncedAt": "..." }`,
 or `{ "success": true, "sent": 0, "synced": 0, "message": "No pending reviews" }`.

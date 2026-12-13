@@ -133,7 +133,7 @@ entities and claims from it; see
 
 Prefixes are removed from the stored content, except when the content is long
 enough to be chunked: then the prefix stays in the first chunk's text but
-still sets the fields above (BUGREF-F0-4). Body fields override prefix values.
+still sets the fields above ([#2452](https://github.com/Signet-AI/signetai/issues/2452)). Body fields override prefix values.
 
 #### Projects
 
