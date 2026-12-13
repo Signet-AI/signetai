@@ -29,6 +29,8 @@ Shows:
 
 When the daemon cannot count the queue, counts show as unavailable instead of zero, and are `null` in JSON. A truncated count is a lower bound. Without a daemon, `status` still checks the workspace files.
 
+Local workspace status and doctor also report protection as `available`, `unavailable` with a reason, or `not-applicable` when no daemon owns the workspace or an older daemon cannot identify its workspace. Authentication failures report `unavailable (auth)`. JSON adds `protectionStatus` alongside the existing `protection` data, which is present only when the probe succeeds. Both ownership and protection use the same selected daemon, including `--path` configuration and socket transport.
+
 ## `signet doctor`
 
 ```bash

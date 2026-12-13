@@ -1,10 +1,11 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { persistWorkspaceLayout } from "@signet/core";
+import { SignetUnauthorizedError, SignetForbiddenError } from "../../../../libs/sdk/src/errors.js";
 import Database from "../sqlite.js";
 import {
 	getExtractionStatusNotice,
@@ -19,14 +20,12 @@ const originalOpenClawConfig = process.env.OPENCLAW_CONFIG_PATH;
 
 afterEach(() => {
 	if (originalHome === undefined) {
-		// biome-ignore lint/performance/noDelete: assigning undefined to process.env stores the string "undefined"
 		delete process.env.HOME;
 	} else {
 		process.env.HOME = originalHome;
 	}
 
 	if (originalOpenClawConfig === undefined) {
-		// biome-ignore lint/performance/noDelete: assigning undefined to process.env stores the string "undefined"
 		delete process.env.OPENCLAW_CONFIG_PATH;
 	} else {
 		process.env.OPENCLAW_CONFIG_PATH = originalOpenClawConfig;
@@ -65,51 +64,150 @@ function depsFor(basePath: string) {
 }
 
 describe("protection availability", () => {
-	it("requests protection from the selected daemon", async () => {
-		const root = mkdtempSync(join(tmpdir(), "health-selected-"));
-		const workspace = join(root, ".agents");
-		mkdirSync(workspace, { recursive: true });
-		const requests: string[] = [];
-		const server = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			fetch(request) {
-				const path = new URL(request.url).pathname;
-				requests.push(path);
-				if (path === "/api/status") return Response.json({ agentsDir: workspace, pid: process.pid, uptime: 1 });
-				if (path === "/api/protection") return Response.json({ marker: "selected-protection" });
-				return Response.json({ status: "ok", agentsDir: workspace });
-			},
-		});
+	it.each([
+		{ error: new Error("local socket unavailable"), reason: "local socket unavailable" },
+		{ error: new SignetUnauthorizedError("expired"), reason: "auth" },
+		{ error: new SignetForbiddenError("permission"), reason: "auth" },
+	])("reports a thrown protection failure without losing status: $reason", async ({ error, reason }) => {
+		const root = mkdtempSync(join(tmpdir(), "health-protection-error-"));
 		try {
-			const preload = process.env.PROT_TEST_PRELOAD;
-			const child = Bun.spawn(
-				[
-					process.execPath,
-					...(preload ? ["--preload", preload] : []),
-					join(import.meta.dir, "../cli.ts"),
-					"status",
-					"--json",
-				],
-				{
-					env: { ...process.env, HOME: root, SIGNET_DAEMON_URL: server.url.origin },
-					stdout: "pipe",
-					stderr: "pipe",
+			const deps = depsFor(root);
+			const report = await getStatusReport(root, {
+				...deps,
+				getDaemonStatus: async () => ({ ...(await deps.getDaemonStatus()), running: true, workspacePath: root }),
+				fetchProtection: async () => {
+					throw error;
 				},
-			);
-			const [output, error, code] = await Promise.all([
-				new Response(child.stdout).text(),
-				new Response(child.stderr).text(),
-				child.exited,
-			]);
-			expect(code, error).toBe(0);
-			expect(requests.filter((path) => path === "/api/protection")).toEqual(["/api/protection"]);
-			expect(output).toContain("selected-protection");
+			});
+			expect(report.daemon.running).toBe(true);
+			expect(report).toHaveProperty("protectionStatus", { state: "unavailable", reason });
+			expect(report.protection).toBeUndefined();
 		} finally {
-			server.stop(true);
 			rmSync(root, { recursive: true, force: true });
 		}
-	}, 30000);
+	});
+	it.each([
+		"env",
+		"not-ready",
+		"path",
+		"socket",
+		"auth401",
+		"auth403",
+		"legacy",
+		"bad-config",
+		"broken-socket",
+		"doctor",
+		"auth-text",
+		"doctor-auth-text",
+		"doctor-bad-config",
+	])(
+		"reports protection from the selected daemon via %s",
+		async (selection) => {
+			const root = mkdtempSync(join(tmpdir(), "health-selected-"));
+			const workspace = join(root, ".agents");
+			mkdirSync(workspace, { recursive: true });
+			const requests: string[] = [];
+			const socketPath = join(root, "daemon.sock");
+			const handler = (request: Request) => {
+				const path = new URL(request.url).pathname;
+				requests.push(path);
+				if (path === "/health/ready" && selection === "not-ready")
+					return Response.json({ status: "not_ready", reasons: ["worker paused"] }, { status: 503 });
+				if (path === "/api/status")
+					return Response.json({
+						...(selection === "legacy" ? {} : { agentsDir: workspace }),
+						pid: process.pid,
+						uptime: 1,
+					});
+				if (path === "/api/protection")
+					return selection.includes("auth")
+						? Response.json({ error: "Unauthorized" }, { status: selection === "auth401" ? 401 : 403 })
+						: Response.json({ marker: "selected-protection" });
+				return Response.json({ status: "ok", agentsDir: workspace });
+			};
+			const usesSocket = selection === "socket" && process.platform !== "win32";
+			const server = usesSocket
+				? Bun.serve({ unix: socketPath, fetch: handler })
+				: Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
+			if (usesSocket) chmodSync(socketPath, 0o600);
+			try {
+				writeFileSync(
+					join(workspace, "agent.yaml"),
+					selection.endsWith("bad-config")
+						? "daemon:\n  url: 42\n"
+						: `daemon:\n  url: ${selection === "socket" ? "http://127.0.0.1:9" : server.url.origin}\n`,
+				);
+				const child = Bun.spawn(
+					[
+						process.execPath,
+						...process.execArgv,
+						join(import.meta.dir, "../cli.ts"),
+						selection.startsWith("doctor") ? "doctor" : "status",
+						...(selection === "socket" || selection === "broken-socket" ? ["--socket", socketPath] : []),
+						"--path",
+						workspace,
+						...(selection.endsWith("text") ? [] : ["--json"]),
+					],
+					{
+						env: {
+							...process.env,
+							HOME: root,
+							SIGNET_PATH: join(root, "default"),
+							SIGNET_DAEMON_URL:
+								selection === "path" ? "" : selection === "socket" ? "http://127.0.0.1:9" : server.url.origin,
+						},
+						stdout: "pipe",
+						stderr: "pipe",
+					},
+				);
+				const [output, error, code] = await Promise.all([
+					new Response(child.stdout).text(),
+					new Response(child.stderr).text(),
+					child.exited,
+				]);
+				expect(code, error).toBe(selection.startsWith("doctor") ? 1 : 0);
+				if (selection.endsWith("text")) {
+					expect(output).toContain("Protection: unavailable (auth)");
+					expect(requests.filter((path) => path === "/api/protection")).toEqual(["/api/protection"]);
+					return;
+				}
+				const report = selection.startsWith("doctor") ? JSON.parse(output).report : JSON.parse(output);
+				if (
+					selection.endsWith("bad-config") ||
+					selection === "broken-socket" ||
+					(selection === "socket" && !usesSocket)
+				) {
+					expect(requests.filter((path) => path === "/api/protection")).toEqual([]);
+					expect(report.protectionStatus.state).toBe("unavailable");
+					expect(report.protectionStatus.reason).toContain(
+						selection.endsWith("bad-config")
+							? "Invalid client daemon URL"
+							: process.platform === "win32"
+								? "Windows"
+								: "ENOENT",
+					);
+				} else if (selection === "legacy") {
+					expect(report.protectionStatus).toEqual({
+						state: "not-applicable",
+						reason: "daemon too old to report agentsDir",
+					});
+					expect(requests.filter((path) => path === "/api/protection")).toEqual([]);
+				} else {
+					expect(requests.filter((path) => path === "/api/protection")).toEqual(["/api/protection"]);
+					expect(report.protectionStatus).toEqual(
+						selection.includes("auth") ? { state: "unavailable", reason: "auth" } : { state: "available" },
+					);
+					if (selection === "not-ready")
+						expect(report.daemon.probe).toMatchObject({ status: "degraded", readinessReasons: ["worker paused"] });
+					if (!selection.includes("auth")) expect(report.protection).toEqual({ marker: "selected-protection" });
+				}
+			} finally {
+				server.stop(true);
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+		30000,
+	);
 
 	it("does not request protection for another workspace", async () => {
 		const root = mkdtempSync(join(tmpdir(), "health-protection-scope-"));
@@ -130,6 +228,7 @@ describe("protection availability", () => {
 			});
 			expect(requests).toBe(0);
 			expect(report.protection).toBeUndefined();
+			expect(report.protectionStatus).toEqual({ state: "not-applicable", reason: "no daemon for this workspace" });
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -148,6 +247,7 @@ describe("protection availability", () => {
 			});
 			expect(requests).toBe(0);
 			expect(report.protection).toBeUndefined();
+			expect(report.protectionStatus).toEqual({ state: "not-applicable", reason: "no daemon for this workspace" });
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

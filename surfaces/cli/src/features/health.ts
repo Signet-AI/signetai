@@ -13,6 +13,8 @@ import {
 import { detectSchema } from "@signet/core-binding";
 import { join } from "node:path";
 import chalk from "chalk";
+import { SignetApiError } from "../../../../libs/sdk/src/errors.js";
+import { createDaemonClient } from "../lib/daemon.js";
 import { daemonAccessLines } from "../lib/network.js";
 import type { DaemonLastExit, DaemonResourceUsage } from "../lib/runtime.js";
 import { getGitRemoteState, getSnapshotProtection, hasOpenClawWorkspaceLink } from "../lib/workspace-protection.js";
@@ -168,6 +170,10 @@ interface FileReport {
 	readonly exists: boolean;
 }
 
+type ProtectionStatus =
+	| { readonly state: "available" }
+	| { readonly state: "unavailable" | "not-applicable"; readonly reason: string };
+
 interface StatusReport {
 	readonly basePath: string;
 	readonly installed: boolean;
@@ -186,6 +192,7 @@ interface StatusReport {
 	readonly openclawWorkspaceLinked: boolean;
 	readonly openclawWorkspaceUnprotected: boolean;
 	readonly protection?: unknown;
+	readonly protectionStatus: ProtectionStatus;
 }
 
 interface DoctorFinding {
@@ -205,11 +212,15 @@ interface StatusDeps {
 	readonly detectExistingSetup: (basePath: string) => Existing;
 	readonly extractPathOption: (value: unknown) => string | null;
 	readonly formatUptime: (seconds: number) => string;
-	readonly getDaemonStatus: () => Promise<DaemonStatus>;
+	readonly getDaemonStatus: (
+		basePath?: string,
+		client?: ReturnType<typeof createDaemonClient>,
+	) => Promise<DaemonStatus>;
 	readonly normalizeAgentPath: (pathValue: string) => string;
 	readonly signetLogo: () => string;
 	readonly detectInstallations?: () => SignetInstallationReport;
-	readonly fetchProtection?: (basePath: string) => Promise<unknown | null>;
+	readonly fetchProtection?: (client: ReturnType<typeof createDaemonClient>) => Promise<unknown | null>;
+	readonly daemonClient?: ReturnType<typeof createDaemonClient>;
 }
 
 function readCount(db: ReturnType<typeof Database>, sql: string, deps: StatusDeps): number | null {
@@ -223,6 +234,11 @@ function readCount(db: ReturnType<typeof Database>, sql: string, deps: StatusDep
 	}
 }
 
+function protectionFailureReason(error: unknown): string {
+	if (error instanceof SignetApiError && (error.status === 401 || error.status === 403)) return "auth";
+	return error instanceof Error ? error.message : String(error);
+}
+
 export async function getStatusReport(basePath: string, deps: StatusDeps): Promise<StatusReport> {
 	const existing = deps.detectExistingSetup(basePath);
 	const installed = existing.agentsDir;
@@ -233,14 +249,44 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 		{ name: "agent.yaml", exists: existing.agentYaml },
 		{ name: "database", exists: existing.memoryDb },
 	];
-	const daemon = await deps.getDaemonStatus();
+	let client: ReturnType<typeof createDaemonClient> | undefined;
+	let daemon: DaemonStatus;
+	let protectionStatus: ProtectionStatus = { state: "not-applicable", reason: "no daemon for this workspace" };
+	try {
+		client = deps.daemonClient ?? createDaemonClient(deps.defaultPort, basePath);
+		daemon = await deps.getDaemonStatus(basePath, client);
+	} catch (error) {
+		protectionStatus = { state: "unavailable", reason: protectionFailureReason(error) };
+		daemon = {
+			running: false,
+			pid: null,
+			uptime: null,
+			version: null,
+			host: null,
+			bindHost: null,
+			networkMode: null,
+			extraction: null,
+			transcripts: null,
+		};
+	}
 	const git = getGitRemoteState(basePath);
 	const snapshot = getSnapshotProtection(basePath);
 	const openclawWorkspaceLinked = hasOpenClawWorkspaceLink(basePath);
 	const openclawRuntime = new OpenClawConnector().getRuntimeState();
 	const owned = typeof daemon.workspacePath === "string" && deps.normalizeAgentPath(daemon.workspacePath) === basePath;
 	const workspaceStats = owned ? (daemon.workspaceStats ?? null) : null;
-	const protection = daemon.running && owned && deps.fetchProtection ? await deps.fetchProtection(basePath) : null;
+	let protection: unknown;
+	if (daemon.running && !daemon.workspacePath) {
+		protectionStatus = { state: "not-applicable", reason: "daemon too old to report agentsDir" };
+	} else if (daemon.running && owned && client) {
+		try {
+			protection = deps.fetchProtection ? await deps.fetchProtection(client) : null;
+			protectionStatus =
+				protection == null ? { state: "unavailable", reason: "empty protection response" } : { state: "available" };
+		} catch (error) {
+			protectionStatus = { state: "unavailable", reason: protectionFailureReason(error) };
+		}
+	}
 	const report: StatusReport = {
 		basePath,
 		installed,
@@ -265,7 +311,8 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 		openclawRuntime,
 		openclawWorkspaceLinked,
 		openclawWorkspaceUnprotected: openclawWorkspaceLinked && git.origin === null && snapshot === null,
-		...(protection ? { protection } : {}),
+		...(protection != null ? { protection } : {}),
+		protectionStatus,
 	};
 
 	if (!existing.memoryDb || workspaceStats !== null) {
@@ -313,6 +360,9 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 	}
 
 	console.log(deps.signetLogo());
+	console.log(
+		`  Protection: ${report.protectionStatus.state}${report.protectionStatus.state === "available" ? "" : ` (${report.protectionStatus.reason})`}`,
+	);
 
 	if (!report.installed) {
 		console.log(chalk.yellow("  No Signet installation found."));
@@ -731,6 +781,9 @@ export async function showDoctor(
 
 	console.log(deps.signetLogo());
 	console.log(chalk.bold("  Doctor\n"));
+	console.log(
+		`  Protection: ${report.protectionStatus.state}${report.protectionStatus.state === "available" ? "" : ` (${report.protectionStatus.reason})`}`,
+	);
 
 	if (findings.length === 0) {
 		console.log(chalk.green("  ✓ Looks healthy"));
