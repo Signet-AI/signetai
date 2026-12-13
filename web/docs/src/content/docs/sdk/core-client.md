@@ -251,7 +251,7 @@ if (!saved.chunked) {
 | `batchModify(patches, { reason?, changed_by? })` | `POST /api/memory/modify` | Up to 200 patches, each with a `reason`. |
 | `getJob(jobId)` | `GET /api/memory/jobs/:id` | Pipeline job status. |
 
-`remember` options: `type`, `importance`, `tags` (comma-separated string), `who`, `project`, `pinned`, `sourceType`, `sourceId`, `sourcePath`, `occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`, `validUntil`, `reviewAfter` (ISO timestamps), `idempotencyKey`, and `runtimePath`. The type also allows `mode`, but the daemon ignores it (BUGREF-R1-3).
+`remember` options: `type`, `importance`, `tags` (comma-separated string), `who`, `project`, `pinned`, `sourceType`, `sourceId`, `sourcePath`, `occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`, `validUntil`, `reviewAfter` (ISO timestamps), `idempotencyKey`, and `runtimePath`. The type also allows `mode`, but the daemon ignores it ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
 
 `remember` returns one of two shapes. Content that the daemon splits into chunks returns `{ chunked: true, ids, group_id, chunk_count }` with no `id`. Otherwise the result has `id` and optional `deduped`, `embedded`, `type`, `tags`, `pinned`, `importance`, and `content`. Check `chunked` before you read `id`.
 

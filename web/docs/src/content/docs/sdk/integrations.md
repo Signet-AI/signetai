@@ -98,7 +98,7 @@ These methods call the `/api/hooks/*` routes that harness connectors use. Reques
 
 `rememberHook` and `recallHook` are aliases of `hookRemember` and `hookRecall`.
 
-The daemon requires `harness` on every hook route above except the synthesis routes. Only `sessionEnd` requires it in the SDK types, and `sessionStart` accepts it as optional. `hookRemember`, `hookRecall`, `userPromptSubmit`, `preCompaction`, and `compactionComplete` have no `harness` field, so a call written to those types gets HTTP 400. `userPromptSubmit` also sends `prompt`, while the daemon reads `userMessage` or `userPrompt`, and `preCompaction` sends `context`, while the daemon reads `sessionContext` (BUGREF-R1-2).
+The daemon requires `harness` on every hook route above except the synthesis routes. Only `sessionEnd` requires it in the SDK types, and `sessionStart` accepts it as optional. `hookRemember`, `hookRecall`, `userPromptSubmit`, `preCompaction`, and `compactionComplete` have no `harness` field, so a call written to those types gets HTTP 400. `userPromptSubmit` also sends `prompt`, while the daemon reads `userMessage` or `userPrompt`, and `preCompaction` sends `context`, while the daemon reads `sessionContext` ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
 
 `sessionEnd` takes no `summary` field. With a `NodeTransport`, session-end calls go through the durable outbox, and transcripts for remote targets are uploaded in chunks. See [Durable session-end delivery](/sdk/core-client/#durable-session-end-delivery).
 
