@@ -172,7 +172,10 @@ All telemetry routes require the `analytics` permission.
 
 The events, stats, export, and health routes read the daemon's telemetry
 collector. When the collector is off (see [Opt out](/analytics/#opt-out)), they
-return the empty responses noted below. The memory-search routes read the local
+return the empty responses noted below. A failed collector read also looks
+empty: events returns an empty list, stats returns zero counts with
+`enabled: true`, and export returns an empty `200` body. The memory-search
+routes read the local
 recall QA ledger, which records searches only while
 `memory.pipelineV2.telemetry.memorySearchQaEnabled` is `true`. That ledger
 stores query text and result content.
@@ -215,9 +218,8 @@ Collector events, newest first.
 }
 ```
 
-Returns `{ "events": [], "enabled": false }` when the collector is off. A read
-failure also returns an empty `events` list. Event names and properties are
-listed in [Events](/analytics/#events).
+Returns `{ "events": [], "enabled": false }` when the collector is off. Event
+names and properties are listed in [Events](/analytics/#events).
 
 ### GET /api/telemetry/health
 
@@ -394,7 +396,7 @@ Aggregates over the newest 10,000 collector events at or after `since`.
     "EMBEDDING_PROVIDER_DOWN": 1
   },
   "pipelineOperations": {
-    "total": 12,
+    "total": 8,
     "incidents": 2,
     "classes": {
       "indexing": {
@@ -605,8 +607,9 @@ entries are dropped.
 
 In an organization, both log routes need a signed-in user session (not an API
 key or a session made from one) with the `admin` role, the `admin` and
-`diagnostics` permissions, and no agent or project restriction. Other callers
-get `403`.
+`diagnostics` permissions, and no agent or project restriction. A request
+without a credential gets `401` with `reason: "missing_credential"`; other
+callers get `403`.
 
 Query parameters are checked strictly: `limit` 1-500 (default 100), `level`,
 `category` (lowercase letters and hyphens), and `since` (ISO timestamp with
@@ -614,8 +617,8 @@ offset). Any other parameter or invalid value returns `400 invalid_log_query`.
 
 Entries have `timestamp`, `level`, `category`, `message`, and
 `redacted: true`. `GET /api/logs` returns
-`{ logs, count, redacted: true }` from entries the daemon has seen since it
-started.
+`{ logs, count, redacted: true }` from a bounded set of recent entries; not
+every entry the daemon has logged is kept.
 
 `GET /api/logs/stream` first sends
 `{ "type": "connected", "redacted": true, "maxDurationMs": 60000, "maxEvents": <limit> }`.

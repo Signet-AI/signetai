@@ -23,7 +23,8 @@ Permissions apply in `team` mode and to credentialed requests in `hybrid` mode;
 see [Roles and scopes](/auth/#roles-and-scopes). In a claimed organization,
 every route on this page is a host route: it runs only through the instance
 host's private socket unless an administrator allows the `inference.local`
-remote feature. See [Remote features](/api/organization/#remote-features).
+remote feature for unrestricted admin sessions. See
+[Remote features](/api/organization/#remote-features).
 
 ## Common behavior
 
@@ -208,7 +209,7 @@ when telemetry is enabled; otherwise `enabled: false` with empty `events`.
 |---|---|
 | `limit` | Default `50`, max `500`. |
 | `since`, `until` | Timestamp bounds. |
-| `event` | `inference.route`, `inference.execute`, `inference.stream`, or `inference.fallback`. Other values return `400`. |
+| `event` | `inference.route`, `inference.execute`, `inference.stream`, or `inference.fallback`. Other values return `400` when telemetry is enabled. |
 | `failures` | `1` returns only failed, cancelled, or fallback events. `problems=1` is an alias. |
 
 **Response:**
@@ -461,7 +462,8 @@ a `type`:
 | `error` | `message` | The turn failed. |
 
 `done` or `error` ends the stream. The turn is limited to 90 seconds and 1 MiB
-of output. Disconnecting cancels the turn.
+of output; a turn over the output limit is cancelled and the stream closes with
+neither event. Disconnecting cancels the turn.
 
 The model can read memory and the knowledge graph for the resolved agent, and
 can call two write tools, both acting with the caller's credential:
