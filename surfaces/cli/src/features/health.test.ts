@@ -127,6 +127,8 @@ describe("protection availability", () => {
 		"env",
 		"status-error",
 		"status-timeout",
+		"status-body-stall",
+		"doctor-body-stall",
 		"health-error",
 		"health-unreachable",
 		"not-ready",
@@ -158,6 +160,15 @@ describe("protection availability", () => {
 					return Response.json({ error: "unreachable" }, { status: 500 });
 				if (path === "/api/status" && selection === "status-error")
 					return Response.json({ error: "busy" }, { status: 500 });
+				if (path === "/api/status" && selection.endsWith("body-stall"))
+					return new Response(
+						new ReadableStream({
+							start(controller) {
+								controller.enqueue(new TextEncoder().encode('{"pid":'));
+							},
+						}),
+						{ headers: { "content-type": "application/json" } },
+					);
 				if (path === "/api/status" && selection === "status-timeout") return new Promise<Response>(() => {});
 				if (path === "/health/ready" && selection === "not-ready")
 					return Response.json({ status: "not_ready", reasons: ["worker paused"] }, { status: 503 });
@@ -176,7 +187,7 @@ describe("protection availability", () => {
 			const usesSocket = selection === "socket" && process.platform !== "win32";
 			const server = usesSocket
 				? Bun.serve({ unix: socketPath, fetch: handler })
-				: Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
+				: Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler, idleTimeout: 0 });
 			if (usesSocket) chmodSync(socketPath, 0o600);
 			try {
 				writeFileSync(
@@ -208,11 +219,12 @@ describe("protection availability", () => {
 						stderr: "pipe",
 					},
 				);
+				const deadline = setTimeout(() => child.kill("SIGKILL"), 8000);
 				const [output, error, code] = await Promise.all([
 					new Response(child.stdout).text(),
 					new Response(child.stderr).text(),
 					child.exited,
-				]);
+				]).finally(() => clearTimeout(deadline));
 				expect(code, error).toBe(selection.startsWith("doctor") ? 1 : 0);
 				if (selection.endsWith("text")) {
 					expect(output).toContain("Protection: unavailable (auth)");
@@ -220,7 +232,7 @@ describe("protection availability", () => {
 					return;
 				}
 				const report = selection.startsWith("doctor") ? JSON.parse(output).report : JSON.parse(output);
-				if (selection.startsWith("status-")) {
+				if (selection.startsWith("status-") || selection.endsWith("body-stall")) {
 					expect(report.daemon.running).toBe(true);
 					expect(report.daemon.probe.status).toBe("healthy");
 					expect(report.daemon.probe.detail).toContain("/api/status did not return full metadata");

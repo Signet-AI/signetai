@@ -819,69 +819,63 @@ async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>
 		urls.map(async (baseUrl): Promise<DaemonInstance> => {
 			let metadataError: string | null = null;
 			try {
-				const selectedResponse = client ? await client.fetchDaemonRaw("/api/status", { timeout: 1200 }) : null;
-				if (selectedResponse && !selectedResponse.ok)
-					throw new Error(
-						selectedResponse.status === 401 || selectedResponse.status === 403 ? "auth" : selectedResponse.reason,
-					);
-				const response = selectedResponse?.ok
-					? selectedResponse.response
-					: await fetch(`${baseUrl}/api/status`, {
-							signal: AbortSignal.timeout(1200),
-						});
-				if (response.ok) {
-					const data = (await response.json()) as {
-						pid?: number;
-						uptime?: number;
-						version?: string;
-						runtime?: string;
-						host?: string;
-						bindHost?: string;
-						networkMode?: string;
-						agentsDir?: string;
-						workspaceLayout?: { upgrade?: { state?: unknown; reason?: unknown } | null };
-						dreaming?: { enabled?: boolean; workerRunning?: boolean; blockedBy?: unknown };
-						health?: {
-							score?: number;
-							status?: string;
-						};
-						resources?: {
-							rss?: number | null;
-							heapUsed?: number | null;
-							physicalFootprint?: number | null;
-							peakPhysicalFootprint?: number | null;
-						};
-						providerResolution?: {
-							extraction?: {
-								configured?: string | null;
-								resolved?: string | null;
-								effective?: string | null;
-								fallbackProvider?: string | null;
-								status?: string | null;
-								degraded?: boolean;
-								reason?: string | null;
-								blockedBy?: unknown;
-								since?: string | null;
-								enabled?: boolean;
-								paused?: boolean;
-								workerRunning?: boolean;
-								ready?: boolean;
-								blockedReason?: string | null;
-							};
-						};
-						pipeline?: Record<string, unknown>;
-						transcripts?: {
-							capture?: {
-								pending?: number;
-								failed?: number;
-								dead?: number;
-								quarantined?: number;
-								stuckSessions?: number;
-								waiting?: number;
-								dropped?: number;
-							};
+				type StatusMetadata = {
+					pid?: number;
+					uptime?: number;
+					version?: string;
+					runtime?: string;
+					host?: string;
+					bindHost?: string;
+					networkMode?: string;
+					agentsDir?: string;
+					workspaceLayout?: { upgrade?: { state?: unknown; reason?: unknown } | null };
+					dreaming?: { enabled?: boolean; workerRunning?: boolean; blockedBy?: unknown };
+					health?: {
+						score?: number;
+						status?: string;
+					};
+					resources?: {
+						rss?: number | null;
+						heapUsed?: number | null;
+						physicalFootprint?: number | null;
+						peakPhysicalFootprint?: number | null;
+					};
+					providerResolution?: {
+						extraction?: {
+							configured?: string | null;
+							resolved?: string | null;
+							effective?: string | null;
+							fallbackProvider?: string | null;
+							status?: string | null;
+							degraded?: boolean;
+							reason?: string | null;
+							blockedBy?: unknown;
+							since?: string | null;
+							enabled?: boolean;
+							paused?: boolean;
+							workerRunning?: boolean;
+							ready?: boolean;
+							blockedReason?: string | null;
 						};
 					};
+					pipeline?: Record<string, unknown>;
+					transcripts?: {
+						capture?: {
+							pending?: number;
+							failed?: number;
+							dead?: number;
+							quarantined?: number;
+							stuckSessions?: number;
+							waiting?: number;
+							dropped?: number;
+						};
+					};
+				};
+				const result = client ? await client.fetchDaemonResult<StatusMetadata>("/api/status", { timeout: 1200 }) : null;
+				if (result && !result.ok)
+					throw new Error(result.status === 401 || result.status === 403 ? "auth" : result.reason);
+				const data = result?.ok ? result.data : await fetchJsonOrNull<StatusMetadata>(baseUrl, "/api/status", 1200);
+				if (data) {
 					const extraction = data.providerResolution?.extraction;
 					const transcripts = data.transcripts?.capture;
 					const resources = data.resources;
