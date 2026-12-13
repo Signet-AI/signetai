@@ -300,8 +300,18 @@ pub fn startup_step(
     };
     params.push(Value::from(after.as_deref().unwrap_or("")));
     params.push(Value::from(i64::from(request.limit) + 1));
+    let range_index = match request.phase {
+        RecoveryPhase::Jobs | RecoveryPhase::Documents => " INDEXED BY idx_recovery_jobs_type_id",
+        RecoveryPhase::LeaseRepair => " INDEXED BY idx_recovery_jobs_lease_id",
+        RecoveryPhase::DeadJobs => " INDEXED BY idx_recovery_dead_id",
+        RecoveryPhase::DreamingPasses => " INDEXED BY idx_recovery_dreaming_id",
+        RecoveryPhase::AcpDeliveries => " INDEXED BY idx_recovery_acp_id",
+        RecoveryPhase::StagingDuplicates => "",
+    };
     let rows = tx.query(
-        &format!("SELECT id FROM {table} WHERE {predicate} AND id>? ORDER BY id LIMIT ?"),
+        &format!(
+            "SELECT id FROM {table}{range_index} WHERE {predicate} AND id>? ORDER BY id LIMIT ?"
+        ),
         Params::Positional(&params),
     )?;
     let count = rows.len().min(request.limit as usize);
