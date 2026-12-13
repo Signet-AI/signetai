@@ -129,6 +129,8 @@ describe("protection availability", () => {
 		"status-timeout",
 		"status-body-stall",
 		"doctor-body-stall",
+		"status-health-body-stall",
+		"doctor-health-body-stall",
 		"health-error",
 		"health-unreachable",
 		"not-ready",
@@ -164,7 +166,10 @@ describe("protection availability", () => {
 					return Response.json({ error: "unreachable" }, { status: 500 });
 				if (path === "/api/status" && selection === "status-error")
 					return Response.json({ error: "busy" }, { status: 500 });
-				if (path === "/api/status" && selection.endsWith("body-stall"))
+				if (
+					selection.endsWith("body-stall") &&
+					path === (selection.includes("health-body-stall") ? "/health" : "/api/status")
+				)
 					return new Response(
 						new ReadableStream({
 							start(controller) {
@@ -243,7 +248,13 @@ describe("protection availability", () => {
 					return;
 				}
 				const report = selection.startsWith("doctor") ? JSON.parse(output).report : JSON.parse(output);
-				if (selection.startsWith("status-") || selection.endsWith("body-stall")) {
+				if (selection.includes("health-body-stall")) {
+					expect(report.daemon.running).toBe(false);
+					expect(report.daemon.probe.status).toBe("starting");
+					expect(report.daemon.probe.listenerPresent).toBe(true);
+					expect(requests).toContain("/health/live");
+					expect(requests).not.toContain("/api/protection");
+				} else if (selection.startsWith("status-") || selection.endsWith("body-stall")) {
 					expect(report.daemon.running).toBe(true);
 					expect(report.daemon.probe.status).toBe("healthy");
 					expect(report.daemon.probe.detail).toContain("/api/status did not return full metadata");

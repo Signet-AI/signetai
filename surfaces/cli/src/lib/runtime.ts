@@ -730,9 +730,9 @@ async function findPendingDaemon(
 	const selectedFetch = client
 		? Object.assign(async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
 				const url = input instanceof Request ? input.url : String(input);
-				const result = await client.fetchDaemonRaw(new URL(url).pathname, { ...options, timeout: 1200 });
-				if (result.ok) return result.response;
-				if (result.status) return Response.json(result.body ?? {}, { status: result.status });
+				const result = await client.fetchDaemonResult(new URL(url).pathname, { ...options, timeout: 1200 });
+				if (result.ok) return Response.json(result.data);
+				if (result.reason === "http" && result.status) return Response.json(result.body ?? {}, { status: result.status });
 				throw new Error(result.reason);
 			}, fetch)
 		: undefined;
