@@ -390,7 +390,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
         ));
     }
     let mut rows = tx.query(
-        &format!("{CATALOG} AND (name || ':' || type)>? ORDER BY name,type LIMIT 1"),
+        &format!("{CATALOG} AND (name || ':' || type)>? ORDER BY name||':'||type LIMIT 1"),
         Params::Positional(&[cp.cursor.as_str().into()]),
     )?;
     if rows.is_empty() && cp.cursor.as_str() < TELEMETRY_CURSOR {

@@ -63,6 +63,18 @@ describe("Rust integrity operation owner", () => {
 			}),
 		).toThrow("principal");
 	});
+	it("visits digit-suffixed catalog objects in cursor order", () => {
+		const handle = fixture();
+		handle.connection().exec("CREATE TABLE zz(v); CREATE TABLE zz1(v); CREATE TABLE zz2(v); CREATE TABLE zz_x(v)");
+		const visited = new Set<string>();
+		for (let i = 0; i < 1500; i++) {
+			const result = mutation<IntegrityStepResponse>(handle, "integrity.step", `catalog-${i}`, { checkpointKey: "catalog.order", scope, limits: budget });
+			visited.add(result.cursor);
+			if (!result.hasMore) break;
+		}
+		for (const name of ["zz", "zz1", "zz2", "zz_x"]) expect(visited.has(`${name}:table`)).toBe(true);
+	}, 20000);
+
 	it("increments attempts exactly once and refuses terminal regression and payload conflicts", () => {
 		const handle = fixture();
 		const payload = { checkpointKey: "migration.test", expectedStatus: "running" };
