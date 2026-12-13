@@ -1,5 +1,15 @@
 [
 	{
+		"path": "platform/core/src/export.ts",
+		"reason": "Portable data transitions are native core operations; runtime file serialization lives in surfaces/cli/src/lib/portable-files.ts.",
+		"retiredIn": "2026-12-12"
+	},
+	{
+		"path": "surfaces/cli/src/sqlite.ts",
+		"reason": "Offline maintenance uses the typed host in surfaces/cli/src/lib/offline-core.ts; do not restore a CLI SQL opener.",
+		"retiredIn": "2026-12-12"
+	},
+	{
 		"path": "platform/daemon/src/workers/stale-leases.ts",
 		"reason": "Generic stale lease repair and its audit are owned atomically by the typed Rust recovery operation.",
 		"retiredIn": "2026-12-12"

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { parseTranscriptMessages, registerExportTranscriptsCommand } from "./export-transcripts";
 import { registerPortableCommands } from "./portable";
+import { openOfflineCoreHost } from "../lib/offline-core";
 
 describe("parseTranscriptMessages", () => {
 	test("parses role-prefixed text with multi-line accumulation", () => {
@@ -58,6 +59,7 @@ test("CLI streams the daemon export with all filters through the real command tr
 	let requested = "";
 	const program = new Command();
 	registerPortableCommands(program, {
+		openOfflineCoreHost,
 		AGENTS_DIR: directory,
 		daemonOwnsWorkspace: async () => false,
 		fetchDaemonStream: async (path) => {

@@ -527,15 +527,6 @@ export type {
 	SourceSyncResult,
 	SourceSyncStatus,
 } from "./source-substrate";
-export { collectExportData, serializeExportData, importBundle } from "./export";
-export type {
-	ExportOptions,
-	ExportManifest,
-	ExportData,
-	ImportOptions,
-	ImportInput,
-	ExportImportResult,
-} from "./export";
 export { runMigrations, hasPendingMigrations, MIGRATIONS, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
 export { EVERYONE_GROUP_ID } from "@signet/core-binding";
 export type { MigrationDb } from "@signet/core-binding";
@@ -611,12 +602,10 @@ export type {
 export { parseTranscriptSkills } from "./skill-transcript";
 export type { ParsedSkillInvocation } from "./skill-transcript";
 export {
-	importMemoryLogs,
 	chunkContent,
 	chunkMarkdownHierarchically,
 } from "./import";
 export type {
-	ImportResult,
 	ChunkResult,
 	ChunkOptions,
 	HierarchicalChunk,

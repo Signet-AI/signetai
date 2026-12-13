@@ -247,6 +247,7 @@ import { registerBoardRoutes } from "./http/routes/board-routes.js";
 import { mountChangelogRoutes } from "./http/routes/changelog.js";
 import { registerConnectorRoutes } from "./http/routes/connectors-routes.js";
 import { setupDashboardRoutes } from "./http/routes/dashboard.js";
+import { registerCoreMaintenanceRoutes } from "./http/routes/core-maintenance.js";
 import { registerDatabaseDiagnosticsRoutes } from "./http/routes/database-diagnostics.js";
 import {
 	ensureWorkspaceGitignore,
@@ -621,6 +622,7 @@ registerPipelineRoutes(app);
 registerReflectionRoutes(app);
 registerTelemetryRoutes(app);
 registerDatabaseDiagnosticsRoutes(app);
+registerCoreMaintenanceRoutes(app);
 registerQueueDiagnosticsRoutes(app);
 registerMiscRoutes(app);
 app.use("/api/inference", async (c, next) => {

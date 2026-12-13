@@ -104,7 +104,14 @@ async function backupSqlite(workspace: string, targetDb: string): Promise<void> 
 			now: options.now,
 			budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
 		});
-		if (!result.complete || realpathSync(result.snapshotPath) !== realpathSync(targetDb))
+		if (host.mode === "online" && result.complete) {
+			const admittedRoot = realpathSync(join(workspace, "backups", "core"));
+			const artifact = realpathSync(result.snapshotPath);
+			if (!artifact.startsWith(`${admittedRoot}${sep}`))
+				throw new Error("Snapshot artifact escaped the admitted backup root");
+			cpSync(artifact, targetDb, { errorOnExist: true, force: false });
+		}
+		if (!result.complete || (host.mode === "offline" && realpathSync(result.snapshotPath) !== realpathSync(targetDb)))
 			throw new Error("Snapshot artifact was not verified at the requested destination");
 	} finally {
 		await host.close();

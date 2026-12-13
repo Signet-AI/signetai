@@ -1,13 +1,21 @@
-import { openConnection } from "@signet/core-binding";
+import { open, type CoreHandle, type Connection } from "@signet/core-binding";
+const handles = new WeakMap<Connection, CoreHandle>();
+export function classificationFixtureCore(db: Connection): CoreHandle {
+	const handle = handles.get(db);
+	if (!handle) throw new Error("Missing classification core fixture");
+	return handle;
+}
 import { repairVectorAdmissionStepInTx } from "@signet/core";
 
 export function classificationFixture(path = ":memory:") {
-	const db = openConnection(path, {
+	const handle = open(path, {
 		networkFilesystem: false,
 		repair: true,
 		lock: "file",
 		now: new Date().toISOString(),
 	});
+	const db = handle.connection();
+	handles.set(db, handle);
 	if (path !== ":memory:") db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL");
 	db.migrate({ now: new Date().toISOString(), targetVersion: 176 });
 	db.exec(

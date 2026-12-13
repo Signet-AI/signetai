@@ -88,14 +88,6 @@ export function vecShardTables(
 	return physicalShardTables(db, base, compartments);
 }
 
-export function assertLocalBundleRestore(db: Pick<MigrationDb, "prepare">): void {
-	if (
-		db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization'").get() &&
-		db.prepare("SELECT 1 FROM organization WHERE id=1 AND claimed_at IS NOT NULL").get()
-	)
-		throw new Error("org_policy");
-}
-
 interface ShardSchema {
 	version: unknown;
 	tables: Map<string, string>;

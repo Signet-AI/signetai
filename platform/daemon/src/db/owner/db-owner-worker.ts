@@ -493,6 +493,8 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 		embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest,
 	): readonly unknown[] {
+		if (embeddingProjection?.repair && embeddingProjection.ftsBase === undefined)
+			throw new Error("Vector admission repair requires a standalone owner operation");
 		if (statements.length === 0) throw new Error("DB owner batch must contain at least one statement");
 		db.exec("BEGIN IMMEDIATE");
 		try {
@@ -1499,7 +1501,7 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "embedding_projection") {
 			const { executeEmbeddingProjection } = await import("../../embeddings/vectors/projection-owner");
-			const result = executeEmbeddingProjection(db, job.request.request);
+			const result = executeEmbeddingProjection(coreHandle, job.request.request);
 			context.committed = true;
 			return result;
 		}

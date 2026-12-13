@@ -9,7 +9,7 @@ import { stageEmbeddingBatch } from "../../embeddings/index/migration";
 import { initDbAccessorLite, getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
 import { compartmentFor } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
-import { classificationFixture } from "./test-support/classification-fixture.test";
+import { classificationFixture, classificationFixtureCore } from "./test-support/classification-fixture.test";
 import { executeEmbeddingProjection } from "../../embeddings/vectors/projection-owner";
 import { syncVecInsert } from "../../db/owner/helpers";
 import { createDbOwnerClient } from "../../db/owner/client";
@@ -32,7 +32,7 @@ test("id projection never touches equal hashes belonging to another parent", () 
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES(?,'same',?,3,'memory','m','x','now','default')",
 		).run(id, new Float32Array([1, 0, 0]));
-	executeEmbeddingProjection(db, {
+	executeEmbeddingProjection(classificationFixtureCore(db), {
 		store: "embeddings",
 		projection: "vec_embeddings",
 		ids: ["a"],

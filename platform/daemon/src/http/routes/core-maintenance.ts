@@ -1,0 +1,115 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, realpath, statfs } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
+import type { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { z } from "zod";
+import type { MaintenanceCommand, MaintenancePrincipal } from "@signet/core-binding";
+import components from "../../../../core/binding/generated/openapi-components.json";
+import { requirePermission } from "../../auth";
+import { unrestrictedAdministratorSession } from "../../auth/principal";
+import type { DbOwnerClient } from "../../db/owner/client";
+import { getDbOwner } from "../../db/owner/runtime";
+import { coreOperation } from "../../db/maintenance/core-operation";
+import { AGENTS_DIR, authConfig } from "./state";
+
+const onlineSchemas = {
+	"offline.inspect": "OfflineInspectRequest",
+	"offline.vectorInspect": "OfflineVectorInspectRequest",
+	"offline.exportOpen": "OfflineExportOpenRequest",
+	"offline.exportPage": "OfflineExportPageRequest",
+	"offline.exportClose": "OfflineExportCloseRequest",
+	"storage.snapshot": "StorageSnapshotRequest",
+	"telemetry.cliEnqueue": "TelemetryCliEnqueueRequest",
+	"telemetry.cliClaim": "TelemetryCliClaimRequest",
+	"telemetry.cliFinish": "TelemetryCliFinishRequest",
+} as const;
+
+type OnlineOperation = keyof typeof onlineSchemas;
+type OnlineCommand = Extract<MaintenanceCommand, { readonly op: OnlineOperation }>;
+const schemas = new Map(
+	Object.entries(onlineSchemas).map(([op, name]) => [
+		op,
+		z.fromJSONSchema({
+			$ref: `#/$defs/${name}`,
+			$defs: JSON.parse(JSON.stringify(components.schemas).replaceAll("#/components/schemas/", "#/$defs/")),
+		}),
+	]),
+);
+const commandSchema = z.custom<OnlineCommand>((value) => {
+	if (!isRecord(value) || typeof value.op !== "string") return false;
+	return schemas.get(value.op)?.safeParse(value.payload).success === true;
+});
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function registerCoreMaintenanceRoutes(
+	app: Hono,
+	deps?: {
+		readonly workspace?: string;
+		readonly owner?: () => Promise<DbOwnerClient>;
+	},
+): void {
+	app.use(
+		"/api/maintenance/core",
+		bodyLimit({
+			maxSize: 16 * 1024 * 1024,
+			onError: (c) => c.json({ error: { code: "LIMIT_EXCEEDED", message: "Maintenance request exceeds 16 MiB" } }, 413),
+		}),
+	);
+	app.use("/api/maintenance/core", async (c, next) => requirePermission("admin", authConfig)(c, next));
+	app.post("/api/maintenance/core", async (c) => {
+		const authenticated = c.get("principal");
+		if (!authenticated || (authenticated.kind !== "local" && !unrestrictedAdministratorSession(authenticated)))
+			return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace administrator required" } }, 403);
+		const body: unknown = await c.req.json().catch(() => null);
+		if (!isRecord(body) || typeof body.op !== "string" || !isRecord(body.payload))
+			return c.json({ error: { code: "INVALID_REQUEST", message: "Expected {op,payload}" } }, 400);
+		if (!schemas.has(body.op))
+			return c.json({ error: { code: "UNAUTHORIZED", message: "Operation is not online-capable" } }, 403);
+		const principal: MaintenancePrincipal = {
+			kind: "workspaceMaintenance",
+			local: true,
+			operatorId: `daemon:${authenticated.kind}:${authenticated.credential.id}`,
+		};
+		const payload: Record<string, unknown> = { ...body.payload, principal };
+		const workspace = deps?.workspace ?? AGENTS_DIR;
+		try {
+			if (isRecord(body.payload.scope)) {
+				Reflect.deleteProperty(payload, "principal");
+				payload.scope = { ...body.payload.scope, principal };
+			}
+			if (body.op === "storage.snapshot") {
+				if ("destination" in body.payload)
+					return c.json(
+						{ error: { code: "INVALID_REQUEST", message: "Snapshot destinations are daemon allocated" } },
+						400,
+					);
+				const workspaceRoot = await realpath(workspace);
+				const root = join(workspaceRoot, "backups", "core");
+				await mkdir(root, { recursive: true, mode: 0o700 });
+				const canonical = await realpath(root);
+				if (canonical !== resolve(root) || !canonical.startsWith(`${workspaceRoot}${sep}`))
+					throw new Error("Backup root escapes the admitted workspace");
+				payload.destination = join(canonical, `${randomUUID()}.db`);
+				payload.now = new Date().toISOString();
+			}
+			if (body.op === "offline.exportOpen") {
+				const disk = await statfs(workspace);
+				payload.freeBytes = disk.bavail * disk.bsize;
+				payload.now = new Date().toISOString();
+			}
+			const command = commandSchema.safeParse({ op: body.op, payload });
+			if (!command.success)
+				return c.json({ error: { code: "INVALID_REQUEST", message: "Invalid maintenance request" } }, 400);
+			const owner = await (deps?.owner ?? getDbOwner)();
+			return c.json(await coreOperation(owner, command.data, { deadlineMs: 30000, signal: c.req.raw.signal }));
+		} catch (error) {
+			const code =
+				error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNAVAILABLE";
+			const message = error instanceof Error ? error.message : "Maintenance owner unavailable";
+			return c.json({ error: { code, message } }, code === "INVALID_REQUEST" || code === "LIMIT_EXCEEDED" ? 400 : 503);
+		}
+	});
+}

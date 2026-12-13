@@ -7,6 +7,16 @@ Support, dashboard, repair, marketplace, and runtime routes not expanded in the 
 
 [Back to HTTP API overview](/api/).
 
+## Local core maintenance
+
+`POST /api/maintenance/core` accepts `{ "op": "offline.inspect", "payload": { "scope": { "kind": "workspaceBackup" }, "includeMemoryCount": true } }` and returns the operation's generated response. It requires a local administrator or an unrestricted administrator session. The daemon derives the maintenance principal from authentication; payload identities do not grant authority.
+
+The allowlist is `offline.inspect`, `offline.vectorInspect`, `storage.snapshot`, `offline.exportOpen`, `offline.exportPage`, `offline.exportClose`, and the internal CLI telemetry operations `telemetry.cliEnqueue`, `telemetry.cliClaim`, and `telemetry.cliFinish`. Import and mutating vector migration remain offline-only. An unavailable owner returns a structured error; the daemon does not open another workspace writer.
+
+Snapshot requests omit `destination`. The daemon allocates a new file below the workspace's `backups/core` directory and returns `snapshotPath` only after native verification. Arbitrary server paths are rejected.
+
+Export opens return a scope-bound snapshot token with a five-minute lifetime. Only one snapshot per principal can be open. Pages read the immutable artifact, not the changing live database. Close is idempotent until owner restart. Expired snapshots return `SNAPSHOT_EXPIRED`; tokens from another owner lifetime return `RESTART_REQUIRED`, so start a new export. Native export scratch is removed on close, expiration observation, or the next exclusive owner startup. Budget and temporary-space admission failures are reported rather than returning a partial export as complete.
+
 ## Additional Route Inventory
 
 The sections above document the primary public contracts. The daemon also
@@ -17,6 +27,7 @@ generated runtime route dump.
 
 | Method | Path | Source |
 |--------|------|--------|
+| POST | `/api/maintenance/core` | platform/daemon/src/http/routes/core-maintenance.ts |
 | GET | `/api/changelog` | platform/daemon/src/http/routes/changelog.ts |
 | GET | `/api/roadmap` | platform/daemon/src/http/routes/changelog.ts |
 | GET | `/api/readme` | platform/daemon/src/http/routes/changelog.ts |

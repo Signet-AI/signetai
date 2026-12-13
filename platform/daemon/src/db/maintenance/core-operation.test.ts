@@ -39,7 +39,7 @@ describe("typed maintenance owner transport", () => {
 		const options = { deadlineMs: 10000 };
 		await expect(
 			coreOperation(client, { op: "offline.inspect", payload: { scope, includeMemoryCount: true } }, options),
-		).rejects.toMatchObject({ code: "UNSUPPORTED" });
+		).resolves.toMatchObject({ current: true, memoryCount: 0 });
 		await expect(
 			coreOperation(
 				client,
@@ -76,12 +76,12 @@ describe("typed maintenance owner transport", () => {
 						principal,
 						now,
 						destination: join(directory ?? "", "snapshot.db"),
-						budget: { maxRows: 1000, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 1000 },
+						budget: { maxRows: 1000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 1000 },
 					},
 				},
 				options,
 			),
-		).rejects.toMatchObject({ code: "UNSUPPORTED" });
+		).resolves.toMatchObject({ complete: true, snapshotPath: join(directory ?? "", "snapshot.db") });
 		await expect(
 			coreOperation(
 				client,
@@ -123,7 +123,7 @@ describe("typed maintenance owner transport", () => {
 					payload: {
 						principal,
 						mode: "quick",
-						budget: { maxRows: 1000, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 1000 },
+						budget: { maxRows: 1000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 1000 },
 					},
 				},
 				{ deadlineMs: 10000, lane: "verify" },

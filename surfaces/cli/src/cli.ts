@@ -136,7 +136,7 @@ import {
 	startDaemon,
 	stopDaemon,
 } from "./lib/runtime.js";
-import "./sqlite.js";
+import { openOfflineCoreHost } from "./lib/offline-core.js";
 
 const isDaemonEntrypoint = process.env.SIGNET_DAEMON_ENTRYPOINT === "1";
 function getTemplatesDir() {
@@ -1175,6 +1175,7 @@ registerContextCommands(program, {
 });
 
 registerPortableCommands(program, {
+	openOfflineCoreHost,
 	AGENTS_DIR,
 	fetchDaemonStream,
 	daemonOwnsWorkspace: async (agentsDir) => (await isDaemonRunning()) || (await hasDaemonProcess(agentsDir)),

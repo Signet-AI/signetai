@@ -54,13 +54,16 @@ async function freePort(): Promise<number> {
 	return port;
 }
 
-async function waitForHealth(origin: string, child: ChildProcess, output: () => string): Promise<void> {
+async function waitForHealth(origin: string, child: ChildProcess, output: () => string, workspace: string): Promise<void> {
 	const deadline = Date.now() + 90_000;
 	while (Date.now() < deadline) {
 		if (child.exitCode !== null) throw new Error(`native daemon exited ${child.exitCode}\n${output()}`);
 		try {
 			const response = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(1_000) });
-			if (response.ok) return;
+			if (response.ok) {
+                const health: unknown = await response.json();
+                if (typeof health === "object" && health !== null && Reflect.get(health, "pid") === child.pid && Reflect.get(health, "agentsDir") === workspace) return;
+            }
 		} catch {}
 		await Bun.sleep(100);
 	}
@@ -79,7 +82,8 @@ async function stopDaemonChild(): Promise<void> {
 			resolveClose();
 		};
 		child.once("close", finish);
-		child.kill("SIGTERM");
+		if (process.platform !== "win32" && child.pid !== undefined) process.kill(-child.pid, "SIGTERM");
+		else child.kill("SIGTERM");
 		setTimeout(() => {
 			if (child.exitCode === null) child.kill("SIGKILL");
 			finish();
@@ -201,14 +205,22 @@ process.stdout.write(JSON.stringify({ schemaVersion: native.latestSchemaVersion(
 			const workspace = join(smokeHome, ".agents");
 			const sourceCheckout = join(workspace, "signetai");
 			const gitLog = join(smokeHome, "git-trace.log");
-			const env = { ...smokeEnv(smokeHome, workspace), GIT_TRACE: gitLog, GIT_ALLOW_PROTOCOL: "" };
 			const port = await freePort();
 			const origin = `http://127.0.0.1:${port}`;
+			const env = {
+				...smokeEnv(smokeHome, workspace),
+				GIT_TRACE: gitLog,
+				GIT_ALLOW_PROTOCOL: "",
+				SIGNET_PORT: String(port),
+				SIGNET_HOST: "127.0.0.1",
+				SIGNET_BIND: "127.0.0.1",
+			};
 
 			run(
 				binary,
 				[
 					"setup",
+                    "--local",
 					"--non-interactive",
 					"--path",
 					workspace,
@@ -248,6 +260,7 @@ process.stdout.write(JSON.stringify({ schemaVersion: native.latestSchemaVersion(
 			utimesSync(transcriptPath, settled, settled);
 			let daemonOutput = "";
 			daemonChild = spawn(binary, [], {
+				detached: process.platform !== "win32",
 				env: {
 					...env,
 					SIGNET_DAEMON_ENTRYPOINT: "1",
@@ -266,25 +279,31 @@ process.stdout.write(JSON.stringify({ schemaVersion: native.latestSchemaVersion(
 			daemonChild.stderr?.on("data", (chunk: string) => {
 				daemonOutput += chunk;
 			});
-			await waitForHealth(origin, daemonChild, () => daemonOutput);
+			await waitForHealth(origin, daemonChild, () => daemonOutput, workspace);
 			const cliEnv = { ...env, SIGNET_DAEMON_URL: origin };
 
-			run(binary, ["sync"], cliEnv, 30000);
+			run(binary, ["sync", "--local"], cliEnv, 30000);
 			expect(existsSync(sourceCheckout)).toBe(false);
 			expect(existsSync(gitLog) ? readFileSync(gitLog, "utf8") : "").not.toMatch(/\bgit (clone|fetch|pull)\b/);
-			const doctor = run(binary, ["doctor"], cliEnv, 30_000);
+			const doctor = run(binary, ["doctor", "--local"], cliEnv, 30_000);
 			expect(doctor).not.toContain("Missing required identity files");
-			const status = parseJsonOutput(run(binary, ["status", "--json"], cliEnv, 30_000));
+			const status = parseJsonOutput(run(binary, ["status", "--local", "--json"], cliEnv, 30_000));
 			expect(status.validIdentity).toBe(true);
+            const inspection = await fetch(`${origin}/api/maintenance/core`, {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ op: "offline.inspect", payload: { scope: { kind: "workspaceBackup" }, includeMemoryCount: true } }),
+            });
+            expect(inspection.status).toBe(200);
+            expect(await inspection.json()).toMatchObject({ current: true });
 
 			const sentence = "The native first-use release phrase is cobalt kestrel.";
-			const remembered = run(binary, ["remember", sentence], cliEnv, 30_000);
+			const remembered = run(binary, ["remember", "--local", sentence], cliEnv, 30_000);
 			expect(remembered).toContain("Saved memory");
 			expect(remembered).toContain("no embedding");
 
 			const startedAt = Date.now();
 			const recall = parseJsonOutput(
-				run(binary, ["recall", "What is the native first-use release phrase?", "--json"], cliEnv, 30_000),
+				run(binary, ["recall", "--local", "What is the native first-use release phrase?", "--json"], cliEnv, 30_000),
 			);
 			expect(Date.now() - startedAt).toBeLessThan(10_000);
 			const results = Array.isArray(recall.results) ? recall.results : [];
