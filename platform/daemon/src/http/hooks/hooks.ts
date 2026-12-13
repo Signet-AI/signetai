@@ -2467,6 +2467,7 @@ async function deferSessionEndWork(params: {
 export async function handleCheckpointExtract(
 	req: CheckpointExtractRequest,
 	workspaces: readonly string[],
+	upload?: HookUploadEndState,
 ): Promise<CheckpointExtractResponse> {
 	requireWriteAuthor(req.author);
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey });
@@ -2477,47 +2478,25 @@ export async function handleCheckpointExtract(
 		logger.info("hooks", "Checkpoint extract skipped — pipeline disabled");
 		return { skipped: true, ...capture };
 	}
-	let transcript = "";
-	let rawTranscript = req.transcript;
-	let fromStore = false;
-	if (req.transcript) {
-		transcript = normalizeSessionTranscript(req.harness, req.transcript);
-	} else if (req.transcriptPath) {
-		try {
-			rawTranscript = (
-				await readClientTranscriptFile(req.transcriptPath, {
-					agentsDir: workspaces,
-					maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
-				})
-			).content;
-			transcript = normalizeSessionTranscript(req.harness, rawTranscript);
-		} catch (err) {
-			logger.warn("hooks", "Could not read checkpoint transcript", {
-				path: req.transcriptPath,
-				error: err instanceof Error ? err.message : String(err),
-			});
-		}
-	}
-	if (!transcript) {
-		transcript = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content ?? "";
-		fromStore = true;
-	}
-
-	if (!transcript) {
-		logger.info("hooks", "Checkpoint extract skipped — no transcript available", {
-			sessionKey: req.sessionKey,
-		});
-		return { skipped: true };
-	}
-	if (!fromStore) {
-		const prev = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content;
-		if (!prev || transcript.length >= prev.length) {
+	if (!upload) {
+		let transcript = "";
+		let rawTranscript = req.transcript;
+		let fromStore = false;
+		if (req.transcript) {
+			transcript = normalizeSessionTranscript(req.harness, req.transcript);
+		} else if (req.transcriptPath) {
 			try {
-				rawTranscript = readFileSync(req.transcriptPath, "utf-8");
+				rawTranscript = (
+					await readClientTranscriptFile(req.transcriptPath, {
+						agentsDir: workspaces,
+						maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
+					})
+				).content;
 				transcript = normalizeSessionTranscript(req.harness, rawTranscript);
-			} catch {
+			} catch (err) {
 				logger.warn("hooks", "Could not read checkpoint transcript", {
 					path: req.transcriptPath,
+					error: err instanceof Error ? err.message : String(err),
 				});
 			}
 		}

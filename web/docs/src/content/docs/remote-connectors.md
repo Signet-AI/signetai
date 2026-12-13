@@ -165,10 +165,9 @@ normal session-end handler. A process exit or lost acknowledgement does not
 restart the transfer: replay reads the daemon's durable offset and continues
 from there without rereading the earlier client-file bytes.
 
-Only session end accepts an upload. For `user-prompt-submit`,
-`pre-compaction`, and `session-checkpoint-extract`, the Node SDK leaves out a
-transcript file above the 4 MiB inline limit and sets
-`transcriptOmitted: "inline_limit"`, so the hook still runs.
+Session end, `pre-compaction`, and `session-checkpoint-extract` send a
+transcript above the 4 MiB inline limit through the same upload and pass its
+reference with the hook. `user-prompt-submit` sends no transcript.
 
 Keep the original transcript file until handoff is acknowledged. A changed
 file is rejected and its outbox reference stays pending; replacement contents

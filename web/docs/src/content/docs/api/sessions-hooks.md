@@ -125,8 +125,10 @@ context epoch. Prompts without an entity hit get no memory context.
 
 `harness` is required.
 `userMessage` is preferred when the harness can provide a cleaned user turn.
-`userPrompt`, `lastAssistantMessage`, `transcriptPath`, and inline `transcript`
-are optional. `transcriptPath` is an absolute path to a JSONL transcript file.
+`userPrompt` and `lastAssistantMessage` are optional. This handler does not
+read transcripts. The Node SDK sends no transcript, file path, upload reference,
+or omission marker on prompt-submit; checkpoint and session-end own transcript
+capture.
 
 Prompt-submit runs recall only after a direct entity hit and has no fallback
 injection. A prompt that names a known person or project triggers the normal
@@ -836,7 +838,18 @@ file reads require `transcriptPath` to be an absolute path to a regular `.jsonl`
 file of at most 50 MiB whose first non-empty line, however long, is a JSON
 object, outside the Signet workspace and any directory Signet uses
 for its own data. The daemon ignores any other path and falls back to the
-stored transcript.
+stored transcript. A checkpoint with an inline `transcript` or
+a readable `transcriptPath` updates the stored copy when its normalized
+transcript is at least as long as the stored copy.
+
+Remote files and inline-only transcripts over 4 MiB of UTF-8 bytes use the
+same chunked upload and `transcriptUpload` reference described for
+pre-compaction. Exactly 4 MiB stays inline. Uploads are limited to 256 MiB and
+must use `boundary: "turn"` with the same agent, harness, and session as the
+hook. The daemon durably queues the full uploaded transcript without ending
+the session or falling back to an older copy. The response keeps `skipped: true`
+for retired extraction and adds `transcriptCaptureJobId` after durable
+evidence-capture admission. Poll its capture status before assuming indexing is done.
 
 The endpoint skips silently when:
 - The delta since the last extraction cursor is < 500 characters
