@@ -15,7 +15,7 @@ import {
 } from "./hook-upload-routes";
 import { withStopAdmission } from "../hooks/stop-admission";
 import { existsSync } from "node:fs";
-import { attemptAsync, emptyHookRecallResponse, hashPromptContext, withHookRecallCompat } from "@signet/core";
+import { emptyHookRecallResponse, hashPromptContext, withHookRecallCompat } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { requestedAgentId, resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id";
@@ -153,7 +153,8 @@ import {
 import { recordSkillInvocation } from "../../transcripts/capture/skill-invocations";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { validateTemporalTimeOptions } from "../../recall/temporal/recall";
-import { enqueueTranscriptCaptureJob, getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
+import { getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
+import { scheduleTranscriptSkillScan } from "../../transcripts/capture/skill-transcript-scan";
 import { isRetryableWritePressure, transcriptCapturePressureReason } from "../../db/maintenance/write-pressure";
 import { autoConnectGraphiq } from "./graphiq-routes.js";
 import {
@@ -1048,15 +1049,20 @@ function registerSessionEnd(app: Hono): void {
 
 			if (sessionKey)
 				await checkTranscriptLifecycle({ agentId, sessionKey: normalizeSessionKey(sessionKey), action: "status" });
-			if (sessionKey && isSessionBypassed(sessionKey, agentId)) {
-				await checkTranscriptLifecycle({ agentId, sessionKey: normalizeSessionKey(sessionKey), action: "end" });
-				markSessionEnded(sessionKey, runtimePath, agentId);
-				removeAgentPresence(sessionKey, agentId);
-				return c.json({ memoriesSaved: 0, bypassed: true });
-			}
+			if (sessionKey && isSessionBypassed(sessionKey, agentId)) return c.json({ memoriesSaved: 0, bypassed: true });
 
 			try {
 				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
+				if (!result.queued) {
+					if (transcriptPath && sessionKey)
+						scheduleTranscriptSkillScan({
+							transcriptPath,
+							harness: body.harness,
+							agentId,
+							expectedSessionId: sessionKey,
+						});
+					return c.json(result);
+				}
 				if (upload?.boundary === "turn") return c.json(result);
 				const wakeSince = requestStartedAt - SESSION_END_WAKE_GRACE_MS;
 				const woken = (): boolean =>
@@ -1070,25 +1076,6 @@ function registerSessionEnd(app: Hono): void {
 						markSessionEnded(sessionKey, runtimePath, agentId);
 						removeAgentPresence(sessionKey, agentId);
 					}
-				}
-				if (transcriptPath && sessionKey && !result.queued) {
-					const at = new Date().toISOString();
-					const job = await attemptAsync(() =>
-						enqueueTranscriptCaptureJob(getDbAccessor(), {
-							agentId,
-							harness: body.harness,
-							sessionKey,
-							sessionId: sessionKey,
-							project: project.project ?? null,
-							transcript: "",
-							transcriptPath,
-							basePath: AGENTS_DIR,
-							capturedAt: at,
-							endedAt: at,
-						}),
-					);
-					if (job === undefined)
-						logger.warn("hooks", "Could not queue transcript skill capture", { agentId, sessionKey });
 				}
 				return c.json(result);
 			} catch (e) {
@@ -1553,25 +1540,13 @@ function registerPreCompaction(app: Hono): void {
 				workspaceRoots(),
 				upload,
 			);
-			if (transcriptPath && body.sessionKey) {
-				const sessionKey = body.sessionKey;
-				const job = await attemptAsync(() =>
-					enqueueTranscriptCaptureJob(getDbAccessor(), {
-						agentId,
-						harness: body.harness,
-						sessionKey,
-						sessionId: sessionKey,
-						project: sessionError.project ?? null,
-						transcript: "",
-						transcriptPath,
-						basePath: AGENTS_DIR,
-						capturedAt: new Date().toISOString(),
-						endedAt: null,
-					}),
-				);
-				if (job === undefined)
-					logger.warn("hooks", "Could not queue transcript skill capture", { agentId, sessionKey });
-			}
+			if (transcriptPath && body.sessionKey)
+				scheduleTranscriptSkillScan({
+					transcriptPath,
+					harness: body.harness,
+					agentId,
+					expectedSessionId: body.sessionKey,
+				});
 			return c.json(result);
 		} catch (e) {
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);

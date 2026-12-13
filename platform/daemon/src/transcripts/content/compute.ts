@@ -25,8 +25,7 @@ export interface TranscriptSourceRead extends NormalizedTranscript {
 
 export type TranscriptSkillScan =
 	| { readonly status: "unreadable"; readonly error: string }
-	| { readonly status: "parsed"; readonly records: ParsedSkillInvocation[]; readonly skipped: number }
-	| { readonly status: "failed"; readonly error: string };
+	| { readonly status: "parsed"; readonly records: ParsedSkillInvocation[]; readonly skipped: number };
 
 export type CanonicalSnapshotInput = Omit<
 	Parameters<typeof writeCanonicalTranscriptSnapshot>[0],

@@ -370,17 +370,19 @@ deduplicated in memory by agent and session key, for up to seven days and not
 across daemon restarts. A request without a recognized reason, including
 OpenCode's `session.idle`, emits `session.turn` telemetry, schedules deferred
 session bookkeeping, and returns `{ "memoriesSaved": 0, "queued": false }`
-without queuing extraction of the supplied transcript. A local `transcriptPath`
-with a session key can still queue capture and skill scanning after session
-end-marking and presence cleanup. The scan does not delay or fail the hook
-response; its transient errors retry in the capture job. `queued` keeps its
-existing extraction meaning, not skill-scan progress.
+without capturing the supplied transcript or ending the session.
 `clear` resets the session's startup dedupe, recall epoch, and continuity state
-and returns `{ "memoriesSaved": 0 }` without inline transcript capture; local
-path scanning uses the same background capture jobs. The final capture behavior
-below applies to the other recognized reasons.
+and returns `{ "memoriesSaved": 0 }`; it also does not capture or end the session.
+Neither case creates capture jobs, transcript rows, indexes, or audit artifacts.
+With a local `transcriptPath` and session key, these calls only refresh skill
+usage in the background after the hook response. The scan uses bounded
+DB-owner batches, a 30-second deadline, and the session deletion fence.
+Failures log a warning with the agent, session, and reason, without retrying;
+later hooks and the final capture job rescan idempotently. Queued final captures
+keep their durable job retries. The final capture behavior below applies to the
+other recognized reasons.
 `lastAssistantMessage` is an optional string (other types return `400`). The
-daemon appends it to the live transcript only when the request has neither
+daemon appends it at a capturing session boundary only when the request has neither
 `transcriptPath` nor `transcript`, as with Muse Code. `signet hook session-end`
 fills it from the hook payload's `last_assistant_message`.
 `cwd` is optional. With a project-scoped credential it must pass the
@@ -721,10 +723,12 @@ This endpoint does not advance the recall context epoch; only
 }
 ```
 
-`harness` is required. `sessionContext` and `messageCount` are optional. A local
-`transcriptPath` queues capture and skill scanning after the hook work; scanning
-does not delay or fail the hook response. Transient scan errors retry in that
-capture job, not in the hook request.
+`harness` is required. `sessionContext` and `messageCount` are optional. This is
+a non-ending call: it never captures a transcript or creates a capture job.
+A local `transcriptPath` with a session key only refreshes skill usage in the
+background after the response, under the same bounds and deletion fence as the
+non-ending session-end cases above. Scan failures warn without retrying and do
+not delay or fail the hook response.
 
 For remote file transcripts and inline-only transcripts, the Node SDK measures
 UTF-8 bytes. At most 4 MiB stays inline. Larger transcripts use the existing
