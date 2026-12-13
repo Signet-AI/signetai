@@ -17,7 +17,7 @@ These methods are built on the core client methods.
 | `getDocumentOrThrow(id)` | Same as `getDocument`, but turns a 404 into a plain `Error` (`Document not found: <id>`). |
 | `batchModifyWithProgress(patches, onProgress?, opts?)` | Sends one `batchModify` request. Calls `onProgress({ done, total })` once before the request and once after it. |
 
-Polling defaults: `timeout` 30,000 ms and `interval` 500 ms. `createAndIngestDocument` has one 30-second budget for the whole sequence unless the control argument sets `timeoutMs` or `deadline`. When a poll runs out of time, it rejects with `SignetTimeoutError` if the control argument set `timeoutMs` or `deadline`, and otherwise with a plain `Error` (`Job <id> did not complete within <timeout>ms`). `createAndIngestDocument` always rejects with `SignetTimeoutError` when its budget runs out. An aborted `signal` rejects with `SignetNetworkError`.
+Polling defaults: `timeout` 30,000 ms and `interval` 500 ms. `createAndIngestDocument` has one 30-second budget for the whole sequence unless the control argument sets `timeoutMs` or `deadline`. When a poll runs out of time, it rejects with `SignetTimeoutError` if the control argument set `timeoutMs` or `deadline`, and otherwise with a plain `Error` (`Job <id> did not complete within <timeout>ms`). When the `createAndIngestDocument` budget runs out, it can reject with `SignetNetworkError` (during polling) or `SignetTimeoutError`. An aborted `signal` rejects with `SignetNetworkError`.
 
 ## Errors
 

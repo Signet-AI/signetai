@@ -19,10 +19,10 @@ signet daemon logs
 
 `signet start`, `stop`, `restart`, `pause`, `resume`, and `logs` are top-level aliases that take the same options. Options for each command are in [Daemon commands](/cli/operations/#daemon-commands).
 
-- `start` does nothing if a daemon is already running for the workspace, unless you ask for a different runtime. It reports success only after the daemon answers `/health/live` and then `/health/ready` reports `ready`. It fails if the daemon process exits or reports no startup progress for too long, and prints the last lines of the startup log.
+- `start` does nothing if a daemon is already running for the workspace, unless you ask for a different runtime. When it launches a daemon, it reports success only after the daemon answers `/health/live` and then `/health/ready` reports `ready`. It fails if the daemon process exits or reports no startup progress for too long, and prints the last lines of the startup log.
 - `start` refuses a workspace whose status is `missing` or `incomplete`; see [Workspace state](#workspace-state).
 - `stop` stops every daemon process it can attribute to the workspace and removes the PID file. On macOS it also unloads the launchd job so that launchd does not start the daemon again.
-- `pause` and `resume` stop and restart the extraction workers without stopping the daemon.
+- `pause` and `resume` set the saved pipeline pause setting and restart the pipeline services, such as Dreaming, without stopping the daemon.
 
 ## Health and readiness
 
@@ -76,7 +76,7 @@ SIGNET_DAEMON_RUNTIME=compiled signet daemon restart
 ```
 
 - Only `compiled` and `bun-js` are accepted. The CLI rejects any other value before it starts anything, and a daemon started directly with an invalid value exits with an error.
-- `bun-js` needs a complete bundle: `daemon.js`, its worker bundles, the dashboard, the skills directory, its external dependencies, and the tokenizer WASM asset. If none is complete, start fails and lists what is missing. It does not fall back to TypeScript source or to the compiled executable.
+- `bun-js` needs a complete bundle: `daemon.js`, its worker bundles, the dashboard, the skills directory, its external dependencies, and the tokenizer WASM asset. If automatic discovery finds no complete bundle, start fails. A bundle selected with `SIGNET_DAEMON_JS_PATH` or `SIGNET_DIR` is not checked for completeness before launch. It does not fall back to TypeScript source or to the compiled executable.
 - Asking for a runtime other than the one running stops the daemon first.
 - The running runtime is reported as `runtime` by `/health`, `/health/live`, `/health/ready`, and `/api/status`.
 
@@ -90,7 +90,7 @@ Other settings are read at startup. Restart after changing `network.mode`, the `
 
 ## Workspace state
 
-The daemon will not treat a configured workspace that has disappeared as a first run. When the selected workspace is `missing` (the configured directory does not exist) or `incomplete` (`agent.yaml` or the database is missing), the daemon prints the reason and exits with status `1` before it creates its runtime directory or opens the database. Run `signet workspace status` to see which workspace is selected and why, then restore the path or run setup explicitly.
+The daemon will not treat a configured workspace that has disappeared as a first run. When the selected workspace is `missing` (the configured directory does not exist) or `incomplete` (the workspace configuration file or the database is missing, or the workspace path could not be resolved), the daemon prints the reason and exits with status `1` before it creates its runtime directory or opens the database. Run `signet workspace status` to see which workspace is selected and why, then restore the path or run setup explicitly.
 
 ## Operator endpoints
 
@@ -110,7 +110,7 @@ Automate against these endpoints, not the dashboard.
 Runtime state lives in the workspace runtime directory: `runtime/` in the workspace, or `.daemon/` in a workspace that still uses the v1 layout. It holds the PID file (`pid`), the lifecycle record (`lifecycle.json`), and the `logs/` directory.
 
 - Daemon logs are JSON lines in `logs/signet-YYYY-MM-DD.log`. A file is renamed with a timestamp suffix when it passes 10 MB; after each rotation only the five newest log files are kept.
-- `SIGNET_LOG_FILE` writes to one file instead, without rotation. `SIGNET_LOG_DIR` changes the log directory. On Linux and macOS, `signet daemon start` does not pass these variables to the daemon ([#2371](https://github.com/Signet-AI/signetai/issues/2371)); see [Environment variables](/configuration/environment/#runtime-and-daemon-process).
+- `SIGNET_LOG_FILE` writes to one file instead, without rotation. `SIGNET_LOG_DIR` changes the log directory. When `signet daemon start` launches the daemon through systemd on Linux or launchd on macOS, it does not pass these variables to the daemon ([#2371](https://github.com/Signet-AI/signetai/issues/2371)); the detached-process fallback inherits them. See [Environment variables](/configuration/environment/#runtime-and-daemon-process).
 - Startup output goes to `logs/startup.log` on Linux and other platforms, and to `~/Library/Logs/Signet/<label>.startup.log` on macOS. Check it when the daemon exits before it can log.
 
 ```bash

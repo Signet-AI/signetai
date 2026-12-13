@@ -55,7 +55,7 @@ const queue = await client.diagnostics("queue");
 
 The `/api/analytics/*` routes require the `analytics` permission. Error `stage` values are `extraction`, `decision`, `embedding`, `mutation`, `connector`, and `predictor`.
 
-`diagnostics()` without a domain returns the full report. Domains are `composite`, `queue`, `storage`, `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`, `openclaw`, and `workloads`. Another name returns HTTP 400. The method is typed as returning `unknown`.
+`diagnostics()` without a domain returns the full report. Domains are `composite`, `queue`, `storage`, `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`, `openclaw`, `transcripts`, and `workloads`. On a daemon that is not in organization mode, another name returns HTTP 400. The method is typed as returning `unknown`.
 
 ## Telemetry
 

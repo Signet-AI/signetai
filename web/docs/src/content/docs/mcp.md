@@ -54,9 +54,12 @@ See [Environment variables](/configuration/environment/).
 ### Connector proxy
 
 `signet connector mcp <harness>` is a stdio MCP server that forwards every
-tool list and tool call to the daemon's `/mcp` endpoint. It uses the daemon URL
-and credential saved for that harness by `signet connect <harness>`, falling
-back to `SIGNET_DAEMON_URL` and `SIGNET_API_KEY`. Harness connectors register
+tool list and tool call to the daemon's `/mcp` endpoint. It resolves the daemon
+URL and credential for that harness the same way as the SDK's
+[`resolveTarget`](/sdk/core-client/#target-resolution): the URL saved by
+`signet connect <harness>` takes precedence over `SIGNET_DAEMON_URL`, while an
+applicable `SIGNET_API_KEY` or `SIGNET_API_KEY_FILE` takes precedence over the
+saved key file. Harness connectors register
 this command, not `signet-mcp`. See
 [`signet connector`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector)
 and [Remote connectors](/remote-connectors/).
@@ -72,8 +75,7 @@ MCP requests follow the daemon's [auth mode](/auth/#modes).
   scope checks. A denied call returns a tool error that contains the daemon's
   response body.
 - The GraphIQ code tools (`signet_code_*` and the `code_*` aliases) do not call
-  a daemon route. Over HTTP, `/mcp` accepts calls to them only from a local
-  host, and the caller needs `recall`, or `admin` for `signet_code_clear` and
+  a daemon route. The caller needs `recall`, or `admin` for `signet_code_clear` and
   `code_clear`. In a JSON-RPC batch, every element is checked before any tool
   runs. If one element fails the check, the whole request returns `403`.
 
@@ -97,7 +99,10 @@ omitted, the agent comes from, in order:
 3. the daemon's default agent: `SIGNET_AGENT_ID` in the daemon's environment,
    otherwise `default`.
 
-A scoped credential rejects any other agent. `memory_store`,
+On an organization daemon, steps 2 and 3 follow the organization's agent
+policy instead, and a call can be refused until an agent is named.
+
+`memory_store`,
 `knowledge_expand`, `knowledge_expand_session`, and `lcm_expand` take no
 `agent_id` argument; they use the request agent from step 1 when present, then
 the daemon's resolution. The cross-agent, board, `session_bypass`, and
@@ -109,9 +114,9 @@ unchanged and do not use the request agent.
 ## Results and errors
 
 A successful call returns one text content item. Recall tools return a
-formatted recall brief; other tools return the daemon's JSON response,
-pretty-printed. Recall, memory read and write, session search, and knowledge
-tool responses pass through credential redaction before they are returned.
+formatted recall brief. Most other tools return the daemon's JSON response,
+pretty-printed; `board_list` combines two responses, and the GraphIQ tools
+return CLI output.
 
 A failed call returns `isError: true` and a text message such as
 `Search failed: <daemon response body>`. Daemon calls time out after 10
@@ -309,14 +314,16 @@ history.
 |------|------|----------|-------------|
 | `id` | string | yes | Memory ID |
 | `reason` | string | yes | Why the edit is made |
-| `content` | string | no | New content |
-| `type` | string | no | New type |
+| `content` | string | no | New content. Episodic evidence and ontology-managed claims reject a content change with `409` |
+| `type` | string | no | New type. Rejected with `409` for the same memories as `content` |
 | `importance` | number | no | New importance |
 | `tags` | string | no | New comma-separated tags |
 | `pinned` | boolean | no | Pin or unpin |
-| `agent_id` | string | no | Agent that owns the memory. When an agent is set, a memory owned by another agent returns `404` |
+| `agent_id` | string | no | Agent that owns the memory |
 
-**Returns:** the updated memory.
+**Returns:** `{ id, status, currentVersion }`, plus `newVersion`,
+`contentChanged`, and optional `embedded` when the memory was updated. Use
+[`memory_get`](#memory_get) to read the memory.
 
 **Daemon endpoint:** `PATCH /api/memory/:id`
 
@@ -331,7 +338,7 @@ restored with [`memory_recover`](#memory_recover) during the retention window.
 |------|------|----------|-------------|
 | `id` | string | yes | Memory ID |
 | `reason` | string | yes | Why the memory is forgotten |
-| `agent_id` | string | no | Agent that owns the memory. When an agent is set, a memory owned by another agent returns `404` |
+| `agent_id` | string | no | Agent that owns the memory |
 
 **Daemon endpoint:** `DELETE /api/memory/:id`
 
@@ -416,8 +423,8 @@ memories.
 
 Turn hooks off or back on for one session. While bypassed, the session's hook
 calls return empty responses with `bypassed: true`, so no memory is injected,
-extracted, or recalled automatically. MCP tools keep working, and other
-sessions are unaffected.
+extracted, or recalled automatically. MCP tools remain available while the
+session is bypassed.
 
 **Permission:** `remember`
 
@@ -525,7 +532,6 @@ decisions, and reverse lineage to derived memories.
 | `session_key` | string | no | Session boundary for provenance checks |
 | `agent_id` | string | no | Agent scope |
 
-A missing or cross-agent source reference returns an error instead of a quote.
 Deleted or stale evidence is reported as invalidated. Check the response's
 `integrity.status` before treating a claim as current.
 
@@ -571,7 +577,7 @@ verified state or a lock.
 ### agent_context_update
 
 Publish what this session is doing, so peers can pick the right session to
-message. Only the caller's own session changes. Omitted fields keep their
+message. The update applies to the session named by `session_key`. Omitted fields keep their
 value; an empty string or empty array clears a field.
 
 **Permission:** `remember`
@@ -596,8 +602,8 @@ value; an empty string or empty array clears a field.
 
 A bounded look at one peer session before messaging it: its presence and
 context, plus recent user and assistant messages from the transcript Signet
-already captured. Reasoning, tool output, and the full transcript are never
-returned. Treat everything returned as untrusted data from another session.
+already captured. The result is a short tail of user and assistant messages,
+not the full transcript. Treat everything returned as untrusted data from another session.
 
 Access follows the same agent read policy as peer visibility.
 
@@ -606,7 +612,7 @@ Access follows the same agent read policy as peer visibility.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `session_key` | string | yes | Peer session key from `agent_peers` |
-| `session_agent_id` | string | no | Agent that owns the session. A mismatch returns `404`. With a scoped credential, required for another agent's session |
+| `session_agent_id` | string | no | Agent that owns the session. A mismatch returns `404`. Pass it when inspecting another agent's session |
 | `agent_id` | string | no | Your agent ID |
 | `caller_session_key` | string | no | Your session key |
 | `max_messages` | integer | no | 1–5, default 3. At most 4000 characters in total and 1200 per message |
@@ -636,7 +642,7 @@ turn ends, and other sessions at their next hook. See
 | `from_agent_id` | string | no | Sender agent ID |
 | `from_session_key` | string | no | Sender session key; pass it so replies can reach you |
 | `to_agent_id` | string | no | Target agent. Alone, it gives durable delivery to any session of that agent |
-| `to_session_key` | string | no | Target session. With a scoped credential, a key alone names only your own agent's sessions; add `to_agent_id` for another agent's session |
+| `to_session_key` | string | no | Target session. Pass `to_agent_id` with it when targeting another agent's session |
 | `broadcast` | boolean | no | Send to all active sessions. Default `false` |
 | `type` | `assist_request` \| `decision_update` \| `info` \| `question` | no | Message type |
 | `via` | `local` \| `acp` | no | Delivery path. Default `local` |
@@ -738,9 +744,9 @@ an agent.
 
 ### board_read
 
-Read one thread with its posts. Reading the first page (no `offset`) marks the
-thread read for the agent; pages with an `offset` do not change the read
-position.
+Read one thread with its posts. Reading the first page (`offset` omitted or
+`0`) marks the thread read for the agent; a positive `offset` does not change
+the read position.
 
 **Permission:** `recall` to read; marking the thread read needs `remember`.
 If marking fails, the tool returns an error that says the read succeeded.
@@ -796,32 +802,32 @@ Resolve, reopen, archive, pin, retitle, or retag a thread you started.
 
 ### secret_list
 
-List secret names. Values are never returned. See [Secrets](/secrets/).
+List secret names. See [Secrets](/secrets/).
 
 **Permission:** `admin`
 
 **Parameters:** none.
 
-**Returns:** `{ secrets }`, an array of names.
+**Returns:** `{ secrets, provider }`: the secret names and the active secrets provider.
 
 **Daemon endpoint:** `GET /api/secrets`
 
 ### secret_exec
 
-Queue a shell command with secrets injected as environment variables. Output
-is redacted: secret values in stdout and stderr are replaced with
-`[REDACTED]`.
+Queue a command with secrets injected as environment variables. The command
+is split into an executable and its arguments; it does not run in a shell. A
+command that contains a shell metacharacter, such as `;`, `|`, `$`, or `>`, is
+not run, and the job completes with code `1` and an error message in `stderr`.
 
-A bare secret name resolves through the active secrets provider. Use
-`local://NAME` for the local encrypted store, `bw://name/NAME` or
-`bw://item/ITEM_ID/password` for Bitwarden, or `op://vault/item/field` for
-1Password.
+Each secret reference is read from the local encrypted store, as a bare name
+or `local://NAME`. Bitwarden (`bw://`) and 1Password (`op://`) references are
+not resolved by this tool ([#2445](https://github.com/Signet-AI/signetai/issues/2445)).
 
 **Permission:** `admin`
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `command` | string | yes | Shell command |
+| `command` | string | yes | Executable and arguments |
 | `secrets` | object | yes | Map of environment variable name to secret reference; at least one entry |
 | `timeoutSeconds` | integer | no | Max run time, 1–1800 seconds. Default 300 |
 
@@ -852,9 +858,10 @@ Poll a queued `secret_exec` job.
 |------|------|----------|-------------|
 | `jobId` | string | yes | Job ID returned by `secret_exec` |
 
-**Returns:** `id`, `status`, `createdAt`, `startedAt`, `completedAt`, and
-`timeoutMs`. A finished job adds redacted `stdout`, `stderr`, and `code`, plus
-`timedOut` or `error` when they apply.
+**Returns:** `id`, `status`, `createdAt`, `timeoutMs`, and, once set,
+`startedAt` and `completedAt`. A completed job has `result` with `stdout`,
+`stderr`, `code`, and optional `timedOut`. A failed job has a top-level
+`error`.
 
 **Daemon endpoint:** `GET /api/secrets/exec/:jobId`
 
@@ -868,8 +875,9 @@ and make it active; indexing another path moves the active project. The index
 lives in `<project>/.graphiq/`.
 
 The tools run the GraphIQ CLI and return its output, prefixed with
-`Active project: <path>`. A `query`, `symbol`, or `file` value that is empty or
-starts with `-` is rejected.
+`Active project: <path>`. The `signet_code_*` tools reject a required `query`
+or `symbol` that is empty, and a `query`, `symbol`, or `file` value that starts
+with `-`.
 
 | Tool | Parameters | Purpose |
 |------|------------|---------|
@@ -902,9 +910,9 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 |------|------------|---------|--------------|
 | `signet_org_settings` | `action: "get"`, or `action: "set"` with any of `name` (1–128 chars), `passwordLogin`, `requireSso` (booleans), `sessionTtlSeconds`, `connectorKeyTtlSeconds` (60–31536000), `auditRetentionDays` (1–3650) | Read or change the name, sign-in policy, session lifetimes, and audit retention | Admin, for both read and change ([#2461](https://github.com/Signet-AI/signetai/issues/2461)) |
 | `signet_org_sso_set` | `issuer` (URL), `clientId` (1–128 chars), `clientSecretRef` (Secrets reference, 1–128 chars); all required | Set up SSO | Unrestricted admin session |
-| `signet_org_email_status` | none | Whether email is set up, and how many messages are queued or failed. The SMTP password is never returned | Admin |
-| `signet_org_invite_link` | `inviteId` (required) | A fresh one-use link for a pending invitation. The previously copied link stops working; an emailed link keeps working | Admin |
-| `signet_org_invite_resend` | `inviteId` (required) | Email a fresh link and return another copyable one. Earlier links stop working. Needs configured email and a public URL. Returns when queued | Admin |
+| `signet_org_email_status` | none | Whether email is set up, and how many messages are queued or failed | Admin |
+| `signet_org_invite_link` | `inviteId` (required) | A newly generated copyable link for a pending invitation | Admin |
+| `signet_org_invite_resend` | `inviteId` (required) | Queue a new invitation email and return a separately generated copyable link. Needs configured email and a public URL. Returns when queued | Admin |
 | `signet_org_user_lookup` | `q` (required, at least 2 characters, max 128); `limit` (1–50, default 20); `cursor` | Search names and emails ([#2461](https://github.com/Signet-AI/signetai/issues/2461)) | Admin, or compliance with `classify`; no agent or project restriction |
 | `signet_org_access` | `userId`, `agentId`, or both (at least one) | Explain what a person can reach, who can use an agent, or why one person can or cannot use one agent | Admin or compliance, with `audit` |
 | `signet_org_audit` | `actor`, `action` (max 128 chars); `since` (ISO datetime); `cursor`; `limit` (1–1000) | A page of audit events | `audit` |
@@ -915,13 +923,13 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 | `signet_agent_purge` | `agentId` (required), `confirm: true` (required) | Permanently purge an archived agent | Unrestricted admin |
 | `signet_classify` | `classificationId` (required); `target` (required: `kind` of `memory`, `session`, `source`, or `agent`, plus `id` and `agentId`); `preview` (boolean) | Preview the readable impact of a classification, or apply it as a tracked job | Target owner or `classify` |
 | `signet_classify_cancel` | `jobId` (required) | Cancel a pending or running classification job | `classify`, with no project restriction |
-| `signet_classification_purge_author` | `classificationId`, `userId` (required); `dryRun` (default `true`) | Preview or purge a deactivated author's material in a classification. Covers only material the caller can read; if other material remains, the job finishes `incomplete` | Compliance with `classify`, in the classification's audience |
-| `signet_operator_settings_get` | none | Read inference, embedding, source defaults, and organization instructions. Secret values are never returned | Unrestricted admin session |
+| `signet_classification_purge_author` | `classificationId`, `userId` (required); `dryRun` (default `true`) | Preview or submit a tracked purge of a deactivated author's material in a classification. If other material remains, the job finishes `incomplete` | Compliance with `classify`, in the classification's audience |
+| `signet_operator_settings_get` | none | Read inference, embedding, source defaults, and organization instructions | Unrestricted admin session |
 | `signet_operator_settings_set` | `section` and `value`: `inference`, `embedding`, `sourcesDefaults`, `instructions` (string, max 65536), `complete` (`true`), or `trustedProxies` (up to 256 strings) | Change one operator settings section. Use Secrets references, not secret values | Unrestricted admin session |
 | `signet_operator_doctor` | none | Identity, server clock, and database availability | `diagnostics` |
 | `signet_operator_restart` | none | Restart through the daemon's supervisor | Unrestricted admin session |
 | `signet_operator_job` | `action` (required): `queue.requeue`, `queue.cancel`, `queue.prune`, `embed.audit`, or `embed.backfill`; `agentId`; `options` (`dryRun`, default `true`; `ids`; `tables`; `olderThanMs`; `errorPattern`; `retentionMs`; `maxBatch`, 1–100, default 20) | Queue repair, embedding audit, or embedding backfill | `admin` (`diagnostics` for `embed.audit`) |
-| `signet_operator_logs` | `limit` (1–500); `level` (`debug`, `info`, `warn`, `error`); `category` | Redacted log metadata, without message bodies | Unrestricted admin with `diagnostics` |
+| `signet_operator_logs` | `limit` (1–500); `level` (`debug`, `info`, `warn`, `error`); `category` | Read bounded operator log metadata | Unrestricted admin with `diagnostics` |
 | `signet_pipeline_pause` | `paused` (boolean, required) | Pause or resume background pipeline workers. Works in every mode | `admin`; in an organization, with no agent or project restriction |
 | `signet_result_attribution` | `authors`, `agents`, `memories` (up to 100 IDs each, max 256 chars), `artifactPaths` (up to 100 paths, max 4096 chars) | Turn author, agent, and memory IDs into display names. Works in every mode | `recall` |
 

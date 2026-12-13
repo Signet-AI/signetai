@@ -77,7 +77,7 @@ const tools = memoryToolDefinitions();
 const output = await executeMemoryTool(client, call.function.name, JSON.parse(call.function.arguments));
 ```
 
-`executeMemoryTool` throws `SignetError` with code `invalid_args` when an argument has the wrong type, and with code `unknown_tool` for any other tool name.
+`executeMemoryTool` throws `SignetError` with code `invalid_args` when most arguments have the wrong type, and with code `unknown_tool` for any other tool name. `memory_search` ignores an `includeRecalled` value other than `true`.
 
 ## Lifecycle hooks
 
