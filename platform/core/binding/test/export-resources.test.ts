@@ -187,6 +187,49 @@ test("byte-bounded export batches preserve every cursor continuation", () => {
 	assert.equal(existsSync(scratch), false);
 });
 
+test("rollback-journal exports require the offline workspace lock", () => {
+	const { core, path } = fixture();
+	core.connection().exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE");
+	core
+		.connection()
+		.exec(
+			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('rollback','rollback','default','now','now')",
+		);
+	core.close();
+	const online = open(path, { now, networkFilesystem: true });
+	handles.push(online);
+	assert.throws(() => begin(online), { code: "INVALID_REQUEST", message: "Export requires WAL snapshot isolation" });
+	online.close();
+	const offline = open(path, { now, networkFilesystem: true, readonly: true, requireWorkspaceLock: true });
+	handles.push(offline);
+	assert.throws(() => open(path, { now, networkFilesystem: true }), { code: "WORKSPACE_LOCK" });
+	const resource = begin(offline);
+	const result = page(offline, resource.snapshotId);
+	assert.equal(result.rows[0]?.row.id, "rollback");
+	assert.deepEqual(maintenanceCall(offline, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
+		closed: true,
+	});
+	assert.equal(
+		offline.connection().query("PRAGMA journal_mode").get<{ journal_mode: string }>()?.journal_mode,
+		"delete",
+	);
+});
+
+test("export rejects raw and escaped rows larger than its page byte cap", () => {
+	for (const content of ["x".repeat(1048577), "\n".repeat(700000)]) {
+		const { core } = fixture();
+		core
+			.connection()
+			.prepare(
+				"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('large',?,'default','now','now')",
+			)
+			.run(content);
+		const resource = begin(core);
+		assert.throws(() => page(core, resource.snapshotId), { code: "LIMIT_EXCEEDED" });
+		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+	}
+});
+
 test("foreign workspace export tokens are unknown, not a restart signal", () => {
 	const a = fixture().core;
 	const b = fixture().core;
@@ -354,10 +397,12 @@ test("ten thousand memories export within independent page work budgets", () => 
 				scope,
 				snapshotId: resource.snapshotId,
 				cursor,
-				maxRows: 1000,
+				maxRows: 10000,
 				maxBytes: 1048576,
 				includeEmbeddings: false,
 			});
+			assert.ok(result.rows.length <= 10000);
+			assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 1048576);
 			ids.push(...result.rows.map((row) => row.row.id));
 			if (result.complete) break;
 			assert.ok(result.nextCursor);

@@ -478,8 +478,25 @@ impl Connection for Sqlite {
             .collect();
         let mut rows = statement.raw_query();
         while let Some(row) = rows.next().map_err(sqlite_error)? {
+            let mut row_bytes = 0_u64;
             let values = (0..columns.len())
-                .map(|i| value(row.get_ref(i).map_err(sqlite_error)?))
+                .map(|i| {
+                    let cell = row.get_ref(i).map_err(sqlite_error)?;
+                    row_bytes = row_bytes.saturating_add(match cell {
+                        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => bytes.len() as u64,
+                        _ => 0,
+                    });
+                    if self
+                        .budgets
+                        .iter()
+                        .any(|scope| row_bytes > scope.budget.max_bytes)
+                    {
+                        return Err(Error::LimitExceeded(
+                            "Query row exceeds maintenance byte limit".into(),
+                        ));
+                    }
+                    value(cell)
+                })
                 .collect::<Result<Vec<_>>>()?;
             if !visit(&columns, &values)? {
                 break;

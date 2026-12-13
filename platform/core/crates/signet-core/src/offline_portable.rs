@@ -1,5 +1,6 @@
-use crate::{Error, Params, Result, Rows, Value, executor::Tx, maintenance_contract::*};
-use serde::de::DeserializeOwned;
+mod record;
+use crate::{Error, Params, Result, Value, executor::Tx, maintenance_contract::*};
+use record::record;
 use sha2::{Digest, Sha256};
 
 fn required<'a>(value: &'a str, label: &str) -> Result<&'a str> {
@@ -308,41 +309,6 @@ pub fn import_log_chunk(
     })
 }
 
-fn record<T: DeserializeOwned>(rows: &Rows, index: usize) -> Result<T> {
-    let values = rows
-        .rows
-        .get(index)
-        .ok_or_else(|| Error::Invalid("Missing export row".into()))?;
-    let mut object = Vec::with_capacity(rows.columns.len());
-    for (column, value) in rows.columns.iter().zip(values) {
-        let value = match value {
-            Value::Text(value) => serde_json::json!(value),
-            Value::Integer(value) => serde_json::json!(value),
-            Value::Real(value) => serde_json::json!(value),
-            Value::Blob(bytes) if column == "embedding" => {
-                if bytes.len() % 4 != 0 {
-                    return Err(Error::Invalid("Invalid embedding BLOB".into()));
-                }
-                serde_json::json!(
-                    bytes
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-                        .collect::<Vec<_>>()
-                )
-            }
-            Value::Blob(_) => return Err(Error::Invalid("Invalid portable BLOB".into())),
-            _ => serde_json::Value::Null,
-        };
-        object.push((column.as_str(), value));
-    }
-    T::deserialize(
-        serde::de::value::MapDeserializer::<_, serde_json::Error>::new(object.into_iter()),
-    )
-    .map_err(|error| Error::Invalid(error.to_string()))
-}
-
 fn export_access(alias: &str) -> Result<String> {
     let columns = crate::read_scope::ClassificationColumns::default();
     let pending = crate::read_scope::in_flight_classification_labels_sql(alias, &columns, None)?;
@@ -365,7 +331,7 @@ pub fn export_snapshot_page(
         return Err(Error::Invalid("Invalid snapshot token".into()));
     }
     if request.max_rows == 0
-        || request.max_rows > MAX_PAGE_ROWS
+        || request.max_rows > MAX_EXPORT_PAGE_ROWS
         || request.max_bytes == 0
         || request.max_bytes > MAX_PAGE_BYTES
     {
@@ -383,6 +349,7 @@ pub fn export_snapshot_page(
         return Err(Error::Invalid("Invalid export cursor phase".into()));
     }
     let mut rows = Vec::new();
+    let mut encoded = Vec::with_capacity(1024);
     let mut bytes = 0_u64;
     let response_overhead = serde_json::to_vec(&OfflineExportPageResponse {
         snapshot_id: request.snapshot_id.clone(),
@@ -441,70 +408,21 @@ pub fn export_snapshot_page(
                 "SELECT r.id,r.source_entity_id,r.target_entity_id,r.relation_type,r.strength,r.mentions,r.confidence,r.metadata,r.created_at FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id>?1 ORDER BY r.id LIMIT {page_limit}"
             ),
         };
-        let fields = match phase {
-            0 => {
-                "id,content,type,category,confidence,source_type,source_id,tags,importance,pinned,who,project,agent_id,scope,author_user_id,visibility,compartment_id,created_at,updated_at"
-            }
-            1 => {
-                "id,name,canonical_name,entity_type,description,mentions,agent_id,compartment_id,created_at,updated_at"
-            }
-            _ => {
-                "id,source_entity_id,target_entity_id,relation_type,strength,mentions,confidence,metadata,created_at"
-            }
-        };
-        let mut lengths: Vec<String> = fields
-            .split(',')
-            .map(|field| format!("COALESCE(length(CAST({field} AS BLOB)),0)"))
-            .collect();
-        if phase == 0 && request.include_embeddings {
-            lengths.push("COALESCE(length(embedding),0)".into());
-        }
-        let metadata = tx.query(
-            &format!(
-                "SELECT {} AS row_bytes FROM ({sql}) portable_row",
-                lengths.join("+")
-            ),
-            Params::Positional(&args),
-        )?;
-        let mut admitted = 0;
-        let mut raw_bytes = 0_u64;
-        for index in 0..metadata.rows.len() {
-            let size = metadata
-                .value(index, "row_bytes")
-                .and_then(Value::as_i64)
-                .and_then(|size| u64::try_from(size).ok())
-                .ok_or_else(|| Error::Invalid("Invalid export row size".into()))?;
-            if size > request.max_bytes {
-                return Err(Error::LimitExceeded(
-                    "Export row exceeds page byte limit".into(),
-                ));
-            }
-            if raw_bytes.saturating_add(size) > request.max_bytes {
-                break;
-            }
-            raw_bytes += size;
-            admitted += 1;
-        }
-        let selected = tx.query(
-            &format!("SELECT * FROM ({sql}) LIMIT {admitted}"),
-            Params::Positional(&args),
-        )?;
-        if selected.is_empty() {
-            phase += 1;
-            last.clear();
-            continue;
-        }
-        for index in 0..selected.rows.len() {
+        let mut selected = false;
+        let mut full = false;
+        tx.query_each(&sql, Params::Positional(&args), &mut |columns, values| {
+            selected = true;
             let row = match phase {
-                0 => PortableExportRow::Memory(Box::new(record(&selected, index)?)),
-                1 => PortableExportRow::Entity(record(&selected, index)?),
-                _ => PortableExportRow::Relation(record(&selected, index)?),
+                0 => PortableExportRow::Memory(Box::new(record(columns, values)?)),
+                1 => PortableExportRow::Entity(record(columns, values)?),
+                _ => PortableExportRow::Relation(record(columns, values)?),
             };
-            let size = serde_json::to_vec(&row)
-                .map_err(|error| Error::Invalid(error.to_string()))?
-                .len() as u64;
-            let next_id = selected
-                .value(index, "id")
+            encoded.clear();
+            serde_json::to_writer(&mut encoded, &row)
+                .map_err(|error| Error::Invalid(error.to_string()))?;
+            let size = encoded.len() as u64;
+            let next_id = values
+                .first()
                 .and_then(Value::as_str)
                 .ok_or_else(|| Error::Invalid("Missing export id".into()))?
                 .to_owned();
@@ -532,11 +450,20 @@ pub fn export_snapshot_page(
                     .saturating_add(rows.len() as u64)
                     > request.max_bytes
             {
-                break 'page;
+                full = true;
+                return Ok(false);
             }
             last = next_id;
             bytes += size;
             rows.push(row);
+            Ok(true)
+        })?;
+        if full {
+            break 'page;
+        }
+        if !selected {
+            phase += 1;
+            last.clear();
         }
     }
     Ok(OfflineExportPageResponse {

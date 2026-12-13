@@ -92,7 +92,7 @@ impl Instance {
         } else {
             signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
         };
-        let exports = crate::export_resources::Exports::new(path)?;
+        let exports = crate::export_resources::Exports::new(path, options.require_workspace_lock)?;
         Ok(Self {
             exports,
             conn: signet_core::compartment_cache::CompartmentConnection::new(conn),
@@ -123,7 +123,7 @@ impl Instance {
         use signet_core::maintenance_contract::*;
         request.scope.validate()?;
         if request.max_rows == 0
-            || request.max_rows > MAX_PAGE_ROWS
+            || request.max_rows > MAX_EXPORT_PAGE_ROWS
             || request.max_bytes == 0
             || request.max_bytes > MAX_PAGE_BYTES
         {

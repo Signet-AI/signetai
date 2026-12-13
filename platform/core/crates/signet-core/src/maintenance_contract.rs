@@ -1,6 +1,7 @@
 pub const MAX_MAINTENANCE_ENVELOPE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BUNDLE_RECORDS: usize = 10_000;
 pub const MAX_PAGE_ROWS: u32 = 1_000;
+pub const MAX_EXPORT_PAGE_ROWS: u32 = 10_000;
 pub const MAX_BUDGET_ROWS: u32 = 100_000;
 pub const MAX_BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_PAGE_BYTES: u64 = 1024 * 1024;
@@ -848,6 +849,7 @@ pub struct MaintenanceCaps {
     pub max_envelope_bytes: usize,
     pub max_bundle_records: usize,
     pub max_page_rows: u32,
+    pub max_export_page_rows: u32,
     pub max_budget_rows: u32,
     pub max_budget_bytes: u64,
     pub max_page_bytes: u64,
@@ -866,6 +868,7 @@ pub fn caps() -> MaintenanceCaps {
         max_envelope_bytes: MAX_MAINTENANCE_ENVELOPE_BYTES,
         max_bundle_records: MAX_BUNDLE_RECORDS,
         max_page_rows: MAX_PAGE_ROWS,
+        max_export_page_rows: MAX_EXPORT_PAGE_ROWS,
         max_budget_rows: MAX_BUDGET_ROWS,
         max_budget_bytes: MAX_BUDGET_BYTES,
         max_page_bytes: MAX_PAGE_BYTES,

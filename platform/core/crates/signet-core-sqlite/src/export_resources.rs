@@ -48,6 +48,7 @@ impl Registry {
 
 pub struct Exports {
     path: String,
+    allow_rollback: bool,
     workspace: String,
     secret: String,
     generation: String,
@@ -81,7 +82,7 @@ fn random() -> Result<String> {
 }
 
 impl Exports {
-    pub fn new(path: &str) -> Result<Self> {
+    pub fn new(path: &str, allow_rollback: bool) -> Result<Self> {
         let path = if path == ":memory:" {
             path.to_owned()
         } else {
@@ -95,6 +96,7 @@ impl Exports {
         let workspace = format!("{:x}", Sha256::digest(path.as_bytes()));
         Ok(Self {
             path,
+            allow_rollback,
             workspace,
             secret: random()?,
             generation: random()?.chars().take(32).collect(),
@@ -202,11 +204,12 @@ impl Exports {
             "PRAGMA query_only=ON; PRAGMA busy_timeout=0; PRAGMA temp_store=MEMORY",
         )?;
         let schema_version = conn.with_maintenance_budget(&request.budget, |conn| {
-            if conn
-                .query("PRAGMA journal_mode", Params::None)?
-                .first("journal_mode")
-                .and_then(Value::as_str)
-                != Some("wal")
+            if !self.allow_rollback
+                && conn
+                    .query("PRAGMA journal_mode", Params::None)?
+                    .first("journal_mode")
+                    .and_then(Value::as_str)
+                    != Some("wal")
             {
                 return Err(Error::Invalid(
                     "Export requires WAL snapshot isolation".into(),
@@ -277,9 +280,13 @@ impl Exports {
                 Error::Invalid("Export cursor does not match admitted progress".into())
             })?;
         let page = signet_core::executor::run_pinned_read(&mut resource.conn, |tx| {
-            tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-                signet_core::offline_portable::export_snapshot_page(tx, request)
-            })
+            tx.with_maintenance_budget(
+                &MaintenanceBudget {
+                    max_bytes: request.max_bytes,
+                    ..MaintenanceBudget::default()
+                },
+                |tx| signet_core::offline_portable::export_snapshot_page(tx, request),
+            )
         })?;
         let total = previous.saturating_add(page.rows.len());
         if total > MAX_BUNDLE_RECORDS {

@@ -3,6 +3,7 @@ import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import components from "../../../../platform/core/binding/generated/openapi-components.json";
+import { MAINTENANCE_CAPS } from "@signet/core-binding";
 import type {
 	MaintenanceClient,
 	MaintenancePrincipal,
@@ -107,7 +108,7 @@ export async function collectExportData(
 				scope,
 				snapshotId: snapshot.snapshotId,
 				cursor,
-				maxRows: 1000,
+				maxRows: MAINTENANCE_CAPS.maxExportPageRows,
 				maxBytes: 1048576,
 				includeEmbeddings: options.includeEmbeddings === true,
 			});

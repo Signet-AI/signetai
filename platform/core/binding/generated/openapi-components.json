@@ -946,6 +946,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "maxExportPageRows": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "maxExportSnapshotsPerPrincipal": {
           "format": "uint",
           "minimum": 0,
@@ -991,6 +996,7 @@
         "maxEnvelopeBytes",
         "maxBundleRecords",
         "maxPageRows",
+        "maxExportPageRows",
         "maxBudgetRows",
         "maxBudgetBytes",
         "maxPageBytes",
