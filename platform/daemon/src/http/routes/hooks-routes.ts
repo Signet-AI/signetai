@@ -1263,7 +1263,7 @@ function registerCheckpointExtract(app: Hono): void {
 
 			renewSession(body.sessionKey, agentId);
 
-			const result = await handleCheckpointExtract({ ...body, author: c.get("author") }, workspaceRoots());
+			const result = await handleCheckpointExtract({ ...body, author: c.get("author") }, workspaceRoots(), upload);
 			return c.json(result);
 		} catch (e) {
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
