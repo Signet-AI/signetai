@@ -363,9 +363,15 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 	}
 
 	console.log(deps.signetLogo());
-	console.log(
-		`  Protection: ${report.protectionStatus.state}${report.protectionStatus.state === "available" ? "" : ` (${report.protectionStatus.reason})`}`,
-	);
+	if (
+		report.daemon.running &&
+		report.daemon.workspacePath &&
+		deps.normalizeAgentPath(report.daemon.workspacePath) === basePath
+	) {
+		console.log(
+			`  Protection: ${report.protectionStatus.state}${report.protectionStatus.state === "available" ? "" : ` (${report.protectionStatus.reason})`}`,
+		);
+	}
 
 	if (!report.installed) {
 		console.log(chalk.yellow("  No Signet installation found."));
@@ -784,9 +790,15 @@ export async function showDoctor(
 
 	console.log(deps.signetLogo());
 	console.log(chalk.bold("  Doctor\n"));
-	console.log(
-		`  Protection: ${report.protectionStatus.state}${report.protectionStatus.state === "available" ? "" : ` (${report.protectionStatus.reason})`}`,
-	);
+	if (
+		report.daemon.running &&
+		report.daemon.workspacePath &&
+		deps.normalizeAgentPath(report.daemon.workspacePath) === basePath
+	) {
+		console.log(
+			`  Protection: ${report.protectionStatus.state}${report.protectionStatus.state === "available" ? "" : ` (${report.protectionStatus.reason})`}`,
+		);
+	}
 
 	if (findings.length === 0) {
 		console.log(chalk.green("  ✓ Looks healthy"));

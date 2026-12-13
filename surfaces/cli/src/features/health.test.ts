@@ -271,6 +271,39 @@ describe("protection availability", () => {
 		30000,
 	);
 
+	it.each([
+		{ name: "stopped", running: false, owned: true },
+		{ name: "another workspace", running: true, owned: false },
+		{ name: "this workspace", running: true, owned: true },
+	])("limits protection text to a running daemon for $name", async ({ running, owned }) => {
+		const root = mkdtempSync(join(tmpdir(), "health-protection-text-"));
+		const oldLog = console.log;
+		const lines: string[] = [];
+		try {
+			const deps = depsFor(root);
+			const selectedDeps = {
+				...deps,
+				getDaemonStatus: async () => ({
+					...(await deps.getDaemonStatus()),
+					running,
+					workspacePath: owned ? root : join(root, "other"),
+				}),
+				fetchProtection: async () => ({ enabled: true }),
+			};
+			console.log = (...args: unknown[]) => {
+				lines.push(args.join(" "));
+			};
+			for (const render of [showStatus, showDoctor]) {
+				lines.length = 0;
+				await render({}, selectedDeps);
+				expect(lines.join("\n").includes("Protection:")).toBe(running && owned);
+			}
+		} finally {
+			console.log = oldLog;
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("does not request protection for another workspace", async () => {
 		const root = mkdtempSync(join(tmpdir(), "health-protection-scope-"));
 		try {
