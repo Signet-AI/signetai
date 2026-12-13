@@ -1,4 +1,14 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import {
+	chmodSync,
+	closeSync,
+	existsSync,
+	fsyncSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	writeSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 
 export const WORKSPACE_LAYOUT_V1 = 1 as const;
@@ -210,5 +220,6 @@ export function createFreshWorkspaceV2(
 	])
 		mkdirSync(directory, { recursive: true });
 	mkdirSync(layout.runtime, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
+	chmodSync(layout.runtime, PRIVATE_DIRECTORY_MODE);
 	return { ...layout, layoutFile: file };
 }

@@ -181,6 +181,21 @@ describe("canonical workspace layout resolver", () => {
 		}
 	});
 
+	it.skipIf(process.platform === "win32")(
+		"returns a private runtime directory when a cache override creates it first",
+		() => {
+			const root = mkdtempSync(join(tmpdir(), "layout-runtime-mode-"));
+			const previous = process.umask(0o022);
+			try {
+				const result = createFreshWorkspaceV2(root, { overrides: { cache: "runtime/cache" } });
+				expect(statSync(result.runtime).mode & 0o777).toBe(0o700);
+			} finally {
+				process.umask(previous);
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("does not delete a pre-existing manual inbox entry", () => {
 		const root = mkdtempSync(join(tmpdir(), "layout-existing-inbox-"));
 		try {
