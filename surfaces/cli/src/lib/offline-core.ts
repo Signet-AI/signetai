@@ -1,3 +1,4 @@
+import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
 import {
 	LATEST_SCHEMA_VERSION,
@@ -11,7 +12,7 @@ import {
 	type OfflineCoreHostOptions,
 	type OpenOfflineCoreHost,
 } from "@signet/core-binding";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
@@ -100,10 +101,14 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 		throw new Error("Offline hosts require an explicit local workspace-maintenance principal");
 	const workspace = realpathSync(resolve(options.workspace));
 	const readonly = options.access === "read" || options.access === "repairRead";
-	const database = resolveWorkspaceLayout(workspace).database;
+	const layout = resolveWorkspaceLayout(workspace);
+	const database = layout.database;
 	const releaseHost = await acquireHost(workspace);
+	let startupLock: ReturnType<typeof acquireSingleInstanceLock> = null;
 	let handle: ReturnType<typeof open>;
 	try {
+		startupLock = acquireSingleInstanceLock(join(layout.runtime, "daemon.lock"), { writeMetadata: false });
+		if (!startupLock) throw Object.assign(new Error("Workspace startup lock is owned or unavailable"), { code: "WORKSPACE_LOCK" });
 		handle = open(database, {
 			now: options.now,
 			networkFilesystem: options.networkFilesystem,
@@ -115,6 +120,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 			create: options.access === "write",
 		});
 	} catch (error) {
+		if (startupLock) releaseSingleInstanceLock(startupLock);
 		releaseHost();
 		if (
 			options.online === "refuse" ||
@@ -232,6 +238,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				try {
 					core.close();
 				} finally {
+					if (startupLock) releaseSingleInstanceLock(startupLock);
 					releaseHost();
 				}
 			}

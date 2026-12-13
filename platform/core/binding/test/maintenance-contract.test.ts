@@ -1,6 +1,6 @@
 import { after, afterEach, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { closeSync, copyFileSync, mkdtempSync, openSync, rmSync, symlinkSync, writeSync } from "node:fs";
+import { chmodSync, existsSync, closeSync, copyFileSync, mkdtempSync, openSync, rmSync, symlinkSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -180,7 +180,7 @@ describe("frozen maintenance contract", () => {
 			if (command.op === "integrity.telemetryRepair") {
 				assert.throws(() => handle.call(command.op, payload, mutating ? requestId : undefined), /schema conflict/);
 			} else if (command.op === "offline.exportPage" || command.op === "offline.exportClose") {
-				assert.throws(() => handle.call(command.op, payload), { code: "RESTART_REQUIRED" });
+				assert.throws(() => handle.call(command.op, payload), { code: "INVALID_REQUEST" });
 			} else if (
 				command.op.startsWith("integrity.") ||
 				command.op.startsWith("recovery.") ||
@@ -315,6 +315,26 @@ describe("frozen maintenance contract", () => {
 			/byte limit/,
 		);
 	});
+
+	test("readonly host refuses an absent lock without creating it", () => {
+		const path = workspace();
+		assert.throws(() => host(path, { networkFilesystem: false, now, readonly: true, requireWorkspaceLock: true }), { code: "WORKSPACE_LOCK" });
+		assert.equal(existsSync(`${path}.core.lock`), false);
+	});
+
+	if (process.platform !== "win32" && process.getuid?.() !== 0)
+		test("readonly host admits an existing read-only lock", () => {
+			const path = workspace();
+			open(path, { networkFilesystem: false, now }).close();
+			chmodSync(`${path}.core.lock`, 0o400);
+			try {
+				const reader = host(path, { networkFilesystem: false, now, readonly: true, requireWorkspaceLock: true });
+				assert.equal(reader.epoch, 0);
+				reader.close();
+			} finally {
+				chmodSync(`${path}.core.lock`, 0o600);
+			}
+		});
 
 	test("offline readonly admission holds the canonical lock without an epoch or migration", () => {
 		const path = workspace();

@@ -225,8 +225,8 @@ impl Sqlite {
             lock_path.push(".core.lock");
             let file = OpenOptions::new()
                 .read(true)
-                .write(true)
-                .create(true)
+                .write(!readonly)
+                .create(!readonly)
                 .truncate(false)
                 .open(lock_path)
                 .map_err(|error| Error::WorkspaceLock(error.to_string()))?;

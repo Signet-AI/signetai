@@ -1,3 +1,5 @@
+import { openOfflineCoreHost, offlineCoreOptions } from "./lib/offline-core";
+import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { expect, test } from "bun:test";
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -93,6 +95,30 @@ test("offline CLI opens preserve the native owner lock and staged schema lifecyc
 const principal = { kind: "workspaceMaintenance", operatorId: "test-cli", local: true } as const;
 const now = "2026-12-12T12:00:00.000Z";
 const budget = { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 };
+
+test("offline hosts respect the daemon startup lock before taking the core lock", async () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-startup-lock-"));
+	mkdirSync(join(root, "memory"));
+	const database = join(root, "memory", "memories.db");
+	open(database, { networkFilesystem: false, now }).close();
+	const startup = acquireSingleInstanceLock(join(root, ".daemon", "daemon.lock"));
+	if (!startup) throw new Error("Missing startup lock");
+	try {
+		for (const access of ["read", "currentWrite"] as const) {
+			let admitted: import("@signet/core-binding").OfflineCoreHost | undefined;
+			try {
+				await expect((async () => {
+					admitted = await openOfflineCoreHost(offlineCoreOptions(root, access, "refuse"));
+				})()).rejects.toMatchObject({ code: "WORKSPACE_LOCK" });
+			} finally {
+				await admitted?.close();
+			}
+		}
+	} finally {
+		releaseSingleInstanceLock(startup);
+		rmSync(root, { recursive: true, force: true });
+	}
+});
 
 test("typed inspect is fresh, scoped, and does not migrate or bump the owner", async () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-inspect-"));

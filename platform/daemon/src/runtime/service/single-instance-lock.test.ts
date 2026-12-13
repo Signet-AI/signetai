@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, existsSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "./single-instance-lock";
@@ -19,6 +19,22 @@ function waitForExit(child: ChildProcess): Promise<void> {
 }
 
 describe("single-instance daemon lock", () => {
+	it("admits a maintenance guard without rewriting read-only daemon metadata", () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-maintenance-guard-"));
+		const path = join(dir, "daemon.lock");
+		const metadata = "1\n0\nsignet-kernel-lock-v1\n";
+		writeFileSync(path, metadata);
+		chmodSync(path, 0o400);
+		try {
+			const lock = acquireSingleInstanceLock(path, { writeMetadata: false });
+			expect(lock).not.toBeNull();
+			if (lock) releaseSingleInstanceLock(lock);
+			expect(readFileSync(path, "utf8")).toBe(metadata);
+		} finally {
+			chmodSync(path, 0o600);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 	it("prevents concurrent starts from both holding the lock", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-single-instance-"));
 		const path = join(dir, "daemon.lock");
