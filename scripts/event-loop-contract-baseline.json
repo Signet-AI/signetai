@@ -3281,9 +3281,9 @@
     },
     {
       "path": "runtime/service/single-instance-lock.ts",
-      "line": 225,
+      "line": 227,
       "api": "mkdirSync",
-      "source": "mkdirSync(dirname(path), { recursive: true });",
+      "source": "if (options.create !== false) mkdirSync(dirname(path), { recursive: true });",
       "category": "hot-path"
     },
     {
