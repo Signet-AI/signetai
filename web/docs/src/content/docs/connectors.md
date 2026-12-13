@@ -1,536 +1,210 @@
 ---
 title: "Connectors"
-description: "Platform-specific connector framework."
+description: "Reference for the document-source connector framework: providers, status, sync, cursor, and errors."
 ---
 
-Connectors are the daemon’s API-level framework for synchronizing provider resources into the document pipeline. They are distinct from the Dashboard **Sources** workflow: use [Sources](/sources/) to connect an Obsidian vault, GitHub repository, or Discord guild from the current Dashboard, or to import files as durable source-backed artifacts.
+Document-source connectors sync files from a provider into the [document pipeline](/documents/). A connector is a stored configuration plus a sync runtime. You create and drive connectors through the HTTP API; nothing runs on a schedule.
 
-This page covers document-source connectors. If you want to install a harness
-adapter on another machine and point it at a remote Signet daemon, see
-[Remote Harness Connectors](/remote-connectors/).
+Connectors are separate from the Dashboard **Sources** workflow. Use [Sources](/sources/) to connect an Obsidian vault, GitHub repository, Notion workspace, or Discord server, or to import files. To install a harness adapter that talks to a remote Signet daemon, see [Remote Harness Connectors](/remote-connectors/).
 
-The connector framework lives in `platform/daemon/src/sources/providers/filesystem/`.
-Type definitions are in `platform/core/src/connector-types.ts`.
+Request and response details for each route are in [Runtime extensions API: Connectors](/api/runtime-extensions/#connectors).
 
+## Providers
 
-## Overview
+The provider names are defined by `CONNECTOR_PROVIDERS` in `@signet/core`.
 
-When a connector is registered, the daemon persists a row in the
-`connectors` SQLite table and assigns it a UUID. From that point on,
-sync operations can be triggered on demand. Each sync walk produces
-`documents` rows, which are picked up by the document ingest pipeline
-for chunking, embedding, and indexing into memory.
+| Provider | Status |
+| --- | --- |
+| `filesystem` | Implemented. Syncs files from a local directory. |
+| `github-docs` | Can be registered. Sync returns `501` with `Provider github-docs not yet supported`. |
+| `gdrive` | Can be registered. Sync returns `501` with `Provider gdrive not yet supported`. |
 
-Connectors do not run on a schedule by default. You trigger syncs
-explicitly via the API, or wire them into your own automation.
+Registering any other provider name returns `400`.
 
-The document pipeline stages after ingest: `queued` → `extracting` →
-`chunking` → `embedding` → `indexing` → `done`. Failures land at
-`failed` with an error field on the document row.
+A filesystem connector registered through `POST /api/connectors` fails to sync once its directory contains a matching file. The sync ends in `error` instead of writing documents (BUGREF-R3-1).
 
+## Connector record
 
-## Connector Status States
+`GET /api/connectors` and `GET /api/connectors/:id` return connector records with these fields:
 
-Every connector has a `status` field that tracks its current state.
-The possible values (from `CONNECTOR_STATUSES` in
-`platform/core/src/connector-types.ts`):
+| Field | Description |
+| --- | --- |
+| `id` | Connector ID, a UUID assigned at registration. |
+| `provider` | Provider name. |
+| `display_name` | `displayName` from registration, or the provider name if none was given. |
+| `config_json` | The stored configuration as a JSON string, including `settings`. |
+| `cursor_json` | The last sync cursor as a JSON string, or `null` before the first successful sync. |
+| `status` | `idle`, `syncing`, or `error`. |
+| `last_sync_at` | `lastSyncAt` from the last successful sync, or `null`. |
+| `last_error` | Error message from the last failed sync, or `null`. |
+| `created_at`, `updated_at` | ISO timestamps. |
 
-| Status | Description |
-|--------|-------------|
-| `idle` | Default state. The connector is registered and ready to sync. |
-| `syncing` | A sync operation is in progress. |
-| `error` | The last sync threw an unhandled exception. Check `last_error`. |
+The list is ordered newest first and returned as `{ connectors, count }`.
 
-Status transitions:
+## Status
 
-```
-idle → syncing → idle       (successful sync)
-idle → syncing → error      (sync threw an exception)
-error → syncing → idle      (next sync succeeds)
-```
+| Status | Meaning |
+| --- | --- |
+| `idle` | Registered and not syncing. New connectors start here. A successful sync returns here. |
+| `syncing` | A sync is running. |
+| `error` | The last sync failed. `last_error` holds the message. |
 
-The `status` field is updated via `updateConnectorStatus()` in
-`platform/daemon/src/sources/providers/filesystem/connector-registry.ts`.
-
-
-## Connector Lifecycle
-
-**Register.** POST a provider type and settings to create a new
-connector. The daemon validates the provider name and stores a config
-row. The connector starts in `idle` status.
-
-**Sync (incremental).** POST to `/:id/sync` to process only resources
-that have changed since the last successful sync. The stored
-`sync_cursor` (a JSON blob with `lastSyncAt`) determines the cutoff.
-This is the normal sync path — fast, low I/O.
-
-**Sync (full).** POST to `/:id/sync/full?confirm=true` to reprocess
-every matching resource regardless of the cursor. Requires the
-`?confirm=true` query parameter as a guard against accidental
-re-ingestion. Use this when you want to force re-embedding of existing
-content.
-
-**Replay.** Force-reprocess a single named resource without touching
-the cursor or other documents. Useful for debugging a specific file.
-(WIP — the `replay()` method exists on `ConnectorRuntime` but is not
-yet exposed via an HTTP endpoint.)
-
-**Health.** GET `/:id/health` returns current status, last sync
-timestamp, any last error, and a live document count sourced from the
-`documents` table.
-
-**Unregister.** DELETE `/:id` removes the connector row. Pass
-`?cascade=true` to also delete associated document rows.
-
-
-## API Endpoints
-
-All write endpoints (`POST`, `DELETE`) require the `admin` permission.
-`GET` endpoints are publicly accessible on the local daemon.
-
-### List connectors
-
-```
-GET /api/connectors
+```text
+idle    → syncing → idle     (sync succeeded)
+idle    → syncing → error    (sync failed)
+error   → syncing → idle     (next sync succeeded)
 ```
 
-Response:
+Starting a sync sets `status` to `syncing` and clears `last_error`. A successful sync writes the new cursor, then sets `idle`. A failed sync sets `error` and `last_error` and leaves the cursor unchanged.
 
-```json
-{
-  "connectors": [
-    {
-      "id": "b3a2...",
-      "provider": "filesystem",
-      "display_name": "My Docs",
-      "status": "idle",
-      "last_sync_at": "2026-02-20T14:00:00.000Z",
-      "last_error": null,
-      "cursor_json": "{\"lastSyncAt\":\"2026-02-20T14:00:00.000Z\"}",
-      "created_at": "2026-02-01T10:00:00.000Z",
-      "updated_at": "2026-02-20T14:00:01.000Z"
-    }
-  ],
-  "count": 1
-}
-```
+The daemon does not reset `syncing` at startup. If the daemon stops during a sync, the connector stays `syncing` and every later sync request answers `Already syncing` (BUGREF-R3-5).
 
-### Register a connector
+## Operations
 
-```
-POST /api/connectors
-Content-Type: application/json
-```
+Write routes (`POST` and `DELETE`) require the `admin` permission.
 
-Request body:
+| Operation | Route | Behavior |
+| --- | --- | --- |
+| Register | `POST /api/connectors` | Body `{ provider, displayName?, settings? }`. Stores the connector as `idle` and returns `201` with `{ id }`. `settings` is stored as given; registration does not validate it or check that the path exists. |
+| Incremental sync | `POST /api/connectors/:id/sync` | Starts a sync in the background and returns `{ status: "syncing" }`. |
+| Full sync | `POST /api/connectors/:id/sync/full?confirm=true` | Starts a full sync in the background. Without `confirm=true` it returns `400`. |
+| Sync all | `POST /api/connectors/resync` | Starts an incremental sync for every connector. Returns `{ status: "ok", total, started, alreadySyncing, unsupported, failed }`. |
+| Health | `GET /api/connectors/:id/health` | Returns `{ id, status, lastSyncAt, lastError, documentCount }`. |
+| Delete | `DELETE /api/connectors/:id` | Removes the connector. With `?cascade=true` it first marks its documents deleted. Returns `{ deleted: true }`. |
 
-```json
-{
-  "provider": "filesystem",
-  "displayName": "My Docs",
-  "settings": {
-    "rootPath": "/home/user/docs",
-    "patterns": ["**/*.md", "**/*.txt"],
-    "maxFileSize": 1048576
-  }
-}
-```
+For both sync routes:
 
-`provider` must be one of: `filesystem`, `github-docs`, `gdrive`.
-`settings` is passed through to the connector implementation as-is.
+- If the connector is already `syncing`, the route returns `200` with `{ status: "syncing", message: "Already syncing" }` and starts nothing.
+- An unknown connector ID returns `404`, as does a connector whose stored configuration cannot be read.
+- A provider other than `filesystem` returns `501`.
+- The response does not include a sync result. Poll the health route or the connector record until `status` leaves `syncing`.
 
-Response (`201 Created`):
+`documentCount` counts document rows whose `source_url` starts with the connector's `settings.rootPath`, in any status. It is `0` if `rootPath` is not set. The match is a plain prefix, so it also counts documents under a sibling path such as `/notes-archive` for a root of `/notes` (BUGREF-R3-4).
 
-```json
-{ "id": "b3a2c4d5-..." }
-```
+## Filesystem connector
 
-### Get connector details
+### Settings
 
-```
-GET /api/connectors/:id
-```
+| Setting | Type | Default | Description |
+| --- | --- | --- | --- |
+| `rootPath` | string | none | Directory to scan. |
+| `agentId` | string | none | Agent that owns the synced documents. Must be an existing agent that is not archived. Without it, a sync that finds files fails with `connector_agent_required`; with an unknown or archived agent it fails with `connector_agent_not_found`. |
+| `patterns` | string[] | `["**/*.md", "**/*.txt"]` | Glob patterns matched against paths relative to `rootPath`. |
+| `ignorePatterns` | string[] | `[".git", "node_modules", ".DS_Store"]` | Entries to skip. An entry matches a file or directory name, a relative path, or any path under it. |
+| `maxFileSize` | number | `1048576` (1 MiB) | Files larger than this many bytes are not read. |
 
-Returns the full `ConnectorRow` object.
-
-### Trigger incremental sync
-
-```
-POST /api/connectors/:id/sync
-```
-
-Returns immediately. The sync runs in the background.
-
-Response:
-
-```json
-{ "status": "syncing" }
-```
-
-If the connector is already syncing, returns `200` with the same body
-rather than starting a duplicate run.
-
-### Trigger full resync
-
-```
-POST /api/connectors/:id/sync/full?confirm=true
-```
-
-The `?confirm=true` parameter is required. Without it the endpoint
-returns `400`. The sync runs in the background; poll the health
-endpoint to track completion.
-
-### Connector health
-
-```
-GET /api/connectors/:id/health
-```
-
-Response:
-
-```json
-{
-  "id": "b3a2...",
-  "status": "idle",
-  "lastSyncAt": "2026-02-20T14:00:00.000Z",
-  "lastError": null,
-  "documentCount": 42
-}
-```
-
-`documentCount` is a live count of documents whose `source_url` begins
-with the connector's `rootPath`. It reflects the current state of the
-database, not the last sync result.
-
-### Delete a connector
-
-```
-DELETE /api/connectors/:id
-DELETE /api/connectors/:id?cascade=true
-```
-
-Without `cascade`, only the connector row is removed. With
-`cascade=true`, associated document rows are also deleted.
-
-Response:
-
-```json
-{ "deleted": true }
-```
-
-
-## Filesystem Connector
-
-The filesystem connector is the only built-in provider. It walks a
-local directory tree using glob patterns and ingests matching files as
-documents.
-
-### Configuration
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `rootPath` | string | required | Absolute path to scan |
-| `patterns` | string[] | `["**/*.md", "**/*.txt"]` | Glob patterns to match |
-| `ignorePatterns` | string[] | `[".git", "node_modules", ".DS_Store"]` | Paths to exclude |
-| `maxFileSize` | number | `1048576` (1 MB) | Files larger than this are skipped |
-
-Example registration:
+A `rootPath` that is not a string is treated as not set. Other settings with the wrong type, and a `maxFileSize` that is not a positive number, fall back to their defaults. A `patterns` or `ignorePatterns` value that is not an array of strings is replaced with the default, not merged with it.
 
 ```bash
-curl -s -X POST http://localhost:3850/api/connectors \
+curl -s -X POST http://127.0.0.1:3850/api/connectors \
   -H "Content-Type: application/json" \
   -d '{
     "provider": "filesystem",
-    "displayName": "Obsidian Vault",
+    "displayName": "Notes",
     "settings": {
-      "rootPath": "/home/user/obsidian-vault",
-      "patterns": ["**/*.md"],
-      "maxFileSize": 524288
+      "rootPath": "/home/user/notes",
+      "agentId": "<agent-id>",
+      "patterns": ["**/*.md"]
     }
   }'
 ```
 
-### How it works
+### File discovery
 
-**authorize** checks that `rootPath` exists and is readable. If the
-path is missing or permission is denied, registration still succeeds
-but the first sync will fail with the error captured on the connector
-row.
+- Globs support `*` (within one path segment), `**` (across segments), and `?`. Matching is case-insensitive.
+- Files and directories whose names start with `.` are skipped unless a pattern has a segment that starts with `.`.
+- Symbolic links are skipped.
+- A sync fails if one directory holds more than 1,000 files or if more than 50,000 files match in total.
+- If `rootPath` does not exist or cannot be read, the sync finds no files and still ends `idle` with no error. If `rootPath` is not set, the daemon scans its own working directory (BUGREF-R3-2).
 
-**listResources** runs the glob patterns against `rootPath` and returns
-a flat list of matching files. Each resource has an `id` (relative
-path), a `name` (basename), and an `updatedAt` (file mtime). The
-listing is not paginated — all matching files are returned at once.
+### Documents
 
-**syncIncremental** filters the discovered files to those whose mtime
-is newer than `cursor.lastSyncAt`. Only changed files are processed.
-This makes routine syncs fast even over large directory trees.
+Each matching file becomes one document row, keyed by its absolute path (`source_url`), the connector, and the agent:
 
-**syncFull** processes every matching file unconditionally, setting
-`forceUpdate: true`. Existing document rows are reset to `queued` and
-re-enqueued for the ingest pipeline.
+| Document field | Value |
+| --- | --- |
+| `source_url` | Absolute file path. |
+| `title` | File name. |
+| `source_type` | `file` |
+| `content_type` | `text/plain` |
+| `connector_id` | The connector's ID. |
+| `agent_id` | `settings.agentId`. |
 
-**replay** reprocesses a single file identified by its relative path
-(as returned by `listResources`). Useful for manually re-ingesting a
-specific document without touching anything else.
+The file is read as UTF-8. A new or changed document is set to `queued` with its chunk and memory counts reset, and a `document_ingest` job is queued. The ingest stages after that are described in [Documents: Lifecycle](/documents/#lifecycle).
 
-For each file processed, the connector either inserts a new `documents`
-row or updates the existing one (matched by `source_url`, which is the
-absolute file path). After writing, it enqueues a `document_ingest`
-job. The ingest pipeline handles chunking, embedding, and indexing
-from that point on.
+A sync does not remove documents for files that were deleted or renamed; `documentsRemoved` is always `0`.
 
-Files that cannot be read, or that exceed `maxFileSize`, produce a
-`SyncError` entry in the sync result rather than halting the run.
+## Incremental sync and cursor
 
-
-## Cursor-Based Incremental Sync
-
-After each successful sync, the connector's `cursor_json` column is
-updated with a new `SyncCursor`:
+The cursor has this shape (`SyncCursor` in `@signet/core`):
 
 ```typescript
 interface SyncCursor {
-  lastSyncAt: string;    // ISO timestamp
-  checkpoint?: string;   // optional opaque continuation token
-  version?: number;      // optional schema version
+  readonly lastSyncAt: string; // ISO timestamp
+  readonly checkpoint?: string;
+  readonly version?: number;
 }
 ```
 
-For the filesystem connector, only `lastSyncAt` is used. The
-incremental sync compares each file's mtime against this value and
-skips anything older. A full sync ignores the cursor entirely but still
-writes a fresh `lastSyncAt` when it completes.
+The filesystem connector uses only `lastSyncAt`.
 
-The cursor is stored as JSON in the `connectors` table and updated
-atomically alongside the connector's `last_sync_at` timestamp in a
-single write transaction (via `updateCursor()` in `registry.ts`).
+- **Incremental sync** processes files whose modification time is later than `lastSyncAt`. An existing document is updated only if the file's modification time is later than the document's `updated_at`. With no cursor, or a cursor without a string `lastSyncAt`, the cutoff is `1970-01-01T00:00:00.000Z`, so every file is processed.
+- **Full sync** ignores the cursor and rewrites every matching file's document, re-queuing it for ingest even when the file is unchanged.
 
-On first sync (no cursor present), `lastSyncAt` defaults to the Unix
-epoch (`1970-01-01T00:00:00.000Z`), which causes all files to be
-treated as new.
+Both sync types end by storing a new cursor whose `lastSyncAt` is the time the sync finished, and setting `last_sync_at` to the same value. A file changed while a sync is running can be skipped by the next incremental sync (BUGREF-R3-3). Run a full sync to pick up such files.
 
+## Error handling
 
-## Error Handling
+A sync either completes or fails as a whole:
 
-Sync errors are non-fatal by design. If a single file fails to read,
-the error is captured in the `SyncResult.errors` array and the sync
-continues with remaining files. The connector's `status` field stays
-`"syncing"` until the entire run completes, then transitions to either
-`"idle"` (success) or `"error"` (if the sync itself throws).
+- **Per-file errors** do not stop the sync. A file that cannot be read, exceeds `maxFileSize`, or changes size while it is read is skipped. The connector records a `SyncError` (`{ resourceId, message, retryable }`, with `resourceId` set to the relative path), but the error list is not stored or returned by any route; the daemon log records only the error count. `last_error` stays `null`.
+- **Sync failures** stop the sync and set `status` to `error` with the message in `last_error`. Causes include a missing or invalid `agentId`, the directory budgets above, and database write failures. Documents written before the failure keep their new content, and the cursor is not advanced.
 
-A per-resource `SyncError` has this shape:
+Check `status` and `lastError` on the health route after each sync, and the daemon log for detail: sync completion and failure are logged under the `connectors` category, file counts under `pipeline`.
 
-```typescript
-interface SyncError {
-  resourceId: string;  // relative path or resource identifier
-  message: string;     // human-readable reason
-  retryable: boolean;  // whether replaying would likely succeed
-}
-```
+## Deleting a connector
 
-The `last_error` column on the connector row captures the message from
-any unhandled exception that aborts a sync run. Per-resource errors
-within a sync are surfaced in the sync result response but do not set
-`last_error`.
+`DELETE /api/connectors/:id` deletes the connector row. Without `cascade`, its documents and their memories are left in place.
 
-Polling `GET /api/connectors/:id/health` after triggering a sync is
-the intended way to check completion and surface errors.
+With `?cascade=true`, every document whose `source_url` starts with the connector's `rootPath` is set to status `deleted` with error `Connector removed` before the connector is removed. The match is the same plain prefix as `documentCount`, so it can also mark documents under a sibling path or from another source as deleted (BUGREF-R3-4). Cascade does nothing for a connector without `rootPath`.
 
+## Building custom connectors
 
-## Building Custom Connectors
-
-To add a new provider, implement the `ConnectorRuntime` interface from
-`@signet/core`. This section walks through the full process.
-
-### Step 1: Implement ConnectorRuntime
-
-Create a new file in `platform/daemon/src/sources/providers/filesystem/`:
+This section is for contributors adding a provider to the daemon. A provider runtime implements `ConnectorRuntime` from `platform/core/src/connector-types.ts` (exported from `@signet/core`):
 
 ```typescript
-import type {
-  ConnectorRuntime,
-  ConnectorConfig,
-  ConnectorResource,
-  SyncCursor,
-  SyncResult,
-  SyncError,
-} from "@signet/core";
-
-class MyConnector implements ConnectorRuntime {
+interface ConnectorRuntime {
   readonly id: string;
-  readonly provider = "my-provider" as const;
-
-  private readonly settings: MySettings;
-
-  constructor(config: ConnectorConfig) {
-    this.id = config.id;
-    // Parse and validate config.settings
-    this.settings = parseMySettings(config.settings);
-  }
-
-  async authorize(): Promise<{ readonly ok: boolean; readonly error?: string }> {
-    // Validate credentials, connectivity, or access permissions.
-    // Return { ok: false, error: "reason" } if authorization fails.
-    // Registration still succeeds even if authorize() fails — the
-    // error surfaces on the first sync attempt.
-    return { ok: true };
-  }
-
-  async listResources(cursor?: string): Promise<{
-    readonly resources: readonly ConnectorResource[];
+  readonly provider: ConnectorProvider;
+  authorize(): Promise<{ readonly ok: boolean; readonly error?: string }>;
+  listResources(cursor?: string): Promise<{
+    readonly resources: readonly ConnectorResource[]; // { id, name, updatedAt }
     readonly nextCursor?: string;
-  }> {
-    // Return a list of resources available for syncing.
-    // Each resource needs: id (unique string), name, updatedAt (ISO).
-    // Use cursor/nextCursor for paginated listings if needed.
-    return { resources: [] };
-  }
+  }>;
+  syncIncremental(cursor: SyncCursor): Promise<SyncResult>;
+  syncFull(): Promise<SyncResult>;
+  replay(resourceId: string): Promise<SyncResult>;
+}
 
-  async syncIncremental(cursor: SyncCursor): Promise<SyncResult> {
-    // Fetch and process only resources changed since cursor.lastSyncAt.
-    // For each resource:
-    //   - Insert or update a documents row
-    //   - Enqueue a document_ingest job
-    //   - Track added/updated counts
-    //   - Capture per-resource errors in the errors array
-    return {
-      documentsAdded: 0,
-      documentsUpdated: 0,
-      documentsRemoved: 0,
-      errors: [],
-      cursor: { lastSyncAt: new Date().toISOString() },
-    };
-  }
-
-  async syncFull(): Promise<SyncResult> {
-    // Fetch and process ALL resources regardless of cursor.
-    // Same logic as syncIncremental but with forceUpdate: true.
-    return {
-      documentsAdded: 0,
-      documentsUpdated: 0,
-      documentsRemoved: 0,
-      errors: [],
-      cursor: { lastSyncAt: new Date().toISOString() },
-    };
-  }
-
-  async replay(resourceId: string): Promise<SyncResult> {
-    // Reprocess a single resource by its id.
-    // Does not update the cursor.
-    return {
-      documentsAdded: 0,
-      documentsUpdated: 0,
-      documentsRemoved: 0,
-      errors: [],
-      cursor: { lastSyncAt: new Date().toISOString() },
-    };
-  }
+interface SyncResult {
+  readonly documentsAdded: number;
+  readonly documentsUpdated: number;
+  readonly documentsRemoved: number;
+  readonly errors: readonly SyncError[];
+  readonly cursor: SyncCursor;
 }
 ```
 
-### Step 2: Add the provider to the type system
+The daemon calls only `syncIncremental` and `syncFull`. It never calls `authorize`, `listResources`, or `replay`, and no route exposes them. The filesystem implementation is `platform/daemon/src/sources/providers/filesystem/connector.ts`.
 
-In `platform/core/src/connector-types.ts`, add your provider string to
-the `CONNECTOR_PROVIDERS` tuple:
+To add a provider:
 
-```typescript
-export const CONNECTOR_PROVIDERS = [
-  "filesystem",
-  "github-docs",
-  "gdrive",
-  "my-provider",  // ← add here
-] as const;
-```
+1. Add the provider name to `CONNECTOR_PROVIDERS` in `platform/core/src/connector-types.ts`. Sync uses this list to validate stored configurations.
+2. Add the name to the provider check in the `POST /api/connectors` handler in `platform/daemon/src/http/routes/connectors-routes.ts`. Registration uses its own hard-coded list, not `CONNECTOR_PROVIDERS`. The SDK's `createConnector` has the same list as a type in `libs/sdk/src/client-p2.ts`.
+3. Implement `ConnectorRuntime` with a factory that takes `(config: ConnectorConfig, accessor: DbAccessor)`, like `createFilesystemConnector`.
+4. In `startConnectorSync` in `connectors-routes.ts`, dispatch to your factory. Today any provider other than `filesystem` returns the `unsupported` outcome (`501`).
+5. Write document rows through the database owner and queue ingest with `enqueueDocumentIngestJob(accessor, documentId)` from `platform/daemon/src/workers/document.ts`. The filesystem helper, `dbOwnerFilesystemDocument` in `platform/daemon/src/db/owner/runtime.ts`, writes `source_type: "file"` and `content_type: "text/plain"` and requires `settings.agentId`; another provider needs its own write path.
+6. Return per-resource failures in `SyncResult.errors` and throw only to fail the whole sync. Return the new cursor in `SyncResult.cursor`; the route stores it with `updateCursor` and manages `status` and `last_error` with `updateConnectorStatus`, both in `platform/daemon/src/sources/providers/filesystem/connector-registry.ts`.
+7. The health route's `documentCount` and cascade delete both read `settings.rootPath`. A provider without a root path needs its own handling there.
 
-This ensures the API validates the provider name at registration time.
-
-### Step 3: Wire the factory into the daemon
-
-In `platform/daemon/src/daemon.ts`, find where `createFilesystemConnector`
-is called in the sync route handlers. Add a branch for your provider:
-
-```typescript
-function createConnectorRuntime(
-  config: ConnectorConfig,
-  accessor: DbAccessor,
-): ConnectorRuntime {
-  switch (config.provider) {
-    case "filesystem":
-      return createFilesystemConnector(config, accessor);
-    case "my-provider":
-      return createMyConnector(config, accessor);
-    default:
-      throw new Error(`Unknown provider: ${config.provider}`);
-  }
-}
-```
-
-### Step 4: Export a factory function
-
-```typescript
-export function createMyConnector(
-  config: ConnectorConfig,
-  accessor: DbAccessor,
-): ConnectorRuntime {
-  return new MyConnector(config);
-}
-```
-
-### Key implementation notes
-
-- **Document rows:** Each synced resource should map to a `documents`
-  table row with a unique `source_url`. Use the existing
-  `insertDocument()` / `updateDocument()` helpers from `sources/providers/filesystem/connector.ts`
-  as a reference, or write your own using `DbAccessor`.
-
-- **Ingest pipeline:** After inserting or updating a document row, call
-  `enqueueDocumentIngestJob(accessor, docId)` to kick off chunking and
-  embedding.
-
-- **Error resilience:** Individual resource failures should be captured
-  in the `SyncResult.errors` array, not thrown. Only throw for
-  unrecoverable errors that should abort the entire sync.
-
-- **Cursor management:** The daemon handles cursor persistence — your
-  connector just returns the new cursor in the `SyncResult`. The
-  `updateCursor()` function in `registry.ts` writes it atomically.
-
-- **Status updates:** The daemon's sync route handlers call
-  `updateConnectorStatus()` before and after your sync methods. You
-  don't need to manage status yourself.
-
-
-## Health Lifecycle
-
-Connector health is tracked through the `status`, `last_sync_at`, and
-`last_error` fields on the connector row.
-
-The daemon manages these fields around sync operations:
-
-1. **Before sync:** Status is set to `"syncing"`, `last_error` is cleared
-2. **After successful sync:** Status returns to `"idle"`, cursor is updated
-3. **After failed sync:** Status is set to `"error"`, `last_error` captures
-   the exception message
-
-The health endpoint (`GET /api/connectors/:id/health`) returns a
-snapshot of these fields plus a live `documentCount` computed from the
-`documents` table.
-
-Health data is useful for monitoring dashboards or automation that
-triggers syncs and needs to know when they complete.
-
-
-## Registered Providers
-
-The `CONNECTOR_PROVIDERS` tuple in `platform/core/src/connector-types.ts`
-defines the valid provider names:
-
-| Provider | Status | Description |
-|----------|--------|-------------|
-| `filesystem` | Implemented | Local directory tree ingestion |
-| `github-docs` | Placeholder | GitHub repository documentation (not yet implemented) |
-| `gdrive` | Placeholder | Google Drive documents (not yet implemented) |
-
-The register endpoint returns `400` if the `provider` field doesn't
-match a value in this tuple.
+Related: [Documents](/documents/), [Sources](/sources/), [Runtime extensions API](/api/runtime-extensions/#connectors).

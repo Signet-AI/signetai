@@ -1,9 +1,9 @@
 ---
 title: "Daemon"
-description: "Operate the Signet daemon: lifecycle, network binding, health, logs, and runtime boundaries."
+description: "Operate the Signet daemon: lifecycle, network binding, health, logs, and runtime selection."
 ---
 
-The Signet daemon owns the HTTP API, dashboard, workspace database, background workers, diagnostics, telemetry, and harness-facing services. Its default local address is `http://127.0.0.1:3850`.
+The Signet daemon serves the HTTP API, the dashboard, and MCP, owns the workspace database, and runs the background workers. One daemon serves one workspace. Its default local address is `http://127.0.0.1:3850`.
 
 ## Lifecycle
 
@@ -11,99 +11,119 @@ The Signet daemon owns the HTTP API, dashboard, workspace database, background w
 signet daemon start
 signet daemon stop
 signet daemon restart
-signet daemon status --json
+signet daemon status
+signet daemon pause
+signet daemon resume
 signet daemon logs
 ```
 
-Top-level `signet start`, `signet stop`, `signet restart`, and `signet logs` remain aliases. Prefer the `signet daemon` form in automation and operator runbooks.
+`signet start`, `stop`, `restart`, `pause`, `resume`, and `logs` are top-level aliases that take the same options. Options for each command are in [Daemon commands](/cli/operations/#daemon-commands).
 
-A successful process start is not readiness. Verify both process state and readiness after a restart:
+- `start` does nothing if a daemon is already running for the workspace, unless you ask for a different runtime. It reports success only after the daemon answers `/health/live` and then `/health/ready` reports `ready`. It fails if the daemon process exits or reports no startup progress for too long, and prints the last lines of the startup log.
+- `start` refuses a workspace whose status is `missing` or `incomplete`; see [Workspace state](#workspace-state).
+- `stop` stops every daemon process it can attribute to the workspace and removes the PID file. On macOS it also unloads the launchd job so that launchd does not start the daemon again.
+- `pause` and `resume` stop and restart the extraction workers without stopping the daemon.
+
+## Health and readiness
+
+| Endpoint | Status codes | Meaning |
+| --- | --- | --- |
+| `GET /health/live` | `200` | The process is up and answering. `status` is `healthy` or `shutting_down`. |
+| `GET /health/ready` | `200` or `503` | `status` is `ready` (`200`) or `not_ready` (`503`). `reasons` lists what is not ready: a missing or incomplete workspace, the database or migrations, database integrity, queue backlog, embedding or inference checks, or shutdown. |
+| `GET /health` | `200` | Full health report. `status` is `healthy`, `degraded`, `migrating`, or `shutting_down`; a degraded daemon still returns `200`. It also reports `version`, `runtime`, `port`, `agentsDir`, `binding`, and `workspace`. |
+
+While the database is starting, before the full API is mounted, these probes answer with `status` set to `starting`, `migrating`, `failed`, or `shutting_down`. `/health/live` and `/api/status` return `200`; `/health` and `/health/ready` return `503`. Other routes are not served until startup finishes.
+
+A daemon that answers `/health/live` can still be not ready. After a restart, check readiness:
 
 ```bash
-signet daemon status --json
-curl -fsS http://127.0.0.1:3850/health/live
 curl -fsS http://127.0.0.1:3850/health/ready
 ```
 
-`/health/live` is a cheap process liveness probe. `/health/ready` includes readiness gates and can return a non-success response while the daemon is still starting or a required subsystem is unavailable.
+Response fields are in [Health and status API](/api/health-status/).
 
 ## Network binding
 
-The daemon listens on port `3850`. A daemon you run directly reads `SIGNET_PORT`, but `signet daemon start` always starts it on `3850` ([#2370](https://github.com/Signet-AI/signetai/issues/2370)). `SIGNET_BIND` controls the listening interface. `SIGNET_HOST` is the daemon's local-call host. `SIGNET_PATH` selects the workspace for the process.
+The daemon listens on port `3850`. A daemon you run directly reads `SIGNET_PORT`, but `signet daemon start` always starts it on `3850` ([#2370](https://github.com/Signet-AI/signetai/issues/2370)). `SIGNET_BIND` sets the listen address. `SIGNET_HOST` is the host the daemon and CLI use for local calls. `SIGNET_PATH` selects the workspace. Defaults and precedence for these variables are in [Network and client connection](/configuration/environment/#network-and-client-connection).
 
-The default network mode is loopback-only. For a trusted tailnet or private LAN, configure the workspace and restart:
+`network.mode` in `agent.yaml` is `localhost` (the default) or `tailscale`. Any other value rejects the file. `localhost` listens on `127.0.0.1` only.
+
+A non-loopback bind, from `network.mode: tailscale` or from `SIGNET_BIND`, takes effect only with `auth.mode: team`. In `local` and `hybrid` modes the daemon refuses it, listens on `127.0.0.1`, and logs a warning. When `auth.mode` changes while the daemon runs, the daemon closes the listeners the new mode does not allow.
 
 ```yaml
 network:
   mode: tailscale
+auth:
+  mode: team
 ```
+
+`network.mode` is read at startup. Restart after changing it, then check the `binding` field of `GET /health`. `binding.addresses` lists the addresses actually bound, `binding.unbound` lists any that could not be bound, and `binding.status` is `loopback`, `tailnet`, `open`, `unavailable`, or `refused`.
 
 ```bash
 signet daemon restart
-signet daemon status --json
+curl -fsS http://127.0.0.1:3850/health
 ```
 
-A deployment manager running `auth.mode: team` can override the bind address explicitly. In `local` and `hybrid` modes a non-loopback bind is refused and the daemon stays on `127.0.0.1`:
-
-```bash
-SIGNET_BIND=0.0.0.0 signet daemon start
-```
-
-An exposed interface is not an authentication setting. Use `auth.mode: team` for an untrusted or Internet-facing deployment. `hybrid` is convenient for a trusted workstation, but is not a public reverse-proxy security boundary. See [Authentication](/auth/) and [Self-Hosting](/self-hosting/).
+A listen address is not an authentication setting. Use `auth.mode: team` for any daemon reachable from other machines; `hybrid` is not a boundary for a public reverse proxy. See [Tailscale serve and network binding](/auth/#tailscale-serve-and-network-binding), [Authentication](/auth/), and [Self-Hosting](/self-hosting/).
 
 ## Daemon runtime selection
 
-The compiled daemon is the default. Select the production Bun JavaScript bundle
-for profiling with the CLI or environment:
+The daemon runs as a compiled executable (`compiled`, the default) or as the production JavaScript bundle under Bun (`bun-js`). Select it with `--runtime` or `SIGNET_DAEMON_RUNTIME`:
 
 ```bash
 signet daemon restart --runtime bun-js
 SIGNET_DAEMON_RUNTIME=compiled signet daemon restart
 ```
 
-The only supported runtime values are `compiled` and `bun-js`. An invalid value
-fails before the daemon acquires its workspace lock. `bun-js` requires the
-staged production bundle, all worker bundles, dashboard and skills assets, and
-its external runtime dependencies; it never falls back to TypeScript source or
-the compiled executable. The selected runtime is returned by `/health`,
-`/api/status`, and `/api/pipeline/status`, and is recorded in lifecycle state.
+- Only `compiled` and `bun-js` are accepted. The CLI rejects any other value before it starts anything, and a daemon started directly with an invalid value exits with an error.
+- `bun-js` needs a complete bundle: `daemon.js`, its worker bundles, the dashboard, the skills directory, its external dependencies, and the tokenizer WASM asset. If none is complete, start fails and lists what is missing. It does not fall back to TypeScript source or to the compiled executable.
+- Asking for a runtime other than the one running stops the daemon first.
+- The running runtime is reported as `runtime` by `/health`, `/health/live`, `/health/ready`, and `/api/status`.
 
-The daemon loads `agent.yaml` from the selected workspace. Some files and service settings can be observed after startup, but long-running pipeline workers begin from a configuration snapshot. Restart after changing pipeline, embedding, inference, auth, or network configuration.
+Profiling with a custom bundle is in [Profile the daemon](/cli/profiling/).
 
-A configured workspace is not treated as first-run state after it disappears. The daemon exits before creating its runtime directory, opening SQLite, or writing plugin and telemetry state when the selected workspace is `missing` or `incomplete`. Use `signet workspace status` to inspect the state, then restore the configured path or run an explicit setup or replacement action.
+## Configuration changes
 
-```bash
-signet daemon restart
-signet daemon status --json
-```
+The daemon watches `agent.yaml`. When the file changes it validates it, and rejects an invalid change with an error in the log. A valid change to `auth` applies without a restart, as do inference configuration and the telemetry switch.
 
-Do not assume a file watcher makes every configuration key live. Use `/api/status`, `/api/pipeline/status`, readiness, and representative operator checks to confirm the intended effect.
+Other settings are read at startup. Restart after changing `network.mode`, the `SIGNET_*` environment, or pipeline worker settings. Do not assume a key is live because the file is watched; confirm the effect with `/api/status`, `/api/pipeline/status`, or `/health/ready`.
+
+## Workspace state
+
+The daemon will not treat a configured workspace that has disappeared as a first run. When the selected workspace is `missing` (the configured directory does not exist) or `incomplete` (`agent.yaml` or the database is missing), the daemon prints the reason and exits with status `1` before it creates its runtime directory or opens the database. Run `signet workspace status` to see which workspace is selected and why, then restore the path or run setup explicitly.
 
 ## Operator endpoints
 
-| Endpoint                                                  | Purpose                                                   |
-| --------------------------------------------------------- | --------------------------------------------------------- |
-| `/health`, `/health/live`, `/health/ready`                | Liveness and readiness probes.                            |
-| `/api/status`                                             | Daemon, binding, workspace, runtime, and update state.    |
-| `/api/pipeline/status`                                    | Pipeline state and runtime configuration summary.         |
-| `/api/diagnostics`                                        | Health report for authenticated operators where required. |
-| `/api/repair/*`                                           | Explicit repair actions with admin protection.            |
-| `/api/analytics/*`, `/api/telemetry/*`, `/api/logs`       | Operational metrics, telemetry state, and logs.           |
+| Endpoint | Purpose | Reference |
+| --- | --- | --- |
+| `/health`, `/health/live`, `/health/ready` | Liveness and readiness probes. | [Health and status](/api/health-status/) |
+| `/api/status` | Daemon, workspace, binding, runtime, and update state. | [Health and status](/api/health-status/) |
+| `/api/pipeline/status` | Pipeline queues and configuration summary. | [Pipeline](/api/operations/#pipeline) |
+| `/api/diagnostics` | Health report. Requires the `diagnostics` permission. | [Diagnostics](/api/operations/#diagnostics) |
+| `/api/repair/*` | Explicit repair actions. Require the `admin` permission. | [Repair](/api/operations/#repair) |
+| `/api/analytics/*`, `/api/telemetry/*`, `/api/logs` | Metrics, telemetry, and logs. | [Telemetry and logs API](/api/telemetry-logs/) |
 
-The full request and response surface is in [HTTP API](/api/). Do not automate against a dashboard rendering when an API endpoint exists.
+Automate against these endpoints, not the dashboard.
 
 ## Logs and local state
 
-Runtime state lives under `$SIGNET_WORKSPACE/runtime/` (`.daemon/` on a legacy v1 workspace until the daemon upgrades it). By default, daemon logs are written there; `SIGNET_LOG_FILE` can select an explicit log file and `SIGNET_LOG_DIR` can select a log directory. Use the CLI first:
+Runtime state lives in the workspace runtime directory: `runtime/` in the workspace, or `.daemon/` in a workspace that still uses the v1 layout. It holds the PID file (`pid`), the lifecycle record (`lifecycle.json`), and the `logs/` directory.
+
+- Daemon logs are JSON lines in `logs/signet-YYYY-MM-DD.log`. A file is renamed with a timestamp suffix when it passes 10 MB; after each rotation only the five newest log files are kept.
+- `SIGNET_LOG_FILE` writes to one file instead, without rotation. `SIGNET_LOG_DIR` changes the log directory. On Linux and macOS, `signet daemon start` does not pass these variables to the daemon ([#2371](https://github.com/Signet-AI/signetai/issues/2371)); see [Environment variables](/configuration/environment/#runtime-and-daemon-process).
+- Startup output goes to `logs/startup.log` on Linux and other platforms, and to `~/Library/Logs/Signet/<label>.startup.log` on macOS. Check it when the daemon exits before it can log.
 
 ```bash
 signet daemon logs
+signet daemon logs -n 200 --level error
 ```
 
-If the daemon will not start, capture the exact validation error and preserve the workspace before changing data. Do not delete the SQLite database, auth secret, or PID file as a routine recovery step.
+With the daemon running, `signet daemon logs` reads from `/api/logs`. With it stopped, it reads today's log file from the workspace runtime directory.
+
+If the daemon will not start, keep the exact error and preserve the workspace before changing data. Do not delete the database, the auth secret, or the PID file as a routine fix. See [The daemon does not start](/diagnostics/#the-daemon-does-not-start).
 
 ## Persistent deployment
 
-`signet daemon start` hands the daemon to launchd on macOS and to a transient systemd user unit on Linux, and starts a detached process elsewhere. [Run the daemon without Docker](/self-hosting/#run-the-daemon-without-docker) describes what each one does at login, boot, and stop. The first-party container deployment is in [Self-Hosting](/self-hosting/). Do not point two daemons at one workspace.
+`signet daemon start` hands the daemon to a transient `systemd --user` unit on Linux and to a per-workspace launchd job on macOS. If `systemd-run` fails, and on other platforms, it starts a detached process. [Run the daemon without Docker](/self-hosting/#run-the-daemon-without-docker) describes what each one does at login, boot, and stop. The first-party container deployment is in [Self-Hosting](/self-hosting/). Do not point two daemons at one workspace.
 
 Related: [Diagnostics](/diagnostics/), [Telemetry](/analytics/), [Authentication](/auth/), [Upgrading](/upgrading/).
