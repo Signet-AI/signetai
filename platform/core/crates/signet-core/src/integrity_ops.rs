@@ -197,6 +197,19 @@ pub fn telemetry_repair(
     tx: &mut Tx<'_>,
     request: &IntegrityTelemetryRepairRequest,
 ) -> Result<IntegrityTelemetryRepairResponse> {
+    let quick = tx.integrity_check(&IntegrityCheckMode::Quick, None, &check_budget())?;
+    if !quick.ok || !matches!(quick.phase, IntegrityPhase::Complete) {
+        return Err(Error::Invalid(
+            "Telemetry repair requires a passing quick check".into(),
+        ));
+    }
+    repair_telemetry_indexes(tx, request)
+}
+
+fn repair_telemetry_indexes(
+    tx: &mut Tx<'_>,
+    request: &IntegrityTelemetryRepairRequest,
+) -> Result<IntegrityTelemetryRepairResponse> {
     request.principal.require_workspace()?;
     if request.actor.trim().is_empty()
         || request.actor.len() > 200
@@ -219,12 +232,6 @@ pub fn telemetry_repair(
         ));
     }
     let budget = check_budget();
-    let quick = tx.integrity_check(&IntegrityCheckMode::Quick, None, &budget)?;
-    if !quick.ok || !matches!(quick.phase, IntegrityPhase::Complete) {
-        return Err(Error::Invalid(
-            "Telemetry repair requires a passing quick check".into(),
-        ));
-    }
     let current = tx.integrity_check(
         &IntegrityCheckMode::Table,
         Some("telemetry_events"),
@@ -594,6 +601,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
     cp.bytes_checked = bytes;
     let response = IntegrityStepResponse {
         checkpoint: cp.clone(),
+        reindexed: None,
         messages,
         phase: if remaining == 0 {
             IntegrityPhase::Complete
@@ -631,17 +639,18 @@ pub fn step_commit(
         return Err(conflict());
     }
     if let Some(repair) = scan.repair {
-        telemetry_repair(tx, &repair)?;
-        if tx
-            .integrity_check(
-                &IntegrityCheckMode::Table,
-                Some("telemetry_events"),
-                &request.limits,
-            )?
-            .ok
-        {
+        let repaired = repair_telemetry_indexes(tx, &repair)?;
+        let verification = tx.integrity_check(
+            &IntegrityCheckMode::Table,
+            Some("telemetry_events"),
+            &request.limits,
+        )?;
+        scan.response.messages = verification.messages;
+        if verification.ok && matches!(verification.phase, IntegrityPhase::Complete) {
+            scan.response.messages.clear();
             scan.response.checkpoint.failed_tables -= 1;
             scan.response.failed_tables -= 1;
+            scan.response.reindexed = Some(repaired.reindexed);
         }
     }
     ensure(tx, &request.checkpoint_key, &request.now)?;
