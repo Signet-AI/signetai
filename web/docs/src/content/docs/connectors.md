@@ -87,13 +87,15 @@ For both sync routes:
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `rootPath` | string | none | Directory to scan. |
-| `agentId` | string | none | Agent that owns the synced documents. Must be an existing agent that is not archived. Without it, a sync that finds files fails with `connector_agent_required`; with an unknown or archived agent it fails with `connector_agent_not_found`. |
+| `rootPath` | string | none | Directory to scan. Use an absolute path. |
+| `agentId` | string | none | Agent that owns the synced documents. Must be an existing agent that is not archived. |
 | `patterns` | string[] | `["**/*.md", "**/*.txt"]` | Glob patterns matched against paths relative to `rootPath`. |
 | `ignorePatterns` | string[] | `[".git", "node_modules", ".DS_Store"]` | Entries to skip. An entry matches a file or directory name, a relative path, or any path under it. |
 | `maxFileSize` | number | `1048576` (1 MiB) | Files larger than this many bytes are not read. |
 
-A `rootPath` that is not a string is treated as not set. Other settings with the wrong type, and a `maxFileSize` that is not a positive number, fall back to their defaults. A `patterns` or `ignorePatterns` value that is not an array of strings is replaced with the default, not merged with it.
+A sync that finds files currently fails with `connector_agent_required` for a connector created through `POST /api/connectors`, even when `agentId` names an existing agent ([#2462](https://github.com/Signet-AI/signetai/issues/2462)).
+
+A relative `rootPath` is scanned from the daemon's working directory, but `documentCount` and cascade deletion compare the unresolved value with absolute document paths, so they miss those documents. A `rootPath` that is not a string is treated as not set. Other settings with the wrong type, and a `maxFileSize` that is not a positive number, fall back to their defaults. A `patterns` or `ignorePatterns` value that is not an array of strings is replaced with the default, not merged with it.
 
 ```bash
 curl -s -X POST http://127.0.0.1:3850/api/connectors \
@@ -157,7 +159,7 @@ Both sync types end by storing a new cursor whose `lastSyncAt` is the time the s
 
 A sync either completes or fails as a whole:
 
-- **Per-file errors** do not stop the sync. A file that cannot be read, exceeds `maxFileSize`, or changes size while it is read is skipped. The connector records a `SyncError` (`{ resourceId, message, retryable }`, with `resourceId` set to the relative path), but the error list is not stored or returned by any route; the daemon log records only the error count. `last_error` stays `null`.
+- **Per-file errors** do not stop the sync. A file that cannot be read, exceeds `maxFileSize`, or changes size while it is read is skipped. The connector records a `SyncError` (`{ resourceId, message, retryable }`, with `resourceId` set to the relative path), but the error list is not stored or returned by any route; the daemon log records only the error count. `last_error` stays `null`. The cursor still advances, so after fixing the cause run a full sync; an incremental sync skips the file unless its modification time changes.
 - **Sync failures** stop the sync and set `status` to `error` with the message in `last_error`. Causes include a missing or invalid `agentId`, the directory budgets above, and database write failures. Documents written before the failure keep their new content, and the cursor is not advanced.
 
 Check `status` and `lastError` on the health route after each sync, and the daemon log for detail: sync completion and failure are logged under the `connectors` category, file counts under `pipeline`.

@@ -33,7 +33,7 @@ All SDK error classes are exported from `@signetai/sdk`. `SignetOutboxAdmissionE
 | `SignetTimeoutError` | `SignetNetworkError` | | The request budget ran out. |
 | `SignetResponseError` | `SignetNetworkError` | | The response body could not be read. |
 | `SignetCredentialError` | `SignetError` | `reason`, `cause`; `code` equals `reason` | The credential provider failed or returned an invalid value (`credential_provider_error`), or a refreshed login could not be stored (`refresh_in_doubt`). |
-| `SignetOutboxAdmissionError` | `SignetError` | `cause`; `code: "outbox_admission_failed"` | A durable delivery could not be written to the outbox. No request was sent. |
+| `SignetOutboxAdmissionError` | `SignetError` | `cause`; `code: "outbox_admission_failed"` | A durable delivery could not be admitted to the outbox. The request was not sent, but an entry may already exist and a later flush can send it; check the outbox before retrying. |
 
 `reason` comes from the response body's `reason` field and is `"unknown"` when the body has none. The exported `UnauthorizedReason` and `ForbiddenReason` types list the values the daemon uses:
 
