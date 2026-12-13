@@ -129,6 +129,45 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
+	it("keeps sessionless background scans of different transcripts apart", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const compute = contentClient.computeContent;
+		const paths: string[] = [];
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op !== "skills") return compute(request, signal);
+				paths.push(request.path);
+				entered.resolve();
+				await release.promise;
+				return compute(request, signal);
+			},
+		);
+		const others = [1, 2].map((n) => {
+			const path = join(tmpdir(), `transcript-fixture-${crypto.randomUUID()}-${n}.jsonl`);
+			writeFileSync(path, FIXTURE_JSONL);
+			return path;
+		});
+		const scan = (transcriptPath: string): void =>
+			scheduleTranscriptSkillScan({ transcriptPath, harness: "claude-code", agentId: "default" });
+		try {
+			scan(fixturePath);
+			await entered.promise;
+			for (const path of others) scan(path);
+			release.resolve();
+			for (let i = 0; i < 50 && paths.length < 3; i++) await Bun.sleep(20);
+			expect([...paths].sort()).toEqual([fixturePath, ...others].sort());
+		} finally {
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+			for (const path of others) rmSync(path, { force: true });
+		}
+	});
+
 	it("aborts a background scan and its pending refresh on shutdown", async () => {
 		const entered = Promise.withResolvers<void>();
 		const cancelled = Promise.withResolvers<void>();

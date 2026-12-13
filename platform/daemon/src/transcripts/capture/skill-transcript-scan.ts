@@ -30,7 +30,7 @@ const backgroundScans = new Map<string, { args: BackgroundScan; pending: boolean
 
 export function scheduleTranscriptSkillScan(args: BackgroundScan): void {
 	if (args.signal?.aborted) return;
-	const key = JSON.stringify([args.agentId, args.expectedSessionId]);
+	const key = JSON.stringify([args.agentId, args.expectedSessionId ?? null, args.transcriptPath]);
 	const running = backgroundScans.get(key);
 	if (running) {
 		running.args = args;
