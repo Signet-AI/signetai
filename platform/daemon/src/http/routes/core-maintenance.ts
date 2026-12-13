@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readdir, realpath, rm, statfs } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Hono } from "hono";
-import { bodyLimit } from "hono/body-limit";
+
 import { z } from "zod";
 import type { MaintenanceCommand, MaintenancePrincipal } from "@signet/core-binding";
 import { attempt, attemptAsync, resolveWorkspaceLayout } from "@signet/core";
@@ -131,10 +131,7 @@ export function registerCoreMaintenanceRoutes(
 	app.use("/api/maintenance/core", async (c, next) => requirePermission("admin", authConfig)(c, next));
 	app.post(
 		"/api/maintenance/core",
-		bodyLimit({
-			maxSize: 16 * 1024 * 1024,
-			onError: (c) => c.json({ error: { code: "LIMIT_EXCEEDED", message: "Maintenance request exceeds 16 MiB" } }, 413),
-		}),
+
 		async (c) => {
 			const authenticated = c.get("principal");
 			if (!authenticated || (authenticated.kind !== "local" && !unrestrictedAdministratorSession(authenticated)))

@@ -10,6 +10,7 @@ import { createDbOwnerClient, type DbOwnerClient } from "../../db/owner/client";
 import { localPrincipal } from "../../auth/principal";
 import { organizationFromRow, type StoredOrganizationRow } from "../../auth/organization-store";
 import { openOfflineCoreHost } from "../../../../../surfaces/cli/src/lib/offline-core";
+import { prepareJsonBody } from "../server/request-body";
 import { registerCoreMaintenanceRoutes } from "./core-maintenance";
 
 let owner: DbOwnerClient | undefined;
@@ -116,6 +117,7 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 	await owner.initialize(root);
 	const app = new Hono();
 	app.use("*", async (c, next) => {
+		await prepareJsonBody(c);
 		const principal = localPrincipal();
 		c.set(
 			"principal",
