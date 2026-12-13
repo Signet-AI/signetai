@@ -223,7 +223,7 @@ export function registerMiscRoutes(app: Hono): void {
 					}
 				};
 				const rankOf = (name: string): number => {
-					const exact = PIPELINE_CONFIG_FILES.indexOf(name);
+					const exact = PIPELINE_CONFIG_FILES.findIndex((candidate) => candidate === name);
 					if (exact !== -1) return exact;
 					return PIPELINE_CONFIG_FILES.findIndex((candidate) => candidate.toLowerCase() === name.toLowerCase());
 				};
@@ -237,17 +237,22 @@ export function registerMiscRoutes(app: Hono): void {
 						resolved = true;
 						break;
 					}
-					const [targetStat, activeStat] = await Promise.all([statOrMissing(filePath), statOrMissing(active)]);
+					const activeBefore = await statOrMissing(active);
+					const targetStat = await statOrMissing(filePath);
+					const activeAfter = await statOrMissing(active);
 					const currentActive = findPipelineConfigFile(AGENTS_DIR);
-					if (currentActive !== active || (activeStat === null && currentActive !== null)) {
+					if (
+						currentActive !== active ||
+						activeBefore === null ||
+						activeAfter === null ||
+						activeBefore.dev !== activeAfter.dev ||
+						activeBefore.ino !== activeAfter.ino
+					) {
 						active = currentActive;
 						continue;
 					}
 					sameAsActive =
-						targetStat !== null &&
-						activeStat !== null &&
-						targetStat.dev === activeStat.dev &&
-						targetStat.ino === activeStat.ino;
+						targetStat !== null && targetStat.dev === activeAfter.dev && targetStat.ino === activeAfter.ino;
 					resolved = true;
 					break;
 				}
