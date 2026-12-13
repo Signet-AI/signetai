@@ -86,13 +86,13 @@ These methods call the `/api/hooks/*` routes that harness connectors use. Reques
 | Method | Route | SDK parameters |
 |---|---|---|
 | `sessionStart(opts)` | `POST /api/hooks/session-start` | `sessionKey` (required), `harness`, `project`, `runtimePath` |
-| `userPromptSubmit(opts)` | `POST /api/hooks/user-prompt-submit` | `sessionKey`, `prompt` (required), `project` |
-| `sessionEnd(opts)` | `POST /api/hooks/session-end` | `sessionKey`, `harness` (required), `project`, `transcript`, `transcriptPath`, `sessionId`, `agentId`, `capturedAt`, `reason` |
+| `userPromptSubmit(opts)` | `POST /api/hooks/user-prompt-submit` | `sessionKey` (required), `prompt` (required), `project` |
+| `sessionEnd(opts)` | `POST /api/hooks/session-end` | `sessionKey` (required), `harness` (required), `project`, `transcript`, `transcriptPath`, `sessionId`, `agentId`, `capturedAt`, `reason` |
 | `sessionEndFireAndForget(opts)` | `POST /api/hooks/session-end` | Same fields, all optional. Returns nothing and discards errors. |
 | `hookRemember(opts)` | `POST /api/hooks/remember` | `content` (required), `type`, `importance`, `tags`, `who`, `sessionKey`, `runtimePath` |
 | `hookRecall(opts)` | `POST /api/hooks/recall` | `query` (required), `keywordQuery`, `limit`, `project`, `type`, `tags`, `who`, `since`, `until`, `time`, `expand`, `sessionKey`, `agentId`, `includeRecalled`, `runtimePath` |
-| `preCompaction(opts)` | `POST /api/hooks/pre-compaction` | `sessionKey`, `context` (required), `project` |
-| `compactionComplete(opts)` | `POST /api/hooks/compaction-complete` | `sessionKey`, `summary` (required), `project` |
+| `preCompaction(opts)` | `POST /api/hooks/pre-compaction` | `sessionKey` (required), `context` (required), `project` |
+| `compactionComplete(opts)` | `POST /api/hooks/compaction-complete` | `sessionKey` (required), `summary` (required), `project` |
 | `getSynthesisConfig()` | `GET /api/hooks/synthesis/config` | none |
 | `requestSynthesis({ project?, force? })` | `POST /api/hooks/synthesis` | `project`, `force` |
 
@@ -130,4 +130,4 @@ const health = await client.getConnectorHealth(created.id);
 | `deleteConnector(id, { cascade? })` | `DELETE /api/connectors/:id` | `{ deleted }` |
 | `getConnectorHealth(id)` | `GET /api/connectors/:id/health` | `ConnectorHealthResponse` |
 
-`provider` must be `filesystem`, `github-docs`, or `gdrive`, and `displayName` defaults to the provider name. Only `filesystem` connectors sync; `syncConnector` and `fullSyncConnector` return HTTP 501 for the other providers. Sync runs in the background: the call returns when the sync starts, and a call while a sync is running returns `message: "Already syncing"`. With `cascade: true`, `deleteConnector` also marks documents under the connector's `settings.rootPath` as deleted. See [Connectors](/connectors/) for provider settings.
+`provider` must be `filesystem`, `github-docs`, or `gdrive`, and `displayName` defaults to the provider name. Only `filesystem` connectors sync; `syncConnector` and `fullSyncConnector` return HTTP 501 for the other providers. Sync runs in the background: the call returns when the sync starts, and a call while a sync is running returns `message: "Already syncing"`. With `cascade: true`, `deleteConnector` also marks as deleted every document whose `source_url` starts with the connector's `settings.rootPath`. The match is a plain prefix, so it can include documents under a sibling path or from another connector ([#2465](https://github.com/Signet-AI/signetai/issues/2465)). See [Connectors](/connectors/) for provider settings.

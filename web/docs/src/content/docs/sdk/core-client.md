@@ -75,7 +75,7 @@ A call is retried at most `retries` times, all within the single `timeoutMs` bud
 
 ## Responses
 
-A JSON response is parsed and returned. A response without a JSON content type is returned as a string, and 204 or 205 returns `undefined`. Methods that export data, such as `exportTelemetry`, resolve to a string.
+A JSON response is parsed and returned. A response without a JSON content type is returned as a string. An empty body, including 204 and 205, returns `undefined`. Methods that export data, such as `exportTelemetry`, are typed to resolve to a string, but resolve to `undefined` when there is nothing to export ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
 
 A non-2xx status rejects with `SignetApiError`, `SignetUnauthorizedError` (401), or `SignetForbiddenError` (403). The error message is the body's `error` string when present. See [Errors](/sdk/types-migration/#errors).
 
@@ -171,8 +171,8 @@ const status = await transport.outbox.status();
 Delivery applies to `POST /api/hooks/session-end` and to any extra paths in `deliveryPaths`. For those calls the transport:
 
 1. Adds an `Idempotency-Key` header if the call has none. An explicit key must be 1 to 512 printable non-space ASCII characters.
-2. Writes the request to the outbox before sending it. If this step fails, the call rejects with `SignetOutboxAdmissionError` and nothing was sent.
-3. Sends the request. On success it removes the entry and then flushes older entries.
+2. Writes the request to the outbox before sending it. If this step fails, the call rejects with `SignetOutboxAdmissionError` and the request was not sent, but an entry may already be in the outbox and a later flush can send it. Check `transport.outbox.status()` before retrying; a retry without an explicit `Idempotency-Key` creates a separate entry.
+3. Sends the request. On success it removes the entry and then flushes older entries. If removing the entry fails, the call still succeeds, but the entry stays claimed and no flush runs.
 4. On failure the original call still rejects. Whether the entry stays queued depends on the response (see the rules below).
 
 A delivery call rejects with `TypeError` if it has query parameters, or per-call headers other than `Idempotency-Key` and the scope headers `x-signet-agent-id`, `x-signet-session-key`, `x-signet-session-id`, `x-signet-runtime-path`, and `x-signet-harness`. Put scope in the JSON body. Replay sends the recorded body and scope headers with the current credential.
@@ -215,7 +215,7 @@ Outboxes from older SDK versions that were keyed by origin only are moved to a s
 
 `flush` rejects with `RangeError` for an invalid `timeoutMs` or `deadline`; other failures are reported in its result. It returns `OutboxFlushResult`: `{ state, pending, sent, failure, quarantined?, dropped? }`, where `state` is `complete`, `deferred` (work remains, such as quarantined entries), or `failed`. `failure` is `{ code, status, reason }` or `null`. `pending: null` means the outbox could not be read; it does not mean zero.
 
-Ordinary requests never read the outbox. Call `flush()` yourself after login or reconnect, or rely on the flush that follows each successful delivery.
+Ordinary requests never read the outbox. Call `flush()` yourself after login or reconnect, or rely on the flush that follows each successful delivery; check `transport.outbox.status()` rather than assume that flush ran.
 
 ## Memory lifecycle
 
