@@ -231,7 +231,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				if (readonly) throw new Error("Read-only core host cannot mutate");
 				if (core.epoch === 0) throw new Error("Write host requires explicit schema initialization");
 			}
-			const disk = op === "offline.exportOpen" ? statfsSync(dirname(database)) : undefined;
+			const disk = op === "offline.exportOpen" ? statfsSync(dirname(database)) : "destination" in payload ? statfsSync(dirname(payload.destination)) : undefined;
 			const admittedPayload = {
 				...payload,
 				...(disk ? { freeBytes: disk.bavail * disk.bsize } : {}),

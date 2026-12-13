@@ -215,6 +215,7 @@ test("maintenance route derives identity and denies agent, disallowed ops and se
 				}),
 			).toMatchObject({ queued: true });
 			const backup = await host.call("storage.snapshot", {
+				freeBytes: 1,
 				principal,
 				destination: "/not-forwarded.db",
 				now: new Date().toISOString(),

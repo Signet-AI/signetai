@@ -287,6 +287,7 @@ impl Exports {
         let receipt = snapshot::snapshot(
             source,
             &StorageSnapshotRequest {
+                free_bytes: request.free_bytes,
                 principal: MaintenancePrincipal::WorkspaceMaintenance {
                     operator_id: "core-export-resource".into(),
                     local: true,

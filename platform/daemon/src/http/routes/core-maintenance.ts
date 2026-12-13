@@ -166,6 +166,8 @@ export function registerCoreMaintenanceRoutes(
 				allocation = { id, path: join(await snapshotRoot(workspace), `${id}.db`) };
 				payload.destination = allocation.path;
 				payload.now = new Date().toISOString();
+				const disk = await statfs(dirname(allocation.path));
+				payload.freeBytes = disk.bavail * disk.bsize;
 			}
 			if (body.op === "offline.exportOpen") {
 				const disk = await statfs(dirname(resolveWorkspaceLayout(workspace).database));

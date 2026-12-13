@@ -826,6 +826,7 @@ pub struct TelemetryCliFinishResponse {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageSnapshotRequest {
+    pub free_bytes: u64,
     pub principal: MaintenancePrincipal,
     pub destination: String,
     pub now: String,

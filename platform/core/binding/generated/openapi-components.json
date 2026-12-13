@@ -2736,6 +2736,11 @@
         "destination": {
           "type": "string"
         },
+        "freeBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "now": {
           "type": "string"
         },
@@ -2744,6 +2749,7 @@
         }
       },
       "required": [
+        "freeBytes",
         "principal",
         "destination",
         "now",

@@ -126,7 +126,7 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 		{ op: "telemetry.cliFinish", payload: { ...mutation, principal, token: "claim-a", outcome: "release" } },
 		{
 			op: "storage.snapshot",
-			payload: { principal, destination: join(root, "snapshot.db"), now, budget: { ...budget, maxBytes: 1073741824 } },
+			payload: { freeBytes: 10_000_000_000, principal, destination: join(root, "snapshot.db"), now, budget: { ...budget, maxBytes: 1073741824 } },
 		},
 	];
 }
