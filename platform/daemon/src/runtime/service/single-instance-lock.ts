@@ -222,9 +222,9 @@ export function acquireSingleInstanceLock(
 	path: string,
 	options: { readonly writeMetadata?: boolean; readonly create?: boolean } = {},
 ): SingleInstanceLock | null {
+	if (options.create !== false) mkdirSync(dirname(path), { recursive: true });
 	let fd: number;
 	try {
-		if (options.create !== false) mkdirSync(dirname(path), { recursive: true });
 		const flags = options.create === false ? LOCK_OPEN_FLAGS & ~fsConstants.O_CREAT : LOCK_OPEN_FLAGS;
 		fd = openSync(path, options.writeMetadata === false ? flags & ~fsConstants.O_RDWR : flags, 0o600);
 	} catch {

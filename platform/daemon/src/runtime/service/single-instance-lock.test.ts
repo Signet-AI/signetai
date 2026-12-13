@@ -28,6 +28,16 @@ function waitForExit(child: ChildProcess): Promise<void> {
 }
 
 describe("single-instance daemon lock", () => {
+	it("surfaces runtime directory creation errors immediately", () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-lock-mkdir-"));
+		const obstruction = join(dir, "runtime");
+		writeFileSync(obstruction, "not a directory");
+		try {
+			expect(() => acquireSingleInstanceLock(join(obstruction, "nested", "daemon.lock"))).toThrow("ENOTDIR");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 	it("admits a maintenance guard without rewriting read-only daemon metadata", () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-maintenance-guard-"));
 		const path = join(dir, "daemon.lock");
