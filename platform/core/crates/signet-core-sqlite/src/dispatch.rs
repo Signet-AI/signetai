@@ -254,8 +254,15 @@ fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> 
     Ok(format!("{:x}", hash.finalize()))
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum CallOutput {
+    Value(rmpv::Value),
+    ExportPage(signet_core::maintenance_contract::OfflineExportPageResponse),
+}
+
 pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
-    let result = (|| -> Result<rmpv::Value> {
+    let result = (|| -> Result<CallOutput> {
         if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
         }
@@ -269,12 +276,24 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                 .strip_prefix("offline_store.")
                 .is_none_or(|op| signet_core::offline_store::mutates(op).is_none())
         {
-            return instance.core(&envelope.op, envelope.payload);
+            return instance
+                .core(&envelope.op, envelope.payload)
+                .map(CallOutput::Value);
         }
 
         let payload = rmpv::ext::from_value::<serde_json::Value>(envelope.payload)
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let result = match envelope.op.as_str() {
+            "offline.exportPage" => {
+                if envelope.request_id.is_some() {
+                    return Err(Error::Invalid(
+                        "Read/resource operation must not carry a request id".into(),
+                    ));
+                }
+                let request =
+                    serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
+                return instance.export_page(&request).map(CallOutput::ExportPage);
+            }
             "schema.integrity_check" => {
                 if envelope.request_id.is_some() {
                     return Err(Error::Invalid(
@@ -326,7 +345,6 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     | "offline.vectorInspect"
                     | "offline.importBundle"
                     | "offline.importLogChunk"
-                    | "offline.exportPage"
                     | "offline.exportOpen"
                     | "offline.exportClose"
                     | "index.admissionRepairStep"
@@ -390,7 +408,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     .map_err(|e| Error::Invalid(e.to_string()))
             }
         };
-        crate::helpers::value(result?)
+        crate::helpers::value(result?).map(CallOutput::Value)
     })();
     encode(result)
 }

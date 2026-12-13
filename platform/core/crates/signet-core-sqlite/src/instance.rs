@@ -116,6 +116,24 @@ impl Instance {
         .map_err(|e| signet_core::Error::Invalid(e.to_string()))
     }
 
+    pub fn export_page(
+        &mut self,
+        request: &signet_core::maintenance_contract::OfflineExportPageRequest,
+    ) -> Result<signet_core::maintenance_contract::OfflineExportPageResponse> {
+        use signet_core::maintenance_contract::*;
+        request.scope.validate()?;
+        if request.max_rows == 0
+            || request.max_rows > MAX_PAGE_ROWS
+            || request.max_bytes == 0
+            || request.max_bytes > MAX_PAGE_BYTES
+        {
+            return Err(signet_core::Error::Invalid(
+                "Export page exceeds native caps".into(),
+            ));
+        }
+        self.exports.page(request)
+    }
+
     pub fn maintenance_call(
         &mut self,
         op: &str,
@@ -235,27 +253,6 @@ impl Instance {
                     },
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
-            }
-            "offline.exportPage" => {
-                let request: OfflineExportPageRequest = serde_json::from_value(payload)
-                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                if envelope_id.is_some() {
-                    return Err(signet_core::Error::Invalid(
-                        "Read/resource operation must not carry a request id".into(),
-                    ));
-                }
-                request.scope.validate()?;
-                if request.max_rows == 0
-                    || request.max_rows > MAX_PAGE_ROWS
-                    || request.max_bytes == 0
-                    || request.max_bytes > MAX_PAGE_BYTES
-                {
-                    return Err(signet_core::Error::Invalid(
-                        "Export page exceeds native caps".into(),
-                    ));
-                }
-                serde_json::to_value(self.exports.page(&request)?)
-                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "offline.exportOpen" => {
                 let request: OfflineExportOpenRequest = serde_json::from_value(payload)
