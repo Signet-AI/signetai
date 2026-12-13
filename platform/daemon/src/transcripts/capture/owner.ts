@@ -1260,7 +1260,6 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 		const now = optionalText(record.createdAt) ?? new Date().toISOString();
 		const id = randomUUID();
 		const latency = Number.isFinite(record.latencyMs) && record.latencyMs >= 0 ? Math.round(record.latencyMs) : 0;
-		let changed = 0;
 		db.prepare(
 			`INSERT OR IGNORE INTO skill_invocations
 					 (id, skill_name, agent_id, source, latency_ms, success, error_text, created_at,
@@ -1286,7 +1285,7 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 			record.captureJob?.id ?? null,
 			record.captureJob?.lifecycleToken ?? null,
 		);
-		changed = Number(db.prepare("SELECT changes() AS changes").get()?.changes ?? 0);
+		const changed = Number(db.prepare("SELECT changes() AS changes").get()?.changes ?? 0);
 		if (changed > 0) {
 			db.prepare(
 				`UPDATE skill_meta

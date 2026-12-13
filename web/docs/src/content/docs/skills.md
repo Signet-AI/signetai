@@ -77,9 +77,9 @@ Frontmatter is used as authored. The retired LLM enrichment settings (`pipelineV
 
 Skill invocations reported through `POST /api/hooks/skill-invocation` or found in captured transcripts update usage fields such as `use_count` and `last_used_at`. That is a usage ledger, not evidence that Signet chose the skill. Automatic skill retrieval and prompt injection are not a shipped workflow; a user or harness invokes skills. The dashboard's Skills page is a browser for installed skills, not a selector. See [Knowledge architecture](/knowledge-architecture/) for how source files relate to derived indexes.
 
-Transcript capture scans local files and final hook uploads for resolved skill calls. Writes run in bounded database-owner batches. A failed write leaves the capture retryable; the job is not complete until its scan finishes. Repeated scans do not count the same invocation twice. Files larger than 50 MiB cannot finish the capture scan and leave the capture failed rather than reporting partial success.
+Transcript capture scans local files and final hook uploads for resolved skill calls. Writes run in bounded database-owner batches. Session-end and pre-compaction finish their own work without waiting for the scan or failing because of it; scans run in capture jobs. A transient scan or write failure leaves the job retryable. Repeated scans do not count the same invocation twice. Files larger than 50 MiB are skipped with a warning identifying the agent, session, and byte size; transcripts without resolved calls are logged without retrying. Neither outcome fails captured evidence.
 
-Deleting a session transcript removes its scan-derived invocation rows, including stored arguments and working directories, and reconciles usage counts and last-used timestamps. Invocations reported independently through the API and rows from other sessions or agents remain.
+Deleting a session transcript removes its scan-derived invocation rows, including stored arguments and working directories, and reconciles usage counts and last-used timestamps. Invocations reported independently through the API and rows from other sessions or agents remain. The API rejects `origin: "scan"`; that provenance is reserved for the transcript scanner.
 
 ## Memory skills
 

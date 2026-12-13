@@ -23,6 +23,9 @@ import {
 	markSessionStartDedupe,
 	recallSessionKey,
 } from "../../sessions/start-state";
+import * as skillScans from "../../transcripts/capture/skill-transcript-scan";
+import { listAgentPresenceForSession, upsertAgentPresence } from "../../agents/cross-agent/messages";
+import { runTranscriptCaptureOnce } from "../../transcripts/capture/worker";
 import { resetSessionEndTelemetry } from "../../sessions/end-state";
 import { createTelemetryCollector, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 
@@ -804,6 +807,105 @@ memory:
 
 		expect(resp.status).toBe(400);
 		expect(await resp.json()).toMatchObject({ error: "latencyMs must be a non-negative integer" });
+	});
+
+	it.each(["session-end", "pre-compaction"])(
+		"%s returns before a slow failing scan and the job retries",
+		async (hook) => {
+			const sessionKey = `scan-latency-${hook}`;
+			const tool = `tool-${hook}`;
+			const path = join(dir, `${sessionKey}.jsonl`);
+			writeFileSync(path, skillTranscript(sessionKey, tool, "web-search"));
+			upsertAgentPresence({ sessionKey, agentId: "default", harness: "claude-code" });
+			const release = Promise.withResolvers<void>();
+			const fail = async (): Promise<void> => {
+				await release.promise;
+				throw new Error("retry this skill scan");
+			};
+			const pathScan = spyOn(skillScans, "recordSkillsFromTranscript").mockImplementation(fail);
+			const contentScan = spyOn(skillScans, "recordSkillsFromContent").mockImplementation(fail);
+			const pending = app.request(`/api/hooks/${hook}`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ harness: "claude-code", sessionKey, transcriptPath: path }),
+			});
+			try {
+				const response = await Promise.race([pending, Bun.sleep(2_000).then(() => undefined)]);
+				expect(response?.status).toBe(200);
+				if (hook === "session-end") {
+					expect(getEndedSession?.(sessionKey)).toBeDefined();
+					expect(listAgentPresenceForSession(sessionKey)).toEqual([]);
+					expect(await response?.json()).toEqual({ memoriesSaved: 0, queued: false });
+				}
+				release.resolve();
+				const accessor = getDbAccessor?.();
+				if (!accessor) throw new Error("DB accessor missing");
+				let failed = false;
+				for (let i = 0; i < 200 && !failed; i++) {
+					failed = await accessor.withReadDbAsync(
+						(db) =>
+							db
+								.prepare("SELECT status FROM transcript_capture_jobs WHERE agent_id = 'default' AND session_key = ?")
+								.get(sessionKey)?.status === "failed",
+					);
+					if (!failed) await Bun.sleep(10);
+				}
+				expect(failed).toBe(true);
+				await captureWorker?.stop();
+				pathScan.mockRestore();
+				contentScan.mockRestore();
+				await accessor.withWriteTxAsync((db) => {
+					db.prepare(
+						"UPDATE transcript_capture_jobs SET updated_at = '2020-01-01' WHERE agent_id = 'default' AND session_key = ?",
+					).run(sessionKey);
+				});
+				expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);
+				expect(
+					await accessor.withReadDbAsync((db) =>
+						db
+							.prepare(
+								"SELECT status, attempts FROM transcript_capture_jobs WHERE agent_id = 'default' AND session_key = ?",
+							)
+							.get(sessionKey),
+					),
+				).toEqual({ status: "completed", attempts: 2 });
+				expect((await waitForSkillInvocation(tool))?.agent_id).toBe("default");
+			} finally {
+				release.resolve();
+				await pending;
+				pathScan.mockRestore();
+				contentScan.mockRestore();
+				const accessor = getDbAccessor?.();
+				await captureWorker?.stop();
+				if (accessor)
+					captureWorker = await (await import("../../transcripts/capture/worker")).startTranscriptCaptureWorker(
+						accessor,
+						dir,
+					);
+				releaseSession?.(sessionKey);
+			}
+		},
+		15_000,
+	);
+
+	it("rejects scanner provenance on a caller-reported skill invocation", async () => {
+		const response = await app.request("/api/hooks/skill-invocation", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				harness: "claude-code",
+				skillName: "web-search",
+				origin: "scan",
+				toolUseId: "forged-scan",
+			}),
+		});
+		expect(response.status).toBe(400);
+		expect(await response.json()).toEqual({ error: "origin scan is reserved for transcript scans" });
+		expect(
+			await getDbAccessor?.().withReadDbAsync((db) =>
+				db.prepare("SELECT id FROM skill_invocations WHERE tool_use_id = 'forged-scan'").all(),
+			),
+		).toEqual([]);
 	});
 
 	it("records session-end transcript skill scans under the session agent scope", async () => {

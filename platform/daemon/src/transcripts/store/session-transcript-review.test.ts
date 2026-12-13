@@ -21,6 +21,7 @@ import {
 	updateTranscriptLifecycleInTx,
 	upsertSessionTranscriptAsync,
 	deleteSessionTranscriptOwned,
+	deleteSessionTranscriptInTx,
 } from "./session-transcripts";
 import { bypassSession, isSessionBypassed } from "../../sessions/tracker";
 import { writeCanonicalTranscriptFromSnapshot } from "../capture/capture";
@@ -67,6 +68,38 @@ async function deleted(key: string, live = false): Promise<void> {
 		result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
 	expect(result.status).toBe("complete");
 }
+
+test("skill reconciliation uses its completion time instead of the deletion watermark", async () => {
+	const key = "reconcile-time";
+	await upsertSessionTranscriptAsync(key, "User: evidence", "codex", null, "review", "2020-01-01T00:00:00.000Z");
+	const input = { agentId: "review", sessionKey: key, hard: false, changedBy: "test", basePath: root };
+	await getDbAccessor().withWriteTxAsync((db) => {
+		db.exec(
+			"INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,mentions,created_at,updated_at) VALUES ('s','web-search','web-search','skill','review',0,'2020','2020')",
+		);
+		db.exec(
+			"INSERT INTO skill_meta(entity_id,agent_id,source,installed_at,fs_path,use_count,last_used_at,updated_at) VALUES ('s','review','signet','2020','/skills/web-search',1,'2020','2020')",
+		);
+		db.exec(
+			"INSERT INTO skill_invocations(id,skill_name,agent_id,source,latency_ms,success,created_at,session_id,origin) VALUES ('i','web-search','review','agent',0,1,'2020','reconcile-time','scan')",
+		);
+		expect(deleteSessionTranscriptInTx(db, input, root, 0).status).toBe("pending");
+		db.exec(
+			"UPDATE session_transcript_deletions SET watermark = '2020-01-01T00:00:00.000Z' WHERE agent_id = 'review' AND session_key = 'reconcile-time'",
+		);
+	});
+	const before = new Date().toISOString();
+	let result = await deleteSessionTranscript(input);
+	for (let i = 0; result.status === "pending" && i < 20; i++) result = await deleteSessionTranscript(input);
+	expect(result.status).toBe("complete");
+	const row = await getDbAccessor().withReadDbAsync((db) =>
+		db.prepare("SELECT use_count,last_used_at,updated_at FROM skill_meta WHERE entity_id = 's'").get(),
+	);
+	expect(row).toMatchObject({ use_count: 0, last_used_at: null });
+	if (typeof row?.updated_at !== "string") throw new Error("Missing skill reconciliation time");
+	expect(row.updated_at >= before).toBe(true);
+	expect(row.updated_at <= new Date().toISOString()).toBe(true);
+});
 
 test("deletion waits for admitted summary writers before reporting completion", async () => {
 	const key = "blocked-summary";
