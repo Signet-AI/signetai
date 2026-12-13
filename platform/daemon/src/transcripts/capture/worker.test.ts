@@ -3275,6 +3275,7 @@ describe("transcript capture worker", () => {
 				transcript: "",
 				transcriptPath,
 				basePath: dir,
+				workspaceRoots: [dir],
 				capturedAt: "2026-06-20T10:00:00.000Z",
 				endedAt: "2026-06-20T10:00:00.000Z",
 			});
@@ -3307,6 +3308,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: alias,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		});
@@ -3340,6 +3342,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: sourcePath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:01:00.000Z",
 			endedAt: "2026-06-20T10:01:00.000Z",
 		});
@@ -3382,6 +3385,7 @@ describe("transcript capture worker", () => {
 				transcript: "",
 				transcriptPath: jsonlPath,
 				basePath: dir,
+				workspaceRoots: [dir],
 				capturedAt: "2026-06-20T10:00:00.000Z",
 				endedAt: "2026-06-20T10:00:00.000Z",
 			});
@@ -3416,6 +3420,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: jsonlPath,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: "2026-06-20T10:00:00.000Z",
 			endedAt: "2026-06-20T10:00:00.000Z",
 		});
@@ -3466,6 +3471,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: path,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: at,
 			endedAt: at,
 		});
@@ -3519,6 +3525,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: path,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: at,
 			endedAt: at,
 		});
@@ -3585,6 +3592,7 @@ describe("transcript capture worker", () => {
 			transcript: "",
 			transcriptPath: path,
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: at,
 			endedAt: at,
 		});
@@ -3682,6 +3690,7 @@ describe("transcript capture worker", () => {
 			project: "/repo",
 			transcript: "",
 			basePath: dir,
+			workspaceRoots: [dir],
 			capturedAt: at,
 			endedAt: boundary === "final" ? at : null,
 			upload,
