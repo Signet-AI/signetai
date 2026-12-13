@@ -100,3 +100,46 @@ describe("GET /api/logs/stream", () => {
 		expect(getSseDiagnosticsSnapshot().activeStreams).toBe(before.activeStreams);
 	});
 });
+
+describe("POST /api/config pause guard", () => {
+	test("allows saving inactive AGENT.yaml when agent.yaml is active on a case-sensitive filesystem", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-config-guard-"));
+		const prevAgentsDir = process.env.SIGNET_PATH;
+		try {
+			mkdirSync(join(dir, "memory"), { recursive: true });
+			writeFileSync(join(dir, "agent.yaml"), "memory:\n  pipelineV2:\n    paused: false\n");
+			writeFileSync(join(dir, "AGENT.yaml"), "memory:\n  pipelineV2:\n    paused: false\n");
+			// Skip assertion on case-insensitive filesystems where agent.yaml and AGENT.yaml alias the same inode.
+			const { statSync } = await import("node:fs");
+			if (statSync(join(dir, "agent.yaml")).ino === statSync(join(dir, "AGENT.yaml")).ino) return;
+
+			process.env.SIGNET_PATH = dir;
+			const app = new Hono();
+			registerMiscRoutes(app);
+
+			const inactiveRes = await app.request("/api/config", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					file: "AGENT.yaml",
+					content: "memory:\n  pipelineV2:\n    paused: true\n",
+				}),
+			});
+			expect(inactiveRes.status).toBe(200);
+
+			const activeRes = await app.request("/api/config", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					file: "agent.yaml",
+					content: "memory:\n  pipelineV2:\n    paused: true\n",
+				}),
+			});
+			expect(activeRes.status).toBe(409);
+		} finally {
+			if (prevAgentsDir === undefined) delete process.env.SIGNET_PATH;
+			else process.env.SIGNET_PATH = prevAgentsDir;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});

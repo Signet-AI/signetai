@@ -212,8 +212,11 @@ export function registerMiscRoutes(app: Hono): void {
 					return c.json({ error: error instanceof Error ? error.message : "Invalid memory pipeline config" }, 400);
 				}
 				const active = findPipelineConfigFile(AGENTS_DIR);
-				const rankOf = (name: string): number =>
-					PIPELINE_CONFIG_FILES.findIndex((candidate) => candidate.toLowerCase() === name.toLowerCase());
+				const rankOf = (name: string): number => {
+					const exact = PIPELINE_CONFIG_FILES.indexOf(name as (typeof PIPELINE_CONFIG_FILES)[number]);
+					if (exact !== -1) return exact;
+					return PIPELINE_CONFIG_FILES.findIndex((candidate) => candidate.toLowerCase() === name.toLowerCase());
+				};
 				const rank = rankOf(file);
 				const activeRank = active === null ? -1 : rankOf(basename(active));
 				const selected = rank !== -1 && (activeRank === -1 || rank <= activeRank);
