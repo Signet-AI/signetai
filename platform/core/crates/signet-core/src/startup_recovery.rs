@@ -208,17 +208,53 @@ pub fn startup_step(
         response.complete = false;
         return Ok(response);
     }
-    let limit = Value::from(i64::from(request.limit) + 1);
-    let rows = match after.as_deref() {
-        Some(after) => tx.query(
-            &format!("SELECT id FROM {table} WHERE id>? ORDER BY id LIMIT ?"),
-            Params::Positional(&[Value::from(after), limit]),
-        )?,
-        None => tx.query(
-            &format!("SELECT id FROM {table} ORDER BY id LIMIT ?"),
-            Params::Positional(&[limit]),
-        )?,
+    let (predicate, mut params) = match request.phase {
+        RecoveryPhase::Jobs | RecoveryPhase::Documents => (
+            "status='leased' AND job_type=? AND (attempts>=max_attempts OR attempts<max_attempts) AND (? IS NULL OR leased_at<?)",
+            vec![
+                Value::from(if matches!(request.phase, RecoveryPhase::Jobs) {
+                    "prospective_index"
+                } else {
+                    "document_ingest"
+                }),
+                Value::from(request.cutoff.as_deref()),
+                Value::from(request.cutoff.as_deref()),
+            ],
+        ),
+        RecoveryPhase::LeaseRepair => (
+            "status='leased' AND (? IS NULL OR job_type=?) AND leased_at<?",
+            vec![
+                Value::from(request.lease_job_type.as_deref()),
+                Value::from(request.lease_job_type.as_deref()),
+                Value::from(request.cutoff.as_deref()),
+            ],
+        ),
+        RecoveryPhase::DeadJobs => (
+            "status='dead' AND created_at<?",
+            vec![Value::from(request.cutoff.as_deref())],
+        ),
+        RecoveryPhase::StagingDuplicates => (
+            "EXISTS (SELECT 1 FROM embeddings e WHERE e.content_hash=embeddings_staging.content_hash AND e.source_type=embeddings_staging.source_type AND e.source_id=embeddings_staging.source_id AND e.agent_id IS embeddings_staging.agent_id AND e.compartment_id IS embeddings_staging.compartment_id)",
+            vec![],
+        ),
+        RecoveryPhase::DreamingPasses => (
+            "status='running' AND started_at IS NOT NULL AND julianday(started_at)<julianday(?)",
+            vec![Value::from(request.cutoff.as_deref())],
+        ),
+        RecoveryPhase::AcpDeliveries => (
+            "delivery_path='acp' AND delivery_state IN ('in_flight','pending') AND ((delivery_state='in_flight' AND delivery_lease_expires_at<=?) OR (delivery_state='pending' AND delivery_updated_at<=?))",
+            vec![
+                Value::from(request.now.as_str()),
+                Value::from(request.cutoff.as_deref()),
+            ],
+        ),
     };
+    params.push(Value::from(after.as_deref().unwrap_or("")));
+    params.push(Value::from(i64::from(request.limit) + 1));
+    let rows = tx.query(
+        &format!("SELECT id FROM {table} WHERE {predicate} AND id>? ORDER BY id LIMIT ?"),
+        Params::Positional(&params),
+    )?;
     let count = rows.len().min(request.limit as usize);
     for index in 0..count {
         let id = rows

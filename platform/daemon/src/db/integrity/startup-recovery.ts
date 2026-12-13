@@ -105,14 +105,14 @@ async function runOwnerStartupRecovery(owner: DbOwnerClient, signal?: AbortSigna
 			phase === "acp_deliveries" ? new Date(phaseStartedAt - ACP_PENDING_GRACE_MS).toISOString() : cutoff;
 		let cursor: string | undefined;
 		let phaseComplete = false;
-		for (let scanned = 0; scanned < cap; scanned += BATCH_SIZE) {
+		while (counts[phase] < cap) {
 			const payload: RecoveryStartupStepRequest = {
 				requestId: randomUUID(),
 				now,
 				principal,
 				recoveryEpoch,
 				phase,
-				limit: Math.min(BATCH_SIZE, cap - scanned),
+				limit: Math.min(BATCH_SIZE, cap - counts[phase]),
 				...(cursor === undefined ? {} : { cursor }),
 				...(phaseCutoff === undefined ? {} : { cutoff: phaseCutoff }),
 			};

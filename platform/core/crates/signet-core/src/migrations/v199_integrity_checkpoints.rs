@@ -3,7 +3,14 @@ use crate::{Connection, Result};
 
 pub const ARTIFACTS: Artifacts = Artifacts {
     tables: &["db_integrity_checkpoints"],
-    indexes: &[],
+    indexes: &[
+        "idx_recovery_jobs_type_id",
+        "idx_recovery_jobs_lease_id",
+        "idx_recovery_dead_id",
+        "idx_recovery_dreaming_id",
+        "idx_recovery_acp_id",
+        "idx_recovery_embeddings_duplicate",
+    ],
     columns: &[
         ColumnArtifact {
             table: "db_integrity_checkpoints",
@@ -118,6 +125,14 @@ pub fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {
         "db_integrity_checkpoints",
         "updated_at",
         "TEXT NOT NULL DEFAULT ''",
+    )?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_recovery_jobs_type_id ON memory_jobs(job_type,id,leased_at) WHERE status='leased';
+         CREATE INDEX IF NOT EXISTS idx_recovery_jobs_lease_id ON memory_jobs(id,leased_at,job_type) WHERE status='leased';
+         CREATE INDEX IF NOT EXISTS idx_recovery_dead_id ON memory_jobs(id,created_at) WHERE status='dead';
+         CREATE INDEX IF NOT EXISTS idx_recovery_dreaming_id ON dreaming_passes(id,started_at) WHERE status='running' AND started_at IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_recovery_acp_id ON cross_agent_messages(id,delivery_state,delivery_lease_expires_at,delivery_updated_at) WHERE delivery_path='acp' AND delivery_state IN ('in_flight','pending');
+         CREATE INDEX IF NOT EXISTS idx_recovery_embeddings_duplicate ON embeddings(content_hash,source_type,source_id,agent_id,compartment_id)",
     )?;
     Ok(())
 }
