@@ -718,8 +718,6 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 
 runBunBuild([
 	"--compile",
-	"--bytecode",
-	"--format=esm",
 	`--target=${compileTargetFor(platformKey)}`,
 	"--outfile",
 	outfile,
