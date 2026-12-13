@@ -406,7 +406,7 @@ pub fn export_snapshot_page(
                 args.push(author.into());
                 let memory_access = export_access("m")?;
                 format!(
-                    " AND m.agent_id=?2 AND m.project IS ?3 AND (?4 IS NULL OR m.source_id=?4) AND m.visibility=?5 AND (?6 IS NULL OR m.visibility='global' OR m.author_user_id=?6) AND {memory_access}"
+                    " AND m.agent_id=?2 AND m.project IS ?3 AND (?4 IS NULL OR m.source_id IN (?4,'session:'||?4)) AND m.visibility=?5 AND (?6 IS NULL OR m.visibility='global' OR m.author_user_id=?6) AND {memory_access}"
                 )
             }
         };
