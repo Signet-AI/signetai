@@ -3574,6 +3574,52 @@ describe("transcript capture worker", () => {
 		}
 	});
 
+	it.skipIf(process.platform === "win32")(
+		"does not queue stored content when admission fails transiently",
+		async () => {
+			const jsonlPath = join(sources, "transient-admission.jsonl");
+			writeFileSync(jsonlPath, `${jsonlTranscript([["user", "transient content"]])}\n`, "utf8");
+			const other = mkdtempSync(join(tmpdir(), "signet-transcript-capture-other-"));
+			const layout = join(other, "workspace-layout.json");
+			writeFileSync(layout, JSON.stringify({ version: 2 }));
+			chmodSync(layout, 0o000);
+			try {
+				if (attempt(() => readFileSync(layout)) !== undefined) return;
+				await upsertSessionTranscriptAsync(
+					"transient-session",
+					"User: stored copy\nAssistant: stored answer",
+					"pi",
+					"/repo",
+					"agent-a",
+					"2026-06-20T10:00:00.000Z",
+					getDbAccessor(),
+				);
+				await expect(
+					enqueueTranscriptCaptureJob(getDbAccessor(), {
+						agentId: "agent-a",
+						harness: "pi",
+						sessionKey: "transient-session",
+						sessionId: "transient-session",
+						project: "/repo",
+						transcript: "",
+						transcriptPath: jsonlPath,
+						basePath: dir,
+						workspaceRoots: [dir, other],
+						capturedAt: "2026-06-20T10:00:00.000Z",
+						endedAt: "2026-06-20T10:00:00.000Z",
+					}),
+				).rejects.toThrow("EACCES");
+				const jobs = getDbAccessor().withReadDb((db) =>
+					db.prepare("SELECT COUNT(*) AS n FROM transcript_capture_jobs").get(),
+				);
+				expect(jobs).toEqual({ n: 0 });
+			} finally {
+				chmodSync(layout, 0o600);
+				rmSync(other, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("completes capture when the optional skill scan is oversized", async () => {
 		const key = "skip-oversized";
 		const path = join(sources, `${key}.jsonl`);
