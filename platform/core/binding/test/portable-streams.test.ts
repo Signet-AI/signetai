@@ -9,8 +9,8 @@ import { openPortableInput, writePortableExport } from "../../../../surfaces/cli
 const now = "2026-12-13T00:00:00.000Z";
 test("twenty thousand memories stream through JSON export, atomic chunks and equal re-export", async () => {
 	const root = mkdtempSync(join(tmpdir(), "portable-large-"));
-	const source = open(join(root, "source.db"), { now, networkFilesystem: false });
-	const target = open(join(root, "target.db"), { now, networkFilesystem: false });
+	const source = open(join(root, "source.db"), { now, networkFilesystem: false, requireWorkspaceLock: true });
+	const target = open(join(root, "target.db"), { now, networkFilesystem: false, requireWorkspaceLock: true });
 	const sourceClient: MaintenanceClient = { call: async (op, payload) => maintenanceCall(source, op, payload) };
 	const targetClient: MaintenanceClient = { call: async (op, payload) => maintenanceCall(target, op, payload) };
 	try {

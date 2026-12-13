@@ -47,7 +47,10 @@ function workspace(): string {
 	copyFileSync(template, path);
 	return path;
 }
-function host(path: string, options: Parameters<typeof open>[1] = { networkFilesystem: false, now }): CoreHandle {
+function host(
+	path: string,
+	options: Parameters<typeof open>[1] = { networkFilesystem: false, now, requireWorkspaceLock: true },
+): CoreHandle {
 	const handle = open(path, options);
 	handles.push(handle);
 	return handle;

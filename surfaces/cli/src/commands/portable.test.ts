@@ -22,6 +22,7 @@ const fixtureHost: OpenOfflineCoreHost = async (options) => {
 		networkFilesystem: false,
 		now: options.now,
 		deferMigrations: true,
+		requireWorkspaceLock: true,
 	});
 	return {
 		mode: "offline",

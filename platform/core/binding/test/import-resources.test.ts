@@ -22,6 +22,14 @@ afterEach(() => {
 function start(handle: CoreHandle): string {
 	return handle.call<{ importId: string }>("offline.importOpen", { now, principal }).importId;
 }
+test("an ordinary live-owner open cannot admit an offline import transaction", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		expect(() => start(handle)).toThrow("offline workspace lock");
+	} finally {
+		handle.close();
+	}
+});
 function apply(handle: CoreHandle, importId: string, requestId: string, id: string, content = "restored evidence") {
 	return handle.call(
 		"offline.importChunk",

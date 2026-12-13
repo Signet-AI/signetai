@@ -22,7 +22,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 function fixture() {
 	const path = join(root, `${sequence++}.db`);
 	copyFileSync(template, path);
-	const core = open(path, { now, networkFilesystem: false });
+	const core = open(path, { now, networkFilesystem: false, requireWorkspaceLock: true });
 	handles.push(core);
 	return { core, path, scratch: `${path}.core-exports` };
 }

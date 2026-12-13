@@ -10,13 +10,20 @@ import { open, maintenanceCall, type CoreHandle, type MaintenancePrincipal } fro
 const now = "2026-12-12T00:00:00.000Z";
 const principal: MaintenancePrincipal = { kind: "workspaceMaintenance", operatorId: "portable-test", local: true };
 const handles: CoreHandle[] = [];
-function owner(path = ":memory:"): CoreHandle {
-	const handle = open(path, { networkFilesystem: false, now });
+const directories: string[] = [];
+function owner(path?: string): CoreHandle {
+	if (path === undefined) {
+		const directory = mkdtempSync(join(tmpdir(), "portable-offline-"));
+		directories.push(directory);
+		path = join(directory, "signet.db");
+	}
+	const handle = open(path, { networkFilesystem: false, now, requireWorkspaceLock: true });
 	handles.push(handle);
 	return handle;
 }
 afterEach(() => {
 	for (const handle of handles.splice(0)) handle.close();
+	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 function chunk(requestId: string) {
 	return {

@@ -99,7 +99,9 @@ impl Instance {
         let exports = crate::export_resources::Exports::new(path, options.require_workspace_lock)?;
         Ok(Self {
             imports: imports::Imports::new(
-                options.lock != Some(Lock::External) && !options.readonly,
+                options.require_workspace_lock
+                    && options.lock != Some(Lock::External)
+                    && !options.readonly,
             ),
             exports,
             conn: signet_core::compartment_cache::CompartmentConnection::new(conn),

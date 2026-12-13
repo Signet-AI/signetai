@@ -32,7 +32,7 @@ afterEach(() => {
 });
 function open(): Database {
 	const root = mkdtempSync(join(tmpdir(), "portable-workspace-"));
-	const handle = openCore(join(root, "signet.db"), { now: "2026-12-12T00:00:00.000Z", networkFilesystem: false });
+	const handle = openCore(join(root, "signet.db"), { now: "2026-12-12T00:00:00.000Z", networkFilesystem: false, requireWorkspaceLock: true });
 	fixtures.push({ root, handle });
 	const db = handle.connection();
 	owners.set(db, handle);
