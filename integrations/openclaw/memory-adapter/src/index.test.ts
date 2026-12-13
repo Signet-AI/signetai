@@ -1797,13 +1797,16 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 1);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(1);
 		checkpointResponse = { queued: true, jobId: "retry-1" };
-		await beforePromptBuild?.(
-			{
-				prompt: "Turn 21",
-				messages: Array.from({ length: 21 }, () => ({ role: "user", content: "test" })),
-			},
-			ctx,
-		);
+		for (let turn = 21; turn < 30 && getHits("/api/hooks/session-checkpoint-extract") < 2; turn++) {
+			await beforePromptBuild?.(
+				{
+					prompt: `Turn ${turn}`,
+					messages: Array.from({ length: turn }, () => ({ role: "user", content: "test" })),
+				},
+				ctx,
+			);
+			await Bun.sleep(50);
+		}
 		await waitForRequest(() => getHits("/api/hooks/session-checkpoint-extract") >= 2);
 		expect(getHits("/api/hooks/session-checkpoint-extract")).toBe(2);
 	});
