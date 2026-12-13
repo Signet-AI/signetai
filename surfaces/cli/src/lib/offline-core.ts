@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
+import {
+	acquireSingleInstanceLock,
+	releaseSingleInstanceLock,
+} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
 import {
 	LATEST_SCHEMA_VERSION,
@@ -110,7 +113,8 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 	let handle: ReturnType<typeof open>;
 	try {
 		startupLock = acquireSingleInstanceLock(join(layout.runtime, "daemon.lock"), { writeMetadata: false });
-		if (!startupLock) throw Object.assign(new Error("Workspace startup lock is owned or unavailable"), { code: "WORKSPACE_LOCK" });
+		if (!startupLock)
+			throw Object.assign(new Error("Workspace startup lock is owned or unavailable"), { code: "WORKSPACE_LOCK" });
 		handle = open(database, {
 			now: options.now,
 			networkFilesystem: options.networkFilesystem,
@@ -161,7 +165,8 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				checkPrincipal(options, payload);
 				if (readonly && coreOperationMutates(op)) throw new Error("Read-only core host cannot mutate");
 				const request: Record<string, unknown> = { ...payload };
-				if (["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op)) request.clientNonce = clientNonce;
+				if (["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op))
+					request.clientNonce = clientNonce;
 				if (op === "storage.snapshot") Reflect.deleteProperty(request, "destination");
 				const result = await client
 					.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
@@ -231,7 +236,12 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				if (readonly) throw new Error("Read-only core host cannot mutate");
 				if (core.epoch === 0) throw new Error("Write host requires explicit schema initialization");
 			}
-			const disk = op === "offline.exportOpen" ? statfsSync(dirname(database)) : "destination" in payload ? statfsSync(dirname(payload.destination)) : undefined;
+			const disk =
+				op === "offline.exportOpen"
+					? statfsSync(dirname(database))
+					: "destination" in payload
+						? statfsSync(dirname(payload.destination))
+						: undefined;
 			const admittedPayload = {
 				...payload,
 				...(disk ? { freeBytes: disk.bavail * disk.bsize } : {}),

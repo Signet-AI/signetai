@@ -49,9 +49,16 @@ describe("dashboard setup bootstrap with --create-local-backup", () => {
 		expect(existsSync(join(basePath, "runtime", "workspace-protection.json"))).toBe(true);
 		expect(existsSync(join(basePath, ".daemon"))).toBe(false);
 		expect(existsSync(join(basePath, "data", "signet.db"))).toBe(true);
-		const reader = open(join(basePath, "data", "signet.db"), { readonly: true, requireWorkspaceLock: true, networkFilesystem: false, now: new Date().toISOString() });
+		const reader = open(join(basePath, "data", "signet.db"), {
+			readonly: true,
+			requireWorkspaceLock: true,
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+		});
 		try {
-			expect(reader.connection().query("SELECT MAX(version) version FROM schema_migrations").get()).toEqual({ version: LATEST_SCHEMA_VERSION });
+			expect(reader.connection().query("SELECT MAX(version) version FROM schema_migrations").get()).toEqual({
+				version: LATEST_SCHEMA_VERSION,
+			});
 		} finally {
 			reader.close();
 		}

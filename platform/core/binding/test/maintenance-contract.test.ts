@@ -1,6 +1,16 @@
 import { after, afterEach, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, closeSync, copyFileSync, mkdtempSync, openSync, rmSync, symlinkSync, writeSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	closeSync,
+	copyFileSync,
+	mkdtempSync,
+	openSync,
+	rmSync,
+	symlinkSync,
+	writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -126,7 +136,13 @@ function commands(epoch: number): readonly MaintenanceCommand[] {
 		{ op: "telemetry.cliFinish", payload: { ...mutation, principal, token: "claim-a", outcome: "release" } },
 		{
 			op: "storage.snapshot",
-			payload: { freeBytes: 10_000_000_000, principal, destination: join(root, "snapshot.db"), now, budget: { ...budget, maxBytes: 1073741824 } },
+			payload: {
+				freeBytes: 10_000_000_000,
+				principal,
+				destination: join(root, "snapshot.db"),
+				now,
+				budget: { ...budget, maxBytes: 1073741824 },
+			},
 		},
 	];
 }
@@ -318,7 +334,9 @@ describe("frozen maintenance contract", () => {
 
 	test("readonly host refuses an absent lock without creating it", () => {
 		const path = workspace();
-		assert.throws(() => host(path, { networkFilesystem: false, now, readonly: true, requireWorkspaceLock: true }), { code: "WORKSPACE_LOCK" });
+		assert.throws(() => host(path, { networkFilesystem: false, now, readonly: true, requireWorkspaceLock: true }), {
+			code: "WORKSPACE_LOCK",
+		});
 		assert.equal(existsSync(`${path}.core.lock`), false);
 	});
 
