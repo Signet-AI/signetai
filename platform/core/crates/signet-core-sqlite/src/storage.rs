@@ -492,7 +492,7 @@ impl Connection for Sqlite {
                         .any(|scope| row_bytes > scope.budget.max_bytes)
                     {
                         return Err(Error::LimitExceeded(
-                            "Query row exceeds maintenance byte limit".into(),
+                            "Query row exceeds maintenance byte budget".into(),
                         ));
                     }
                     value(cell)
