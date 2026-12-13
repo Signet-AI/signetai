@@ -55,7 +55,7 @@ export interface ClientTranscriptReadOptions {
 
 async function isInsideWorkspace(path: string, agentsDir: readonly string[]): Promise<boolean> {
 	for (const dir of agentsDir) {
-		if (await isWorkspacePath(path, dir)) return true;
+		if ((await attemptAsync(() => isWorkspacePath(path, dir))) !== false) return true;
 	}
 	return false;
 }
@@ -76,7 +76,7 @@ interface FirstLine {
 const TRANSCRIPT_EXTENSION = ".jsonl";
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
-const FIRST_LINE_SCAN_BYTES = 1024 * 1024;
+const FIRST_LINE_CHUNK_BYTES = 1024 * 1024;
 const NOT_REGULAR_FILE_CODES: ReadonlySet<unknown> = new Set([
 	"ENOTDIR",
 	"EISDIR",
@@ -97,7 +97,7 @@ function isJsonObjectLine(line: string): boolean {
 function acceptsFirstLine(first: FirstLine | undefined, complete: boolean): boolean {
 	if (!first) return complete;
 	if (first.terminated || complete) return isJsonObjectLine(first.line);
-	return first.line.trimStart().startsWith("{");
+	return false;
 }
 
 export function isNetworkTranscriptPath(path: string, platform: NodeJS.Platform): boolean {
@@ -248,20 +248,20 @@ async function readBounded(handle: FileHandle, sizeBytes: number, maxBytes: numb
 }
 
 async function checkFirstLine(handle: FileHandle, sizeBytes: number): Promise<void> {
-	const buffer = Buffer.allocUnsafe(Math.min(sizeBytes, FIRST_LINE_SCAN_BYTES));
-	let bytesRead = 0;
-	let reachedEnd = false;
-	while (bytesRead < buffer.length) {
-		const chunk = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
-		if (chunk.bytesRead === 0) {
-			reachedEnd = true;
-			break;
-		}
-		bytesRead += chunk.bytesRead;
+	const limit = Math.min(sizeBytes, CLIENT_TRANSCRIPT_MAX_BYTES);
+	const chunks: Buffer[] = [];
+	let total = 0;
+	let first: FirstLine | undefined;
+	while (total < limit && !first?.terminated) {
+		const buffer = Buffer.allocUnsafe(Math.min(Math.max(FIRST_LINE_CHUNK_BYTES, total), limit - total));
+		const { bytesRead } = await handle.read(buffer, 0, buffer.length, total);
+		if (bytesRead === 0) break;
+		chunks.push(buffer.subarray(0, bytesRead));
+		total += bytesRead;
+		first = firstNonEmptyLine(Buffer.concat(chunks).toString("utf8"));
 	}
-	const first = firstNonEmptyLine(buffer.subarray(0, bytesRead).toString("utf8"));
-	const complete = reachedEnd || bytesRead === sizeBytes;
-	if (!acceptsFirstLine(first, complete)) throw new ClientTranscriptRefusedError("not_transcript");
+	if (!acceptsFirstLine(first, total >= sizeBytes || total < limit))
+		throw new ClientTranscriptRefusedError("not_transcript");
 }
 
 export async function readClientTranscriptFile(

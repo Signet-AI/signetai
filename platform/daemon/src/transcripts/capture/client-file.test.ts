@@ -281,23 +281,20 @@ describe("readClientTranscriptFile", () => {
 		expect((await readClientTranscriptFile(path, { agentsDir: [agentsDir] })).changed).toBe(false);
 	});
 
-	it.skipIf(process.platform === "win32")(
-		"does not read a file when the workspace layout cannot be checked",
-		async () => {
-			const path = file("outside.jsonl", `${CLAUDE_LINE}\n`);
-			writeFileSync(join(agentsDir, "workspace-layout.json"), JSON.stringify({ version: 2 }));
-			chmodSync(agentsDir, 0o000);
-			try {
-				const outcome = await readClientTranscriptFile(path, { agentsDir: [agentsDir] }).then(
-					() => "read",
-					(error: unknown) => (error instanceof ClientTranscriptRefusedError ? error.code : "error"),
-				);
-				expect(outcome).toBe("error");
-			} finally {
-				chmodSync(agentsDir, 0o700);
-			}
-		},
-	);
+	it.skipIf(process.platform === "win32")("refuses a file when the workspace layout cannot be checked", async () => {
+		const path = file("outside.jsonl", `${CLAUDE_LINE}\n`);
+		writeFileSync(join(agentsDir, "workspace-layout.json"), JSON.stringify({ version: 2 }));
+		chmodSync(agentsDir, 0o000);
+		try {
+			const outcome = await readClientTranscriptFile(path, { agentsDir: [agentsDir] }).then(
+				() => "read",
+				(error: unknown) => (error instanceof ClientTranscriptRefusedError ? error.code : "error"),
+			);
+			expect(outcome).toBe("workspace_path");
+		} finally {
+			chmodSync(agentsDir, 0o700);
+		}
+	});
 
 	it("refuses a missing file", async () => {
 		expect(await refusal(readClientTranscriptFile(join(dir, "missing.jsonl"), { agentsDir: [agentsDir] }))).toBe(
@@ -582,6 +579,26 @@ describe("paths that cannot be resolved", () => {
 	});
 });
 
+describe("workspace roots that cannot be resolved", () => {
+	it("refuses a transcript when a private root is a symlink loop", async () => {
+		const path = file("loop-root.jsonl", `${CLAUDE_LINE}\n`);
+		const loopedAgents = join(dir, ".agents-looped");
+		mkdirSync(loopedAgents, { recursive: true });
+		symlinkSync(join(loopedAgents, ".secrets"), join(loopedAgents, ".secrets"));
+		const options = { agentsDir: [loopedAgents] };
+		expect(await refusal(readClientTranscriptFile(path, options))).toBe("workspace_path");
+		expect(await refusal(statClientTranscriptFile(path, options))).toBe("workspace_path");
+	});
+
+	it("keeps a missing transcript retryable when a private root cannot be resolved", async () => {
+		const loopedAgents = join(dir, ".agents-looped");
+		mkdirSync(loopedAgents, { recursive: true });
+		symlinkSync(join(loopedAgents, ".secrets"), join(loopedAgents, ".secrets"));
+		const missing = join(dir, "missing.jsonl");
+		expect(await refusal(statClientTranscriptFile(missing, { agentsDir: [loopedAgents] }))).toBe("missing");
+	});
+});
+
 describe("isNetworkTranscriptPath", () => {
 	it("refuses UNC and device paths on win32", () => {
 		for (const path of [
@@ -664,11 +681,27 @@ describe("transcript first line", () => {
 			expect(await refusal(check(bad))).toBe("not_transcript");
 		});
 
-		it(`${name} variant refuses a file whose first 1 MiB is only blank lines`, async () => {
-			const blank = file("blank-head.jsonl", `${"\n".repeat(1024 * 1024)}${CLAUDE_LINE}\n`);
-			const blankOnly = file("blank-only.jsonl", "\n".repeat(1024 * 1024 + 1));
-			expect(await refusal(check(blank))).toBe("not_transcript");
-			expect(await refusal(check(blankOnly))).toBe("not_transcript");
+		it(`${name} variant skips a run of blank lines longer than 1 MiB`, async () => {
+			const blankHead = file("blank-head.jsonl", `${"\n".repeat(1024 * 1024)}${CLAUDE_LINE}\n`);
+			const blankBad = file("blank-bad-head.jsonl", `${"\n".repeat(1024 * 1024)}not json\n`);
+			expect((await check(blankHead)).realPath).toBe(blankHead);
+			expect(await refusal(check(blankBad))).toBe("not_transcript");
+		});
+
+		it(`${name} variant refuses a first line over 1 MiB that starts with { and is not JSON`, async () => {
+			const path = file("long-bad-first.jsonl", `{"text":"${"x".repeat(2 * 1024 * 1024)}\n${CLAUDE_LINE}\n`);
+			expect(await refusal(check(path))).toBe("not_transcript");
+		});
+
+		it(`${name} variant accepts a first line over 1 MiB that is a JSON object`, async () => {
+			const line = JSON.stringify({ type: "user", text: "x".repeat(3 * 1024 * 1024) });
+			const path = file("long-good-first.jsonl", `${line}\n${CLAUDE_LINE}\n`);
+			expect((await check(path)).realPath).toBe(path);
+		});
+
+		it(`${name} variant refuses an unterminated first line over 1 MiB that is not JSON`, async () => {
+			const path = file("long-bad-unterminated.jsonl", `{"text":"${"x".repeat(2 * 1024 * 1024)}`);
+			expect(await refusal(check(path))).toBe("not_transcript");
 		});
 
 		it(`${name} variant accepts an unterminated last line`, async () => {
