@@ -386,16 +386,21 @@ A staged upload replaces both `transcript` and `transcriptPath`; combining them
 returns `400`. Staged capture requires a recognized session boundary other
 than `clear`, such as `session_shutdown`.
 
-`transcriptPath` is an absolute path to a regular `.jsonl` file of at most
-50 MiB whose first non-empty line, however long, is a JSON object, outside the
+`transcriptPath` is an absolute path to a regular `.jsonl` file whose first
+non-empty line is a JSON object that ends within the first 50 MiB (leading
+blank lines may only contain spaces, tabs, and carriage returns), outside the
 Signet workspace and any directory Signet uses for its own data. The daemon
 resolves symlinks first, so the resolved file must pass the same checks.
 Files with several hard links are accepted. A path the daemon cannot resolve
 or open, such as one with a NUL byte or a symlink loop, or one it lacks
 permission to read, is refused at open rather than retried. A Signet workspace
 directory the daemon cannot resolve also refuses the file, because the daemon
-cannot show the file is outside it. The daemon also scans the file for skill
-invocations; that scan skips files larger than 50 MiB.
+cannot show the file is outside it. A transient error while checking, such as
+a permission or I/O failure on a workspace directory, is not a refusal: the
+daemon queues nothing, logs the failure, and answers with `queued: false`. Only
+a file that is missing or permanently refused falls back to the stored
+transcript for the session. Session-end capture sets no overall file size
+limit. The skill-invocation scan skips files larger than 50 MiB.
 
 The daemon checks `transcriptPath` when it accepts the request. If the check
 fails and the request has a `sessionKey`, the daemon captures the stored
