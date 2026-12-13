@@ -1,18 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, realpath, rm, statfs } from "node:fs/promises";
+import { chmod, mkdir, readdir, realpath, rm, statfs } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type { MaintenanceCommand, MaintenancePrincipal } from "@signet/core-binding";
-import { attemptAsync, resolveWorkspaceLayout } from "@signet/core";
+import { attempt, attemptAsync, resolveWorkspaceLayout } from "@signet/core";
 import components from "../../../../core/binding/generated/openapi-components.json";
 import { requirePermission } from "../../auth";
 import { unrestrictedAdministratorSession } from "../../auth/principal";
+import { isLoopbackRequest } from "../../auth/middleware";
+import { localTransportIdentity } from "../server/local-endpoint";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
 import { coreOperation } from "../../db/maintenance/core-operation";
 import { AGENTS_DIR, authConfig } from "./state";
+
+declare module "hono" {
+	interface ContextVariableMap {
+		coreMaintenanceLocal: boolean;
+	}
+}
 
 const onlineSchemas = {
 	"offline.inspect": "OfflineInspectRequest",
@@ -52,6 +60,7 @@ async function snapshotRoot(workspace: string): Promise<string> {
 	const canonical = await realpath(root);
 	if (canonical !== resolve(root) || !canonical.startsWith(`${workspaceRoot}${sep}`))
 		throw new Error("Backup root escapes the admitted workspace");
+	await chmod(canonical, 0o700);
 	return canonical;
 }
 
@@ -79,6 +88,24 @@ export function registerCoreMaintenanceRoutes(
 		() => ({ error: undefined }),
 		(error: unknown) => ({ error }),
 	);
+	const admission = async (c: import("hono").Context, next: import("hono").Next) => {
+		const authority = c.req.header("host") ?? new URL(c.req.url).host;
+		const host = attempt(() => new URL(`http://${authority}`).hostname);
+		const local =
+			localTransportIdentity() !== undefined ||
+			(isLoopbackRequest(c) &&
+				!/[\s/@?#\\]/.test(authority) &&
+				host !== undefined &&
+				["localhost", "127.0.0.1", "[::1]"].includes(host));
+		const organization = c.get("organization");
+		const principal = c.get("principal");
+		if (!local || (organization?.claimed_at && (!principal?.userId || principal.userId !== organization.claimed_by)))
+			return c.json({ error: { code: "UNAUTHORIZED", message: "Local workspace owner required" } }, 403);
+		c.set("coreMaintenanceLocal", local);
+		return next();
+	};
+	app.use("/api/maintenance/core/*", admission);
+	app.use("/api/maintenance/core", admission);
 	app.use("/api/maintenance/core/*", async (c, next) => requirePermission("admin", authConfig)(c, next));
 	app.delete("/api/maintenance/core/snapshots/:id", async (c) => {
 		const authenticated = c.get("principal");
@@ -119,7 +146,7 @@ export function registerCoreMaintenanceRoutes(
 			return c.json({ error: { code: "UNAUTHORIZED", message: "Operation is not online-capable" } }, 403);
 		const principal: MaintenancePrincipal = {
 			kind: "workspaceMaintenance",
-			local: true,
+			local: c.get("coreMaintenanceLocal"),
 			operatorId: `daemon:${authenticated.kind}:${authenticated.credential.id}`,
 		};
 		const payload: Record<string, unknown> = { ...body.payload, principal };
@@ -143,6 +170,8 @@ export function registerCoreMaintenanceRoutes(
 				allocation = { id, path: join(await snapshotRoot(workspace), `${id}.db`) };
 				payload.destination = allocation.path;
 				payload.now = new Date().toISOString();
+				const disk = await statfs(dirname(allocation.path));
+				payload.freeBytes = disk.bavail * disk.bsize;
 			}
 			if (body.op === "offline.exportOpen") {
 				const disk = await statfs(dirname(resolveWorkspaceLayout(workspace).database));
@@ -163,6 +192,10 @@ export function registerCoreMaintenanceRoutes(
 			const code =
 				error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNAVAILABLE";
 			const message = error instanceof Error ? error.message : "Maintenance owner unavailable";
+			if (code === "LIMIT_EXCEEDED" && message === "Export resource concurrency limit reached") {
+				c.header("Retry-After", "1");
+				return c.json({ error: { code, message }, retryable: true }, 429);
+			}
 			return c.json({ error: { code, message } }, code === "INVALID_REQUEST" || code === "LIMIT_EXCEEDED" ? 400 : 503);
 		} finally {
 			if (allocation && !retained) await rm(allocation.path, { force: true });

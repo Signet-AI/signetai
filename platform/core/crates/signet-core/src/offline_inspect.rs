@@ -98,7 +98,7 @@ pub fn inspect(tx: &mut Tx<'_>, request: &OfflineInspectRequest) -> Result<Offli
                     MaintenanceVisibility::Private => "private",
                     MaintenanceVisibility::Archived => "archived",
                 };
-                tx.query("SELECT COUNT(*) AS count FROM memories WHERE agent_id=?1 AND (?2 IS NULL OR project=?2) AND (?3 IS NULL OR source_id IN (?3,'session:'||?3)) AND visibility=?4", Params::Positional(&[Value::from(agent_id.as_str()), project.as_deref().map(Value::from).unwrap_or(Value::Null), session_key.as_deref().map(Value::from).unwrap_or(Value::Null), Value::from(visibility)]))?
+                tx.query("SELECT COUNT(*) AS count FROM memories WHERE agent_id=?1 AND project IS ?2 AND (?3 IS NULL OR source_id IN (?3,'session:'||?3)) AND visibility=?4 AND is_deleted=0", Params::Positional(&[Value::from(agent_id.as_str()), project.as_deref().map(Value::from).unwrap_or(Value::Null), session_key.as_deref().map(Value::from).unwrap_or(Value::Null), Value::from(visibility)]))?
             }
         };
         Some(

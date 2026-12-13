@@ -87,6 +87,12 @@ export async function runDashboardSetupBootstrap(
 		},
 	};
 	writeFileSync(join(basePath, "agent.yaml"), formatYaml(config));
+	const host = await openOfflineCoreHost(offlineCoreOptions(basePath, "write", "refuse"));
+	try {
+		await host.initialize(new Date().toISOString());
+	} finally {
+		await host.close();
+	}
 	if (protection.state === "snapshot") protection = await refreshSnapshotProtection(basePath, protection);
 	printSetupProtectionSummary(protection);
 }

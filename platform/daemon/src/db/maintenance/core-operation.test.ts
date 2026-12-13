@@ -73,6 +73,7 @@ describe("typed maintenance owner transport", () => {
 				{
 					op: "storage.snapshot",
 					payload: {
+						freeBytes: 10_000_000_000,
 						principal,
 						now,
 						destination: join(directory ?? "", "snapshot.db"),

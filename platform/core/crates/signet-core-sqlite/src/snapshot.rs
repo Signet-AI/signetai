@@ -48,12 +48,34 @@ pub fn snapshot(
         .db
         .query_row("PRAGMA page_size", [], |r| r.get(0))
         .map_err(sqlite_error)?;
-    if u64::from(page_count).saturating_mul(u64::from(page_size)) > request.budget.max_bytes {
+    let logical_bytes = u64::from(page_count).saturating_mul(u64::from(page_size));
+    if logical_bytes > request.budget.max_bytes {
         return Err(Error::LimitExceeded("Snapshot exceeds byte budget".into()));
     }
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let (database_bytes, wal_bytes) = match storage.db.path() {
+        Some(source) if !source.is_empty() => (
+            file_bytes(Path::new(source))?,
+            file_bytes(Path::new(&format!("{source}-wal")))?,
+        ),
+        _ => (logical_bytes, 0),
+    };
+    let required_bytes = logical_bytes
+        .max(database_bytes)
+        .saturating_add(wal_bytes)
+        .saturating_add(16 * 1024 * 1024);
+    if required_bytes > request.free_bytes {
+        return Err(Error::LimitExceeded(
+            "Snapshot free-space admission failed".into(),
+        ));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
         .open(&destination)
         .map_err(|e| Error::Invalid(e.to_string()))?;
     drop(file);
@@ -183,6 +205,14 @@ pub fn snapshot(
         }
         error => error,
     })
+}
+
+fn file_bytes(path: &Path) -> Result<u64> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.len()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(Error::Invalid(error.to_string())),
+    }
 }
 
 pub(crate) fn remove_artifact(path: &Path) -> Result<()> {

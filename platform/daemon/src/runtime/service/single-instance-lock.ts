@@ -218,12 +218,19 @@ function writeMetadata(fd: number): void {
 	writeSync(fd, metadata, 0, metadata.byteLength, 0);
 }
 
-export function acquireSingleInstanceLock(path: string): SingleInstanceLock | null {
+export function acquireSingleInstanceLock(
+	path: string,
+	options: { readonly writeMetadata?: boolean } = {},
+): SingleInstanceLock | null {
 	mkdirSync(dirname(path), { recursive: true });
 
 	let fd: number;
 	try {
-		fd = openSync(path, LOCK_OPEN_FLAGS, 0o600);
+		fd = openSync(
+			path,
+			options.writeMetadata === false ? LOCK_OPEN_FLAGS & ~fsConstants.O_RDWR : LOCK_OPEN_FLAGS,
+			0o600,
+		);
 	} catch {
 		return null;
 	}
@@ -238,7 +245,7 @@ export function acquireSingleInstanceLock(path: string): SingleInstanceLock | nu
 	}
 
 	try {
-		writeMetadata(fd);
+		if (options.writeMetadata !== false) writeMetadata(fd);
 		return { fd, path, native, released: false };
 	} catch {
 		releaseNativeLock(native, fd);

@@ -1,6 +1,6 @@
 import { after, afterEach, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { maintenanceCall, open, type CoreHandle, type MaintenanceScope } from "../index.ts";
@@ -38,6 +38,47 @@ function page(core: CoreHandle, snapshotId: string, requestedScope = scope) {
 	});
 }
 
+test("independent client invocations share a bounded principal export quota", () => {
+	const { core } = fixture();
+	const tokens: string[] = [];
+	for (let i = 0; i < 4; i++) {
+		const result = core.call<{ snapshotId: string }>("offline.exportOpen", {
+			scope,
+			budget,
+			now,
+			freeBytes: 10_000_000_000,
+			clientNonce: `invocation-${i}`,
+		});
+		tokens.push(result.snapshotId);
+	}
+	assert.throws(
+		() =>
+			core.call("offline.exportOpen", {
+				scope,
+				budget,
+				now,
+				freeBytes: 10_000_000_000,
+				clientNonce: "invocation-4",
+			}),
+		{ code: "LIMIT_EXCEEDED" },
+	);
+	assert.throws(
+		() =>
+			core.call("offline.exportPage", {
+				scope,
+				snapshotId: tokens[0],
+				clientNonce: "invocation-1",
+				maxRows: 1,
+				maxBytes: 1048576,
+				includeEmbeddings: false,
+			}),
+		{ code: "INVALID_REQUEST" },
+	);
+	for (const [i, snapshotId] of tokens.entries()) {
+		core.call("offline.exportClose", { scope, snapshotId, clientNonce: `invocation-${i}` });
+	}
+});
+
 test("immutable export pages bind scope, admit one principal and close idempotently", () => {
 	const { core, scratch } = fixture();
 	core
@@ -45,12 +86,16 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 		.exec(
 			"INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('before','before','default','now','now');INSERT INTO compartments(id,key) VALUES(901,'export-classified');INSERT INTO entities(id,name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES('classified-entity','Classified','concept','default',901,'now','now')",
 		);
+	assert.throws(() => page(core, "invented"), { code: "INVALID_REQUEST", message: "unknown export token" });
 	const resource = begin(core);
 	assert.equal(Date.parse(resource.expiresAt) - Date.parse(now), 300000);
 	assert.equal(readdirSync(scratch).length, 1);
 	assert.throws(() => begin(core), { code: "LIMIT_EXCEEDED" });
 	const changedScope: MaintenanceScope = { kind: "agent", agentId: "other", visibility: "private", principal };
-	assert.throws(() => page(core, resource.snapshotId, changedScope), { code: "RESTART_REQUIRED" });
+	assert.throws(() => page(core, resource.snapshotId, changedScope), {
+		code: "INVALID_REQUEST",
+		message: "unknown export token",
+	});
 	core
 		.connection()
 		.exec(
@@ -100,6 +145,13 @@ test("immutable export pages bind scope, admit one principal and close idempoten
 	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
 });
 
+test("foreign workspace export tokens are unknown, not a restart signal", () => {
+	const a = fixture().core;
+	const b = fixture().core;
+	const resource = begin(a);
+	assert.throws(() => page(b, resource.snapshotId), { code: "INVALID_REQUEST", message: "unknown export token" });
+});
+
 test("restart invalidates resources and startup cleanup touches only export artifacts", () => {
 	const { core, path, scratch } = fixture();
 	const resource = begin(core);
@@ -113,6 +165,29 @@ test("restart invalidates resources and startup cleanup touches only export arti
 	assert.throws(() => maintenanceCall(replacement, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
 		code: "RESTART_REQUIRED",
 	});
+});
+
+test("export artifacts and existing scratch directories are private", () => {
+	const { core, scratch } = fixture();
+	let resource = begin(core);
+	if (process.platform !== "win32") {
+		assert.equal(statSync(join(scratch, readdirSync(scratch)[0] ?? "missing")).mode & 0o777, 0o600);
+		maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+		chmodSync(scratch, 0o755);
+		resource = begin(core);
+		assert.equal(statSync(scratch).mode & 0o777, 0o700);
+	}
+	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+});
+
+test("invalid export scratch does not prevent workspace open", () => {
+	const { core, path, scratch } = fixture();
+	core.close();
+	writeFileSync(scratch, "unowned");
+	const replacement = open(path, { now, networkFilesystem: false });
+	handles.push(replacement);
+	assert.throws(() => begin(replacement), /Export scratch must be an owned directory/);
+	assert.equal(replacement.connection().query("SELECT 1 n").get<{ n: number }>()?.n, 1);
 });
 
 test("temporary byte and free-space admission fail before allocating a snapshot", () => {
@@ -134,6 +209,36 @@ test("temporary byte and free-space admission fail before allocating a snapshot"
 	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
 });
 
+test("agent visibility export excludes ontology without visibility provenance", () => {
+	const { core } = fixture();
+	core.connection().exec(`
+		INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES
+		('public','public','agent-a','global','now','now'),('private','secret','agent-a','private','now','now');
+		INSERT INTO memories(id,content,agent_id,project,visibility,created_at,updated_at) VALUES('project-public','public','agent-a','other-project','global','now','now');
+		INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at) VALUES
+		('private-entity','Secret','concept','agent-a','now','now'),('other-entity','Other','concept','agent-a','now','now');
+		INSERT INTO memory_entity_mentions(memory_id,entity_id) VALUES('private','private-entity');
+		INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,created_at) VALUES('private-relation','private-entity','other-entity','secret','now');
+	`);
+	const scoped: MaintenanceScope = { kind: "agent", agentId: "agent-a", visibility: "global", principal };
+	const opened = maintenanceCall(core, "offline.exportOpen", { scope: scoped, budget, now, freeBytes: 10_000_000_000 });
+	const result = maintenanceCall(core, "offline.exportPage", {
+		scope: scoped,
+		snapshotId: opened.snapshotId,
+		maxRows: 1000,
+		maxBytes: 1048576,
+		includeEmbeddings: false,
+	});
+	assert.deepEqual(
+		result.rows.map((r) => r.row.id),
+		["public"],
+	);
+	assert.equal(
+		maintenanceCall(core, "offline.inspect", { scope: scoped, includeMemoryCount: true }).memoryCount,
+		result.rows.length,
+	);
+});
+
 test("agent export resources select only admitted evidence and reject changed principals", () => {
 	const { core } = fixture();
 	core
@@ -150,7 +255,7 @@ test("agent export resources select only admitted evidence and reject changed pr
 		["a"],
 	);
 	assert.throws(() => page(core, opened.snapshotId, { ...scope, principal: { ...principal, userId: "other" } }), {
-		code: "RESTART_REQUIRED",
+		code: "INVALID_REQUEST",
 	});
 	assert.throws(
 		() =>
@@ -190,9 +295,9 @@ test("export lifetime expires after five real monotonic minutes and removes the 
 }, async () => {
 	const { core, scratch } = fixture();
 	const resource = begin(core);
-	await new Promise((resolve) => setTimeout(resolve, 300100));
-	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
+	await new Promise((resolve) => setTimeout(resolve, 301100));
 	assert.equal(readdirSync(scratch).length, 0);
+	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });
 	assert.deepEqual(maintenanceCall(core, "offline.exportClose", { scope, snapshotId: resource.snapshotId }), {
 		closed: true,
 	});

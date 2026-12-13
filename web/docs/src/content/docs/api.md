@@ -38,7 +38,7 @@ the daemon's OS user. Some organization host tasks work only through it. See
 
 ## Local workspace maintenance
 
-`POST /api/maintenance/core` runs allowlisted typed inspections, snapshots, exports, and internal CLI telemetry through the existing DB owner. It cannot migrate a live workspace. Administrator authorization, request and response shapes, snapshot release, deadlines, and errors are documented in [Local core maintenance](/api/route-inventory/#local-core-maintenance).
+`POST /api/maintenance/core` runs allowlisted typed inspections, snapshots, exports, and internal CLI telemetry through the existing DB owner. It cannot migrate a live workspace. It requires local transport and administrator authorization; a claimed organization also requires its owner. Export concurrency limits return retryable `429` with `Retry-After`. Request and response shapes, snapshot release, deadlines, and errors are documented in [Local core maintenance](/api/route-inventory/#local-core-maintenance).
 
 ## Authentication
 

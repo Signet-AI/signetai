@@ -3,11 +3,14 @@ use sha2::{Digest, Sha256};
 use signet_core::{Connection, Error, Params, Result, Value, maintenance_contract::*};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 struct Resource {
     scope: String,
     principal: String,
+    client_nonce: Option<String>,
     created: Instant,
     path: PathBuf,
     bytes: u64,
@@ -22,13 +25,49 @@ impl Resource {
     }
 }
 
-pub struct Exports {
-    root: PathBuf,
-    secret: String,
+struct Registry {
     resources: HashMap<String, Resource>,
 }
 
-fn identity(scope: &MaintenanceScope) -> Result<(String, String)> {
+impl Registry {
+    fn remove(&mut self, token: &str) -> Result<()> {
+        if let Some(resource) = self.resources.get_mut(token) {
+            resource.remove()?;
+        }
+        drop(self.resources.remove(token));
+        Ok(())
+    }
+
+    fn expire(&mut self) -> Result<()> {
+        let tokens: Vec<_> = self
+            .resources
+            .iter()
+            .filter(|(_, r)| r.created.elapsed() >= Duration::from_secs(300))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut failure = None;
+        for token in tokens {
+            if let Err(error) = self.remove(&token) {
+                failure = Some(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+}
+
+pub struct Exports {
+    root: PathBuf,
+    workspace: String,
+    secret: String,
+    generation: String,
+    registry: Arc<Mutex<Registry>>,
+    sweeper: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
+}
+
+fn identity(scope: &MaintenanceScope, client_nonce: Option<&str>) -> Result<(String, String)> {
+    if client_nonce.is_some_and(|nonce| nonce.is_empty() || nonce.len() > 128) {
+        return Err(Error::Invalid("Invalid export client nonce".into()));
+    }
     scope.validate()?;
     let principal = match scope {
         MaintenanceScope::WorkspaceBackup { principal }
@@ -38,7 +77,7 @@ fn identity(scope: &MaintenanceScope) -> Result<(String, String)> {
         principal.require_workspace()?;
     }
     Ok((
-        serde_json::to_string(scope).map_err(|e| Error::Invalid(e.to_string()))?,
+        serde_json::to_string(&(scope, client_nonce)).map_err(|e| Error::Invalid(e.to_string()))?,
         serde_json::to_string(principal).map_err(|e| Error::Invalid(e.to_string()))?,
     ))
 }
@@ -63,8 +102,16 @@ impl Exports {
             root.push(".core-exports");
             PathBuf::from(root)
         };
-        if cleanup && root.exists() {
-            Self::validate_root(&root)?;
+        if cleanup
+            && root.exists()
+            && match Self::validate_root(&root) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("Warning: export scratch cleanup skipped: {error}");
+                    false
+                }
+            }
+        {
             for entry in std::fs::read_dir(&root).map_err(|e| Error::Invalid(e.to_string()))? {
                 let entry = entry.map_err(|e| Error::Invalid(e.to_string()))?;
                 let name = entry.file_name();
@@ -87,10 +134,16 @@ impl Exports {
                 }
             }
         }
+        let workspace = format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()));
         Ok(Self {
             root,
+            workspace,
             secret: random(conn)?,
-            resources: HashMap::new(),
+            generation: random(conn)?.chars().take(32).collect(),
+            registry: Arc::new(Mutex::new(Registry {
+                resources: HashMap::new(),
+            })),
+            sweeper: None,
         })
     }
 
@@ -110,30 +163,55 @@ impl Exports {
     }
 
     fn validate_token(&self, scope: &str, token: &str) -> Result<()> {
-        if token.len() != 129 || !token.starts_with(&format!("{}:", self.prefix(scope))) {
+        let parts: Vec<_> = token.split(':').collect();
+        if parts.len() != 4
+            || parts.iter().enumerate().any(|(index, part)| {
+                part.len() != if index == 1 { 32 } else { 64 }
+                    || !part.bytes().all(|v| v.is_ascii_hexdigit())
+            })
+            || parts[0] != self.workspace
+        {
+            return Err(Error::Invalid("unknown export token".into()));
+        }
+        if parts[1] != self.generation {
             return Err(Error::RestartRequired);
         }
+        if parts[2] != self.prefix(&format!("{scope}:{}", parts[3])) {
+            return Err(Error::Invalid("unknown export token".into()));
+        }
         Ok(())
     }
 
-    fn remove(&mut self, token: &str) -> Result<()> {
-        if let Some(resource) = self.resources.get_mut(token) {
-            resource.remove()?;
-        }
-        drop(self.resources.remove(token));
-        Ok(())
+    fn registry(&self) -> Result<MutexGuard<'_, Registry>> {
+        self.registry
+            .lock()
+            .map_err(|_| Error::Invalid("Export registry unavailable".into()))
     }
 
-    fn expire(&mut self) -> Result<()> {
-        let tokens: Vec<_> = self
-            .resources
-            .iter()
-            .filter(|(_, r)| r.created.elapsed() >= Duration::from_secs(300))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for token in tokens {
-            self.remove(&token)?;
+    fn start_sweeper(&mut self) -> Result<()> {
+        if self.sweeper.is_some() {
+            return Ok(());
         }
+        let registry = Arc::clone(&self.registry);
+        let (stop, receiver) = mpsc::channel();
+        let task = std::thread::Builder::new()
+            .name("core-export-expiry".into())
+            .spawn(move || {
+                while matches!(
+                    receiver.recv_timeout(Duration::from_millis(500)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let Ok(mut registry) = registry.lock() else {
+                        eprintln!("Warning: export expiry registry unavailable");
+                        break;
+                    };
+                    if let Err(error) = registry.expire() {
+                        eprintln!("Warning: export expiry cleanup failed: {error}");
+                    }
+                }
+            })
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        self.sweeper = Some((stop, task));
         Ok(())
     }
 
@@ -148,18 +226,29 @@ impl Exports {
             ));
         }
         let created = Instant::now();
-        let (scope, principal) = identity(&request.scope)?;
+        let (scope, principal) = identity(&request.scope, request.client_nonce.as_deref())?;
         request.budget.validate()?;
         let now = time::OffsetDateTime::parse(
             &request.now,
             &time::format_description::well_known::Rfc3339,
         )
         .map_err(|e| Error::Invalid(e.to_string()))?;
-        self.expire()?;
-        if self.resources.len() >= 64 || self.resources.values().any(|r| r.principal == principal) {
+        self.start_sweeper()?;
+        let mut registry = self.registry()?;
+        registry.expire()?;
+        let principal_resources: Vec<_> = registry
+            .resources
+            .values()
+            .filter(|r| r.principal == principal)
+            .collect();
+        if registry.resources.len() >= 64
+            || principal_resources.len() >= 4
+            || principal_resources
+                .iter()
+                .any(|r| r.client_nonce == request.client_nonce)
+        {
             return Err(Error::LimitExceeded(
-                "An export resource is still admitted for this principal or the resource limit was reached"
-                    .into(),
+                "Export resource concurrency limit reached".into(),
             ));
         }
         let metric = source.query(
@@ -171,7 +260,7 @@ impl Exports {
             .and_then(Value::as_i64)
             .and_then(|v| u64::try_from(v).ok())
             .ok_or_else(|| Error::Invalid("Export size unavailable".into()))?;
-        let allocated = self.resources.values().map(|r| r.bytes).sum::<u64>();
+        let allocated = registry.resources.values().map(|r| r.bytes).sum::<u64>();
         if allocated.saturating_add(bytes) > 1024 * 1024 * 1024
             || bytes.saturating_add(16 * 1024 * 1024) > request.free_bytes
             || bytes > request.budget.max_bytes
@@ -192,11 +281,18 @@ impl Exports {
                 .map_err(|e| Error::Invalid(e.to_string()))?;
         }
         Self::validate_root(&self.root)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| Error::Invalid(e.to_string()))?;
+        }
         let nonce = random(source)?;
         let path = self.root.join(format!("export-{nonce}.db"));
         let receipt = snapshot::snapshot(
             source,
             &StorageSnapshotRequest {
+                free_bytes: request.free_bytes,
                 principal: MaintenancePrincipal::WorkspaceMaintenance {
                     operator_id: "core-export-resource".into(),
                     local: true,
@@ -214,12 +310,18 @@ impl Exports {
                 return Err(error);
             }
         };
-        let token = format!("{}:{nonce}", self.prefix(&scope));
-        self.resources.insert(
+        let token = format!(
+            "{}:{}:{}:{nonce}",
+            self.workspace,
+            self.generation,
+            self.prefix(&format!("{scope}:{nonce}"))
+        );
+        registry.resources.insert(
             token.clone(),
             Resource {
                 scope,
                 principal,
+                client_nonce: request.client_nonce.clone(),
                 created,
                 path,
                 bytes,
@@ -240,17 +342,18 @@ impl Exports {
         &mut self,
         request: &OfflineExportPageRequest,
     ) -> Result<OfflineExportPageResponse> {
-        let (scope, _) = identity(&request.scope)?;
+        let (scope, _) = identity(&request.scope, request.client_nonce.as_deref())?;
         self.validate_token(&scope, &request.snapshot_id)?;
-        if self
+        let mut registry = self.registry()?;
+        if registry
             .resources
             .get(&request.snapshot_id)
             .is_some_and(|r| r.created.elapsed() >= Duration::from_secs(300))
         {
-            self.remove(&request.snapshot_id)?;
+            registry.remove(&request.snapshot_id)?;
             return Err(Error::SnapshotExpired);
         }
-        let resource = self
+        let resource = registry
             .resources
             .get_mut(&request.snapshot_id)
             .ok_or(Error::SnapshotExpired)?;
@@ -288,17 +391,27 @@ impl Exports {
         &mut self,
         request: &OfflineExportCloseRequest,
     ) -> Result<OfflineExportCloseResponse> {
-        let (scope, _) = identity(&request.scope)?;
+        let (scope, _) = identity(&request.scope, request.client_nonce.as_deref())?;
         self.validate_token(&scope, &request.snapshot_id)?;
-        self.remove(&request.snapshot_id)?;
+        self.registry()?.remove(&request.snapshot_id)?;
         Ok(OfflineExportCloseResponse { closed: true })
     }
 }
 
 impl Drop for Exports {
     fn drop(&mut self) {
-        for (_, mut resource) in self.resources.drain() {
-            let _ = resource.remove();
+        if let Some((stop, task)) = self.sweeper.take() {
+            let _ = stop.send(());
+            if task.join().is_err() {
+                eprintln!("Warning: export expiry task failed");
+            }
+        }
+        if let Ok(mut registry) = self.registry.lock() {
+            for (_, mut resource) in registry.resources.drain() {
+                if let Err(error) = resource.remove() {
+                    eprintln!("Warning: export shutdown cleanup failed: {error}");
+                }
+            }
         }
     }
 }

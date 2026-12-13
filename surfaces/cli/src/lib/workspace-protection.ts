@@ -7,6 +7,7 @@ import {
 	readFileSync,
 	readdirSync,
 	realpathSync,
+	statfsSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -98,7 +99,9 @@ async function backupSqlite(workspace: string, targetDb: string): Promise<void> 
 	const options = offlineCoreOptions(workspace, "read");
 	const host = await openOfflineCoreHost(options);
 	try {
+		const disk = statfsSync(dirname(resolve(targetDb)));
 		const result = await host.call("storage.snapshot", {
+			freeBytes: disk.bavail * disk.bsize,
 			principal: options.principal,
 			destination: resolve(targetDb),
 			now: options.now,

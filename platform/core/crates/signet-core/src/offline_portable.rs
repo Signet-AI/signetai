@@ -337,17 +337,8 @@ fn record<T: DeserializeOwned>(rows: &Rows, index: usize) -> Result<T> {
         .map_err(|error| Error::Invalid(error.to_string()))
 }
 
-fn export_access(alias: &str, entity: bool) -> Result<String> {
-    let columns = if entity {
-        crate::read_scope::ClassificationColumns {
-            memory: Some(None),
-            session: Some(None),
-            source: Some(None),
-            ..Default::default()
-        }
-    } else {
-        crate::read_scope::ClassificationColumns::default()
-    };
+fn export_access(alias: &str) -> Result<String> {
+    let columns = crate::read_scope::ClassificationColumns::default();
     let pending = crate::read_scope::in_flight_classification_labels_sql(alias, &columns, None)?;
     let denied = crate::read_scope::missing_classification_audience_sql("label.classification_id")
         .replace('?', "?6");
@@ -388,9 +379,13 @@ pub fn export_snapshot_page(
     let mut rows = Vec::new();
     let mut bytes = 0_u64;
     while phase < 3 {
+        if phase > 0 && matches!(request.scope, MaintenanceScope::Agent { .. }) {
+            phase = 3;
+            break;
+        }
         let mut args = vec![last.as_str().into()];
-        let (memory_filter, entity_filter) = match &request.scope {
-            MaintenanceScope::WorkspaceBackup { .. } => (String::new(), String::new()),
+        let memory_filter = match &request.scope {
+            MaintenanceScope::WorkspaceBackup { .. } => String::new(),
             MaintenanceScope::Agent {
                 agent_id,
                 project,
@@ -409,15 +404,10 @@ pub fn export_snapshot_page(
                     _ => None,
                 };
                 args.push(author.into());
-                let memory_access = export_access("m", false)?;
-                let entity_access = export_access("e", true)?;
-                let memory = format!(
-                    " AND m.agent_id=?2 AND m.project IS ?3 AND (?4 IS NULL OR m.source_id=?4) AND m.visibility=?5 AND (?6 IS NULL OR m.visibility='global' OR m.author_user_id=?6) AND {memory_access}"
-                );
-                let entity = format!(
-                    " AND e.agent_id=?2 AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NOT NULL AND {entity_access}"
-                );
-                (memory, entity)
+                let memory_access = export_access("m")?;
+                format!(
+                    " AND m.agent_id=?2 AND m.project IS ?3 AND (?4 IS NULL OR m.source_id IN (?4,'session:'||?4)) AND m.visibility=?5 AND (?6 IS NULL OR m.visibility='global' OR m.author_user_id=?6) AND {memory_access}"
+                )
             }
         };
         let sql = match phase {
@@ -429,22 +419,8 @@ pub fn export_snapshot_page(
                     ""
                 }
             ),
-            1 => format!(
-                "SELECT e.id,e.name,e.canonical_name,e.entity_type,e.description,e.mentions,e.agent_id,e.compartment_id,e.created_at,e.updated_at FROM entities e WHERE e.id>?1{entity_filter} ORDER BY e.id LIMIT 1"
-            ),
-            _ => {
-                let scoped = match &request.scope {
-                    MaintenanceScope::WorkspaceBackup { .. } => String::new(),
-                    MaintenanceScope::Agent { .. } => format!(
-                        " AND e.agent_id=?2 AND t.agent_id=?2 AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NOT NULL AND {} AND {}",
-                        export_access("e", true)?,
-                        export_access("t", true)?
-                    ),
-                };
-                format!(
-                    "SELECT r.id,r.source_entity_id,r.target_entity_id,r.relation_type,r.strength,r.mentions,r.confidence,r.metadata,r.created_at FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id>?1{scoped} ORDER BY r.id LIMIT 1"
-                )
-            }
+            1 => "SELECT e.id,e.name,e.canonical_name,e.entity_type,e.description,e.mentions,e.agent_id,e.compartment_id,e.created_at,e.updated_at FROM entities e WHERE e.id>?1 ORDER BY e.id LIMIT 1".into(),
+            _ => "SELECT r.id,r.source_entity_id,r.target_entity_id,r.relation_type,r.strength,r.mentions,r.confidence,r.metadata,r.created_at FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id>?1 ORDER BY r.id LIMIT 1".into(),
         };
         let fields = match phase {
             0 => {

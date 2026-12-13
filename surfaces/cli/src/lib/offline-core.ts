@@ -1,3 +1,8 @@
+import { randomUUID } from "node:crypto";
+import {
+	acquireSingleInstanceLock,
+	releaseSingleInstanceLock,
+} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
 import {
 	LATEST_SCHEMA_VERSION,
@@ -11,7 +16,7 @@ import {
 	type OfflineCoreHostOptions,
 	type OpenOfflineCoreHost,
 } from "@signet/core-binding";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
@@ -99,11 +104,17 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 	)
 		throw new Error("Offline hosts require an explicit local workspace-maintenance principal");
 	const workspace = realpathSync(resolve(options.workspace));
+	const clientNonce = randomUUID();
 	const readonly = options.access === "read" || options.access === "repairRead";
-	const database = resolveWorkspaceLayout(workspace).database;
+	const layout = resolveWorkspaceLayout(workspace);
+	const database = layout.database;
 	const releaseHost = await acquireHost(workspace);
+	let startupLock: ReturnType<typeof acquireSingleInstanceLock> = null;
 	let handle: ReturnType<typeof open>;
 	try {
+		startupLock = acquireSingleInstanceLock(join(layout.runtime, "daemon.lock"), { writeMetadata: false });
+		if (!startupLock)
+			throw Object.assign(new Error("Workspace startup lock is owned or unavailable"), { code: "WORKSPACE_LOCK" });
 		handle = open(database, {
 			now: options.now,
 			networkFilesystem: options.networkFilesystem,
@@ -115,6 +126,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 			create: options.access === "write",
 		});
 	} catch (error) {
+		if (startupLock) releaseSingleInstanceLock(startupLock);
 		releaseHost();
 		if (
 			options.online === "refuse" ||
@@ -153,6 +165,8 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				checkPrincipal(options, payload);
 				if (readonly && coreOperationMutates(op)) throw new Error("Read-only core host cannot mutate");
 				const request: Record<string, unknown> = { ...payload };
+				if (["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op))
+					request.clientNonce = clientNonce;
 				if (op === "storage.snapshot") Reflect.deleteProperty(request, "destination");
 				const result = await client
 					.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
@@ -222,8 +236,17 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				if (readonly) throw new Error("Read-only core host cannot mutate");
 				if (core.epoch === 0) throw new Error("Write host requires explicit schema initialization");
 			}
-			const disk = op === "offline.exportOpen" ? statfsSync(dirname(database)) : undefined;
-			const admittedPayload = disk ? { ...payload, freeBytes: disk.bavail * disk.bsize } : payload;
+			const disk =
+				op === "offline.exportOpen"
+					? statfsSync(dirname(database))
+					: "destination" in payload
+						? statfsSync(dirname(payload.destination))
+						: undefined;
+			const admittedPayload = {
+				...payload,
+				...(disk ? { freeBytes: disk.bavail * disk.bsize } : {}),
+				...(["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op) ? { clientNonce } : {}),
+			};
 			return maintenanceCall(core, op, admittedPayload);
 		},
 		async close() {
@@ -232,6 +255,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 				try {
 					core.close();
 				} finally {
+					if (startupLock) releaseSingleInstanceLock(startupLock);
 					releaseHost();
 				}
 			}

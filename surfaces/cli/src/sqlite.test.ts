@@ -1,6 +1,11 @@
+import { openOfflineCoreHost, offlineCoreOptions } from "./lib/offline-core";
+import {
+	acquireSingleInstanceLock,
+	releaseSingleInstanceLock,
+} from "../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { expect, test } from "bun:test";
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -94,6 +99,32 @@ const principal = { kind: "workspaceMaintenance", operatorId: "test-cli", local:
 const now = "2026-12-12T12:00:00.000Z";
 const budget = { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 };
 
+test("offline hosts respect the daemon startup lock before taking the core lock", async () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-startup-lock-"));
+	mkdirSync(join(root, "memory"));
+	const database = join(root, "memory", "memories.db");
+	open(database, { networkFilesystem: false, now }).close();
+	const startup = acquireSingleInstanceLock(join(root, ".daemon", "daemon.lock"));
+	if (!startup) throw new Error("Missing startup lock");
+	try {
+		for (const access of ["read", "currentWrite"] as const) {
+			let admitted: import("@signet/core-binding").OfflineCoreHost | undefined;
+			try {
+				await expect(
+					(async () => {
+						admitted = await openOfflineCoreHost(offlineCoreOptions(root, access, "refuse"));
+					})(),
+				).rejects.toMatchObject({ code: "WORKSPACE_LOCK" });
+			} finally {
+				await admitted?.close();
+			}
+		}
+	} finally {
+		releaseSingleInstanceLock(startup);
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("typed inspect is fresh, scoped, and does not migrate or bump the owner", async () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-inspect-"));
 	mkdirSync(join(root, "memory"));
@@ -172,6 +203,44 @@ test("typed inspect is fresh, scoped, and does not migrate or bump the owner", a
 	}
 });
 
+test("snapshot admission includes database, live WAL and free-space margin", () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-snapshot-space-"));
+	const path = join(root, "memories.db");
+	const owner = open(path, { networkFilesystem: false, now });
+	try {
+		owner
+			.connection()
+			.exec("CREATE TABLE space_fixture(payload); INSERT INTO space_fixture VALUES(randomblob(100000))");
+		const destination = join(root, "snapshot.db");
+		expect(() => owner.call("storage.snapshot", { principal, destination, now, budget, freeBytes: 1 })).toThrow(
+			"Snapshot free-space admission failed",
+		);
+		expect(existsSync(destination)).toBe(false);
+		const logical = owner
+			.connection()
+			.query("SELECT page_count * page_size bytes FROM pragma_page_count(), pragma_page_size()")
+			.get<{ bytes: number }>()?.bytes;
+		if (logical === undefined) throw new Error("Missing database size");
+		const reserved = Math.max(logical, statSync(path).size) + statSync(`${path}-wal`).size + 16 * 1024 * 1024;
+		expect(() =>
+			owner.call("storage.snapshot", { principal, destination, now, budget, freeBytes: reserved - 1 }),
+		).toThrow("Snapshot free-space admission failed");
+		expect(existsSync(destination)).toBe(false);
+		expect(
+			owner.call<{ complete: boolean }>("storage.snapshot", {
+				principal,
+				destination,
+				now,
+				budget,
+				freeBytes: reserved,
+			}).complete,
+		).toBe(true);
+	} finally {
+		owner.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("native snapshots include committed WAL and reject overwrite, traversal, authority and interrupted artifacts", () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-snapshot-"));
 	const path = join(root, "memories.db");
@@ -184,6 +253,7 @@ test("native snapshots include committed WAL and reject overwrite, traversal, au
 			);
 		const destination = join(root, "snapshot.db");
 		const receipt = owner.call<import("@signet/core-binding").StorageSnapshotResponse>("storage.snapshot", {
+			freeBytes: 10_000_000_000,
 			principal,
 			destination,
 			now,
@@ -201,13 +271,22 @@ test("native snapshots include committed WAL and reject overwrite, traversal, au
 			snapshot.close();
 		}
 		const bytes = readFileSync(destination);
-		expect(() => owner.call("storage.snapshot", { principal, destination, now, budget })).toThrow();
+		expect(() =>
+			owner.call("storage.snapshot", { freeBytes: 10_000_000_000, principal, destination, now, budget }),
+		).toThrow();
 		expect(readFileSync(destination)).toEqual(bytes);
 		expect(() =>
-			owner.call("storage.snapshot", { principal, destination: `${root}/../escape.db`, now, budget }),
+			owner.call("storage.snapshot", {
+				freeBytes: 10_000_000_000,
+				principal,
+				destination: `${root}/../escape.db`,
+				now,
+				budget,
+			}),
 		).toThrow(/traversal/i);
 		expect(() =>
 			owner.call("storage.snapshot", {
+				freeBytes: 10_000_000_000,
 				principal: { kind: "agent", agentId: "agent-a", userId: "user-a" },
 				destination: join(root, "unauthorized.db"),
 				now,
@@ -217,6 +296,7 @@ test("native snapshots include committed WAL and reject overwrite, traversal, au
 		const interrupted = join(root, "interrupted.db");
 		expect(() =>
 			owner.call("storage.snapshot", {
+				freeBytes: 10_000_000_000,
 				principal,
 				destination: interrupted,
 				now,
@@ -226,6 +306,7 @@ test("native snapshots include committed WAL and reject overwrite, traversal, au
 		expect(existsSync(interrupted)).toBe(false);
 		expect(() =>
 			owner.call("storage.snapshot", {
+				freeBytes: 10_000_000_000,
 				principal,
 				destination: join(root, "small.db"),
 				now,
@@ -235,6 +316,7 @@ test("native snapshots include committed WAL and reject overwrite, traversal, au
 		expect(existsSync(join(root, "small.db"))).toBe(false);
 		expect(
 			owner.call<import("@signet/core-binding").StorageSnapshotResponse>("storage.snapshot", {
+				freeBytes: 10_000_000_000,
 				principal,
 				destination: join(root, "retry.db"),
 				now,
