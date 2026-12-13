@@ -5,7 +5,7 @@ import type { Hono } from "hono";
 
 import { z } from "zod";
 import type { MaintenanceCommand, MaintenancePrincipal } from "@signet/core-binding";
-import { attempt, attemptAsync, resolveWorkspaceLayout } from "@signet/core";
+import { attempt, attemptAsync } from "@signet/core";
 import components from "../../../../core/binding/generated/openapi-components.json";
 import { requirePermission } from "../../auth";
 import { unrestrictedAdministratorSession } from "../../auth/principal";
