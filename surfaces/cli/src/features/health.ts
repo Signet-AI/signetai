@@ -13,7 +13,7 @@ import {
 import { detectSchema } from "@signet/core-binding";
 import { join } from "node:path";
 import chalk from "chalk";
-import { SignetApiError } from "../../../../libs/sdk/src/errors.js";
+import { SignetApiError, SignetError } from "../../../../libs/sdk/src/errors.js";
 import { createDaemonClient } from "../lib/daemon.js";
 import { daemonAccessLines } from "../lib/network.js";
 import type { DaemonLastExit, DaemonResourceUsage } from "../lib/runtime.js";
@@ -42,6 +42,7 @@ interface OntologyStatusStats {
 
 interface DaemonStatus {
 	readonly running: boolean;
+	readonly error?: string;
 	readonly workspacePath?: string | null;
 	readonly pid: number | null;
 	readonly uptime: number | null;
@@ -257,9 +258,17 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 		client = deps.daemonClient ?? createDaemonClient(deps.defaultPort, basePath);
 		daemon = await deps.getDaemonStatus(basePath, client);
 	} catch (error) {
-		protectionStatus = { state: "unavailable", reason: protectionFailureReason(error) };
+		const targetFailure =
+			!client ||
+			(error instanceof SignetError && error.code === "local_socket_unavailable") ||
+			(error instanceof SignetApiError && (error.status === 401 || error.status === 403));
+		protectionStatus = {
+			state: "unavailable",
+			reason: targetFailure ? protectionFailureReason(error) : "daemon workspace ownership unavailable",
+		};
 		daemon = {
 			running: false,
+			error: error instanceof Error ? error.message : String(error),
 			pid: null,
 			uptime: null,
 			version: null,
@@ -475,6 +484,9 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 					: chalk.dim(`    ${summary}`),
 			);
 		}
+	} else if (report.daemon.error) {
+		console.log(chalk.yellow("  Daemon status unavailable"));
+		console.log(chalk.dim(`    ${report.daemon.error}`));
 	} else {
 		const probe = report.daemon.probe;
 		const unresponsive = probe?.status === "listener-unhealthy" || probe?.status === "process-unhealthy";
@@ -1185,7 +1197,9 @@ function getDoctorFindings(report: StatusReport, installations: SignetInstallati
 		});
 	}
 
-	if (!report.daemon.running) {
+	if (report.daemon.error) {
+		findings.push({ level: "error", message: `Daemon status unavailable: ${report.daemon.error}` });
+	} else if (!report.daemon.running) {
 		addDaemonProbeFindings(report, findings);
 		if (!report.daemon.probe || report.daemon.probe.status === "absent") {
 			findings.push({

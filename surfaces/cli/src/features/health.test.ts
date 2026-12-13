@@ -271,6 +271,39 @@ describe("protection availability", () => {
 		30000,
 	);
 
+	it("keeps daemon inspection errors separate from protection failures", async () => {
+		const root = mkdtempSync(join(tmpdir(), "health-status-error-"));
+		const oldLog = console.log;
+		const lines: string[] = [];
+		try {
+			const deps = {
+				...depsFor(root),
+				getDaemonStatus: async () => {
+					throw new Error("status metadata unreadable");
+				},
+			};
+			const report = await getStatusReport(root, deps);
+			expect(report.daemon).toHaveProperty("error", "status metadata unreadable");
+			expect(report.protectionStatus).toEqual({
+				state: "unavailable",
+				reason: "daemon workspace ownership unavailable",
+			});
+			console.log = (...args: unknown[]) => {
+				lines.push(args.join(" "));
+			};
+			for (const render of [showStatus, showDoctor]) {
+				lines.length = 0;
+				await render({}, deps);
+				const output = lines.join("\n");
+				expect(output).toContain("status metadata unreadable");
+				expect(output).not.toContain("signet daemon start");
+			}
+		} finally {
+			console.log = oldLog;
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it.each([
 		{ name: "stopped", running: false, owned: true },
 		{ name: "another workspace", running: true, owned: false },
