@@ -1827,14 +1827,14 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1617,
+      "line": 1620,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1624,
+      "line": 1627,
       "api": "withReadDb",
       "source": "getDbAccessor().withReadDb(",
       "category": "hot-path",
