@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -244,6 +244,91 @@ describe("Rust integrity operation owner", () => {
 				checkpointKey: "ordering.test",
 			}).checkpoint?.attemptCount,
 		).toBe(2);
+	});
+
+	it("durably replays a physically failed object without touching it again", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec("CREATE TABLE aaa_physical(payload TEXT); INSERT INTO aaa_physical VALUES('a'),('b'),('c')");
+		const path = db.query("PRAGMA database_list").get<{ file: string }>()?.file;
+		const page = db
+			.query("SELECT rootpage FROM sqlite_schema WHERE name='aaa_physical'")
+			.get<{ rootpage: number }>()?.rootpage;
+		const size = db.query("PRAGMA page_size").get<{ page_size: number }>()?.page_size;
+		if (path === undefined || page === undefined || size === undefined) throw new Error("Missing physical fixture");
+		db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory");
+		const file = openSync(path, "r+");
+		try {
+			writeSync(file, Buffer.from([0xff]), 0, 1, (page - 1) * size);
+		} finally {
+			closeSync(file);
+		}
+		const payload = { checkpointKey: "physical.step", scope, limits: budget, largeTableRows: 2, scanChunkRows: 2 };
+		const first = mutation<IntegrityStepResponse>(handle, "integrity.step", "physical-failed", payload);
+		expect(first).toMatchObject({ cursor: "aaa_physical:table", failedTables: 1, checkpoint: { failedTables: 1 } });
+		expect(first.messages.join(" ")).toContain("malformed");
+		expect(mutation(handle, "integrity.step", "physical-failed", payload)).toEqual(first);
+		const next = mutation<IntegrityStepResponse>(handle, "integrity.step", "physical-next", payload);
+		expect(next.cursor).not.toBe(first.cursor);
+		expect(next.failedTables).toBe(1);
+		expect(mutation(handle, "integrity.step", "physical-failed", payload)).toEqual(first);
+		expect(db.query("SELECT count(*) n FROM core_request_results WHERE request_id='physical-failed'").get()).toEqual({
+			n: 1,
+		});
+	});
+
+	it("replays a committed step without rescanning a terminal checkpoint and still fences stale owners", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec("CREATE TABLE aaa_replay(payload TEXT); INSERT INTO aaa_replay VALUES('a'),('b'),('c')");
+		const payload = {
+			checkpointKey: "replay.step",
+			expectedSchemaVersion: db.query("PRAGMA schema_version").get<{ schema_version: number }>()?.schema_version,
+			scope,
+			largeTableRows: 2,
+			scanChunkRows: 2,
+			limits: { ...budget, maxRows: 2 },
+		};
+		const first = mutation<IntegrityStepResponse>(handle, "integrity.step", "step-replay", payload);
+		db.exec(
+			"UPDATE db_integrity_checkpoints SET status='failed:integrity-unverified' WHERE checkpoint_key='replay.step'",
+		);
+		expect(mutation(handle, "integrity.step", "step-replay", payload)).toEqual(first);
+		expect(() => mutation(handle, "integrity.step", "step-new", payload)).toThrow("Terminal checkpoint");
+		expect(db.query("SELECT count(*) n FROM core_request_results WHERE request_id='step-new'").get()).toEqual({ n: 0 });
+		expect(() => mutation(handle, "integrity.step", "step-replay", { ...payload, checkpointKey: "other" })).toThrow();
+		db.exec("CREATE TABLE aab_replay_schema(value TEXT)");
+		expect(mutation(handle, "integrity.step", "step-replay", payload)).toEqual(first);
+		db.exec("UPDATE core_owner SET epoch=epoch+1");
+		expect(() => mutation(handle, "integrity.step", "step-replay", payload)).toThrow("stale");
+		expect(db.query("SELECT count(*) n FROM core_request_results WHERE request_id='step-replay'").get()).toEqual({
+			n: 1,
+		});
+	});
+
+	it("repairs telemetry detected by the read scan only inside the fenced checkpoint commit", () => {
+		const handle = fixture();
+		corrupt(handle);
+		const db = handle.connection();
+		db.exec(
+			"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,schema_version,updated_at) VALUES('repair.step',char(65534),(SELECT schema_version FROM pragma_schema_version),'before'); CREATE TRIGGER deny_sweep_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'sweep audit unavailable'); END; UPDATE db_integrity_checkpoints SET schema_version=(SELECT schema_version FROM pragma_schema_version) WHERE checkpoint_key='repair.step'",
+		);
+		const payload = { checkpointKey: "repair.step", scope, limits: budget };
+		const before = db.query("SELECT * FROM db_integrity_checkpoints WHERE checkpoint_key='repair.step'").get();
+		expect(() => mutation(handle, "integrity.step", "sweep-repair", payload)).toThrow("sweep audit unavailable");
+		expect(db.query("SELECT * FROM db_integrity_checkpoints WHERE checkpoint_key='repair.step'").get()).toEqual(before);
+		expect(db.query("SELECT count(*) n FROM core_request_results WHERE request_id='sweep-repair'").get()).toEqual({
+			n: 0,
+		});
+		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
+		db.exec(
+			"DROP TRIGGER deny_sweep_audit; UPDATE db_integrity_checkpoints SET schema_version=(SELECT schema_version FROM pragma_schema_version) WHERE checkpoint_key='repair.step'",
+		);
+		const result = mutation<IntegrityStepResponse>(handle, "integrity.step", "sweep-repair", payload);
+		expect(result).toMatchObject({ status: "complete", failedTables: 0, checkpoint: { failedTables: 0 } });
+		expect(check(handle, "table", "telemetry_events").ok).toBe(true);
+		expect(mutation(handle, "integrity.step", "sweep-repair", payload)).toEqual(result);
+		expect(db.query("SELECT count(*) n FROM audit_events WHERE id='integrity:sweep-repair'").get()).toEqual({ n: 1 });
 	});
 
 	it("rolls back repair and its receipt when the structured audit fails", () => {

@@ -41,6 +41,7 @@ impl From<Error> for WireError {
             Error::WorkspaceLock(_) => "WORKSPACE_LOCK",
             Error::TargetVersion => "TARGET_VERSION_UNSUPPORTED",
             Error::ClassifiedDestination => "classified_destination",
+            Error::Conflict(_) => "CONFLICT",
             Error::Invalid(_) => "INVALID_REQUEST",
             Error::Unsupported(_) => "UNSUPPORTED",
             Error::Deadline => "DEADLINE",

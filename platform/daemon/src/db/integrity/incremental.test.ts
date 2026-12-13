@@ -3,7 +3,7 @@ import { afterAll, beforeAll, afterEach, describe, expect, it } from "bun:test";
 import { closeSync, copyFileSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDbOwnerClient, DbOwnerDeadlineError, type DbOwnerClient } from "../owner/client";
+import { createDbOwnerClient, DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient } from "../owner/client";
 import {
 	nextIncrementalIntegrityRetryDelay,
 	runIncrementalDatabaseIntegrityCheck,
@@ -111,6 +111,43 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(nextIncrementalIntegrityRetryDelay("running", 0)).toBe(1_000);
 		expect(nextIncrementalIntegrityRetryDelay("running", 8_000)).toBe(1_000);
 		expect(nextIncrementalIntegrityRetryDelay("complete", 8_000)).toBe(0);
+	});
+
+	it("re-steps checkpoint conflicts within the existing slice admission limit", async () => {
+		const database = makeDatabase();
+		await database.owner.initialize(database.directory);
+		let conflicts = 1;
+		let attempts = 0;
+		const owner = new Proxy(database.owner, {
+			get(target, property) {
+				if (property === "submit")
+					return (request: Parameters<DbOwnerClient["submit"]>[0], options: Parameters<DbOwnerClient["submit"]>[1]) => {
+						if (request.kind === "integrity" && request.command.op === "integrity.step") {
+							attempts++;
+							if (conflicts > 0) {
+								conflicts--;
+								return {
+									id: "conflict",
+									cancel: () => false,
+									result: Promise.reject(new DbOwnerError("CONFLICT", "Integrity checkpoint conflict")),
+								};
+							}
+						}
+						return target.submit(request, options);
+					};
+				const value = Reflect.get(target, property, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+		const options = { owner, checkpointKey: "conflict.test", tablesPerRun: 2, maxWorkUnits: 2 };
+		const progressed = await runIncrementalDatabaseIntegrityCheck(options);
+		expect(progressed).toMatchObject({ phase: "running", checkedObjects: 1, errors: [] });
+		expect(attempts).toBe(2);
+		conflicts = 10;
+		attempts = 0;
+		const bounded = await runIncrementalDatabaseIntegrityCheck(options);
+		expect(bounded).toMatchObject({ phase: "running", checkedObjects: 1, errors: [] });
+		expect(attempts).toBe(2);
 	});
 
 	it("tolerates concurrent legacy checkpoint upgrades", async () => {

@@ -362,6 +362,23 @@ impl Instance {
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                let mut scan = None;
+                let read = signet_core::executor::run_read(&mut self.conn, |tx| {
+                    tx.with_maintenance_budget(&request.limits, |tx| {
+                        scan = signet_core::integrity_ops::step_scan(tx, &request)?;
+                        match &scan {
+                            Some(scan) => scan.read_result(),
+                            None => Ok(()),
+                        }
+                    })
+                });
+                if let Err(error) = read
+                    && !scan
+                        .as_ref()
+                        .is_some_and(|scan| scan.witnessed_error(&error))
+                {
+                    return Err(error);
+                }
                 serde_json::to_value(signet_core::executor::run_write(
                     &mut self.conn,
                     self.epoch,
@@ -371,7 +388,7 @@ impl Instance {
                     &request.now,
                     |tx| {
                         tx.with_maintenance_budget(&request.limits, |tx| {
-                            signet_core::integrity_ops::step(tx, &request)
+                            signet_core::integrity_ops::step_commit(tx, &request, scan)
                         })
                     },
                 )?)
