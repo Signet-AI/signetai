@@ -155,7 +155,7 @@ describe("runStartupRecovery", () => {
 
 	it("recovers a lease beyond sixty thousand completed jobs on the first start", async () => {
 		const now = new Date().toISOString();
-		getDbAccessor().withWriteTx((db) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
 			db.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<60000)
 				INSERT INTO memory_jobs(id,job_type,status,created_at,updated_at)
 				SELECT printf('a%06d',x),'extract','completed','fixed','fixed' FROM n`);
@@ -167,7 +167,9 @@ describe("runStartupRecovery", () => {
 		expect(report.prospectiveLeasesRecovered).toBe(1);
 		expect(report.recoveryPhase).toBe("complete");
 		expect(
-			getDbAccessor().withReadDb((db) => db.prepare("SELECT status FROM memory_jobs WHERE id='z-lease'").get()),
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT status FROM memory_jobs WHERE id='z-lease'").get(),
+			),
 		).toEqual({ status: "pending" });
 	}, 30000);
 
