@@ -1499,18 +1499,25 @@ async function readDaemonStatus(
 	};
 }
 
-let daemonStatusFlight: Promise<Awaited<ReturnType<typeof readDaemonStatus>>> | null = null;
+type DaemonStatusFlight = Promise<Awaited<ReturnType<typeof readDaemonStatus>>>;
+const daemonStatusFlights = new Map<string, DaemonStatusFlight>();
+const clientDaemonStatusFlights = new WeakMap<ReturnType<typeof createDaemonClient>, Map<string, DaemonStatusFlight>>();
 export function getDaemonStatus(
-	agentsDir?: string,
+	agentsDir = AGENTS_DIR,
 	client?: ReturnType<typeof createDaemonClient>,
-): Promise<Awaited<ReturnType<typeof readDaemonStatus>>> {
-	if (client) return readDaemonStatus(client, agentsDir);
-	if (daemonStatusFlight !== null) return daemonStatusFlight;
+): DaemonStatusFlight {
+	let flights = client ? clientDaemonStatusFlights.get(client) : daemonStatusFlights;
+	if (!flights) {
+		flights = new Map();
+		if (client) clientDaemonStatusFlights.set(client, flights);
+	}
+	const existing = flights.get(agentsDir);
+	if (existing) return existing;
 
-	const flight = readDaemonStatus();
-	daemonStatusFlight = flight;
+	const flight = readDaemonStatus(client, agentsDir);
+	flights.set(agentsDir, flight);
 	const clearFlight = (): void => {
-		if (daemonStatusFlight === flight) daemonStatusFlight = null;
+		if (flights.get(agentsDir) === flight) flights.delete(agentsDir);
 	};
 	void flight.then(clearFlight, clearFlight);
 	return flight;

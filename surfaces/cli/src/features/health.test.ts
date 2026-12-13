@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { persistWorkspaceLayout } from "@signet/core";
 import { SignetUnauthorizedError, SignetForbiddenError } from "../../../../libs/sdk/src/errors.js";
 import Database from "../sqlite.js";
+import { createDaemonClient } from "../lib/daemon.js";
+import { getDaemonStatus } from "../lib/runtime.js";
 import {
 	getExtractionStatusNotice,
 	getStatusReport,
@@ -64,6 +66,41 @@ function depsFor(basePath: string) {
 }
 
 describe("protection availability", () => {
+	it("coalesces selected-client probes without crossing client or workspace identity", async () => {
+		const root = mkdtempSync(join(tmpdir(), "health-single-flight-"));
+		let healthRequests = 0;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				const path = new URL(request.url).pathname;
+				if (path === "/health") healthRequests += 1;
+				return Response.json({ status: "ok", agentsDir: root, uptime: 1, pid: process.pid });
+			},
+		});
+		const previousUrl = process.env.SIGNET_DAEMON_URL;
+		try {
+			process.env.SIGNET_DAEMON_URL = server.url.origin;
+			const client = createDaemonClient(9, root);
+			const otherClient = createDaemonClient(9, root);
+			const reports = await Promise.all([
+				getDaemonStatus(root, client),
+				getDaemonStatus(root, client),
+				getDaemonStatus(root, otherClient),
+				getDaemonStatus(join(root, "other"), client),
+			]);
+			expect(reports.every((report) => report.running && report.workspacePath === root)).toBe(true);
+			expect(healthRequests).toBe(3);
+			await getDaemonStatus(root, client);
+			expect(healthRequests).toBe(4);
+		} finally {
+			if (previousUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
+			else process.env.SIGNET_DAEMON_URL = previousUrl;
+			server.stop(true);
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it.each([
 		{ error: new Error("local socket unavailable"), reason: "local socket unavailable" },
 		{ error: new SignetUnauthorizedError("expired"), reason: "auth" },
