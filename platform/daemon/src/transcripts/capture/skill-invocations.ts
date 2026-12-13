@@ -45,10 +45,11 @@ export async function admitSkillScan(
 	agentId: string,
 	sessionId: string,
 	options: Pick<DbOwnerSqlOptions, "deadlineMs" | "signal">,
+	startedAt?: string,
 ): Promise<number> {
 	return dbOwnerCaptureTransition(
 		await getDbOwner(),
-		{ action: "skill-scan-generation", agentId, sessionId },
+		{ action: "skill-scan-generation", agentId, sessionId, startedAt },
 		{ ...options, operation: "transcript-capture.skill-scan-generation" },
 	);
 }

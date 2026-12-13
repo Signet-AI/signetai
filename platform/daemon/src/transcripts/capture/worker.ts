@@ -721,7 +721,9 @@ async function processTranscriptCaptureJob(
 			harness: job.harness,
 		})
 	) {
-		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
+		const auditPath = await writeCaptureAudit(basePath, job, resolved);
+		await scanCaptureSkills(job, resolved, signal);
+		return captureResult(auditPath, resolved);
 	}
 	const auditPath = await writeCaptureAudit(basePath, job, resolved);
 	await scanCaptureSkills(job, resolved, signal);

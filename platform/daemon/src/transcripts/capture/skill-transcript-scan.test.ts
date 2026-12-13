@@ -7,9 +7,13 @@ import { mkdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor } from "../../db/owner/accessor";
-import { logger } from "../../runtime/logging/logger.js";
-import { CLIENT_TRANSCRIPT_MAX_BYTES } from "./client-file";
-import { recordSkillsFromTranscript } from "./skill-transcript-scan";
+import {
+	MAX_TRANSCRIPT_SCAN_BYTES,
+	recordSkillsFromTranscript,
+	scheduleTranscriptSkillScan,
+} from "./skill-transcript-scan";
+import * as contentClient from "../content/client";
+import type { ContentComputeRequest, ContentComputeResult } from "../content/compute";
 const FIXTURE_JSONL = [
 	JSON.stringify({
 		sessionId: "sess-scan-1",
@@ -71,6 +75,144 @@ describe("recordSkillsFromTranscript", () => {
 		rmSync(dbPath, { force: true });
 		rmSync(fixturePath, { force: true });
 		rmSync(agentsDir, { recursive: true, force: true });
+	});
+
+	it("coalesces background requests into one running scan and one refresh", async () => {
+		const first = Promise.withResolvers<void>();
+		const second = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		let active = 0;
+		let peak = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op !== "skills") return compute(request, signal);
+				calls++;
+				active++;
+				peak = Math.max(peak, active);
+				first.resolve();
+				await release.promise;
+				try {
+					return await compute(request, signal);
+				} finally {
+					active--;
+					if (calls >= 2) second.resolve();
+				}
+			},
+		);
+		const args = {
+			transcriptPath: fixturePath,
+			harness: "claude-code",
+			agentId: "default",
+			expectedSessionId: "sess-scan-1",
+		};
+		try {
+			scheduleTranscriptSkillScan(args);
+			await first.promise;
+			for (let i = 0; i < 40; i++) scheduleTranscriptSkillScan(args);
+			await Bun.sleep(100);
+			expect(calls).toBe(1);
+			release.resolve();
+			await second.promise;
+			await Bun.sleep(100);
+			expect(peak).toBe(1);
+			expect(calls).toBe(2);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
+		} finally {
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+		}
+	});
+
+	it("aborts a background scan and its pending refresh on shutdown", async () => {
+		const entered = Promise.withResolvers<void>();
+		const cancelled = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const shutdown = new AbortController();
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op !== "skills") return compute(request, signal);
+				calls++;
+				entered.resolve();
+				signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+				await Promise.race([cancelled.promise, release.promise]);
+				signal?.throwIfAborted();
+				return compute(request, signal);
+			},
+		);
+		const args = {
+			transcriptPath: fixturePath,
+			harness: "claude-code",
+			agentId: "default",
+			expectedSessionId: "sess-scan-1",
+			signal: shutdown.signal,
+		};
+		try {
+			scheduleTranscriptSkillScan(args);
+			await entered.promise;
+			scheduleTranscriptSkillScan(args);
+			shutdown.abort(new Error("daemon shutdown"));
+			expect(await Promise.race([cancelled.promise.then(() => true), Bun.sleep(250).then(() => false)])).toBe(true);
+			await Bun.sleep(100);
+			expect(calls).toBe(1);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+			scheduleTranscriptSkillScan(args);
+			await Bun.sleep(100);
+			expect(calls).toBe(1);
+		} finally {
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+		}
+	});
+
+	it("does not restore undated sessionless records after deletion and reopen during parsing", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const compute = contentClient.computeContent;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op === "skills") {
+					entered.resolve();
+					await release.promise;
+				}
+				return compute(request, signal);
+			},
+		);
+		writeFileSync(fixturePath, FIXTURE_JSONL.replaceAll(/"timestamp":"[^"]+",/g, ""));
+		const scan = recordSkillsFromTranscript({
+			transcriptPath: fixturePath,
+			harness: "claude-code",
+			agentId: "default",
+		});
+		try {
+			await entered.promise;
+			await Bun.sleep(5);
+			const at = new Date().toISOString();
+			db.prepare(
+				"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark,blocked,ended,opened_at,phase) VALUES ('default','sess-scan-1',2,?,0,0,?,'complete')",
+			).run(at, at);
+			release.resolve();
+			await scan;
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+		} finally {
+			release.resolve();
+			await scan;
+			gate.mockRestore();
+		}
 	});
 
 	it("inserts exactly 2 resolved invocations and skips the unresolved one", async () => {
