@@ -285,3 +285,54 @@ test("Dreaming and ACP pages preserve cutoff boundaries and unknown remote outco
 	);
 	assert.equal(step(handle, "acp_deliveries", { cutoff: "2026-12-12T11:59:30.000Z", limit: 1000 }).affected, 0);
 });
+test("lease repair emits one aggregate audit only with the final committed page", () => {
+	const handle = host();
+	const db = handle.connection();
+	const leaseAudit = {
+		actor: "operator",
+		actorType: "operator",
+		reason: "stale leases",
+		repairRequestId: "repair-run",
+	};
+	const input = { cutoff: now, leaseAudit };
+	assert.equal(step(handle, "lease_repair", input).affected, 0);
+	assert.equal(db.prepare("SELECT count(*) n FROM memory_history").get()?.n, 0);
+	for (const [id, attempts] of [
+		["a", 1],
+		["b", 3],
+		["c", 1],
+	] as const)
+		job(handle, id, "extract", attempts, "2026-12-01T00:00:00.000Z");
+	const first = step(handle, "lease_repair", input);
+	assert.equal(first.affected, 2);
+	assert.equal(first.complete, false);
+	assert.equal(db.prepare("SELECT count(*) n FROM memory_history").get()?.n, 0);
+	assert.ok(first.cursor);
+	assert.throws(() =>
+		step(handle, "lease_repair", { ...input, cursor: first.cursor, leaseAudit: { ...leaseAudit, actor: "other" } }),
+	);
+	const tampered = first.cursor.replace('"pending":1', '"pending":900');
+	assert.notEqual(tampered, first.cursor);
+	assert.throws(() => step(handle, "lease_repair", { ...input, cursor: tampered }));
+	db.exec(
+		"CREATE TRIGGER reject_lease_audit BEFORE INSERT ON memory_history BEGIN SELECT RAISE(ABORT,'audit fault'); END",
+	);
+	const finalInput = { ...input, cursor: first.cursor, requestId: "lease-final" };
+	assert.throws(() => step(handle, "lease_repair", finalInput), /audit fault/);
+	assert.equal(db.prepare("SELECT status FROM memory_jobs WHERE id='c'").get()?.status, "leased");
+	db.exec("DROP TRIGGER reject_lease_audit");
+	const final = step(handle, "lease_repair", finalInput);
+	assert.equal(final.complete, true);
+	assert.equal(final.affected, 1);
+	assert.deepEqual(step(handle, "lease_repair", finalInput), final);
+	const audits = db.prepare("SELECT changed_by,reason,request_id,metadata FROM memory_history").all();
+	assert.equal(audits.length, 1);
+	assert.equal(audits[0]?.changed_by, "operator");
+	assert.equal(audits[0]?.reason, "stale leases");
+	assert.equal(audits[0]?.request_id, "repair-run");
+	assert.deepEqual(JSON.parse(String(audits[0]?.metadata)), {
+		repairAction: "releaseStaleLeases",
+		affected: 3,
+		message: "released 2 stale lease(s) back to pending and dead-lettered 1 exhausted job(s)",
+	});
+});
