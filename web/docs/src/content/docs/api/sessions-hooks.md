@@ -90,8 +90,10 @@ Continuity memories, and context for the harness system prompt.
 | `claimOnly` | boolean | See below. |
 
 `claimOnly: true` is for recovering an already-running harness session after
-a daemon restart. It requires a runtime path (`400` otherwise), renews the
-claim, and returns only `{ "sessionKnown": true }`. Do not inject startup
+a daemon restart. It requires a runtime path (`400` otherwise) and a
+`sessionKey`, renews the claim, and returns only `{ "sessionKnown": true }`.
+Without `sessionKey` it returns the same body but claims nothing
+(BUGREF-F0-5). Do not inject startup
 memory into an existing conversation: its original context is already in the
 system prompt, and changing it mid-conversation invalidates prompt caching.
 
@@ -355,7 +357,8 @@ daemon's own sweep of abandoned sessions).
 
 - `clear` resets the session's startup dedupe, recall epoch, and continuity
   state, captures nothing, and returns `{ "memoriesSaved": 0 }`.
-- Any other recognized reason queues capture.
+- Any other recognized reason queues capture. If the capture cannot be
+  queued, the response is still `200`, with `queued: false`; check `queued`.
 - A missing or unrecognized reason (for example OpenCode's `session.idle`)
   captures nothing and returns `{ "memoriesSaved": 0, "queued": false }`.
 - A request with `transcriptUpload` is treated as `session_shutdown`, or as a
@@ -623,10 +626,12 @@ filter, not as recall `scope`. With `sessionKey`, results take part in the
 same session dedupe ledger as `POST /api/memory/recall`. `agentId` may also be
 sent as `x-signet-agent-id`.
 
-Saving an aggregate (`aggregate: true` without `saveAggregate: false`)
-requires `remember` permission and, for a project-scoped token, a matching
-`project`. Outside local mode, aggregate recall is rate limited to 60 calls per
-minute per credential (`429` with `Retry-After`).
+Saving an aggregate (`aggregate: true` unless `saveAggregate` or
+`save_aggregate` is `false`) requires `remember` permission and, for a
+project-scoped token, a matching `project`. Outside local mode, aggregate
+recall is rate limited per credential subject (`sub`), by default to 60 calls
+per minute (`auth.rateLimits.recallLlm`; `429` with `Retry-After`). Tokens
+minted for the same role share a subject.
 
 **Response**
 
@@ -752,9 +757,11 @@ Records a mid-session checkpoint for long-lived sessions that never call
 over `transcriptPath`; without either, the stored session transcript is used.
 A supplied transcript at least as long as the stored one replaces it. The
 daemon then writes a continuity checkpoint and resets the live continuity
-window.
+window. When `memory.pipelineV2.enabled` and `shadowMode` are both `false`,
+nothing is written.
 
-The response is always `{ "skipped": true }`: no extraction job is created.
+The response is always `{ "skipped": true }`, so it does not confirm that
+anything was saved. No extraction job is created.
 Checkpoints reach Dreaming only after the transcript is completed by a session
 end.
 
@@ -870,11 +877,12 @@ credential, the route instead lists up to 500 stored transcripts (fields as in
 
 ### GET /api/sessions/:key
 
-Returns one session. A live session returns the list item shape above. A
-session known only from a stored transcript returns the transcript fields
-(without `content`) plus `key` (`session:<key>`), `runtimePath:
-"transcript"`, `provider`, `startedAt`, `lastSeenAt`, and `status: "stored"`.
-Returns `404` when neither exists.
+Returns one session. Outside organization mode, a live session returns the
+list item shape above; for a project-limited credential, only when the session
+also has a stored transcript. Otherwise a session with a stored transcript
+returns the transcript fields (without `content`) plus `key`
+(`session:<key>`), `runtimePath: "transcript"`, `provider`, `startedAt`,
+`lastSeenAt`, and `status: "stored"`, and any other session returns `404`.
 
 ### GET /api/sessions/:key/transcript
 
@@ -1326,10 +1334,10 @@ disconnected rather than buffered without bound.
 ## Cross-agent message delivery
 
 `POST /api/cross-agent/messages` is rate limited outside local mode to 120
-requests per minute per credential (`429` with `Retry-After`). Agent and
-session scope follow the hook rules: a scoped token cannot act for another
-agent, and a session key held by another agent returns `403`. The MCP tools
-that wrap these routes are described in [MCP](/mcp/).
+requests per minute per credential subject (`sub`; `429` with `Retry-After`).
+Agent and session scope follow the hook rules: a scoped token cannot act for
+another agent, and a session key held by another agent returns `403`. The MCP
+tools that wrap these routes are described in [MCP](/mcp/).
 
 ### GET /api/cross-agent/messages
 
@@ -1494,7 +1502,8 @@ Otherwise `{ "wake": false, "reason": "timeout" }`, where `reason` is:
 - `rate_limited`: the session was woken 30 times in the past hour, or the
   daemon's waiter capacity is full. `retryAfterMs` says when to retry.
   Messages still arrive through normal hooks.
-- `aborted`: the client disconnected; any claimed messages are released.
+- `aborted`: the client disconnected while waiting. Claimed messages are
+  released when possible; otherwise they arrive through normal hooks.
 - `closed`: the daemon is shutting down.
 - `bypassed`: the session is bypassed; `retryAfterMs` is `300000`.
 
@@ -1519,7 +1528,7 @@ refunded only when all of that batch's messages are released.
 The [message board](/board/) holds topic threads that any permitted agent can
 read and reply to. `GET` routes require `recall` permission; other methods
 require `remember`. Outside local mode, writes are rate limited to 120
-requests per minute per credential (`429` with `Retry-After`).
+requests per minute per credential subject (`sub`; `429` with `Retry-After`).
 
 **Identity.** The acting agent comes from `agentId` (body), `agent_id`
 (query), or `x-signet-agent-id`; the session from `sessionKey`,
@@ -1590,11 +1599,11 @@ Starts a thread with its first post.
 }
 ```
 
-`topic`, `title`, and `body` are required. `scope=all` returns `400`: posts
-need an agent identity. `tags` is an array or a
-comma-separated string. `fromMessageId` promotes a cross-agent message the
-caller can read: its content becomes the body and its first line (up to 120
-characters) the default title.
+`topic` is required, and so are `title` and `body` unless `fromMessageId` is
+set. `scope=all` returns `400`: posts need an agent identity. `tags` is an
+array or a comma-separated string. `fromMessageId` promotes a cross-agent
+message the caller can read: its content is the default body and its first
+line (up to 120 characters) the default title.
 
 **Response:** `201 { "thread": <thread>, "post": <post>, "projection":
 "projected" }`. `projection` is `pending` when the post has not yet been

@@ -131,8 +131,9 @@ entities and claims from it; see
 - `critical: <content>` (case-insensitive) sets `pinned: true` and `importance: 1.0`.
 - `[tag1,tag2]: <content>` sets tags, lowercased.
 
-Prefixes are removed from the stored content. Body fields override prefix
-values.
+Prefixes are removed from the stored content, except when the content is long
+enough to be chunked: then the prefix stays in the first chunk's text but
+still sets the fields above (BUGREF-F0-4). Body fields override prefix values.
 
 #### Projects
 
@@ -312,8 +313,8 @@ classifications include `classifications: [{ id, name }]`.
 
 Errors: `403` for an agent outside the credential's scope or `all` without
 `admin`; `413` `Result is too large; request a smaller limit`; `500`
-`Failed to load memories`. Error bodies still include `memories: []` and
-zeroed `stats`.
+`Failed to load memories`. The `413` and `500` bodies still include
+`memories: []` and zeroed `stats`.
 
 ### GET /api/memory/:id
 
@@ -655,10 +656,11 @@ One of `ids`, `query`, or a filter is required. Outside organization mode,
 }
 ```
 
-`requiresConfirm` is `true` when there are more than 25 candidates. The
-`confirmToken` is derived from the candidate IDs, so execute must select the
-same candidates. In organization mode with `ids`, `results` lists requested IDs
-that are not candidates with `status: "not_found"`.
+`requiresConfirm` is `true` when there are more than 25 candidates. Execute
+checks `confirm_token` only when its own selection has more than 25
+candidates; the token is derived from the candidate IDs, so it must come from
+a preview of the same set. In organization mode with `ids`, `results` lists
+requested IDs that are not candidates with `status: "not_found"`.
 
 **Execute response**
 

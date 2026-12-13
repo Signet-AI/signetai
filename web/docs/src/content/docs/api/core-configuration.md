@@ -55,11 +55,11 @@ keys.
 | Field | Type | Meaning |
 |---|---|---|
 | `authenticated` | boolean | `true` when a credential was presented and accepted. Always `false` in `local` mode. |
-| `trustedLocal` | boolean | `true` for a loopback request without a credential in `hybrid` mode. |
+| `trustedLocal` | boolean | `true` for a loopback request in `hybrid` mode without an accepted credential. |
 | `effectiveAccess` | boolean | `true` when this request has access: `local` mode, a trusted loopback request, or an accepted credential. |
 | `accessMode` | string | `open` (`local` mode or trusted loopback), `authenticated`, or `none`. |
 | `claims` | object or `null` | The accepted credential's `sub`, `name` (when set), `role`, `scope`, `iat`, `exp`, and `permissions` (when the credential carries a list). `null` in `local` mode or without an accepted credential. |
-| `error` | string or `null` | Why a presented credential was rejected, for example `token expired`, `invalid api key`, `api key revoked`, `api key expired`, or `credential could not be verified`. `null` when none was presented or it was accepted. |
+| `error` | string or `null` | Why a presented credential was rejected, for example `token expired`, `invalid api key`, `api key revoked`, `api key expired`, or `credential could not be verified`. `null` when none was presented, it was accepted, or `trustedLocal` is `true`. |
 | `permissions` | string[] | Permissions the daemon's policy grants this request: every permission in `local` mode or for a trusted loopback request, otherwise those that both the role and the credential's permission list allow. The daemon still checks each route. |
 | `mode` | string | `local`, `hybrid`, or `team`. |
 | `providers` | object[] | The `providers` list from [`GET /api/auth/methods`](#get-apiauthmethods) in `local` and `hybrid` mode. |
@@ -101,7 +101,8 @@ keys.
 ```
 
 On an unclaimed `team` daemon, a non-admin credential without a scope gets
-`401 empty_scope` here too. See [`POST /api/auth/api-keys`](#post-apiauthapi-keys).
+`401 empty_scope` here too, unless it is an API key that existed before the
+organization upgrade. See [`POST /api/auth/api-keys`](#post-apiauthapi-keys).
 
 Profile, preference, connector key, device, session-list, and invitation
 routes exist only in an organization. See
@@ -384,7 +385,8 @@ alone applies.
 On an unclaimed `team` daemon, a key with any role other than `admin` needs a
 scope with `agent`, `project`, or `user`. Without one, every request with the
 key is rejected with `401 empty_scope`
-([#2400](https://github.com/Signet-AI/signetai/issues/2400)). Run without an
+([#2400](https://github.com/Signet-AI/signetai/issues/2400)); keys that existed
+before the organization upgrade are exempt. Run without an
 environment credential, `signet api-key create --agent-id <id>` sets
 `scope.agent` for you; with `SIGNET_API_KEY` set it does not
 ([#2399](https://github.com/Signet-AI/signetai/issues/2399)). Keys created on an
@@ -393,7 +395,7 @@ unclaimed `team` daemon stop working when the organization is claimed
 
 | Status | When |
 |---|---|
-| `400` | The body is not a JSON object, `name` is empty or too long, `role` is invalid, or `expiresAt` is not a valid timestamp. |
+| `400` | The body is not a JSON object, `name` is empty or too long, `role` is invalid, or `expiresAt` is not a valid timestamp. An empty `expiresAt` creates a key that does not expire. |
 | `403` | The credential lacks `admin`. |
 | `429` | Rate limited. |
 
@@ -461,8 +463,9 @@ Writes one workspace file. Requires `admin`.
 
 Saving `agent.yaml` or `config.yaml` also validates the memory pipeline config
 in `content`. The name match ignores letter case, but the `.yaml` extension
-must be lowercase. When that file is the one the daemon reads
-its pipeline config from, the save must not change `memory.pipelineV2.paused`.
+must be lowercase. When the saved file is, or would become, the one the daemon
+reads its pipeline config from, the save must not change
+`memory.pipelineV2.paused`.
 Use [`POST /api/pipeline/pause`](/api/operations/#post-apipipelinepause) or
 [`POST /api/pipeline/resume`](/api/operations/#post-apipipelineresume), then
 reload the file and retry. Retired `memory.pipelineV2` provider, model, and

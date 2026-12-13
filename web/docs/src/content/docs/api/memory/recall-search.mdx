@@ -559,7 +559,7 @@ The agent comes from `agentId` or `agent_id`, the `x-signet-agent-id` header, an
 
 ## GET /memory/similar
 
-Returns memories whose embeddings are closest to an existing memory. The agent is resolved as for `GET /memory/search` (without `all`). Deleted memories and saved aggregate-recall answers are excluded, both as the anchor and as results. Fewer than `k` results can come back. When a candidate found by the vector search is dropped by the final row check and fewer than `k` remain, the response includes `"truncated": true`.
+Returns memories whose embeddings are closest to an existing memory. The agent is resolved as for `GET /memory/search` (without `all`). Deleted memories and saved aggregate-recall answers are excluded, both as the anchor and as results. Fewer than `k` results can come back. When the vector search returned at least `k` candidates and the final row check dropped some, leaving fewer than `k`, the response includes `"truncated": true`.
 
 <EndpointSpec
 	rows={{
@@ -609,7 +609,7 @@ curl -s 'http://localhost:3850/memory/similar?id=6f1c2a9e-0d4b-4e7a-9a51-3c8f2b7
 }
 ```
 
-The anchor is never in its own results. `completeness` and `searchedWindow` report how much of the vector index was scanned, as in `meta.vectorCompleteness`; when the vector index cannot be searched, the route returns `200` with `results: []` and `completeness: "unavailable"`.
+The anchor is never in its own results. `completeness` and `searchedWindow` report how much of the vector index was scanned, as in `meta.vectorCompleteness`. When the vector index cannot be searched, the route may scan recent stored vectors instead (`completeness` `complete` or `recent-window`); otherwise it returns `200` with `results: []` and `completeness: "unavailable"`.
 
 | Status | `error` | When |
 |---|---|---|
