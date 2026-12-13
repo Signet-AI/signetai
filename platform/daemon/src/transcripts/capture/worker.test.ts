@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { type FileHandle, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { attempt, resolveWorkspaceLayout } from "@signet/core";
 import { ClientTranscriptRefusedError } from "./client-file";
 import { logger } from "../../runtime/logging/logger";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
@@ -68,6 +68,18 @@ function _manifestValue(path: string, key: string): string | null {
 	if (!match) return null;
 	const raw = (match[1] ?? "").trim();
 	return raw && raw !== "null" ? raw.replace(/^['"]|['"]$/g, "") : null;
+}
+
+function capturedJob(id: string): { status: string; attempts: number; error: string | null } {
+	const row = getDbAccessor().withReadDb((db) =>
+		db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
+	);
+	const status = typeof row === "object" && row !== null ? Reflect.get(row, "status") : undefined;
+	const attempts = typeof row === "object" && row !== null ? Reflect.get(row, "attempts") : undefined;
+	const error = typeof row === "object" && row !== null ? Reflect.get(row, "error") : undefined;
+	if (typeof status !== "string" || typeof attempts !== "number" || (typeof error !== "string" && error !== null))
+		throw new Error("expected a capture job row");
+	return { status, attempts, error };
 }
 
 describe("transcript capture worker", () => {
@@ -3292,11 +3304,12 @@ describe("transcript capture worker", () => {
 		const deniedPath = join(sources, "denied-later.jsonl");
 		writeFileSync(deniedPath, `${jsonlTranscript([["user", "denied content"]])}\n`, "utf8");
 		chmodSync(deniedPath, 0o000);
+		const deniedStaysReadable = attempt(() => readFileSync(deniedPath)) !== undefined;
 
 		for (const [refusedPath, code] of [
 			[textPath, "unsupported_format"],
 			[workspacePath, "workspace_path"],
-			[deniedPath, "not_regular_file"],
+			...(deniedStaysReadable ? [] : [[deniedPath, "not_regular_file"] as const]),
 		] as const) {
 			const jsonlPath = join(sources, `${code}.jsonl`);
 			writeFileSync(jsonlPath, `${jsonlTranscript([["user", `${code} content`]])}\n`, "utf8");
@@ -3322,12 +3335,54 @@ describe("transcript capture worker", () => {
 			});
 
 			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-			const row = getDbAccessor().withReadDb((db) =>
-				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
-			) as { status: string; attempts: number; error: string | null } | undefined;
-			expect(row?.status).toBe("dead");
-			expect(row?.attempts).toBe(1);
-			expect(row?.error).toContain(code);
+			const row = capturedJob(id);
+			expect(row.status).toBe("dead");
+			expect(row.attempts).toBe(1);
+			expect(row.error).toContain(code);
+		}
+	});
+
+	it("refuses a transcript inside the current workspace when the startup workspace differs", async () => {
+		const startup = mkdtempSync(join(tmpdir(), "signet-transcript-capture-startup-"));
+		try {
+			const base = {
+				agentId: "agent-a",
+				harness: "pi",
+				sessionKey: null,
+				project: "/repo",
+				transcript: "",
+				basePath: startup,
+				capturedAt: "2026-06-20T10:00:00.000Z",
+				endedAt: "2026-06-20T10:00:00.000Z",
+			};
+			const insidePath = join(dir, "inside-current.jsonl");
+			writeFileSync(insidePath, `${jsonlTranscript([["user", "current workspace content"]])}\n`, "utf8");
+			const outsidePath = join(sources, "outside-both.jsonl");
+			writeFileSync(outsidePath, `${jsonlTranscript([["user", "outside content"]])}\n`, "utf8");
+
+			await expect(
+				enqueueTranscriptCaptureJob(getDbAccessor(), { ...base, sessionId: "inside", transcriptPath: insidePath }),
+			).rejects.toMatchObject({ code: "workspace_path" });
+			const accepted = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				...base,
+				sessionId: "outside",
+				transcriptPath: outsidePath,
+			});
+			if (!accepted) throw new Error("expected source capture job");
+
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					`UPDATE transcript_capture_jobs
+					 SET transcript_path = ?, source_size_bytes = NULL, source_mtime_ms = NULL, max_attempts = 5
+					 WHERE id = ?`,
+				).run(insidePath, accepted);
+			});
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), startup)).toBe(true);
+			const row = capturedJob(accepted);
+			expect(row.status).toBe("dead");
+			expect(row.error).toContain("workspace_path");
+		} finally {
+			rmSync(startup, { recursive: true, force: true });
 		}
 	});
 
@@ -3353,11 +3408,9 @@ describe("transcript capture worker", () => {
 		rmSync(jsonlPath);
 
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-		const row = getDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
-		) as { status: string; attempts: number; error: string | null } | undefined;
-		expect(row?.status).toBe("failed");
-		expect(row?.attempts).toBe(1);
-		expect(row?.error).toContain("missing");
+		const row = capturedJob(id);
+		expect(row.status).toBe("failed");
+		expect(row.attempts).toBe(1);
+		expect(row.error).toContain("missing");
 	});
 });

@@ -4887,12 +4887,14 @@ describe("handleCheckpointExtract", () => {
 		const db = openTestDb();
 		const row = db
 			.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
-			.get("ckpt-refused-path", "default") as { content: string } | undefined;
+			.get("ckpt-refused-path", "default");
 		db.close();
-		expect(row?.content).toContain("stored transcript line");
-		expect(row?.content).not.toContain("text file line");
-		expect(row?.content).not.toContain("workspace file line");
-		expect(row?.content).not.toContain("startup workspace line");
+		const content = typeof row === "object" && row !== null ? Reflect.get(row, "content") : undefined;
+		if (typeof content !== "string") throw new Error("expected the stored transcript row");
+		expect(content).toContain("stored transcript line");
+		expect(content).not.toContain("text file line");
+		expect(content).not.toContain("workspace file line");
+		expect(content).not.toContain("startup workspace line");
 	});
 
 	test.serial("refuses a transcriptPath over the transcript size limit", async () => {
