@@ -63,11 +63,7 @@ async function scanTranscriptSkills(
 }
 
 function parseSkills(content: string): TranscriptSkillScan {
-	try {
-		return { status: "parsed", ...parseTranscriptSkills(content) };
-	} catch (error) {
-		return { status: "failed", error: error instanceof Error ? error.message : String(error) };
-	}
+	return { status: "parsed", ...parseTranscriptSkills(content) };
 }
 
 async function writeSnapshot(input: CanonicalSnapshotInput): Promise<{ readonly text: string | null }> {

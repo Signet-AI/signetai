@@ -210,19 +210,19 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
-	it("retries an unreadable capture-job scan instead of treating it as skipped", async () => {
+	it("rejects an unreadable scan and writes skills when the file is restored", async () => {
 		const scan = (): Promise<void> =>
 			recordSkillsFromTranscript({
 				transcriptPath: fixturePath,
 				harness: "claude-code",
 				agentId: "default",
 				expectedSessionId: "sess-scan-1",
-				captureJob: { id: "unreadable-job", lifecycleToken: "token" },
 			});
 		rmSync(fixturePath);
 		await expect(scan()).rejects.toThrow("unreadable");
-		writeFileSync(fixturePath, "unparsed transcript");
+		writeFileSync(fixturePath, FIXTURE_JSONL);
 		await expect(scan()).resolves.toBeUndefined();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
 	});
 
 	it("scans a large transcript without blocking the event loop", async () => {
