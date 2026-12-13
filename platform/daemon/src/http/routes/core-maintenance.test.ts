@@ -47,6 +47,8 @@ test("claimed organization backup authority cannot expose classified memory to a
 		('hidden-source','secret-entity','readable-entity','related','now'),
 		('hidden-target','readable-entity','secret-entity','related','now'),
 		('readable-relation','readable-entity','readable-entity','related','now');
+		INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('pending-memory','pending classified payload','agent-a','global','now','now');
+		INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('export-classification','classify','pending','{"id":"secret","target":{"kind":"memory","id":"pending-memory","agentId":"agent-a"}}','now');
 	`);
 	const row = seed.connection().query("SELECT * FROM organization WHERE id=1").get<StoredOrganizationRow>();
 	if (!row) throw new Error("Missing organization");
@@ -93,7 +95,7 @@ test("claimed organization backup authority cannot expose classified memory to a
 			},
 			{ incoming: { socket: { remoteAddress: "127.0.0.1" } } },
 		);
-	const scope = { kind: "workspaceBackup" };
+	const scope = { kind: "workspaceBackup", audienceUserId: "non-owner" };
 	const admitted = await request("offline.exportOpen", { scope, budget }, true);
 	expect(admitted.status).toBe(200);
 	const token: { snapshotId: string; audienceScoped: boolean } = await admitted.json();
