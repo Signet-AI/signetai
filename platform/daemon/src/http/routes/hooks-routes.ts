@@ -1540,7 +1540,7 @@ function registerPreCompaction(app: Hono): void {
 				workspaceRoots(),
 				upload,
 			);
-			if (transcriptPath && body.sessionKey)
+			if (!upload && transcriptPath && body.sessionKey)
 				scheduleTranscriptSkillScan({
 					transcriptPath,
 					harness: body.harness,

@@ -608,8 +608,7 @@ async function scanCaptureSkills(
 	resolved: ResolvedTranscript,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const uploadedSnapshot = job.transcriptPath?.startsWith("signet-upload:") ?? false;
-	if (job.transcriptPath && (!uploadedSnapshot || job.endedAt !== null))
+	if (job.transcriptPath)
 		await recordSkillsFromContent({
 			raw: resolved.raw,
 			size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw),

@@ -3376,7 +3376,8 @@ describe("transcript capture worker", () => {
 
 	it.each([
 		["final", 1, false],
-		["turn", 0, false],
+		["turn", 1, false],
+		["turn", 1, true],
 		["final", 1, true],
 	] as const)("records skills from a %s hook upload after its canonical commit", async (boundary, expected, retry) => {
 		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -3452,6 +3453,18 @@ describe("transcript capture worker", () => {
 			upload,
 			uploadBytes: size,
 			expectedSourceSha256: digest(raw),
+		});
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(
+						"SELECT lifecycle_token,ended_at FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ?",
+					)
+					.get(upload.agentId, sessionKey),
+			),
+		).toEqual({
+			lifecycle_token: expect.stringMatching(/^[a-f0-9-]{36}$/),
+			ended_at: boundary === "final" ? at : null,
 		});
 		if (retry) {
 			await getDbAccessor().withWriteTxAsync((db) =>
