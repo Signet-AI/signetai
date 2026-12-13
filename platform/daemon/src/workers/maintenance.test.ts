@@ -1,4 +1,15 @@
 import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
+import { closeDbOwner, getDbOwner } from "../db/owner/runtime";
+import {
+	closeRegisteredDbOwnerMaintenance,
+	createDbOwnerMaintenance,
+	registerDbOwnerMaintenance,
+} from "../db/maintenance/maintenance";
 
 import type { Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
@@ -401,22 +412,34 @@ describe("maintenance-worker", () => {
 	});
 
 	it("recommends releaseStaleLeases for stuck leased jobs", async () => {
-		const db = freshDb();
-		const accessor = asAccessor(db);
-		const tracker = createProviderTracker();
-		const oldLease = new Date(Date.now() - 20 * 60 * 1000).toISOString();
-		db.prepare(
-			`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, leased_at, created_at, updated_at)
-			 VALUES (?, ?, 'repair', 'leased', 1, 3, ?, ?, ?)`,
-		).run("stale-lease-1", "mem-stale-1", oldLease, oldLease, now);
-
-		const handle = startMaintenanceWorker(accessor, BASE_CFG, tracker, null);
-		handle.stop();
-
-		const result = await handle.tick();
-		const actions = result.recommendations.map((r) => r.action);
-		expect(actions).toContain("releaseStaleLeases");
-		db.close();
+		const directory = mkdtempSync(join(tmpdir(), "signet-maintenance-worker-"));
+		const dbPath = join(directory, "memory.db");
+		try {
+			await initTestDbAccessor(dbPath);
+			registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath, owner: await getDbOwner(dbPath) }));
+			const accessor = getDbAccessor();
+			const tracker = createProviderTracker();
+			const oldLease = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+			await accessor.withWriteTxAsync(
+				(db) => {
+					db.prepare(
+						`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, leased_at, created_at, updated_at)
+						 VALUES (?, ?, 'repair', 'leased', 1, 3, ?, ?, ?)`,
+					).run("stale-lease-1", "mem-stale-1", oldLease, oldLease, now);
+				},
+				{ siteToken: "db:test.maintenance.stale-lease.seed" },
+			);
+			const handle = startMaintenanceWorker(accessor, BASE_CFG, tracker, null);
+			handle.stop();
+			const result = await handle.tick();
+			const actions = result.recommendations.map((r) => r.action);
+			expect(actions).toContain("releaseStaleLeases");
+		} finally {
+			await closeRegisteredDbOwnerMaintenance();
+			await closeDbAccessor();
+			await closeDbOwner();
+			rmSync(directory, { recursive: true, force: true });
+		}
 	});
 
 	it("calls retention sweep when tombstone ratio is high", async () => {
