@@ -25,6 +25,7 @@ export const NEVER_REMOTE_ROUTES = [
 	"DELETE /api/maintenance/core/snapshots/:id",
 	"GET /api/secrets/exec/:jobId",
 	"POST /api/maintenance/core",
+	"POST /api/maintenance/core/snapshots/:id",
 	"POST /api/graphiq/index",
 	"POST /api/hooks/compaction-complete",
 	"POST /api/hooks/notifications",
