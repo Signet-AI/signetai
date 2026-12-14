@@ -439,7 +439,7 @@ async function snapshotFixture() {
 	await owner.initialize(root);
 	const client = owner;
 	const workspace = root;
-	const app = (beforeOwner?: () => void) => {
+	const app = (beforeOwner?: () => void, clock?: () => number) => {
 		const instance = new Hono();
 		instance.use("*", async (c, next) => {
 			c.set("principal", localPrincipal());
@@ -447,6 +447,7 @@ async function snapshotFixture() {
 		});
 		registerCoreMaintenanceRoutes(instance, {
 			workspace,
+			clock,
 			owner: async () => {
 				beforeOwner?.();
 				return client;
@@ -527,6 +528,24 @@ test("snapshot creation time does not consume the client's allocation lifetime",
 	} finally {
 		clock.mockRestore();
 	}
+});
+
+test("snapshot renewal cannot exceed six hours and reclaimed allocations remain distinguishable", async () => {
+	const fixture = await snapshotFixture();
+	let elapsed = 0;
+	const app = fixture.app(undefined, () => elapsed);
+	const snapshot: { snapshotPath: string } = await (await maintenanceRequest(app)).json();
+	const path = `/api/maintenance/core/snapshots/${basename(snapshot.snapshotPath, ".db")}`;
+	const local = { incoming: { socket: { remoteAddress: "127.0.0.1" } } };
+	for (elapsed = 200000; elapsed < 21600000; elapsed += 200000) {
+		expect((await app.request(path, { method: "POST" }, local)).status).toBe(200);
+	}
+	elapsed = 21600000;
+	expect((await maintenanceRequest(app)).status).toBe(200);
+	expect(existsSync(snapshot.snapshotPath)).toBe(false);
+	const closed = await app.request(path, { method: "DELETE" }, local);
+	expect(closed.status).toBe(409);
+	expect(await closed.json()).toMatchObject({ error: { code: "SNAPSHOT_EXPIRED" } });
 });
 
 test("snapshot renewals keep an allocation alive past its initial release deadline", async () => {

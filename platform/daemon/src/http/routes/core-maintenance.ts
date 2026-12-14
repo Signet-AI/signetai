@@ -19,12 +19,14 @@ import { AGENTS_DIR, authConfig } from "./state";
 import { logger } from "../../runtime/logging/logger";
 
 const SNAPSHOT_TTL_MS = 300_000;
+const SNAPSHOT_MAX_AGE_MS = 21_600_000;
 const SNAPSHOT_RECORD = "signet-core-snapshot-v1";
 type SnapshotAllocation = {
 	readonly id: string;
 	readonly path: string;
 	readonly operator: string;
 	expiresAt: number;
+	hardExpiresAt: number;
 	timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -112,10 +114,16 @@ export function registerCoreMaintenanceRoutes(
 	deps?: {
 		readonly workspace?: string;
 		readonly owner?: () => Promise<DbOwnerClient>;
+		readonly clock?: () => number;
 	},
 ): void {
 	const workspace = deps?.workspace ?? AGENTS_DIR;
 	const allocations = new Map<string, SnapshotAllocation>();
+	const expired = new Map<string, { readonly operator: string; readonly until: number }>();
+	const clock = deps?.clock ?? (() => performance.now());
+	const pruneExpired = () => {
+		for (const [id, record] of expired) if (record.until <= clock()) expired.delete(id);
+	};
 	let startup: Promise<void> | undefined;
 	const retire = async (allocation: SnapshotAllocation) => {
 		await removeSnapshot(allocation.path);
@@ -123,6 +131,8 @@ export function registerCoreMaintenanceRoutes(
 		allocations.delete(allocation.id);
 	};
 	const expireAllocation = async (allocation: SnapshotAllocation) => {
+		pruneExpired();
+		expired.set(allocation.id, { operator: allocation.operator, until: clock() + SNAPSHOT_MAX_AGE_MS });
 		try {
 			await retire(allocation);
 		} catch (error) {
@@ -134,15 +144,18 @@ export function registerCoreMaintenanceRoutes(
 	};
 	const renewAllocation = (allocation: SnapshotAllocation) => {
 		clearTimeout(allocation.timer);
-		allocation.expiresAt = performance.now() + SNAPSHOT_TTL_MS;
-		allocation.timer = setTimeout(() => {
-			if (performance.now() >= allocation.expiresAt) void expireAllocation(allocation);
-		}, SNAPSHOT_TTL_MS);
+		allocation.expiresAt = Math.min(clock() + SNAPSHOT_TTL_MS, allocation.hardExpiresAt);
+		allocation.timer = setTimeout(
+			() => {
+				if (clock() >= allocation.expiresAt) void expireAllocation(allocation);
+			},
+			Math.max(1, allocation.expiresAt - clock()),
+		);
 		allocation.timer.unref();
 	};
 	const expire = async () => {
 		for (const allocation of allocations.values()) {
-			if (performance.now() >= allocation.expiresAt) await expireAllocation(allocation);
+			if (clock() >= allocation.expiresAt) await expireAllocation(allocation);
 		}
 	};
 	const admission = async (c: import("hono").Context, next: import("hono").Next) => {
@@ -179,20 +192,26 @@ export function registerCoreMaintenanceRoutes(
 		const id = c.req.param("id") ?? "";
 		const allocation = allocations.get(id);
 		const operator = `daemon:${authenticated.kind}:${authenticated.credential.id}`;
+		pruneExpired();
+		if (expired.get(id)?.operator === operator)
+			return c.json(
+				{ error: { code: "SNAPSHOT_EXPIRED", message: "Snapshot allocation expired and was reclaimed" } },
+				409,
+			);
 		if (!allocation || allocation.operator !== operator)
 			return c.json(
 				{ error: { code: "UNAUTHORIZED", message: "Snapshot allocation is not owned by this principal" } },
 				403,
 			);
 		try {
+			if (clock() >= allocation.expiresAt) {
+				await expireAllocation(allocation);
+				return c.json(
+					{ error: { code: "SNAPSHOT_EXPIRED", message: "Snapshot allocation expired and was reclaimed" } },
+					409,
+				);
+			}
 			if (c.req.method === "POST") {
-				if (performance.now() >= allocation.expiresAt) {
-					await expireAllocation(allocation);
-					return c.json(
-						{ error: { code: "SNAPSHOT_EXPIRED", message: "Snapshot allocation expired before renewal" } },
-						409,
-					);
-				}
 				renewAllocation(allocation);
 				return c.json({ renewed: true });
 			}
@@ -280,12 +299,15 @@ export function registerCoreMaintenanceRoutes(
 					await expire();
 					const root = await snapshotRoot(workspace);
 					if (allocations.size >= 64) throw new Error("Snapshot allocation limit reached");
+					pruneExpired();
+					if (allocations.size + expired.size >= 4096) throw new Error("Snapshot expiry receipt limit reached");
 					const id = randomUUID();
 					allocation = {
 						id,
 						path: join(root, `${id}.db`),
 						operator: principal.operatorId,
 						expiresAt: Number.POSITIVE_INFINITY,
+						hardExpiresAt: Number.POSITIVE_INFINITY,
 					};
 					allocations.set(id, allocation);
 					const record = await open(join(root, `${id}.allocation`), "wx", 0o600);
@@ -310,6 +332,7 @@ export function registerCoreMaintenanceRoutes(
 				const owner = await (deps?.owner ?? getDbOwner)();
 				const result = await coreOperation(owner, command.data, { deadlineMs: 30000, signal: c.req.raw.signal });
 				if (allocation) {
+					allocation.hardExpiresAt = clock() + SNAPSHOT_MAX_AGE_MS;
 					renewAllocation(allocation);
 					retained = true;
 				}
