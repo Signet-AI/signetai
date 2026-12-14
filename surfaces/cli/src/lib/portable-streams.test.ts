@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +34,27 @@ test("truncated records roll back instead of acknowledging the manifest totals",
 		}
 		expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
 	} finally {
+		handle.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("unsupported hard links produce a structured filesystem limitation", async () => {
+	const root = mkdtempSync(join(tmpdir(), "portable-link-"));
+	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString() });
+	const link = spyOn(fs, "linkSync").mockImplementation(() => {
+		throw Object.assign(new Error("operation unsupported"), { code: "ENOTSUP" });
+	});
+	try {
+		const client: MaintenanceClient = { call: async (op, payload) => maintenanceCall(handle, op, payload) };
+		await expect(writePortableExport(root, client, join(root, "bundle.json"), true, {})).rejects.toMatchObject({
+			code: "EXPORT_PUBLISH_UNSUPPORTED",
+			message: expect.stringContaining("filesystem does not support hard links"),
+		});
+		expect(existsSync(join(root, "bundle.json"))).toBe(false);
+		expect(fs.readdirSync(root).some((name) => name.endsWith(".partial"))).toBe(false);
+	} finally {
+		link.mockRestore();
 		handle.close();
 		rmSync(root, { recursive: true, force: true });
 	}

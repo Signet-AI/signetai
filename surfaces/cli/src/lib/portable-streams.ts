@@ -91,7 +91,23 @@ export async function writePortableExport(
 			writeSync(fd, `,"manifest.json":${JSON.stringify(JSON.stringify(data.manifest))}}\n`);
 			closeSync(fd);
 			fd = undefined;
-			linkSync(temporary, output);
+			try {
+				linkSync(temporary, output);
+			} catch (error) {
+				if (
+					error instanceof Error &&
+					"code" in error &&
+					["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS"].includes(String(error.code))
+				)
+					throw Object.assign(
+						new Error(
+							`Cannot publish ${output}: filesystem does not support hard links required for atomic no-replace export; choose an output on a filesystem with hard-link support`,
+							{ cause: error },
+						),
+						{ code: "EXPORT_PUBLISH_UNSUPPORTED" },
+					);
+				throw error;
+			}
 			rmSync(temporary);
 		} else {
 			for (const target of files.values()) closeSync(target);
