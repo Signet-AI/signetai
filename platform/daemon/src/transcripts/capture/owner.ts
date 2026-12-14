@@ -992,6 +992,7 @@ export type CaptureTransitionInput =
 			readonly startedAt?: string;
 	  }
 	| { readonly action: "record-skills"; readonly records: readonly SkillInvocationRecord[] }
+	| { readonly action: "report-skill"; readonly record: SkillInvocationRecord }
 	| { readonly action: "recover"; readonly at: string }
 	| { readonly action: "cleanup"; readonly at: string }
 	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
@@ -1239,7 +1240,7 @@ function skillScanGeneration(db: WriteDb, agentId: string, sessionId: string): n
 	if (row.blocked !== 0 || row.phase !== "complete") return -1;
 	return row.generation;
 }
-function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]): number {
+function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[], report = false): number {
 	if (records.length > SKILL_INVOCATION_BATCH_SIZE) throw new Error("Skill invocation batch exceeds admission limit");
 	let total = 0;
 	for (const record of records) {
@@ -1290,7 +1291,13 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 			record.captureJob?.id ?? null,
 			record.captureJob?.lifecycleToken ?? null,
 		);
-		const changed = Number(db.prepare("SELECT changes() AS changes").get()?.changes ?? 0);
+		const outcome = prepareTypedStatement<{ changes: number; active: number; duplicate: number }>(
+			db,
+			"SELECT changes() AS changes, EXISTS(SELECT 1 FROM agents WHERE id = ?1 AND archived_at IS NULL) AS active, EXISTS(SELECT 1 FROM skill_invocations WHERE agent_id = ?1 AND harness = ?2 AND session_id = ?3 AND tool_use_id = ?4) AS duplicate",
+		).get(record.agentId, optionalText(record.harness), optionalText(record.sessionId), optionalText(record.toolUseId));
+		if (report && outcome?.active !== 1) return -1;
+		const changed = outcome?.changes ?? 0;
+		if (report && changed === 0 && outcome?.duplicate !== 1) throw new Error("Skill invocation was not stored");
 		if (changed > 0) {
 			db.prepare(
 				`UPDATE skill_meta
@@ -1336,6 +1343,7 @@ export function transitionTranscriptCaptureInTx(
 		return skillScanGeneration(db, input.agentId, input.sessionId);
 	}
 	if (input.action === "record-skills") return recordSkillsInTx(db, input.records);
+	if (input.action === "report-skill") return recordSkillsInTx(db, [input.record], true);
 	if (input.action === "recover") {
 		recoverInterruptedCaptures(db, input.at);
 		return settleCompletedUploads(db);

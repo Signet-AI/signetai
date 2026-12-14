@@ -1039,8 +1039,16 @@ memory:
 				),
 			);
 			expect((await request("fault-skill-response")).status).toBe(500);
+			await accessor.withWriteTxAsync((db) =>
+				db.exec(
+					"CREATE TRIGGER ignore_reported_skill BEFORE INSERT ON skill_invocations WHEN NEW.tool_use_id = 'ignored-skill-response' BEGIN SELECT RAISE(IGNORE); END",
+				),
+			);
+			expect((await request("ignored-skill-response")).status).toBe(500);
 		} finally {
-			await accessor.withWriteTxAsync((db) => db.exec("DROP TRIGGER IF EXISTS fail_reported_skill"));
+			await accessor.withWriteTxAsync((db) =>
+				db.exec("DROP TRIGGER IF EXISTS fail_reported_skill; DROP TRIGGER IF EXISTS ignore_reported_skill"),
+			);
 			releaseSession?.(sessionKey);
 		}
 	});
@@ -1119,6 +1127,57 @@ memory:
 		}
 	});
 
+	it.each([undefined, "session_shutdown"])("records a sessionless %s capture once", async (reason) => {
+		const sessionId = `sessionless-${reason ?? "absent"}`;
+		const tool = `tool-${sessionId}`;
+		const path = join(sources, `${sessionId}.jsonl`);
+		writeFileSync(path, skillTranscript(sessionId, tool, "web-search"));
+		const response = await app.request("/api/hooks/session-end", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ harness: "claude-code", transcriptPath: path, reason }),
+		});
+		expect(response.status).toBe(200);
+		const result = await response.json();
+		expect(result.queued).toBe(reason === "session_shutdown");
+		const accessor = getDbAccessor?.();
+		if (!accessor) throw new Error("DB accessor missing");
+		let status: Awaited<ReturnType<typeof capture.getTranscriptCaptureJobStatus>> = null;
+		for (let i = 0; result.queued && i < 200; i++) {
+			status = await capture.getTranscriptCaptureJobStatus(accessor, "default", result.transcriptCaptureJobId);
+			if (status?.status === "completed") break;
+			await Bun.sleep(10);
+		}
+		if (result.queued) expect(status?.status).toBe("completed");
+		expect((await waitForSkillInvocation(tool))?.agent_id).toBe("default");
+		expect(
+			await accessor.withReadDbAsync((db) =>
+				db.prepare("SELECT session_id FROM skill_invocations WHERE tool_use_id = ?").all(tool),
+			),
+		).toEqual([{ session_id: sessionId }]);
+	});
+
+	it("scans a shutdown transcript when capture admission fails", async () => {
+		const sessionKey = "failed-admission-scan";
+		const tool = "failed-admission-tool";
+		const path = join(sources, `${sessionKey}.jsonl`);
+		writeFileSync(path, skillTranscript(sessionKey, tool, "web-search"));
+		const enqueue = spyOn(capture, "enqueueTranscriptCaptureJob").mockRejectedValue(new Error("admission failed"));
+		try {
+			const response = await app.request("/api/hooks/session-end", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ harness: "claude-code", sessionKey, transcriptPath: path, reason: "session_shutdown" }),
+			});
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({ queued: false });
+			expect((await waitForSkillInvocation(tool))?.agent_id).toBe("default");
+		} finally {
+			enqueue.mockRestore();
+			releaseSession?.(sessionKey);
+		}
+	});
+
 	it("queued session-end returns before a slow failing scan and the job retries", async () => {
 		const hook = "session-end";
 		const sessionKey = `scan-latency-${hook}`;
@@ -1179,7 +1238,7 @@ memory:
 			expect((await waitForSkillInvocation(tool))?.agent_id).toBe("default");
 		} finally {
 			release.resolve();
-			await pending;
+			await Promise.allSettled([pending]);
 			contentScan.mockRestore();
 			const accessor = getDbAccessor?.();
 			await captureWorker?.stop();
@@ -1191,6 +1250,28 @@ memory:
 			releaseSession?.(sessionKey);
 		}
 	}, 15_000);
+
+	it.each(["missing", "archived"])("does not acknowledge an invocation for a %s agent", async (state) => {
+		const agentId = `unavailable-${state}`;
+		if (state === "archived")
+			getSyncDbAccessor().withWriteTx((db) =>
+				db
+					.prepare("INSERT INTO agents(id,name,created_at,updated_at,archived_at) VALUES (?1,?1,'2026','2026','2026')")
+					.run(agentId),
+			);
+		const response = await app.request("/api/hooks/skill-invocation", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ harness: "claude-code", agentId, skillName: "web-search", toolUseId: `tool-${agentId}` }),
+		});
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({ code: "AGENT_UNAVAILABLE" });
+		expect(
+			getSyncDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT id FROM skill_invocations WHERE agent_id = ?").all(agentId),
+			),
+		).toEqual([]);
+	});
 
 	it("rejects scanner provenance on a caller-reported skill invocation", async () => {
 		const response = await app.request("/api/hooks/skill-invocation", {
@@ -1832,11 +1913,7 @@ memory:
 		const toolUseId = `toolu_precompact_${crypto.randomUUID()}`;
 		const transcriptPath = join(sources, "pre-compaction-skills.jsonl");
 		writeFileSync(transcriptPath, skillTranscript(sessionKey, toolUseId, "web-search"));
-		getSyncDbAccessor().withWriteTx((db) => {
-			db.prepare(
-				"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
-			).run("explicit-scan-agent", "explicit-scan-agent");
-		});
+
 		try {
 			const resp = await app.request("/api/hooks/pre-compaction", {
 				method: "POST",

@@ -387,7 +387,10 @@ Failures log a warning with the agent, session, and reason, without retrying;
 later hooks and the final capture job rescan idempotently. Queued final captures
 keep their durable job retries. A capturing boundary still ends the session
 and removes presence if ordinary enqueue failure returns `queued: false`; that
-response reports failed capture admission, not a non-ending boundary. A bypassed
+response reports failed capture admission, not a non-ending boundary. A readable
+local transcript still receives a background skill scan when no capture job was
+admitted. Final captures without a session key use the transcript records' own
+session identities for skill usage, not the synthetic capture identity. A bypassed
 session-end performs the existing lifecycle end check, end marking, and presence
 removal without capturing. The final capture behavior below applies to the
 other recognized reasons.
@@ -723,7 +726,10 @@ Report a resolved skill invocation with `harness`, `skillName` (or `skill`),
 and optional session identity, `toolUseId`, timing, and outcome fields. A
 successful write or an already recorded invocation returns `200` with
 `{ "recorded": true }`; deduplication does not change that acknowledgment.
-A real database failure returns `500`, so callers can retry. `origin: "scan"`
+A missing or archived agent returns `409` with code `AGENT_UNAVAILABLE`,
+without recording usage. Start or register the agent before retrying; this route
+does not register or reactivate it. A real database failure returns `500`, so
+callers can retry. `origin: "scan"`
 is reserved for transcript-derived rows and returns `400` for this route.
 
 ### POST /api/hooks/pre-compaction
@@ -748,7 +754,9 @@ call does not end the session. With `transcriptUpload`, it captures the uploaded
 turn-boundary snapshot; its capture job also refreshes skill usage, retrying
 transient scan failures even though the snapshot has no end timestamp. Without
 an upload, a local `transcriptPath` only refreshes skill usage in the background
-after the response, under the same file rules, bounds, and deletion fence as
+after the response. Local pre-compaction hooks register a new resolved agent
+before scheduling the scan, without reactivating an archived one. Scans use
+the same file rules, bounds, and deletion fence as
 non-ending session-end. A refused file is skipped without a retry and does not
 change the response. Other background scan failures warn without retrying and do
 not delay or fail the hook response.

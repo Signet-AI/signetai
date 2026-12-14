@@ -150,7 +150,8 @@ import {
 	commitCompactionSummary,
 	readTranscriptCaptureJobScopeAsync,
 } from "../../transcripts/store/session-transcripts";
-import { recordSkillInvocation } from "../../transcripts/capture/skill-invocations";
+import { ensureAgentRegistered } from "../../agents/identity/agent-id";
+import { reportSkillInvocation } from "../../transcripts/capture/skill-invocations";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { validateTemporalTimeOptions } from "../../recall/temporal/recall";
 import { getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
@@ -1062,7 +1063,7 @@ function registerSessionEnd(app: Hono): void {
 				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
 				if (upload?.boundary === "turn") return c.json(result);
 				const boundary = normalizeSessionBoundaryReason(body.reason);
-				if (transcriptPath && !upload && (boundary === null || boundary === "clear"))
+				if (transcriptPath && !upload && (!result.queued || boundary === null || boundary === "clear"))
 					scheduleTranscriptSkillScan({
 						transcriptPath,
 						harness: body.harness,
@@ -1171,7 +1172,7 @@ function registerSkillInvocation(app: Hono): void {
 			if (parseOptionalString(body.origin) === "scan")
 				return c.json({ error: "origin scan is reserved for transcript scans" }, 400);
 
-			await recordSkillInvocation({
+			const outcome = await reportSkillInvocation({
 				skillName,
 				agentId: scopedAgent.agentId,
 				source: "agent",
@@ -1186,6 +1187,8 @@ function registerSkillInvocation(app: Hono): void {
 				args: parseOptionalString(body.args),
 				createdAt: createdAt.value,
 			});
+			if (outcome === "agent-unavailable")
+				return c.json({ error: "Agent is missing or archived", code: "AGENT_UNAVAILABLE" }, 409);
 			return c.json({ recorded: true });
 		} catch (e) {
 			logger.error("hooks", "Skill invocation hook failed", e as Error);
@@ -1541,6 +1544,7 @@ function registerPreCompaction(app: Hono): void {
 				return c.json({ instructions: "", bypassed: true });
 			}
 
+			if (authConfig.mode === "local" && !upload && transcriptPath) await ensureAgentRegistered(agentId);
 			const result = await handlePreCompaction(
 				{ ...body, author: c.get("author") },
 				await resolveHookReadScope(c, agentId, { useDefaultReadAgent: true }),
