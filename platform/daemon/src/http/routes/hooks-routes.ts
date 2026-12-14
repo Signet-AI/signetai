@@ -1253,7 +1253,7 @@ function registerCheckpointExtract(app: Hono): void {
 					skipped: true,
 				},
 			);
-			if (duplicate && !upload) return c.json(duplicate);
+			if (duplicate) return c.json(duplicate);
 
 			stampHarness(body.harness);
 
@@ -1533,7 +1533,7 @@ function registerPreCompaction(app: Hono): void {
 					summaryPrompt: "",
 				},
 			);
-			if (duplicate && !upload) return c.json(duplicate);
+			if (duplicate) return c.json(duplicate);
 
 			if (checkBypass(body)) {
 				return c.json({ instructions: "", bypassed: true });

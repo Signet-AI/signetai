@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { OrgDaemon } from "./daemon";
 import { Fixture, type User } from "./fixture";
-import { record, request, success, text } from "./http";
+import { record, request, success, text, until } from "./http";
 
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 async function withUpload(run: (daemon: OrgDaemon, fixture: Fixture) => Promise<void>): Promise<void> {
@@ -17,11 +17,12 @@ async function withUpload(run: (daemon: OrgDaemon, fixture: Fixture) => Promise<
 		await daemon.dispose();
 	}
 }
-async function declare(daemon: OrgDaemon, user: User, bytes: Uint8Array) {
+async function declare(daemon: OrgDaemon, user: User, bytes: Uint8Array, boundary: "turn" | "final" = "final") {
 	return success(
 		await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
 			sessionKey: "staging-contract",
 			harness: "codex",
+			boundary,
 			totalBytes: bytes.length,
 			sha256: digest(bytes),
 		}),
@@ -529,3 +530,124 @@ test(
 		}),
 	180000,
 );
+for (const hook of ["pre-compaction", "session-checkpoint-extract"]) {
+	test(
+		`turn checksum failure replays as 422 through ${hook}`,
+		() =>
+			withUpload(async (daemon, fixture) => {
+				const user = fixture.user("alice");
+				const row = await declare(daemon, user, Buffer.alloc(65536, 65), "turn");
+				const uploadId = text(row.uploadId);
+				const uploaded = await append(daemon, user, uploadId, 0, Buffer.alloc(65536, 66));
+				assert.equal(uploaded.status, 200);
+				await uploaded.arrayBuffer();
+				const input = { harness: "codex", sessionKey: "staging-contract", transcriptUpload: { uploadId } };
+				for (let replay = 0; replay < 2; replay++) {
+					const failed = await request(daemon.origin, `/api/hooks/${hook}`, user.connector, "POST", input);
+					assert.equal(failed.status, 422);
+					assert.equal(record(failed.body).reason, "upload_checksum_mismatch");
+				}
+				const final = await declare(daemon, user, Buffer.from("final evidence"));
+				const rejected = await request(daemon.origin, `/api/hooks/${hook}`, user.connector, "POST", {
+					...input,
+					transcriptUpload: { uploadId: text(final.uploadId) },
+				});
+				assert.equal(rejected.status, 404);
+			}),
+		180000,
+	);
+	test(
+		`conflicting uploaded ${hook} does not execute the hook`,
+		() =>
+			withUpload(async (daemon, fixture) => {
+				const user = fixture.user("alice");
+				success(
+					await request(
+						daemon.origin,
+						"/api/hooks/session-start",
+						user.connector,
+						"POST",
+						{ harness: "codex", sessionKey: "staging-contract" },
+						{ "x-signet-runtime-path": "plugin" },
+					),
+					"claim plugin runtime",
+				);
+				const bytes = Buffer.from("User: conflicting evidence\n");
+				const row = await declare(daemon, user, bytes, "turn");
+				const uploadId = text(row.uploadId);
+				const uploaded = await append(daemon, user, uploadId, 0, bytes);
+				assert.equal(uploaded.status, 200);
+				await uploaded.arrayBuffer();
+				const input = { harness: "codex", sessionKey: "staging-contract", transcriptUpload: { uploadId } };
+				const result = success(
+					await request(daemon.origin, `/api/hooks/${hook}`, user.connector, "POST", input, {
+						"x-signet-runtime-path": "legacy",
+					}),
+					"conflicting runtime",
+				);
+				assert.equal(result.transcriptCaptureJobId, undefined);
+				const pending = success(
+					await request(daemon.origin, `/api/hooks/session-end/uploads/${uploadId}`, user.connector),
+					"unconsumed upload",
+				);
+				assert.equal(pending.receivedBytes, bytes.length);
+				const accepted = success(
+					await request(daemon.origin, `/api/hooks/${hook}`, user.connector, "POST", input, {
+						"x-signet-runtime-path": "plugin",
+					}),
+					"owning runtime",
+				);
+				assert.equal(typeof accepted.transcriptCaptureJobId, "string");
+			}),
+		180000,
+	);
+	test(
+		`terminal turn capture failure survives ${hook} replay`,
+		() =>
+			withUpload(async (daemon, fixture) => {
+				const user = fixture.user("alice");
+				await daemon.stop();
+				const db = new Database(join(daemon.workspace, "data/signet.db"));
+				try {
+					db.exec(`CREATE TRIGGER one_capture_attempt AFTER INSERT ON transcript_capture_jobs BEGIN UPDATE transcript_capture_jobs SET max_attempts = 1 WHERE id = NEW.id; END;
+CREATE TRIGGER reject_capture_completion BEFORE UPDATE OF status ON transcript_capture_jobs WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT,'capture completion rejected'); END;`);
+				} finally {
+					db.close();
+				}
+				await daemon.start();
+				const bytes = Buffer.from("User: terminal turn evidence\nAssistant: retained\n");
+				const row = await declare(daemon, user, bytes, "turn");
+				const uploadId = text(row.uploadId);
+				const uploaded = await append(daemon, user, uploadId, 0, bytes);
+				assert.equal(uploaded.status, 200);
+				await uploaded.arrayBuffer();
+				const input = { harness: "codex", sessionKey: "staging-contract", transcriptUpload: { uploadId } };
+				success(
+					await request(daemon.origin, `/api/hooks/${hook}`, user.connector, "POST", input),
+					"admit turn capture",
+				);
+				await until(
+					async () => {
+						const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+						try {
+							return (
+								record(db.prepare("SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE status = 'dead'").get())
+									.count === 1
+							);
+						} finally {
+							db.close();
+						}
+					},
+					"terminal turn capture",
+					60000,
+				);
+				const replay = success(
+					await request(daemon.origin, `/api/hooks/${hook}`, user.connector, "POST", input),
+					"terminal turn replay",
+				);
+				assert.equal(replay.queued, false);
+				assert.equal(replay.captureFailed, true);
+			}),
+		180000,
+	);
+}
