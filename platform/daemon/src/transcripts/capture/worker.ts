@@ -693,7 +693,6 @@ async function processTranscriptCaptureJob(
 					endedAt: job.endedAt,
 					capturedAt: job.endedAt ?? job.capturedAt,
 					preserveExistingContent: !uploadedSnapshot,
-					preserveLongerContent: uploadedSnapshot && job.endedAt === null,
 					index: true,
 				},
 	});

@@ -44,60 +44,6 @@ async function append(daemon: OrgDaemon, user: User, id: string, offset: number,
 	});
 }
 test(
-	"checkpoint uploads retain longer snapshots across stale replay and accept growth",
-	() =>
-		withUpload(async (daemon, fixture) => {
-			const user = fixture.user("alice");
-			const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
-			try {
-				const send = async (content: string) => {
-					const bytes = Buffer.from(content);
-					const upload = await declare(daemon, user, bytes, "turn");
-					const uploadId = text(upload.uploadId);
-					const uploaded = await append(daemon, user, uploadId, 0, bytes);
-					assert.equal(uploaded.status, 200);
-					await uploaded.arrayBuffer();
-					const result = success(
-						await request(daemon.origin, "/api/hooks/session-checkpoint-extract", user.connector, "POST", {
-							harness: "codex",
-							sessionKey: "staging-contract",
-							transcriptUpload: { uploadId },
-						}),
-						"checkpoint",
-					);
-					const job = text(result.transcriptCaptureJobId);
-					await until(
-						async () =>
-							record(db.prepare("SELECT status FROM transcript_capture_jobs WHERE id = ?").get(job)).status ===
-							"completed",
-						"capture completed",
-						30_000,
-					);
-				};
-				const stored = () =>
-					text(
-						record(
-							db
-								.prepare("SELECT content FROM session_transcripts WHERE session_key = ? AND agent_id = ?")
-								.get("staging-contract", user.agentId),
-						).content,
-					);
-				const longer = "User: older message\nAssistant: a longer response\n";
-				await send(longer);
-				const initial = stored();
-				await send("User: older message\n");
-				assert.equal(stored(), initial);
-				const later = "User: a later, longer message that replaces the earlier snapshot entirely";
-				await send(later);
-				assert.equal(stored(), later);
-			} finally {
-				db.close();
-			}
-		}),
-	180_000,
-);
-
-test(
 	"A21 staging preserves the server offset across daemon restart",
 	() =>
 		withUpload(async (daemon, fixture) => {
