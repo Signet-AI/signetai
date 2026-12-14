@@ -477,6 +477,23 @@ test.each([
 	},
 );
 
+test("deletion permits a null alias project but rejects a different project scope", async () => {
+	await upsertSessionTranscriptAsync("mixed-project", "User: first", "codex", null, "review", "2020-01-01");
+	await upsertSessionTranscriptAsync("session:mixed-project", "User: second", "codex", "p", "review", "2020-01-01");
+	const input = { agentId: "review", sessionKey: "mixed-project", hard: true, changedBy: "test" };
+	const readScope = { reach: { kind: "own", agentId: "review" }, compartments: "all", projects: ["q"] } as const;
+	expect(await deleteSessionTranscript({ ...input, readScope })).toEqual({ status: "not_found" });
+	expect(
+		await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT session_key FROM session_transcripts").all()),
+	).toHaveLength(2);
+	let result = await deleteSessionTranscript(input);
+	for (let i = 0; result.status === "pending" && i < 20; i++) result = await deleteSessionTranscript(input);
+	expect(result).toMatchObject({ status: "complete", counts: { transcripts: 2 } });
+	expect(
+		await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT session_key FROM session_transcripts").all()),
+	).toEqual([]);
+});
+
 test.each(["scope-alias", "session:scope-alias"])(
 	"deletion requires read scope admission for every alias row: %s",
 	async (hidden) => {

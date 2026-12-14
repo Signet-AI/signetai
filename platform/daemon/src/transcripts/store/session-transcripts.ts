@@ -573,11 +573,12 @@ function transcriptDeletionRows(
 		db,
 		`SELECT harness, project, CASE WHEN 1${read.sql} THEN 1 ELSE 0 END AS readable FROM session_transcripts t WHERE agent_id = ? AND session_key IN (?,?) ORDER BY session_key = ? DESC`,
 	).all(...read.args, input.agentId, ...keys, keys[0]);
+	const project = rows.find((row) => row.project !== null)?.project;
 	if (
 		rows.some(
 			(row) =>
 				row.readable !== 1 ||
-				row.project !== rows[0]?.project ||
+				(row.project !== null && row.project !== project) ||
 				(input.project !== undefined && row.project !== input.project),
 		)
 	)
