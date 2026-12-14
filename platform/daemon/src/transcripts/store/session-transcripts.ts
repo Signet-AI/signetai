@@ -1148,6 +1148,7 @@ export interface SessionTranscriptUpsertOptions {
 	readonly rawTranscript?: string;
 	readonly completedAt?: string;
 	readonly preserveExistingContent?: boolean;
+	readonly preserveLongerContent?: boolean;
 	readonly signal?: AbortSignal;
 }
 
@@ -1632,12 +1633,14 @@ export function writeSessionTranscriptRow(
 		if (owner != null && owner.project !== (project ?? "")) return "conflict";
 	}
 	const stored =
-		input.append || input.preserveExistingContent ? readExactTranscriptContent(db, sessionKey, agentId) : undefined;
+		input.append || input.preserveExistingContent || input.preserveLongerContent
+			? readExactTranscriptContent(db, sessionKey, agentId)
+			: undefined;
 	const replace = input.replace;
 	const existing = replace && stored ? stored.replace(replace.from, () => replace.to) : stored;
 	const retainedTranscript = input.append
 		? [existing?.trimEnd(), transcript.trim()].filter((part) => part && part.trim().length > 0).join("\n")
-		: mergeTranscriptContent(existing ?? "", transcript);
+		: mergeTranscriptContent(input.preserveExistingContent ? (existing ?? "") : "", transcript);
 	const now = capturedAt ?? new Date().toISOString();
 	const cols = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
 	const hasUpdated = cols.some((col) => col.name === "updated_at");
@@ -1649,6 +1652,7 @@ export function writeSessionTranscriptRow(
 		"SELECT speaker_user_id FROM session_transcripts WHERE agent_id=? AND session_key=?",
 	).get(agentId, sessionKey);
 	if (input.author && previous?.speaker_user_id && previous.speaker_user_id !== input.author.userId) return "conflict";
+	if (input.preserveLongerContent && stored && transcript.length < stored.length) return "written";
 	const speakerUserId = input.author?.userId ?? previous?.speaker_user_id ?? null;
 	const insertColumns = ["session_key", "content", "harness", "project", "agent_id", "created_at", "compartment_id"];
 	const values: unknown[] = [
