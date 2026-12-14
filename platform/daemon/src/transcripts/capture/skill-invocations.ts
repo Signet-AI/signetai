@@ -54,10 +54,6 @@ export async function admitSkillScan(
 	);
 }
 
-export async function recordSkillInvocation(record: SkillInvocationRecord): Promise<boolean> {
-	return (await recordSkillInvocations([record])) > 0;
-}
-
 export async function reportSkillInvocation(
 	record: SkillInvocationRecord,
 ): Promise<"inserted" | "duplicate" | "agent-unavailable"> {

@@ -391,12 +391,16 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 		}
 		const id = scalarString(row.id);
 		if (!id) return;
-		db.prepare(
-			`UPDATE transcript_capture_jobs
+		const claim = db
+			.prepare(
+				`UPDATE transcript_capture_jobs
 			 SET status = 'processing', attempts = attempts + 1, updated_at = ?,
+			     lifecycle_token = CASE WHEN lifecycle_token = '' THEN lower(hex(randomblob(16))) ELSE lifecycle_token END,
 			     error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END
-			 WHERE id = ? AND status IN ('pending', 'failed')`,
-		).run(nowIso(), id);
+			 WHERE id = ? AND status IN ('pending', 'failed') RETURNING lifecycle_token`,
+			)
+			.get(nowIso(), id);
+		if (!claim) return;
 		leased = {
 			id,
 			agentId: scalarString(row.agent_id) ?? "default",
@@ -416,7 +420,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 			attempts: scalarNumber(row.attempts) + 1,
 			maxAttempts: scalarNumber(row.max_attempts),
 			previouslyCompleted: scalarString(row.completed_at) !== null,
-			lifecycleToken: scalarString(row.lifecycle_token) ?? "",
+			lifecycleToken: scalarString(claim.lifecycle_token) ?? "",
 		};
 	});
 	return leased;

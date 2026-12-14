@@ -1266,38 +1266,46 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 		const now = optionalText(record.createdAt) ?? new Date().toISOString();
 		const id = randomUUID();
 		const latency = Number.isFinite(record.latencyMs) && record.latencyMs >= 0 ? Math.round(record.latencyMs) : 0;
-		db.prepare(
-			`INSERT OR IGNORE INTO skill_invocations
+		const changed = db
+			.prepare(
+				`INSERT OR IGNORE INTO skill_invocations
 					 (id, skill_name, agent_id, source, latency_ms, success, error_text, created_at,
 					  harness, session_id, tool_use_id, cwd, origin, args)
 					 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 					 WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?3 AND archived_at IS NULL)
 					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3 AND lifecycle_token = ?16 AND lifecycle_token <> ''))`,
-		).run(
-			id,
-			skill,
-			record.agentId,
-			record.source,
-			latency,
-			record.success ? 1 : 0,
-			record.errorText ?? null,
-			now,
-			optionalText(record.harness),
-			optionalText(record.sessionId),
-			optionalText(record.toolUseId),
-			optionalText(record.cwd),
-			optionalText(record.origin),
-			optionalText(record.args),
-			record.captureJob?.id ?? null,
-			record.captureJob?.lifecycleToken ?? null,
-		);
-		const outcome = prepareTypedStatement<{ changes: number; active: number; duplicate: number }>(
-			db,
-			"SELECT changes() AS changes, EXISTS(SELECT 1 FROM agents WHERE id = ?1 AND archived_at IS NULL) AS active, EXISTS(SELECT 1 FROM skill_invocations WHERE agent_id = ?1 AND harness = ?2 AND session_id = ?3 AND tool_use_id = ?4) AS duplicate",
-		).get(record.agentId, optionalText(record.harness), optionalText(record.sessionId), optionalText(record.toolUseId));
-		if (report && outcome?.active !== 1) return -1;
-		const changed = outcome?.changes ?? 0;
-		if (report && changed === 0 && outcome?.duplicate !== 1) throw new Error("Skill invocation was not stored");
+			)
+			.run(
+				id,
+				skill,
+				record.agentId,
+				record.source,
+				latency,
+				record.success ? 1 : 0,
+				record.errorText ?? null,
+				now,
+				optionalText(record.harness),
+				optionalText(record.sessionId),
+				optionalText(record.toolUseId),
+				optionalText(record.cwd),
+				optionalText(record.origin),
+				optionalText(record.args),
+				record.captureJob?.id ?? null,
+				record.captureJob?.lifecycleToken ?? null,
+			).changes;
+		if (report) {
+			const outcome = prepareTypedStatement<{ active: number; duplicate: number }>(
+				db,
+				"SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1 AND archived_at IS NULL) AS active, EXISTS(SELECT 1 FROM skill_invocations WHERE agent_id = ?1 AND harness = ?2 AND session_id = ?3 AND tool_use_id = ?4) AS duplicate",
+			).get(
+				record.agentId,
+				optionalText(record.harness),
+				optionalText(record.sessionId),
+				optionalText(record.toolUseId),
+			);
+			if (outcome?.active !== 1) return -1;
+			if (changed === 0 && outcome?.duplicate !== 1) throw new Error("Skill invocation was not stored");
+		}
 		if (changed > 0) {
 			db.prepare(
 				`UPDATE skill_meta
