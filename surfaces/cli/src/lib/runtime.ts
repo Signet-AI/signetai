@@ -48,6 +48,7 @@ import {
 	type SchemaType,
 } from "@signet/core";
 import { formatInspectorEndpoint, parseInspectorEndpoint } from "./inspector-proxy.js";
+import type { createDaemonClient } from "./daemon.js";
 import { resolveDaemonNetwork } from "./network.js";
 import { normalizeWorkspacePath, resolveAgentsDir } from "./workspace.js";
 
@@ -110,6 +111,7 @@ export interface DaemonHealthProbe {
 	readonly processPid: number | null;
 	readonly stalePid: number | null;
 	readonly readinessReasons?: readonly string[];
+	readonly metadataUnavailable?: boolean;
 	readonly lastExit?: DaemonLastExit | null;
 }
 
@@ -529,13 +531,22 @@ interface DaemonReadiness {
 	readonly ready: boolean;
 	readonly reasons: string[];
 }
-async function fetchDaemonReadiness(baseUrl: string): Promise<DaemonReadiness | null> {
+async function fetchDaemonReadiness(
+	baseUrl: string,
+	client?: ReturnType<typeof createDaemonClient>,
+): Promise<DaemonReadiness | null> {
 	try {
-		const response = await fetch(`${baseUrl}/health/ready`, {
-			signal: AbortSignal.timeout(1200),
-		});
-		if (!response.ok && response.status !== 503) return null;
-		const data = (await response.json()) as { status?: string; reasons?: unknown };
+		let data: unknown;
+		if (client) {
+			const result = await client.fetchDaemonResult<unknown>("/health/ready", { timeout: 1200 });
+			if (!result.ok && result.status !== 503) return null;
+			data = result.ok ? result.data : result.body;
+		} else {
+			const response = await fetch(`${baseUrl}/health/ready`, { signal: AbortSignal.timeout(1200) });
+			if (!response.ok && response.status !== 503) return null;
+			data = await response.json();
+		}
+		if (!isStatusRecord(data)) return null;
 		if (data.status !== "ready" && data.status !== "not_ready") return null;
 		return { ready: data.status === "ready", reasons: stringArray(data.reasons) };
 	} catch {
@@ -633,11 +644,11 @@ function readPidArtifact(agentsDir: string): { pid: number | null; stale: boolea
 	}
 }
 
-async function buildUnreachableDaemonProbe(agentsDir: string): Promise<DaemonHealthProbe> {
+async function buildUnreachableDaemonProbe(agentsDir: string, selectedUrl?: string): Promise<DaemonHealthProbe> {
 	const artifact = readPidArtifact(agentsDir);
 	const managedPid = readManagedDaemonPid(agentsDir);
 	const processPid = managedPid ?? findMarkedDaemonProcessPids(agentsDir)[0] ?? null;
-	const url = resolveDaemonProbeUrls(agentsDir)[0] ?? `http://127.0.0.1:${DEFAULT_PORT}`;
+	const url = selectedUrl ?? resolveDaemonProbeUrls(agentsDir)[0] ?? `http://127.0.0.1:${DEFAULT_PORT}`;
 	const parsedUrl = new URL(url);
 	const listenerPort = parsedUrl.port
 		? Number.parseInt(parsedUrl.port, 10)
@@ -713,9 +724,24 @@ function pendingDaemonProbe(baseUrl: string, state: LiveDaemonHealthState): Daem
 	};
 }
 
-async function findPendingDaemon(): Promise<{ readonly url: string; readonly state: LiveDaemonHealthState } | null> {
+async function findPendingDaemon(
+	client?: ReturnType<typeof createDaemonClient>,
+): Promise<{ readonly url: string; readonly state: LiveDaemonHealthState } | null> {
+	const selectedFetch = client
+		? Object.assign(async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
+				const url = input instanceof Request ? input.url : String(input);
+				const result = await client.fetchDaemonResult(new URL(url).pathname, { ...options, timeout: 1200 });
+				if (result.ok) return Response.json(result.data);
+				if (result.reason === "http" && result.status)
+					return Response.json(result.body ?? {}, { status: result.status });
+				throw new Error(result.reason);
+			}, fetch)
+		: undefined;
 	const states = await Promise.all(
-		resolveDaemonProbeUrls().map(async (url) => ({ url, state: await probeDaemonHealth(url, { timeoutMs: 1200 }) })),
+		(client ? [client.url] : resolveDaemonProbeUrls()).map(async (url) => ({
+			url,
+			state: await probeDaemonHealth(url, { timeoutMs: 1200, fetch: selectedFetch }),
+		})),
 	);
 	for (const { url, state } of states) if (state.kind !== "down" && state.kind !== "ready") return { url, state };
 	return null;
@@ -777,76 +803,88 @@ function workspaceLayoutUpgradeReason(
 	return upgrade.state === "unreadable" ? "the upgrade record could not be read" : null;
 }
 
-async function getDaemonInstances(): Promise<DaemonInstance[]> {
-	const urls = await getReachableDaemonUrls();
+async function getDaemonInstances(client?: ReturnType<typeof createDaemonClient>): Promise<DaemonInstance[]> {
+	let urls: string[];
+	if (client) {
+		const result = await client.fetchDaemonResult("/health", { timeout: 1200 });
+		urls = result.ok ? [client.url] : [];
+	} else {
+		urls = await getReachableDaemonUrls();
+	}
+	const readJson = async <T>(baseUrl: string, path: string, timeout = 1200): Promise<T | null> => {
+		if (!client) return fetchJsonOrNull<T>(baseUrl, path, timeout);
+		const result = await client.fetchDaemonResult<T>(path, { timeout });
+		return result.ok ? result.data : null;
+	};
 	return Promise.all(
 		urls.map(async (baseUrl): Promise<DaemonInstance> => {
+			let metadataError: string | null = null;
 			try {
-				const workspaceStatsPromise = fetchJsonOrNull<unknown>(baseUrl, "/api/status/workspace", 2500);
-				const response = await fetch(`${baseUrl}/api/status`, {
-					signal: AbortSignal.timeout(1200),
-				});
-				if (response.ok) {
-					const data = (await response.json()) as {
-						pid?: number;
-						uptime?: number;
-						version?: string;
-						runtime?: string;
-						host?: string;
-						bindHost?: string;
-						networkMode?: string;
-						agentsDir?: string;
-						workspaceLayout?: { upgrade?: { state?: unknown; reason?: unknown } | null };
-						dreaming?: { enabled?: boolean; workerRunning?: boolean; blockedBy?: unknown };
-						health?: {
-							score?: number;
-							status?: string;
-						};
-						resources?: {
-							rss?: number | null;
-							heapUsed?: number | null;
-							physicalFootprint?: number | null;
-							peakPhysicalFootprint?: number | null;
-						};
-						providerResolution?: {
-							extraction?: {
-								configured?: string | null;
-								resolved?: string | null;
-								effective?: string | null;
-								fallbackProvider?: string | null;
-								status?: string | null;
-								degraded?: boolean;
-								reason?: string | null;
-								blockedBy?: unknown;
-								since?: string | null;
-								enabled?: boolean;
-								paused?: boolean;
-								workerRunning?: boolean;
-								ready?: boolean;
-								blockedReason?: string | null;
-							};
-						};
-						pipeline?: Record<string, unknown>;
-						transcripts?: {
-							capture?: {
-								pending?: number;
-								failed?: number;
-								dead?: number;
-								quarantined?: number;
-								stuckSessions?: number;
-								waiting?: number;
-								dropped?: number;
-							};
+				type StatusMetadata = {
+					pid?: number;
+					uptime?: number;
+					version?: string;
+					runtime?: string;
+					host?: string;
+					bindHost?: string;
+					networkMode?: string;
+					agentsDir?: string;
+					workspaceLayout?: { upgrade?: { state?: unknown; reason?: unknown } | null };
+					dreaming?: { enabled?: boolean; workerRunning?: boolean; blockedBy?: unknown };
+					health?: {
+						score?: number;
+						status?: string;
+					};
+					resources?: {
+						rss?: number | null;
+						heapUsed?: number | null;
+						physicalFootprint?: number | null;
+						peakPhysicalFootprint?: number | null;
+					};
+					providerResolution?: {
+						extraction?: {
+							configured?: string | null;
+							resolved?: string | null;
+							effective?: string | null;
+							fallbackProvider?: string | null;
+							status?: string | null;
+							degraded?: boolean;
+							reason?: string | null;
+							blockedBy?: unknown;
+							since?: string | null;
+							enabled?: boolean;
+							paused?: boolean;
+							workerRunning?: boolean;
+							ready?: boolean;
+							blockedReason?: string | null;
 						};
 					};
+					pipeline?: Record<string, unknown>;
+					transcripts?: {
+						capture?: {
+							pending?: number;
+							failed?: number;
+							dead?: number;
+							quarantined?: number;
+							stuckSessions?: number;
+							waiting?: number;
+							dropped?: number;
+						};
+					};
+				};
+				const result = client ? await client.fetchDaemonResult<StatusMetadata>("/api/status", { timeout: 1200 }) : null;
+				if (result && !result.ok)
+					throw new Error(result.status === 401 || result.status === 403 ? "auth" : result.reason);
+				const data = result?.ok ? result.data : await fetchJsonOrNull<StatusMetadata>(baseUrl, "/api/status", 1200);
+				if (data) {
 					const extraction = data.providerResolution?.extraction;
 					const transcripts = data.transcripts?.capture;
 					const resources = data.resources;
 					const runtime = parseDaemonRuntime(data.runtime);
 					const [openclawReport, readiness, workspaceStatsRaw] = await Promise.all([
-						fetchJsonOrNull<unknown>(baseUrl, "/api/diagnostics/openclaw"),
-						fetchDaemonReadiness(baseUrl),
-						workspaceStatsPromise,
+						readJson<unknown>(baseUrl, "/api/diagnostics/openclaw"),
+						fetchDaemonReadiness(baseUrl, client),
+						readJson<unknown>(baseUrl, "/api/status/workspace", 2500),
 					]);
 					const workspaceStats = normalizeWorkspaceStatusSummaryFromStatus(workspaceStatsRaw);
 					const dreaming = normalizeDreamingStatusFromStatus(data.dreaming);
@@ -941,7 +979,10 @@ async function getDaemonInstances(): Promise<DaemonInstance[]> {
 						openclaw: summarizeOpenClawHealth(openclawReport),
 					};
 				}
-			} catch {}
+				metadataError = "invalid-json";
+			} catch (error) {
+				metadataError = error instanceof Error ? error.message : String(error);
+			}
 
 			return {
 				baseUrl,
@@ -962,12 +1003,15 @@ async function getDaemonInstances(): Promise<DaemonInstance[]> {
 				dreaming: null,
 				workspaceStats: null,
 				workspaceLayoutUpgrade: null,
-				probe: reachableDaemonProbe(
-					baseUrl,
-					null,
-					await fetchDaemonReadiness(baseUrl),
-					"; /api/status did not return full metadata",
-				),
+				probe: {
+					...reachableDaemonProbe(
+						baseUrl,
+						null,
+						await fetchDaemonReadiness(baseUrl, client),
+						`; /api/status did not return full metadata${metadataError ? ` (${metadataError})` : ""}`,
+					),
+					metadataUnavailable: true,
+				},
 				openclaw: null,
 			};
 		}),
@@ -1362,7 +1406,10 @@ export async function hasDaemonProcess(agentsDir: string = AGENTS_DIR): Promise<
 	return readManagedDaemonPid(agentsDir) !== null || findMarkedDaemonProcessPids(agentsDir).length > 0;
 }
 
-async function readDaemonStatus(): Promise<{
+async function readDaemonStatus(
+	client?: ReturnType<typeof createDaemonClient>,
+	agentsDir = AGENTS_DIR,
+): Promise<{
 	running: boolean;
 	workspacePath: string | null;
 	pid: number | null;
@@ -1384,13 +1431,13 @@ async function readDaemonStatus(): Promise<{
 	probe: DaemonHealthProbe;
 	openclaw: DaemonOpenClawHealthSummary | null;
 }> {
-	const instances = await getDaemonInstances();
+	const instances = await getDaemonInstances(client);
 	if (instances.length > 0) {
 		const preferred = instances.find((instance) => typeof instance.uptime === "number") ?? instances[0];
 		const fallbackPid =
-			typeof preferred.pid === "number"
+			typeof preferred.pid === "number" || (client && !client.localWorkspace)
 				? null
-				: (findMarkedDaemonProcessPids(preferred.workspacePath ?? AGENTS_DIR)[0] ?? null);
+				: (findMarkedDaemonProcessPids(preferred.workspacePath ?? agentsDir)[0] ?? null);
 		return {
 			running: true,
 			workspacePath: preferred.workspacePath,
@@ -1418,10 +1465,12 @@ async function readDaemonStatus(): Promise<{
 		};
 	}
 
-	const pending = await findPendingDaemon();
-	const probe = pending
+	const pending = await findPendingDaemon(client);
+	const probe: DaemonHealthProbe = pending
 		? pendingDaemonProbe(pending.url, pending.state)
-		: await buildUnreachableDaemonProbe(AGENTS_DIR);
+		: client
+			? await buildUnreachableDaemonProbe(agentsDir, client.url)
+			: await buildUnreachableDaemonProbe(agentsDir);
 	return {
 		running: false,
 		workspacePath: pending?.state.agentsDir ?? null,
@@ -1446,14 +1495,25 @@ async function readDaemonStatus(): Promise<{
 	};
 }
 
-let daemonStatusFlight: Promise<Awaited<ReturnType<typeof readDaemonStatus>>> | null = null;
-export function getDaemonStatus(): Promise<Awaited<ReturnType<typeof readDaemonStatus>>> {
-	if (daemonStatusFlight !== null) return daemonStatusFlight;
+type DaemonStatusFlight = Promise<Awaited<ReturnType<typeof readDaemonStatus>>>;
+const daemonStatusFlights = new Map<string, DaemonStatusFlight>();
+const clientDaemonStatusFlights = new WeakMap<ReturnType<typeof createDaemonClient>, Map<string, DaemonStatusFlight>>();
+export function getDaemonStatus(
+	agentsDir = AGENTS_DIR,
+	client?: ReturnType<typeof createDaemonClient>,
+): DaemonStatusFlight {
+	let flights = client ? clientDaemonStatusFlights.get(client) : daemonStatusFlights;
+	if (!flights) {
+		flights = new Map();
+		if (client) clientDaemonStatusFlights.set(client, flights);
+	}
+	const existing = flights.get(agentsDir);
+	if (existing) return existing;
 
-	const flight = readDaemonStatus();
-	daemonStatusFlight = flight;
+	const flight = readDaemonStatus(client, agentsDir);
+	flights.set(agentsDir, flight);
 	const clearFlight = (): void => {
-		if (daemonStatusFlight === flight) daemonStatusFlight = null;
+		if (flights.get(agentsDir) === flight) flights.delete(agentsDir);
 	};
 	void flight.then(clearFlight, clearFlight);
 	return flight;
