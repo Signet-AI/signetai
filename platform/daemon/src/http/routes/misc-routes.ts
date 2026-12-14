@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
 	findPipelineConfigFile,
@@ -211,12 +212,60 @@ export function registerMiscRoutes(app: Hono): void {
 				} catch (error) {
 					return c.json({ error: error instanceof Error ? error.message : "Invalid memory pipeline config" }, 400);
 				}
-				const active = findPipelineConfigFile(AGENTS_DIR);
-				const rankOf = (name: string): number =>
-					PIPELINE_CONFIG_FILES.findIndex((candidate) => candidate.toLowerCase() === name.toLowerCase());
+				const statOrMissing = async (targetPath: string) => {
+					try {
+						return await stat(targetPath, { bigint: true });
+					} catch (error) {
+						if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+							return null;
+						}
+						throw error;
+					}
+				};
+				const rankOf = (name: string): number => {
+					const exact = PIPELINE_CONFIG_FILES.findIndex((candidate) => candidate === name);
+					if (exact !== -1) return exact;
+					return PIPELINE_CONFIG_FILES.findIndex((candidate) => candidate.toLowerCase() === name.toLowerCase());
+				};
 				const rank = rankOf(file);
+				let active = findPipelineConfigFile(AGENTS_DIR);
+				let sameAsActive = false;
+				let resolved = false;
+				for (let checkAttempt = 0; checkAttempt < 3; checkAttempt++) {
+					if (active === null) {
+						sameAsActive = false;
+						resolved = true;
+						break;
+					}
+					const activeBefore = await statOrMissing(active);
+					const targetStat = await statOrMissing(filePath);
+					const activeAfter = await statOrMissing(active);
+					const currentActive = findPipelineConfigFile(AGENTS_DIR);
+					if (
+						currentActive !== active ||
+						activeBefore === null ||
+						activeAfter === null ||
+						activeBefore.dev !== activeAfter.dev ||
+						activeBefore.ino !== activeAfter.ino
+					) {
+						active = currentActive;
+						continue;
+					}
+					sameAsActive =
+						targetStat !== null && targetStat.dev === activeAfter.dev && targetStat.ino === activeAfter.ino;
+					resolved = true;
+					break;
+				}
+				if (!resolved) {
+					return c.json(
+						{
+							error: "Active pipeline configuration changed during validation. Reload the config and retry.",
+						},
+						409,
+					);
+				}
 				const activeRank = active === null ? -1 : rankOf(basename(active));
-				const selected = rank !== -1 && (activeRank === -1 || rank <= activeRank);
+				const selected = sameAsActive || (rank !== -1 && (activeRank === -1 || rank <= activeRank));
 				if (selected && paused !== readPipelinePauseState(AGENTS_DIR).paused) {
 					return c.json(
 						{
