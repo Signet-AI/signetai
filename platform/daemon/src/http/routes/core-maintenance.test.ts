@@ -517,9 +517,12 @@ test("restart cleanup removes recorded allocations but preserves unowned UUID fi
 test("failed snapshot creations do not consume expiry receipts", async () => {
 	const fixture = await snapshotFixture();
 	let failing = true;
-	const app = fixture.app(() => {
-		if (failing) throw new Error("injected owner failure");
-	}, () => 0);
+	const app = fixture.app(
+		() => {
+			if (failing) throw new Error("injected owner failure");
+		},
+		() => 0,
+	);
 	for (let attempt = 0; attempt < 4097; attempt++) {
 		const response = await maintenanceRequest(app);
 		expect(response.status).toBe(503);
@@ -679,7 +682,8 @@ test("snapshot close releases later allocations and reports every failed id", as
 			if (request.method === "DELETE") {
 				const id = basename(path);
 				attempted.push(id);
-				if (failures.has(id)) return Response.json({ error: { code: "UNAVAILABLE", message: "release failed" } }, { status: 503 });
+				if (failures.has(id))
+					return Response.json({ error: { code: "UNAVAILABLE", message: "release failed" } }, { status: 503 });
 			}
 			return app.fetch(request, { incoming: { socket: { remoteAddress: "127.0.0.1" } } });
 		},
@@ -687,16 +691,33 @@ test("snapshot close releases later allocations and reports every failed id", as
 	const previous = process.env.SIGNET_DAEMON_URL;
 	process.env.SIGNET_DAEMON_URL = `http://127.0.0.1:${server.port}`;
 	const principal = { kind: "workspaceMaintenance", local: true, operatorId: "close-all" } as const;
-	const host = await openOfflineCoreHost({ workspace: fixture.workspace, principal, access: "read", online: "prefer", now: new Date().toISOString(), networkFilesystem: false });
+	const host = await openOfflineCoreHost({
+		workspace: fixture.workspace,
+		principal,
+		access: "read",
+		online: "prefer",
+		now: new Date().toISOString(),
+		networkFilesystem: false,
+	});
 	try {
 		const snapshots: string[] = [];
 		for (let i = 0; i < 3; i++) {
-			const snapshot = await host.call("storage.snapshot", { principal, destination: "unused.db", now: new Date().toISOString(), freeBytes: 1, budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 } });
+			const snapshot = await host.call("storage.snapshot", {
+				principal,
+				destination: "unused.db",
+				now: new Date().toISOString(),
+				freeBytes: 1,
+				budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+			});
 			snapshots.push(snapshot.snapshotPath);
 			if (i < 2) failures.add(basename(snapshot.snapshotPath, ".db"));
 		}
 		let failure: unknown;
-		try { await host.close(); } catch (error) { failure = error; }
+		try {
+			await host.close();
+		} catch (error) {
+			failure = error;
+		}
 		expect(attempted).toEqual(snapshots.map((path) => basename(path, ".db")));
 		for (const id of failures) expect(String(failure)).toContain(id);
 		expect(snapshots.map(existsSync)).toEqual([true, true, false]);
@@ -707,7 +728,9 @@ test("snapshot close releases later allocations and reports every failed id", as
 		expect(snapshots.map(existsSync)).toEqual([false, false, false]);
 	} finally {
 		failures.clear();
-		try { await host.close(); } finally {
+		try {
+			await host.close();
+		} finally {
 			if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
 			else process.env.SIGNET_DAEMON_URL = previous;
 			await server.stop(true);
