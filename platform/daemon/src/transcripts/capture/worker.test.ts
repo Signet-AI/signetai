@@ -54,7 +54,7 @@ import { recordSkillsFromTranscript, recordSkillsFromContent } from "./skill-tra
 import * as skillScans from "./skill-transcript-scan";
 import * as contentClient from "../content/client";
 import type { ContentComputeRequest, ContentComputeResult } from "../content/compute";
-import { recordSkillInvocation } from "./skill-invocations";
+import { reportSkillInvocation } from "./skill-invocations";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../store/lifecycle";
 
 interface HandleReadFile {
@@ -1784,6 +1784,21 @@ describe("transcript capture worker", () => {
 			await worker.stop();
 		}
 	}, 20_000);
+
+	it("completes a pending job inserted with an empty lifecycle token", async () => {
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at, lifecycle_token)
+				 VALUES ('legacy-job', 'agent-a', 'pi', 'legacy-session', 'legacy-session', 'User: hello', 'session:legacy-session', 'sha', '2026-06-20T10:00:00.000Z', 'not_requested', 'pending', 0, 5, '2026-06-20T10:00:00.000Z', '2026-06-20T10:00:00.000Z', '')`,
+			).run();
+		});
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const row = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT status, lifecycle_token FROM transcript_capture_jobs WHERE id = ?").get("legacy-job"),
+		);
+		expect(row?.status).toBe("completed");
+		expect(row?.lifecycle_token).toMatch(/^[0-9a-f]{32}$/);
+	});
 
 	it("writes canonical JSONL and indexed database evidence without normal Markdown copies", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
@@ -3843,8 +3858,8 @@ describe("transcript capture worker", () => {
 			origin: "api",
 			createdAt: "2020-01-01T00:00:00.000Z",
 		};
-		await recordSkillInvocation(control);
-		await recordSkillInvocation({
+		await reportSkillInvocation(control);
+		await reportSkillInvocation({
 			...control,
 			source: "agent",
 			origin: "scan",
@@ -3857,7 +3872,7 @@ describe("transcript capture worker", () => {
 				.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES ('other-agent','other-agent','2026','2026')")
 				.run(),
 		);
-		await recordSkillInvocation({
+		await reportSkillInvocation({
 			...control,
 			source: "agent",
 			origin: "scan",
