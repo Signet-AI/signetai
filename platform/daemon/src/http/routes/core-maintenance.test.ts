@@ -514,6 +514,25 @@ test("restart cleanup removes recorded allocations but preserves unowned UUID fi
 	});
 });
 
+test("failed snapshot creations do not consume expiry receipts", async () => {
+	const fixture = await snapshotFixture();
+	let failing = true;
+	const app = fixture.app(() => {
+		if (failing) throw new Error("injected owner failure");
+	}, () => 0);
+	for (let attempt = 0; attempt < 4097; attempt++) {
+		const response = await maintenanceRequest(app);
+		expect(response.status).toBe(503);
+		expect(await response.json()).toMatchObject({ error: { message: "injected owner failure" } });
+	}
+	expect(readdirSync(join(fixture.workspace, "backups", "core"))).toEqual([]);
+	failing = false;
+	const response = await maintenanceRequest(app);
+	expect(response.status).toBe(200);
+	const snapshot: { snapshotPath: string } = await response.json();
+	expect(existsSync(snapshot.snapshotPath)).toBe(true);
+}, 90000);
+
 test("snapshot creation time does not consume the client's allocation lifetime", async () => {
 	const fixture = await snapshotFixture();
 	const start = performance.now();

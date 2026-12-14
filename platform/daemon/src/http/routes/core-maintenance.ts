@@ -351,8 +351,13 @@ export function registerCoreMaintenanceRoutes(
 				);
 			} finally {
 				if (allocation && !retained) {
-					if (recorded) await expireAllocation(allocation);
-					else allocations.delete(allocation.id);
+					try {
+						if (recorded) await retire(allocation);
+					} catch (error) {
+						snapshotWarning(error);
+					} finally {
+						allocations.delete(allocation.id);
+					}
 				}
 			}
 		},
