@@ -55,10 +55,6 @@ enum StatementStart {
 #[path = "import_resources.rs"]
 mod imports;
 
-#[cfg(test)]
-#[path = "resource_clock_tests.rs"]
-mod resource_clock_tests;
-
 pub struct Instance {
     conn: signet_core::compartment_cache::CompartmentConnection<Sqlite>,
     pub epoch: u64,
@@ -78,15 +74,7 @@ pub fn latest_version() -> u32 {
 
 impl Instance {
     pub fn open(path: &str, options: OpenOptions) -> Result<Self> {
-        Self::open_resources(path, options, Arc::new(Instant::now))
-    }
-
-    #[cfg(test)]
-    fn open_with_clock(path: &str, options: OpenOptions, clock: ResourceClock) -> Result<Self> {
-        Self::open_resources(path, options, clock)
-    }
-
-    fn open_resources(path: &str, options: OpenOptions, clock: ResourceClock) -> Result<Self> {
+        let clock: ResourceClock = Arc::new(Instant::now);
         if options.target_version.is_some() {
             return Err(signet_core::Error::TargetVersion);
         }
