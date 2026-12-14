@@ -6,6 +6,38 @@ import { maintenanceCall, open, type MaintenanceClient } from "@signet/core-bind
 import { importBundle } from "./portable-files";
 import { openPortableInput, writePortableExport } from "./portable-streams";
 
+test("truncated records roll back instead of acknowledging the manifest totals", async () => {
+	const root = mkdtempSync(join(tmpdir(), "portable-truncated-"));
+	const handle = open(join(root, "signet.db"), {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+		requireWorkspaceLock: true,
+	});
+	try {
+		const bundle = join(root, "bundle");
+		mkdirSync(bundle);
+		writeFileSync(
+			join(bundle, "manifest.json"),
+			JSON.stringify({ version: "1.0", stats: { memories: 2, entities: 0, relations: 0, skills: 0 } }),
+		);
+		writeFileSync(
+			join(bundle, "memories.jsonl"),
+			JSON.stringify({ id: "partial", content: "evidence", agent_id: "a", visibility: "private" }),
+		);
+		const input = await openPortableInput(bundle, false);
+		const client: MaintenanceClient = { call: async (op, payload) => maintenanceCall(handle, op, payload) };
+		try {
+			await expect(importBundle(client, input.input)).rejects.toThrow("manifest.stats.memories");
+		} finally {
+			input.close();
+		}
+		expect(handle.connection().query("SELECT count(*) n FROM memories").get()).toEqual({ n: 0 });
+	} finally {
+		handle.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("incomplete directory exports are refused before importing records", async () => {
 	const root = mkdtempSync(join(tmpdir(), "portable-incomplete-"));
 	try {

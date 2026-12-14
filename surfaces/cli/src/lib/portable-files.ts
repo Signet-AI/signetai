@@ -85,6 +85,8 @@ export function embeddingProfileFromManifest(text: string | undefined): Portable
 }
 
 export interface ImportInput {
+	readonly manifest?: string;
+	readonly skillCount?: number;
 	readonly memories?: string | AsyncIterable<string>;
 	readonly entities?: string | AsyncIterable<string>;
 	readonly relations?: string | AsyncIterable<string>;
@@ -302,6 +304,23 @@ export async function importBundle(
 	input: ImportInput,
 	options: ImportOptions = {},
 ): Promise<ExportImportResult> {
+	const expected =
+		input.manifest === undefined
+			? undefined
+			: z
+					.object({
+						stats: z
+							.object({
+								memories: z.number().int().nonnegative(),
+								entities: z.number().int().nonnegative(),
+								relations: z.number().int().nonnegative(),
+								skills: z.number().int().nonnegative(),
+							})
+							.optional(),
+					})
+					.parse(JSON.parse(input.manifest)).stats;
+	if (expected !== undefined && input.skillCount !== undefined && input.skillCount !== expected.skills)
+		throw new Error(`manifest.stats.skills mismatch: expected ${expected.skills}, found ${input.skillCount}`);
 	const opened = await client.call("offline.importOpen", {
 		now: new Date().toISOString(),
 		principal: portablePrincipal,
@@ -312,6 +331,7 @@ export async function importBundle(
 			let records: unknown[] = [];
 			let lines: number[] = [];
 			let bytes = 0;
+			let count = 0;
 			const flush = async () => {
 				if (records.length === 0) return;
 				const bundle = portableBundle.parse({
@@ -349,11 +369,14 @@ export async function importBundle(
 				const size = Buffer.byteLength(JSON.stringify(row));
 				if (records.length >= MAINTENANCE_CAPS.maxImportChunkRows || (records.length > 0 && bytes + size > 1048576))
 					await flush();
+				count++;
 				records.push(row);
 				lines.push(line);
 				bytes += size;
 			}
 			await flush();
+			if (expected !== undefined && count !== expected[kind])
+				throw new Error(`manifest.stats.${kind} mismatch: expected ${expected[kind]}, found ${count}`);
 		}
 		const result = await client.call("offline.importCommit", {
 			requestId: randomUUID(),

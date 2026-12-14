@@ -267,12 +267,22 @@ export async function openPortableInput(path: string, json: boolean): Promise<Po
 		}
 		if (!files.has("manifest.json"))
 			throw new Error("Incomplete portable bundle: missing manifest.json completion marker");
-		const input: ImportInput = Object.fromEntries(
-			recordFiles.map((name) => [
-				name.replace(".jsonl", ""),
-				files.has(name) ? (json ? fileMapLines(path, name) : portableLines(files.get(name) ?? "")) : undefined,
-			]),
-		);
+		const manifestPath = files.get("manifest.json");
+		if (manifestPath === undefined) throw new Error("Incomplete portable bundle");
+		if (!json && statSync(manifestPath).size > MAINTENANCE_CAPS.maxPortableRecordBytes)
+			throw new Error("Bundle metadata exceeds byte limit");
+		const input: ImportInput = {
+			manifest: json ? metadataText.get("manifest.json") : readFileSync(manifestPath, "utf8"),
+			skillCount: new Set(
+				[...files.keys()].filter((name) => name.startsWith("skills/")).map((name) => name.split("/")[1]),
+			).size,
+			...Object.fromEntries(
+				recordFiles.map((name) => [
+					name.replace(".jsonl", ""),
+					files.has(name) ? (json ? fileMapLines(path, name) : portableLines(files.get(name) ?? "")) : undefined,
+				]),
+			),
+		};
 		return {
 			input,
 			metadata() {
