@@ -39,7 +39,7 @@ test("truncated records roll back instead of acknowledging the manifest totals",
 	}
 });
 
-test("unsupported hard links produce a structured filesystem limitation", async () => {
+test.each([true, false])("unsupported hard links produce a structured filesystem limitation: json=%s", async (json) => {
 	const root = mkdtempSync(join(tmpdir(), "portable-link-"));
 	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString() });
 	const link = spyOn(fs, "linkSync").mockImplementation(() => {
@@ -47,7 +47,7 @@ test("unsupported hard links produce a structured filesystem limitation", async 
 	});
 	try {
 		const client: MaintenanceClient = { call: async (op, payload) => maintenanceCall(handle, op, payload) };
-		await expect(writePortableExport(root, client, join(root, "bundle.json"), true, {})).rejects.toMatchObject({
+		await expect(writePortableExport(root, client, join(root, "bundle.json"), json, {})).rejects.toMatchObject({
 			code: "EXPORT_PUBLISH_UNSUPPORTED",
 			message: expect.stringContaining("filesystem does not support hard links"),
 		});
@@ -55,6 +55,28 @@ test("unsupported hard links produce a structured filesystem limitation", async 
 		expect(fs.readdirSync(root).some((name) => name.endsWith(".partial"))).toBe(false);
 	} finally {
 		link.mockRestore();
+		handle.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test.each([true, false])("directory manifest publication preserves a racing file: existing=%s", async (existing) => {
+	const root = mkdtempSync(join(tmpdir(), "portable-manifest-race-"));
+	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString() });
+	const output = join(root, "bundle");
+	const manifest = join(output, "manifest.json");
+	if (existing) mkdirSync(output);
+	try {
+		const client: MaintenanceClient = {
+			async call(op, payload) {
+				if (op === "offline.exportClose") writeFileSync(manifest, "racing writer", { flag: "wx" });
+				return maintenanceCall(handle, op, payload);
+			},
+		};
+		await expect(writePortableExport(root, client, output, false, {})).rejects.toMatchObject({ code: "EEXIST" });
+		expect(fs.readFileSync(manifest, "utf8")).toBe("racing writer");
+		expect(fs.readdirSync(output)).toEqual(["manifest.json"]);
+	} finally {
 		handle.close();
 		rmSync(root, { recursive: true, force: true });
 	}

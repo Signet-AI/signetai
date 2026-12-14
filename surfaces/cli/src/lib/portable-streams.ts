@@ -3,7 +3,6 @@ import {
 	existsSync,
 	linkSync,
 	lstatSync,
-	renameSync,
 	closeSync,
 	createReadStream,
 	mkdirSync,
@@ -11,6 +10,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	rmdirSync,
 	statSync,
 	writeSync,
 } from "node:fs";
@@ -19,6 +19,27 @@ import { MAINTENANCE_CAPS, type MaintenanceClient, type PortableExportRow } from
 import { collectExportData, serializeExportData, type ExportOptions, type ImportInput } from "./portable-files.js";
 
 const recordFiles = ["memories.jsonl", "entities.jsonl", "relations.jsonl"] as const;
+
+function publishExport(temporary: string, output: string): void {
+	try {
+		linkSync(temporary, output);
+	} catch (error) {
+		if (
+			error instanceof Error &&
+			"code" in error &&
+			["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS"].includes(String(error.code))
+		)
+			throw Object.assign(
+				new Error(
+					`Cannot publish ${output}: filesystem does not support hard links required for atomic no-replace export; choose an output on a filesystem with hard-link support`,
+					{ cause: error },
+				),
+				{ code: "EXPORT_PUBLISH_UNSUPPORTED" },
+			);
+		throw error;
+	}
+	rmSync(temporary);
+}
 
 export async function writePortableExport(
 	workspace: string,
@@ -95,24 +116,7 @@ export async function writePortableExport(
 			writeSync(fd, `,"manifest.json":${JSON.stringify(JSON.stringify(data.manifest))}}\n`);
 			closeSync(fd);
 			fd = undefined;
-			try {
-				linkSync(temporary, output);
-			} catch (error) {
-				if (
-					error instanceof Error &&
-					"code" in error &&
-					["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS"].includes(String(error.code))
-				)
-					throw Object.assign(
-						new Error(
-							`Cannot publish ${output}: filesystem does not support hard links required for atomic no-replace export; choose an output on a filesystem with hard-link support`,
-							{ cause: error },
-						),
-						{ code: "EXPORT_PUBLISH_UNSUPPORTED" },
-					);
-				throw error;
-			}
-			rmSync(temporary);
+			publishExport(temporary, output);
 		} else {
 			for (const target of files.values()) closeSync(target);
 			files.clear();
@@ -122,7 +126,7 @@ export async function writePortableExport(
 			} finally {
 				closeSync(marker);
 			}
-			renameSync(temporary, join(output, "manifest.json"));
+			publishExport(temporary, join(output, "manifest.json"));
 		}
 		success = true;
 		return data.manifest;
@@ -131,7 +135,7 @@ export async function writePortableExport(
 		for (const target of files.values()) closeSync(target);
 		if (!success) {
 			for (const path of created) rmSync(path, { force: true });
-			if (!json && !existingDirectory) rmSync(output, { recursive: true, force: true });
+			if (!json && !existingDirectory && readdirSync(output).length === 0) rmdirSync(output);
 		}
 	}
 }
