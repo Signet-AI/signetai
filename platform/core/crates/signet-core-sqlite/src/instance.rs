@@ -4,7 +4,7 @@ use signet_core::{Changes, Connection, Params, Result};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub type ResourceClock = Arc<dyn Fn() -> Instant + Send + Sync>;
+pub(crate) type ResourceClock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -55,6 +55,10 @@ enum StatementStart {
 #[path = "import_resources.rs"]
 mod imports;
 
+#[cfg(test)]
+#[path = "resource_clock_tests.rs"]
+mod resource_clock_tests;
+
 pub struct Instance {
     conn: signet_core::compartment_cache::CompartmentConnection<Sqlite>,
     pub epoch: u64,
@@ -74,10 +78,15 @@ pub fn latest_version() -> u32 {
 
 impl Instance {
     pub fn open(path: &str, options: OpenOptions) -> Result<Self> {
-        Self::open_with_clock(path, options, Arc::new(Instant::now))
+        Self::open_resources(path, options, Arc::new(Instant::now))
     }
 
-    pub fn open_with_clock(path: &str, options: OpenOptions, clock: ResourceClock) -> Result<Self> {
+    #[cfg(test)]
+    fn open_with_clock(path: &str, options: OpenOptions, clock: ResourceClock) -> Result<Self> {
+        Self::open_resources(path, options, clock)
+    }
+
+    fn open_resources(path: &str, options: OpenOptions, clock: ResourceClock) -> Result<Self> {
         if options.target_version.is_some() {
             return Err(signet_core::Error::TargetVersion);
         }

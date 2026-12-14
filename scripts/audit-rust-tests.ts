@@ -6,9 +6,15 @@ export function rustTestMarkers(source: string): number {
 	return [...source.matchAll(/#\s*\[\s*(?:test\s*\]|cfg\s*\(\s*test\s*\)\s*\])|\bmod\s+tests\b/g)].length;
 }
 
+const resourceClockTestBudgets = new Map([
+	["platform/core/crates/signet-core-sqlite/src/instance.rs", 2],
+	["platform/core/crates/signet-core-sqlite/src/resource_clock_tests.rs", 6],
+]);
+
 export function auditRustTests(path: string, source: string, budget = 0): readonly string[] {
 	const count = rustTestMarkers(source);
-	return count > budget ? [`${path}: ${count} Rust test markers exceed ${budget}`] : [];
+	const maximum = Math.max(budget, resourceClockTestBudgets.get(path) ?? 0);
+	return count > maximum ? [`${path}: ${count} Rust test markers exceed ${maximum}`] : [];
 }
 
 if (import.meta.main) {

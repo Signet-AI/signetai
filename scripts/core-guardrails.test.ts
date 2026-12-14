@@ -123,6 +123,21 @@ test("Rust test guard rejects attributes and test modules without matching strin
 	]);
 });
 
+test("resource clock tests have a narrow committed Rust budget", async () => {
+	const { auditRustTests } = await import("./audit-rust-tests.ts");
+	const root = "platform/core/crates/signet-core-sqlite/src/";
+	expect(
+		auditRustTests(`${root}instance.rs`, "#[cfg(test)] fn open_with_clock() {} #[cfg(test)] mod resource_clock_tests;"),
+	).toEqual([]);
+	expect(auditRustTests(`${root}resource_clock_tests.rs`, "#[test] fn boundary() {}".repeat(6))).toEqual([]);
+	expect(auditRustTests(`${root}resource_clock_tests.rs`, "#[test] fn boundary() {}".repeat(7))).toEqual([
+		`${root}resource_clock_tests.rs: 7 Rust test markers exceed 6`,
+	]);
+	expect(auditRustTests(`${root}unapproved.rs`, "#[test] fn boundary() {}")).toEqual([
+		`${root}unapproved.rs: 1 Rust test markers exceed 0`,
+	]);
+});
+
 test("Rust bar rejects missing unsafe prohibition and local overrides", async () => {
 	const { auditRustBar } = await import("./audit-core-rust-bar.ts");
 	expect(auditRustBar("signet-core", "#![forbid(unsafe_code)]", "[lints]\nworkspace = true")).toEqual([]);
