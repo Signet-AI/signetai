@@ -910,6 +910,40 @@ function writeRecordWithout(root: string, drop: (move: { readonly from: string }
 }
 
 describe("runWorkspaceLayoutStartup", () => {
+	it("releases earlier locks and fails immediately when a later directory is obstructed", () => {
+		const { root } = v1Workspace();
+		write(root, "runtime", "not a directory");
+		write(
+			root,
+			WORKSPACE_LAYOUT_UPGRADE_FILE,
+			JSON.stringify({
+				version: 1,
+				state: "in-progress",
+				startedAt: new Date().toISOString(),
+				moves: [{ from: ".daemon", to: "runtime" }],
+				createdDirectories: [],
+				emptiedDirectories: [],
+			}),
+		);
+		const previous = process.env.SIGNET_PATH;
+		process.env.SIGNET_PATH = root;
+		try {
+			const started = performance.now();
+			expect(
+				runWorkspaceLayoutStartup({ ...process.env, SIGNET_DAEMON_ENTRYPOINT: "1" }, ["bun", "daemon.ts"], 10000),
+			).toMatchObject({ status: "failed" });
+			expect(performance.now() - started).toBeLessThan(1000);
+			const lock = acquireSingleInstanceLock(join(root, ".daemon", "daemon.lock"));
+			try {
+				expect(lock).not.toBeNull();
+			} finally {
+				if (lock) releaseSingleInstanceLock(lock);
+			}
+		} finally {
+			if (previous === undefined) delete process.env.SIGNET_PATH;
+			else process.env.SIGNET_PATH = previous;
+		}
+	});
 	it("does nothing outside the daemon process", () => {
 		const { root } = v1Workspace();
 		expect(runWorkspaceLayoutStartup({ SIGNET_PATH: root }, ["bun", "test.ts"])).toEqual({ status: "not-daemon" });

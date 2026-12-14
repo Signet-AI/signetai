@@ -2540,7 +2540,15 @@ async function main() {
 	if (workspaceLayoutStartup.status === "blocked" || workspaceLayoutStartup.status === "skipped")
 		logger.warn("daemon", "Workspace layout upgrade did not run", workspaceLayoutStartup);
 	logger.info("daemon", "Network configured", { port: PORT, host: HOST, bindHost: BIND_HOST });
-	const lock = acquireSingleInstanceLock(join(DAEMON_DIR, "daemon.lock"));
+	let lock: ReturnType<typeof acquireSingleInstanceLock>;
+	try {
+		lock = acquireSingleInstanceLock(join(DAEMON_DIR, "daemon.lock"));
+	} catch (error) {
+		console.error(`Signet cannot start: ${error instanceof Error ? error.message : String(error)}`);
+		logger.shutdown(false);
+		process.exitCode = 1;
+		return;
+	}
 	if (lock === null) {
 		logger.error("daemon", "Another daemon instance is already running or the lock is unavailable. Exiting.");
 		logger.shutdown(false);
