@@ -229,20 +229,26 @@ export const openOfflineCoreHost = async (
 				if (closed) return;
 				clearInterval(snapshotTimer);
 				await renewal;
+				const failures: Error[] = [];
 				for (const id of snapshots) {
-					const result = await client.fetchDaemonResult(`/api/maintenance/core/snapshots/${encodeURIComponent(id)}`, {
-						method: "DELETE",
-						timeout: 5000,
-					});
-					if (!result.ok) {
-						const error = maintenanceError(result.body, new Error("Workspace snapshot release was not acknowledged"));
-						if (!("code" in error) || error.code !== "SNAPSHOT_EXPIRED") throw error;
-						console.warn(
-							`SNAPSHOT_EXPIRED: workspace snapshot ${id} was already reclaimed by the daemon; completed copies are unchanged`,
-						);
+					try {
+						const result = await client.fetchDaemonResult(`/api/maintenance/core/snapshots/${encodeURIComponent(id)}`, {
+							method: "DELETE",
+							timeout: 5000,
+						});
+						if (!result.ok) {
+							const error = maintenanceError(result.body, new Error("Workspace snapshot release was not acknowledged"));
+							if (!("code" in error) || error.code !== "SNAPSHOT_EXPIRED") throw error;
+							console.warn(
+								`SNAPSHOT_EXPIRED: workspace snapshot ${id} was already reclaimed by the daemon; completed copies are unchanged`,
+							);
+						}
+						snapshots.delete(id);
+					} catch (error) {
+						failures.push(new Error(`Workspace snapshot ${id} release failed: ${String(error)}`, { cause: error }));
 					}
-					snapshots.delete(id);
 				}
+				if (failures.length > 0) throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
 				closed = true;
 			},
 		};
