@@ -87,10 +87,11 @@ describe("typed maintenance owner transport", () => {
 			const held = observer.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number; log: number }>();
 			expect(held).toMatchObject({ busy: 1 });
 			expect(held?.log).toBeGreaterThan(1000);
+			client.setWriteBlocked(true);
 			await coreOperation(
 				client,
 				{ op: "offline.exportClose", payload: { scope, snapshotId: resource.snapshotId } },
-				{ deadlineMs: 10000 },
+				{ deadlineMs: 10000, lane: "verify" },
 			);
 			expect(observer.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({
 				busy: 0,
