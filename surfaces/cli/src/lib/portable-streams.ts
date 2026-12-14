@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
 	existsSync,
 	linkSync,
+	lstatSync,
 	renameSync,
 	closeSync,
 	createReadStream,
@@ -29,8 +30,11 @@ export async function writePortableExport(
 	const files = new Map<string, number>();
 	const created: string[] = [];
 	const temporary = json ? `${output}.${randomUUID()}.partial` : join(output, `.manifest-${randomUUID()}.partial`);
-	if (existsSync(output)) throw new Error(`Export destination already exists: ${output}; choose another --output path`);
-	if (!json) mkdirSync(output, { mode: 0o700, recursive: false });
+	const existingDirectory = existsSync(output);
+	if (existingDirectory && (json || !lstatSync(output).isDirectory() || readdirSync(output).length > 0))
+		throw new Error(`Export destination already exists: ${output}; choose another --output path`);
+	mkdirSync(dirname(output), { recursive: true });
+	if (!json && !existingDirectory) mkdirSync(output, { mode: 0o700 });
 	const counts = { memory: 0, entity: 0, relation: 0 };
 	let fd: number | undefined;
 	let phase = 0;
@@ -127,7 +131,7 @@ export async function writePortableExport(
 		for (const target of files.values()) closeSync(target);
 		if (!success) {
 			for (const path of created) rmSync(path, { force: true });
-			if (!json) rmSync(output, { recursive: true, force: true });
+			if (!json && !existingDirectory) rmSync(output, { recursive: true, force: true });
 		}
 	}
 }

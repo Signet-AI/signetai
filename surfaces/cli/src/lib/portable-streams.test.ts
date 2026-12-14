@@ -60,6 +60,25 @@ test("unsupported hard links produce a structured filesystem limitation", async 
 	}
 });
 
+test("directory export accepts empty directories and creates missing parents but refuses existing data", async () => {
+	const root = mkdtempSync(join(tmpdir(), "portable-directory-"));
+	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString() });
+	try {
+		const client: MaintenanceClient = { call: async (op, payload) => maintenanceCall(handle, op, payload) };
+		const empty = join(root, "empty");
+		mkdirSync(empty);
+		for (const output of [empty, join(root, "missing", "parents", "bundle")]) {
+			await writePortableExport(root, client, output, false, {});
+			expect(existsSync(join(output, "manifest.json"))).toBe(true);
+			await expect(writePortableExport(root, client, output, false, {})).rejects.toThrow("already exists");
+			expect(existsSync(join(output, "manifest.json"))).toBe(true);
+		}
+	} finally {
+		handle.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("incomplete directory exports are refused before importing records", async () => {
 	const root = mkdtempSync(join(tmpdir(), "portable-incomplete-"));
 	try {
