@@ -220,45 +220,61 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
-	it("does not restore undated sessionless records after deletion and reopen during parsing", async () => {
-		const entered = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		const compute = contentClient.computeContent;
-		const gate = spyOn(contentClient, "computeContent").mockImplementation(
-			async <Request extends ContentComputeRequest>(
-				request: Request,
-				signal?: AbortSignal,
-			): Promise<ContentComputeResult<Request>> => {
-				if (request.op === "skills") {
-					entered.resolve();
-					await release.promise;
+	it.each([undefined, "prefixed", "mixed"])(
+		"does not restore undated %s records after deletion and reopen during parsing",
+		async (form) => {
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const compute = contentClient.computeContent;
+			const gate = spyOn(contentClient, "computeContent").mockImplementation(
+				async <Request extends ContentComputeRequest>(
+					request: Request,
+					signal?: AbortSignal,
+				): Promise<ContentComputeResult<Request>> => {
+					if (request.op === "skills") {
+						entered.resolve();
+						await release.promise;
+					}
+					return compute(request, signal);
+				},
+			);
+			const raw = FIXTURE_JSONL.replaceAll(/"timestamp":"[^"]+",/g, "");
+			writeFileSync(fixturePath, form === "prefixed" ? raw.replaceAll("sess-scan-1", "session:sess-scan-1") : raw);
+			const scan = recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: form ? "session:sess-scan-1" : undefined,
+			});
+			try {
+				await Promise.race([
+					entered.promise,
+					scan.then(() => {
+						throw new Error("scan settled before entry");
+					}),
+					Bun.sleep(2_000).then(() => {
+						throw new Error("scan entry timed out");
+					}),
+				]);
+				await Bun.sleep(5);
+				const at = new Date().toISOString();
+				db.prepare(
+					"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark,blocked,ended,opened_at,phase) VALUES ('default','sess-scan-1',2,?,0,0,?,'complete')",
+				).run(at, at);
+				release.resolve();
+				await scan;
+				expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+			} finally {
+				release.resolve();
+				try {
+					await Promise.allSettled([scan]);
+				} finally {
+					gate.mockRestore();
 				}
-				return compute(request, signal);
-			},
-		);
-		writeFileSync(fixturePath, FIXTURE_JSONL.replaceAll(/"timestamp":"[^"]+",/g, ""));
-		const scan = recordSkillsFromTranscript({
-			transcriptPath: fixturePath,
-			agentsDir: [agentsDir],
-			harness: "claude-code",
-			agentId: "default",
-		});
-		try {
-			await entered.promise;
-			await Bun.sleep(5);
-			const at = new Date().toISOString();
-			db.prepare(
-				"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark,blocked,ended,opened_at,phase) VALUES ('default','sess-scan-1',2,?,0,0,?,'complete')",
-			).run(at, at);
-			release.resolve();
-			await scan;
-			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
-		} finally {
-			release.resolve();
-			await scan;
-			gate.mockRestore();
-		}
-	});
+			}
+		},
+	);
 
 	it("inserts exactly 2 resolved invocations and skips the unresolved one", async () => {
 		await recordSkillsFromTranscript({
@@ -306,6 +322,17 @@ describe("recordSkillsFromTranscript", () => {
 		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
 		db.exec("DROP TRIGGER fail_first_invocation");
 		await scan();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
+	});
+
+	it("matches equivalent prefixed session keys", async () => {
+		await recordSkillsFromTranscript({
+			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
+			harness: "claude-code",
+			agentId: "default",
+			expectedSessionId: "session:sess-scan-1",
+		});
 		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
 	});
 

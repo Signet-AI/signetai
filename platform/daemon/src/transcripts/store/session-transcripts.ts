@@ -843,8 +843,8 @@ export function deleteSessionTranscriptInTx(
 		for (const key of keys) purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
 		const skills = prepareTypedStatement<{ skill_name: string }>(
 			db,
-			"DELETE FROM skill_invocations WHERE id IN (SELECT id FROM skill_invocations WHERE agent_id = ? AND session_id = ? AND source = 'agent' AND origin = 'scan' LIMIT ?) RETURNING skill_name",
-		).all(input.agentId, input.sessionKey, budget);
+			"DELETE FROM skill_invocations WHERE id IN (SELECT id FROM skill_invocations WHERE agent_id = ? AND session_id IN (?,?) AND source = 'agent' AND origin = 'scan' LIMIT ?) RETURNING skill_name",
+		).all(input.agentId, ...keys, budget);
 		const at = new Date().toISOString();
 		for (const skill of new Set(skills.map((item) => item.skill_name))) {
 			db.prepare(`UPDATE skill_meta SET

@@ -612,7 +612,7 @@ async function scanCaptureSkills(
 			harness: job.harness,
 			agentId: job.agentId,
 			origin: "scan",
-			expectedSessionId: job.sessionKey ?? job.sessionId,
+			expectedSessionId: job.sessionKey ?? (job.sessionId.startsWith("session-end:") ? undefined : job.sessionId),
 			captureJob: { id: job.id, lifecycleToken: job.lifecycleToken },
 			signal,
 			deadlineMs: 30_000,

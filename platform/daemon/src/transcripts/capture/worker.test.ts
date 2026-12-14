@@ -1,3 +1,4 @@
+import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
@@ -1378,6 +1379,28 @@ describe("transcript capture worker", () => {
 			["user", "Quarantined prompt keeps its evidence."],
 		]);
 	}, 30_000);
+
+	it("rejects a live turn whose lease disappears before commit", async () => {
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		const submit = spyOn(owner, "submit").mockImplementation(
+			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				if (request.kind === "transcript_capture_transition" && request.input.action === "commit-turn") {
+					const id = request.input.job.id;
+					getSyncDbAccessor().withWriteTx((db) =>
+						db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ?").run(id),
+					);
+				}
+				return original(request, options);
+			},
+		);
+		try {
+			await expect(reply("lost-lease")).rejects.toThrow("Transcript capture lease was lost before its turn committed");
+			expect(storedTranscript("lost-lease")).toBeNull();
+		} finally {
+			submit.mockRestore();
+		}
+	});
 
 	it("records two identical prompts in a row as two turns and replays a failed commit once", async () => {
 		expect(await prompt("repeat", "continue")).toBeTruthy();
@@ -3372,7 +3395,7 @@ describe("transcript capture worker", () => {
 		for (const [refusedPath, code] of [
 			[textPath, "unsupported_format"],
 			[workspacePath, "workspace_path"],
-			[deniedPath, "not_regular_file"],
+			...(attempt(() => readFileSync(deniedPath)) === undefined ? [[deniedPath, "not_regular_file"] as const] : []),
 		] as const) {
 			const jsonlPath = join(sources, `${code}.jsonl`);
 			writeFileSync(jsonlPath, `${jsonlTranscript([["user", `${code} content`]])}\n`, "utf8");
@@ -3399,9 +3422,7 @@ describe("transcript capture worker", () => {
 			});
 
 			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-			const row = getDbAccessor().withReadDb((db) =>
-				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
-			) as { status: string; attempts: number; error: string | null } | undefined;
+			const row = capturedJob(id);
 			expect(row?.status).toBe("dead");
 			expect(row?.attempts).toBe(1);
 			expect(row?.error).toContain(code);
@@ -3431,10 +3452,8 @@ describe("transcript capture worker", () => {
 		rmSync(jsonlPath);
 
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-		const row = getDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
-		) as { status: string; attempts: number; error: string | null } | undefined;
-		expect(row?.status).toBe("failed");
+		const row = capturedJob(id);
+		expect(row.status).toBe("failed");
 		expect(row?.attempts).toBe(1);
 		expect(row?.error).toContain("missing");
 	});
@@ -3806,7 +3825,7 @@ describe("transcript capture worker", () => {
 		);
 		if (boundary !== "final" || retry) return;
 		const path = join(sources, "local-skills.jsonl");
-		writeFileSync(path, raw.replaceAll("toolu_upload", "toolu_local"));
+		writeFileSync(path, raw.replaceAll("toolu_upload", "toolu_local").replaceAll(sessionKey, `session:${sessionKey}`));
 		await recordSkillsFromTranscript({
 			transcriptPath: path,
 			agentsDir: [dir],
@@ -3886,18 +3905,32 @@ describe("transcript capture worker", () => {
 				expectedSessionId: sessionKey,
 			}),
 		]);
-		await entered.promise;
 		const input = { agentId: upload.agentId, sessionKey, hard: true, changedBy: "test" };
 		try {
+			await Promise.race([
+				entered.promise,
+				late.then(() => {
+					throw new Error("scans settled before entry");
+				}),
+				Bun.sleep(2_000).then(() => {
+					throw new Error("scan entry timed out");
+				}),
+			]);
+			expect(admitted).toBe(2);
 			let deletion = await deleteSessionTranscript(input);
 			for (let pass = 0; deletion.status === "pending" && pass < 30; pass++)
 				deletion = await deleteSessionTranscript(input);
 			expect(deletion.status).toBe("complete");
 			await updateTranscriptLifecycle({ agentId: upload.agentId, sessionKey, action: "start" });
-		} finally {
 			release.resolve();
 			await late;
-			gate.mockRestore();
+		} finally {
+			release.resolve();
+			try {
+				await Promise.allSettled([late]);
+			} finally {
+				gate.mockRestore();
+			}
 		}
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
