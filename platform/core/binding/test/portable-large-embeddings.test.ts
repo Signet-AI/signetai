@@ -31,7 +31,7 @@ test("a roughly fifty-megabyte embedding bundle round-trips through bounded chun
 		db.transaction(() => {
 			for (let i = 0; i < 1700; i++) {
 				const id = `m${String(i).padStart(5, "0")}`;
-				const hash = createHash("sha256").update(`Evidence ${i}`).digest("hex");
+				const hash = createHash("sha256").update(`evidence ${i}`).digest("hex");
 				memory.run(id, `Evidence ${i}`, hash);
 				embedding.run(`e${i}`, hash, new Uint8Array(vector.buffer), id, `Evidence ${i}`);
 			}
