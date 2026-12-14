@@ -48,6 +48,7 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 		const pathEntries = form
 			.getAll("paths")
 			.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+		const unresolvedPaths = new Map<string, string>();
 		if (pathEntries.length > 0) {
 			const hostDenied = requireLocalHost(c);
 			if (hostDenied) return hostDenied;
@@ -56,10 +57,14 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 			if (!isLoopbackRequest(c))
 				return c.json({ error: "Filesystem path imports are only available on a local daemon" }, 400);
 			for (const path of pathEntries) {
-				const target = await resolvedPath(path);
-				for (const dir of workspaceRoots()) {
-					if (await isWorkspacePrivatePath(target, dir))
-						return c.json({ error: "Path is inside Signet's private workspace data" }, 400);
+				try {
+					const target = await resolvedPath(path);
+					for (const dir of workspaceRoots()) {
+						if (await isWorkspacePrivatePath(target, dir))
+							return c.json({ error: "Path is inside Signet's private workspace data" }, 400);
+					}
+				} catch (error) {
+					unresolvedPaths.set(path, error instanceof Error ? error.message : "Could not resolve path");
 				}
 			}
 		}
@@ -97,6 +102,11 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 		const uploadedBytes = uploadedEntries.reduce((total, file) => total + file.size, 0);
 		let pathBytes = 0;
 		for (const path of pathEntries) {
+			const unresolved = unresolvedPaths.get(path);
+			if (unresolved !== undefined) {
+				statuses.push({ fileName: basename(path), status: "failed", error: unresolved });
+				continue;
+			}
 			try {
 				const fileStat = await stat(path);
 				if (!fileStat.isFile()) throw new Error("path is not a file");

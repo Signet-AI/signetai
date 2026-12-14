@@ -1,6 +1,15 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -468,6 +477,29 @@ describe("Sources routes", () => {
 
 		await waitFor(() => !!loadSourcesConfig(dir).sources[0]?.lastIndexedAt);
 		expect(loadSourcesConfig(dir).sources[0]?.id).toBe(body.source.id);
+	});
+
+	it("answers a folder under an unreadable parent with a JSON error", async () => {
+		const locked = join(dir, "locked");
+		const hidden = join(locked, "vault");
+		mkdirSync(hidden, { recursive: true });
+		chmodSync(locked, 0o000);
+		try {
+			try {
+				realpathSync(hidden);
+				return;
+			} catch {}
+			const response = await makeApp().request("/api/sources/obsidian", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ path: hidden, name: "Locked Vault" }),
+			});
+			expect(response.status).toBe(400);
+			expect(await response.json()).toEqual({ error: "Folder could not be checked" });
+			expect(loadSourcesConfig(dir).sources).toHaveLength(0);
+		} finally {
+			chmodSync(locked, 0o700);
+		}
 	});
 
 	it("reports a provider outage as paused partial progress without stamping freshness", async () => {
