@@ -1,3 +1,4 @@
+import { normalizeSessionKey } from "../../sessions/end-state";
 import { attemptAsync } from "@signet/core";
 import type { TranscriptSkillScan } from "../content/compute";
 import { computeContent } from "../content/client";
@@ -120,7 +121,8 @@ async function recordScan(
 		signal.throwIfAborted();
 		const generations = new Map<string, number>();
 		const generation = async (sessionId: string): Promise<number> => {
-			const known = generations.get(sessionId);
+			const key = normalizeSessionKey(sessionId);
+			const known = generations.get(key);
 			if (known !== undefined) return known;
 			const admitted = await admitSkillScan(
 				args.agentId,
@@ -128,7 +130,7 @@ async function recordScan(
 				{ signal, deadlineMs: deadline - performance.now() },
 				startedAt,
 			);
-			generations.set(sessionId, admitted);
+			generations.set(key, admitted);
 			return admitted;
 		};
 		const scanGeneration = args.expectedSessionId ? await generation(args.expectedSessionId) : undefined;
@@ -163,7 +165,8 @@ async function recordScan(
 			batch = [];
 		};
 		for (const rec of scan.records) {
-			if (args.expectedSessionId && rec.sessionId !== args.expectedSessionId) continue;
+			if (args.expectedSessionId && normalizeSessionKey(rec.sessionId) !== normalizeSessionKey(args.expectedSessionId))
+				continue;
 			const sessionId = rec.sessionId || args.expectedSessionId;
 			const currentGeneration = sessionId ? await generation(sessionId) : undefined;
 			if (currentGeneration !== undefined && currentGeneration < 0) continue;

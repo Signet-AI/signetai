@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { sessionKeyForms } from "../../sessions/end-state";
+import { normalizeSessionKey, sessionKeyForms } from "../../sessions/end-state";
 import { normalizeSkillName, SKILL_INVOCATION_BATCH_SIZE, type SkillInvocationRecord } from "./skill-invocations";
 import { TranscriptCapturePressureError } from "./queue";
 import type { WriteDb } from "../../db/owner/accessor";
@@ -1234,7 +1234,7 @@ function skillScanGeneration(db: WriteDb, agentId: string, sessionId: string): n
 	const row = prepareTypedStatement<{ generation: number; blocked: number; phase: string }>(
 		db,
 		"SELECT generation,blocked,phase FROM session_transcript_deletions WHERE agent_id = ? AND session_key = ?",
-	).get(agentId, sessionId);
+	).get(agentId, normalizeSessionKey(sessionId));
 	if (!row) return 0;
 	if (row.blocked !== 0 || row.phase !== "complete") return -1;
 	return row.generation;
@@ -1381,7 +1381,10 @@ export function transitionTranscriptCaptureInTx(
 	const params = [job.id, job.agentId, job.sourceSha256, job.sourceSizeBytes, job.sourceMtimeMs, job.lifecycleToken];
 	const match =
 		"WHERE id = ? AND agent_id = ? AND status = 'processing' AND source_sha256 IS ? AND source_size_bytes IS ? AND source_mtime_ms IS ? AND lifecycle_token = ? AND lifecycle_token <> ''";
-	if (!prepareTypedStatement<{ id: string }>(db, `SELECT id FROM transcript_capture_jobs ${match}`).get(...params))
+	if (
+		input.action !== "commit-turn" &&
+		!prepareTypedStatement<{ id: string }>(db, `SELECT id FROM transcript_capture_jobs ${match}`).get(...params)
+	)
 		return 0;
 	if (input.action === "abandon-turn")
 		return prepareTypedStatement<{ id: string }>(
