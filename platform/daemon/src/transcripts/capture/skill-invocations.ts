@@ -58,4 +58,16 @@ export async function recordSkillInvocation(record: SkillInvocationRecord): Prom
 	return (await recordSkillInvocations([record])) > 0;
 }
 
+export async function reportSkillInvocation(
+	record: SkillInvocationRecord,
+): Promise<"inserted" | "duplicate" | "agent-unavailable"> {
+	const result = await dbOwnerCaptureTransition(
+		await getDbOwner(),
+		{ action: "report-skill", record },
+		{ operation: "transcript-capture.report-skill" },
+	);
+	if (result < 0) return "agent-unavailable";
+	return result > 0 ? "inserted" : "duplicate";
+}
+
 export type CaptureJobRef = { readonly id: string; readonly lifecycleToken: string };
