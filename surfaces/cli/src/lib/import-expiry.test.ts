@@ -1,9 +1,66 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openOfflineCoreHost } from "./offline-core.js";
 import { portablePrincipal } from "./portable-files.js";
+
+test("offline host timer clamps renewed import lifetime to the six-hour ceiling", async () => {
+	const root = mkdtempSync(join(tmpdir(), "import-hard-expiry-"));
+	mkdirSync(join(root, "memory"));
+	const options = {
+		workspace: root,
+		now: new Date().toISOString(),
+		principal: portablePrincipal,
+		access: "write",
+		online: "refuse",
+		networkFilesystem: false,
+	} as const;
+	const host = await openOfflineCoreHost(options);
+	const clock = spyOn(performance, "now").mockReturnValue(0);
+	try {
+		await host.initialize(options.now);
+		const { importId } = await host.call("offline.importOpen", { now: options.now, principal: portablePrincipal });
+		clock.mockReturnValue(21599990);
+		await host.call("offline.importChunk", {
+			now: options.now,
+			principal: portablePrincipal,
+			importId,
+			requestId: "near-ceiling",
+			bundle: {
+				memories: [{ id: "uncommitted", content: "evidence", agent_id: "a", visibility: "private" }],
+				entities: [],
+				relations: [],
+			},
+		});
+		await Bun.sleep(100);
+		await expect(
+			host.call("offline.importCommit", {
+				now: options.now,
+				principal: portablePrincipal,
+				importId,
+				requestId: "too-late",
+			}),
+		).rejects.toThrow("closed");
+		const next = await openOfflineCoreHost(options);
+		try {
+			expect(
+				(
+					await next.call("offline.inspect", {
+						scope: { kind: "workspaceBackup", principal: portablePrincipal },
+						includeMemoryCount: true,
+					})
+				).memoryCount,
+			).toBe(0);
+		} finally {
+			await next.close();
+		}
+	} finally {
+		clock.mockRestore();
+		await host.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
 
 test("an idle offline import expires, rolls back and releases its host locks", async () => {
 	const root = mkdtempSync(join(tmpdir(), "import-expiry-"));
