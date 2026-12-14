@@ -844,8 +844,10 @@ object, outside the Signet workspace and any directory Signet uses
 for its own data. The daemon ignores any other path and falls back to the
 stored transcript. A checkpoint with an inline `transcript` or
 a readable `transcriptPath` updates the stored copy when its normalized
-transcript is at least as long as the stored copy. A shorter snapshot never
-replaces the stored transcript, including when an upload is replayed.
+transcript is at least as long as the stored copy. A `transcriptUpload`
+snapshot replaces the stored copy even when it is shorter, because compaction
+rewrites a transcript. If an older checkpoint upload is retried after a newer
+one, the older snapshot stands until the next checkpoint or session end.
 
 Remote files and inline-only transcripts over 4 MiB of UTF-8 bytes use the
 same chunked upload and `transcriptUpload` reference described for
