@@ -164,6 +164,7 @@ import {
 	authRecallLlmLimiter,
 	getCurrentMemoryDbPath,
 	harnessLastSeen,
+	workspaceRoots,
 } from "./state";
 import {
 	parseOptionalBoolean,
@@ -1075,7 +1076,7 @@ function registerSessionEnd(app: Hono): void {
 			}
 
 			try {
-				const result = await handleSessionEnd({ ...body, author: c.get("author") }, upload);
+				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
 				if (upload?.boundary === "turn") return c.json(result);
 				const wakeSince = requestStartedAt - SESSION_END_WAKE_GRACE_MS;
 				const woken = (): boolean =>
@@ -1097,6 +1098,7 @@ function registerSessionEnd(app: Hono): void {
 								transcriptPath,
 								harness: body.harness,
 								agentId,
+								agentsDir: workspaceRoots(),
 								origin: "scan",
 								expectedSessionId: sessionKey,
 							}),
@@ -1256,7 +1258,7 @@ function registerCheckpointExtract(app: Hono): void {
 
 			renewSession(body.sessionKey, agentId);
 
-			const result = await handleCheckpointExtract({ ...body, author: c.get("author") });
+			const result = await handleCheckpointExtract({ ...body, author: c.get("author") }, workspaceRoots());
 			return c.json(result);
 		} catch (e) {
 			logger.error("hooks", "Checkpoint extract hook failed", e as Error);
@@ -1539,6 +1541,7 @@ function registerPreCompaction(app: Hono): void {
 							transcriptPath,
 							harness: body.harness,
 							agentId,
+							agentsDir: workspaceRoots(),
 							origin: "scan",
 							expectedSessionId: body.sessionKey,
 						}),

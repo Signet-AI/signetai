@@ -101,13 +101,16 @@ describe("H: artifact files follow transcript admission", () => {
 	it("stores the checkpoint transcript of a new generation", async () => {
 		await deleteCompletely("default", "h-checkpoint");
 		await updateTranscriptLifecycle({ agentId: "default", sessionKey: "h-checkpoint", action: "start" });
-		await handleCheckpointExtract({
-			author: { userId: null, credential: "local" },
-			agentId: "default",
-			sessionKey: "h-checkpoint",
-			harness: "claude-code",
-			transcript: "User: fresh question\nAssistant: fresh answer",
-		});
+		await handleCheckpointExtract(
+			{
+				author: { userId: null, credential: "local" },
+				agentId: "default",
+				sessionKey: "h-checkpoint",
+				harness: "claude-code",
+				transcript: "User: fresh question\nAssistant: fresh answer",
+			},
+			[root],
+		);
 		const stored = await getStoredSessionTranscriptInfoAsync("h-checkpoint", "default");
 		expect(stored?.content).toContain("fresh answer");
 	});

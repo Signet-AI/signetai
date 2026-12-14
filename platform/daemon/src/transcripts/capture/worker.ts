@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
-import { realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
@@ -29,6 +28,8 @@ import { isNoiseSession } from "../../sessions/noise";
 import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
 import { getStoredSessionTranscriptInfoAsync } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
+import type { TranscriptSourceRead } from "../content/compute";
+import { ClientTranscriptRefusedError, isPermanentTranscriptRefusal, statClientTranscriptFile } from "./client-file";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import { pruneTranscriptAudit } from "../store/audit";
 import { TranscriptCapturePendingError, captureTranscriptOwned } from "../store/lifecycle";
@@ -59,7 +60,8 @@ export interface TranscriptCaptureJobInput {
 	readonly transcript: string;
 	readonly rawTranscript?: string | null;
 	readonly transcriptPath?: string | null;
-	readonly basePath?: string;
+	readonly basePath: string;
+	readonly workspaceRoots: readonly string[];
 	readonly capturedAt: string;
 	readonly endedAt: string | null;
 	readonly maxAttempts?: number;
@@ -200,10 +202,6 @@ function sourceGenerationParams(
 	];
 }
 
-function basePathFor(input?: string): string {
-	return input ?? process.env.SIGNET_PATH ?? process.cwd();
-}
-
 function sourceLockPath(basePath: string, agentId: string, sourceIdentity: string): string {
 	const token = sha256(`${agentId}\0${sourceIdentity}`).slice(0, 32);
 	return join(resolveWorkspaceLayout(basePath).runtime, "locks", `transcript-capture-${token}`);
@@ -226,10 +224,15 @@ interface SourceMetadata {
 	readonly mtimeMs: number;
 }
 
-async function statSource(path: string): Promise<SourceMetadata> {
-	const resolvedPath = await realpath(path);
-	const metadata = await stat(resolvedPath);
-	return { path: resolvedPath, sizeBytes: metadata.size, mtimeMs: metadata.mtimeMs };
+function fallsBackToStoredTranscript(error: unknown): boolean {
+	return (
+		error instanceof ClientTranscriptRefusedError && (error.code === "missing" || isPermanentTranscriptRefusal(error))
+	);
+}
+
+async function statSource(path: string, workspaceRoots: readonly string[]): Promise<SourceMetadata> {
+	const file = await statClientTranscriptFile(path, { agentsDir: workspaceRoots });
+	return { path: file.realPath, sizeBytes: file.sizeBytes, mtimeMs: file.mtimeMs };
 }
 
 export async function enqueueTranscriptCaptureJob(
@@ -245,9 +248,14 @@ export async function enqueueTranscriptCaptureJob(
 		source = { path: `signet-upload:${input.upload.fileId}`, sizeBytes: input.uploadBytes, mtimeMs: 0 };
 	} else if (input.transcriptPath?.trim()) {
 		try {
-			source = await statSource(input.transcriptPath);
+			source = await statSource(input.transcriptPath, input.workspaceRoots);
 		} catch (error) {
-			if (!input.sessionKey?.trim()) throw error;
+			const sessionKey = input.sessionKey?.trim();
+			if (!sessionKey || !fallsBackToStoredTranscript(error)) throw error;
+			logger.warn("transcripts", "Transcript file unavailable; using stored transcript", {
+				sessionKey,
+				error: error instanceof Error ? error.message : String(error),
+			});
 		}
 	}
 	const stored =
@@ -266,8 +274,7 @@ export async function enqueueTranscriptCaptureJob(
 	const id = transcriptCaptureJobId({ ...input, transcriptPath: input.upload ? null : (source?.path ?? null) });
 	const createdAt = nowIso();
 	const maxAttempts = normalizeMaxAttempts(input.maxAttempts);
-	const basePath = basePathFor(input.basePath);
-	const lockPath = sourceLockPath(basePath, input.agentId, sourceIdentity);
+	const lockPath = sourceLockPath(input.basePath, input.agentId, sourceIdentity);
 	const submit = async () => {
 		const { prepareHookSnapshotComparison, cleanupRejectedHookSnapshot } = await import("./hook-uploads");
 		const comparison = input.upload ? await prepareHookSnapshotComparison(input.upload, signal) : null;
@@ -465,9 +472,37 @@ async function sessionTranscript(
 	};
 }
 
+export type WorkspaceRoots = () => readonly string[];
+
+async function readCapturedSource(
+	job: TranscriptCaptureJobRow,
+	path: string,
+	workspaceRoots: WorkspaceRoots,
+	signal?: AbortSignal,
+): Promise<TranscriptSourceRead> {
+	const source = await computeContent(
+		{
+			op: "source",
+			path,
+			agentsDir: workspaceRoots(),
+			harness: job.harness,
+			expectedBytes: job.sourceSizeBytes,
+		},
+		signal,
+	);
+	if (source.links > 1) {
+		logger.warn("transcripts", "Transcript file has more than one link", {
+			path: source.fingerprint.path,
+			links: source.links,
+		});
+	}
+	return source;
+}
+
 async function resolveJobTranscript(
 	dbAccessor: DbAccessor,
 	job: TranscriptCaptureJobRow,
+	workspaceRoots: WorkspaceRoots,
 	signal?: AbortSignal,
 ): Promise<ResolvedTranscript> {
 	const stored = await sessionTranscript(dbAccessor, job);
@@ -486,10 +521,7 @@ async function resolveJobTranscript(
 						sha256: upload.sha256,
 					},
 				}
-			: await computeContent(
-					{ op: "source", path: job.transcriptPath, harness: job.harness, expectedBytes: job.sourceSizeBytes },
-					signal,
-				);
+			: await readCapturedSource(job, job.transcriptPath, workspaceRoots, signal);
 		if (
 			(job.sourceSha256 !== null && source.fingerprint.sha256 !== job.sourceSha256) ||
 			(job.sourceSizeBytes !== null && source.fingerprint.sizeBytes !== job.sourceSizeBytes) ||
@@ -584,6 +616,7 @@ async function writeCaptureAudit(
 async function processTranscriptCaptureJob(
 	dbAccessor: DbAccessor,
 	basePath: string,
+	workspaceRoots: WorkspaceRoots,
 	job: TranscriptCaptureJobRow,
 	signal?: AbortSignal,
 ): Promise<TranscriptCaptureResult | null> {
@@ -620,7 +653,7 @@ async function processTranscriptCaptureJob(
 		wakeCaptureWaiters(dbAccessor);
 		return committed ? null : liveResult;
 	}
-	const resolved = await resolveJobTranscript(dbAccessor, job, signal);
+	const resolved = await resolveJobTranscript(dbAccessor, job, workspaceRoots, signal);
 	signal?.throwIfAborted();
 	if (resolved.empty) {
 		logger.debug("transcripts", "Transcript capture job completed without canonical turns", {
@@ -710,7 +743,10 @@ async function markDone(
 		{ operation: "transcript-capture.complete" },
 	);
 }
-const unsettledFailures = new WeakMap<DbAccessor, Map<string, { job: TranscriptCaptureJobRow; error: string }>>();
+const unsettledFailures = new WeakMap<
+	DbAccessor,
+	Map<string, { job: TranscriptCaptureJobRow; error: string; permanent: boolean }>
+>();
 async function settleFailures(dbAccessor: DbAccessor): Promise<void> {
 	const failures = unsettledFailures.get(dbAccessor);
 	if (!failures) return;
@@ -720,7 +756,7 @@ async function settleFailures(dbAccessor: DbAccessor): Promise<void> {
 			{
 				action: "fail",
 				job: captureGeneration(failure.job),
-				terminal: failure.job.attempts >= failure.job.maxAttempts,
+				terminal: failure.permanent || failure.job.attempts >= failure.job.maxAttempts,
 				error: failure.error,
 				at: nowIso(),
 			},
@@ -744,7 +780,11 @@ async function releaseLease(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow
 async function markFailed(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow, error: unknown): Promise<void> {
 	const failures = unsettledFailures.get(dbAccessor) ?? new Map();
 	unsettledFailures.set(dbAccessor, failures);
-	failures.set(job.id, { job, error: error instanceof Error ? error.message : String(error) });
+	failures.set(job.id, {
+		job,
+		error: error instanceof Error ? error.message : String(error),
+		permanent: isPermanentTranscriptRefusal(error),
+	});
 	await settleFailures(dbAccessor);
 }
 
@@ -763,6 +803,7 @@ export async function cleanupTranscriptCaptureStorage(
 async function runTranscriptCaptureOnceInternal(
 	dbAccessor: DbAccessor,
 	basePath: string,
+	workspaceRoots: WorkspaceRoots,
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	await settleFailures(dbAccessor);
@@ -782,7 +823,7 @@ async function runTranscriptCaptureOnceInternal(
 				locked = true;
 				if (!(await currentJobMatches(dbAccessor, job))) return true;
 				try {
-					const result = await processTranscriptCaptureJob(dbAccessor, basePath, job, signal);
+					const result = await processTranscriptCaptureJob(dbAccessor, basePath, workspaceRoots, job, signal);
 					contendedJobs.get(dbAccessor)?.delete(job.id);
 					if (result) await markDone(dbAccessor, job, result);
 				} catch (error) {
@@ -904,9 +945,10 @@ export async function runTranscriptCaptureOnce(
 	dbAccessor: DbAccessor,
 	basePath: string,
 	signal?: AbortSignal,
+	workspaceRoots: WorkspaceRoots = () => [basePath],
 ): Promise<boolean> {
 	try {
-		return await runTranscriptCaptureOnceInternal(dbAccessor, basePath, signal);
+		return await runTranscriptCaptureOnceInternal(dbAccessor, basePath, workspaceRoots, signal);
 	} finally {
 		wakeCaptureWaiters(dbAccessor);
 	}
@@ -915,6 +957,7 @@ export async function runTranscriptCaptureOnce(
 export async function startTranscriptCaptureWorker(
 	dbAccessor: DbAccessor,
 	basePath: string,
+	workspaceRoots: WorkspaceRoots,
 ): Promise<TranscriptCaptureWorkerHandle> {
 	let stopped = false;
 	const stopping = new AbortController();
@@ -963,7 +1006,7 @@ export async function startTranscriptCaptureWorker(
 			do {
 				if (isSystemPressureHigh()) await awaitPressureClear(undefined, stopping.signal);
 				if (stopped) break;
-				processed = await runTranscriptCaptureOnce(dbAccessor, basePath, stopping.signal);
+				processed = await runTranscriptCaptureOnce(dbAccessor, basePath, stopping.signal, workspaceRoots);
 				if (processed && !stopped) {
 					processedThisTick++;
 					await yieldToEventLoop();

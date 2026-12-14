@@ -447,6 +447,7 @@ export function createTranscriptRecoveryStore(
 					transcript: "",
 					transcriptPath: candidate.path,
 					basePath,
+					workspaceRoots: [basePath],
 					capturedAt: metadata.capturedAt,
 					endedAt: metadata.capturedAt,
 				},
@@ -556,7 +557,7 @@ export async function runTranscriptRecoveryScanWithStore(
 			continue;
 		}
 
-		const sessionId = deriveSessionEndFallbackId(metadata.sessionKey, candidate.path, "");
+		const sessionId = await deriveSessionEndFallbackId(metadata.sessionKey, candidate.path, "");
 		const existingCapture = await store.captureReceipt(candidate.path);
 		const jobId = await store.enqueue(candidate, metadata, sessionId);
 		if (!jobId) {

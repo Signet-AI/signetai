@@ -234,6 +234,7 @@ import { configureLlmConcurrency } from "./inference/router/provider";
 import { type ReflectionWorkerHandle, startReflectionWorker } from "./workers/reflection";
 import { startReconciler } from "./workers/skills/reconciler";
 import { mountProtectionRoutes } from "./workspace/protection.js";
+import { ensureRuntimeDirectory } from "./workspace/runtime-dir";
 import {
 	getResourceSnapshot,
 	logFdSnapshot,
@@ -320,6 +321,7 @@ import {
 	setTelemetryRef,
 	embeddingTrackerHandle as sharedEmbeddingTrackerHandle,
 	shuttingDown,
+	workspaceRoots,
 } from "./http/routes/state.js";
 import { registerTelemetryRoutes } from "./http/routes/telemetry-routes.js";
 import { registerTranscriptImportRoutes } from "./http/routes/transcript-import-routes.js";
@@ -1530,7 +1532,7 @@ function startStaleSessionSweeper(): void {
 	if (staleSessionSweepTimer !== null) return;
 	staleSessionSweepTimer = setInterval(() => {
 		void Promise.allSettled([
-			sweepStaleSessions({ staleOlderThanMs: STALE_SESSION_TTL_MS, limit: 10 }),
+			sweepStaleSessions({ staleOlderThanMs: STALE_SESSION_TTL_MS, limit: 10, workspaces: workspaceRoots() }),
 			purgeExpiredHookUploads({ idleTtlMs: HOOK_HEAD_IDLE_TTL_MS }),
 		]).then((results) => {
 			results.forEach((result, index) => {
@@ -2522,7 +2524,7 @@ async function main() {
 		return;
 	}
 
-	mkdirSync(DAEMON_DIR, { recursive: true });
+	await ensureRuntimeDirectory(DAEMON_DIR);
 	mkdirSync(LOG_DIR, { recursive: true });
 	mkdirSync(dirname(MEMORY_DB), { recursive: true });
 
@@ -2921,7 +2923,7 @@ async function main() {
 	}
 
 	if (!migrationIntegrityWritesBlocked && !shuttingDown) {
-		const captureWorker = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR);
+		const captureWorker = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR, workspaceRoots);
 		if (shuttingDown) await captureWorker.stop();
 		else transcriptCaptureWorkerHandle = captureWorker;
 	}

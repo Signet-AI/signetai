@@ -539,6 +539,8 @@ describe("MemoryBench Dreaming gate", () => {
 				const transcript = session.messages.map((message) => message.content).join("\n");
 				expect(
 					await enqueueTranscriptCaptureJob(getDbAccessor(), {
+						basePath: dir,
+						workspaceRoots: [dir],
 						agentId,
 						harness: "memorybench",
 						sessionKey: session.id,

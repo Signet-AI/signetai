@@ -1,6 +1,8 @@
 import { type ReadDb, type WriteDb, getDbAccessor } from "../../db/owner/accessor";
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { realpath } from "node:fs/promises";
+import { attemptAsync } from "@signet/core";
+import { isAbsolute, resolve } from "node:path";
+import { isNetworkTranscriptPath } from "../capture/client-file";
 import { logger } from "../../runtime/logging/logger";
 import { markSessionTranscriptCompletedInTx } from "../store/session-transcripts";
 
@@ -9,22 +11,20 @@ export interface ClearSessionStartRequest {
 	readonly project?: string;
 	readonly sessionKey?: string;
 }
-function canonicalTranscriptPath(path: string): string {
-	try {
-		return realpathSync(path);
-	} catch {
-		return resolve(path);
-	}
+async function canonicalTranscriptPath(path: string, platform: NodeJS.Platform): Promise<string> {
+	if (!isAbsolute(path) || isNetworkTranscriptPath(path, platform)) return resolve(path);
+	return (await attemptAsync(() => realpath(path))) ?? resolve(path);
 }
 
-export function deriveSessionEndFallbackId(
+export async function deriveSessionEndFallbackId(
 	sessionKey: string | undefined,
 	transcriptPath: string | undefined,
 	transcript: string,
-): string {
+	platform: NodeJS.Platform = process.platform,
+): Promise<string> {
 	const scopedKey = sessionKey?.trim() || "anonymous";
 	const path = transcriptPath?.trim();
-	if (path) return `session-end:path:${canonicalTranscriptPath(path)}`;
+	if (path) return `session-end:path:${await canonicalTranscriptPath(path, platform)}`;
 	if (sessionKey?.trim()) return `session-end:${scopedKey}`;
 	return `session-end:anonymous:${transcript.trim().length > 0 ? "inline" : "empty"}`;
 }

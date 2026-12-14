@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -11,6 +11,8 @@ import {
 	resolveWorkspaceLayout,
 	serializeWorkspaceLayout,
 	type WorkspaceLayoutOverrides,
+	workspaceLayoutFilePath,
+	workspaceLayoutFromContent,
 } from "./workspace-layout";
 
 const env = (configHome: string): NodeJS.ProcessEnv => ({ XDG_CONFIG_HOME: configHome });
@@ -108,6 +110,22 @@ describe("canonical workspace layout resolver", () => {
 		}
 	});
 
+	it("resolves the same layout from file content as from disk", () => {
+		const root = mkdtempSync(join(tmpdir(), "layout-content-"));
+		try {
+			expect(workspaceLayoutFromContent(root, null)).toEqual(resolveWorkspaceLayout(root));
+			persistWorkspaceLayout(root, { version: 2, overrides: overrides(root) });
+			const content = readFileSync(workspaceLayoutFilePath(root), "utf8");
+			expect(workspaceLayoutFromContent(root, content)).toEqual(resolveWorkspaceLayout(root));
+			expect(() => workspaceLayoutFromContent(root, "{")).toThrow(/Invalid workspace layout state/);
+			expect(() => workspaceLayoutFromContent(root, JSON.stringify({ version: 9 }))).toThrow(
+				/unsupported workspace layout version/,
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("refuses unknown layout versions instead of falling back", () => {
 		const root = mkdtempSync(join(tmpdir(), "layout-unknown-"));
 		try {
@@ -136,6 +154,16 @@ describe("canonical workspace layout resolver", () => {
 		}
 	});
 
+	it.skipIf(process.platform === "win32")("creates the runtime directory readable by its owner only", () => {
+		const root = mkdtempSync(join(tmpdir(), "layout-runtime-mode-"));
+		try {
+			const result = createFreshWorkspaceV2(root, { env: env(join(root, "config")) });
+			expect(statSync(result.runtime).mode & 0o777).toBe(0o700);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("preserves v1 overrides and merges explicit overrides during upgrade", () => {
 		const root = mkdtempSync(join(tmpdir(), "layout-upgrade-overrides-"));
 		try {
@@ -148,6 +176,35 @@ describe("canonical workspace layout resolver", () => {
 			expect(result.transcripts).toBe(resolve(root, "../transcripts"));
 			expect(result.runtime).toBe(resolve(root, "../runtime"));
 			expect(result.cache).toBe(resolve(root, "../cache"));
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"returns a private runtime directory when a cache override creates it first",
+		() => {
+			const root = mkdtempSync(join(tmpdir(), "layout-runtime-mode-"));
+			const previous = process.umask(0o022);
+			try {
+				const result = createFreshWorkspaceV2(root, { overrides: { cache: "runtime/cache" } });
+				expect(statSync(result.runtime).mode & 0o777).toBe(0o700);
+			} finally {
+				process.umask(previous);
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")("leaves an existing runtime directory mode alone", () => {
+		const root = mkdtempSync(join(tmpdir(), "layout-runtime-existing-"));
+		try {
+			const runtime = join(root, "my-runtime");
+			mkdirSync(runtime, { mode: 0o755 });
+			chmodSync(runtime, 0o755);
+			const result = createFreshWorkspaceV2(root, { overrides: { runtime: "my-runtime" } });
+			expect(result.runtime).toBe(runtime);
+			expect(statSync(runtime).mode & 0o777).toBe(0o755);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
