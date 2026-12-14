@@ -437,6 +437,186 @@ test("one normalized hard delete removes both stored forms and preserves other s
 	}
 });
 
+test.each([
+	{},
+	{ project: "atlas" },
+	{ readScope: { reach: { kind: "own", agentId: "review" }, compartments: "all", projects: ["atlas"] } },
+	{ readScope: { reach: { kind: "own", agentId: "review" }, compartments: "all", projects: null } },
+] satisfies readonly Partial<import("./lifecycle").TranscriptDeleteInput>[])(
+	"deletion rejects conflicting alias projects before changing evidence: %j",
+	async (scope) => {
+		for (const [key, project] of [
+			["project-alias", "atlas"],
+			["session:project-alias", "borealis"],
+		] as const)
+			await upsertSessionTranscriptAsync(key, `User: ${project}`, "codex", project, "review", "2020-01-01");
+		await closeDbAccessor();
+		await initTestDbAccessor(join(root, "memory", "memories.db"));
+		const before = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT * FROM session_transcripts ORDER BY session_key").all(),
+		);
+		expect(
+			await deleteSessionTranscript({
+				agentId: "review",
+				sessionKey: "project-alias",
+				hard: true,
+				changedBy: "test",
+				...scope,
+			}),
+		).toEqual({ status: "not_found" });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT * FROM session_transcripts ORDER BY session_key").all(),
+			),
+		).toEqual(before);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT session_key FROM session_transcript_deletions").all(),
+			),
+		).toEqual([]);
+	},
+);
+
+test.each(["scope-alias", "session:scope-alias"])(
+	"deletion requires read scope admission for every alias row: %s",
+	async (hidden) => {
+		for (const key of ["scope-alias", "session:scope-alias"])
+			await upsertSessionTranscriptAsync(key, "User: private", "codex", "atlas", "review", "2020-01-01");
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare("INSERT INTO compartments(id,key) VALUES (91,'alias-private')").run();
+			db.prepare("UPDATE session_transcripts SET compartment_id=91 WHERE agent_id='review' AND session_key=?").run(
+				hidden,
+			);
+		});
+		const before = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT * FROM session_transcripts ORDER BY session_key").all(),
+		);
+		const scope = { reach: { kind: "own", agentId: "review" }, compartments: [], projects: ["atlas"] } as const;
+		for (const readScope of [
+			scope,
+			{ ...scope, compartments: "all", projects: ["borealis"] },
+			{ ...scope, reach: { kind: "own", agentId: "other" }, compartments: "all" },
+		] satisfies readonly import("../../recall/scope/read-scope").ReadScope[])
+			expect(
+				await deleteSessionTranscript({
+					agentId: "review",
+					sessionKey: "scope-alias",
+					hard: true,
+					changedBy: "test",
+					readScope,
+				}),
+			).toEqual({ status: "not_found" });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT * FROM session_transcripts ORDER BY session_key").all(),
+			),
+		).toEqual(before);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT session_key FROM session_transcript_deletions").all(),
+			),
+		).toEqual([]);
+		const allowed = { ...scope, compartments: "all" } as const;
+		let result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: "scope-alias",
+			hard: true,
+			changedBy: "test",
+			readScope: allowed,
+		});
+		for (let i = 0; result.status === "pending" && i < 20; i++)
+			result = await deleteSessionTranscript({
+				agentId: "review",
+				sessionKey: "scope-alias",
+				hard: true,
+				changedBy: "test",
+				readScope: allowed,
+			});
+		expect(result).toMatchObject({ status: "complete", counts: { transcripts: 2 } });
+	},
+);
+
+test("deletion cleans every alias harness without artifact indexing and fences replay", async () => {
+	const harnesses = ["codex", "claude-code"];
+	const kept = new Map<string, string>();
+	for (const [index, harness] of harnesses.entries()) {
+		const key = index === 0 ? "multi-harness" : "session:multi-harness";
+		for (const [agentId, sessionKey] of [
+			["review", key],
+			["review", "unrelated"],
+			["other", key],
+		] as const) {
+			const transcript = `User: ${agentId} ${sessionKey} ${harness}`;
+			await upsertSessionTranscriptAsync(sessionKey, transcript, harness, null, agentId, "2020-01-01");
+			await writeCanonicalTranscriptFromSnapshot({
+				basePath: root,
+				agentId,
+				harness,
+				sessionKey,
+				transcript,
+				rawTranscript: transcript,
+				capturedAt: "2020-01-01T00:00:00.000Z",
+			});
+		}
+		const path = canonicalTranscriptPath(root, harness);
+		kept.set(
+			path,
+			readFileSync(path, "utf8")
+				.split("\n")
+				.filter((line) => {
+					if (!line) return false;
+					const record: unknown = JSON.parse(line);
+					if (typeof record !== "object" || record === null || !("agent_id" in record) || !("session_key" in record))
+						throw new Error("Invalid canonical fixture record");
+					return record.agent_id !== "review" || record.session_key !== key;
+				})
+				.join("\n") + "\n",
+		);
+	}
+	expect(
+		await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT source_path FROM memory_artifacts").all()),
+	).toEqual([]);
+	await getDbAccessor().withWriteTxAsync((db) =>
+		db
+			.prepare(
+				"UPDATE session_transcripts SET content='User: stale projection' WHERE agent_id='review' AND session_key IN ('multi-harness','session:multi-harness')",
+			)
+			.run(),
+	);
+	let result = await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: "multi-harness",
+		hard: true,
+		changedBy: "test",
+	});
+	for (let i = 0; result.status === "pending" && i < 20; i++)
+		result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: "multi-harness",
+			hard: true,
+			changedBy: "test",
+		});
+	expect(result).toMatchObject({ status: "complete", counts: { transcripts: 2 } });
+	for (const [path, content] of kept) expect(readFileSync(path, "utf8")).toBe(content);
+	await updateTranscriptLifecycle({ agentId: "review", sessionKey: "multi-harness", action: "end" });
+	await updateTranscriptLifecycle({ agentId: "review", sessionKey: "multi-harness", action: "start" });
+	for (const [index, harness] of harnesses.entries()) {
+		const key = index === 0 ? "multi-harness" : "session:multi-harness";
+		const transcript = `User: review ${key} ${harness}\nAssistant: fresh ${harness}`;
+		expect(
+			await writeCanonicalTranscriptFromSnapshot({
+				basePath: root,
+				agentId: "review",
+				harness,
+				sessionKey: key,
+				transcript,
+				rawTranscript: transcript,
+				capturedAt: new Date().toISOString(),
+			}),
+		).toBe(`Assistant: fresh ${harness}`);
+	}
+});
+
 test("upload bindings disappear atomically before interrupted chunk cleanup resumes", async () => {
 	const path = join(root, "interrupted.db");
 	const input = { basePath: root, agentId: "review", sessionKey: "interrupted", hard: false, changedBy: "test" };
