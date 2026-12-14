@@ -17,8 +17,7 @@ pub fn normalize_content_for_storage(content: String) -> String {
 
 pub fn derive_normalized_content(storage_content: String) -> String {
     let lowered = collapse_whitespace(&storage_content.to_lowercase());
-    let trimmed =
-        lowered.trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':'));
+    let trimmed = lowered.trim_end_matches(['.', ',', '!', '?', ';', ':']);
     trimmed.trim().to_string()
 }
 

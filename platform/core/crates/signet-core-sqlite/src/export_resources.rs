@@ -18,6 +18,7 @@ struct Resource {
 }
 
 struct Registry {
+    clock: crate::instance::ResourceClock,
     resources: HashMap<String, Resource>,
 }
 
@@ -34,8 +35,9 @@ impl Registry {
             .resources
             .iter()
             .filter(|(_, r)| {
-                r.last_used.elapsed() >= Duration::from_secs(300)
-                    || r.created.elapsed() >= Duration::from_secs(21600)
+                (self.clock)().saturating_duration_since(r.last_used) >= Duration::from_secs(300)
+                    || (self.clock)().saturating_duration_since(r.created)
+                        >= Duration::from_secs(21600)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -50,6 +52,7 @@ impl Registry {
 }
 
 pub struct Exports {
+    clock: crate::instance::ResourceClock,
     path: String,
     allow_rollback: bool,
     workspace: String,
@@ -85,7 +88,11 @@ fn random() -> Result<String> {
 }
 
 impl Exports {
-    pub fn new(path: &str, allow_rollback: bool) -> Result<Self> {
+    pub fn new(
+        path: &str,
+        allow_rollback: bool,
+        clock: crate::instance::ResourceClock,
+    ) -> Result<Self> {
         let path = if path == ":memory:" {
             path.to_owned()
         } else {
@@ -98,12 +105,14 @@ impl Exports {
         };
         let workspace = format!("{:x}", Sha256::digest(path.as_bytes()));
         Ok(Self {
+            clock: Arc::clone(&clock),
             path,
             allow_rollback,
             workspace,
             secret: random()?,
             generation: random()?.chars().take(32).collect(),
             registry: Arc::new(Mutex::new(Registry {
+                clock,
                 resources: HashMap::new(),
             })),
             sweeper: None,
@@ -176,7 +185,7 @@ impl Exports {
                 "Export snapshots require a file-backed workspace".into(),
             ));
         }
-        let created = Instant::now();
+        let created = (self.clock)();
         let (scope, principal) = identity(&request.scope, request.client_nonce.as_deref())?;
         request.budget.validate()?;
         let now = time::OffsetDateTime::parse(
@@ -282,8 +291,9 @@ impl Exports {
             .resources
             .get(&request.snapshot_id)
             .is_some_and(|r| {
-                r.last_used.elapsed() >= Duration::from_secs(300)
-                    || r.created.elapsed() >= Duration::from_secs(21600)
+                (self.clock)().saturating_duration_since(r.last_used) >= Duration::from_secs(300)
+                    || (self.clock)().saturating_duration_since(r.created)
+                        >= Duration::from_secs(21600)
             })
         {
             registry.remove(&request.snapshot_id)?;
@@ -316,7 +326,7 @@ impl Exports {
         if let Some(cursor) = &page.next_cursor {
             resource.progress.insert(Some(cursor.clone()), total);
         }
-        resource.last_used = Instant::now();
+        resource.last_used = (self.clock)();
         Ok(page)
     }
 

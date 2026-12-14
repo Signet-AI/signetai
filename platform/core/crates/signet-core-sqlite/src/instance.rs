@@ -1,7 +1,10 @@
 use crate::{Sqlite, policy, storage::sqlite_error};
 use serde::{Deserialize, Serialize};
 use signet_core::{Changes, Connection, Params, Result};
+use std::sync::Arc;
 use std::time::Instant;
+
+pub type ResourceClock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -71,6 +74,10 @@ pub fn latest_version() -> u32 {
 
 impl Instance {
     pub fn open(path: &str, options: OpenOptions) -> Result<Self> {
+        Self::open_with_clock(path, options, Arc::new(Instant::now))
+    }
+
+    pub fn open_with_clock(path: &str, options: OpenOptions, clock: ResourceClock) -> Result<Self> {
         if options.target_version.is_some() {
             return Err(signet_core::Error::TargetVersion);
         }
@@ -96,12 +103,17 @@ impl Instance {
         } else {
             signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
         };
-        let exports = crate::export_resources::Exports::new(path, options.require_workspace_lock)?;
+        let exports = crate::export_resources::Exports::new(
+            path,
+            options.require_workspace_lock,
+            Arc::clone(&clock),
+        )?;
         Ok(Self {
             imports: imports::Imports::new(
                 options.require_workspace_lock
                     && options.lock != Some(Lock::External)
                     && !options.readonly,
+                clock,
             ),
             exports,
             conn: signet_core::compartment_cache::CompartmentConnection::new(conn),
