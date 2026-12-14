@@ -234,7 +234,13 @@ export const openOfflineCoreHost = async (
 						method: "DELETE",
 						timeout: 5000,
 					});
-					if (!result.ok) throw new Error("Workspace snapshot release was not acknowledged");
+					if (!result.ok) {
+						const error = maintenanceError(result.body, new Error("Workspace snapshot release was not acknowledged"));
+						if (!("code" in error) || error.code !== "SNAPSHOT_EXPIRED") throw error;
+						console.warn(
+							`SNAPSHOT_EXPIRED: workspace snapshot ${id} was already reclaimed by the daemon; completed copies are unchanged`,
+						);
+					}
 					snapshots.delete(id);
 				}
 				closed = true;

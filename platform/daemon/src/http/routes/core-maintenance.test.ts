@@ -622,11 +622,15 @@ test.each([false, true])(
 			for (let attempts = 0; attempts < 200 && !renewed.has(renewedPath); attempts++) await Bun.sleep(10);
 			expect(renewed.has(renewedPath)).toBe(true);
 			if (failFirst) expect(warning).toHaveBeenCalledWith(expect.stringContaining(basename(first.snapshotPath, ".db")));
-			clock.mockReturnValue(start + (failFirst ? 250000 : 310000));
+			const copied = join(fixture.workspace, "copied.db");
+			await fsPromises.cp(snapshot.snapshotPath, copied);
+			clock.mockReturnValue(start + 310000);
 			expect((await maintenanceRequest(app)).status).toBe(200);
 			expect(existsSync(snapshot.snapshotPath)).toBe(true);
 			await host.close();
 			expect(existsSync(snapshot.snapshotPath)).toBe(false);
+			expect(existsSync(copied)).toBe(true);
+			if (failFirst) expect(warning).toHaveBeenCalledWith(expect.stringContaining("SNAPSHOT_EXPIRED"));
 		} finally {
 			warning.mockRestore();
 			clock.mockRestore();
