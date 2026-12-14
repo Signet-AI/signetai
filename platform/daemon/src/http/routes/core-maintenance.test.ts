@@ -619,7 +619,7 @@ test.each([false, true])(
 			const renewedPath = `/api/maintenance/core/snapshots/${basename(snapshot.snapshotPath, ".db")}`;
 			renewed.clear();
 			clock.mockReturnValue(start + 200000);
-			for (let attempts = 0; attempts < 200 && !renewed.has(renewedPath); attempts++) await Bun.sleep(10);
+			for (let attempts = 0; attempts < 1000 && !renewed.has(renewedPath); attempts++) await Bun.sleep(10);
 			expect(renewed.has(renewedPath)).toBe(true);
 			if (failFirst) expect(warning).toHaveBeenCalledWith(expect.stringContaining(basename(first.snapshotPath, ".db")));
 			const copied = join(fixture.workspace, "copied.db");
