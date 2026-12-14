@@ -95,7 +95,8 @@ pub fn import_chunk(
         record_size(memory, &format!("memories {}", memory.id))?;
         required(&memory.id, &format!("{label} id"))?;
         required(&memory.content, &format!("{label} content"))?;
-        let hash = format!("{:x}", Sha256::digest(memory.content.as_bytes()));
+        let hash =
+            crate::normalization::normalize_and_hash_content(memory.content.clone()).content_hash;
         if memory
             .content_hash
             .as_ref()
@@ -339,10 +340,9 @@ fn restore_embedding(
         .iter()
         .flat_map(|value| value.to_le_bytes())
         .collect();
-    let hash = memory
-        .content_hash
-        .clone()
-        .unwrap_or_else(|| format!("{:x}", Sha256::digest(memory.content.as_bytes())));
+    let hash = memory.content_hash.clone().unwrap_or_else(|| {
+        crate::normalization::normalize_and_hash_content(memory.content.clone()).content_hash
+    });
     let identity =
         serde_json::to_vec(&(&memory.id, &hash)).map_err(|e| Error::Invalid(e.to_string()))?;
     let id = format!("portable:{:x}", Sha256::digest(identity));

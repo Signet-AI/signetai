@@ -7,6 +7,7 @@ pub mod executor;
 pub mod fts;
 pub mod memory_provenance;
 pub mod migrations;
+pub mod normalization;
 pub mod ordering;
 pub mod queue;
 pub mod read_scope;

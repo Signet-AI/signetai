@@ -1,5 +1,5 @@
 use napi_derive::napi;
-use sha2::{Digest, Sha256};
+use signet_core::normalization;
 #[napi(object)]
 pub struct NormalizedMemoryContent {
     pub storage_content: String,
@@ -10,61 +10,23 @@ pub struct NormalizedMemoryContent {
 
 #[napi]
 pub fn normalize_content_for_storage(content: String) -> String {
-    content
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .trim()
-        .to_string()
+    normalization::normalize_content_for_storage(content)
 }
 
 #[napi]
 pub fn derive_normalized_content(storage_content: String) -> String {
-    let lowered = collapse_whitespace(&storage_content.to_lowercase());
-    let trimmed =
-        lowered.trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':'));
-    trimmed.trim().to_string()
+    normalization::derive_normalized_content(storage_content)
 }
 
 #[napi]
 pub fn normalize_and_hash_content(content: String) -> NormalizedMemoryContent {
-    let storage_content = normalize_content_for_storage(content);
-    let normalized_content = derive_normalized_content(storage_content.clone());
-
-    let hash_basis = if normalized_content.is_empty() {
-        storage_content.to_lowercase()
-    } else {
-        normalized_content.clone()
-    };
-
-    let mut hasher = Sha256::new();
-    hasher.update(hash_basis.as_bytes());
-    let content_hash = format!("{:x}", hasher.finalize());
-
+    let result = normalization::normalize_and_hash_content(content);
     NormalizedMemoryContent {
-        storage_content,
-        normalized_content,
-        hash_basis,
-        content_hash,
+        storage_content: result.storage_content,
+        normalized_content: result.normalized_content,
+        hash_basis: result.hash_basis,
+        content_hash: result.content_hash,
     }
-}
-
-fn collapse_whitespace(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut prev_whitespace = false;
-
-    for ch in input.chars() {
-        if ch.is_whitespace() {
-            if !prev_whitespace {
-                out.push(' ');
-            }
-            prev_whitespace = true;
-        } else {
-            out.push(ch);
-            prev_whitespace = false;
-        }
-    }
-
-    out
 }
 
 #[cfg(test)]
