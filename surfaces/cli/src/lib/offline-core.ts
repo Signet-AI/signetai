@@ -14,7 +14,6 @@ import {
 	type MaintenanceResponses,
 	type OfflineCoreHost,
 	type OfflineCoreHostOptions,
-	type OpenOfflineCoreHost,
 } from "@signet/core-binding";
 import { basename, dirname, join, resolve } from "node:path";
 import { existsSync, realpathSync, statfsSync } from "node:fs";
@@ -96,7 +95,10 @@ async function acquireHost(workspace: string): Promise<() => void> {
 	}
 }
 
-export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
+export const openOfflineCoreHost = async (
+	options: OfflineCoreHostOptions,
+	snapshotRenewalIntervalMs = 60000,
+): Promise<OfflineCoreHost> => {
 	if (
 		options.principal.kind !== "workspaceMaintenance" ||
 		options.principal.local !== true ||
@@ -157,21 +159,20 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 		const snapshots = new Set<string>();
 		let snapshotTimer: ReturnType<typeof setInterval> | undefined;
 		let renewal: Promise<void> | undefined;
-		let renewalWarned = false;
+		const renewalWarnings = new Set<string>();
 		const renewSnapshots = async () => {
-			const renewed = await attemptAsync(async () => {
-				for (const id of snapshots) {
+			for (const id of snapshots) {
+				const renewed = await attemptAsync(async () => {
 					const result = await client.fetchDaemonResult(`/api/maintenance/core/snapshots/${encodeURIComponent(id)}`, {
 						method: "POST",
 						timeout: 5000,
 					});
-					if (!result.ok) throw new Error("Snapshot renewal was not acknowledged");
-				}
-				return true;
-			});
-			if (renewed !== true && !renewalWarned) {
-				renewalWarned = true;
-				console.warn("Workspace snapshot renewal failed; the allocation may expire before copying completes");
+					return result.ok;
+				});
+				if (renewed !== true && !renewalWarnings.has(id)) {
+					renewalWarnings.add(id);
+					console.warn(`Workspace snapshot ${id} renewal failed; the allocation may expire before copying completes`);
+				} else if (renewed === true) renewalWarnings.delete(id);
 			}
 		};
 		return {
@@ -218,7 +219,7 @@ export const openOfflineCoreHost: OpenOfflineCoreHost = async (options) => {
 							renewal = renewSnapshots().finally(() => {
 								renewal = undefined;
 							});
-						}, 60000);
+						}, snapshotRenewalIntervalMs);
 						snapshotTimer.unref();
 					}
 				}

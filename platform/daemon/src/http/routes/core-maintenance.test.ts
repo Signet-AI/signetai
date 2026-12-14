@@ -568,56 +568,79 @@ test("snapshot renewals keep an allocation alive past its initial release deadli
 	}
 });
 
-test("snapshot hosts renew allocations while a client copy is outstanding", async () => {
-	const fixture = await snapshotFixture();
-	const app = fixture.app();
-	const server = Bun.serve({
-		hostname: "127.0.0.1",
-		port: 0,
-		fetch: (request) => {
-			if (new URL(request.url).pathname === "/health")
-				return Response.json({ agentsDir: fixture.workspace, epoch: owner?.health().coreEpoch });
-			return app.fetch(request, { incoming: { socket: { remoteAddress: "127.0.0.1" } } });
-		},
-	});
-	const previous = process.env.SIGNET_DAEMON_URL;
-	process.env.SIGNET_DAEMON_URL = `http://127.0.0.1:${server.port}`;
-	const host = await openOfflineCoreHost({
-		workspace: fixture.workspace,
-		principal: { kind: "workspaceMaintenance", local: true, operatorId: "copy-renewal" },
-		access: "read",
-		online: "prefer",
-		now: new Date().toISOString(),
-		networkFilesystem: false,
-	});
-	const start = performance.now();
-	const clock = spyOn(performance, "now");
-	try {
-		const snapshot = await host.call("storage.snapshot", {
-			principal: { kind: "workspaceMaintenance", local: true, operatorId: "copy-renewal" },
-			destination: join(fixture.workspace, "unused.db"),
-			now: new Date().toISOString(),
-			freeBytes: 1,
-			budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+test.each([false, true])(
+	"snapshot hosts renew later allocations after an earlier failure: %s",
+	async (failFirst) => {
+		const fixture = await snapshotFixture();
+		const app = fixture.app();
+		const renewed = new Set<string>();
+		let failedPath: string | undefined;
+		const warning = spyOn(console, "warn").mockImplementation(() => {});
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: async (request) => {
+				const path = new URL(request.url).pathname;
+				if (path === "/health")
+					return Response.json({ agentsDir: fixture.workspace, epoch: owner?.health().coreEpoch });
+				if (failFirst && request.method === "POST" && path === failedPath)
+					return Response.json({ error: { code: "UNAVAILABLE", message: "renewal failed" } }, { status: 503 });
+				const response = await app.fetch(request, { incoming: { socket: { remoteAddress: "127.0.0.1" } } });
+				if (request.method === "POST" && path.includes("/snapshots/") && response.ok) renewed.add(path);
+				return response;
+			},
 		});
-		clock.mockReturnValue(start + 200000);
-		await Bun.sleep(61000);
-		clock.mockReturnValue(start + 310000);
-		expect((await maintenanceRequest(app)).status).toBe(200);
-		expect(existsSync(snapshot.snapshotPath)).toBe(true);
-		await host.close();
-		expect(existsSync(snapshot.snapshotPath)).toBe(false);
-	} finally {
-		clock.mockRestore();
+		const previous = process.env.SIGNET_DAEMON_URL;
+		process.env.SIGNET_DAEMON_URL = `http://127.0.0.1:${server.port}`;
+		const host = await openOfflineCoreHost(
+			{
+				workspace: fixture.workspace,
+				principal: { kind: "workspaceMaintenance", local: true, operatorId: "copy-renewal" },
+				access: "read",
+				online: "prefer",
+				now: new Date().toISOString(),
+				networkFilesystem: false,
+			},
+			10,
+		);
+		const start = performance.now();
+		const clock = spyOn(performance, "now");
 		try {
+			const payload = {
+				principal: { kind: "workspaceMaintenance", local: true, operatorId: "copy-renewal" },
+				destination: join(fixture.workspace, "unused.db"),
+				now: new Date().toISOString(),
+				freeBytes: 1,
+				budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+			} as const;
+			const first = await host.call("storage.snapshot", payload);
+			failedPath = `/api/maintenance/core/snapshots/${basename(first.snapshotPath, ".db")}`;
+			const snapshot = await host.call("storage.snapshot", payload);
+			const renewedPath = `/api/maintenance/core/snapshots/${basename(snapshot.snapshotPath, ".db")}`;
+			renewed.clear();
+			clock.mockReturnValue(start + 200000);
+			for (let attempts = 0; attempts < 200 && !renewed.has(renewedPath); attempts++) await Bun.sleep(10);
+			expect(renewed.has(renewedPath)).toBe(true);
+			if (failFirst) expect(warning).toHaveBeenCalledWith(expect.stringContaining(basename(first.snapshotPath, ".db")));
+			clock.mockReturnValue(start + (failFirst ? 250000 : 310000));
+			expect((await maintenanceRequest(app)).status).toBe(200);
+			expect(existsSync(snapshot.snapshotPath)).toBe(true);
 			await host.close();
+			expect(existsSync(snapshot.snapshotPath)).toBe(false);
 		} finally {
-			if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
-			else process.env.SIGNET_DAEMON_URL = previous;
-			await server.stop(true);
+			warning.mockRestore();
+			clock.mockRestore();
+			try {
+				await host.close();
+			} finally {
+				if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
+				else process.env.SIGNET_DAEMON_URL = previous;
+				await server.stop(true);
+			}
 		}
-	}
-}, 70000);
+	},
+	70000,
+);
 
 test("expired snapshot allocations release artifacts and the entire admission cap without client cleanup", async () => {
 	const fixture = await snapshotFixture();
