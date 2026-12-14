@@ -284,7 +284,7 @@ async function discardHookUpload(row: HookUploadRow, checksumFailure: boolean): 
 			...(checksumFailure
 				? [
 						{
-							sql: `INSERT INTO hook_transcript_receipts (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,result_json) SELECT id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_offset,json_object('memoriesSaved',0,'queued',json('false'),'captureFailed',json('true'),'reason','upload_checksum_mismatch') FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'purging'`,
+							sql: `INSERT INTO hook_transcript_receipts (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,boundary,result_json) SELECT id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_offset,boundary,json_object('memoriesSaved',0,'queued',json('false'),'captureFailed',json('true'),'reason','upload_checksum_mismatch') FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'purging'`,
 							params: filter.params,
 							result: "run" as const,
 						},

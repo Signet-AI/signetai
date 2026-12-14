@@ -564,7 +564,11 @@ When capture completes, its job-completion transaction deletes the chunks and
 staging row and releases the remaining reservation. A small authority-bound
 receipt preserves replay for seven days after consumption, then expires in the
 upload sweep. Terminal capture failures release staging the same way; replay
-returns `queued: false` and `captureFailed: true`. Normal session-transcript
+returns `queued: false` and `captureFailed: true`, including on pre-compaction
+and checkpoint-extraction hooks. Those hooks do not run continuity or extraction
+again after a terminal capture failure. A conflicting runtime path is skipped
+even when it supplies an upload; the upload remains available to its owning
+runtime path. Normal session-transcript
 deletion also purges its receipts. The client outbox keeps its upload ID and
 last acknowledged offset across process exits. Replay asks the server for its
 current offset and resumes there. A stored ID returning `404` or `410` is
