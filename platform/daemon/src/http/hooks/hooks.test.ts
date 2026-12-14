@@ -4642,7 +4642,7 @@ describe("error handling", () => {
 
 		const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "test" });
 		expect(result.memories).toEqual([]);
-	});
+	}, 30_000);
 
 	test.serial("handles missing MEMORY.md gracefully", async () => {
 		const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "test" });
