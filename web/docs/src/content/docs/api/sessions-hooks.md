@@ -844,11 +844,14 @@ object, outside the Signet workspace and any directory Signet uses
 for its own data. The daemon ignores any other path and falls back to the
 stored transcript. A checkpoint with an inline `transcript` or
 a readable `transcriptPath` updates the stored copy when its normalized
-transcript is at least as long as the stored copy.
+transcript is at least as long as the stored copy. A shorter snapshot never
+replaces the stored transcript, including when an upload is replayed.
 
 Remote files and inline-only transcripts over 4 MiB of UTF-8 bytes use the
 same chunked upload and `transcriptUpload` reference described for
-pre-compaction. Exactly 4 MiB stays inline. Uploads are limited to 256 MiB and
+pre-compaction. Exactly 4 MiB stays inline. The SDK's outbox limits each encoded
+entry to 64 MiB, including inline transcript and metadata; a larger entry fails
+at admission before upload. Uploads are limited to 256 MiB and
 must use `boundary: "turn"` with the same agent, harness, and session as the
 hook. The daemon durably queues the full uploaded transcript without ending
 the session or falling back to an older copy. The response keeps `skipped: true`

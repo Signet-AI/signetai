@@ -2520,24 +2520,21 @@ export async function handleCheckpointExtract(
 			return { skipped: true, ...capture };
 		}
 		if (!fromStore) {
-			const prev = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content;
-			if (!prev || transcript.length >= prev.length) {
-				try {
-					await upsertSessionTranscriptAsync(
-						req.sessionKey,
-						transcript,
-						req.harness,
-						req.project ?? null,
-						agentId,
-						new Date().toISOString(),
-						getDbAccessor(),
-						{ rawTranscript },
-					);
-				} catch (e) {
-					logger.warn("hooks", "Checkpoint transcript upsert failed (non-fatal)", {
-						error: e instanceof Error ? e.message : String(e),
-					});
-				}
+			try {
+				await upsertSessionTranscriptAsync(
+					req.sessionKey,
+					transcript,
+					req.harness,
+					req.project ?? null,
+					agentId,
+					new Date().toISOString(),
+					getDbAccessor(),
+					{ rawTranscript, preserveLongerContent: true },
+				);
+			} catch (e) {
+				logger.warn("hooks", "Checkpoint transcript upsert failed (non-fatal)", {
+					error: e instanceof Error ? e.message : String(e),
+				});
 			}
 		}
 	}
