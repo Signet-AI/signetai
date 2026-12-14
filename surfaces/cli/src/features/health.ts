@@ -4,6 +4,7 @@ import {
 	type SignetInstallationReport,
 	type SchemaType,
 	detectSignetInstallations,
+	attemptAsync,
 	getMissingIdentityFiles,
 	hasValidIdentity,
 	inactivePackageManagerInstallations,
@@ -13,6 +14,8 @@ import {
 import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import { join } from "node:path";
 import chalk from "chalk";
+import { SignetApiError, SignetError } from "../../../../libs/sdk/src/errors.js";
+import { createDaemonClient } from "../lib/daemon.js";
 import { daemonAccessLines } from "../lib/network.js";
 import type { DaemonLastExit, DaemonResourceUsage } from "../lib/runtime.js";
 import { getGitRemoteState, getSnapshotProtection, hasOpenClawWorkspaceLink } from "../lib/workspace-protection.js";
@@ -39,6 +42,7 @@ interface OntologyStatusStats {
 
 interface DaemonStatus {
 	readonly running: boolean;
+	readonly error?: string;
 	readonly workspacePath?: string | null;
 	readonly pid: number | null;
 	readonly uptime: number | null;
@@ -139,6 +143,7 @@ interface DaemonStatus {
 		readonly processPid: number | null;
 		readonly stalePid: number | null;
 		readonly readinessReasons?: readonly string[];
+		readonly metadataUnavailable?: boolean;
 		readonly lastExit?: DaemonLastExit | null;
 	};
 	readonly openclaw?: {
@@ -168,6 +173,10 @@ interface FileReport {
 	readonly exists: boolean;
 }
 
+type ProtectionStatus =
+	| { readonly state: "available" }
+	| { readonly state: "unavailable" | "not-applicable"; readonly reason: string };
+
 interface StatusReport {
 	readonly basePath: string;
 	readonly installed: boolean;
@@ -186,6 +195,7 @@ interface StatusReport {
 	readonly openclawWorkspaceLinked: boolean;
 	readonly openclawWorkspaceUnprotected: boolean;
 	readonly protection?: unknown;
+	readonly protectionStatus: ProtectionStatus;
 }
 
 interface DoctorFinding {
@@ -205,11 +215,20 @@ interface StatusDeps {
 	readonly detectExistingSetup: (basePath: string) => Existing;
 	readonly extractPathOption: (value: unknown) => string | null;
 	readonly formatUptime: (seconds: number) => string;
-	readonly getDaemonStatus: () => Promise<DaemonStatus>;
+	readonly getDaemonStatus: (
+		basePath?: string,
+		client?: ReturnType<typeof createDaemonClient>,
+	) => Promise<DaemonStatus>;
 	readonly normalizeAgentPath: (pathValue: string) => string;
 	readonly signetLogo: () => string;
 	readonly detectInstallations?: () => SignetInstallationReport;
-	readonly fetchProtection?: (port: number) => Promise<unknown | null>;
+	readonly fetchProtection?: (client: ReturnType<typeof createDaemonClient>) => Promise<unknown | null>;
+	readonly daemonClient?: ReturnType<typeof createDaemonClient>;
+}
+
+function protectionFailureReason(error: unknown): string {
+	if (error instanceof SignetApiError && (error.status === 401 || error.status === 403)) return "auth";
+	return error instanceof Error ? error.message : String(error);
 }
 
 export async function getStatusReport(basePath: string, deps: StatusDeps): Promise<StatusReport> {
@@ -222,16 +241,57 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 		{ name: "agent.yaml", exists: existing.agentYaml },
 		{ name: "database", exists: existing.memoryDb },
 	];
-	const daemon = await deps.getDaemonStatus();
+	let client: ReturnType<typeof createDaemonClient> | undefined;
+	let daemon: DaemonStatus;
+	let protectionStatus: ProtectionStatus = { state: "not-applicable", reason: "no daemon for this workspace" };
+	try {
+		client = deps.daemonClient ?? createDaemonClient(deps.defaultPort, basePath);
+		daemon = await deps.getDaemonStatus(basePath, client);
+	} catch (error) {
+		const targetFailure =
+			!client ||
+			(error instanceof SignetError && error.code === "local_socket_unavailable") ||
+			(error instanceof SignetApiError && (error.status === 401 || error.status === 403));
+		protectionStatus = {
+			state: "unavailable",
+			reason: targetFailure ? protectionFailureReason(error) : "daemon workspace ownership unavailable",
+		};
+		const health = targetFailure
+			? null
+			: await attemptAsync(async () => client?.fetchDaemonResult("/health", { timeout: 1200 }));
+		daemon = {
+			running: health?.ok === true,
+			error: error instanceof Error ? error.message : String(error),
+			pid: null,
+			uptime: null,
+			version: null,
+			host: null,
+			bindHost: null,
+			networkMode: null,
+			extraction: null,
+			transcripts: null,
+		};
+	}
 	const git = getGitRemoteState(basePath);
 	const snapshot = getSnapshotProtection(basePath);
 	const openclawWorkspaceLinked = hasOpenClawWorkspaceLink(basePath);
 	const openclawRuntime = new OpenClawConnector().getRuntimeState();
-	const workspaceStats =
-		typeof daemon.workspacePath === "string" && deps.normalizeAgentPath(daemon.workspacePath) === basePath
-			? (daemon.workspaceStats ?? null)
-			: null;
-	const protection = deps.fetchProtection ? await deps.fetchProtection(deps.defaultPort) : null;
+	const owned = typeof daemon.workspacePath === "string" && deps.normalizeAgentPath(daemon.workspacePath) === basePath;
+	const workspaceStats = owned ? (daemon.workspaceStats ?? null) : null;
+	let protection: unknown;
+	if (daemon.running && !daemon.workspacePath && !daemon.error) {
+		protectionStatus = daemon.probe?.metadataUnavailable
+			? { state: "unavailable", reason: "daemon workspace ownership unavailable" }
+			: { state: "not-applicable", reason: "daemon too old to report agentsDir" };
+	} else if (daemon.running && owned && client) {
+		try {
+			protection = deps.fetchProtection ? await deps.fetchProtection(client) : null;
+			protectionStatus =
+				protection == null ? { state: "unavailable", reason: "empty protection response" } : { state: "available" };
+		} catch (error) {
+			protectionStatus = { state: "unavailable", reason: protectionFailureReason(error) };
+		}
+	}
 	const report: StatusReport = {
 		basePath,
 		installed,
@@ -256,7 +316,8 @@ export async function getStatusReport(basePath: string, deps: StatusDeps): Promi
 		openclawRuntime,
 		openclawWorkspaceLinked,
 		openclawWorkspaceUnprotected: openclawWorkspaceLinked && git.origin === null && snapshot === null,
-		...(protection ? { protection } : {}),
+		...(protection != null ? { protection } : {}),
+		protectionStatus,
 	};
 
 	if (!existing.memoryDb || workspaceStats !== null) {
@@ -307,6 +368,15 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 	}
 
 	console.log(deps.signetLogo());
+	if (
+		report.daemon.running &&
+		report.daemon.workspacePath &&
+		deps.normalizeAgentPath(report.daemon.workspacePath) === basePath
+	) {
+		console.log(
+			`  Protection: ${report.protectionStatus.state}${report.protectionStatus.state === "available" ? "" : ` (${report.protectionStatus.reason})`}`,
+		);
+	}
 
 	if (!report.installed) {
 		console.log(chalk.yellow("  No Signet installation found."));
@@ -323,6 +393,7 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 			`  ${chalk.green("●")} Daemon ${chalk.green("running")}${chalk.dim(ver)}${readinessDegraded ? chalk.dim(" (live)") : ""}`,
 		);
 		console.log(chalk.dim(`    PID: ${report.daemon.pid ?? "unknown"}`));
+		if (report.daemon.error) console.log(chalk.yellow(`    Status unavailable: ${report.daemon.error}`));
 		console.log(chalk.dim(`    Runtime: ${report.daemon.runtime ?? "unknown"}`));
 		console.log(
 			chalk.dim(`    Uptime: ${report.daemon.uptime === null ? "unknown" : deps.formatUptime(report.daemon.uptime)}`),
@@ -410,6 +481,9 @@ export async function showStatus(options: { path?: string; json?: boolean }, dep
 					: chalk.dim(`    ${summary}`),
 			);
 		}
+	} else if (report.daemon.error) {
+		console.log(chalk.yellow("  Daemon status unavailable"));
+		console.log(chalk.dim(`    ${report.daemon.error}`));
 	} else {
 		const probe = report.daemon.probe;
 		const unresponsive = probe?.status === "listener-unhealthy" || probe?.status === "process-unhealthy";
@@ -727,6 +801,15 @@ export async function showDoctor(
 
 	console.log(deps.signetLogo());
 	console.log(chalk.bold("  Doctor\n"));
+	if (
+		report.daemon.running &&
+		report.daemon.workspacePath &&
+		deps.normalizeAgentPath(report.daemon.workspacePath) === basePath
+	) {
+		console.log(
+			`  Protection: ${report.protectionStatus.state}${report.protectionStatus.state === "available" ? "" : ` (${report.protectionStatus.reason})`}`,
+		);
+	}
 
 	if (findings.length === 0) {
 		console.log(chalk.green("  ✓ Looks healthy"));
@@ -1119,7 +1202,9 @@ function getDoctorFindings(report: StatusReport, installations: SignetInstallati
 		});
 	}
 
-	if (!report.daemon.running) {
+	if (report.daemon.error) {
+		findings.push({ level: "error", message: `Daemon status unavailable: ${report.daemon.error}` });
+	} else if (!report.daemon.running) {
 		addDaemonProbeFindings(report, findings);
 		if (!report.daemon.probe || report.daemon.probe.status === "absent") {
 			findings.push({

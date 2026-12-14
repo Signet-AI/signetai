@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { attemptAsync } from "@signet/core/attempt";
 import { resolveWorkspaceLayout, spawnSyncHidden as spawnSync } from "@signet/core";
 import {
 	existsSync,
@@ -883,13 +884,10 @@ const healthDeps = {
 	extractPathOption,
 	formatUptime,
 	getDaemonStatus,
-	fetchProtection: async (port: number): Promise<unknown | null> => {
-		try {
-			const response = await fetch(`http://127.0.0.1:${port}/api/protection`);
-			return response.ok ? await response.json() : null;
-		} catch {
-			return null;
-		}
+	fetchProtection: async (client: ReturnType<typeof createDaemonClient>): Promise<unknown | null> => {
+		const result = await client.fetchDaemonResult<unknown>("/api/protection");
+		if (!result.ok) throw new Error(result.status === 401 || result.status === 403 ? "auth" : result.reason);
+		return result.data;
 	},
 	normalizeAgentPath,
 	parseIntegerValue,
@@ -899,8 +897,13 @@ const healthDeps = {
 const showTargetStatus = async (options: { path?: string; json?: boolean }): Promise<void> => {
 	const remote = cliTransport();
 	if (remote) return organizationStatus(remote, options.json);
-	const client = createDaemonClient(DEFAULT_PORT, options.path ?? AGENTS_DIR);
-	const mode = await client.fetchDaemonResult<{ mode: string }>("/api/mode");
+	const selected = await attemptAsync(async () => {
+		const client = createDaemonClient(DEFAULT_PORT, options.path ?? AGENTS_DIR);
+		const mode = await client.fetchDaemonResult<{ mode: string }>("/api/mode");
+		return { client, mode };
+	});
+	if (!selected) return showStatus(options, healthDeps);
+	const { client, mode } = selected;
 	if (mode.ok && mode.data.mode === "team") {
 		const health = await client.fetchDaemonResult("/health");
 		if (!health.ok) throw new Error(health.error ?? "Host status unavailable");
@@ -912,7 +915,7 @@ const showTargetStatus = async (options: { path?: string; json?: boolean }): Pro
 	}
 	if (!mode.ok && mode.reason === "http" && (mode.status === 401 || mode.status === 403))
 		throw new Error("Organization host status requires the private socket or a signed-in remote target");
-	return showStatus(options, healthDeps);
+	return showStatus(options, { ...healthDeps, daemonClient: client });
 };
 const setTargetPause = async (paused: boolean, options?: { path?: string; json?: boolean }): Promise<void> => {
 	const remote = cliTransport();

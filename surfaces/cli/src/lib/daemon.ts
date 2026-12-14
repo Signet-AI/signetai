@@ -178,10 +178,11 @@ export function createDaemonClient(
 			};
 		}
 		try {
+			const signal = AbortSignal.timeout(timeout || 5_000);
 			const res = await localFetch(`${cliTarget()?.url ?? url}${path}`, {
 				...fetchOpts,
 				headers: withAuthHeaders(fetchOpts.headers),
-				signal: AbortSignal.timeout(timeout || 5_000),
+				signal,
 			});
 			if (!res.ok) {
 				const response = await readHttpErrorBody(res);
@@ -191,7 +192,7 @@ export function createDaemonClient(
 				const data: T = await res.json();
 				return { ok: true, data };
 			} catch {
-				return { ok: false, reason: "invalid-json", status: res.status };
+				return { ok: false, reason: signal.aborted ? "timeout" : "invalid-json", status: res.status };
 			}
 		} catch (err) {
 			if (err instanceof SignetError) throw err;

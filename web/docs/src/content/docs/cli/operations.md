@@ -29,6 +29,10 @@ Shows:
 
 When the daemon cannot count the queue, counts show as unavailable instead of zero, and are `null` in JSON. A truncated count is a lower bound. Without a daemon, `status` still checks the workspace files and inspects an existing database under the workspace lock. Neither status nor CLI telemetry initializes or migrates the database. If the database cannot be inspected, the memory count stays unavailable (`null` in JSON), `db.inspectionError` describes the failure, and status exits `1`. JSON output contains the diagnostic without a separate stderr warning.
 
+Local workspace status and doctor also report protection as `available`, `unavailable` with a reason, or `not-applicable` when no daemon owns the workspace or an older daemon cannot identify its workspace. Authentication failures report `unavailable (auth)`. JSON adds `protectionStatus` alongside the existing `protection` data, which is present only when the probe succeeds. Both ownership and protection use the same selected daemon, including `--path` configuration and socket transport. Text shows the protection line only for a running daemon confirmed to own this workspace; JSON always includes `protectionStatus`.
+
+A failed or timed-out `/api/status` request does not mean a healthy daemon stopped: status keeps the running state and reports the missing metadata in `daemon.probe`. Protection remains unavailable until workspace ownership can be verified. Unexpected inspection errors appear separately in `daemon.error`, not as protection failures. If the selected daemon still answers `/health`, `daemon.running` remains `true` alongside that error; the error is not a stopped-daemon signal.
+
 ## `signet doctor`
 
 ```bash
