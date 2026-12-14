@@ -6,6 +6,7 @@ import {
 	readFileSync,
 	chmodSync,
 	linkSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -377,43 +378,29 @@ describe("opened file location", () => {
 		}
 	});
 
-	it("does not read a private file when the parent flips back during the location check", async () => {
+	it("does not read a private file when the parent flips back right after open", async () => {
 		const { secrets, parent, path } = privateAndOutside();
 		const outsideOld = join(dir, "outside-old");
-		const toLink = () => {
+		const transitions: string[] = [];
+		const originalOpen = fsPromises.open;
+		const openSpy = spyOn(fsPromises, "open").mockImplementation(async (target, flags, mode) => {
 			renameSync(parent, outsideOld);
 			symlinkSync(secrets, parent);
-		};
-		const toDirectory = () => {
-			rmSync(parent);
-			renameSync(outsideOld, parent);
-		};
-		const originalOpen = fsPromises.open;
-		const originalRealpath = fsPromises.realpath;
-		let opened = false;
-		let flipped = false;
-		const openSpy = spyOn(fsPromises, "open").mockImplementation(async (target, flags, mode) => {
-			toLink();
-			opened = true;
-			return originalOpen(target, flags, mode);
-		});
-		const realpathSpy = spyOn(fsPromises, "realpath").mockImplementation(async (target, options) => {
-			if (!opened || flipped) return originalRealpath(target, options);
-			flipped = true;
-			toDirectory();
-			const resolved = await originalRealpath(target, options);
-			toLink();
-			return resolved;
+			transitions.push("link");
+			try {
+				return await originalOpen(target, flags, mode);
+			} finally {
+				rmSync(parent);
+				renameSync(outsideOld, parent);
+				transitions.push("directory");
+			}
 		});
 		try {
-			const outcome = await readClientTranscriptFile(path, { agentsDir: [agentsDir] }).then(
-				(result) => result.content,
-				(error: unknown) => (error instanceof ClientTranscriptRefusedError ? error.code : String(error)),
-			);
-			expect(outcome).toBe(swappedParentRefusal);
+			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe(swappedParentRefusal);
+			expect(transitions).toEqual(["link", "directory"]);
+			expect(lstatSync(parent).isDirectory()).toBe(true);
 		} finally {
 			openSpy.mockRestore();
-			realpathSpy.mockRestore();
 		}
 	});
 
@@ -582,6 +569,75 @@ describe("short reads of the first line", () => {
 	});
 });
 
+describe("a file that changes while its first line is checked", () => {
+	async function readProto(): Promise<HandleRead> {
+		const probe = await open(file("probe.jsonl", "{}\n"), "r");
+		const proto: HandleRead = Object.getPrototypeOf(probe);
+		await probe.close();
+		return proto;
+	}
+
+	it("does not return a stamp taken before the file grew", async () => {
+		const path = file("growing.jsonl", `${CLAUDE_LINE}\n`);
+		const proto = await readProto();
+		const original = proto.read;
+		let grown = false;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer: Buffer,
+			offset: number,
+			length: number,
+			position: number,
+		) {
+			if (!grown) {
+				grown = true;
+				appendFileSync(path, `${CLAUDE_LINE}\n`);
+			}
+			return original.call(this, buffer, offset, length, position);
+		});
+		try {
+			const outcome = await statClientTranscriptFile(path, { agentsDir: [agentsDir] }).then(
+				() => "accepted",
+				(error: unknown) => (error instanceof ClientTranscriptRefusedError ? error.code : "changed"),
+			);
+			expect(grown).toBe(true);
+			expect(outcome).toBe("changed");
+		} finally {
+			read.mockRestore();
+		}
+	});
+
+	it("reports a short read of the first line as a change, not a malformed file", async () => {
+		const line = JSON.stringify({ type: "user", text: "x".repeat(2 * 1024 * 1024) });
+		const path = file("short.jsonl", `${line}\n`);
+		const proto = await readProto();
+		const original = proto.read;
+		let reads = 0;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer: Buffer,
+			offset: number,
+			length: number,
+			position: number,
+		) {
+			if (++reads > 1) return { bytesRead: 0, buffer };
+			return original.call(this, buffer, offset, length, position);
+		});
+		try {
+			for (const check of [readClientTranscriptFile, statClientTranscriptFile]) {
+				reads = 0;
+				const outcome = await check(path, { agentsDir: [agentsDir] }).then(
+					() => "accepted",
+					(error: unknown) => (error instanceof ClientTranscriptRefusedError ? error.code : "changed"),
+				);
+				expect(outcome).toBe("changed");
+			}
+		} finally {
+			read.mockRestore();
+		}
+	});
+});
+
 describe("paths that cannot be resolved", () => {
 	it("refuses a path with a NUL byte", async () => {
 		const path = `${file("nul.jsonl", `${CLAUDE_LINE}\n`)}\0.jsonl`;
@@ -600,10 +656,18 @@ describe("paths that cannot be resolved", () => {
 		expect(await refusal(readClientTranscriptFile(loop, { agentsDir: [agentsDir] }))).toBe("symlink");
 	});
 
-	it.skipIf(process.platform === "win32")("refuses a file the daemon user cannot read", async () => {
+	it("refuses a file the daemon user cannot read", async () => {
 		const path = file("denied.jsonl", `${CLAUDE_LINE}\n`);
-		chmodSync(path, 0o000);
-		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
+		const original = fsPromises.open;
+		const denied = spyOn(fsPromises, "open").mockImplementation(async (target, flags, mode) => {
+			if (target === path) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+			return original(target, flags, mode);
+		});
+		try {
+			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_regular_file");
+		} finally {
+			denied.mockRestore();
+		}
 	});
 });
 
@@ -780,6 +844,28 @@ describe("transcript first line", () => {
 			expect(readFile).not.toHaveBeenCalled();
 		} finally {
 			readFile.mockRestore();
+		}
+	});
+});
+
+describe("event loop during a very large first line", () => {
+	it("keeps timers running while a 40 MiB first line is validated", async () => {
+		const items = '1,{"k":null},'.repeat(Math.floor((40 * 1024 * 1024) / 13));
+		const path = file("huge.jsonl", `{"a":[${items}0]}\n${CLAUDE_LINE}\n`);
+		let last = performance.now();
+		let widest = 0;
+		const timer = setInterval(() => {
+			const now = performance.now();
+			widest = Math.max(widest, now - last);
+			last = now;
+		}, 1);
+		try {
+			const result = await statClientTranscriptFile(path, { agentsDir: [agentsDir] });
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(result.realPath).toBe(path);
+			expect(widest).toBeLessThan(100);
+		} finally {
+			clearInterval(timer);
 		}
 	});
 });
