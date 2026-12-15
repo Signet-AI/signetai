@@ -1,5 +1,5 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import {
 	chmodSync,
 	mkdirSync,
@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	addDiscordSource,
+	attempt,
 	addImportedSource,
 	addObsidianSource,
 	loadSourcesConfig,
@@ -55,6 +56,9 @@ import { cleanupSourceDeletionTombstones, registerSourcesRoutes } from "./source
 import { setWebDnsLookupForTest, setWebRequestForTest } from "../../sources/providers/web/provider";
 import { setActiveTelemetry, type TelemetryCollector } from "../../telemetry/usage/telemetry";
 import { recordSourceConnected, type SourceIndexTelemetryInput } from "../../telemetry/search/source-lifecycle";
+
+import * as privatePaths from "../../workspace/private-paths";
+import { logger } from "../../runtime/logging/logger";
 
 const originalFetch = globalThis.fetch;
 
@@ -479,16 +483,42 @@ describe("Sources routes", () => {
 		expect(loadSourcesConfig(dir).sources[0]?.id).toBe(body.source.id);
 	});
 
+	for (const provider of ["obsidian", "discord"]) {
+		it(`logs a sanitized cause when the ${provider} workspace check fails`, async () => {
+			const app = makeApp();
+			const check = spyOn(privatePaths, "exposesWorkspacePrivatePath").mockRejectedValue(
+				Object.assign(new Error("private workspace details"), { code: "EACCES" }),
+			);
+			const warn = spyOn(logger, "warn");
+			try {
+				const response = await app.request(`/api/sources/${provider}`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(provider === "obsidian" ? { path: vault } : { desktopCachePath: vault }),
+				});
+				expect(response.status).toBe(400);
+				expect(await response.json()).toEqual({ error: "Folder could not be checked" });
+				expect(warn).toHaveBeenCalledWith("api", "Source folder check failed", {
+					code: "EACCES",
+					route: `/api/sources/${provider}`,
+					provider,
+					agentId: "default",
+				});
+				expect(loadSourcesConfig(dir).sources).toHaveLength(0);
+			} finally {
+				warn.mockRestore();
+				check.mockRestore();
+			}
+		});
+	}
+
 	it("answers a folder under an unreadable parent with a JSON error", async () => {
 		const locked = join(dir, "locked");
 		const hidden = join(locked, "vault");
 		mkdirSync(hidden, { recursive: true });
 		chmodSync(locked, 0o000);
 		try {
-			try {
-				realpathSync(hidden);
-				return;
-			} catch {}
+			if (attempt(() => realpathSync(hidden)) !== undefined) return;
 			const response = await makeApp().request("/api/sources/obsidian", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },

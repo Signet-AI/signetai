@@ -100,13 +100,21 @@ async function privatePathRefusal(
 	path: string,
 	agentsDir: string,
 	options: { readonly skipsHiddenPaths: boolean },
+	context: { readonly provider: "obsidian" | "discord"; readonly agentId: string | null },
 ): Promise<{ readonly reason: string; readonly error: string } | undefined> {
 	try {
 		if (await exposesWorkspacePrivatePath(path, agentsDir, options)) {
 			return { reason: "private workspace path", error: "Folder includes Signet's private workspace data" };
 		}
 		return undefined;
-	} catch {
+	} catch (error) {
+		const code: unknown = error instanceof Error ? Reflect.get(error, "code") : undefined;
+		logger.warn("api", "Source folder check failed", {
+			code: typeof code === "string" && /^E[A-Z0-9_]{1,40}$/.test(code) ? code : "unknown",
+			route: `/api/sources/${context.provider}`,
+			provider: context.provider,
+			agentId: context.agentId,
+		});
 		return { reason: "unresolvable path", error: "Folder could not be checked" };
 	}
 }
@@ -373,7 +381,12 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 
 		const root = body.root ?? body.path ?? "";
 		if (typeof root === "string" && root.trim()) {
-			const refusal = await privatePathRefusal(root, agentsDir, { skipsHiddenPaths: true });
+			const refusal = await privatePathRefusal(
+				root,
+				agentsDir,
+				{ skipsHiddenPaths: true },
+				{ provider: "obsidian", agentId: resolveSourceAgentId(c).agentId || null },
+			);
 			if (refusal) {
 				recordSourceConnectionFailure("obsidian", refusal.reason);
 				return c.json({ error: refusal.error }, 400);
@@ -436,7 +449,12 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 			if (denied) return denied;
 		}
 		if (desktopCachePath !== undefined) {
-			const refusal = await privatePathRefusal(desktopCachePath, agentsDir, { skipsHiddenPaths: false });
+			const refusal = await privatePathRefusal(
+				desktopCachePath,
+				agentsDir,
+				{ skipsHiddenPaths: false },
+				{ provider: "discord", agentId: resolveSourceAgentId(c).agentId || null },
+			);
 			if (refusal) {
 				recordSourceConnectionFailure("discord", refusal.reason);
 				return c.json({ error: refusal.error }, 400);
