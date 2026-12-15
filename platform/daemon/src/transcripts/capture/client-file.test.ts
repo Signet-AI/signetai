@@ -141,6 +141,41 @@ describe("readClientTranscriptFile", () => {
 		expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir], maxBytes: 16 }))).toBe("too_large");
 	});
 
+	for (const phase of ["first-line scan", "bounded read"]) {
+		it(`refuses a file that grows past maxBytes during the ${phase}`, async () => {
+			const content = `${CLAUDE_LINE}\n`;
+			const path = file("growing-limit.jsonl", content);
+			const probe = await open(path, "r");
+			const proto: HandleRead = Object.getPrototypeOf(probe);
+			await probe.close();
+			const original = proto.read;
+			let grown = false;
+			const read = spyOn(proto, "read").mockImplementation(async function (
+				this: FileHandle,
+				buffer,
+				offset,
+				length,
+				position,
+			) {
+				const result = await original.call(this, buffer, offset, length, position);
+				if (!grown && (phase === "first-line scan" || result.bytesRead === 0)) {
+					grown = true;
+					appendFileSync(path, " ");
+				}
+				return result;
+			});
+			try {
+				expect(
+					await refusal(
+						readClientTranscriptFile(path, { agentsDir: [agentsDir], maxBytes: Buffer.byteLength(content) }),
+					),
+				).toBe("too_large");
+			} finally {
+				read.mockRestore();
+			}
+		});
+	}
+
 	it("reads a small file under a large maxBytes", async () => {
 		const content = `${CLAUDE_LINE}\n`;
 		const path = file("small.jsonl", content);
@@ -873,9 +908,11 @@ describe("event loop during a very large first line", () => {
 			last = now;
 		}, 1);
 		try {
-			const result = await statClientTranscriptFile(path, { agentsDir: [agentsDir] });
+			for (const check of [statClientTranscriptFile, readClientTranscriptFile]) {
+				const result = await check(path, { agentsDir: [agentsDir] });
+				expect(result.realPath).toBe(path);
+			}
 			await new Promise((resolve) => setTimeout(resolve, 20));
-			expect(result.realPath).toBe(path);
 			expect(widest).toBeLessThan(100);
 		} finally {
 			clearInterval(timer);

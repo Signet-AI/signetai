@@ -188,6 +188,10 @@ async function openedLocationRefusal(
 	return mapFileErrors(() => walkedPathRefusal(realPath, opened, process.platform, lstat));
 }
 
+function checkSize(sizeBytes: number, maxBytes: number | undefined): void {
+	if (maxBytes !== undefined && sizeBytes > maxBytes) throw new ClientTranscriptRefusedError("too_large");
+}
+
 async function withCheckedFile<T>(
 	path: string,
 	options: ClientTranscriptReadOptions,
@@ -208,9 +212,7 @@ async function withCheckedFile<T>(
 		if (!stats.isFile()) throw new ClientTranscriptRefusedError("not_regular_file");
 		const moved = await openedLocationRefusal(handle, realPath, stats, options.agentsDir);
 		if (moved) throw new ClientTranscriptRefusedError(moved);
-		if (options.maxBytes !== undefined && stats.size > options.maxBytes) {
-			throw new ClientTranscriptRefusedError("too_large");
-		}
+		checkSize(stats.size, options.maxBytes);
 		return await read({ realPath, handle, sizeBytes: stats.size, mtimeMs: stats.mtimeMs, links: stats.nlink });
 	} finally {
 		await handle.close();
@@ -284,7 +286,11 @@ async function scanFirstLine(source: FileHandle | Buffer, sizeBytes: number): Pr
 	if (started && !scan.complete) throw new ClientTranscriptRefusedError("not_transcript");
 }
 
-async function checkFirstLine(handle: FileHandle, stamp: ClientTranscriptStamp): Promise<void> {
+async function checkFirstLine(
+	handle: FileHandle,
+	stamp: ClientTranscriptStamp,
+	maxBytes: number | undefined,
+): Promise<void> {
 	let failure: unknown = null;
 	try {
 		await scanFirstLine(handle, stamp.sizeBytes);
@@ -292,6 +298,7 @@ async function checkFirstLine(handle: FileHandle, stamp: ClientTranscriptStamp):
 		failure = error;
 	}
 	const after = await handle.stat();
+	checkSize(after.size, maxBytes);
 	if (after.size !== stamp.sizeBytes || after.mtimeMs !== stamp.mtimeMs) throw new ClientTranscriptChangedError();
 	if (failure !== null) throw failure;
 }
@@ -301,10 +308,11 @@ export async function readClientTranscriptFile(
 	options: ClientTranscriptReadOptions,
 ): Promise<ClientTranscriptFile> {
 	return withCheckedFile(path, options, async ({ realPath, handle, sizeBytes, mtimeMs, links }) => {
-		await checkFirstLine(handle, { sizeBytes, mtimeMs });
+		await checkFirstLine(handle, { sizeBytes, mtimeMs }, options.maxBytes);
 		const bytes =
 			options.maxBytes === undefined ? await handle.readFile() : await readBounded(handle, sizeBytes, options.maxBytes);
 		const after = await handle.stat();
+		checkSize(after.size, options.maxBytes);
 		await scanFirstLine(bytes, bytes.length);
 		return {
 			realPath,
@@ -324,7 +332,7 @@ export async function statClientTranscriptFile(
 	options: ClientTranscriptReadOptions,
 ): Promise<ClientTranscriptFileInfo> {
 	return withCheckedFile(path, options, async ({ realPath, handle, sizeBytes, mtimeMs, links }) => {
-		await checkFirstLine(handle, { sizeBytes, mtimeMs });
+		await checkFirstLine(handle, { sizeBytes, mtimeMs }, options.maxBytes);
 		return { realPath, sizeBytes, mtimeMs, links };
 	});
 }
