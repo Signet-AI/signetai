@@ -1273,7 +1273,7 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 					  harness, session_id, tool_use_id, cwd, origin, args)
 					 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 					 WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?3 AND archived_at IS NULL)
-					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3 AND lifecycle_token = ?16 AND lifecycle_token <> ''))`,
+					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3 AND lifecycle_token = ?16 AND lifecycle_token <> '' AND source_sha256 IS ?17 AND source_size_bytes IS ?18 AND source_mtime_ms IS ?19))`,
 			)
 			.run(
 				id,
@@ -1292,6 +1292,9 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 				optionalText(record.args),
 				record.captureJob?.id ?? null,
 				record.captureJob?.lifecycleToken ?? null,
+				record.captureJob?.sourceSha256 ?? null,
+				record.captureJob?.sourceSizeBytes ?? null,
+				record.captureJob?.sourceMtimeMs ?? null,
 			).changes;
 		if (report) {
 			const outcome = prepareTypedStatement<{ active: number; duplicate: number }>(

@@ -415,7 +415,13 @@ describe("recordSkillsFromTranscript", () => {
 				await recordSkillsFromTranscript({
 					transcriptPath: oversizedPath,
 					agentsDir: [agentsDir],
-					captureJob: { id: "oversized-job", lifecycleToken: crypto.randomUUID() },
+					captureJob: {
+						id: "oversized-job",
+						lifecycleToken: crypto.randomUUID(),
+						sourceSha256: "sha",
+						sourceSizeBytes: null,
+						sourceMtimeMs: null,
+					},
 					harness: "claude-code",
 					agentId: "default",
 					expectedSessionId: "sess-scan-1",

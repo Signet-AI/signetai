@@ -4354,7 +4354,7 @@
     },
     {
       "path": "transcripts/capture/worker.ts",
-      "line": 1120,
+      "line": 1126,
       "api": "withReadDbAsync",
       "source": "return await dbAccessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4362,7 +4362,7 @@
     },
     {
       "path": "transcripts/capture/worker.ts",
-      "line": 1243,
+      "line": 1249,
       "api": "withReadDbAsync",
       "source": "return await dbAccessor.withReadDbAsync(",
       "category": "hot-path",

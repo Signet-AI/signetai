@@ -66,4 +66,10 @@ export async function reportSkillInvocation(
 	return result > 0 ? "inserted" : "duplicate";
 }
 
-export type CaptureJobRef = { readonly id: string; readonly lifecycleToken: string };
+export type CaptureJobRef = {
+	readonly id: string;
+	readonly lifecycleToken: string;
+	readonly sourceSha256: string | null;
+	readonly sourceSizeBytes: number | null;
+	readonly sourceMtimeMs: number | null;
+};

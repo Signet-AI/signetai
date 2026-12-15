@@ -195,14 +195,63 @@ describe("reportSkillInvocation", () => {
 			use_count: 0,
 		});
 	});
+	it("rejects a replaced snapshot while preserving the job lifecycle", async () => {
+		seedAgent(db, "snapshot-agent");
+		const token = crypto.randomUUID();
+		db.prepare(
+			`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_id, transcript, source_identity, source_sha256, source_size_bytes, source_mtime_ms, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at, lifecycle_token)
+			 VALUES ('snapshot-job', 'snapshot-agent', 'claude-code', 'snapshot-session', '', 'snapshot', 'old', 10, 20, datetime('now'), 'not_requested', 'processing', 1, 5, datetime('now'), datetime('now'), ?)`,
+		).run(token);
+		const record = {
+			skillName: "web-search",
+			agentId: "snapshot-agent",
+			source: "agent" as const,
+			latencyMs: 0,
+			success: true,
+			captureJob: {
+				id: "snapshot-job",
+				lifecycleToken: token,
+				sourceSha256: "old",
+				sourceSizeBytes: 10,
+				sourceMtimeMs: 20,
+			},
+		};
+		expect(await recordSkillInvocations([record])).toBe(1);
+		for (const update of [
+			"source_sha256 = 'new'",
+			"source_sha256 = 'old', source_size_bytes = 11",
+			"source_size_bytes = 10, source_mtime_ms = 21",
+		]) {
+			db.exec(`UPDATE transcript_capture_jobs SET ${update} WHERE id = 'snapshot-job'`);
+			expect(await recordSkillInvocations([record])).toBe(0);
+		}
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations WHERE agent_id = 'snapshot-agent'").get()).toEqual({
+			n: 1,
+		});
+	});
+
 	it("keeps a scan across updates but rejects same-millisecond job recreation", async () => {
 		seedSkill(db, { id: "skill-ws", name: "web-search", agentId: "agent-reborn" });
 		const insertJob = db.prepare(
 			`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at, lifecycle_token)
 			 VALUES ('tcj_same', 'agent-reborn', 'claude-code', 'sess-reborn', 'sess-reborn', '', 'session:sess-reborn', 'sha', ?1, 'not_requested', 'processing', 1, 5, ?1, ?1, ?2)`,
 		);
-		const oldJob = { id: "tcj_same", createdAt: "2026-04-10T10:00:00.000Z", lifecycleToken: crypto.randomUUID() };
-		const newJob = { id: "tcj_same", createdAt: oldJob.createdAt, lifecycleToken: crypto.randomUUID() };
+		const oldJob = {
+			id: "tcj_same",
+			createdAt: "2026-04-10T10:00:00.000Z",
+			lifecycleToken: crypto.randomUUID(),
+			sourceSha256: "sha",
+			sourceSizeBytes: null,
+			sourceMtimeMs: null,
+		};
+		const newJob = {
+			id: "tcj_same",
+			createdAt: oldJob.createdAt,
+			lifecycleToken: crypto.randomUUID(),
+			sourceSha256: "sha",
+			sourceSizeBytes: null,
+			sourceMtimeMs: null,
+		};
 		const record = (toolUseId: string, captureJob: CaptureJobRef): Promise<number> =>
 			recordSkillInvocations([
 				{

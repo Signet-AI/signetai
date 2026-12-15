@@ -617,7 +617,13 @@ async function scanCaptureSkills(
 			agentId: job.agentId,
 			origin: "scan",
 			expectedSessionId: job.sessionKey ?? (job.sessionId.startsWith("session-end:") ? undefined : job.sessionId),
-			captureJob: { id: job.id, lifecycleToken: job.lifecycleToken },
+			captureJob: {
+				id: job.id,
+				lifecycleToken: job.lifecycleToken,
+				sourceSha256: job.sourceSha256,
+				sourceSizeBytes: job.sourceSizeBytes,
+				sourceMtimeMs: job.sourceMtimeMs,
+			},
 			signal,
 			deadlineMs: 30_000,
 		});
