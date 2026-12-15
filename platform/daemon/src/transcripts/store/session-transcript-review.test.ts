@@ -553,8 +553,8 @@ test.each(["scope-alias", "session:scope-alias"])(
 	},
 );
 
-test("deletion cleans every alias harness without artifact indexing and fences replay", async () => {
-	const harnesses = ["codex", "claude-code"];
+test("deletion uses the longest matching harness prefix and preserves other scopes", async () => {
+	const harnesses = ["claude-code", "codex"];
 	const kept = new Map<string, string>();
 	for (const [index, harness] of harnesses.entries()) {
 		const key = index === 0 ? "multi-harness" : "session:multi-harness";
@@ -563,7 +563,7 @@ test("deletion cleans every alias harness without artifact indexing and fences r
 			["review", "unrelated"],
 			["other", key],
 		] as const) {
-			const transcript = `User: ${agentId} ${sessionKey} ${harness}`;
+			const transcript = `User: shared ${agentId}\n${index === 0 ? "" : "Assistant: longer deleted prefix"}`.trim();
 			await upsertSessionTranscriptAsync(sessionKey, transcript, harness, null, agentId, "2020-01-01");
 			await writeCanonicalTranscriptFromSnapshot({
 				basePath: root,
@@ -596,7 +596,7 @@ test("deletion cleans every alias harness without artifact indexing and fences r
 	await getDbAccessor().withWriteTxAsync((db) =>
 		db
 			.prepare(
-				"UPDATE session_transcripts SET content='User: stale projection' WHERE agent_id='review' AND session_key IN ('multi-harness','session:multi-harness')",
+				"UPDATE session_transcripts SET content='User: shared review' WHERE agent_id='review' AND session_key IN ('multi-harness','session:multi-harness')",
 			)
 			.run(),
 	);
@@ -619,7 +619,7 @@ test("deletion cleans every alias harness without artifact indexing and fences r
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: "multi-harness", action: "start" });
 	for (const [index, harness] of harnesses.entries()) {
 		const key = index === 0 ? "multi-harness" : "session:multi-harness";
-		const transcript = `User: review ${key} ${harness}\nAssistant: fresh ${harness}`;
+		const transcript = `User: shared review\n${index === 0 ? "" : "Assistant: longer deleted prefix\n"}Assistant: fresh ${harness}`;
 		expect(
 			await writeCanonicalTranscriptFromSnapshot({
 				basePath: root,

@@ -124,17 +124,17 @@ export function filterTranscriptMessagesInDb<T extends EvidenceTurn>(
 	).all(input.agentId, normalizeSessionKey(key));
 	let offset = 0;
 	for (const generation of new Set(prefixes.map((prefix) => prefix.generation))) {
+		let longest = 0;
 		for (const prefix of prefixes.filter((prefix) => prefix.generation === generation)) {
 			const count = Math.min(turns.length - offset, prefix.record_count);
 			const receipt = prepareTypedStatement<{ record_hash: string }>(
 				db,
 				"SELECT record_hash FROM session_transcript_deleted_positions WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = ? AND position = ?",
 			).get(input.agentId, normalizeSessionKey(key), generation, prefix.origin, count);
-			if (receipt && transcriptPrefix(turns.slice(offset, offset + count)) === receipt.record_hash) {
-				offset += count;
-				break;
-			}
+			if (receipt && transcriptPrefix(turns.slice(offset, offset + count)) === receipt.record_hash)
+				longest = Math.max(longest, count);
 		}
+		offset += longest;
 	}
 	const watermark = Date.parse(row.watermark);
 	return turns.filter((turn, index) => (turn.timestamp === undefined ? index >= offset : turn.timestamp > watermark));
