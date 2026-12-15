@@ -118,6 +118,34 @@ describe("reportSkillInvocation", () => {
 		expect(metaAfter?.use_count).toBe(2);
 	});
 
+	it.each(["sess-alias", "session:sess-alias"])(
+		"deduplicates existing %s rows across report and scan identities",
+		async (legacySession) => {
+			seedSkill(db, { id: "alias-skill", name: "web-search", agentId: "alias-agent" });
+			const record = {
+				skillName: "web-search",
+				agentId: "alias-agent",
+				source: "agent" as const,
+				latencyMs: 0,
+				success: true,
+				harness: "claude-code",
+				sessionId: "session:sess-alias",
+				toolUseId: "alias-tool",
+			};
+			expect(await reportSkillInvocation(record)).toBe("inserted");
+			db.prepare("UPDATE skill_invocations SET session_id = ? WHERE agent_id = 'alias-agent'").run(legacySession);
+			expect(await recordSkillInvocations([{ ...record, sessionId: "sess-alias", origin: "scan" }])).toBe(0);
+			expect(await reportSkillInvocation({ ...record, sessionId: "sess-alias" })).toBe("duplicate");
+			expect(await reportSkillInvocation(record)).toBe("duplicate");
+			expect(db.prepare("SELECT use_count FROM skill_meta WHERE agent_id = 'alias-agent'").get()).toEqual({
+				use_count: 1,
+			});
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations WHERE agent_id = 'alias-agent'").get()).toEqual({
+				n: 1,
+			});
+		},
+	);
+
 	it("deduplicates harness invocations per agent", async () => {
 		const base = {
 			skillName: "web-search",

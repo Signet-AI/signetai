@@ -1263,6 +1263,8 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 			continue;
 		const skill = normalizeSkillName(record.skillName);
 		if (skill.length === 0 || record.agentId.trim().length === 0) continue;
+		const session = optionalText(record.sessionId);
+		const sessionId = session === null ? null : normalizeSessionKey(session);
 		const now = optionalText(record.createdAt) ?? new Date().toISOString();
 		const id = randomUUID();
 		const latency = Number.isFinite(record.latencyMs) && record.latencyMs >= 0 ? Math.round(record.latencyMs) : 0;
@@ -1273,7 +1275,8 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 					  harness, session_id, tool_use_id, cwd, origin, args)
 					 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 					 WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?3 AND archived_at IS NULL)
-					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3 AND lifecycle_token = ?16 AND lifecycle_token <> '' AND source_sha256 IS ?17 AND source_size_bytes IS ?18 AND source_mtime_ms IS ?19))`,
+					   AND (?15 IS NULL OR EXISTS (SELECT 1 FROM transcript_capture_jobs WHERE id = ?15 AND agent_id = ?3 AND lifecycle_token = ?16 AND lifecycle_token <> '' AND source_sha256 IS ?17 AND source_size_bytes IS ?18 AND source_mtime_ms IS ?19))
+					   AND NOT EXISTS (SELECT 1 FROM skill_invocations WHERE agent_id = ?3 AND harness = ?9 AND session_id IN (?10, 'session:' || ?10) AND tool_use_id = ?11)`,
 			)
 			.run(
 				id,
@@ -1285,7 +1288,7 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 				record.errorText ?? null,
 				now,
 				optionalText(record.harness),
-				optionalText(record.sessionId),
+				sessionId,
 				optionalText(record.toolUseId),
 				optionalText(record.cwd),
 				optionalText(record.origin),
@@ -1299,13 +1302,8 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 		if (report) {
 			const outcome = prepareTypedStatement<{ active: number; duplicate: number }>(
 				db,
-				"SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1 AND archived_at IS NULL) AS active, EXISTS(SELECT 1 FROM skill_invocations WHERE agent_id = ?1 AND harness = ?2 AND session_id = ?3 AND tool_use_id = ?4) AS duplicate",
-			).get(
-				record.agentId,
-				optionalText(record.harness),
-				optionalText(record.sessionId),
-				optionalText(record.toolUseId),
-			);
+				"SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1 AND archived_at IS NULL) AS active, EXISTS(SELECT 1 FROM skill_invocations WHERE agent_id = ?1 AND harness = ?2 AND session_id IN (?3, 'session:' || ?3) AND tool_use_id = ?4) AS duplicate",
+			).get(record.agentId, optionalText(record.harness), sessionId, optionalText(record.toolUseId));
 			if (outcome?.active !== 1) return -1;
 			if (changed === 0 && outcome?.duplicate !== 1) throw new Error("Skill invocation was not stored");
 		}
