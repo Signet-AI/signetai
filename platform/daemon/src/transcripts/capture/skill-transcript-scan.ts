@@ -20,6 +20,7 @@ interface SkillScanTarget {
 	readonly captureJob?: CaptureJobRef;
 	readonly signal?: AbortSignal;
 	readonly deadlineMs?: number;
+	readonly startedAt?: string;
 }
 
 interface TranscriptFileTarget {
@@ -29,18 +30,19 @@ interface TranscriptFileTarget {
 
 type BackgroundScan = Pick<SkillScanTarget, "harness" | "agentId" | "expectedSessionId" | "signal"> &
 	TranscriptFileTarget;
-const backgroundScans = new Map<string, { args: BackgroundScan; pending: boolean }>();
+const backgroundScans = new Map<string, { args: BackgroundScan & { readonly startedAt: string }; pending: boolean }>();
 
 export function scheduleTranscriptSkillScan(args: BackgroundScan): void {
 	if (args.signal?.aborted) return;
 	const key = JSON.stringify([args.agentId, args.expectedSessionId ?? null, args.transcriptPath]);
+	const target = { ...args, startedAt: new Date().toISOString() };
 	const running = backgroundScans.get(key);
 	if (running) {
-		running.args = args;
+		running.args = target;
 		running.pending = true;
 		return;
 	}
-	const state = { args, pending: true };
+	const state = { args: target, pending: true };
 	backgroundScans.set(key, state);
 	setImmediate(() => {
 		void attemptAsync(async () => {
@@ -109,7 +111,7 @@ async function recordScan(
 	path: string,
 	run: (signal: AbortSignal) => Promise<TranscriptSkillScan>,
 ): Promise<void> {
-	const startedAt = new Date().toISOString();
+	const startedAt = args.startedAt ?? new Date().toISOString();
 	const deadline = performance.now() + (args.deadlineMs ?? 30_000);
 	const timeout = new AbortController();
 	const timer = setTimeout(

@@ -172,6 +172,56 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
+	it("fences a pending refresh at scheduling before deletion and reopening", async () => {
+		writeFileSync(fixturePath, FIXTURE_JSONL.replaceAll(/"timestamp":"[^"]+",/g, ""));
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op === "skills") {
+					calls++;
+					entered.resolve();
+					await release.promise;
+				}
+				return compute(request, signal);
+			},
+		);
+		const args = {
+			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
+			harness: "claude-code",
+			agentId: "default",
+			expectedSessionId: "sess-scan-1",
+		};
+		try {
+			scheduleTranscriptSkillScan(args);
+			await entered.promise;
+			scheduleTranscriptSkillScan(args);
+			await Bun.sleep(10);
+			const at = new Date().toISOString();
+			db.prepare(
+				"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark,blocked,ended,opened_at,phase) VALUES ('default','sess-scan-1',2,?,0,0,?,'complete')",
+			).run(at, at);
+			release.resolve();
+			await Bun.sleep(500);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+			expect(calls).toBe(1);
+			await Bun.sleep(5);
+			scheduleTranscriptSkillScan(args);
+			await Bun.sleep(500);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
+		} finally {
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+		}
+	});
+
 	it("aborts a background scan and its pending refresh on shutdown", async () => {
 		const entered = Promise.withResolvers<void>();
 		const cancelled = Promise.withResolvers<void>();
