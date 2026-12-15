@@ -1044,9 +1044,12 @@ The upload head and remaining upload bindings are removed in the transaction
 that deletes the session transcript rows. `x` and `session:x` name the same
 session: the delete route normalizes both to `x`. Deletion removes capture jobs,
 artifacts, summaries, memories, cold evidence, uploads, and canonical transcript
-records stored under either form. Both stored forms must belong to the same
-project and fall within the caller's resolved scope; otherwise deletion returns
-`not_found` without changing either row. Other sessions and agents are preserved.
+records stored under either form. Non-null projects on the stored forms must
+agree; a null-project row can be deleted with a project-scoped alias when no
+explicit project restriction applies. Every row must satisfy any explicit
+project restriction and fall within the caller's resolved scope; otherwise
+deletion returns `not_found` without changing either row. Other sessions and
+agents are preserved.
 Chunk bytes are purged in bounded batches. A daemon restart preserves cleanup
 progress; cleanup continues when the caller retries the same `DELETE` with its
 `generation`, as described below. Disconnecting
