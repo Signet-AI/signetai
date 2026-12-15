@@ -381,10 +381,14 @@ existing scan path; the resolved agent never changes. The scan uses bounded
 DB-owner batches, a 30-second deadline, and the session deletion fence. Scans
 coalesce by agent, session, and transcript path: at most one runs, with one
 pending refresh for
-requests received while it runs. Daemon shutdown aborts running work and drops
-pending refreshes.
+requests received while it runs. Across all keys, one background scan runs and
+at most 32 keys are admitted, including the active key. Excess keys are rejected
+with a capacity warning; hooks still return normally. Pending refreshes keep
+their request time for the deletion fence. Daemon shutdown aborts running work
+and drops pending refreshes.
 Failures log a warning with the agent, session, and reason, without retrying;
-later hooks and the final capture job rescan idempotently. Queued final captures
+later hooks and final captures backed by a local file or staged upload rescan
+idempotently. Inline-only final captures do not scan skills. Queued final captures
 keep their durable job retries. A capturing boundary still ends the session
 and removes presence if ordinary enqueue failure returns `queued: false`; that
 response reports failed capture admission, not a non-ending boundary. A readable
@@ -729,7 +733,11 @@ successful write or an already recorded invocation returns `200` with
 A missing or archived agent returns `409` with code `AGENT_UNAVAILABLE`,
 without recording usage. Start or register the agent before retrying; this route
 does not register or reactivate it. A real database failure returns `500`, so
-callers can retry. `origin: "scan"`
+callers can retry. Retries are deduplicated by agent, harness, session identity,
+and `toolUseId` only when both session identity and `toolUseId` are present.
+`S` and `session:S` are the same session, including previously recorded rows.
+Omitting either identifier records another invocation and increments usage on
+each retry. `origin: "scan"`
 is reserved for transcript-derived rows and returns `400` for this route.
 
 ### POST /api/hooks/pre-compaction
