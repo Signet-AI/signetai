@@ -389,8 +389,8 @@ than `clear`, such as `session_shutdown`.
 `transcriptPath` is an absolute path to a regular `.jsonl` file whose first
 non-empty line is a JSON object that ends within the first 50 MiB (leading
 blank lines may only contain spaces, tabs, and carriage returns). A file that
-is empty or holds only blank lines is accepted, and a first line that ends at
-the end of the file without a newline is accepted when it is a complete JSON
+is empty or holds only blank lines is accepted up to 50 MiB. A first line that
+ends at the end of the file without a newline is accepted when it is a complete JSON
 object. The file must lie outside the
 Signet workspace and every workspace layout directory, including data, cache,
 files, imports, skills, secrets, runtime, and transcript directories moved
@@ -405,8 +405,10 @@ a permission or I/O failure on a workspace directory or a file that changes
 while it is checked, is not a refusal: the
 daemon queues nothing, logs the failure, and answers with `queued: false`. Only
 a file that is missing or permanently refused falls back to the stored
-transcript for the session. Session-end capture sets no overall file size
-limit. The skill-invocation scan skips files larger than 50 MiB.
+transcript for the session. Session-end capture limits client transcript files
+to 50 MiB, checked both before enqueue and when the worker reads the file. A
+file that grows beyond the limit after enqueue also falls back to the stored
+transcript. The skill-invocation scan skips files larger than 50 MiB.
 
 The daemon checks `transcriptPath` when it accepts the request. If the file is
 missing or permanently refused and the request has a `sessionKey` or

@@ -9,7 +9,11 @@ import type {
 	TranscriptSkillScan,
 	TranscriptSourceRead,
 } from "./compute";
-import { ClientTranscriptRefusedError, readClientTranscriptFile } from "../capture/client-file";
+import {
+	CLIENT_TRANSCRIPT_MAX_BYTES,
+	ClientTranscriptRefusedError,
+	readClientTranscriptFile,
+} from "../capture/client-file";
 import { normalizeSessionTranscript } from "../store/normalization";
 import { canonicalSessionText, inferTranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
 
@@ -32,7 +36,7 @@ async function readTranscriptSource(
 	agentsDir: readonly string[],
 	harness: string,
 ): Promise<TranscriptSourceRead> {
-	const file = await readClientTranscriptFile(path, { agentsDir });
+	const file = await readClientTranscriptFile(path, { agentsDir, maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES });
 	if (file.changed) throw new Error(`transcript source changed while reading: ${file.realPath}`);
 	return {
 		...normalizeTranscript(harness, file.content),

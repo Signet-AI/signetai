@@ -29,7 +29,12 @@ import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressu
 import { getStoredSessionTranscriptInfoAsync } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
 import type { TranscriptSourceRead } from "../content/compute";
-import { ClientTranscriptRefusedError, isPermanentTranscriptRefusal, statClientTranscriptFile } from "./client-file";
+import {
+	CLIENT_TRANSCRIPT_MAX_BYTES,
+	ClientTranscriptRefusedError,
+	isPermanentTranscriptRefusal,
+	statClientTranscriptFile,
+} from "./client-file";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import { pruneTranscriptAudit } from "../store/audit";
 import { TranscriptCapturePendingError, captureTranscriptOwned } from "../store/lifecycle";
@@ -231,7 +236,10 @@ function fallsBackToStoredTranscript(error: unknown): boolean {
 }
 
 async function statSource(path: string, workspaceRoots: readonly string[]): Promise<SourceMetadata> {
-	const file = await statClientTranscriptFile(path, { agentsDir: workspaceRoots });
+	const file = await statClientTranscriptFile(path, {
+		agentsDir: workspaceRoots,
+		maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
+	});
 	return { path: file.realPath, sizeBytes: file.sizeBytes, mtimeMs: file.mtimeMs };
 }
 
@@ -457,6 +465,7 @@ async function currentJobMatches(dbAccessor: DbAccessor, job: TranscriptCaptureJ
 async function sessionTranscript(
 	dbAccessor: DbAccessor,
 	job: TranscriptCaptureJobRow,
+	includeContent = job.transcriptPath === null,
 ): Promise<{ readonly content: string; readonly completed: boolean }> {
 	if (!job.sessionKey) return { content: "", completed: false };
 	const stored = await getStoredSessionTranscriptInfoAsync(
@@ -464,7 +473,7 @@ async function sessionTranscript(
 		job.agentId,
 		dbAccessor,
 		undefined,
-		job.transcriptPath === null,
+		includeContent,
 	);
 	return {
 		content: stored?.content ?? "",
@@ -479,7 +488,7 @@ async function readCapturedSource(
 	path: string,
 	workspaceRoots: WorkspaceRoots,
 	signal?: AbortSignal,
-): Promise<TranscriptSourceRead> {
+): Promise<TranscriptSourceRead | null> {
 	const source = await computeContent(
 		{
 			op: "source",
@@ -489,7 +498,16 @@ async function readCapturedSource(
 			expectedBytes: job.sourceSizeBytes,
 		},
 		signal,
-	);
+	).catch((error: unknown) => {
+		if (!(error instanceof ClientTranscriptRefusedError) || error.code !== "too_large" || !job.sessionKey) throw error;
+		logger.warn("transcripts", "Transcript file exceeds size limit; using stored transcript", {
+			agentId: job.agentId,
+			sessionKey: job.sessionKey,
+			code: error.code,
+		});
+		return null;
+	});
+	if (source === null) return null;
 	if (source.links > 1) {
 		logger.warn("transcripts", "Transcript file has more than one link", {
 			path: source.fingerprint.path,
@@ -505,7 +523,7 @@ async function resolveJobTranscript(
 	workspaceRoots: WorkspaceRoots,
 	signal?: AbortSignal,
 ): Promise<ResolvedTranscript> {
-	const stored = await sessionTranscript(dbAccessor, job);
+	let stored = await sessionTranscript(dbAccessor, job);
 	if (job.transcriptPath) {
 		const upload = job.transcriptPath.startsWith("signet-upload:")
 			? await readHookUploadTranscript(job.agentId, job.id, job.transcriptPath.slice("signet-upload:".length))
@@ -522,23 +540,26 @@ async function resolveJobTranscript(
 					},
 				}
 			: await readCapturedSource(job, job.transcriptPath, workspaceRoots, signal);
-		if (
-			(job.sourceSha256 !== null && source.fingerprint.sha256 !== job.sourceSha256) ||
-			(job.sourceSizeBytes !== null && source.fingerprint.sizeBytes !== job.sourceSizeBytes) ||
-			(job.sourceMtimeMs !== null && source.fingerprint.mtimeMs !== job.sourceMtimeMs)
-		) {
-			throw new Error(`transcript source metadata changed before processing: ${source.fingerprint.path}`);
+		if (source) {
+			if (
+				(job.sourceSha256 !== null && source.fingerprint.sha256 !== job.sourceSha256) ||
+				(job.sourceSizeBytes !== null && source.fingerprint.sizeBytes !== job.sourceSizeBytes) ||
+				(job.sourceMtimeMs !== null && source.fingerprint.mtimeMs !== job.sourceMtimeMs)
+			) {
+				throw new Error(`transcript source metadata changed before processing: ${source.fingerprint.path}`);
+			}
+			return {
+				raw: source.raw,
+				snapshot: source.snapshot,
+				empty: source.empty,
+				sourceFormat: source.sourceFormat,
+				sourceSha256: source.fingerprint.sha256,
+				sourceSizeBytes: source.fingerprint.sizeBytes,
+				sourceMtimeMs: source.fingerprint.mtimeMs,
+				sessionCompleted: stored.completed || upload?.everFinalized === true,
+			};
 		}
-		return {
-			raw: source.raw,
-			snapshot: source.snapshot,
-			empty: source.empty,
-			sourceFormat: source.sourceFormat,
-			sourceSha256: source.fingerprint.sha256,
-			sourceSizeBytes: source.fingerprint.sizeBytes,
-			sourceMtimeMs: source.fingerprint.mtimeMs,
-			sessionCompleted: stored.completed || upload?.everFinalized === true,
-		};
+		stored = await sessionTranscript(dbAccessor, job, true);
 	}
 	const raw = stored.content || job.rawTranscript || job.transcript;
 	const normalized = await computeContent(
@@ -600,13 +621,13 @@ async function writeCaptureAudit(
 			basePath,
 			agentId: job.agentId,
 			sourceIdentity: job.sourceIdentity ?? `legacy:${job.id}`,
-			sourcePath: job.transcriptPath,
+			sourcePath: resolved.sourceSizeBytes === null ? null : job.transcriptPath,
 			sourceSha256: resolved.sourceSha256,
 			sourceSizeBytes: resolved.sourceSizeBytes,
 			sourceFormat: resolved.sourceFormat,
 			sessionId: job.sessionId,
 			sessionKey: job.sessionKey,
-			preview: job.transcriptPath ? undefined : resolved.raw,
+			preview: resolved.sourceSizeBytes === null ? resolved.raw : undefined,
 			capturedAt: job.capturedAt,
 		},
 	});
@@ -663,7 +684,7 @@ async function processTranscriptCaptureJob(
 		});
 		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
 	}
-	const sourceBacked = Boolean(job.transcriptPath);
+	const sourceBacked = job.transcriptPath !== null && resolved.sourceSizeBytes !== null;
 	const uploadedSnapshot = job.transcriptPath?.startsWith("signet-upload:") ?? false;
 	const written = await writeCanonicalTranscriptFromSnapshot({
 		basePath,
@@ -677,7 +698,7 @@ async function processTranscriptCaptureJob(
 		prepared: { snapshot: resolved.snapshot, sourceFormat: resolved.sourceFormat },
 		signal,
 		capturedAt: job.capturedAt,
-		transcriptPath: job.transcriptPath ?? undefined,
+		transcriptPath: sourceBacked ? (job.transcriptPath ?? undefined) : undefined,
 		preserveExistingSession: resolved.sessionCompleted || job.previouslyCompleted,
 		replaceSourceSnapshot: uploadedSnapshot,
 		projection: isNoiseSession({
