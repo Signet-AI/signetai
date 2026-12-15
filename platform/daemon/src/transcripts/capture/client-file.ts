@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { type FileHandle, lstat, open, readlink, realpath } from "node:fs/promises";
 import { extname, isAbsolute, posix, win32 } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { attemptAsync } from "@signet/core";
 import { isWorkspacePath } from "../../workspace/private-paths";
 import { JsonObjectScan } from "./json-object-scan";
@@ -251,14 +252,18 @@ class ClientTranscriptChangedError extends Error {
 	}
 }
 
-async function scanFirstLine(handle: FileHandle, sizeBytes: number): Promise<void> {
+async function scanFirstLine(source: FileHandle | Buffer, sizeBytes: number): Promise<void> {
 	const limit = Math.min(sizeBytes, CLIENT_TRANSCRIPT_MAX_BYTES);
 	const scan = new JsonObjectScan();
 	const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(FIRST_LINE_CHUNK_BYTES, limit)));
 	let total = 0;
 	let started = false;
 	while (total < limit) {
-		const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, limit - total), total);
+		const length = Math.min(buffer.length, limit - total);
+		if (Buffer.isBuffer(source)) await setImmediate();
+		const bytesRead = Buffer.isBuffer(source)
+			? source.copy(buffer, 0, total, total + length)
+			: (await source.read(buffer, 0, length, total)).bytesRead;
 		if (bytesRead === 0) break;
 		total += bytesRead;
 		let chunk = buffer.subarray(0, bytesRead);
@@ -300,6 +305,7 @@ export async function readClientTranscriptFile(
 		const bytes =
 			options.maxBytes === undefined ? await handle.readFile() : await readBounded(handle, sizeBytes, options.maxBytes);
 		const after = await handle.stat();
+		await scanFirstLine(bytes, bytes.length);
 		return {
 			realPath,
 			bytes,

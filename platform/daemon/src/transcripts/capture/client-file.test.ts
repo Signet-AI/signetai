@@ -280,6 +280,19 @@ describe("readClientTranscriptFile", () => {
 		}
 	});
 
+	it("refuses invalid first-line bytes returned after the initial scan", async () => {
+		const path = file("rewritten.jsonl", `${CLAUDE_LINE}\n`);
+		const probe = await open(path, "r");
+		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		await probe.close();
+		const readFile = spyOn(proto, "readFile").mockResolvedValue(Buffer.from(`${"x".repeat(CLAUDE_LINE.length)}\n`));
+		try {
+			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_transcript");
+		} finally {
+			readFile.mockRestore();
+		}
+	});
+
 	it("reports no change for a file that stays the same", async () => {
 		const path = file("same.jsonl", `${CLAUDE_LINE}\n`);
 		expect((await readClientTranscriptFile(path, { agentsDir: [agentsDir] })).changed).toBe(false);
