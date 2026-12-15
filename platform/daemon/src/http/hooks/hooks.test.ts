@@ -4636,13 +4636,17 @@ describe("error handling", () => {
 		expect(result.identity.name).toBe("Agent");
 	});
 
-	test.serial("handles corrupt memory database gracefully", async () => {
-		ensureDir(join(TEST_DIR, "memory"));
-		writeFileSync(join(TEST_DIR, "memory", "memories.db"), "not a sqlite database");
+	test.serial(
+		"handles corrupt memory database gracefully",
+		async () => {
+			ensureDir(join(TEST_DIR, "memory"));
+			writeFileSync(join(TEST_DIR, "memory", "memories.db"), "not a sqlite database");
 
-		const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "test" });
-		expect(result.memories).toEqual([]);
-	}, 30_000);
+			const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "test" });
+			expect(result.memories).toEqual([]);
+		},
+		30_000,
+	);
 
 	test.serial("handles missing MEMORY.md gracefully", async () => {
 		const result = await handleSessionStart({ author: { userId: null, credential: "local" }, harness: "test" });
