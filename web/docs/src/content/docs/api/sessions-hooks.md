@@ -118,7 +118,6 @@ context epoch. Prompts without an entity hit get no memory context.
   "userPrompt": "How do I set up dark mode?",
   "lastAssistantMessage": "Earlier we discussed using CSS variables for theme tokens.",
   "sessionKey": "session-uuid",
-  "transcriptPath": "/home/user/.claude/projects/repo/session.jsonl",
   "runtimePath": "plugin"
 }
 ```
@@ -484,6 +483,11 @@ perform this transfer automatically for remote transcript-file capture.
 }
 ```
 
+`boundary` defaults to `"final"`, as in this session-end example. For a
+mid-session upload, set `"boundary": "turn"` and deliver its `transcriptUpload`
+reference through `POST /api/hooks/pre-compaction` or
+`POST /api/hooks/session-checkpoint-extract`, not `POST /api/hooks/session-end`.
+
 `totalBytes` is the exact file length, from 1 byte through 256 MiB; larger declarations return `413`. `sha256`
 is the SHA-256 digest of the complete original bytes. The resolved agent and
 connector's harness binding must match. Creation runs the same session-control
@@ -532,7 +536,7 @@ original principal and credential. Read this offset after a connection loss or
 client restart; never assume that a lost acknowledgement means a lost write.
 Missing, expired, or other-principal uploads return the same `404` response.
 
-Once every byte is uploaded, call `POST /api/hooks/session-end` with the same
+Once every byte of a `"final"` upload is uploaded, call `POST /api/hooks/session-end` with the same
 harness, session, and agent, plus `transcriptUpload: {"uploadId": "<upload UUID>"}`.
 The daemon verifies the whole-file digest and uses normal session-end speaker,
 compartment, and transcript-admission policy. Capture admission, consumption,
@@ -724,7 +728,10 @@ UTF-8 bytes. At most 4 MiB stays inline. Larger transcripts use the existing
 and `sessionKey`. The upload uses `boundary: "turn"`; it does not end the session.
 Do not combine a reference with `transcript` or either transcript path spelling.
 
-The daemon validates the upload's credential, agent, harness, and session,
+For a bypassed session, the hook returns `200` with
+`{ "instructions": "", "bypassed": true }` before capture admission, without
+`transcriptCaptureJobId`; this successful no-op does not admit the upload.
+Otherwise, the daemon validates the upload's credential, agent, harness, and session,
 then admits the full bytes to the same durable capture worker as session-end.
 The response adds `transcriptCaptureJobId` after durable admission. It means
 accepted for capture, not that indexing has completed. Poll
@@ -733,7 +740,11 @@ accepted for capture, not that indexing has completed. Poll
 Upload failures fail the hook visibly rather than replacing its evidence with
 an older stored transcript. The Node SDK logs the route, agent, session, and byte
 size when delivery fails. The Node SDK retains session-end, checkpoint, and
-pre-compaction deliveries in its durable outbox for retry. The Hermes Python
+pre-compaction deliveries in its durable outbox for retry. Automatic retry is
+bounded: most non-retryable `4xx` responses remove the delivery; `401`, `408`,
+and `429` remain retryable. Selected scope-denial `403` responses quarantine
+it instead. Entries are quarantined after 20 attempts or once seven days old,
+so they no longer retry automatically. The Hermes Python
 connector retains session-end and checkpoint deliveries; its checkpoints use
 the same UTF-8 byte cap and turn-upload reference. Other HTTP clients must
 implement their own retry storage.
