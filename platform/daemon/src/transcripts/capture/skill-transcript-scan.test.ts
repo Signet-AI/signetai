@@ -172,6 +172,62 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
+	it("bounds distinct background keys and warns on rejected refreshes", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const stop = new AbortController();
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op === "skills") {
+					calls++;
+					entered.resolve();
+					await release.promise;
+					signal?.throwIfAborted();
+				}
+				return compute(request, signal);
+			},
+		);
+		const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
+		const args = {
+			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
+			harness: "claude-code",
+			agentId: "default",
+			signal: stop.signal,
+		};
+		try {
+			for (let i = 0; i < 80; i++) scheduleTranscriptSkillScan({ ...args, expectedSessionId: `burst-${i}` });
+			await entered.promise;
+			await Bun.sleep(100);
+			expect(calls).toBe(1);
+			expect(warn.mock.calls.filter((call) => call[1] === "Background transcript skill scan rejected")).toHaveLength(
+				48,
+			);
+			scheduleTranscriptSkillScan({ ...args, expectedSessionId: "burst-0" });
+			expect(warn.mock.calls.filter((call) => call[1] === "Background transcript skill scan rejected")).toHaveLength(
+				48,
+			);
+			stop.abort();
+			release.resolve();
+			await Bun.sleep(300);
+			scheduleTranscriptSkillScan({ ...args, signal: undefined, expectedSessionId: "sess-scan-1" });
+			await Bun.sleep(500);
+			expect(calls).toBe(2);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
+		} finally {
+			stop.abort();
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+			warn.mockRestore();
+		}
+	});
+
 	it("fences a pending refresh at scheduling before deletion and reopening", async () => {
 		writeFileSync(fixturePath, FIXTURE_JSONL.replaceAll(/"timestamp":"[^"]+",/g, ""));
 		const entered = Promise.withResolvers<void>();

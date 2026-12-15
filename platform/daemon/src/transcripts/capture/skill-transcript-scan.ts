@@ -30,7 +30,41 @@ interface TranscriptFileTarget {
 
 type BackgroundScan = Pick<SkillScanTarget, "harness" | "agentId" | "expectedSessionId" | "signal"> &
 	TranscriptFileTarget;
+const BACKGROUND_SCAN_LIMIT = 32;
 const backgroundScans = new Map<string, { args: BackgroundScan & { readonly startedAt: string }; pending: boolean }>();
+const backgroundQueue: string[] = [];
+let backgroundActive: string | null = null;
+
+function startBackgroundScan(): void {
+	if (backgroundActive !== null) return;
+	const key = backgroundQueue.shift();
+	if (key === undefined) return;
+	const state = backgroundScans.get(key);
+	if (!state) return;
+	backgroundActive = key;
+	state.pending = false;
+	const target = state.args;
+	setImmediate(() => {
+		void attemptAsync(async () => {
+			try {
+				if (!target.signal?.aborted) await recordSkillsFromTranscript({ ...target, deadlineMs: 30_000 });
+			} catch (error) {
+				logger.warn("skills", "Background transcript skill scan failed", {
+					agentId: target.agentId,
+					sessionKey: target.expectedSessionId,
+					reason: error instanceof Error ? error.message : String(error),
+				});
+				throw error;
+			} finally {
+				const refresh = state.pending && !state.args.signal?.aborted;
+				if (refresh) backgroundQueue.push(key);
+				if (!refresh) backgroundScans.delete(key);
+				backgroundActive = null;
+				startBackgroundScan();
+			}
+		});
+	});
+}
 
 export function scheduleTranscriptSkillScan(args: BackgroundScan): void {
 	if (args.signal?.aborted) return;
@@ -39,35 +73,21 @@ export function scheduleTranscriptSkillScan(args: BackgroundScan): void {
 	const running = backgroundScans.get(key);
 	if (running) {
 		running.args = target;
-		running.pending = true;
+		running.pending = backgroundActive === key;
 		return;
 	}
-	const state = { args: target, pending: true };
-	backgroundScans.set(key, state);
-	setImmediate(() => {
-		void attemptAsync(async () => {
-			try {
-				while (state.pending && !state.args.signal?.aborted) {
-					state.pending = false;
-					const target = state.args;
-					await attemptAsync(async () => {
-						try {
-							await recordSkillsFromTranscript({ ...target, deadlineMs: 30_000 });
-						} catch (error) {
-							logger.warn("skills", "Background transcript skill scan failed", {
-								agentId: target.agentId,
-								sessionKey: target.expectedSessionId,
-								reason: error instanceof Error ? error.message : String(error),
-							});
-							throw error;
-						}
-					});
-				}
-			} finally {
-				backgroundScans.delete(key);
-			}
+	if (backgroundScans.size >= BACKGROUND_SCAN_LIMIT) {
+		logger.warn("skills", "Background transcript skill scan rejected", {
+			agentId: args.agentId,
+			sessionKey: args.expectedSessionId,
+			reason: "capacity",
+			limit: BACKGROUND_SCAN_LIMIT,
 		});
-	});
+		return;
+	}
+	backgroundScans.set(key, { args: target, pending: false });
+	backgroundQueue.push(key);
+	startBackgroundScan();
 }
 
 export async function recordSkillsFromTranscript(args: SkillScanTarget & TranscriptFileTarget): Promise<void> {
