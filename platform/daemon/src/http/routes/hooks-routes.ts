@@ -1551,12 +1551,14 @@ function registerPreCompaction(app: Hono): void {
 				workspaceRoots(),
 				upload,
 			);
-			if (!upload && transcriptPath)
+			const transcript = typeof rawBody.transcript === "string" ? rawBody.transcript : "";
+			if (!upload && (transcriptPath || transcript))
 				scheduleTranscriptSkillScan({
-					transcriptPath,
+					...(transcriptPath
+						? { transcriptPath, agentsDir: workspaceRoots() }
+						: { raw: transcript, size: Buffer.byteLength(transcript), source: "inline:pre-compaction" }),
 					harness: body.harness,
 					agentId,
-					agentsDir: workspaceRoots(),
 					expectedSessionId: body.sessionKey,
 					signal: bindAbort.signal,
 				});

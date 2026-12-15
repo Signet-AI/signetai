@@ -1,14 +1,78 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { ConnectorRegistry } from "../../../libs/sdk/src/node";
+import { ConnectorRegistry, NodeTransport, resolveTarget } from "../../../libs/sdk/src/node";
 import { OrgDaemon, repo } from "./daemon";
 import { isTempProject } from "../../../platform/daemon/src/sessions/noise";
 import { Fixture, connector } from "./fixture";
 import { deriveClaim } from "./graph";
 import { record, request, text, until } from "./http";
+
+test("loopback hybrid pre-compaction retries scan small inline transcripts once", async () => {
+	const daemon = await OrgDaemon.create(async (daemon) => {
+		const path = join(daemon.workspace, "agent.yaml");
+		await writeFile(path, (await readFile(path, "utf8")).replace("mode: team", "mode: hybrid"));
+	});
+	try {
+		const sessionKey = "inline-pre-compaction";
+		const transcriptPath = join(daemon.root, "inline.jsonl");
+		const transcript = [sessionKey, "other-session"]
+			.flatMap((sessionId) => [
+				JSON.stringify({
+					type: "assistant",
+					sessionId,
+					timestamp: "2026-01-01T00:00:00Z",
+					message: {
+						role: "assistant",
+						content: [{ type: "tool_use", name: "Skill", id: `tool-${sessionId}`, input: { skill: "web-search" } }],
+					},
+				}),
+				JSON.stringify({
+					sessionId,
+					timestamp: "2026-01-01T00:00:01Z",
+					message: { content: [{ type: "tool_result", tool_use_id: `tool-${sessionId}`, is_error: false }] },
+				}),
+			])
+			.join("\n");
+		assert(Buffer.byteLength(transcript) < 4 * 1024 * 1024);
+		await writeFile(transcriptPath, transcript);
+		const body = { harness: "claude-code", agentId: "default", sessionKey, transcriptPath };
+		const denied = await request(daemon.origin, "/api/hooks/pre-compaction", {}, "POST", body);
+		assert.equal(denied.status, 403);
+		assert.equal(record(denied.body).reason, "host_operation_local_only");
+		const target = await resolveTarget({ flagUrl: daemon.origin, env: daemon.env });
+		assert.equal(target.remote, false);
+		const transport = new NodeTransport(target, { env: daemon.env, retries: 0 });
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			for (let i = 0; i < 2; i++) {
+				const result = await transport.request<Record<string, unknown>>("POST", "/api/hooks/pre-compaction", { body });
+				assert(text(result.summaryPrompt).length > 0);
+				await until(
+					async () =>
+						db
+							.prepare<{ n: number }, [string]>(
+								"SELECT COUNT(*) AS n FROM skill_invocations WHERE tool_use_id = ? AND agent_id = 'default'",
+							)
+							.get(`tool-${sessionKey}`)?.n === 1,
+					"inline pre-compaction skill invocation",
+					5_000,
+				);
+			}
+			assert.deepEqual(db.prepare("SELECT agent_id, session_id, tool_use_id FROM skill_invocations").all(), [
+				{ agent_id: "default", session_id: sessionKey, tool_use_id: `tool-${sessionKey}` },
+			]);
+		} finally {
+			db.close();
+		}
+	} catch (error) {
+		throw new Error(`${daemon.stdout}\n${daemon.stderr}`, { cause: error });
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
 
 for (const harness of ["claude-code", "codex", "kimi", "muse-code"]) {
 	test(`${harness} CLI hooks capture org-target transcripts and recall them on the next prompt`, async () => {
