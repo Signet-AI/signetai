@@ -370,14 +370,14 @@ daemon's own sweep of abandoned sessions).
 #### Transcript paths
 
 `transcriptPath` must be an absolute path to a regular `.jsonl` file whose
-first non-empty line is a JSON object that ends within the first 50 MiB. The
-file must be outside the Signet workspace and every workspace layout directory
-(data, cache, files, imports, skills, secrets, runtime, and transcript
-directories, including ones moved outside the workspace). The daemon resolves
-symlinks first, and the resolved file must pass the same checks. A path it
-cannot resolve, open, or read is refused, and so is any file when a workspace
-directory cannot be resolved, because the daemon cannot show the file is
-outside it.
+first non-empty line, if it has one, is a JSON object that ends within the
+first 50 MiB. The file must be outside the Signet workspace and every
+workspace layout directory (data, cache, files, imports, skills, secrets,
+runtime, and transcript directories, including ones moved outside the
+workspace). The daemon resolves symlinks first, and the resolved file must
+pass the same checks. A file that does not exist counts as missing; a file
+the daemon cannot open as a regular file, such as one it lacks permission to
+read, is refused.
 
 The daemon checks the file when it accepts the request:
 
