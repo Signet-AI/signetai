@@ -115,7 +115,7 @@ Local mode answers only programs on this machine that connect to it directly. A 
 
 `network.mode: tailscale` (a direct tailnet bind without HTTPS) behaves differently by auth mode:
 
-- In `team` mode, the daemon listens on loopback plus the addresses it finds in the tailnet ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. It never binds `0.0.0.0` or a LAN address. If no tailnet address exists at startup it stays on loopback; restart after Tailscale connects. This works for the CLI and connectors over HTTP; use `tailscale serve` for browsers and the desktop app.
+- In `team` mode, the daemon accepts the non-loopback bind. Check `binding.addresses` in `GET /health` after every restart to see which addresses it actually bound. This works for the CLI and connectors over HTTP; use `tailscale serve` for browsers and the desktop app.
 - In `local` and `hybrid` modes the daemon refuses any non-loopback bind, from `network.mode: tailscale` or from `SIGNET_BIND`. Reaching Signet from other devices uses team mode or `signet remote enable`. It listens on `127.0.0.1` and logs a warning.
 
 In team mode an explicit `SIGNET_BIND` is used as given. The same rule applies while the daemon runs: when `auth.mode` changes, the daemon closes every listener the new mode does not allow before the new mode takes effect. `/health` reports `binding: { addresses, status, reason }`, where `addresses` are the listeners actually bound (`unbound` lists any the plan wanted but could not bind) and `status` is `loopback`, `tailnet`, `open`, `unavailable`, or `refused` (reason `auth_mode_local` or `auth_mode_hybrid`).
@@ -155,7 +155,7 @@ auth:
 | `login.sso.enabled`, `login.saml.enabled` | `false` | Parsed but unused. OIDC sign-in is configured in organization settings; SAML login is not implemented. |
 | `rateLimits.<name>.windowMs`, `rateLimits.<name>.max` | See [Rate limits](#rate-limits) | Must be positive. Unknown limiter names are ignored. |
 
-`auth.mode` defaults to `local` when omitted. With `auth.mode: team`, `network.mode: tailscale` binds loopback and the machine's tailnet addresses only; see [Tailscale serve and network binding](#tailscale-serve-and-network-binding).
+`auth.mode` defaults to `local` when omitted. For how `network.mode: tailscale` behaves in each mode, see [Tailscale serve and network binding](#tailscale-serve-and-network-binding).
 
 The older `auth.adminUser.username` and `auth.adminUser.passwordHash` keys are still read as a fallback for the `login.password` keys.
 

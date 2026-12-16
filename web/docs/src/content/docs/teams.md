@@ -46,7 +46,7 @@ auth:
   mode: team
 ```
 
-`network.mode: tailscale` makes the daemon listen on its tailnet addresses as well as on localhost. See [Network binding](/daemon/#network-binding) for other ways to bind it.
+`network.mode: tailscale` makes the daemon reachable beyond localhost. Check `binding.addresses` in `GET /health` to see which addresses it bound. See [Network binding](/daemon/#network-binding) for other ways to bind it.
 
 Use `team`, not `hybrid`. In `hybrid` mode, a request that reaches the daemon over loopback through a tunnel or port forward needs no credential. See [Modes](/auth/#modes).
 
