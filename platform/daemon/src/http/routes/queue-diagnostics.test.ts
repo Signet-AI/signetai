@@ -1,7 +1,9 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Hono } from "hono";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { createRateLimiter } from "../../db/maintenance/repair-actions";
 import { registerPipelineRoutes } from "./pipeline-routes";
@@ -69,7 +71,7 @@ interface DbEnv {
 }
 
 function setup(authConfig?: NonNullable<Parameters<typeof registerQueueDiagnosticsRoutes>[1]>["authConfig"]): DbEnv {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	db.exec("PRAGMA journal_mode = WAL");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	seedDb(db);
@@ -224,7 +226,7 @@ describe("POST /api/diagnostics/queue/repair", () => {
 
 describe("repair action integration via the new dispatch path", () => {
 	it("returns a structured result when a repair action throws (no unstructured 500)", async () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		try {
 			runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 			const throwingAccessor: DbAccessor = {

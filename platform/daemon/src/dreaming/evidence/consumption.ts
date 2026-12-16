@@ -1,5 +1,6 @@
+import { compartmentFor, compartmentForWrite } from "@signet/core-binding";
 import { createHash, randomUUID } from "node:crypto";
-import { compartmentFor, compartmentForWrite } from "@signet/core";
+
 import { dreamingPassPartitionInDb, dreamingReadScopeInDb } from "../../memory/classifications/owner";
 import { prepareTypedStatement, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import { type EpisodicSourceKind, type EpisodicSourceRecord, readEpisodicSource } from "./episodic-sources";

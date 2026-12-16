@@ -1,9 +1,10 @@
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor } from "../db/owner/accessor";
 import { oidcCallback, oidcStart } from "./oidc";
 import {
 	claimOrganization,
@@ -16,7 +17,7 @@ import {
 let dir = "";
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-oidc-"));
-	initDbAccessor(join(dir, "data.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "data.db"), { agentsDir: dir });
 	const token = await ensureSetupToken();
 	await claimOrganization({
 		setupToken: token ?? "",

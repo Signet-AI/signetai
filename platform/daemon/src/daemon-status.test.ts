@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import { cleanupTestTempDir, createTestTempDir } from "./runtime/testing/test-temp-dir";
+import { initTestDbAccessor } from "../test-support/joined-accessor";
 import { createDbOwnerClient, type DbOwnerClient } from "./db/owner/client";
 
 let app: Hono;
@@ -43,9 +44,8 @@ describe("daemon status contract", () => {
 		process.env.SIGNET_PATH = dir;
 
 		const daemon = await import("./daemon");
-		const { initDbAccessor } = await import("./db/owner/accessor");
 		const state = await import("./http/routes/state.js");
-		initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+		await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 		state.reloadAuthState(dir);
 		app = daemon.app;
 		countConnectorsActive = daemon.countConnectorsActive;
@@ -66,6 +66,9 @@ describe("daemon status contract", () => {
 	});
 
 	afterEach(async () => {
+		const { closeDbAccessor } = await import("./db/owner/accessor");
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 		Bun.spawn = originalSpawn;
 		Bun.which = originalWhich;
 		const provider = await import("./inference/router/provider");
@@ -303,6 +306,8 @@ describe("daemon status contract", () => {
 
 	it("keeps the real HTTP listener responsive during an active DB-owner VACUUM window", async () => {
 		const { createDbOwnerClient } = await import("./db/owner/client");
+		const { closeDbAccessor, initDbAccessorReadOnly } = await import("./db/owner/accessor");
+		await closeDbAccessor();
 		const dbPath = join(dir, "memory", "memories.db");
 		const legacy = new Database(dbPath);
 		legacy.exec("PRAGMA busy_timeout = 5000");
@@ -318,11 +323,15 @@ describe("daemon status contract", () => {
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = activeFile;
 		const server = Bun.serve({ port: 0, fetch: app.fetch });
 		try {
-			await owner.start();
+			await owner.initialize(dir);
+			const { registerDbOwnerClient } = await import("./db/owner/runtime");
+			await registerDbOwnerClient(dbPath, owner);
+			initDbAccessorReadOnly(dbPath, "builtin:sqlite-vec", { agentsDir: dir });
 			const job = owner.submit(
 				{ kind: "vacuum_conversion" },
 				{ operation: "db.vacuum_conversion", lane: "maintenance", deadlineMs: 10_000, estimatedWorkUnits: 1 },
 			);
+			void job.result.catch(() => undefined);
 			const deadline = Date.now() + 10_000;
 			while (!existsSync(activeFile) && Date.now() < deadline) await Bun.sleep(5);
 			expect(existsSync(activeFile)).toBe(true);

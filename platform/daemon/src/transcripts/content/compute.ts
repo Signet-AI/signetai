@@ -14,6 +14,7 @@ export interface NormalizedTranscript {
 
 export interface TranscriptSourceRead extends NormalizedTranscript {
 	readonly raw: string;
+	readonly links: number;
 	readonly fingerprint: {
 		readonly path: string;
 		readonly sha256: string;
@@ -23,7 +24,6 @@ export interface TranscriptSourceRead extends NormalizedTranscript {
 }
 
 export type TranscriptSkillScan =
-	| { readonly status: "skipped"; readonly reason: "not_file" | "oversized"; readonly size?: number }
 	| { readonly status: "unreadable"; readonly error: string }
 	| { readonly status: "parsed"; readonly records: ParsedSkillInvocation[]; readonly skipped: number }
 	| { readonly status: "failed"; readonly error: string };
@@ -34,7 +34,13 @@ export type CanonicalSnapshotInput = Omit<
 >;
 
 export type ContentComputeRequest =
-	| { readonly op: "source"; readonly path: string; readonly harness: string; readonly expectedBytes: number | null }
+	| {
+			readonly op: "source";
+			readonly path: string;
+			readonly agentsDir: readonly string[];
+			readonly harness: string;
+			readonly expectedBytes: number | null;
+	  }
 	| { readonly op: "normalize"; readonly harness: string; readonly raw: string; readonly transcript?: string }
 	| { readonly op: "snapshot"; readonly raw: string; readonly transcript: string }
 	| { readonly op: "write-snapshot"; readonly input: CanonicalSnapshotInput }
@@ -44,7 +50,13 @@ export type ContentComputeRequest =
 			readonly project: string | null;
 			readonly harness: string;
 	  }
-	| { readonly op: "skills"; readonly path: string; readonly maxBytes: number; readonly expectedBytes: number | null }
+	| {
+			readonly op: "skills";
+			readonly path: string;
+			readonly agentsDir: readonly string[];
+			readonly maxBytes: number;
+			readonly expectedBytes: number | null;
+	  }
 	| { readonly op: "json"; readonly value: unknown };
 
 export interface ContentComputeResults {

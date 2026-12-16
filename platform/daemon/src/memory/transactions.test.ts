@@ -1,7 +1,9 @@
+import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
+
 import { SYSTEM_AUTHOR } from "../auth/audit-owner";
-import { Database } from "bun:sqlite";
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../core/src/migrations";
+import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import type { WriteDb } from "../db/owner/accessor";
 import { beginEmbeddingIndexBuild, ensureEmbeddingIndexState } from "../embeddings/index/state";
 import {
@@ -60,7 +62,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	});
 
@@ -802,7 +804,7 @@ describe("transactions: autonomous force-delete policy gate", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	});
 
@@ -893,7 +895,7 @@ describe("transactions: autonomous force-delete policy gate", () => {
 
 describe("transactions: memory write project", () => {
 	it("refuses an envelope whose project was not resolved by the write-project owner", () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		try {
 			runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 			const forged = JSON.parse(

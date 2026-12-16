@@ -574,6 +574,20 @@ Mark one visible message as processed for the receiving agent. Acknowledgement i
 
 **Daemon endpoint:** `POST /api/cross-agent/messages/:messageId/ack`
 
+### agent_message_retry
+
+Retry an ACP delivery whose outcome is unknown. The retry reuses the original
+idempotency key. Retries are limited.
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `message_id` | string | yes | Message id returned by `agent_message_send` |
+| `agent_id` | string | no | Sending agent id (defaults to the credential's scope or current agent) |
+
+**Daemon endpoint:** `POST /api/cross-agent/messages/:messageId/retry`
+
 ### board_list
 
 List message board topics and threads visible to the current agent. The board is a persistent, topic-based space for coordination between agent sessions. Board activity never wakes an agent; use `agent_message_send` when the recipient needs to act now.
@@ -766,6 +780,64 @@ index must be rebuilt afterwards with `signet index <path>`.
 
 `signet_code_context` and `signet_code_blast` both take a `symbol` string. `signet_code_blast` also
 accepts optional `depth` and `direction` (`forward`, `backward`, or `both`).
+
+### Knowledge graph tools
+
+These tools read the knowledge graph step by step: entity, aspect, group,
+claim, then the saved attributes. See [Knowledge graph](/knowledge-graph/).
+
+| Tool | Purpose |
+|------|---------|
+| `knowledge_list_entities` | List top-level entities. Start here when you do not know an entity's name. |
+| `knowledge_get_entity` | Resolve one entity by name and summarize it. |
+| `knowledge_tree` | Compact outline of an entity's aspects, groups, and claims, with counts. Omit the entity to list top-level entities. |
+| `knowledge_list_aspects` | List an entity's aspects. |
+| `knowledge_list_groups` | List the groups inside an aspect. |
+| `knowledge_list_claims` | List the claim keys inside a group. |
+| `knowledge_list_attributes` | List the saved observations for one entity, aspect, group, and claim. Current rows by default; `status=all` adds superseded history. |
+| `knowledge_expand` | Constraints, aspects, attributes, dependencies, and related memories for one entity. |
+| `knowledge_expand_session` | Session summaries that mention an entity. |
+| `knowledge_hygiene_report` | Report likely cleanup work, such as duplicate entities or missing fields. Changes nothing. |
+| `lcm_expand` | Expand a `MEMORY.md` or session summary node by id, with its parents, children, and linked memories. |
+| `apply_ontology_ops` | Apply ontology operations. Each evidence item needs `source_ref`, `source_kind`, `source_id`, and an exact quote. |
+
+`entity_list`, `entity_get`, `entity_aspects`, `entity_groups`,
+`entity_claims`, and `entity_attributes` are older names for the matching
+`knowledge_*` tools.
+
+### Organization tools
+
+These tools call the [Organization API](/api/organization/) with the MCP
+caller's credential. Most work only in a claimed organization; exceptions are
+noted. Tools that start
+a job return when the job is accepted; poll `signet_org_job` for the result.
+
+| Tool | Purpose | Who |
+|------|---------|-----|
+| `signet_org_settings` | Read or change the organization's name, sign-in policy, session lifetimes, and audit retention. | Admin |
+| `signet_org_sso_set` | Set up SSO with an existing Signet Secrets reference. | Unrestricted admin |
+| `signet_org_email_status` | Whether email is set up, and how many messages are queued or failed. | Admin |
+| `signet_org_invite_link` | A fresh copyable link for a pending invitation. | Admin |
+| `signet_org_invite_resend` | Email a fresh link for a pending invitation. | Admin |
+| `signet_org_user_lookup` | Search names and emails. | Unrestricted admin or compliance |
+| `signet_org_access` | Explain access: pass `userId`, `agentId`, or both. | Admin or compliance, with `audit` |
+| `signet_org_audit` | Read a page of audit events. | `audit` |
+| `signet_org_job` | Read a tracked job. | Job creator, or admin (see [job exceptions](/api/organization/#keys-audit-and-jobs)) |
+| `signet_org_upgrade` | Assign owners to agents and keys from a team workspace. `confirm` needs `confirm: true`. | Unrestricted admin |
+| `signet_org_conversion_status` | Progress of a personal-workspace conversion. Also works on the host before conversion. | Converting admin |
+| `signet_org_conversion_retry` | Retry failed labeling after a conversion. | Converting admin |
+| `signet_agent_purge` | Permanently purge an archived agent. Needs `confirm: true`. | Unrestricted admin |
+| `signet_classify` | Preview or apply a classification. | Target owner or `classify` |
+| `signet_classify_cancel` | Cancel a pending or running classification job. | `classify`, with no project restriction |
+| `signet_classification_purge_author` | Preview or purge a deactivated author's material in a classification. Covers only material you can read; if other material remains, the job finishes `incomplete`. | Compliance with `classify`, in the audience |
+| `signet_operator_settings_get` | Read inference, embedding, source defaults, and instructions. | Unrestricted admin session |
+| `signet_operator_settings_set` | Change one operator settings section. | Unrestricted admin session |
+| `signet_operator_doctor` | Identity, server clock, and database availability. | `diagnostics` |
+| `signet_operator_restart` | Restart through the daemon's supervisor. | Unrestricted admin |
+| `signet_operator_job` | Queue repair, embedding audit, or embedding backfill. Dry run by default. | `admin` (`diagnostics` for audit) |
+| `signet_operator_logs` | Redacted log metadata, without message bodies. | Unrestricted admin with `diagnostics` |
+| `signet_pipeline_pause` | `{ paused: boolean }`. Pause or resume background workers. Works in every mode. | `admin` (unrestricted in an organization) |
+| `signet_result_attribution` | Turn author, agent, and memory ids into display names. Works in every mode. | `recall` |
 
 
 ## Discovery Protocol

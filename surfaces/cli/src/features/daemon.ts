@@ -3,13 +3,8 @@ import type { ChildProcess, DaemonRuntime } from "@signet/core";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { confirm } from "@inquirer/prompts";
-import {
-	detectSchema,
-	ensureUnifiedSchema,
-	resolveDaemonRuntime,
-	resolveWorkspaceLayout,
-	runMigrations,
-} from "@signet/core";
+import { resolveDaemonRuntime, resolveWorkspaceLayout } from "@signet/core";
+import { detectSchema, ensureUnifiedSchema, runMigrations } from "@signet/core-binding";
 import chalk from "chalk";
 import ora from "ora";
 import type { LogOptions, PathOptions, RestartOptions, StartOptions } from "../commands/shared.js";
@@ -17,7 +12,7 @@ import type { DaemonFetchResult } from "../lib/daemon.js";
 import { inspectDaemonJsBundle } from "../lib/runtime.js";
 import { daemonAccessLines } from "../lib/network.js";
 import { openUrlWithFallback } from "../lib/open-url.js";
-import Database from "../sqlite.js";
+import { createCoreDatabase as Database } from "../sqlite.js";
 import { readPipelinePauseState, releaseOllamaModels, setPipelinePaused } from "./pipeline-pause.js";
 
 interface DaemonStatus {

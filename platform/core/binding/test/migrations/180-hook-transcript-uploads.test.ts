@@ -1,0 +1,101 @@
+import { normalizeSchemaRows } from "./fixture.ts";
+import { createMigrationDb, migrationAt } from "./fixture.ts";
+const up = migrationAt(180);
+import { test, expect } from "bun:test";
+import type { Connection as Database } from "@signet/core-binding";
+import { MIGRATIONS, runMigrations } from "./fixture.ts";
+
+test("hook upload migration is self-contained, repeatable and preserves scoped chunks", () => {
+	const migration = MIGRATIONS.find((entry) => entry.version === 180);
+	expect(migration).toBeDefined();
+	if (!migration) throw new Error("Hook upload migration is not registered");
+	const db = createMigrationDb(":memory:");
+	try {
+		db.exec("PRAGMA foreign_keys = ON; CREATE TABLE preserved (value TEXT); INSERT INTO preserved VALUES ('evidence')");
+		migration.up(db);
+		db.exec("UPDATE source_import_capacity SET reserved_bytes = 99 WHERE id = 1");
+		const insert = db.prepare(
+			"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256) VALUES (?,?,?,'api_key',?,'codex','session',?)",
+		);
+		const sha256 = "a".repeat(64);
+		insert.run("first", "agent-a", "alice", "key-a", sha256);
+		insert.run("second", "agent-b", "bob", "key-b", sha256);
+		expect(() => insert.run("duplicate", "agent-a", "alice", "key-a", sha256)).toThrow();
+		db.prepare(
+			"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES ('agent-a','first',0,0,?,?)",
+		).run(sha256, new Uint8Array([1, 2, 3]));
+		migration.up(db);
+		expect(db.prepare("SELECT reserved_bytes FROM source_import_capacity WHERE id = 1").get()).toEqual({
+			reserved_bytes: 99,
+		});
+		expect(db.prepare("SELECT value FROM preserved").get()).toEqual({ value: "evidence" });
+		expect(
+			db.prepare("SELECT hex(content) AS content FROM hook_transcript_chunks WHERE file_id = 'first'").get(),
+		).toEqual({ content: "010203" });
+		expect(() =>
+			db
+				.prepare(
+					"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES ('agent-b','first',0,65536,?,?)",
+				)
+				.run(sha256, new Uint8Array([4])),
+		).toThrow();
+		db.prepare("DELETE FROM hook_transcript_uploads WHERE id = 'first'").run();
+		expect(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get()).toEqual({ count: 0 });
+		expect(db.prepare("SELECT id FROM hook_transcript_uploads").all()).toEqual([{ id: "second" }]);
+	} finally {
+		db.close();
+	}
+});
+
+test("hook uploads upgrade a legacy workspace without changing its evidence", () => {
+	const db = createMigrationDb(":memory:");
+	try {
+		db.migrate({ targetVersion: 179, now: new Date().toISOString() });
+		db.exec(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,created_at) VALUES('legacy','session','legacy evidence','codex','2026')",
+		);
+		const before = db.prepare("SELECT * FROM session_transcripts").all();
+		const migration = MIGRATIONS.find((entry) => entry.version === 180);
+		if (!migration) throw new Error("Migration 180 missing");
+		migration.up(db);
+		migration.up(db);
+		expect(db.prepare("SELECT * FROM session_transcripts").all()).toEqual(before);
+		expect(db.prepare("SELECT COUNT(*) AS n FROM hook_transcript_uploads").get()).toEqual({ n: 0 });
+	} finally {
+		db.close();
+	}
+});
+
+function schema(db: Database) {
+	return normalizeSchemaRows(
+		db
+			.query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
+			.all(),
+	);
+}
+
+test("A21 snapshot schema is identical on a fresh install, a v175 upgrade, and reapplication", () => {
+	const fresh = createMigrationDb(":memory:"),
+		upgrade = createMigrationDb(":memory:");
+	try {
+		runMigrations(fresh);
+		upgrade.migrate({ targetVersion: 175, now: new Date().toISOString() });
+		const ledger = fresh
+			.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE name = 'schema_migrations'")
+			.get();
+		expect(ledger).toBeDefined();
+		if (!ledger) throw new Error("Missing migration ledger schema");
+
+		expect(upgrade.query("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 175 });
+		runMigrations(upgrade);
+		expect(schema(upgrade)).toEqual(schema(fresh));
+		const before = schema(upgrade);
+		up(upgrade);
+		up(upgrade);
+		expect(schema(upgrade)).toEqual(before);
+		expect(upgrade.query("PRAGMA foreign_key_check").all()).toEqual([]);
+	} finally {
+		fresh.close();
+		upgrade.close();
+	}
+});

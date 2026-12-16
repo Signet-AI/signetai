@@ -1,12 +1,12 @@
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+import { openConnection } from "@signet/core-binding";
 import { FTS_BASES, hasPendingFtsAdmissionRepair, localAllReadScope, type MigrationDb } from "@signet/core";
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { up as migrateDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
 import { createDbOwnerClient, type DbOwnerClient, type DbOwnerSubmitOptions } from "../../db/owner/client";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import {
 	closeRegisteredDbOwnerMaintenance,
 	createDbOwnerMaintenance,
@@ -18,7 +18,7 @@ import { withContentPassWrites } from "./owner";
 import { readCuratedMemoryHead, requestMemoryHead, writeMemoryHead, type MemoryHeadRequest } from "./head";
 
 async function settleOwnerMaintenance(path: string): Promise<void> {
-	const db = new Database(path, { readonly: true });
+	const db = createMigrationDb(path, { readonly: true });
 	const reader: MigrationDb = {
 		exec(sql: string) {
 			db.exec(sql);
@@ -99,14 +99,6 @@ describe("memory head owner runtime", () => {
 		mkdirSync(join(root, "memory"));
 		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
 		await client.initialize(root);
-		await client.close();
-		const db = new Database(join(root, "memory", "memories.db"));
-		try {
-			migrateDreamingPartitions(db);
-		} finally {
-			db.close();
-		}
-		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
 		await memory("meeting", "Meeting is Tuesday.");
 	});
 	afterEach(async () => {
@@ -116,9 +108,15 @@ describe("memory head owner runtime", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
-	const observeHeadRequests = () => {
+	const observeHeadRequests = async () => {
+		if (!client.health().databaseReady) await client.initialize(root);
 		const dbPath = join(root, "memory", "memories.db");
-		initDbAccessor(dbPath);
+		initDbAccessorLite(
+			dbPath,
+			"builtin:sqlite-vec",
+			() => client.health(),
+			() => client.retireWrites(),
+		);
 		const owner = client;
 		const jobs: DbOwnerJob[] = [];
 		registerDbOwnerMaintenance(
@@ -143,9 +141,16 @@ describe("memory head owner runtime", () => {
 		const content = readFileSync(target, "utf8");
 		rmSync(target);
 		const dbPath = join(root, "memory", "memories.db");
-		const jobs = observeHeadRequests();
+		const jobs = await observeHeadRequests();
 		await settleOwnerMaintenance(dbPath);
-		const writer = new Database(dbPath);
+		const epoch = client.health().coreEpoch;
+		if (epoch === undefined) throw new Error("Fixture owner epoch required");
+		const writer = openConnection(dbPath, {
+			networkFilesystem: false,
+			lock: "external",
+			joinEpoch: epoch,
+			now: new Date().toISOString(),
+		});
 		const version = writer.query("PRAGMA data_version").get();
 		writer.exec("BEGIN IMMEDIATE");
 		let reading: Promise<unknown> | undefined;
@@ -192,7 +197,7 @@ describe("memory head owner runtime", () => {
 		expect(await commit("pending-read")).toMatchObject({ code: "PUBLICATION_PENDING" });
 		rmSync(target, { recursive: true });
 		await settleOwnerMaintenance(join(root, "memory", "memories.db"));
-		const db = new Database(join(root, "memory", "memories.db"));
+		const db = createMigrationDb(join(root, "memory", "memories.db"), { readonly: true });
 		const version = db.query("PRAGMA data_version").get();
 		try {
 			const result = await client.submit(
@@ -216,7 +221,8 @@ describe("memory head owner runtime", () => {
 			if (authored) writeFileSync(target, "My authored memory.");
 			await client.close();
 			client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
-			const jobs = observeHeadRequests();
+			await client.initialize(root);
+			const jobs = await observeHeadRequests();
 			const result = await readCuratedMemoryHead("default");
 			expect(result).toMatchObject({ status: "current", revision: 1, content: "- Meeting is Tuesday." });
 			expect(jobs.map((job) => ({ action: job.operation, lane: job.lane }))).toEqual([
@@ -559,6 +565,7 @@ describe("memory head owner runtime", () => {
 		expect(await submitEntries("loser", [entry])).toMatchObject({ ok: false, code: "STALE_HEAD" });
 		await client.close();
 		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
+		await client.initialize(root);
 		await pass("later", "default", 1);
 		expect(await head({ action: "read", agentId: "default", passId: "later" })).toMatchObject({
 			content: "- Meeting",
@@ -603,7 +610,7 @@ describe("memory head owner runtime", () => {
 		await pass("peer", "default", 1);
 		await pass("public");
 		await client.close();
-		const db = new Database(join(root, "memory", "memories.db"));
+		const db = createMigrationDb(join(root, "memory", "memories.db"));
 		try {
 			withContentPassWrites(db, "writer", () =>
 				db.prepare("UPDATE memories SET content='Changed evidence' WHERE id='scoped'").run(),
@@ -612,6 +619,7 @@ describe("memory head owner runtime", () => {
 			db.close();
 		}
 		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
+		await client.initialize(root);
 		const entries = [
 			{ entryId: "scoped", text: "Changed", support: [{ source_ref: "memory:scoped", quote: "Changed evidence" }] },
 		];
@@ -658,6 +666,7 @@ describe("memory head owner runtime", () => {
 		});
 		await client.close();
 		client = createDbOwnerClient({ dbPath: join(root, "memory", "memories.db") });
+		await client.initialize(root);
 		expect(await snapshot()).toMatchObject({ status: "stale", revision: 2 });
 		expect(await commit("regenerate", "Meeting is Thursday.", "default")).toMatchObject({
 			ok: true,

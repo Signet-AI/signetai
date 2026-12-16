@@ -1,8 +1,10 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { compartmentFor } from "@signet/core";
 import type { PipelineHintsConfig } from "@signet/core";
-import { type MigrationDb, runMigrations } from "../../../core/src/migrations";
+import { type MigrationDb, runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import { DbWriteQueueFullError, type DbAccessor, type ReadDb, type WriteDb } from "../db/owner/accessor";
 import { DbOwnerDiedError } from "../db/owner/client";
 import { DEFAULT_PIPELINE_V2 } from "../config/memory-config";
@@ -272,7 +274,7 @@ describe("prospective-index", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
+		db = createMigrationDb(":memory:");
 		db.exec("PRAGMA foreign_keys = ON");
 		runMigrations(db as unknown as MigrationDb);
 		accessor = makeAccessor(db);

@@ -1,5 +1,6 @@
+import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
+
 import { afterEach, describe, expect, it } from "bun:test";
-import { Database } from "bun:sqlite";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -13,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildHermeticEnvironment } from "../../../../scripts/run-hermetic-tests";
-import { runMigrations } from "../../../core/src/migrations";
+import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import { resolveWorkspaceLayout } from "../../../core/src/workspace-layout";
 import { createDbOwnerClient } from "../db/owner/client";
 import { runIncrementalDatabaseIntegrityCheck } from "../db/integrity/incremental";
@@ -206,9 +207,9 @@ describe("daemon workspace startup preflight", () => {
 		const workspace = join(root, "workspace");
 		mkdirSync(join(workspace, "memory"), { recursive: true });
 		const dbPath = join(workspace, "memory", "memories.db");
-		const seededDb = new Database(dbPath);
-		seededDb.exec("PRAGMA auto_vacuum = NONE;");
+		const seededDb = createMigrationDb(dbPath);
 		runMigrations(seededDb as never);
+		seededDb.exec("PRAGMA auto_vacuum = NONE; VACUUM;");
 		seededDb.close();
 		const config = [
 			"version: 1",
@@ -232,7 +233,13 @@ describe("daemon workspace startup preflight", () => {
 			await owner.initialize(workspace);
 			await repairVectorAdmissionThroughOwner(owner);
 			let integrity = await runIncrementalDatabaseIntegrityCheck({ owner, tablesPerRun: 64, maxWorkUnits: 64 });
-			for (let batch = 1; batch < 16 && integrity.phase === "running" && integrity.remainingObjects > 64; batch += 1) {
+			for (
+				let batch = 1;
+				batch < 16 &&
+				(integrity.phase === "running" || integrity.phase === "timed_out") &&
+				integrity.remainingObjects > 64;
+				batch += 1
+			) {
 				integrity = await runIncrementalDatabaseIntegrityCheck({ owner, tablesPerRun: 64, maxWorkUnits: 64 });
 			}
 			expect(integrity.phase).toBe("running");
@@ -282,7 +289,7 @@ describe("daemon workspace startup preflight", () => {
 		const upgradedDbPath = resolveWorkspaceLayout(workspace).database;
 		expect(upgradedDbPath).toBe(join(workspace, "data", "signet.db"));
 		await until(() => openDatabaseDescriptors(upgradedDbPath).length === 0);
-		const db = new Database(upgradedDbPath, { readonly: true });
+		const db = createMigrationDb(upgradedDbPath, { readonly: true });
 		try {
 			expect(db.query("SELECT state, attempts FROM _signet_vacuum_conversion WHERE id = 1").get()).toEqual({
 				state: "running",

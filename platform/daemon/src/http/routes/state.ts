@@ -51,6 +51,11 @@ export function getCurrentAgentsDir(): string {
 	return resolveDefaultBasePath();
 }
 
+export function workspaceRoots(): readonly string[] {
+	const current = getCurrentAgentsDir();
+	return current === AGENTS_DIR ? [AGENTS_DIR] : [AGENTS_DIR, current];
+}
+
 export function getCurrentMemoryDbPath(): string {
 	return resolveWorkspaceLayout(getCurrentAgentsDir()).database;
 }

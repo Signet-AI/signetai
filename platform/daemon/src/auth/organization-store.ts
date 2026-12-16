@@ -1,11 +1,5 @@
-import {
-	attemptAsync,
-	inFlightClassificationSql,
-	normalizePublicUrl,
-	PUBLIC_URL_RULE,
-	USERNAME_PATTERN,
-	USERNAME_RULE,
-} from "@signet/core";
+import { inFlightClassificationSql } from "@signet/core-binding";
+import { attemptAsync, normalizePublicUrl, PUBLIC_URL_RULE, USERNAME_PATTERN, USERNAME_RULE } from "@signet/core";
 import { logger } from "../runtime/logging/logger";
 import { recordAuthObservation } from "./observations";
 import { publishSetupToken, removeSetupToken } from "./setup-token-file";

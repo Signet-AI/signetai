@@ -8,15 +8,14 @@ import {
 	createFreshWorkspaceV2,
 	hasExistingWorkspaceState,
 	importBundle,
-	loadSqliteVec,
-	runMigrations,
 	resolveWorkspaceLayout,
 	serializeExportData,
 } from "@signet/core";
+import { runMigrations } from "@signet/core-binding";
 import chalk from "chalk";
 import { Command } from "commander";
 import ora from "ora";
-import Database from "../sqlite.js";
+import { createCoreDatabase as Database } from "../sqlite.js";
 import { registerExportTranscriptsCommand, type ExportTranscriptsDeps } from "./export-transcripts.js";
 
 interface PortableDeps extends ExportTranscriptsDeps {
@@ -53,9 +52,6 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 			let db: ReturnType<typeof Database> | null = null;
 			try {
 				db = Database(dbPath, { readonly: true });
-				try {
-					loadSqliteVec(db);
-				} catch {}
 
 				const data = collectExportData(agentsDir, db, {
 					includeEmbeddings: options.includeEmbeddings,
@@ -135,9 +131,6 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 			let result: ReturnType<typeof importBundle>;
 			try {
 				db = Database(dbPath);
-				try {
-					loadSqliteVec(db);
-				} catch {}
 				runMigrations(db);
 				result = importBundle(
 					db,

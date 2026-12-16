@@ -31,7 +31,7 @@ function spawnStdioServer(
 ): Promise<StdioHandshake> {
 	return new Promise((resolve, reject) => {
 		const child = spawn("node", [bundlePath], {
-			env,
+			env: { ...env, SIGNET_DAEMON_URL: "http://127.0.0.1:0" },
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		runningChildren.push(child);

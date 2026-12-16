@@ -1,4 +1,5 @@
-import { compartmentForWrite } from "@signet/core";
+import { compartmentForWrite } from "@signet/core-binding";
+
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";

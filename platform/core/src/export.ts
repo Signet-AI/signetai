@@ -1,6 +1,7 @@
+import { compartmentForWrite } from "@signet/core-binding";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import { assertLocalBundleRestore, compartmentForWrite } from "./compartment-shards";
+import { assertLocalBundleRestore } from "./compartment-shards";
 
 export interface ExportOptions {
 	readonly includeEmbeddings?: boolean;
@@ -51,7 +52,7 @@ export interface ExportImportResult {
 interface ExportDb {
 	prepare(sql: string): {
 		all(...args: unknown[]): Record<string, unknown>[];
-		get(...args: unknown[]): Record<string, unknown> | undefined;
+		get(...args: unknown[]): Record<string, unknown> | undefined | null;
 	};
 }
 
@@ -59,7 +60,7 @@ interface ImportDb {
 	prepare(sql: string): {
 		all(...args: unknown[]): Record<string, unknown>[];
 		run(...args: unknown[]): void;
-		get(...args: unknown[]): Record<string, unknown> | undefined;
+		get(...args: unknown[]): Record<string, unknown> | undefined | null;
 	};
 	exec(sql: string): void;
 }

@@ -1,10 +1,11 @@
-import { Database, type SQLQueryBindings } from "bun:sqlite";
+import type { SQLQueryBindings } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DreamingConfig } from "@signet/core";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "@signet/core-binding";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import type { DbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { runDbOwnerDomainOperation } from "../../db/owner/runtime";
@@ -387,8 +388,8 @@ describe("Dreaming", () => {
 
 	beforeEach(() => {
 		memoryHeadRoot = mkdtempSync(join(tmpdir(), "signet-dreaming-head-"));
-		db = new Database(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		runMigrations(db);
 		accessor = wrapDb(db);
 	});
 

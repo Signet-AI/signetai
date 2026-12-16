@@ -1,7 +1,8 @@
+import { compartmentForWrite } from "@signet/core-binding";
 import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "../auth/audit-owner";
 import { prepareTypedStatement, type WriteDb } from "../db/owner/accessor";
 import { dreamingPassPartitionInDb, assertDreamingMutationLabelInDb } from "./classifications/owner";
-import { compartmentForWrite, readScopeSql, type ReadScope } from "@signet/core";
+import { readScopeSql, type ReadScope } from "@signet/core";
 import {
 	classificationVisibilityInDb,
 	detachNarrowingSupersedeLinkInTx,

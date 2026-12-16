@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../../db/owner/accessor";
 import {
 	buildObsidianMarkdownPathIndex,
 	indexObsidianSourceStructure,
@@ -20,7 +21,7 @@ describe("Obsidian source graph structure", () => {
 	let prevSignetPath: string | undefined;
 	let prevAgentId: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-obsidian-graph-"));
 		vault = join(dir, "vault");
 		mkdirSync(join(dir, "memory"), { recursive: true });
@@ -29,7 +30,7 @@ describe("Obsidian source graph structure", () => {
 		prevAgentId = process.env.SIGNET_AGENT_ID;
 		process.env.SIGNET_PATH = dir;
 		process.env.SIGNET_AGENT_ID = "obsidian-graph-agent";
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
