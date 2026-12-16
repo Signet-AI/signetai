@@ -23,7 +23,7 @@ signet setup --non-interactive --harness openclaw
 
 On an existing workspace this keeps your other settings and configures OpenClaw. On a fresh setup, `--openclaw-runtime-path legacy` selects the [legacy hook path](#legacy-hook-path) and `--configure-openclaw-workspace` sets OpenClaw's workspace to the Signet workspace. See [Headless setup](/getting-started/setup/#headless-setup) for the other flags.
 
-`signet connect openclaw` writes the same OpenClaw config entries, always sets OpenClaw's workspace, and stores the connector target. It does not install the plugin package in that run ([#2491](https://github.com/Signet-AI/signetai/issues/2491)). Run the `signet setup` command above after it. See [`signet connect`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector) for its flags.
+`signet connect openclaw` writes the same OpenClaw config entries, always sets OpenClaw's workspace, and stores the connector target. On a fresh setup it does not install the plugin package ([#2491](https://github.com/Signet-AI/signetai/issues/2491)). Run the `signet setup` command above after it. See [`signet connect`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector) for its flags.
 
 Restart OpenClaw after either command.
 
@@ -58,7 +58,7 @@ Signet writes `HOOK.md`, `handler.js`, `package.json`, and `MIGRATION.md` to `<w
 | `before_prompt_build` or `before_agent_start`, first after the session starts or after each `agent_end` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Fetches session context and returns it to prepend to the prompt. The plugin clears this cache at each `agent_end`, so it runs again on the next turn |
 | `before_prompt_build`, `before_agent_start` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Sends the latest user message and returns recall for the turn. Prompts of three characters or fewer are not sent |
 | `message_received`, `before_tool_call` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Fetches agent messages and holds them for the next prompt |
-| `before_prompt_build`, `before_agent_start`, every 20th call since the last `agent_end` or compaction | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint |
+| `before_prompt_build`, `before_agent_start`, after a count of 20 prompt hooks; the count resets at `agent_end` and compaction | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint |
 | `before_compaction` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Adds Signet's summary guidance to the compaction |
 | `after_compaction` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary. If the event carries no summary text, the plugin reads the latest one from the session file |
 | `agent_end` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Records the turn and sends the session file path, or the messages when there is no session file |
