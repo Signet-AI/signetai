@@ -18,4 +18,4 @@ Owner: `platform/daemon/src/http/hooks/hooks.ts`.
 
 Delivery is best-effort and at least once. A successful HTTP response marks the claimed batch sent, but PostHog can drop individual invalid events and still return `200 OK`. A crash after PostHog accepts a batch but before the sent marker is written resends the batch once the ten-minute claim recovery window passes.
 
-Owner: `surfaces/cli/src/features/telemetry.ts`, `platform/core/src/migrations/014-telemetry.ts`.
+Owner: `surfaces/cli/src/features/telemetry.ts`, `platform/core/crates/signet-core/src/migrations/v014_telemetry.rs`.

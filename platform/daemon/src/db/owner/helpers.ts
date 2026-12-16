@@ -1,14 +1,16 @@
+import {
+	compartmentFor,
+	compartmentForWrite,
+	classificationsForWrite,
+	syncEmbeddingCompartment,
+} from "@signet/core-binding";
 import { createRequire } from "node:module";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import {
 	attempt,
-	compartmentFor,
-	compartmentForWrite,
-	classificationsForWrite,
 	type CompartmentWriteScope,
 	deleteCompartmentVectors,
-	syncEmbeddingCompartment,
 	activeVectorProjectionTable,
 } from "@signet/core";
 import { type ReadDb, type WriteDb, readVecEmbeddingDimensions, prepareTypedStatement } from "./accessor";

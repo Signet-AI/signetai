@@ -1,0 +1,22 @@
+[package]
+name = "signet-core-napi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+signet-core = { path = "../signet-core" }
+signet-core-sqlite = { path = "../signet-core-sqlite" }
+napi = { version = "=2.16.17", default-features = false, features = ["napi8", "dyn-symbols"] }
+napi-derive = "=2.16.13"
+serde_json = "=1.0.157"
+
+[build-dependencies]
+napi-build = "=2.7.0"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

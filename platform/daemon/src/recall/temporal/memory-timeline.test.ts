@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
-import { runMigrations } from "../../../../core/src/migrations";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
+import { runMigrations } from "@signet/core-binding";
 import type { ReadDb } from "../../db/owner/accessor";
 import { buildAgentScopeClause } from "../search/memory-access-scope";
 import { buildMemoryTimeline } from "./memory-timeline";
@@ -8,8 +8,8 @@ import { buildMemoryTimeline } from "./memory-timeline";
 const defaultScope = buildAgentScopeClause("default", "shared", null);
 
 function makeDb(): Database {
-	const db = new Database(":memory:");
-	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+	const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+	runMigrations(db);
 	return db;
 }
 

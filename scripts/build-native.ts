@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -21,6 +21,10 @@ try {
 	process.exit(1);
 }
 try {
+	const coreBinding = spawnSync(process.execPath, [join(import.meta.dir, "build-core-binding.ts")], {
+		stdio: "inherit",
+	});
+	if (coreBinding.status !== 0) throw new Error("core binding build failed");
 	execSync("bun run build", { cwd: nativeDir, stdio: "inherit" });
 } catch {
 	console.error("[signet] native build failed (set SIGNET_SKIP_NATIVE_BUILD=1 to skip)");

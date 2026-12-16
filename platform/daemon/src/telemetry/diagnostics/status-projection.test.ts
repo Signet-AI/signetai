@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { createProviderTracker, getDiagnostics, getDuplicateHealth } from "./diagnostics";
 import {
 	enqueueTranscriptCaptureJob,
@@ -128,6 +129,8 @@ function enqueue(
 	transcript = "User: turn\nAssistant: reply",
 ): Promise<string | null> {
 	return enqueueTranscriptCaptureJob(getDbAccessor(), {
+		basePath: dir,
+		workspaceRoots: [dir],
 		agentId,
 		harness: "pi",
 		sessionKey: `session-${sessionId}`,
@@ -140,11 +143,11 @@ function enqueue(
 	});
 }
 
-beforeEach(() => {
+beforeEach(async () => {
 	prevSignetPath = process.env.SIGNET_PATH;
 	dir = mkdtempSync(join(tmpdir(), "signet-status-projection-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor(join(dir, "memory", "memories.db"));
+	await initTestDbAccessor(join(dir, "memory", "memories.db"));
 });
 
 afterEach(async () => {
@@ -228,6 +231,8 @@ describe("transcript capture status projection (#1670)", () => {
 
 	it("revives dead jobs through the enqueue upsert without corrupting counters", async () => {
 		const input = {
+			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-revive",

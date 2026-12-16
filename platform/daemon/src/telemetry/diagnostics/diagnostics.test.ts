@@ -1,6 +1,8 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import type { ReadDb } from "../../db/owner/accessor";
 import {
 	createProviderTracker,
@@ -21,7 +23,7 @@ import {
 } from "./queue";
 
 function makeDb(): Database {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	db.exec("PRAGMA journal_mode = WAL");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 	return db;

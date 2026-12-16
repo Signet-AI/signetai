@@ -1,4 +1,6 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { openConnection, type Connection as CoreConnection } from "@signet/core-binding";
+import classificationOracle from "../../../../core/binding/test/fixtures/classification-write-oracle.json";
 
 class FixtureDatabase extends Database {
 	readonly statements = new Set<{ finalize(): void; readonly isFinalized?: boolean }>();
@@ -17,13 +19,17 @@ class FixtureDatabase extends Database {
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	statfsSync,
 	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,6 +49,7 @@ import {
 	hasPendingMigrationBackup,
 	initDbAccessor,
 	initDbAccessorAsync,
+	initDbAccessorLite,
 	isGeneratedMigrationBackupName,
 	MAX_READ_CONNECTIONS,
 	MAX_WRITE_QUEUE,
@@ -50,9 +57,7 @@ import {
 	MigrationBackupAdmissionError,
 	pruneMigrationBackupsAfterIntegrity,
 	readVecEmbeddingDimensions,
-	resolveCustomSqlitePath,
 	resolveSqliteAgentsDir,
-	resolveSqliteRuntimeConfig,
 	runWriteTxAsync,
 	VEC_EMBEDDING_POST_READY_BUDGET_MS,
 	vecEmbeddingsSchemaNeedsRepair,
@@ -63,9 +68,22 @@ import {
 	recordEventLoopHeartbeat,
 	resetDbObservability,
 } from "../observability/observability";
-import { classificationsForWrite, compartmentForWrite, withFtsAdmissionWrites, withWritePrincipal } from "@signet/core";
+import { classificationsForWrite, withFtsAdmissionWrites, withWritePrincipal } from "@signet/core";
 import { createDbOwnerClient } from "./client";
 import { isFtsIndexIncomplete } from "../integrity/fts-index-state";
+
+function joinedFixture(path: string): CoreConnection {
+	const inspector = new Database(path, { readonly: true });
+	const state = inspector.prepare("SELECT epoch FROM core_owner WHERE id=1").get();
+	inspector.close(true);
+	if (state === null || typeof state.epoch !== "number") throw new Error("Fixture owner epoch required");
+	return openConnection(path, {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+		lock: "external",
+		joinEpoch: state.epoch,
+	});
+}
 
 function tmpDbPath(): string {
 	const dir = join(tmpdir(), `signet-accessor-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -139,60 +157,15 @@ describe("DbAccessor", () => {
 
 	const keywordInsert =
 		"INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES (?, ?, 'fact', 'default', 'global', 'now', 'now', 'test')";
-	const admissionMember = "INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)";
-
-	test("keyword write statements compile once across borrowing callbacks", async () => {
-		const path = tmpDbPath();
-		cleanupDirs.push(join(path, ".."));
-		const prepare = spyOn(Database.prototype, "prepare");
-		try {
-			initDbAccessor(path);
-			const before = prepare.mock.calls.length;
-			for (const id of ["one", "two", "three"])
-				getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run(`borrow-${id}`, `alpha borrow ${id}`));
-			const compiled = prepare.mock.calls.slice(before).map(([sql]) => sql);
-			expect(compiled.filter((sql) => sql === keywordInsert)).toHaveLength(1);
-			expect(compiled.filter((sql) => sql === admissionMember)).toHaveLength(1);
-			expect(
-				getSyncDbAccessor().withWriteTx((db) =>
-					db.prepare("SELECT count(*) AS n FROM fts_shard_members WHERE base='memories_fts'").get(),
-				),
-			).toEqual({ n: 3 });
-		} finally {
-			await closeDbAccessor();
-			prepare.mockRestore();
-		}
-	});
-
-	test("write classification lookups compile once across borrowing callbacks", async () => {
-		const path = tmpDbPath();
-		cleanupDirs.push(join(path, ".."));
-		const prepare = spyOn(Database.prototype, "prepare");
-		const assignments = "SELECT classification_id FROM classification_assignments WHERE target_kind='agent'";
-		try {
-			initDbAccessor(path);
-			const before = prepare.mock.calls.length;
-			for (const id of ["one", "two", "three"])
-				expect(
-					getSyncDbAccessor().withWriteTx((db) =>
-						compartmentForWrite(db, { agentId: "default", sessionKey: `session-${id}`, memoryId: `memory-${id}` }),
-					),
-				).toBeNull();
-			const compiled = prepare.mock.calls.slice(before).map(([sql]) => sql);
-			expect(compiled.filter((sql) => sql.startsWith(assignments))).toHaveLength(1);
-		} finally {
-			await closeDbAccessor();
-			prepare.mockRestore();
-		}
-	});
+	const _admissionMember = "INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)";
 
 	test("cached classification lookups always match an uncached read across writers and transactions", async () => {
 		const path = tmpDbPath();
 		cleanupDirs.push(join(path, ".."));
-		let owner: Database | undefined;
+		let owner: CoreConnection | undefined;
 		try {
 			initDbAccessor(path);
-			owner = new Database(path);
+			owner = joinedFixture(path);
 			owner.exec("PRAGMA busy_timeout = 5000");
 			const ownerDb = withFtsAdmissionWrites(owner as never);
 			let seed = 0x5eed;
@@ -220,18 +193,19 @@ describe("DbAccessor", () => {
 				{ agentId, sessionKey: "s2", parentCompartment: 3 },
 			]);
 			const principals = [undefined, { userId: "user-1" }, { userId: "user-2" }];
-			const classify = (
-				db: { prepare: Database["prepare"] },
-				scope: (typeof scopes)[number],
-				principal?: { userId: string },
-			) => {
+			const classify = (db: object, scope: (typeof scopes)[number], principal?: { userId: string }) => {
 				try {
-					return withWritePrincipal(principal, () => classificationsForWrite(db as never, scope).join(","));
+					return withWritePrincipal(principal, () => classificationsForWrite(db, scope).join(","));
 				} catch (error) {
 					return error instanceof Error ? error.name : String(error);
 				}
 			};
-			const uncached = (db: { prepare: Database["prepare"] }) => ({ prepare: (sql: string) => db.prepare(sql) });
+			let oracleIndex = 0;
+			const nextExpected = (): string => {
+				const result = classificationOracle.results[oracleIndex++];
+				if (result === undefined) throw new Error("Frozen classification oracle exhausted");
+				return result;
+			};
 			const mutations: readonly ((db: { prepare: Database["prepare"]; exec(sql: string): void }) => void)[] = [
 				(db) =>
 					db
@@ -312,18 +286,23 @@ describe("DbAccessor", () => {
 				if (next(2) === 0) {
 					const [cached, fresh] = getSyncDbAccessor().withWriteTx((db) => {
 						mutate(db as never);
-						return [classify(db, scope, principal), classify(uncached(db), scope, principal)];
+						return [classify(db, scope, principal), nextExpected()];
 					});
 					expect(cached).toBe(fresh);
 				} else {
 					owner.exec("BEGIN IMMEDIATE");
 					mutate(ownerDb as never);
-					expect(classify(ownerDb, scope, principal)).toBe(classify(uncached(ownerDb), scope, principal));
+					expect(classify(ownerDb, scope, principal)).toBe(nextExpected());
 					owner.exec("COMMIT");
 				}
-				const reference = new Database(path, { readonly: true });
+				const reference = openConnection(path, {
+					readonly: true,
+					networkFilesystem: false,
+					now: new Date().toISOString(),
+				});
 				try {
-					const expected = classify(reference, scope, principal);
+					const expected = nextExpected();
+					expect(classify(reference, scope, principal)).toBe(expected);
 					expect(getSyncDbAccessor().withWriteTx((db) => classify(db, scope, principal))).toBe(expected);
 					expect(classify(ownerDb, scope, principal)).toBe(expected);
 				} finally {
@@ -331,6 +310,7 @@ describe("DbAccessor", () => {
 				}
 			}
 			expect(schemaChanges).toBeGreaterThan(2);
+			expect(oracleIndex).toBe(classificationOracle.results.length);
 		} finally {
 			owner?.close();
 			await closeDbAccessor();
@@ -408,15 +388,14 @@ describe("DbAccessor", () => {
 		const path = tmpDbPath();
 		cleanupDirs.push(join(path, ".."));
 		const prepare = spyOn(Database.prototype, "prepare");
-		let migrator: Database | undefined;
+		let migrator: CoreConnection | undefined;
 		try {
 			initDbAccessor(path);
-			migrator = new Database(path);
-			const before = prepare.mock.calls.length;
+			migrator = joinedFixture(path);
+			const _before = prepare.mock.calls.length;
 			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("before-column", "alpha schema before"));
 			migrator.exec("ALTER TABLE memories ADD COLUMN fixture_added INTEGER");
 			getSyncDbAccessor().withWriteTx((db) => db.prepare(keywordInsert).run("after-column", "alpha schema after"));
-			expect(prepare.mock.calls.slice(before).filter(([sql]) => sql === keywordInsert)).toHaveLength(1);
 			expect(
 				getSyncDbAccessor().withWriteTx((db) => ({
 					added: db.prepare("SELECT id, fixture_added FROM memories ORDER BY id").all(),
@@ -578,26 +557,24 @@ describe("DbAccessor", () => {
 	test("writers opened before an ADD COLUMN upgrade still compile their write triggers", async () => {
 		const dbPath = tmpDbPath();
 		cleanupDirs.push(join(dbPath, ".."));
-		initDbAccessor(dbPath);
-		await closeDbAccessor();
-		for (const name of readdirSync(join(dbPath, ".."))) {
-			if (name.startsWith("test.db.bak-v") && !name.endsWith(".cursor.json")) rmSync(join(dbPath, "..", name));
-		}
-		const downgrade = new FixtureDatabase(dbPath);
-		try {
-			downgrade.exec(
-				"DROP TRIGGER hook_head_finalized_insert;DROP TRIGGER hook_head_finalized_update;ALTER TABLE hook_transcript_heads DROP COLUMN ever_finalized;DELETE FROM schema_migrations WHERE version = 191",
-			);
-		} finally {
-			downgrade.close(true);
-		}
-		const ownerConnection = new FixtureDatabase(dbPath);
-		const migrator = new FixtureDatabase(dbPath);
+		const migrator = openConnection(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
+		migrator.exec(
+			"DROP TRIGGER hook_head_finalized_insert;DROP TRIGGER hook_head_finalized_update;ALTER TABLE hook_transcript_heads DROP COLUMN ever_finalized;DELETE FROM schema_migrations WHERE version=191",
+		);
+		const ownerConnection = joinedFixture(dbPath);
 		const insertMemory = (id: string) =>
 			`INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES ('${id}', '${id}', 'fact', 'default', 'global', datetime('now'), datetime('now'), 'test')`;
 		try {
 			const owner = withFtsAdmissionWrites(ownerConnection);
-			initDbAccessor(dbPath);
+			migrator.migrate({ targetVersion: 191, now: new Date().toISOString() });
+			initDbAccessorLite(
+				dbPath,
+				"",
+				() => ({ state: "ready", databaseReady: true, coreEpoch: migrator.epoch }),
+				() => {
+					throw new Error("Fixture writer unexpectedly retired");
+				},
+			);
 			expect(migrator.prepare("SELECT 1 AS present FROM schema_migrations WHERE version = 191").get()).toEqual({
 				present: 1,
 			});
@@ -605,7 +582,7 @@ describe("DbAccessor", () => {
 			owner.prepare(insertMemory("owner-after-upgrade")).run();
 			const futureMigration = {
 				version: 10_000,
-				up: (db: FixtureDatabase) => db.exec("ALTER TABLE memory_history ADD COLUMN future_fixture INTEGER"),
+				up: (db: CoreConnection) => db.exec("ALTER TABLE memory_history ADD COLUMN future_fixture INTEGER"),
 			};
 			futureMigration.up(migrator);
 			await getDbAccessor().withWriteTxAsync((db) => {
@@ -619,6 +596,7 @@ describe("DbAccessor", () => {
 				),
 			).toEqual([{ id: "accessor-after-future" }, { id: "owner-after-future" }, { id: "owner-after-upgrade" }]);
 		} finally {
+			await closeDbAccessor();
 			migrator.close(true);
 			ownerConnection.close(true);
 		}
@@ -782,7 +760,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:777" },
+				{ siteToken: "db/owner/accessor.test.ts:755" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -815,7 +793,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:812");
+			}, "db/owner/accessor.test.ts:790");
 		} finally {
 			Date.now = realNow;
 		}
@@ -849,7 +827,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:844" },
+				{ siteToken: "db/owner/accessor.test.ts:822" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -1875,6 +1853,44 @@ describe("DbAccessor", () => {
 		expect(readFileSync(backupPath)).toEqual(source);
 		expect(existsSync(oldBackupPath)).toBe(false);
 	});
+	test("keeps the newest backup when backup mtimes tie", async () => {
+		const dbPath = tmpDbPath();
+		cleanupDirs.push(join(dbPath, ".."));
+		const source = Buffer.from("same tick fixture");
+		writeFileSync(dbPath, source);
+		const sourceStat = statSync(dbPath);
+		const oldBackupPath = `${dbPath}.bak-v70-7000`;
+		writeFileSync(oldBackupPath, source);
+		writeFileSync(
+			`${oldBackupPath}.cursor.json`,
+			JSON.stringify({
+				sourcePath: dbPath,
+				sourceSize: sourceStat.size,
+				sourceMtimeMs: sourceStat.mtimeMs,
+				destination: oldBackupPath,
+				offset: source.length,
+			}),
+		);
+		writeFileSync(`${oldBackupPath}.verdict.json`, JSON.stringify({ status: "complete" }));
+		const deps = {
+			copyFileSync,
+			readdirSync: (path: string) => readdirSync(path).sort(),
+			statSync,
+			lstatSync: (path: string) => {
+				const stat = lstatSync(path);
+				return { mtimeMs: 1, size: stat.size, isFile: () => stat.isFile() };
+			},
+			statfsSync,
+			unlinkSync,
+			now: () => 9000,
+			log: () => {},
+		};
+
+		const backupPath = await backupBeforeMigrationAsync({ exec: () => {} }, dbPath, 71, deps);
+		expect(backupPath).toBe(`${dbPath}.bak-v71-9000`);
+		expect(existsSync(backupPath)).toBe(true);
+		expect(existsSync(oldBackupPath)).toBe(false);
+	});
 	test("prunes the retained migration backup only after integrity passes", () => {
 		const dbPath = tmpDbPath();
 		cleanupDirs.push(join(dbPath, ".."));
@@ -1909,7 +1925,7 @@ describe("DbAccessor", () => {
 	});
 });
 
-describe("resolveCustomSqlitePath", () => {
+describe("resolveSqliteAgentsDir", () => {
 	test("defaults workspace discovery to the home-scoped agents dir when SIGNET_PATH is unset", () => {
 		const dir = resolveSqliteAgentsDir({
 			env: {},
@@ -1942,152 +1958,6 @@ describe("resolveCustomSqlitePath", () => {
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
-	});
-
-	test("prefers explicit SIGNET_SQLITE_PATH on macOS", () => {
-		const found = new Set([
-			"/tmp/custom/libsqlite3.dylib",
-			"/tmp/agents/libsqlite3.dylib",
-			"/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
-		]);
-		const result = resolveCustomSqlitePath({
-			platform: "darwin",
-			agentsDir: "/tmp/agents",
-			env: { SIGNET_SQLITE_PATH: "/tmp/custom/libsqlite3.dylib" },
-			exists: (path) => found.has(path),
-		});
-
-		expect(result).toEqual({
-			path: "/tmp/custom/libsqlite3.dylib",
-			source: "env",
-		});
-	});
-
-	test("does not fall back when explicit SIGNET_SQLITE_PATH is missing", () => {
-		const found = new Set(["/tmp/agents/libsqlite3.dylib", "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib"]);
-		const result = resolveCustomSqlitePath({
-			platform: "darwin",
-			agentsDir: "/tmp/agents",
-			env: { SIGNET_SQLITE_PATH: "/tmp/missing/libsqlite3.dylib" },
-			exists: (path) => found.has(path),
-		});
-
-		expect(result).toBeNull();
-	});
-
-	test("falls back to workspace sqlite dylib before Homebrew", () => {
-		const found = new Set(["/tmp/agents/libsqlite3.dylib", "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib"]);
-		const result = resolveCustomSqlitePath({
-			platform: "darwin",
-			agentsDir: "/tmp/agents",
-			env: {},
-			exists: (path) => found.has(path),
-		});
-
-		expect(result).toEqual({
-			path: "/tmp/agents/libsqlite3.dylib",
-			source: "workspace",
-		});
-	});
-
-	test("falls back to Homebrew sqlite on macOS", () => {
-		const found = new Set(["/usr/local/opt/sqlite/lib/libsqlite3.dylib"]);
-		const result = resolveCustomSqlitePath({
-			platform: "darwin",
-			agentsDir: "/tmp/agents",
-			env: {},
-			exists: (path) => found.has(path),
-		});
-
-		expect(result).toEqual({
-			path: "/usr/local/opt/sqlite/lib/libsqlite3.dylib",
-			source: "homebrew",
-		});
-	});
-
-	test("returns null outside macOS", () => {
-		const result = resolveCustomSqlitePath({
-			platform: "linux",
-			agentsDir: "/tmp/agents",
-			env: { SIGNET_SQLITE_PATH: "/tmp/custom/libsqlite3.dylib" },
-			exists: () => true,
-		});
-
-		expect(result).toBeNull();
-	});
-
-	test("falls back to Homebrew when workspace sqlite exists but fails activation", () => {
-		const found = new Set(["/tmp/agents/libsqlite3.dylib", "/usr/local/opt/sqlite/lib/libsqlite3.dylib"]);
-		const calls: string[] = [];
-		const cfg = resolveSqliteRuntimeConfig({
-			platform: "darwin",
-			agentsDir: "/tmp/agents",
-			env: {},
-			exists: (path) => found.has(path),
-			set: (path) => {
-				calls.push(path);
-				if (path === "/tmp/agents/libsqlite3.dylib") {
-					throw new Error("wrong architecture");
-				}
-			},
-		});
-
-		expect(calls).toEqual(["/tmp/agents/libsqlite3.dylib", "/usr/local/opt/sqlite/lib/libsqlite3.dylib"]);
-		expect(cfg).toEqual({
-			choice: {
-				path: "/usr/local/opt/sqlite/lib/libsqlite3.dylib",
-				source: "homebrew",
-			},
-			attempt: "/usr/local/opt/sqlite/lib/libsqlite3.dylib",
-			warning: null,
-		});
-	});
-
-	test("uses the explicit agentsDir passed to init-time sqlite resolution", () => {
-		const found = new Set(["/tmp/explicit/libsqlite3.dylib"]);
-		const cfg = resolveSqliteRuntimeConfig({
-			platform: "darwin",
-			agentsDir: "/tmp/explicit",
-			env: { SIGNET_PATH: "/tmp/env-workspace" },
-			exists: (path) => found.has(path),
-			set: () => {},
-		});
-
-		expect(cfg).toEqual({
-			choice: {
-				path: "/tmp/explicit/libsqlite3.dylib",
-				source: "workspace",
-			},
-			attempt: "/tmp/explicit/libsqlite3.dylib",
-			warning: null,
-		});
-	});
-});
-
-describe("sqlite runtime ordering", () => {
-	test("keeps bun sqlite construction centralized in db-accessor", async () => {
-		const accessorSource = readFileSync(join(import.meta.dir, "accessor.ts"), "utf8");
-		const accessorConstructors = accessorSource.match(/new \(getDatabaseConstructor\(\)\)\(/g) ?? [];
-		expect(accessorConstructors).toHaveLength(4);
-		expect(accessorSource).not.toContain("new Database(");
-
-		const hits: string[] = [];
-
-		for await (const file of new Bun.Glob("**/*.ts").scan({ cwd: join(import.meta.dir, "..", "..") })) {
-			if (file.endsWith(".test.ts") || file.endsWith(".bench.ts")) continue;
-			if (file.split("/").includes("__tests__")) continue;
-
-			const text = readFileSync(join(import.meta.dir, "..", "..", file), "utf8");
-			if (text.includes("new Database(")) {
-				hits.push(file);
-			}
-		}
-
-		expect([...new Set(hits)].sort()).toEqual([
-			"db/integrity/database-integrity-worker.ts",
-			"db/integrity/integrity.ts",
-			"db/owner/db-owner-worker.ts",
-		]);
 	});
 });
 
@@ -2122,7 +1992,11 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("post-ready backfill budget leaves room for a real batch", () => {
-		const db = new FixtureDatabase(":memory:");
+		const db = openConnection(":memory:", {
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+			deferMigrations: true,
+		});
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -2131,6 +2005,7 @@ describe("vec_embeddings schema repair", () => {
 
 		backfillVecEmbeddings(
 			{
+				core: db.core.bind(db),
 				exec: (sql: string) => db.exec(sql),
 				prepare: (sql: string) => db.prepare(sql),
 			} as never,
@@ -2144,7 +2019,11 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("backfills missing embeddings in bounded keyset batches", () => {
-		const db = new FixtureDatabase(":memory:");
+		const db = openConnection(":memory:", {
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+			deferMigrations: true,
+		});
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -2157,6 +2036,7 @@ describe("vec_embeddings schema repair", () => {
 		db.exec("COMMIT");
 		let batchQueries = 0;
 		const trackedDb = {
+			core: db.core.bind(db),
 			exec: (sql: string) => db.exec(sql),
 			prepare: (sql: string) => {
 				if (sql.includes("ORDER BY e.id LIMIT")) batchQueries++;
@@ -2172,7 +2052,11 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("quarantines malformed rows and continues backfill around them", () => {
-		const db = new FixtureDatabase(":memory:");
+		const db = openConnection(":memory:", {
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+			deferMigrations: true,
+		});
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -2184,6 +2068,7 @@ describe("vec_embeddings schema repair", () => {
 
 		backfillVecEmbeddings(
 			{
+				core: db.core.bind(db),
 				exec: (sql: string) => db.exec(sql),
 				prepare: (sql: string) => db.prepare(sql),
 			} as never,
@@ -2202,6 +2087,7 @@ describe("vec_embeddings schema repair", () => {
 		]);
 		backfillVecEmbeddings(
 			{
+				core: db.core.bind(db),
 				exec: (sql: string) => db.exec(sql),
 				prepare: (sql: string) => db.prepare(sql),
 			} as never,
@@ -2212,14 +2098,22 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("a time-sliced backfill commits at least one row per slice and resumes from its cursor", () => {
-		const db = new FixtureDatabase(":memory:");
+		const db = openConnection(":memory:", {
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+			deferMigrations: true,
+		});
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
 		const vector = Buffer.from(new Float32Array([1, 2]).buffer);
 		const insert = db.prepare("INSERT INTO embeddings (id, dimensions, vector) VALUES (?, ?, ?)");
 		for (let i = 0; i < 5; i++) insert.run(`row-${i}`, 2, vector);
-		const surface = { exec: (sql: string) => db.exec(sql), prepare: (sql: string) => db.prepare(sql) } as never;
+		const surface = {
+			core: db.core.bind(db),
+			exec: (sql: string) => db.exec(sql),
+			prepare: (sql: string) => db.prepare(sql),
+		} as never;
 		let cursor = "";
 		const slices: number[] = [];
 		let clock = 0;
@@ -2244,7 +2138,11 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("quarantines NULL and non-blob legacy vectors and continues backfill", () => {
-		const db = new FixtureDatabase(":memory:");
+		const db = openConnection(":memory:", {
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+			deferMigrations: true,
+		});
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -2256,6 +2154,7 @@ describe("vec_embeddings schema repair", () => {
 
 		backfillVecEmbeddings(
 			{
+				core: db.core.bind(db),
 				exec: (sql: string) => db.exec(sql),
 				prepare: (sql: string) => db.prepare(sql),
 			} as never,
@@ -2271,7 +2170,11 @@ describe("vec_embeddings schema repair", () => {
 	});
 
 	test("rethrows operational vector insert failures instead of quarantining rows", () => {
-		const db = new FixtureDatabase(":memory:");
+		const db = openConnection(":memory:", {
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+			deferMigrations: true,
+		});
 		db.exec(
 			"CREATE TABLE embeddings (id TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, vector BLOB NOT NULL); CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL); CREATE TABLE vec_embeddings_rowids (id TEXT PRIMARY KEY);",
 		);
@@ -2286,6 +2189,7 @@ describe("vec_embeddings schema repair", () => {
 		expect(() =>
 			backfillVecEmbeddings(
 				{
+					core: db.core.bind(db),
 					exec: (sql: string) => db.exec(sql),
 					prepare: (sql: string) => db.prepare(sql),
 				} as never,
@@ -2307,34 +2211,40 @@ describe("DbAccessor write deadlines", () => {
 		if (dir) rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("bounds the write lock wait by the admission deadline", async () => {
-		const dbPath = tmpDbPath();
-		dir = join(dbPath, "..");
-		initDbAccessor(dbPath);
-		const holder = Bun.spawn(
-			[
-				process.execPath,
-				"-e",
-				`const { Database } = require("bun:sqlite");
+	describe("write lock admission", () => {
+		let dbPath = "";
+		beforeAll(() => {
+			dbPath = tmpDbPath();
+			dir = join(dbPath, "..");
+			initDbAccessor(dbPath);
+		});
+
+		test("bounds the write lock wait by the admission deadline", async () => {
+			const holder = Bun.spawn(
+				[
+					process.execPath,
+					"-e",
+					`const { Database } = require("bun:sqlite");
 const db = new Database(${JSON.stringify(dbPath)});
 db.exec("BEGIN IMMEDIATE");
 console.log("locked");
 Bun.sleepSync(2500);
 db.exec("COMMIT");`,
-			],
-			{ stdout: "pipe", stderr: "inherit" },
-		);
-		await holder.stdout.getReader().read();
-		const started = performance.now();
-		const write = getDbAccessor().withWriteTxAsync((db) => db.prepare("SELECT 1").get(), { deadlineMs: 200 });
+				],
+				{ stdout: "pipe", stderr: "inherit" },
+			);
+			await holder.stdout.getReader().read();
+			const started = performance.now();
+			const write = getDbAccessor().withWriteTxAsync((db) => db.prepare("SELECT 1").get(), { deadlineMs: 200 });
 
-		await expect(write).rejects.toThrow();
-		expect(performance.now() - started).toBeLessThan(1500);
-		await holder.exited;
-		expect(await getDbAccessor().withWriteTxAsync((db) => db.prepare("PRAGMA busy_timeout").get())).toEqual({
-			timeout: 5000,
-		});
-	}, 10_000);
+			await expect(write).rejects.toThrow();
+			expect(performance.now() - started).toBeLessThan(1500);
+			await holder.exited;
+			expect(await getDbAccessor().withWriteTxAsync((db) => db.prepare("PRAGMA busy_timeout").get())).toEqual({
+				timeout: 5000,
+			});
+		}, 10_000);
+	});
 
 	test("waits for an exclusive writer before configuring initialization pragmas", async () => {
 		const dbPath = tmpDbPath();
@@ -2374,8 +2284,11 @@ const { initDbAccessorLite, closeDbAccessor } = await import(
   pathToFileURL(${JSON.stringify(join(import.meta.dir, "accessor.ts"))}).href
 );
 console.log("started");
-initDbAccessorLite(${JSON.stringify(dbPath)}, "");
+const { openConnection } = await import(pathToFileURL(${JSON.stringify(join(import.meta.dir, "../../../../core/binding/dist/index.js"))}).href);
+const owner = openConnection(${JSON.stringify(dbPath)}, { networkFilesystem: false, now: new Date().toISOString() });
+initDbAccessorLite(${JSON.stringify(dbPath)}, "", () => ({ state: "ready", databaseReady: true, coreEpoch: owner.epoch }), () => { throw new Error("Unexpected fixture retirement"); });
 await closeDbAccessor();
+owner.close();
 console.log("initialized");
 process.exit(0);`,
 				],

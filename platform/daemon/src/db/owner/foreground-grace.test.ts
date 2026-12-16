@@ -16,7 +16,11 @@ test("maintenance waits briefly after foreground work so a request chain is not 
 			{ operation, lane: "read", deadlineMs: 5_000 },
 		).result;
 	try {
-		await owner.start();
+		await owner.initialize(directory);
+		await owner.submit(
+			{ kind: "query", statement: { sql: "SELECT 1", result: "get", readonly: true } },
+			{ operation: "test.maintenance-warmup", lane: "maintenance", deadlineMs: 5000 },
+		).result;
 		await query("test.chain-first");
 		const maintenance = owner.submit(
 			{ kind: "sleep", durationMs: 300 },

@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -16,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerDiedError } from "../../db/owner/client";
 import { deriveSessionEndFallbackId } from "./session-end";
 import { logger } from "../../runtime/logging/logger";
@@ -31,6 +32,7 @@ import {
 } from "./transcript-recovery-worker";
 
 let dir = "";
+let nativeDir = "";
 let claudeRoot = "";
 let codexRoot = "";
 let previousSignetPath: string | undefined;
@@ -79,14 +81,15 @@ describe("transcript recovery worker", () => {
 		);
 	});
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		previousSignetPath = process.env.SIGNET_PATH;
 		previousRecoveryHoldFile = process.env.SIGNET_TRANSCRIPT_RECOVERY_TEST_HOLD_FILE;
 		dir = realpathSync(mkdtempSync(join(tmpdir(), "signet-transcript-recovery-")));
-		claudeRoot = join(dir, "native", "claude", "projects");
-		codexRoot = join(dir, "native", "codex", "sessions");
+		nativeDir = realpathSync(mkdtempSync(join(tmpdir(), "signet-transcript-recovery-native-")));
+		claudeRoot = join(nativeDir, "claude", "projects");
+		codexRoot = join(nativeDir, "codex", "sessions");
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -97,6 +100,7 @@ describe("transcript recovery worker", () => {
 			Reflect.deleteProperty(process.env, "SIGNET_TRANSCRIPT_RECOVERY_TEST_HOLD_FILE");
 		else process.env.SIGNET_TRANSCRIPT_RECOVERY_TEST_HOLD_FILE = previousRecoveryHoldFile;
 		rmSync(dir, { recursive: true, force: true });
+		rmSync(nativeDir, { recursive: true, force: true });
 	});
 
 	it("recovers Claude Code and Codex logs through the canonical capture pipeline", async () => {
@@ -257,8 +261,10 @@ describe("transcript recovery worker", () => {
 		].join("\n");
 		writeSettled(path, raw);
 		const transcript = normalizeSessionTranscript("claude-code", raw);
-		const sessionId = deriveSessionEndFallbackId("same-session", path, transcript);
+		const sessionId = await deriveSessionEndFallbackId("same-session", path, transcript);
 		const hookJob = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "claude-code",
 			sessionKey: "same-session",
@@ -271,6 +277,8 @@ describe("transcript recovery worker", () => {
 			endedAt: "2026-07-20T12:00:00.000Z",
 		});
 		const retryJob = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "claude-code",
 			sessionKey: "same-session",
@@ -293,7 +301,7 @@ describe("transcript recovery worker", () => {
 	});
 
 	it("canonicalizes symlinked recovery paths before generation deduplication", async () => {
-		const actualPath = join(dir, "external", "session.jsonl");
+		const actualPath = join(nativeDir, "external", "session.jsonl");
 		const symlinkPath = join(claudeRoot, "-repo", "session.jsonl");
 		writeSettled(
 			actualPath,
@@ -319,7 +327,7 @@ describe("transcript recovery worker", () => {
 	});
 
 	it("deduplicates multiple recovery aliases for one canonical source", async () => {
-		const actualPath = join(dir, "external", "aliased-session.jsonl");
+		const actualPath = join(nativeDir, "external", "aliased-session.jsonl");
 		const firstAlias = join(claudeRoot, "-repo", "first.jsonl");
 		const secondAlias = join(claudeRoot, "-repo", "second.jsonl");
 		writeSettled(
@@ -581,7 +589,7 @@ describe("transcript recovery worker", () => {
 					cwd: "/repo",
 					message: { role: "assistant", content: `${content} response` },
 				}),
-			].join("\\n");
+			].join("\n");
 		writeSettled(firstPath, makeLog("frontier-a", "frontier a"));
 		writeSettled(secondPath, makeLog("frontier-b", "frontier b"));
 

@@ -1,9 +1,16 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { MAX_READ_CONNECTIONS, closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import {
+	MAX_READ_CONNECTIONS,
+	closeDbAccessor,
+	getDbAccessor,
+	initDbAccessor,
+	initDbAccessorReadOnly,
+} from "../../db/owner/accessor";
 import { createDbOwnerClient, type DbOwnerClient, type DbOwnerHealth } from "../../db/owner/client";
 import type { QueueHealth } from "../../telemetry/diagnostics/diagnostics";
 import { EMPTY_QUEUE_COUNTS } from "../../telemetry/diagnostics/queue";
@@ -151,6 +158,8 @@ describe("GET /health owner diagnostics", () => {
 	}
 
 	test("health answers without waiting for active maintenance", async () => {
+		await closeDbAccessor();
+		initDbAccessorReadOnly(join(dir, "memory", "memories.db"), "builtin:sqlite-vec");
 		const owner = createDbOwnerClient({ dbPath: join(dir, "memory", "memories.db") });
 		await owner.start();
 		await owner.initialize(dir);
@@ -426,6 +435,7 @@ describe("GET /health/live", () => {
 
 describe("GET /health/ready", () => {
 	test("organization readiness does not expose hidden queue counts, ids, errors, or threshold changes", async () => {
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		const { readOrganization } = await import("../../auth/organization-store");
 		const organization = await readOrganization();
 		let hidden = false;

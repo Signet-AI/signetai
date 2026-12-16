@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { createDbOwnerClient } from "../../db/owner/client";
+import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { runStartupRecoveryAsync } from "../../db/integrity/startup-recovery";
 import type { DbAccessor } from "../../db/owner/accessor";
 import { startClassificationRecovery } from "./classifications";
@@ -44,7 +45,8 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 			{ operation: "test.foreground-state", lane: "read", workloadClass: "foreground", deadlineMs: 5000 },
 		).result;
 	try {
-		await first.start();
+		await first.initialize(directory);
+		await repairVectorAdmissionThroughOwner(first);
 		const enqueue = await request(first)({
 			op: "enqueue",
 			id: "cls_hr",
@@ -62,10 +64,15 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 		});
 		if (typeof enqueue !== "object" || enqueue === null || !("jobId" in enqueue) || typeof enqueue.jobId !== "string")
 			throw new Error("missing job");
-		await request(first)({ op: "execute", jobId: enqueue.jobId });
+		for (let turn = 0; turn < 10000; turn++) {
+			const result = await request(first)({ op: "execute", jobId: enqueue.jobId });
+			if (typeof result !== "object" || result === null || !("phase" in result) || result.phase !== "preparing-shards")
+				break;
+		}
 		expect(await query(first)).toMatchObject({ status: "running" });
 		await first.close();
-		await second.start();
+		await second.initialize(directory);
+		await repairVectorAdmissionThroughOwner(second);
 		await second.submit(
 			{
 				kind: "batch",

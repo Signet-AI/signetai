@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -28,6 +29,7 @@ import { createTelemetryCollector, setActiveTelemetry } from "../../telemetry/us
 let app: Hono;
 let captureWorker: import("../../transcripts/capture/worker").TranscriptCaptureWorkerHandle | undefined;
 let dir = "";
+let sources = "";
 let prev: string | undefined;
 let closeDbAccessor: (() => Promise<void>) | undefined;
 let getDbAccessor: (() => import("../../db/owner/accessor").DbAccessor) | undefined;
@@ -71,6 +73,7 @@ describe("/api/hooks/recall", () => {
 	beforeAll(async () => {
 		prev = process.env.SIGNET_PATH;
 		dir = mkdtempSync(join(tmpdir(), "signet-hooks-recall-"));
+		sources = mkdtempSync(join(tmpdir(), "signet-hooks-recall-sources-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		writeFileSync(
 			join(dir, "agent.yaml"),
@@ -86,12 +89,13 @@ memory:
 		process.env.SIGNET_PATH = dir;
 
 		const dbAccessor = await import("../../db/owner/accessor");
-		dbAccessor.initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		closeDbAccessor = dbAccessor.closeDbAccessor;
 		getDbAccessor = () => dbAccessor.getDbAccessor();
 		captureWorker = await (await import("../../transcripts/capture/worker")).startTranscriptCaptureWorker(
 			dbAccessor.getDbAccessor(),
 			dir,
+			() => [dir],
 		);
 		const tracker = await import("../../sessions/tracker");
 		bypassSession = tracker.bypassSession;
@@ -116,6 +120,7 @@ memory:
 		await (await import("../../inference/rerank/native")).shutdownNativeReranker();
 		try {
 			rmSync(dir, { recursive: true, force: true });
+			rmSync(sources, { recursive: true, force: true });
 		} catch {}
 	});
 
@@ -804,7 +809,7 @@ memory:
 	it("records session-end transcript skill scans under the session agent scope", async () => {
 		const sessionKey = "agent:scan-agent:end";
 		const toolUseId = `toolu_session_end_${crypto.randomUUID()}`;
-		const transcriptPath = join(dir, "session-end-skills.jsonl");
+		const transcriptPath = join(sources, "session-end-skills.jsonl");
 		writeFileSync(transcriptPath, skillTranscript(sessionKey, toolUseId, "web-search"));
 		try {
 			const resp = await app.request("/api/hooks/session-end", {
@@ -1419,7 +1424,7 @@ memory:
 	it("records pre-compaction transcript skill scans under the explicit agent scope", async () => {
 		const sessionKey = "pre-compaction-scan-agent";
 		const toolUseId = `toolu_precompact_${crypto.randomUUID()}`;
-		const transcriptPath = join(dir, "pre-compaction-skills.jsonl");
+		const transcriptPath = join(sources, "pre-compaction-skills.jsonl");
 		writeFileSync(transcriptPath, skillTranscript(sessionKey, toolUseId, "web-search"));
 		try {
 			const resp = await app.request("/api/hooks/pre-compaction", {

@@ -3,7 +3,7 @@ import { currentLogSubject, type LogSubject } from "./subject";
 import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { resolveWorkspaceLayout } from "@signet/core/workspace-layout";
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type LogCategory =
@@ -307,6 +307,7 @@ export class Logger extends EventEmitter {
 
 	private startFlushTimer() {
 		this.flushTimer = setInterval(() => this.flush(), 1000);
+		this.flushTimer.unref();
 	}
 
 	private checkRotation() {
@@ -499,5 +500,6 @@ export class Logger extends EventEmitter {
 	}
 }
 export const logger = new Logger(resolveLoggerConfig());
+process.once("exit", () => logger.shutdown());
 
 export default logger;

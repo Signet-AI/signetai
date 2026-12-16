@@ -1,4 +1,5 @@
-import { dlopen, ptr, read } from "bun:ffi";
+import type { ptr } from "bun:ffi";
+import { createRequire } from "node:module";
 import { readdirSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -10,6 +11,8 @@ import {
 } from "../../db/observability/observability";
 import { logger } from "../../runtime/logging/logger";
 import { reportEventLoopLag, tickPressureState } from "./system-pressure";
+
+const requireFfi: (id: string) => typeof import("bun:ffi") = createRequire(import.meta.url);
 
 const pid = process.pid;
 const fdDir = `/proc/${pid}/fd`;
@@ -75,7 +78,7 @@ let libSystemHandle: LibSystemHandle | null | undefined;
 function loadLibproc(): LibprocHandle | null {
 	if (libprocHandle !== undefined) return libprocHandle;
 	try {
-		libprocHandle = dlopen("/usr/lib/libproc.dylib", {
+		libprocHandle = requireFfi("bun:ffi").dlopen("/usr/lib/libproc.dylib", {
 			proc_pid_rusage: {
 				args: ["i32", "i32", "ptr"],
 				returns: "i32",
@@ -94,7 +97,7 @@ function loadLibproc(): LibprocHandle | null {
 function loadLibSystem(): LibSystemHandle | null {
 	if (libSystemHandle !== undefined) return libSystemHandle;
 	try {
-		libSystemHandle = dlopen("/usr/lib/libSystem.B.dylib", {
+		libSystemHandle = requireFfi("bun:ffi").dlopen("/usr/lib/libSystem.B.dylib", {
 			__error: {
 				args: [],
 				returns: "ptr",
@@ -182,8 +185,8 @@ function readMacOsFileDescriptors(): FileDescriptorUsage {
 	for (let bufferSize = INITIAL_MACOS_FD_BUFFER_SIZE; bufferSize <= MAX_MACOS_FD_BUFFER_SIZE; ) {
 		const raw = new Uint8Array(bufferSize);
 		libSystem.symbols.memset(errnoPointer, 0, 4);
-		const bytes = libproc.symbols.proc_pidinfo(pid, PROC_PIDLISTFDS, 0, ptr(raw), bufferSize);
-		const result = classifyMacOsProcPidInfoResult(bytes, read.i32(errnoPointer, 0));
+		const bytes = libproc.symbols.proc_pidinfo(pid, PROC_PIDLISTFDS, 0, requireFfi("bun:ffi").ptr(raw), bufferSize);
+		const result = classifyMacOsProcPidInfoResult(bytes, requireFfi("bun:ffi").read.i32(errnoPointer, 0));
 		if (result.kind === "retry") {
 			if (interruptedAttempts++ >= 2) return unavailableFileDescriptorUsage();
 			continue;
@@ -246,7 +249,7 @@ function readMacOsPhysicalMemory(): PhysicalMemoryUsage | null {
 	if (!libproc) return null;
 
 	const raw = new Uint8Array(RUSAGE_INFO_V4_SIZE);
-	if (libproc.symbols.proc_pid_rusage(pid, RUSAGE_INFO_V4, ptr(raw)) !== 0) return null;
+	if (libproc.symbols.proc_pid_rusage(pid, RUSAGE_INFO_V4, requireFfi("bun:ffi").ptr(raw)) !== 0) return null;
 
 	const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
 	return {

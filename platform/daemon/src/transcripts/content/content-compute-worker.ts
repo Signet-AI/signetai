@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parentPort } from "node:worker_threads";
+import { ClientTranscriptRefusedError } from "../capture/client-file";
 import {
 	attachLargeStrings,
 	detachLargeStrings,
@@ -37,7 +38,12 @@ async function run(id: number, token: string, holder: { request: ContentComputeR
 		);
 	} catch (error) {
 		received.delete(id);
-		port?.postMessage({ id, kind: "error", error: error instanceof Error ? error.message : String(error) });
+		port?.postMessage({
+			id,
+			kind: "error",
+			error: error instanceof Error ? error.message : String(error),
+			refusal: error instanceof ClientTranscriptRefusedError ? error.code : undefined,
+		});
 	}
 }
 

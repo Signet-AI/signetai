@@ -1,10 +1,11 @@
+import { compartmentForWrite } from "@signet/core-binding";
 import { readScopeSql, readVisibilitySchema } from "../../recall/scope/read-scope";
 import { assertImportSourceLabelsInTx, executeClassification } from "../../memory/classifications/owner";
 import { createHash } from "node:crypto";
 import { getDbOwner } from "../../db/owner/runtime";
 import { dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
 import { z } from "zod";
-import { compartmentForWrite } from "@signet/core";
+
 import { auditAuthoredWriteInTx, type WriteAuthor } from "../../auth/audit-owner";
 import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
 import type { DbOwnerTranscriptBulkCommit } from "../../db/owner/protocol";

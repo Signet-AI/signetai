@@ -1,4 +1,17 @@
 import {
+	configureEvidencePurgeConnection,
+	createMemoriesFts,
+	memoriesFtsIntegrityIsComplete,
+	memoriesFtsNeedsTokenizerRepair,
+	readMemoriesFtsIntegrity,
+	readMemoriesFtsSql,
+	recreateMemoriesFts,
+	recreateMemoriesFtsSchema,
+	coreCall,
+	refreshMemoriesFtsState,
+	syncEmbeddingCompartment,
+} from "@signet/core-binding";
+import {
 	copyFileSync,
 	existsSync,
 	lstatSync,
@@ -18,31 +31,24 @@ import {
 	unlink as unlinkAsync,
 	writeFile as writeFileAsync,
 } from "node:fs/promises";
-import { createRequire } from "node:module";
+import {
+	open,
+	openConnection,
+	type Connection,
+	type Status,
+	LATEST_SCHEMA_VERSION,
+	type MigrationProgress,
+} from "@signet/core-binding";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
 	activeVectorProjectionTable,
 	withFtsAdmissionWrites,
-	configureEvidencePurgeConnection,
-	createMemoriesFts,
-	findSqliteVecExtension,
-	hasPendingMigrations,
-	LATEST_SCHEMA_VERSION,
-	MIGRATIONS,
-	memoriesFtsIntegrityIsComplete,
-	memoriesFtsNeedsTokenizerRepair,
-	readMemoriesFtsIntegrity,
-	readMemoriesFtsSql,
-	recreateMemoriesFts,
-	recreateMemoriesFtsSchema,
-	refreshMemoriesFtsState,
 	resolveSqliteJournalConfig,
 	resolveWorkspacePath,
-	syncEmbeddingCompartment,
 	missingCompartmentVectorSql,
-	runMigrations,
 } from "@signet/core";
+import { DbOwnerEpochRetiredError } from "./errors";
 import { closeDbAccessorParticipants } from "./accessor-lifecycle";
 import {
 	type DbOperationOutcome,
@@ -69,9 +75,6 @@ export type { SyncDbCallSiteToken } from "../observability/sync-attribution";
 
 export { DbSpacePreflightError };
 
-const isBun = typeof (globalThis as Record<string, unknown>).Bun !== "undefined";
-const require = createRequire(import.meta.url);
-
 export interface SqliteRunResult {
 	readonly changes: number;
 	readonly lastInsertRowid?: number | bigint;
@@ -81,7 +84,7 @@ export type SqliteStatement = {
 	readonly isFinalized?: boolean;
 	finalize?(): void;
 	run(...params: unknown[]): SqliteRunResult;
-	get(...params: unknown[]): Record<string, unknown> | undefined;
+	get(...params: unknown[]): Record<string, unknown> | null | undefined;
 	all<Row = unknown>(...params: unknown[]): Row[];
 };
 
@@ -119,7 +122,7 @@ function statementOwner(connection: SqliteDatabase): StatementOwner {
 function releaseConnectionStatements(connection: SqliteDatabase): void {
 	statementOwner(connection).release();
 }
-function ownSqliteStatements(connection: SqliteDatabase): SqliteDatabase {
+function ownSqliteStatements<T extends SqliteDatabase>(connection: T): T {
 	const prepare = connection.prepare.bind(connection);
 	const close = connection.close.bind(connection);
 	const statements = new Set<BorrowedStatement>();
@@ -158,39 +161,12 @@ type SqliteDatabase = {
 	exec(sql: string): void;
 	clearQueryCache?(): void;
 	close(throwOnError?: boolean): void;
-	loadExtension?(path: string): void;
+	status(): Status;
 };
 
 type SqliteWriteSurface = Pick<SqliteDatabase, "prepare" | "exec">;
 
-type DatabaseConstructor = new (path: string, opts?: Record<string, unknown>) => SqliteDatabase;
-let databaseConstructor: DatabaseConstructor | null = null;
-
-function getDatabaseConstructor(): DatabaseConstructor {
-	if (databaseConstructor !== null) return databaseConstructor;
-	if (isBun) {
-		// eslint-disable-next-line @typescript-eslint/no-require-imports
-		databaseConstructor = require("bun:sqlite").Database as DatabaseConstructor;
-		return databaseConstructor;
-	}
-	try {
-		// eslint-disable-next-line @typescript-eslint/no-require-imports
-		databaseConstructor = require("better-sqlite3") as DatabaseConstructor;
-		return databaseConstructor;
-	} catch (error) {
-		throw new Error(
-			"Signet's Node database path requires the better-sqlite3 npm package. Install it before starting the daemon.",
-			{ cause: error },
-		);
-	}
-}
-
 type SQLQueryBindings = unknown;
-
-const HOMEBREW_SQLITE_PATHS = [
-	"/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
-	"/usr/local/opt/sqlite/lib/libsqlite3.dylib",
-] as const;
 
 type SqliteSource = "env" | "workspace" | "homebrew";
 
@@ -204,14 +180,7 @@ export interface VectorRuntimeStatus {
 	readonly sqliteAttempt: string | null;
 	readonly sqliteWarning: string | null;
 	readonly extensionPath: string | null;
-	readonly extensionLoaded: boolean;
-	readonly extensionLoadError: string | null;
-}
-
-interface SqliteRuntimeConfig {
-	readonly choice: SqliteChoice | null;
-	readonly attempt: string | null;
-	readonly warning: string | null;
+	readonly sqliteVecVersion: string | null;
 }
 
 export interface WriteDb {
@@ -367,8 +336,7 @@ let dbPath: string | null = null;
 let sqliteChoice: SqliteChoice | null = null;
 let sqliteAttempt: string | null = null;
 let sqliteWarning: string | null = null;
-let vecLoaded = false;
-let vecLoadError: string | null = null;
+let coreStatus: Status | null = null;
 let databaseIntegrityWritesBlocked = false;
 
 export class DatabaseIntegrityCorruptError extends Error {
@@ -386,15 +354,6 @@ export function setDatabaseIntegrityWritesBlocked(blocked: boolean): void {
 
 function assertDatabaseIntegrityWritesAllowed(): void {
 	if (databaseIntegrityWritesBlocked) throw new DatabaseIntegrityCorruptError();
-}
-
-function configurePragmas(db: SqliteDatabase, path: string): void {
-	db.exec("PRAGMA busy_timeout = 5000");
-	db.exec("PRAGMA auto_vacuum = INCREMENTAL");
-	const journal = resolveSqliteJournalConfig({ directory: dirname(path) });
-	db.exec(`PRAGMA journal_mode = ${journal.journalMode}`);
-	db.exec(`PRAGMA synchronous = ${journal.networkFilesystem ? "FULL" : "NORMAL"}`);
-	db.exec("PRAGMA temp_store = MEMORY");
 }
 
 function toRecordOrUndefined(row: unknown): Record<string, unknown> | undefined {
@@ -435,11 +394,13 @@ function toMigrationDb(db: SqliteDatabase): {
 }
 
 export function toFtsSchemaQueryDb(db: { prepare(sql: string): SqliteStatement }): {
+	core(op: string, payload: unknown): unknown;
 	prepare(sql: string): {
 		get(...args: SQLQueryBindings[]): Record<string, unknown> | undefined;
 	};
 } {
 	return {
+		core: (op, payload) => coreCall(db, op, payload),
 		prepare(sql: string) {
 			const stmt = db.prepare(sql);
 			return {
@@ -450,7 +411,6 @@ export function toFtsSchemaQueryDb(db: { prepare(sql: string): SqliteStatement }
 		},
 	};
 }
-let vecExtPath: string | null | undefined;
 
 export function resolveSqliteAgentsDir(opts?: {
 	readonly env?: NodeJS.ProcessEnv;
@@ -460,194 +420,14 @@ export function resolveSqliteAgentsDir(opts?: {
 	return resolveWorkspacePath({ env, home: (opts?.home ?? homedir)() }).path;
 }
 
-export function resolveCustomSqlitePath(opts?: {
-	readonly platform?: NodeJS.Platform;
-	readonly env?: NodeJS.ProcessEnv;
-	readonly agentsDir?: string;
-	readonly exists?: (path: string) => boolean;
-}): SqliteChoice | null {
-	const platform = opts?.platform ?? process.platform;
-	if (platform !== "darwin") return null;
-
-	const env = opts?.env ?? process.env;
-	const exists = opts?.exists ?? existsSync;
-	const agentsDir = opts?.agentsDir ?? resolveSqliteAgentsDir({ env });
-
-	const envPath = env.SIGNET_SQLITE_PATH;
-	if (envPath) {
-		if (exists(envPath)) {
-			return { path: envPath, source: "env" };
-		}
-		return null;
-	}
-
-	const local = join(agentsDir, "libsqlite3.dylib");
-	if (exists(local)) {
-		return { path: local, source: "workspace" };
-	}
-
-	for (const path of HOMEBREW_SQLITE_PATHS) {
-		if (exists(path)) {
-			return { path, source: "homebrew" };
-		}
-	}
-
-	return null;
-}
-
-function resolveHomebrewSqlitePath(exists: (path: string) => boolean): SqliteChoice | null {
-	for (const path of HOMEBREW_SQLITE_PATHS) {
-		if (exists(path)) {
-			return { path, source: "homebrew" };
-		}
-	}
-
-	return null;
-}
-
-function explainSqliteSetup(agentsDir: string): string {
-	return [
-		"macOS system SQLite may block loadExtension() and force keyword-only recall.",
-		`Set SIGNET_SQLITE_PATH, place libsqlite3.dylib in ${agentsDir}, or install Homebrew sqlite.`,
-	].join(" ");
-}
-
-export function resolveSqliteRuntimeConfig(opts?: {
-	readonly platform?: NodeJS.Platform;
-	readonly env?: NodeJS.ProcessEnv;
-	readonly agentsDir?: string;
-	readonly exists?: (path: string) => boolean;
-	readonly set?: (path: string) => void;
-}): SqliteRuntimeConfig {
-	const platform = opts?.platform ?? process.platform;
-	if (platform !== "darwin") {
-		return {
-			choice: null,
-			attempt: null,
-			warning: null,
-		};
-	}
-
-	const env = opts?.env ?? process.env;
-	const exists = opts?.exists ?? existsSync;
-	const set =
-		opts?.set ??
-		((path: string) => {
-			const sqliteCtor = getDatabaseConstructor() as unknown as { setCustomSQLite?: (p: string) => void };
-			if (typeof sqliteCtor.setCustomSQLite === "function") {
-				sqliteCtor.setCustomSQLite(path);
-			}
-		});
-	const agentsDir = opts?.agentsDir ?? resolveSqliteAgentsDir({ env });
-	const envPath = env.SIGNET_SQLITE_PATH;
-	if (envPath && !exists(envPath)) {
-		return {
-			choice: null,
-			attempt: envPath,
-			warning: `SIGNET_SQLITE_PATH does not exist: ${envPath}. Explicit override is authoritative, refusing fallback to workspace/Homebrew SQLite.`,
-		};
-	}
-
-	const choice = resolveCustomSqlitePath({ platform, env, agentsDir, exists });
-	if (!choice) {
-		return {
-			choice: null,
-			attempt: null,
-			warning: explainSqliteSetup(agentsDir),
-		};
-	}
-
-	try {
-		set(choice.path);
-		return {
-			choice,
-			attempt: choice.path,
-			warning: null,
-		};
-	} catch (e) {
-		const msg = e instanceof Error ? e.message : String(e);
-		if (choice.source !== "workspace") {
-			return {
-				choice: null,
-				attempt: choice.path,
-				warning: `Failed to activate custom SQLite at ${choice.path}: ${msg}. ${explainSqliteSetup(agentsDir)}`,
-			};
-		}
-
-		const fallback = resolveHomebrewSqlitePath(exists);
-		if (fallback === null || fallback.path === choice.path) {
-			return {
-				choice: null,
-				attempt: choice.path,
-				warning: `Failed to activate custom SQLite at ${choice.path}: ${msg}. ${explainSqliteSetup(agentsDir)}`,
-			};
-		}
-
-		try {
-			set(fallback.path);
-			console.warn(`[db-accessor] workspace SQLite at ${choice.path} failed (${msg}), fell back to ${fallback.path}`);
-			return {
-				choice: fallback,
-				attempt: fallback.path,
-				warning: null,
-			};
-		} catch (err) {
-			const next = err instanceof Error ? err.message : String(err);
-			return {
-				choice: null,
-				attempt: fallback.path,
-				warning: `Failed to activate workspace SQLite at ${choice.path}: ${msg}. Fallback Homebrew SQLite at ${fallback.path} also failed: ${next}. ${explainSqliteSetup(agentsDir)}`,
-			};
-		}
-	}
-}
-
-function configureCustomSqlite(agentsDir?: string): void {
-	const cfg = resolveSqliteRuntimeConfig({ agentsDir });
-	sqliteChoice = cfg.choice;
-	sqliteAttempt = cfg.attempt;
-	sqliteWarning = cfg.warning;
-	if (cfg.warning !== null) {
-		console.warn(`[db-accessor] ${cfg.warning}`);
-	}
-}
-
-function loadVecExtension(db: SqliteDatabase): void {
-	if (vecExtPath === undefined) {
-		vecExtPath = findSqliteVecExtension();
-		if (!vecExtPath) {
-			vecLoaded = false;
-			vecLoadError = "sqlite-vec extension not found";
-			console.warn("[db-accessor] sqlite-vec extension not found — using bounded canonical-vector fallback");
-		}
-	}
-	if (vecExtPath) {
-		try {
-			if (typeof db.loadExtension !== "function") throw new Error("SQLite loadExtension API unavailable");
-			db.loadExtension(vecExtPath);
-			vecLoaded = true;
-			vecLoadError = null;
-		} catch (e) {
-			vecLoaded = false;
-			vecLoadError = e instanceof Error ? e.message : String(e);
-			console.warn("[db-accessor] loadExtension failed:", vecLoadError);
-		}
-	}
-}
-
 export function getVectorRuntimeStatus(): VectorRuntimeStatus {
 	return {
 		sqlite: sqliteChoice,
 		sqliteAttempt,
 		sqliteWarning,
-		extensionPath: vecExtPath ?? null,
-		extensionLoaded: vecLoaded,
-		extensionLoadError: vecLoadError,
+		extensionPath: coreStatus === null ? null : "builtin:sqlite-vec",
+		sqliteVecVersion: coreStatus?.sqliteVecVersion ?? null,
 	};
-}
-
-export function isVectorRuntimeUsable(): boolean {
-	return vecLoaded && vecLoadError === null;
 }
 
 const MAX_MIGRATION_BACKUPS = 1;
@@ -670,7 +450,7 @@ export function isGeneratedMigrationBackupName(base: string, name: string): bool
 type MigrationBackupDb = {
 	exec(sql: string): unknown;
 	prepare?: (sql: string) => {
-		get(...params: unknown[]): Record<string, unknown> | undefined;
+		get(...params: unknown[]): Record<string, unknown> | null | undefined;
 	};
 };
 
@@ -774,7 +554,10 @@ function migrationBackups(
 				throw err;
 			}
 		})
-		.sort((a, b) => b.mtime - a.mtime);
+		.sort((a, b) => b.mtime - a.mtime || backupStamp(b.name) - backupStamp(a.name));
+}
+function backupStamp(name: string): number {
+	return Number(name.slice(name.lastIndexOf("-") + 1));
 }
 export function readMigrationBackupVerdictStatus(backupPath: string): string | undefined {
 	try {
@@ -912,8 +695,13 @@ function assertNoRetainedUnverifiedMigrationBackup(
 		);
 	}
 }
+function hasPendingMigrations(db: MigrationBackupDb): boolean {
+	if (!("hasPendingMigrations" in db) || typeof db.hasPendingMigrations !== "function")
+		throw new Error("Pending migration inspection requires a core connection");
+	return db.hasPendingMigrations();
+}
 function shouldDeferPendingMigration(dbPath: string, db: MigrationBackupDb, deps: MigrationBackupDeps): boolean {
-	if (!existsSync(dbPath) || !hasPendingMigrations(db as never)) return false;
+	if (!existsSync(dbPath) || !hasPendingMigrations(db)) return false;
 	const source = deps.statSync(dbPath);
 	let deferred = false;
 	for (const backup of migrationBackups(dbPath, deps)) {
@@ -1551,68 +1339,15 @@ export function pruneMigrationBackupsAfterIntegrity(
 		} catch {}
 	}
 }
-function migrationAuditHighWaterMark(writeConn: SqliteDatabase): number {
-	try {
-		const row = writeConn.prepare("SELECT MAX(id) AS maxId FROM schema_migrations_audit").get() as
-			| { maxId?: unknown }
-			| undefined;
-		const maxId = Number(row?.maxId);
-		return Number.isFinite(maxId) && maxId > 0 ? maxId : 0;
-	} catch {
-		return 0;
-	}
-}
-function appliedMigrationVersions(writeConn: SqliteDatabase, auditHighWaterMark: number): Set<number> {
-	try {
-		const rows = writeConn
-			.prepare("SELECT version FROM schema_migrations_audit WHERE id > ?")
-			.all(auditHighWaterMark) as ReadonlyArray<{ version?: unknown }>;
-		return new Set(rows.map((row) => Number(row.version)).filter((v) => Number.isFinite(v)));
-	} catch {
-		return new Set(MIGRATIONS.map((m) => m.version));
-	}
-}
-
-function verifyMigrationArtifacts(writeConn: SqliteDatabase, auditHighWaterMark: number): void {
-	const version = readCurrentSchemaVersion(writeConn);
-	if (version !== LATEST_SCHEMA_VERSION) {
-		throw new Error(
-			`Migration artifact verification found schema version ${version}; expected ${LATEST_SCHEMA_VERSION}`,
-		);
-	}
-	const missing: string[] = [];
-	const appliedVersions = appliedMigrationVersions(writeConn, auditHighWaterMark);
-	for (const migration of MIGRATIONS) {
-		if (!appliedVersions.has(migration.version)) continue;
-		for (const [type, names] of [
-			["table", migration.artifacts?.tables],
-			["index", migration.artifacts?.indexes],
-		] as const) {
-			for (const name of names ?? []) {
-				const row = writeConn
-					.prepare("SELECT 1 AS present FROM sqlite_schema WHERE type = ? AND name = ? LIMIT 1")
-					.get(type, name);
-				if (!row) missing.push(`${type} ${name} (migration ${migration.version})`);
-			}
-		}
-		for (const column of migration.artifacts?.columns ?? []) {
-			const rows = writeConn.prepare(`PRAGMA table_info(${JSON.stringify(column.table)})`).all() as ReadonlyArray<{
-				name?: unknown;
-			}>;
-			const tableExists = rows.length > 0;
-			if (!tableExists && column.optional === true) continue;
-			if (!rows.some((row) => row.name === column.column))
-				missing.push(`column ${column.table}.${column.column} (migration ${migration.version})`);
-		}
-	}
-	if (missing.length > 0) throw new Error(`Migration artifact verification failed: ${missing.join(", ")}`);
+function verifyMigrationArtifacts(connection: Connection): void {
+	if (connection.hasPendingMigrations()) throw new Error("Migration artifact verification failed");
 }
 export function initDbAccessor(path: string, opts?: { readonly agentsDir?: string }): void {
 	const writeConn = openDbAccessorConnection(path, opts);
-	const deferMigrations = shouldDeferPendingMigration(path, toMigrationDb(writeConn) as never, migrationBackupDeps);
+	const deferMigrations = shouldDeferPendingMigration(path, writeConn, migrationBackupDeps);
 	if (deferMigrations) {
 		writeConn.close();
-		initDbAccessorReadOnly(path, vecExtPath ?? "", opts);
+		initDbAccessorReadOnly(path, "builtin:sqlite-vec", opts);
 		return;
 	}
 	const migrationBackup = deferMigrations ? null : backupBeforePendingMigrations(writeConn, path);
@@ -1628,7 +1363,8 @@ export interface DbAccessorInitializationResult {
 interface DbAccessorInitializationOptions {
 	readonly agentsDir?: string;
 	readonly deadlineAt?: number;
-	readonly onMigrationProgress?: (progress: import("@signet/core").MigrationProgress) => void;
+	readonly connection?: Connection;
+	readonly onMigrationProgress?: (progress: MigrationProgress) => void;
 	readonly onMigrationsComplete?: () => number;
 }
 
@@ -1637,13 +1373,13 @@ export async function initDbAccessorAsync(
 	opts?: DbAccessorInitializationOptions,
 ): Promise<DbAccessorInitializationResult> {
 	const writeConn = openDbAccessorConnection(path, opts);
-	const deferMigrations = shouldDeferPendingMigration(path, toMigrationDb(writeConn) as never, migrationBackupDeps);
+	const deferMigrations = shouldDeferPendingMigration(path, writeConn, migrationBackupDeps);
 	if (deferMigrations) {
 		writeConn.close();
-		initDbAccessorReadOnly(path, vecExtPath ?? "", opts);
+		initDbAccessorReadOnly(path, "builtin:sqlite-vec", opts);
 		return {
 			pendingVecBackfill: false,
-			extensionPath: vecExtPath ?? null,
+			extensionPath: "builtin:sqlite-vec",
 			deferredMigrationVerification: true,
 		};
 	}
@@ -1659,7 +1395,10 @@ export async function initDbAccessorAsync(
 	);
 }
 
-function openDbAccessorConnection(path: string, opts?: { readonly agentsDir?: string }): SqliteDatabase {
+function openDbAccessorConnection(
+	path: string,
+	opts?: { readonly agentsDir?: string; readonly connection?: Connection },
+): Connection {
 	if (accessor) {
 		throw new Error("DbAccessor already initialised");
 	}
@@ -1671,11 +1410,14 @@ function openDbAccessorConnection(path: string, opts?: { readonly agentsDir?: st
 
 	dbPath = path;
 
-	configureCustomSqlite(opts?.agentsDir);
-
-	const writeConn = ownSqliteStatements(new (getDatabaseConstructor())(path));
-	configurePragmas(writeConn, path);
-	loadVecExtension(writeConn);
+	const writeConn = ownSqliteStatements(
+		opts?.connection ??
+			open(path, {
+				networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(path) }).networkFilesystem,
+				now: new Date().toISOString(),
+				deferMigrations: true,
+			}).connection(),
+	);
 	return writeConn;
 }
 
@@ -1687,7 +1429,7 @@ function readCurrentSchemaVersion(writeConn: SqliteDatabase): number {
 }
 
 function backupBeforePendingMigrations(writeConn: SqliteDatabase, path: string): string | null {
-	if (existsSync(path) && hasPendingMigrations(toMigrationDb(writeConn))) {
+	if (existsSync(path) && hasPendingMigrations(writeConn)) {
 		return backupBeforeMigration(writeConn, path, readCurrentSchemaVersion(writeConn));
 	}
 	return null;
@@ -1697,9 +1439,9 @@ async function backupBeforePendingMigrationsAsync(
 	writeConn: SqliteDatabase,
 	path: string,
 	deadlineAt?: number,
-	onProgress?: (progress: import("@signet/core").MigrationProgress) => void,
+	onProgress?: (progress: MigrationProgress) => void,
 ): Promise<string | null> {
-	if (existsSync(path) && hasPendingMigrations(toMigrationDb(writeConn))) {
+	if (existsSync(path) && hasPendingMigrations(writeConn)) {
 		const schemaVersion = readCurrentSchemaVersion(writeConn);
 		return await backupBeforeMigrationAsync(
 			writeConn,
@@ -1722,29 +1464,28 @@ async function backupBeforePendingMigrationsAsync(
 }
 
 function finishDbAccessorInit(
-	writeConn: SqliteDatabase,
+	writeConn: Connection,
 	opts?: DbAccessorInitializationOptions,
 	migrationBackup?: string | null,
 	deadlineAt?: number,
 	skipMigrations = false,
 ): DbAccessorInitializationResult {
-	configureEvidencePurgeConnection(toMigrationDb(writeConn));
-	const auditHighWaterMark = migrationAuditHighWaterMark(writeConn);
+	configureEvidencePurgeConnection(writeConn);
 	if (!skipMigrations) {
 		assertMigrationStartupBudget(deadlineAt, "migrations");
-		runMigrations(toMigrationDb(writeConn), opts?.onMigrationProgress);
+		writeConn.migrate({ now: new Date().toISOString() }, opts?.onMigrationProgress);
 		deadlineAt = opts?.onMigrationsComplete?.() ?? deadlineAt;
 	}
 	if (!skipMigrations && migrationBackup !== null && migrationBackup !== undefined) {
 		assertMigrationStartupBudget(deadlineAt, "migration artifact verification");
-		verifyMigrationArtifacts(writeConn, auditHighWaterMark);
+		verifyMigrationArtifacts(writeConn);
 	}
 	assertMigrationStartupBudget(deadlineAt, "vacuum conversion state");
 	ensureVacuumConversionState(toMigrationDb(writeConn));
 	assertMigrationStartupBudget(deadlineAt, "FTS setup");
 	resetFtsIndexState();
 	ensureFtsTable(writeConn, { deferBackfill: true });
-	const ftsIntegrity = readMemoriesFtsIntegrity(toFtsSchemaQueryDb(writeConn));
+	const ftsIntegrity = readMemoriesFtsIntegrity(writeConn);
 	setFtsIndexIncomplete(ftsIntegrity === null || !memoriesFtsIntegrityIsComplete(ftsIntegrity));
 	const configuredEmbedding = loadMemoryConfig(opts?.agentsDir ?? resolveSqliteAgentsDir()).embedding;
 	const legacyVecSql = writeConn
@@ -1755,69 +1496,74 @@ function finishDbAccessorInit(
 		writeConn,
 		legacyDimensions === null ? configuredEmbedding : { ...configuredEmbedding, dimensions: legacyDimensions },
 	);
-	if (vecExtPath) {
-		assertMigrationStartupBudget(deadlineAt, "vector setup");
-		const vecDimensions = embeddingIndexState.active.dimensions;
-		try {
-			ensureVecTable(writeConn, vecDimensions);
-		} catch (err) {
-			vecLoaded = false;
-			vecLoadError = err instanceof Error ? err.message : String(err);
-			console.warn("[db-accessor] vec0 unavailable after extension load:", vecLoadError);
-		}
-		if (vecLoaded) {
-			const pendingVecBackfill = hasMissingVecEmbeddings(writeConn, vecDimensions);
-			accessor = createAccessor(writeConn);
-			return { pendingVecBackfill, extensionPath: vecExtPath ?? null, deferredMigrationVerification: false };
-		}
-	}
-
+	assertMigrationStartupBudget(deadlineAt, "vector setup");
+	const vecDimensions = embeddingIndexState.active.dimensions;
+	ensureVecTable(writeConn, vecDimensions);
+	const pendingVecBackfill = hasMissingVecEmbeddings(writeConn, vecDimensions);
 	accessor = createAccessor(writeConn);
-	return { pendingVecBackfill: false, extensionPath: vecExtPath ?? null, deferredMigrationVerification: false };
+	return { pendingVecBackfill, extensionPath: "builtin:sqlite-vec", deferredMigrationVerification: false };
 }
 
-export function initDbAccessorLite(dbPathParam: string, vecExtensionPath: string): void {
+export function initDbAccessorLite(
+	dbPathParam: string,
+	_vecExtensionPath: string,
+	ownerHealth: () => {
+		readonly state: string;
+		readonly databaseReady: boolean;
+		readonly coreEpoch?: number;
+		readonly staleEpoch?: boolean;
+	},
+	retireWrites: () => void,
+): void {
 	if (accessor !== null) throw new Error("DbAccessor already initialised");
 
 	dbPath = dbPathParam;
-	vecExtPath = vecExtensionPath;
 
-	const writeConn = ownSqliteStatements(new (getDatabaseConstructor())(dbPathParam));
-	configurePragmas(writeConn, dbPathParam);
-
-	if (vecExtensionPath) {
-		try {
-			if (typeof writeConn.loadExtension !== "function") throw new Error("SQLite loadExtension API unavailable");
-			writeConn.loadExtension(vecExtensionPath);
-			vecLoaded = true;
-			vecLoadError = null;
-		} catch (e) {
-			vecLoaded = false;
-			vecLoadError = e instanceof Error ? e.message : String(e);
-		}
-	} else {
-		vecLoaded = false;
-		vecLoadError = "no extension path provided";
+	function openJoinedWriter(): Connection {
+		const health = ownerHealth();
+		if (health.state !== "ready" || !health.databaseReady || health.coreEpoch === undefined)
+			throw new Error("DB owner is unavailable");
+		return ownSqliteStatements(
+			openConnection(dbPathParam, {
+				networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPathParam) }).networkFilesystem,
+				lock: "external",
+				joinEpoch: health.coreEpoch,
+				now: new Date().toISOString(),
+			}),
+		);
 	}
-
-	accessor = createAccessor(writeConn);
+	const writeConn = openJoinedWriter();
+	accessor = createAccessor(
+		writeConn,
+		false,
+		() => {
+			const health = ownerHealth();
+			if (health.staleEpoch) throw new DbOwnerEpochRetiredError();
+			return health.state === "ready" && health.databaseReady ? health.coreEpoch : undefined;
+		},
+		openJoinedWriter,
+		retireWrites,
+	);
 }
 export function initDbAccessorReadOnly(
 	dbPathParam: string,
-	vecExtensionPath: string,
+	_vecExtensionPath: string,
 	opts?: { readonly agentsDir?: string },
 ): void {
 	if (accessor !== null) throw new Error("DbAccessor already initialised");
 
 	dbPath = dbPathParam;
-	vecExtPath = vecExtensionPath;
-	configureCustomSqlite(opts?.agentsDir);
-	const readConn = ownSqliteStatements(new (getDatabaseConstructor())(dbPathParam, { readonly: true }));
-	loadVecExtension(readConn);
-	accessor = createAccessor(readConn);
+	const readConn = ownSqliteStatements(
+		openConnection(dbPathParam, {
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+			readonly: true,
+		}),
+	);
+	accessor = createAccessor(readConn, true);
 }
 export function ensureFtsTable(db: SqliteDatabase, options: { readonly deferBackfill?: boolean } = {}): void {
-	const sql = readMemoriesFtsSql(toFtsSchemaQueryDb(db));
+	const sql = readMemoriesFtsSql(db);
 
 	if (sql === null) {
 		console.error("[db-accessor] memories_fts missing — recreating FTS5 table");
@@ -2174,9 +1920,47 @@ function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
-	const owner = statementOwner(rawWriteConn);
-	const writeConn = withFtsAdmissionWrites(rawWriteConn, owner);
+function createAccessor(
+	rawWriteConn: SqliteDatabase,
+	readonly = false,
+	ownerEpoch?: () => number | undefined,
+	rejoin?: () => Connection,
+	retireWrites?: () => void,
+): RuntimeDbAccessor {
+	coreStatus = rawWriteConn.status();
+	let owner = statementOwner(rawWriteConn);
+	let writeConn = readonly ? rawWriteConn : withFtsAdmissionWrites(rawWriteConn, owner);
+	let joinedEpoch = ownerEpoch?.();
+	let writerAvailable = true;
+	function refreshJoinedWriter(): void {
+		if (!ownerEpoch || !rejoin) return;
+		const epoch = ownerEpoch();
+		if (writerAvailable && (epoch === undefined || epoch !== joinedEpoch)) {
+			releaseConnectionStatements(writeConn);
+			writeConn.close(true);
+			writerAvailable = false;
+		}
+		if (epoch === undefined) throw new Error("DB owner is unavailable");
+		if (!writerAvailable) {
+			const next = rejoin();
+			owner = statementOwner(next);
+			writeConn = withFtsAdmissionWrites(next, owner);
+			connectionStatementOwners.set(writeConn, owner);
+			joinedEpoch = epoch;
+			writerAvailable = true;
+		}
+	}
+	function retireStaleWriter(error: unknown): unknown {
+		if (!(error instanceof Error) || !("code" in error) || error.code !== "STALE_EPOCH") return error;
+		if (!retireWrites) return new DbOwnerEpochRetiredError();
+		retireWrites();
+		if (writerAvailable) {
+			releaseConnectionStatements(writeConn);
+			writeConn.close(true);
+			writerAvailable = false;
+		}
+		return new DbOwnerEpochRetiredError();
+	}
 	connectionStatementOwners.set(writeConn, owner);
 	let closed = false;
 	let writeDraining = false;
@@ -2213,9 +1997,14 @@ function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
 
 	function openReadConnection(): SqliteDatabase {
 		if (dbPath === null) throw new Error("DbAccessor not initialised");
-		const conn = ownSqliteStatements(new (getDatabaseConstructor())(dbPath, { readonly: true }));
+		const conn = ownSqliteStatements(
+			openConnection(dbPath, {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				readonly: true,
+			}),
+		);
 		conn.exec("PRAGMA busy_timeout = 5000");
-		loadVecExtension(conn);
 		readInUse.add(conn);
 		updateQueueTelemetry();
 		return conn;
@@ -2368,12 +2157,17 @@ function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
 		const startedAt = performance.now();
 		let outcome: DbOperationOutcome = "completed";
 		try {
-			return fn();
+			refreshJoinedWriter();
+			const jobConnection = writeConn;
+			try {
+				return fn();
+			} finally {
+				releaseConnectionStatements(jobConnection);
+			}
 		} catch (error) {
 			outcome = "failed";
-			throw error;
+			throw retireStaleWriter(error);
 		} finally {
-			releaseConnectionStatements(writeConn);
 			lastWriteDurationMs = performance.now() - startedAt;
 			lastWriteQueueWaitMs = meta.queuedAt === undefined ? 0 : Math.max(0, startedAt - meta.queuedAt);
 			observeDbLatency(lastWriteDurationMs);
@@ -2550,15 +2344,19 @@ function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
 			job.cancellation = "started";
 			writeActive = true;
 			updateQueueTelemetry();
-			const busyRow = job.deadlineAt === null ? null : writeConn.prepare("PRAGMA busy_timeout").get();
-			const busyTimeout =
-				typeof busyRow === "object" && busyRow !== null && "timeout" in busyRow && typeof busyRow.timeout === "number"
-					? busyRow.timeout
-					: null;
-			if (busyTimeout !== null && job.deadlineAt !== null) {
-				writeConn.exec(`PRAGMA busy_timeout = ${Math.max(1, Math.min(busyTimeout, Math.ceil(job.deadlineAt - now)))}`);
-			}
+			let busyTimeout: number | null = null;
 			try {
+				refreshJoinedWriter();
+				const busyRow = job.deadlineAt === null ? null : writeConn.prepare("PRAGMA busy_timeout").get();
+				busyTimeout =
+					typeof busyRow === "object" && busyRow !== null && "timeout" in busyRow && typeof busyRow.timeout === "number"
+						? busyRow.timeout
+						: null;
+				if (busyTimeout !== null && job.deadlineAt !== null) {
+					writeConn.exec(
+						`PRAGMA busy_timeout = ${Math.max(1, Math.min(busyTimeout, Math.ceil(job.deadlineAt - now)))}`,
+					);
+				}
 				job.resolve(
 					job.transactional
 						? runWriteTx(() => job.run(), {
@@ -2577,9 +2375,9 @@ function createAccessor(rawWriteConn: SqliteDatabase): RuntimeDbAccessor {
 							}),
 				);
 			} catch (err) {
-				job.reject(err);
+				job.reject(retireStaleWriter(err));
 			} finally {
-				if (busyTimeout !== null) writeConn.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
+				if (busyTimeout !== null && writerAvailable) writeConn.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
 				writeActive = false;
 			}
 			updateQueueTelemetry();
@@ -2866,9 +2664,7 @@ export async function closeDbAccessor(): Promise<void> {
 	sqliteChoice = null;
 	sqliteAttempt = null;
 	sqliteWarning = null;
-	vecLoaded = false;
-	vecLoadError = null;
-	vecExtPath = undefined;
+	coreStatus = null;
 	resetDbObservability();
 	await closeDbAccessorParticipants(closingDbPath ?? undefined);
 }

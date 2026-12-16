@@ -1,8 +1,8 @@
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Buffer } from "node:buffer";
 import type { DreamingConfig } from "@signet/core";
-import { runMigrations } from "../../../../core/src/migrations";
+import { runMigrations } from "@signet/core-binding";
 import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
 import { type DreamingSurprisalObservation, rankDreamingSurprisal, selectDreamingSurprisalInDb } from "./surprisal";
 import { DEFAULT_DREAMING_POLICIES } from "./policies";
@@ -110,8 +110,8 @@ describe("dreaming surprisal attention", () => {
 	let accessor: DbAccessor;
 
 	beforeEach(() => {
-		db = new Database(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		runMigrations(db);
 		accessor = wrapDb(db);
 	});
 

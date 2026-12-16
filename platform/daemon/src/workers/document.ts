@@ -1,4 +1,5 @@
-import { compartmentForWrite } from "@signet/core";
+import { compartmentForWrite } from "@signet/core-binding";
+
 import { type ConcurrencyAdmission, createConcurrencyAdmission } from "../runtime/concurrency/admission";
 import { normalizeAndHashContent } from "../recall/text/content-normalization";
 import { type DbAccessor, type WriteDb, prepareTypedStatement } from "../db/owner/accessor";

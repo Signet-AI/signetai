@@ -98,6 +98,55 @@ describe("compiled native first use", () => {
 	const smoke = enabled ? test : test.skip;
 
 	smoke(
+		"compiled core binding decodes its catalog without optional native codecs",
+		() => {
+			smokeHome = mkdtempSync(join(tmpdir(), "signet-native-core-"));
+			const binding = join(root, "platform/core/binding");
+			const suffix =
+				process.platform === "linux"
+					? `linux-${process.arch}-gnu`
+					: process.platform === "win32"
+						? `win32-${process.arch}-msvc`
+						: `${process.platform}-${process.arch}`;
+			const addon = join(binding, `signet-core.${suffix}.node`);
+			const entry = join(smokeHome, "core-smoke.ts");
+			const binary = join(smokeHome, process.platform === "win32" ? "core-smoke.exe" : "core-smoke");
+			writeFileSync(
+				entry,
+				`const addons: string[] = [];
+const dlopen = process.dlopen;
+process.dlopen = (...args: Parameters<typeof process.dlopen>) => {
+	addons.push(args[1]);
+	return dlopen(...args);
+};
+const { native } = await import(${JSON.stringify(join(binding, "native.ts"))});
+process.stdout.write("core-addon-loaded\\n");
+let migrations = 0;
+if (process.env.SIGNET_CORE_CATALOG_SMOKE === "1") {
+	const binding = await import(${JSON.stringify(join(binding, "index.ts"))});
+	migrations = binding.MIGRATIONS.length;
+}
+process.stdout.write(JSON.stringify({ schemaVersion: native.latestSchemaVersion(), migrations, addons }) + "\\n");
+`,
+			);
+			run(process.execPath, ["build", "--compile", "--outfile", binary, entry], process.env, 30_000);
+			const env: NodeJS.ProcessEnv = {
+				...smokeEnv(smokeHome, join(smokeHome, ".agents")),
+				SIGNET_CORE_NATIVE_MODULE_PATH: addon,
+			};
+			delete env.MSGPACKR_NATIVE_ACCELERATION_DISABLED;
+			const loaded = parseJsonOutput(run(binary, [], env, 10_000));
+			expect(loaded.addons).toEqual([addon]);
+			expect(loaded.schemaVersion).toBeGreaterThan(0);
+			const decoded = parseJsonOutput(run(binary, [], { ...env, SIGNET_CORE_CATALOG_SMOKE: "1" }, 10_000));
+			expect(decoded.schemaVersion).toBe(loaded.schemaVersion);
+			expect(decoded.migrations).toBe(decoded.schemaVersion);
+			expect(decoded.addons).toEqual([addon]);
+		},
+		60_000,
+	);
+
+	smoke(
 		"runs the native boundary checks and strict-verifies the macOS arm64 signature from the compiled artifact",
 		() => {
 			const binary = nativeSmokeBinary();

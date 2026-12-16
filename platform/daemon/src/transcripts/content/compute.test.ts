@@ -5,11 +5,14 @@ import { join } from "node:path";
 import { CONTENT_COMPUTE_INLINE_CHARS, runContentCompute, type ContentComputeRequest } from "./compute";
 import { computeContent, stopContentCompute } from "./client";
 import { canonicalTranscriptPath } from "../store/jsonl";
+import { ClientTranscriptRefusedError } from "../capture/client-file";
 
 const dir = mkdtempSync(join(tmpdir(), "signet-content-compute-"));
+const agentsDir = mkdtempSync(join(tmpdir(), "signet-content-compute-workspace-"));
 afterAll(async () => {
 	await stopContentCompute();
 	rmSync(dir, { recursive: true, force: true });
+	rmSync(agentsDir, { recursive: true, force: true });
 });
 
 function random(seed: number): (limit: number) => number {
@@ -67,7 +70,7 @@ test("content compute returns the inline result from the worker for every captur
 		[2, "claude-code"],
 		[3, "codex"],
 	] as const) {
-		const raw = transcript(seed, CONTENT_COMPUTE_INLINE_CHARS + 50_000 * seed);
+		const raw = `${JSON.stringify({ role: "user", content: `start ${seed}` })}\n${transcript(seed, CONTENT_COMPUTE_INLINE_CHARS + 50_000 * seed)}`;
 		const path = join(dir, `source-${seed}.jsonl`);
 		writeFileSync(path, raw);
 		const normalized = await runContentCompute({ op: "normalize", harness, raw });
@@ -101,9 +104,9 @@ test("content compute returns the inline result from the worker for every captur
 			{ op: "normalize", harness, raw },
 			{ op: "normalize", harness, raw, transcript: raw.slice(0, raw.length / 2) },
 			{ op: "snapshot", raw, transcript: normalized.snapshot },
-			{ op: "source", path, harness, expectedBytes: null },
+			{ op: "source", path, agentsDir: [agentsDir], harness, expectedBytes: null },
 			{ op: "artifact", transcript: text, project: null, harness },
-			{ op: "skills", path, maxBytes: 64 * 1024 * 1024, expectedBytes: null },
+			{ op: "skills", path, agentsDir: [agentsDir], maxBytes: 64 * 1024 * 1024, expectedBytes: null },
 			{ op: "json", value: { type: "submit", job: { request: { transcript: text, list: [raw, { raw }], n: seed } } } },
 		];
 		for (const request of requests) {
@@ -112,6 +115,36 @@ test("content compute returns the inline result from the worker for every captur
 			expect(comparable(offloaded)).toEqual(comparable(inline));
 		}
 	}
+});
+
+test("content compute refuses source and skill reads inside the workspace", async () => {
+	const path = join(agentsDir, "inside.jsonl");
+	writeFileSync(path, `${JSON.stringify({ role: "user", content: "inside" })}\n`);
+	const requests: ContentComputeRequest[] = [
+		{ op: "source", path, agentsDir: [agentsDir], harness: "codex", expectedBytes: null },
+		{ op: "skills", path, agentsDir: [agentsDir], maxBytes: 1024, expectedBytes: null },
+	];
+	for (const request of requests) {
+		for (const run of [runContentCompute, computeContent]) {
+			const error = await run(request).then(
+				() => null,
+				(reason: unknown) => reason,
+			);
+			expect(error).toBeInstanceOf(ClientTranscriptRefusedError);
+			expect(error).toMatchObject({ code: "workspace_path" });
+		}
+	}
+	const outside = join(dir, "outside.jsonl");
+	writeFileSync(outside, `${JSON.stringify({ role: "user", content: "outside" })}\n`);
+	expect(
+		await computeContent({
+			op: "source",
+			path: outside,
+			agentsDir: [agentsDir],
+			harness: "codex",
+			expectedBytes: null,
+		}),
+	).toMatchObject({ raw: expect.stringContaining("outside") });
 });
 
 test("content compute keeps the caller's event loop free and cancels a running operation", async () => {

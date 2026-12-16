@@ -118,7 +118,7 @@ context epoch. Prompts without an entity hit get no memory context.
   "userPrompt": "How do I set up dark mode?",
   "lastAssistantMessage": "Earlier we discussed using CSS variables for theme tokens.",
   "sessionKey": "session-uuid",
-  "transcriptPath": "/tmp/signet/session-transcript.txt",
+  "transcriptPath": "/home/user/.claude/projects/repo/session.jsonl",
   "runtimePath": "plugin"
 }
 ```
@@ -126,7 +126,7 @@ context epoch. Prompts without an entity hit get no memory context.
 `harness` is required.
 `userMessage` is preferred when the harness can provide a cleaned user turn.
 `userPrompt`, `lastAssistantMessage`, `transcriptPath`, and inline `transcript`
-are optional.
+are optional. `transcriptPath` is an absolute path to a JSONL transcript file.
 
 Prompt-submit runs recall only after a direct entity hit and has no fallback
 injection. A prompt that names a known person or project triggers the normal
@@ -352,7 +352,7 @@ Releases the session's runtime path claim.
   "sessionKey": "session-uuid",
   "sessionId": "session-uuid",
   "reason": "session_shutdown",
-  "transcriptPath": "/tmp/signet/session-transcript.txt",
+  "transcriptPath": "/home/user/.claude/projects/repo/session.jsonl",
   "capturedAt": "2026-08-03T20:00:00.000Z",
   "reason": "session_shutdown",
   "runtimePath": "plugin"
@@ -384,7 +384,37 @@ project; a mismatch returns `403`.
 `transcriptUpload: {"uploadId": "<upload UUID>"}` may be provided for capture.
 A staged upload replaces both `transcript` and `transcriptPath`; combining them
 returns `400`. Staged capture requires a recognized session boundary other
-than `clear`, such as `session_shutdown`. `capturedAt` is optional for live hooks; importers should supply the
+than `clear`, such as `session_shutdown`.
+
+`transcriptPath` is an absolute path to a regular `.jsonl` file whose first
+non-empty line is a JSON object that ends within the first 50 MiB (leading
+blank lines may only contain spaces, tabs, and carriage returns), outside the
+Signet workspace and every workspace layout directory, including data, cache,
+files, imports, skills, secrets, runtime, and transcript directories moved
+outside the workspace. The daemon
+resolves symlinks first, so the resolved file must pass the same checks.
+Files with several hard links are accepted. A path the daemon cannot resolve
+or open, such as one with a NUL byte or a symlink loop, or one it lacks
+permission to read, is refused at open rather than retried. A Signet workspace
+directory the daemon cannot resolve also refuses the file, because the daemon
+cannot show the file is outside it. A transient error while checking, such as
+a permission or I/O failure on a workspace directory, is not a refusal: the
+daemon queues nothing, logs the failure, and answers with `queued: false`. Only
+a file that is missing or permanently refused falls back to the stored
+transcript for the session. Session-end capture sets no overall file size
+limit. The skill-invocation scan skips files larger than 50 MiB.
+
+The daemon checks `transcriptPath` when it accepts the request. If the file is
+missing or permanently refused and the request has a `sessionKey` or
+`sessionId`, the daemon captures the stored transcript for that session
+instead, if one exists. A non-empty `sessionKey` takes precedence over
+`sessionId`; a whitespace-only `sessionKey` disables the fallback. Without
+either, nothing is captured and the response has `queued: false`.
+
+The capture worker reads the file later. If the file is refused at that point,
+the capture stops and does not fall back to the stored transcript. If the file
+is missing, the worker retries the capture.
+`capturedAt` is optional for live hooks; importers should supply the
 original ISO-8601 event time so temporal reasoning retains source chronology.
 Signet stores a cleaned conversation-only transcript as episodic evidence and
 may retain raw auditable traces separately in daemon logs.
@@ -672,6 +702,9 @@ This endpoint does not advance the recall context epoch; only
 ```
 
 `harness` is required. `sessionContext` and `messageCount` are optional.
+`transcriptPath` (or `transcript_path`) is optional. The daemon only scans it
+for skill invocations, with the same file rules as `session-end`, and skips
+files larger than 50 MiB. A refused file does not change the response.
 
 **Response**
 
@@ -765,17 +798,19 @@ to Dreaming until the transcript receives its completion marker.
   "sessionKey": "session-uuid",
   "agentId": "agent-id",
   "project": "/workspace/repo",
-  "transcriptPath": "/tmp/signet/session.jsonl",
+  "transcriptPath": "/home/user/.claude/projects/repo/session.jsonl",
   "runtimePath": "plugin"
 }
 ```
 
 `harness` and `sessionKey` are required. `transcript` (inline string) takes
 precedence over `transcriptPath`; both fall back to the stored session
-transcript from a prior `session-end` or `user-prompt-submit` call. Native
-daemon file-backed transcript reads require `transcriptPath` to resolve under
-the connector staging root `/tmp/signet`, point to a regular file, and fit
-within the transcript size limit.
+transcript from a prior `session-end` or `user-prompt-submit` call. Daemon
+file reads require `transcriptPath` to be an absolute path to a regular `.jsonl`
+file of at most 50 MiB whose first non-empty line, however long, is a JSON
+object, outside the Signet workspace and any directory Signet uses
+for its own data. The daemon ignores any other path and falls back to the
+stored transcript.
 
 The endpoint skips silently when:
 - The delta since the last extraction cursor is < 500 characters

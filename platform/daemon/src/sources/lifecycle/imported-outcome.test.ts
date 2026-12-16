@@ -1,8 +1,9 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { persistImportedSourceOutcomeInTx, readImportedSourceOutcome } from "./imported-outcome";
 import { indexExternalMemoryArtifact } from "./memory-lineage";
 import { indexSourceArtifactStructureInTx } from "./artifact-graph";
@@ -11,13 +12,13 @@ describe("imported source outcomes", () => {
 	let dir = "";
 	let previousSignetPath: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-import-outcome-"));
 		previousSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -64,8 +65,8 @@ describe("imported source outcomes", () => {
 			}),
 		).toThrow("fault injection");
 
-		closeDbAccessor();
-		initDbAccessor(dbPath);
+		await closeDbAccessor();
+		await initTestDbAccessor(dbPath);
 
 		expect(readImportedSourceOutcome(sourceId, agentId)).toBeUndefined();
 		const rows = getDbAccessor().withReadDb((db) => ({
