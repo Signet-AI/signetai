@@ -114,7 +114,7 @@ signet disconnect muse-code
 
 Disconnect removes the Signet hooks and `mcp_servers.signet` and keeps `schema_version` and the rest of the file. If the file fails the checks listed under [Settings file](#settings-file), disconnect stops with the reason. Captured session evidence stays. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
 
-When the hook launcher is Node.js or Bun running `signet.js` instead of a `signet` executable, Signet does not recognize its own hook commands. Connecting again then adds a second set of hooks, and disconnect leaves the hooks in place while reporting success (BUGREF-MUSELAUNCH). Remove those entries by hand.
+When the hook launcher is Node.js or Bun running `signet.js` instead of a `signet` executable, Signet does not recognize its own hook commands. Connecting again then adds a second set of hooks, and disconnect leaves the hooks in place while reporting success ([#2484](https://github.com/Signet-AI/signetai/issues/2484)). Remove those entries by hand.
 
 ## Troubleshooting
 

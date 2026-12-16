@@ -80,7 +80,7 @@ The hook commands carry no daemon URL or credential. `signet hook` uses the targ
 |---|---|---|
 | `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Fails before the request today ([#2350](https://github.com/Signet-AI/signetai/issues/2350)). |
 | `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Fails before the request today ([#2350](https://github.com/Signet-AI/signetai/issues/2350)). |
-| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Ends the session. On a local daemon it returns `"queued": false` and captures no transcript file (BUGREF-LOCALEND). |
+| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Ends the session. On a local daemon it returns `"queued": false` and captures no transcript file ([#2014](https://github.com/Signet-AI/signetai/issues/2014)). |
 
 Signet declares `SessionEnd` as Kimi's final boundary and declares no turn boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries). The connector installs no notification hooks beyond session start and prompt submit, and no idle wake; see [Harness capabilities](/hooks/#harness-capabilities).
 
@@ -104,7 +104,7 @@ Signet can also use Kimi as an ACPX agent for its own background model calls. Th
 signet disconnect kimi
 ```
 
-Disconnect removes the Signet `[[hooks]]` blocks from `config.toml`, `mcpServers.signet` from `mcp.json`, and `skills` from the Kimi home. Other symlinks that setup created in the Kimi home stay, and a `skills` entry is deleted whether or not Signet created it (BUGREF-KIMILINK). Captured session evidence stays. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
+Disconnect removes the Signet `[[hooks]]` blocks from `config.toml`, `mcpServers.signet` from `mcp.json`, and `skills` from the Kimi home. Other symlinks that setup created in the Kimi home stay, and a `skills` entry is deleted whether or not Signet created it ([#2485](https://github.com/Signet-AI/signetai/issues/2485)). Captured session evidence stays. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
 
 ## Troubleshooting
 
@@ -114,4 +114,4 @@ Disconnect removes the Signet `[[hooks]]` blocks from `config.toml`, `mcpServers
 
 **Signet hooks come back after you disconnect.** `signet sync` reinstalls every harness listed under `harnesses` in `agent.yaml`. Remove `kimi` from that list.
 
-**Disconnect fails on `skills`.** If `skills` in the Kimi home is a real directory, disconnect cannot remove it and stops with an error (BUGREF-KIMILINK). Move that directory aside and run the command again.
+**Disconnect fails on `skills`.** If `skills` in the Kimi home is a real directory, disconnect cannot remove it and stops with an error ([#2485](https://github.com/Signet-AI/signetai/issues/2485)). Move that directory aside and run the command again.

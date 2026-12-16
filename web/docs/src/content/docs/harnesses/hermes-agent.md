@@ -96,7 +96,7 @@ The transcript tool is named `signet_session_search` because Hermes already has 
 
 The provider reads its daemon URL and credential from the connector registry that `signet connect` writes. Without a registry entry, it uses `SIGNET_DAEMON_URL`, or `SIGNET_HOST` and `SIGNET_PORT`, and falls back to `http://127.0.0.1:3850`.
 
-The provider uses the agent stored by `signet connect --agent`. Without one, it uses the daemon's default agent. It does not read the `SIGNET_AGENT_ID` that the installer writes to `.env` (BUGREF-HERMESAGENT).
+The provider uses the agent stored by `signet connect --agent`. Without one, it uses the daemon's default agent. It does not read the `SIGNET_AGENT_ID` that the installer writes to `.env` ([#2493](https://github.com/Signet-AI/signetai/issues/2493)).
 
 The provider sends `SIGNET_AGENT_WORKSPACE` as the session project. When it is unset, it uses `$SIGNET_PATH/agents/<agent>` if that directory exists, and otherwise the Hermes working directory.
 
@@ -146,6 +146,6 @@ Memories, transcripts, and the copies of Hermes memory files stay in Signet. Ses
 
 **Install fails with a group policy error.** The installer is registering a new agent with `SIGNET_AGENT_READ_POLICY=group` and no group. Set `SIGNET_AGENT_POLICY_GROUP`, or create the agent first with `signet agent create`.
 
-**The `doctor` fix says to run `signet setup --harness hermes-agent`.** On an existing workspace that command stops and asks for `--non-interactive` (BUGREF-SETUPHINT). Run `signet setup --non-interactive --harness hermes-agent` or `signet connect hermes-agent`.
+**The `doctor` fix says to run `signet setup --harness hermes-agent`.** On an existing workspace that command stops and asks for `--non-interactive` ([#2277](https://github.com/Signet-AI/signetai/issues/2277)). Run `signet setup --non-interactive --harness hermes-agent` or `signet connect hermes-agent`.
 
 **Prompt recall shows up one turn late.** The daemon took longer than 3 seconds to answer. Hermes logs `Signet prompt recall took longer than 3.0s`. Check `signet status` for a slow or busy daemon.
