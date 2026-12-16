@@ -11,3 +11,5 @@
 /configuration/security-lifecycle  /configuration/hooks/  301
 /configuration/files-integrations/  /configuration/workspace-identity/  301
 /configuration/files-integrations  /configuration/workspace-identity/  301
+/api/route-inventory/  /api/  301
+/api/route-inventory  /api/  301

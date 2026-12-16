@@ -511,8 +511,9 @@ Some host tasks are blocked for network callers until the operator allows them.
 Feature names: `sources.github`, `sources.filesystem`, `sources.discord`,
 `git.sync`, `plugins.manage`, `secrets.providers`, `inference.local`,
 `harness.repair`, `config.apply`, `skills.manage`, `graphiq.manage`,
-`daemon.update`. An allowed feature admits admins. Routes in `neverRemote`
-cannot be allowed.
+`daemon.update`. An allowed feature admits admin user sessions that are not
+bound to an agent or a project list; API keys and restricted sessions still
+get `403`. Routes in `neverRemote` cannot be allowed.
 
 ### Remote access
 
