@@ -30,7 +30,9 @@ older Codex installs.
 - Indexes Codex native memory files as Signet source artifacts without editing
   Codex-generated `MEMORY.md` or `memory_summary.md`
 - Configurable timeout grace periods (5 s for SessionStart, 2 s for UserPromptSubmit)
-- Supports remote daemon URL via `SIGNET_DAEMON_URL` environment variable
+- Reaches the daemon at the URL saved by `signet connect`, then
+  `SIGNET_DAEMON_URL`, then `SIGNET_HOST`/`SIGNET_PORT`; the MCP entry runs
+  `signet connector mcp codex` and holds no key
 - Discovers and validates the bundled desktop Node runtime on install and
   refreshes only stale Signet-owned hook and MCP commands after a desktop
   packaging update
@@ -38,21 +40,24 @@ older Codex installs.
 ## Installation
 
 ```bash
-signet setup --harness codex
-signet connect codex --url http://signet-home.tailnet:3850 --api-key sig_sk_...
+signet connect codex
 ```
 
-For a remote Codex install that must write to one Signet agent, create the API
-key with that agent scope on the daemon machine before installing:
+For a remote daemon, sign in once and connect; `signet connect` stores a
+device-bound key for Codex in an owner-only key file:
 
 ```bash
-signet api-key create --name "codex tailnet" --connector codex --agent-id <agent-name>
-signet connect codex --url http://signet-home.tailnet:3850 --api-key sig_sk_...
+signet login --url https://signet.example.com
+signet connect codex --agent <agent>
 ```
 
-The `--agent-id` on `signet api-key create` is enforced by daemon auth scope;
-Codex requests using that key default to the scoped agent and cannot access another
-agent's scoped data.
+To use a connector key created on the daemon machine instead, pipe it on stdin.
+Signet rejects `--api-key` so keys never appear in argv:
+
+```bash
+signet api-key create --name "codex tailnet" --connector codex --agent-id <agent>
+printf '%s' "$CODEX_CONNECTOR_KEY" | signet connect codex --url https://signet.example.com --api-key-stdin
+```
 
 Interactive setup can also detect Codex CLI and offer to configure it. On a
 machine where you only want to install the Codex integration, use the standalone
@@ -60,8 +65,11 @@ npm installer. The same installer works when the only Codex executable is the
 one bundled by ChatGPT.app:
 
 ```bash
-npx -y @signetai/codex-plugin install --url http://signet-home.tailnet:3850 --api-key sig_sk_...
+npx -y @signetai/codex-plugin install
 ```
+
+With `--url` or `--api-key-stdin`, the installer hands off to
+`signet connect codex`, so a remote install still needs the Signet CLI.
 
 ## Uninstallation
 

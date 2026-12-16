@@ -15,17 +15,24 @@ Integrates Signet's memory system with Pi via its extension mechanism.
 ## Installation
 
 ```bash
-signet setup --harness pi
-signet connect pi --url http://signet-home.tailnet:3850 --api-key sig_sk_...
+signet connect pi
 ```
+
+For a remote daemon, run `signet login --url <url>` first; `signet connect`
+then stores a device-bound key for pi in an owner-only key file. To use a
+connector key instead, pipe it with `--api-key-stdin`. Signet rejects
+`--api-key` so keys never appear in argv.
 
 Interactive setup can also detect Pi and offer to configure it. On a machine
 where you only want to install the Pi integration, use the standalone npm
 installer:
 
 ```bash
-npx -y @signetai/connector-pi install --url http://signet-home.tailnet:3850 --api-key sig_sk_...
+npx -y @signetai/connector-pi install
 ```
+
+With `--url` or `--api-key-stdin`, the installer hands off to
+`signet connect pi`, so a remote install still needs the Signet CLI.
 
 ## Uninstallation
 
