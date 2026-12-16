@@ -23,7 +23,7 @@ signet setup --non-interactive --harness openclaw
 
 On an existing workspace this keeps your other settings and configures OpenClaw. On a fresh setup, `--openclaw-runtime-path legacy` selects the [legacy hook path](#legacy-hook-path) and `--configure-openclaw-workspace` sets OpenClaw's workspace to the Signet workspace. See [Headless setup](/getting-started/setup/#headless-setup) for the other flags.
 
-`signet connect openclaw` writes the same OpenClaw config entries, always sets OpenClaw's workspace, and stores the connector target. It does not install the plugin package in that run (BUGREF-OCPKG). Run the `signet setup` command above after it. See [`signet connect`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector) for its flags.
+`signet connect openclaw` writes the same OpenClaw config entries, always sets OpenClaw's workspace, and stores the connector target. It does not install the plugin package in that run ([#2491](https://github.com/Signet-AI/signetai/issues/2491)). Run the `signet setup` command above after it. See [`signet connect`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector) for its flags.
 
 Restart OpenClaw after either command.
 
@@ -118,7 +118,7 @@ In every OpenClaw config file, this:
 - sets `agents.defaults.memorySearch.enabled` back to `true`
 - removes `signet-memory-openclaw` from `plugins.allow`
 
-It removes `HOOK.md`, `handler.js`, and `package.json` from `~/.agents/hooks/agent-memory/`, even when your workspace is elsewhere, and it leaves `MIGRATION.md` (BUGREF-OCHOOKDIR). It then deletes the stored connector credential, if any, and requests its revocation.
+It removes `HOOK.md`, `handler.js`, and `package.json` from `~/.agents/hooks/agent-memory/`, even when your workspace is elsewhere, and it leaves `MIGRATION.md` ([#2492](https://github.com/Signet-AI/signetai/issues/2492)). It then deletes the stored connector credential, if any, and requests its revocation.
 
 It leaves the global plugin package, the extension link, `plugins.load.paths`, `agents.defaults.workspace`, and the `.signet-backup` files. Memories and transcripts stay in Signet. Session evidence that has not been uploaded is kept unless you pass `--purge-outbox`.
 

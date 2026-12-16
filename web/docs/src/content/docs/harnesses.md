@@ -18,7 +18,7 @@ Connect a harness with `signet connect <id>`, or select harnesses during `signet
 | [Hermes Agent](/harnesses/hermes-agent/) | `hermes-agent` | Yes | Yes | Yes | No; the memory provider adds its own tools | None |
 | [Pi](/harnesses/pi/) | `pi` | Yes | Yes | Yes | No; the extension adds its own tools | None |
 | [Oh My Pi](/harnesses/oh-my-pi/) | `oh-my-pi` | Yes | Yes | Yes | No | None |
-| [Kimi Code](/harnesses/kimi/) | `kimi` | Fails ([#2350](https://github.com/Signet-AI/signetai/issues/2350)) | Fails ([#2350](https://github.com/Signet-AI/signetai/issues/2350)) | Remote daemon only (BUGREF-LOCALEND) | Yes | None |
+| [Kimi Code](/harnesses/kimi/) | `kimi` | Fails ([#2350](https://github.com/Signet-AI/signetai/issues/2350)) | Fails ([#2350](https://github.com/Signet-AI/signetai/issues/2350)) | Remote daemon only ([#2014](https://github.com/Signet-AI/signetai/issues/2014)) | Yes | None |
 | [Muse Code](/harnesses/muse-code/) | `muse-code` | Yes | Yes | Yes | Yes | None |
 | [ForgeCode](/harnesses/forge/) | `forge` | No | No | No | Yes | `AGENTS.md` in the Forge config directory |
 | [Gemini CLI](/harnesses/gemini/) | `gemini` | No | No | No | Yes | `~/.gemini/GEMINI.md` |
@@ -27,7 +27,7 @@ What the columns mean:
 
 - **Session-start context**: when a session starts, the daemon returns identity, `MEMORY.md`, and ranked memory previews, and the harness adds them to the agent's context. See [Hooks](/hooks/#session-start).
 - **Prompt recall**: on each prompt, the daemon records the turn and adds memories when the prompt names a known person, project, or alias. See [Hooks](/hooks/#prompt-submit).
-- **Transcript capture**: the integration sends the session transcript to the daemon as evidence. Capture writes no memories; Dreaming later derives memory from transcripts. On a local daemon, the Claude Code and Kimi Code `SessionEnd` hooks end the session but do not capture the harness transcript file (BUGREF-LOCALEND); Claude Code's prompts and replies are still recorded turn by turn. Signet declares no native final event for Codex, Muse Code, and OpenClaw, so their sessions close through Signet's own final reasons or the stale-session sweep. Per-harness boundaries are in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
+- **Transcript capture**: the integration sends the session transcript to the daemon as evidence. Capture writes no memories; Dreaming later derives memory from transcripts. On a local daemon, the Claude Code and Kimi Code `SessionEnd` hooks end the session but do not capture the harness transcript file ([#2014](https://github.com/Signet-AI/signetai/issues/2014)); Claude Code's prompts and replies are still recorded turn by turn. Signet declares no native final event for Codex, Muse Code, and OpenClaw, so their sessions close through Signet's own final reasons or the stale-session sweep. Per-harness boundaries are in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 - **MCP server**: the connector registers a `signet` MCP server, so the agent can call tools such as `memory_search` and `memory_store`. The tools and per-harness MCP setup are on [MCP](/mcp/).
 - **Identity file**: a file the connector writes into the harness's own config directory. Harnesses without one get identity through session-start context.
 
@@ -91,7 +91,7 @@ The daemon writes the OpenCode file with a different header. Its related-documen
 # ============================================================================
 ```
 
-The daemon does not rewrite the ForgeCode or Gemini CLI identity files when workspace files change (BUGREF-IDSYNC). After you edit identity files, regenerate them:
+The daemon does not rewrite the ForgeCode or Gemini CLI identity files when workspace files change ([#2480](https://github.com/Signet-AI/signetai/issues/2480)). After you edit identity files, regenerate them:
 
 ```bash
 signet sync

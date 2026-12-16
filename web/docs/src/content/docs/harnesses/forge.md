@@ -37,7 +37,7 @@ The connector writes into Forge's config directory. It uses the same directory F
 
 The `signet` MCP entry runs `signet connector mcp forge`, which connects to the daemon with the credential saved by `signet connect`. The entry's `env` holds `SIGNET_PATH`, set to your workspace. It holds no API key. How the launcher command is chosen is in [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
 
-`AGENTS.md` is written only when the workspace uses the default `managed` identity mode and has an `AGENTS.md`. Connect replaces an existing `<forge dir>/AGENTS.md` even if you wrote it yourself, so back it up first (BUGREF-FORGEAGENTS). With another identity mode, connect deletes a Signet-generated `AGENTS.md` and writes none.
+`AGENTS.md` is written only when the workspace uses the default `managed` identity mode and has an `AGENTS.md`. Connect replaces an existing `<forge dir>/AGENTS.md` even if you wrote it yourself, so back it up first ([#2495](https://github.com/Signet-AI/signetai/issues/2495)). With another identity mode, connect deletes a Signet-generated `AGENTS.md` and writes none.
 
 If your workspace `AGENTS.md` still has a Signet block from an older version, connect removes that block and keeps the rest of the file.
 
@@ -66,7 +66,7 @@ The full list is in [Environment variables](/configuration/environment/). Which 
 
 `AGENTS.md` and the skill links do not update when your identity files or skills change. To refresh them, run `signet connect forge` again, or `signet sync` when `forge` is listed under `harnesses` in your `agent.yaml`.
 
-To move to another workspace, run `signet disconnect forge` first, then connect with `--path`. Connecting again without disconnecting keeps the old `SIGNET_PATH` in `.mcp.json` (BUGREF-FORGEPATH).
+To move to another workspace, run `signet disconnect forge` first, then connect with `--path`. Connecting again without disconnecting keeps the old `SIGNET_PATH` in `.mcp.json` ([#2496](https://github.com/Signet-AI/signetai/issues/2496)).
 
 ## Check that it works
 

@@ -22,7 +22,7 @@ On a machine without the Signet CLI, `npx -y @signetai/connector-opencode instal
 
 ### What connect changes
 
-Signet always uses `~/.config/opencode`. It does not follow `XDG_CONFIG_HOME` (BUGREF-OCXDG).
+Signet always uses `~/.config/opencode`. It does not follow `XDG_CONFIG_HOME` ([#2488](https://github.com/Signet-AI/signetai/issues/2488)).
 
 | Path | Change |
 |---|---|
@@ -75,8 +75,8 @@ How the context reaches the model:
 What OpenCode sessions do not send:
 
 - **`session.idle` is not a session end.** It fires when OpenCode finishes responding. The daemon treats it as a turn: on a local daemon it captures nothing and returns `{ "memoriesSaved": 0, "queued": false }`. With a remote daemon, the connector uploads a transcript snapshot. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
-- **Assistant replies are not recorded.** The plugin never calls the stop hook, so on a local daemon Signet gets only the user turns (BUGREF-OCSTOP). Deleting the session does not add the replies, because OpenCode removes the messages before the plugin can read them. Sessions you never delete close through the daemon's stale-session sweep.
-- **Compaction complete is never sent.** The plugin waits for a `summary` field on OpenCode's `session.compacted` event, and OpenCode does not send one, so no compaction summary is saved and the recall epoch does not reset (BUGREF-OCCOMPACT).
+- **Assistant replies are not recorded.** The plugin never calls the stop hook, so on a local daemon Signet gets only the user turns ([#2487](https://github.com/Signet-AI/signetai/issues/2487)). Deleting the session does not add the replies, because OpenCode removes the messages before the plugin can read them. Sessions you never delete close through the daemon's stale-session sweep.
+- **Compaction complete is never sent.** The plugin waits for a `summary` field on OpenCode's `session.compacted` event, and OpenCode does not send one, so no compaction summary is saved and the recall epoch does not reset ([#2486](https://github.com/Signet-AI/signetai/issues/2486)).
 
 ## Plugin tools
 
@@ -113,7 +113,7 @@ signet disconnect opencode
 
 Disconnect deletes `plugins/signet.mjs`, a generated `AGENTS.md`, and the legacy `memory.mjs`. From each OpenCode config file it removes the plugin entry, `mcp.signet`, and `agent.signet-pipeline`, and drops `mcp` or `agent` when nothing else is left. It also deletes the stored OpenCode connector key, if there is one, and requests its revocation.
 
-It leaves the skill links in `~/.config/opencode/skills` (BUGREF-OCSKILLS), any session evidence still waiting to upload (pass `--purge-outbox` to delete it), and everything already in Signet.
+It leaves the skill links in `~/.config/opencode/skills` ([#2489](https://github.com/Signet-AI/signetai/issues/2489)), any session evidence still waiting to upload (pass `--purge-outbox` to delete it), and everything already in Signet.
 
 ## Troubleshooting
 
