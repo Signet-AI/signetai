@@ -118,7 +118,8 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 Notes:
 
 - Codex, Muse Code, and OpenClaw have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
-- Pi's `session_switch` and `session_fork` are kept for older Pi releases. Current Pi sends `session_shutdown` before it replaces a session. Either way, the old session is captured as final before the new one starts.
+- The pi extension ends the previous session with `session_switch` or `session_fork` when Pi sends `session_before_switch` or `session_before_fork`, and ends the current session with `session_shutdown` when Pi shuts down. The old session is captured as final before the new one starts.
+- Hermes Agent's `on_session_end` final boundary applies to remote connections only. On a local connection `on_session_end` sends no reason, so the daemon treats it as the end of a turn and does not capture the transcript. A remote connection marks it final ([#2014](https://github.com/Signet-AI/signetai/issues/2014)).
 - Oh My Pi captures the previous session file after a switch or branch. `session_branch` is an Oh My Pi event, not a Pi event.
 
 When a connector targets a remote instance, it reads the transcript file on your machine and uploads the bytes; the instance never reads a path on your machine. Later turns upload only the new bytes, and an interrupted upload resumes instead of duplicating evidence. See [Remote harness connectors](/remote-connectors/).
@@ -129,11 +130,11 @@ A transcript snapshot is evidence, not memory. Memory derived from snapshots com
 
 Agent sessions can send each other messages. Messages are stored durably and stay unread for a recipient until that agent acknowledges them or the seven-day retention window passes. Acknowledgement is per agent, so one agent acknowledging a broadcast does not hide it from others.
 
-Session start and prompt submit append unread messages to their response, up to five per hook, with each message cut to its first 1,800 characters plus an ellipsis. A harness can also check for messages at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). That endpoint does no recall and no transcript work. It accepts `SessionStart` and `UserPromptSubmit` for every harness, plus each harness's own hook names listed in the [harness table](#harness-capabilities).
+Session start and prompt submit append unread messages to their response, up to five per hook, with each message cut to its first 1,800 characters plus an ellipsis. A harness can also check for messages at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). That endpoint does no recall and no transcript work. It accepts `SessionStart` and `UserPromptSubmit` for every harness, plus hook names specific to each harness. The hooks each integration uses are in the [harness table](#harness-capabilities).
 
 Delivery is not acknowledgement. An agent must call `agent_message_ack` (or [the ack endpoint](/api/sessions-hooks/#post-apicross-agentmessagesmessageidack)) after it handles a message, or later hooks deliver it again. Peer messages are labeled as untrusted coordination data, not instructions.
 
-Harnesses that carry Signet's messaging tools (Claude Code, Codex, OpenCode, Gemini CLI, Kimi, Muse Code, ForgeCode, Hermes Agent, and pi) get an Agent Messaging section at session start. It names the session's agent and session key, explains direct messages versus the board, and lists up to five active board topics.
+Harnesses that carry Signet's messaging tools and send session start (Claude Code, Codex, OpenCode, Kimi, Muse Code, Hermes Agent, and pi) get an Agent Messaging section at session start. Kimi's session-start hook currently fails before it reaches the daemon ([#2350](https://github.com/Signet-AI/signetai/issues/2350)). It names the session's agent and session key, explains direct messages versus the board, and lists up to five active board topics.
 
 ## Direct-message wake
 
@@ -179,20 +180,20 @@ SIGNET_HOOK_COMMAND='["/host/bin/node","/host/signetai/bin/signet.js"]' signet s
 
 ## Harness capabilities
 
-Every harness accepts `SessionStart` and `UserPromptSubmit` for notifications. The table lists the extra notification hooks and the wake path for each harness. Setup and installed hooks are on each harness page.
+The notifications endpoint accepts `SessionStart` and `UserPromptSubmit` for every harness. The table lists the other hooks each integration checks for messages from, and its wake path. Setup and installed hooks are on each harness page.
 
 | Harness | Extra notification hooks | Wake |
 |---|---|---|
 | [Claude Code](/harnesses/claude-code/) | `PreToolUse` | `asyncRewake` hooks on `SessionStart` and `Stop` run `signet hook wake`, so an idle session can wake |
 | [Codex](/harnesses/codex/) | `PreToolUse` | A synchronous `Stop` hook runs `signet hook wake --no-wait`, so messages arrive when a turn ends; no idle wake |
-| [Hermes Agent](/harnesses/hermes-agent/) | `on_turn_start`, `prefetch`, `sync_turn`, `on_delegation` | A background waiter injects with `inject_message` |
+| [Hermes Agent](/harnesses/hermes-agent/) | `on_delegation` | A background waiter injects with `inject_message` |
 | [pi](/harnesses/pi/) | `context` | A background waiter sends a follow-up user message |
-| [OpenCode](/harnesses/opencode/) | `chat.message`, `tool.execute.before`, `experimental.chat.system.transform` | Hook delivery only |
-| [OpenClaw](/harnesses/openclaw/) | `message_received`, `before_tool_call`, `before_prompt_build`, `before_agent_start` | Hook delivery only |
+| [OpenCode](/harnesses/opencode/) | `tool.execute.before`, `experimental.chat.system.transform` | Hook delivery only |
+| [OpenClaw](/harnesses/openclaw/) | `message_received`, `before_tool_call`, `before_prompt_build` | Hook delivery only |
 | [Oh My Pi](/harnesses/oh-my-pi/) | `before_agent_start` | Hook delivery only |
 | [Kimi Code](/harnesses/kimi/) | None | Hook delivery only |
 | [Muse Code](/harnesses/muse-code/) | None | Hook delivery only |
-| Gemini CLI | `poll` | Hook delivery only |
+| [Gemini CLI](/harnesses/gemini/) | None. The connector installs no hooks; `GEMINI.md` tells the model to check `agent_message_inbox` each turn | No wake |
 
 Kimi's connector installs its session-start and prompt-submit hooks with a `--kimi-json` flag that `signet hook` does not accept, so those two hooks fail before they reach the daemon ([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
 
