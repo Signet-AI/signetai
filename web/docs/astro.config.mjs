@@ -212,6 +212,8 @@ export default defineConfig({
 								{ label: "Pi", slug: "harnesses/pi" },
 								{ label: "OpenClaw", slug: "harnesses/openclaw" },
 								{ label: "Hermes Agent", slug: "harnesses/hermes-agent" },
+								{ label: "Gemini CLI", slug: "harnesses/gemini" },
+								{ label: "ForgeCode", slug: "harnesses/forge" },
 								{ label: "Develop an integration", slug: "harnesses/develop" },
 							],
 						},

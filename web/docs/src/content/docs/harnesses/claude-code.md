@@ -1,81 +1,136 @@
 ---
 title: "Claude Code"
-description: "Connect Signet to Claude Code."
+description: "Connect Signet to Claude Code with command hooks in ~/.claude/settings.json and an MCP server in ~/.claude.json."
 ---
 
-## Claude Code
+The Claude Code connector installs command hooks and an MCP server. Each Claude Code session then gets Signet identity and memory context at session start, recall on each prompt, unread messages from other agents before tool calls, summary instructions before compaction, and a wake-up when another agent sends it a direct message while it is idle. The hooks record each prompt and each turn's final reply, and session end queues the Claude Code transcript for capture. MCP tools let the agent search and save memory when it decides to.
 
-The Claude Code connector installs Signet lifecycle hooks, a skills symlink, and an MCP registration. Run `signet setup` and select Claude Code, or rerun the Claude Code connector after an upgrade.
+The hooks capture transcripts and send events. They do not write memories. [Dreaming](/pipeline/) reads captured transcripts later and decides what becomes memory.
 
-### Files managed by Signet
+## Requirements
 
-| Location | Purpose |
+- Claude Code is installed.
+- The Signet daemon is running. `signet connect` asks the daemon who you are before it changes any file.
+- The hooks can run a Signet launcher. See [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
+
+## Connect
+
+```bash
+signet connect claude-code
+```
+
+`signet connector install claude-code` does the same thing. `signet setup` also installs the connector when you select Claude Code, and the dashboard's harness list can connect it on the daemon's machine. Options are listed under [`signet connect`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector).
+
+The command changes these files:
+
+| Path | Change |
 |---|---|
-| `~/.claude/settings.json` | Signet hook configuration |
-| `~/.claude.json` | Top-level `mcpServers.signet` registration |
-| `~/.claude/skills` | Symlink to the Signet workspace skills directory |
+| `~/.claude/settings.json` | Adds the Signet hook entries listed below under `hooks`. |
+| `~/.claude.json` | Sets `mcpServers.signet`. |
+| `~/.claude/skills/<name>` | Adds one symlink for each skill directory in `<workspace>/skills`. A real directory with the same name is left alone. |
+| `~/.claude/CLAUDE.md` | Deleted only if it starts with the header Signet used when it generated this file. A file you wrote is not touched. |
+| `<workspace>/AGENTS.md` | A legacy `<!-- SIGNET:START -->` … `<!-- SIGNET:END -->` block is removed, if present. |
 
-Signet no longer generates `~/.claude/CLAUDE.md`. Identity and memory context are delivered by the session-start hook. During installation, Signet removes only a stale `CLAUDE.md` that it can identify as previously generated; it does not replace user-authored files.
+Signet does not write `CLAUDE.md`. Identity and memory arrive through the session-start hook.
 
-### Hook behavior and timeouts
+### Hooks
 
-The connector writes hooks to `~/.claude/settings.json`:
+Each command starts with the resolved Signet launcher, shown here as `signet`. On Windows, `$(pwd)` is `%CD%`.
 
-| Hook | Signet command | Installed timeout |
+| Event | Command | Timeout |
 |---|---|---|
-| `SessionStart` | `signet hook session-start -H claude-code --project "$(pwd)"` | resolved session-start budget plus 5 seconds |
-| `UserPromptSubmit` | `signet hook user-prompt-submit -H claude-code --project "$(pwd)"` | resolved prompt-submit budget plus 5 seconds |
-| `PreToolUse` | `signet hook notifications -H claude-code --hook PreToolUse --project "$(pwd)" --hook-json` | resolved prompt-submit budget plus 5 seconds |
-| `PreCompact` | `signet hook pre-compaction -H claude-code --project "$(pwd)"` | 10 seconds: the CLI's 5-second daemon wait plus 5 seconds |
-| `SessionEnd` | `signet hook session-end -H claude-code` | 15 seconds |
-| `Stop` | `signet hook stop -H claude-code` | none (`async: true`) |
+| `SessionStart` | `signet hook session-start -H claude-code --project "$(pwd)"` | session-start budget + 5 s (20 s by default) |
+| `SessionStart` | `signet hook wake -H claude-code --project "$(pwd)"`, with `asyncRewake: true` | 3600 s |
+| `UserPromptSubmit` | `signet hook user-prompt-submit -H claude-code --project "$(pwd)"` | prompt-submit budget + 5 s (10 s by default) |
+| `PreToolUse` | `signet hook notifications -H claude-code --hook PreToolUse --project "$(pwd)" --hook-json` | prompt-submit budget + 5 s (10 s by default) |
+| `PreCompact` | `signet hook pre-compaction -H claude-code --project "$(pwd)"` | 10 s |
+| `SessionEnd` | `signet hook session-end -H claude-code` | 15 s |
+| `Stop` | `signet hook stop -H claude-code`, with `async: true` | none |
+| `Stop` | `signet hook wake -H claude-code --project "$(pwd)"`, with `asyncRewake: true` | 3600 s |
 
-Signet identifies its own entries by a `signet hook <name> -H claude-code` invocation, including quoted executable paths and Node.js or Bun invocations of `signet.js`. An unrelated command that mentions a Signet path as an argument is not a Signet hook. Installation adds the Signet hook groups after the groups already on each event. A later installation replaces only the Signet entries, and disconnecting Claude Code removes only those entries. Hooks you add yourself stay in place. If `settings.json` is not valid JSON, or its `hooks` value is not an object, installation and disconnect stop with an error and leave the file unchanged.
+Signet recognizes its own entries as a `hook <name> -H claude-code` command run by the Signet CLI: a `signet` executable, or Node.js or Bun running `signet.js`. A command from another tool that only mentions a Signet path is not treated as Signet's. Each install removes the old Signet entries and adds new ones after your own groups on each event. Hooks you added stay in place.
 
-The default daemon session-start budget is 15 seconds, so the default installed `SessionStart` timeout is 20 seconds. The 5-second grace covers what the CLI does before it calls the daemon: reading the hook input (up to 2 seconds), reading the transcript (up to 0.75 seconds), and starting the process. The connector computes this when it writes the configuration from `SIGNET_SESSION_START_TIMEOUT` (or the compatibility fetch-timeout variable). It does not assume a home directory or bake a personal path into the hook command.
+If `settings.json` is not valid JSON, is not a JSON object, or has a `hooks` value that is not an object, connect and disconnect stop with an error and leave the file unchanged.
 
-Likewise, the prompt-submit and `PreToolUse` notification hooks use the resolved `SIGNET_PROMPT_SUBMIT_TIMEOUT` plus five seconds, because `signet hook notifications` waits for the daemon with the same budget. The connector reads these variables when it writes `settings.json`. After changing one, run `signet connect claude-code` again so the hook timeouts match the CLI waits.
+### MCP server
 
-The `Stop` hook never delays, blocks, or continues a turn. It records the reply that ends each turn, which Claude Code passes as `last_assistant_message`. Claude Code runs it in the background, and [`signet hook stop`](/cli/integrations-security/#signet-hook) writes no stdout. Failures are reported on stderr.
-
-Because the hook runs in the background, a reply can be recorded after the next prompt. A successful SessionEnd import of the complete source transcript restores source order in the canonical JSONL file. The `session_transcripts` row appends imported content after its live content and may retain both orders. `claude -p` stops unfinished async hooks on exit, so its last reply can be missing until source capture records it. Disabling SessionEnd removes that source-capture path. If the evidence append commits but the projection write fails, the route returns an error; a retry finds duplicate evidence, logs the session key without content, skips the projection append, and succeeds. The row then lacks that turn. The canonical JSONL and its canonical-transcript memory artifact retain it, but source capture does not currently rebuild `session_transcripts` from canonical records.
-
-`Stop` fires only for the main agent. The connector does not register `SubagentStop`, which also fires for subagents and for internal agents such as prompt suggestions and `/btw`, whose replies are not main-session turns.
-
-### MCP tools
-
-The connector writes the stdio server to `~/.claude.json`, not `~/.claude/settings.json`:
+The connector writes a stdio server to `~/.claude.json`, where Claude Code reads user MCP servers:
 
 ```json
 {
   "mcpServers": {
     "signet": {
       "type": "stdio",
-      "command": "signet-mcp",
-      "args": [],
+      "command": "signet",
+      "args": ["connector", "mcp", "claude-code"],
       "env": {}
     }
   }
 }
 ```
 
-See the [MCP server reference](/mcp/) for the current tool schemas. Hooks supply automatic lifecycle context; MCP tools are for agent-initiated operations.
+`command` and any arguments before `connector` are the resolved Signet launcher. `signet connector mcp claude-code` relays MCP requests to the daemon with the credential stored for Claude Code. Other servers in the file are kept. On an existing Signet entry, your own `env` keys are kept and Signet's credential, daemon, and agent keys are dropped. See the [MCP server reference](/mcp/) for the tools.
 
-### Native memory bridge
+## What happens during a session
 
-Signet indexes Claude Code-owned memory artifacts without rewriting them into Signet-authored files. Recall surfaces expose matching entries with Claude Code provenance. Removing a native file removes it from active recall while preserving the artifact record for lineage.
+| Claude Code event | Signet route | Effect |
+|---|---|---|
+| `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Prints identity and memory context, which Claude Code adds to the session. If the daemon is offline or times out, the hook prints the workspace identity files instead. |
+| `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the prompt and prints recalled memory and the current time. |
+| `PreToolUse` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Adds unread messages from other agents as context. |
+| `PreCompact` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Prints summary instructions, which Claude Code adds to its compaction instructions. |
+| `Stop` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records the turn's final reply from `last_assistant_message`. Prints nothing. |
+| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Ends the session and queues capture of the transcript file named in `transcript_path`. |
+| `SessionStart`, `Stop` (wake hooks) | [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake) | Waits for a direct message. When one arrives, the hook exits with code 2 and Claude Code passes the message to the model. |
 
-### Commands in a session
+`Stop` is a turn boundary and `SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries). Wake limits are in [Direct-message wake](/hooks/#direct-message-wake).
 
-When the matching skills are installed, Claude Code can use:
+The `Stop` hook runs in the background, so it never delays or blocks a turn, and a reply can be recorded after the next prompt. In print mode (`claude -p`), Claude Code stops unfinished background hooks when it exits, so the last reply can be missing until session-end capture records the full transcript.
 
-```text
-/remember a durable preference or decision
-/recall the decision about the deployment workflow
+The connector does not register `SubagentStop`, so subagent replies are not recorded as turns of the main session.
+
+## Configuration
+
+The connector reads two timeout variables when it writes `settings.json`:
+
+- `SIGNET_SESSION_START_TIMEOUT` (or the older `SIGNET_FETCH_TIMEOUT`) sets the `SessionStart` timeout.
+- `SIGNET_PROMPT_SUBMIT_TIMEOUT` sets the `UserPromptSubmit` and `PreToolUse` timeouts.
+
+The hook commands do not carry these variables. `signet hook` reads them again when it runs, so set them in the environment Claude Code starts from as well, then run `signet connect claude-code` again to rewrite the timeouts. Defaults and ranges are on [Environment variables](/configuration/environment/#hook-timeouts).
+
+`SIGNET_BYPASS=1` or `SIGNET_NO_HOOKS=1` in Claude Code's environment makes every Signet hook exit before it contacts the daemon. See [Bypass](/hooks/#bypass).
+
+To use a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
+
+### Claude Code memory files
+
+Separately from the connector, the daemon indexes Claude Code's own memory files under `~/.claude` (`projects/*/memory/`, `session-memory/`, `agent-memory/`, and `agent-memory-local/`) as a source. Recall can return them with Claude Code as their source. Signet does not rewrite these files.
+
+## Check that it works
+
+1. Run `claude mcp get signet`. It shows the stdio server with `connector mcp claude-code` in its arguments.
+2. In a Claude Code session, run `/hooks` and look for the `signet hook` entries on `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PreCompact`, `SessionEnd`, and `Stop`.
+3. Start a new session. It opens with Signet context. If it opens with the identity files and a status line only, the daemon was offline or slow.
+4. Run `signet connector doctor`. It reports connector credentials, key files, and session uploads still waiting.
+
+## Disconnect
+
+```bash
+signet disconnect claude-code
 ```
 
-### Prerequisites
+Disconnect removes the Signet hook entries from `~/.claude/settings.json` and `mcpServers.signet` from `~/.claude.json`. It leaves your own hooks, the skill symlinks in `~/.claude/skills`, and captured session evidence. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
 
-- Claude Code is installed and available in `PATH`.
-- The Signet daemon is running.
-- The connector is installed through `signet setup` or the Claude Code connector command.
+When `~/.claude/settings.json` exists, the command removes those entries and then fails with "Harness integration removal could not be verified; registry state was retained", so the stored connector entry stays (BUGREF-CCDISC). Disconnecting from the dashboard's harness list does not have this problem.
+
+## Troubleshooting
+
+**Signet hooks come back after you disconnect.** `signet update install` reinstalls the Claude Code hooks whenever `~/.claude/settings.json` exists (BUGREF-UPDHOOK). `signet sync` reinstalls every harness listed under `harnesses` in `agent.yaml`, so remove `claude-code` from that list before you disconnect.
+
+**The `signet` MCP server is missing.** If `~/.claude.json` is not valid JSON, connect skips the MCP entry and still reports success (BUGREF-CCMCP). Fix the file and run `signet connect claude-code` again.
+
+**Session-start context is cut off by the timeout.** The hook timeout is fixed when the connector writes `settings.json`. After you change a timeout variable, run `signet connect claude-code` again.
+
+**The end of a session is missing.** At exit, Claude Code stops `SessionEnd` hooks after `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` (1.5 seconds by default), whatever timeout the hook entry sets. If session-end capture does not finish, raise that Claude Code variable.
+
+**Connect fails with "Refusing to modify".** `~/.claude/settings.json` is not valid JSON or its `hooks` value is not an object. Fix the file and run the command again.
