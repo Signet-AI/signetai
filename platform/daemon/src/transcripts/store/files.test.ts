@@ -7,6 +7,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
+	renameSync,
 	rmSync,
 	truncateSync,
 	writeFileSync,
@@ -132,8 +133,9 @@ test("a replaced output temp restarts the file instead of resuming into foreign 
 	const { checkpoint, expected } = await firstBatch();
 	const [name] = tmpFiles();
 	if (!name) throw new Error("missing temp");
-	rmSync(join(root, "transcripts", name));
-	writeFileSync(join(root, "transcripts", name), "F".repeat(checkpoint.bytes + 4096));
+	const foreign = join(root, "foreign-output");
+	writeFileSync(foreign, "F".repeat(checkpoint.bytes + 4096));
+	renameSync(foreign, join(root, "transcripts", name));
 	await drain(checkpoint);
 	expect(readFileSync(path, "utf8")).toBe(expected);
 });
@@ -180,8 +182,9 @@ test("a ready checkpoint ignores a temp of the right size but wrong identity", a
 	if (!checkpoint?.ready) throw new Error("never became ready");
 	const [name] = tmpFiles();
 	if (!name) throw new Error("missing temp");
-	rmSync(join(root, "transcripts", name));
-	writeFileSync(join(root, "transcripts", name), "F".repeat(checkpoint.bytes));
+	const foreign = join(root, "foreign-output");
+	writeFileSync(foreign, "F".repeat(checkpoint.bytes));
+	renameSync(foreign, join(root, "transcripts", name));
 	await drain(checkpoint);
 	expect(readFileSync(path, "utf8")).toBe(data.expected);
 });

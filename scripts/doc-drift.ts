@@ -236,12 +236,12 @@ interface MigrationDrift {
 }
 
 function checkMigrationDrift(architectureMd: string): MigrationDrift {
-	const migFiles = globDir("platform/core/src/migrations", /^\d{3}.*\.ts$/)
+	const migFiles = globDir("platform/core/crates/signet-core/src/migrations", /^v\d{3}.*\.rs$/)
 		.filter((f) => !f.includes(".test.") && f !== "index.ts")
 		.sort();
 
-	const actualMax = migFiles.length > 0 ? migFiles[migFiles.length - 1] : "";
-	const maxNum = actualMax.match(/^(\d{3})/)?.[1] ?? "000";
+	const actualMax = migFiles.at(-1) ?? "";
+	const maxNum = actualMax.match(/^v(\d{3})/)?.[1] ?? "000";
 
 	const references: { location: string; text: string }[] = [];
 	const sectionHeader = "## Database Schema";
@@ -251,7 +251,7 @@ function checkMigrationDrift(architectureMd: string): MigrationDrift {
 	const lines = migSection.split("\n");
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
-		const latestMatch = line.match(/latest migration is `?(\d{3}[\w.-]+)`?/i);
+		const latestMatch = line.match(/latest migration is `?(v?\d{3}[\w.-]+)`?/i);
 		if (latestMatch) {
 			references.push({
 				location: `web/docs/src/content/docs/architecture/pipeline-storage.md:${lineOffset + i + 1}`,
@@ -260,7 +260,10 @@ function checkMigrationDrift(architectureMd: string): MigrationDrift {
 		}
 	}
 
-	const hasDrift = references.length === 0 ? migFiles.length > 0 : references.some((r) => !r.text.startsWith(maxNum));
+	const hasDrift =
+		references.length === 0
+			? migFiles.length > 0
+			: references.some((r) => !r.text.replace(/^v/, "").startsWith(maxNum));
 
 	return {
 		documentedReferences: references,

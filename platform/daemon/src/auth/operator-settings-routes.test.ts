@@ -1,9 +1,10 @@
+import { initTestDbAccessor, restartTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor } from "../db/owner/accessor";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "./config";
 import { createIdentityMiddleware } from "./identity-middleware";
@@ -71,7 +72,7 @@ async function member(username: string) {
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-routes-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+	await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 	setup = (await ensureSetupToken()) ?? "";
 	admin = "";
 	app = new Hono();
@@ -138,7 +139,7 @@ describe("constrained operator settings", () => {
 		const audit = await (await call("/api/org/audit?action=operator.settings_updated")).json();
 		expect(audit.events).toHaveLength(5);
 		expect(JSON.stringify(audit)).not.toContain("Use reproducible examples.");
-		await (await import("../db/owner/runtime")).closeDbOwner();
+		await restartTestDbAccessor(dir);
 		expect(await (await call("/api/org/operator/settings")).json()).toEqual(result);
 	});
 	test("members, compliance and agent keys cannot read or change instance settings", async () => {

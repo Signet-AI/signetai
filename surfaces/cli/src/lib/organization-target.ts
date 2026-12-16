@@ -1,4 +1,5 @@
-import { resolveDefaultBasePath } from "@signet/core";
+import { attempt, resolveDefaultBasePath } from "@signet/core";
+import { readDaemonUrlConfig } from "./daemon.js";
 import { resolve } from "node:path";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
@@ -254,7 +255,13 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 		const options = command.opts<CliTargetOptions>();
 		if (options.nonInteractive && top.name() === "dashboard")
 			throw new SignetError("Browser opening is disabled by --non-interactive", "non_interactive");
-		selected = await resolveCliTarget({ ...options, url: options.join ?? options.url }, deps);
+		const basePath = resolve(command.optsWithGlobals<CliTargetOptions>().path ?? resolveDefaultBasePath());
+		const configUrl =
+			top.name() === "status" || top.name() === "doctor" ? attempt(() => readDaemonUrlConfig(basePath)) : undefined;
+		selected = await resolveCliTarget(
+			{ ...options, url: options.join ?? options.url },
+			{ ...deps, configUrl: deps.configUrl ?? configUrl },
+		);
 		if (
 			selected.remote &&
 			!options.org &&
@@ -263,7 +270,7 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 			selected.origin === localDaemonOrigin(deps.env ?? process.env)
 		)
 			selected = await resolveCliTarget({ local: true }, deps);
-		workspace = resolve(command.optsWithGlobals<CliTargetOptions>().path ?? resolveDefaultBasePath());
+		workspace = basePath;
 		selectedAgent = options.agent;
 		selectedSocket = options.socket;
 		if (selected.remote && typeof selectedSocket === "string")

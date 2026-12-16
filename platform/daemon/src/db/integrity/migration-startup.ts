@@ -28,7 +28,7 @@ export async function readRetainedMigrationVerifyStatus(
 					readonly: true,
 				},
 			},
-			{ operation: "startup.read-retained-integrity-checkpoint", lane: "read", deadlineMs: 5_000 },
+			{ operation: "startup.read-retained-integrity-checkpoint", lane: "verify", deadlineMs: 5_000 },
 		);
 		const row = await owner.awaitResult(handle, 5_000);
 		return typeof row?.status === "string" ? row.status : null;

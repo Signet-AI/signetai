@@ -1,4 +1,4 @@
-import { redactCredentials } from "@signet/core";
+import { redactCredentials } from "@signet/core/credential-detection";
 
 export interface AgentPresenceContext {
 	readonly cwd?: string;

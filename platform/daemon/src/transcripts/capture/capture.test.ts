@@ -1,6 +1,7 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb, migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const createHookUploads = migrationAt(180);
 import { describe, expect, test } from "bun:test";
-import { up as createHookUploads } from "../../../../core/src/migrations/180-hook-transcript-uploads";
+
 import { formatLivePromptTranscript } from "./capture";
 import { type CaptureEnqueueInput, enqueueTranscriptCaptureInTx } from "./owner";
 
@@ -13,7 +14,7 @@ describe("transcript capture helpers", () => {
 	});
 
 	test("concurrent admission replays its bound receipt after upload cleanup", () => {
-		const db = new Database(":memory:");
+		const db = createMigrationDb(":memory:");
 		try {
 			createHookUploads(db);
 			db.prepare(

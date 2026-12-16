@@ -1,3 +1,4 @@
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +12,7 @@ import {
 	InvalidAggregateRecallBudgetError,
 } from "./aggregate-recall";
 import { normalizeAndHashContent } from "../text/content-normalization";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getOrCreateInferenceRouter, resetInferenceRouterForTests } from "../../inference/router/router";
 import { loadMemoryConfig } from "../../config/memory-config";
 import type { RecallParams, RecallResponse, RecallResult } from "./memory-search";
@@ -189,13 +190,13 @@ describe("aggregateRecall", () => {
 	let dir = "";
 	let prevSignetPath: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-aggregate-recall-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		writeFileSync(join(dir, "agent.yaml"), "name: AggregateRecallTest\n");
 		prevSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 		getDbAccessor().withWriteTx((db) => {
 			for (const [id, agent] of [
 				["mem-1", "agent-a"],
@@ -213,8 +214,8 @@ describe("aggregateRecall", () => {
 		});
 	});
 
-	afterEach(() => {
-		closeDbAccessor();
+	afterEach(async () => {
+		await closeDbAccessor();
 		globalThis.fetch = originalFetch;
 		if (originalOpenAiApiKey === undefined) {
 			Reflect.deleteProperty(process.env, "OPENAI_API_KEY");

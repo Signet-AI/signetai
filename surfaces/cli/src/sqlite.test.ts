@@ -3,7 +3,8 @@ import { Database as BunDatabase } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "./sqlite";
+import { initializeDatabaseSchema, LATEST_SCHEMA_VERSION, open } from "@signet/core-binding";
+import Database, { createCoreDatabase } from "./sqlite";
 
 test.each([
 	{ readonly: false, journal: "wal" },
@@ -34,5 +35,36 @@ test("direct CLI connections recursively purge dependent rows", () => {
 		expect(db.prepare("PRAGMA recursive_triggers").get()).toEqual({ recursive_triggers: 1 });
 	} finally {
 		db.close();
+	}
+});
+test("offline CLI opens preserve the native owner lock and staged schema lifecycle", () => {
+	const directory = mkdtempSync(join(tmpdir(), "signet-cli-core-"));
+	const path = join(directory, "memory.db");
+	try {
+		const staged = createCoreDatabase(path);
+		try {
+			expect(staged.query("SELECT name FROM sqlite_schema WHERE name='schema_migrations'").get()).toBeNull();
+			expect(initializeDatabaseSchema(staged).errors).toEqual([]);
+			expect(staged.query("SELECT MAX(version) version FROM schema_migrations").get()).toEqual({
+				version: LATEST_SCHEMA_VERSION,
+			});
+		} finally {
+			staged.close();
+		}
+		const owner = open(path, { networkFilesystem: false, now: new Date().toISOString() });
+		try {
+			expect(() => Database(path)).toThrow(/lock/i);
+			const reader = Database(path, { readonly: true });
+			try {
+				expect(reader.query("PRAGMA query_only").get()).toEqual({ query_only: 1 });
+				expect(() => reader.exec("DELETE FROM memories")).toThrow(/readonly/i);
+			} finally {
+				reader.close();
+			}
+		} finally {
+			owner.close();
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
 	}
 });

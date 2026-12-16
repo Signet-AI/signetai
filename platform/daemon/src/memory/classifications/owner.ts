@@ -1,9 +1,13 @@
 import {
 	compartmentFor,
 	classificationsForWrite,
+	syncEmbeddingCompartment,
+	backfillEvidenceCitations,
+	inFlightClassificationSql,
+} from "@signet/core-binding";
+import {
 	readAudienceCoversSql,
 	attempt,
-	syncEmbeddingCompartment,
 	beginVectorAdmissionRepairInTx,
 	cachedStatement,
 	activeVectorSearchTables,
@@ -15,7 +19,6 @@ import {
 	publishVectorAdmissionRepairInTx,
 	cancelVectorAdmissionRepairInTx,
 	COMPARTMENT_TABLES,
-	backfillEvidenceCitations,
 	SUPERSEDE_DETACHED_PREDECESSOR_SQL,
 	type MigrationDb,
 } from "@signet/core";
@@ -28,12 +31,7 @@ import type {
 } from "./classifications";
 import { z } from "zod";
 import { prepareTypedStatement, type ReadDb, type WriteDb } from "../../db/owner/accessor";
-import {
-	inFlightClassificationSql,
-	readScopeSql,
-	type AudienceSubject,
-	type ReadScope,
-} from "../../recall/scope/read-scope";
+import { readScopeSql, type AudienceSubject, type ReadScope } from "../../recall/scope/read-scope";
 
 type Row = Record<string, unknown>;
 interface ContentRow {

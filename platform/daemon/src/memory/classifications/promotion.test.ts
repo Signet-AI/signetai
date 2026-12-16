@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { findSqliteVecExtension, compartmentFor } from "@signet/core";
+import { compartmentFor } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { createDbOwnerClient } from "../../db/owner/client";
 import { initDbAccessorLite, getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
@@ -15,7 +16,6 @@ async function promotion(virtual: boolean, fault = false): Promise<void> {
 		db = currentClassificationFixture();
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
 	db.exec("INSERT INTO classifications(id,name) VALUES('cls_hr','HR')");
 	const c = compartmentFor(db, ["cls_hr"]);
 	db.prepare("UPDATE memories SET compartment_id=? WHERE id='m'").run(c);
@@ -65,8 +65,26 @@ async function promotion(virtual: boolean, fault = false): Promise<void> {
 	db.close();
 	const owner = createDbOwnerClient({ dbPath: path });
 	try {
-		initDbAccessorLite(path, extension);
-		await owner.start();
+		await owner.initialize(directory);
+		if (!virtual)
+			await owner.submit(
+				{
+					kind: "transaction",
+					transaction: {
+						statements: ["vec_embeddings", "vec_embeddings_staging"].flatMap((base) => [
+							{ sql: `DROP TABLE IF EXISTS ${base}`, result: "run" as const },
+							{ sql: `CREATE TABLE ${base}(id TEXT PRIMARY KEY,embedding BLOB)`, result: "run" as const },
+						]),
+					},
+				},
+				{ operation: "test.ordinary-projection-fixture", lane: "write", deadlineMs: 5000 },
+			).result;
+		initDbAccessorLite(
+			path,
+			extension,
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		if (virtual) {
 			await promoteStagingIndex(getDbAccessor(), { owner, shouldContinue: () => false }).catch(() => false);
 			const old = await owner.submit(

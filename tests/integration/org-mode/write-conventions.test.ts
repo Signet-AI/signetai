@@ -32,21 +32,6 @@ test("tracked test descriptions do not contain lane labels", () => {
 		});
 	expect(labels).toEqual([]);
 });
-test("purge composite keys are built without string replacement", () => {
-	const replacements: string[] = [];
-	visit(source("platform/core/src/migrations/177-classifications.ts"), (node) => {
-		if (!ts.isFunctionDeclaration(node) || node.name?.text !== "installEvidencePurgeLifecycle") return;
-		visit(node, (child) => {
-			if (
-				ts.isCallExpression(child) &&
-				ts.isPropertyAccessExpression(child.expression) &&
-				["replace", "replaceAll"].includes(child.expression.name.text)
-			)
-				replacements.push(child.expression.getText());
-		});
-	});
-	expect(replacements).toEqual([]);
-});
 test("source indexing cannot invent a daemon agent for an unadopted source", () => {
 	const fallbacks: string[] = [];
 	visit(source("platform/daemon/src/http/routes/sources-routes.ts"), (node) => {

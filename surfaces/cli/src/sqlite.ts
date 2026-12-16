@@ -1,26 +1,26 @@
-import { configureEvidencePurgeConnection, configureSqliteJournalConnection } from "@signet/core";
 import { dirname } from "node:path";
+import { resolveSqliteJournalConfig } from "@signet/core";
+import { openConnection } from "@signet/core-binding";
 
-interface SQLiteDatabase {
-	transaction<T>(operation: () => T): () => T;
-	pragma(pragma: string): void;
-	exec(sql: string): void;
-	prepare(sql: string): {
-		run(...args: unknown[]): void;
-		get(...args: unknown[]): Record<string, unknown> | undefined;
-		all(...args: unknown[]): Record<string, unknown>[];
-	};
-	close(): void;
+function openCliConnection(
+	path: string,
+	options: { readonly readonly?: boolean } | undefined,
+	deferMigrations: boolean,
+) {
+	return openConnection(path, {
+		networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(path) }).networkFilesystem,
+		now: new Date().toISOString(),
+		deferMigrations,
+		readonly: options?.readonly,
+	});
 }
-const isBun = typeof (globalThis as Record<string, unknown>).Bun !== "undefined";
-const createDatabase = (dbPath: string, options?: { readonly?: boolean }): SQLiteDatabase => {
-	const db: SQLiteDatabase = isBun
-		? new (require("bun:sqlite").Database)(dbPath, options)
-		: new (require("better-sqlite3"))(dbPath, options);
-	if (!options?.readonly) configureSqliteJournalConnection(db, dirname(dbPath));
-	configureEvidencePurgeConnection(db);
-	return db;
-};
 
-export { createDatabase };
+export function createCoreDatabase(path: string, options?: { readonly readonly?: boolean }) {
+	return openCliConnection(path, options, true);
+}
+
+export function createDatabase(path: string, options?: { readonly readonly?: boolean }) {
+	return openCliConnection(path, options, false);
+}
+
 export default createDatabase;

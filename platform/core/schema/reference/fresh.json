@@ -1,0 +1,17 @@
+{
+	"userVersion": 0,
+	"schema": "d9f3ba7d67768fe53250739d3388dfcd7fef5d028b37c1326c9d8fd5425c5d73",
+	"volatile": {
+		"schema_migrations": ["applied_at"],
+		"schema_migrations_audit": ["applied_at", "duration_ms"],
+		"agents": ["created_at", "updated_at"],
+		"groups": ["created_at", "updated_at"],
+		"task_agent_state": ["created_at", "updated_at"],
+		"memory_history": ["id", "created_at"],
+		"entity_dependency_history": ["id", "created_at"],
+		"memory_md_heads": ["updated_at"],
+		"dependency_history_compaction_state": ["updated_at"],
+		"memories_fts_state": ["updated_at"],
+		"telemetry_delivery_state": ["window_started_at"]
+	}
+}

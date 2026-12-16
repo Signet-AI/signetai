@@ -3,9 +3,11 @@ import {
 	readMemoriesFtsIndexRowCount,
 	readMemoriesFtsSql,
 	recreateMemoriesFts,
-	activeVectorProjectionTable,
-} from "@signet/core";
-import { readMemoriesFtsCanonicalRowCount, inheritEmbeddingCompartment } from "@signet/core";
+	readMemoriesFtsCanonicalRowCount,
+	inheritEmbeddingCompartment,
+} from "@signet/core-binding";
+import { activeVectorProjectionTable } from "@signet/core";
+
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { readableJobPredicate } from "../../telemetry/diagnostics/queue";
 import { type QuarantinedCaptureFilter, requeueQuarantinedCapturesInTx } from "../../transcripts/capture/owner";

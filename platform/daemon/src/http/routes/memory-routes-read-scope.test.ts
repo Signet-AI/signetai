@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +10,7 @@ const NOW = "2026-07-06T00:00:00.000Z";
 let agentsDir: string;
 let appFactory: typeof import("hono").Hono;
 let registerMemoryRoutes: typeof import("./memory-routes").registerMemoryRoutes;
-let initDbAccessor: typeof import("../../db/owner/accessor").initDbAccessor;
+
 let closeDbAccessor: typeof import("../../db/owner/accessor").closeDbAccessor;
 let getDbAccessor: typeof import("../../db/owner/accessor").getDbAccessor;
 let invalidateAgentScopeCache: typeof import("../../agents/identity/agent-id").invalidateAgentScopeCache;
@@ -115,13 +116,13 @@ beforeAll(async () => {
 
 	const hono = await import("hono");
 	appFactory = hono.Hono;
-	({ initDbAccessor, closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
+	({ closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
 	({ invalidateAgentScopeCache } = await import("../../agents/identity/agent-id"));
 	({ registerMemoryRoutes } = await import("./memory-routes"));
 	({ createToken } = await import("../../auth"));
 	({ createIdentityMiddleware } = await import("../../auth/identity-middleware"));
 	state = await import("./state.js");
-	initDbAccessor(join(agentsDir, "memory", "memories.db"));
+	await initTestDbAccessor(join(agentsDir, "memory", "memories.db"));
 });
 
 beforeEach(() => {

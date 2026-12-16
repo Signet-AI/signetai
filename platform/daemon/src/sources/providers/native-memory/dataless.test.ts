@@ -8,8 +8,8 @@ let readError: Error & { code: string } = Object.assign(new Error("EDEADLK: reso
 });
 let statError: (path: string) => (Error & { code: string }) | null = () => null;
 let readdirError: (path: string) => (Error & { code: string }) | null = () => null;
-afterEach(() => {
-	closeDbAccessor();
+afterEach(async () => {
+	await closeDbAccessor();
 	resetNativeMemoryIndexCache();
 	statError = () => null;
 	readdirError = () => null;
@@ -37,7 +37,8 @@ mock.module("node:fs/promises", () => ({
 	},
 }));
 
-import { closeDbAccessor, initDbAccessor } from "../../../db/owner/accessor";
+import { initTestDbAccessor } from "../../../../test-support/joined-accessor";
+import { closeDbAccessor } from "../../../db/owner/accessor";
 import { logger } from "../../../runtime/logging/logger";
 import {
 	classifyNativeMemoryReadFailure,
@@ -73,7 +74,7 @@ describe("dataless / EDEADLK native artifact reads (#1161)", () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-dataless-"));
 		writeFileSync(join(dir, "agent.yaml"), "name: DatalessTest\n");
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 
 		const warnCalls: string[] = [];
 		const originalWarn = logger.warn;
@@ -108,7 +109,7 @@ describe("dataless / EDEADLK native artifact reads (#1161)", () => {
 		writeFileSync(join(dir, "agent.yaml"), "name: TccTest\n");
 		const previousSignetPath = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		const originalPlatform = process.platform;
 		Object.defineProperty(process, "platform", { value: "darwin" });
 		const originalError = readError;

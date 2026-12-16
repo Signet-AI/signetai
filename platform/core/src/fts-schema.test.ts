@@ -1,5 +1,5 @@
 import { ensureCompartmentShards } from "./compartment-shards";
-import { Database } from "bun:sqlite";
+import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
 	createMemoriesFts,
@@ -18,7 +18,12 @@ afterEach(() => {
 
 describe("memories FTS state triggers", () => {
 	test("keep counters aligned after mutations of unindexed rows", () => {
-		database = new Database(":memory:");
+		database = openConnection(":memory:", {
+			networkFilesystem: false,
+			repair: true,
+			lock: "file",
+			now: new Date().toISOString(),
+		});
 		database.exec("CREATE TABLE memories (content TEXT NOT NULL)");
 		for (let index = 0; index < 7; index += 1) {
 			database.prepare("INSERT INTO memories (content) VALUES (?)").run(`core old ${index}`);
@@ -50,7 +55,12 @@ describe("memories FTS state triggers", () => {
 });
 
 test("FTS runtime repair and integrity counters exclude classified rows across moves", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "file",
+		now: new Date().toISOString(),
+	});
 	db.exec("CREATE TABLE memories(content TEXT NOT NULL,compartment_id INTEGER)");
 	createMemoriesFts(db);
 	const generation = db.prepare("PRAGMA schema_version").get();
@@ -71,6 +81,13 @@ test("FTS runtime repair and integrity counters exclude classified rows across m
 	recreateMemoriesFts(db);
 	const integrity = readMemoriesFtsIntegrity(db);
 	if (!integrity) throw new Error("missing integrity state");
+	expect(integrity).toEqual({
+		memoryCount: 0,
+		indexedCount: 0,
+		hasIndexedRows: false,
+		firstMemoryIndexed: true,
+		lastMemoryIndexed: true,
+	});
 	expect(memoriesFtsIntegrityIsComplete(integrity)).toBe(true);
 	expect(db.prepare("SELECT count(*) n FROM memories_fts WHERE memories_fts MATCH 'apple'").get()).toEqual({ n: 0 });
 	db.exec("UPDATE memories SET compartment_id=NULL WHERE content='public apple'");

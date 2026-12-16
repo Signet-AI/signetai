@@ -1,11 +1,12 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../../platform/core/binding/test/migrations/fixture.ts";
+
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { runMigrations } from "../../../platform/core/src/migrations";
+import { runMigrations } from "../../../platform/core/binding/test/migrations/fixture.ts";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 
 function cookieToken(response: Response): string {
@@ -38,7 +39,7 @@ test("real team daemon claims, provisions a connector, writes attributed evidenc
 		join(workspace, "agent.yaml"),
 		"configVersion: 9\nauth:\n  mode: team\nmemory:\n  embedding:\n    provider: none\n  pipelineV2:\n    enabled: false\n    shadowMode: false\n    dreaming:\n      enabled: false\n",
 	);
-	const db = new Database(join(workspace, "data", "signet.db"));
+	const db = createMigrationDb(join(workspace, "data", "signet.db"));
 	runMigrations(db);
 	db.prepare(
 		"INSERT INTO daily_reflections (id,agent_id,date,summary,question,created_at) VALUES ('smoke-reflection','default','2026-11-25','Fixture','What did you learn?',?)",
@@ -249,7 +250,7 @@ test("real team daemon claims, provisions a connector, writes attributed evidenc
 		);
 		if (compacted.status !== 200) throw new Error(`Compaction failed ${compacted.status}: ${await compacted.text()}`);
 		await compacted.text();
-		const observer = new Database(join(workspace, "data", "signet.db"), { readonly: true });
+		const observer = createMigrationDb(join(workspace, "data", "signet.db"), { readonly: true });
 		try {
 			const copy = observer.prepare("VACUUM INTO ?");
 			copy.run(join(root, "before-purge.db"));
@@ -257,7 +258,7 @@ test("real team daemon claims, provisions a connector, writes attributed evidenc
 		} finally {
 			observer.close();
 		}
-		const beforePurge = new Database(join(root, "before-purge.db"), { readonly: true });
+		const beforePurge = createMigrationDb(join(root, "before-purge.db"), { readonly: true });
 		try {
 			expect(
 				beforePurge.query("SELECT answer,answer_memory_id FROM daily_reflections WHERE id='smoke-reflection'").get(),
@@ -282,7 +283,7 @@ test("real team daemon claims, provisions a connector, writes attributed evidenc
 		}
 		const uploadPath = join(root, "cli-upload.jsonl");
 		const uploadBytes = new TextEncoder().encode(
-			JSON.stringify({
+			`${JSON.stringify({
 				id: "cli-smoke",
 				source: "signet",
 				harness: "hermes-agent",
@@ -292,7 +293,7 @@ test("real team daemon claims, provisions a connector, writes attributed evidenc
 				timestamp: new Date().toISOString(),
 				message_count: 1,
 				messages: [{ role: "user", content: "u".repeat(1024 * 1024 + 17) }],
-			}) + "\n",
+			})}\n`,
 		);
 		await writeFile(uploadPath, uploadBytes);
 		const uploadCreated = await request(
@@ -480,7 +481,7 @@ test("real team daemon claims, provisions a connector, writes attributed evidenc
 		console.log(
 			JSON.stringify({ shutdownMs: Date.now() - shutdownAt, daemonGone: true, ownersGone: ownerPids.length }),
 		);
-		const snapshot = new Database(join(workspace, "data", "signet.db"), { readonly: true });
+		const snapshot = createMigrationDb(join(workspace, "data", "signet.db"), { readonly: true });
 		try {
 			expect(snapshot.query("SELECT last_used_at FROM api_keys WHERE id = ?").get(observationKey.key.id)).toEqual({
 				last_used_at: expect.any(String),

@@ -1,9 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { getDbOwner } from "../../db/owner/runtime";
+import type { DbOwnerClient } from "../../db/owner/client";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { findSqliteVecExtension } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import * as db from "../../db/owner/accessor";
 import {
 	closeDbAccessor,
@@ -27,6 +29,23 @@ const DB_PATH = join(AGENTS_DIR, "memory", "memories.db");
 const VEC_EXT_PATH = findSqliteVecExtension();
 const DB_AVAILABLE = VEC_EXT_PATH !== null;
 const WORKER_PATH = join(import.meta.dir, "synthesis-render-worker.ts");
+let owner: DbOwnerClient;
+
+beforeEach(async () => {
+	if (!DB_AVAILABLE) return;
+	await closeDbAccessor();
+	owner = await getDbOwner(DB_PATH);
+	await owner.initialize(AGENTS_DIR);
+});
+
+function initFixtureDbAccessorLite(): void {
+	initDbAccessorLite(
+		DB_PATH,
+		"builtin:sqlite-vec",
+		() => owner.health(),
+		() => owner.retireWrites(),
+	);
+}
 
 beforeAll(async () => {
 	if (!DB_AVAILABLE) return;
@@ -61,8 +80,8 @@ function waitForWorkerMessage<T>(worker: Worker, pred: (m: T) => boolean, timeou
 }
 
 describe("initDbAccessorLite", () => {
-	afterEach(() => {
-		closeDbAccessor();
+	afterEach(async () => {
+		await closeDbAccessor();
 	});
 
 	test("initializes without error on real DB", () => {
@@ -70,7 +89,7 @@ describe("initDbAccessorLite", () => {
 			console.warn("SKIP: real DB not available");
 			return;
 		}
-		expect(() => initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string)).not.toThrow();
+		expect(() => initFixtureDbAccessorLite()).not.toThrow();
 		expect(hasDbAccessor()).toBe(true);
 	});
 
@@ -79,7 +98,7 @@ describe("initDbAccessorLite", () => {
 			console.warn("SKIP: real DB not available");
 			return;
 		}
-		initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string);
+		initFixtureDbAccessorLite();
 		const acc = getDbAccessor();
 		expect(acc).toBeTruthy();
 	});
@@ -89,7 +108,7 @@ describe("initDbAccessorLite", () => {
 			console.warn("SKIP: real DB not available");
 			return;
 		}
-		initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string);
+		initFixtureDbAccessorLite();
 		const acc = getDbAccessor();
 		const result = acc.withReadDb((db) => {
 			return db.prepare("SELECT COUNT(*) AS n FROM memories").get() as { n: number } | undefined;
@@ -103,7 +122,7 @@ describe("initDbAccessorLite", () => {
 			console.warn("SKIP: real DB not available");
 			return;
 		}
-		initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string);
+		initFixtureDbAccessorLite();
 		const acc = getDbAccessor();
 		const result = acc.withReadDb((db) => {
 			return db.prepare("SELECT vec_version() AS v").get() as { v: string } | undefined;
@@ -118,8 +137,8 @@ describe("initDbAccessorLite", () => {
 			console.warn("SKIP: real DB not available");
 			return;
 		}
-		initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string);
-		expect(() => initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string)).toThrow("DbAccessor already initialised");
+		initFixtureDbAccessorLite();
+		expect(() => initFixtureDbAccessorLite()).toThrow("DbAccessor already initialised");
 	});
 });
 
@@ -228,8 +247,8 @@ describe("handleSynthesisRequest", () => {
 	const origSigNetPath = process.env.SIGNET_PATH;
 	let tmpDir: string | null = null;
 
-	afterEach(() => {
-		closeDbAccessor();
+	afterEach(async () => {
+		await closeDbAccessor();
 		setSynthesisWorker(null);
 		if (origSigNetPath !== undefined) {
 			process.env.SIGNET_PATH = origSigNetPath;
@@ -248,7 +267,7 @@ describe("handleSynthesisRequest", () => {
 			return;
 		}
 		setSynthesisWorker(null);
-		initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string);
+		initFixtureDbAccessorLite();
 
 		const req: SynthesisRequest = { trigger: "manual" };
 		const resp = await handleSynthesisRequest(req, {
@@ -271,7 +290,7 @@ describe("handleSynthesisRequest", () => {
 		process.env.SIGNET_PATH = tmpDir;
 
 		setSynthesisWorker(null);
-		initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string);
+		initFixtureDbAccessorLite();
 
 		const req: SynthesisRequest = { trigger: "manual" };
 		await handleSynthesisRequest(req, {
@@ -287,7 +306,7 @@ describe("handleSynthesisRequest", () => {
 			return;
 		}
 		setSynthesisWorker(null);
-		initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string);
+		initFixtureDbAccessorLite();
 
 		const req: SynthesisRequest = { trigger: "scheduled" };
 		const resp = await handleSynthesisRequest(req, { agentId: "default" });
@@ -305,7 +324,7 @@ describe("handleSynthesisRequest", () => {
 			console.warn("SKIP: real DB not available");
 			return;
 		}
-		initDbAccessorLite(DB_PATH, VEC_EXT_PATH as string);
+		initFixtureDbAccessorLite();
 		const worker = new Worker(
 			`
 				const { parentPort } = require("node:worker_threads");

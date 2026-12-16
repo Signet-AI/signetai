@@ -1,0 +1,647 @@
+use crate::{Sqlite, policy, storage::sqlite_error};
+use serde::{Deserialize, Serialize};
+use signet_core::{Changes, Connection, Params, Result};
+use std::time::Instant;
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenOptions {
+    pub network_filesystem: bool,
+    #[serde(default)]
+    pub readonly: bool,
+    #[serde(default)]
+    pub repair: bool,
+    #[serde(default)]
+    pub defer_migrations: bool,
+    pub target_version: Option<u32>,
+    pub now: String,
+    pub create: Option<bool>,
+    pub lock: Option<Lock>,
+    pub join_epoch: Option<u64>,
+    #[serde(default)]
+    pub maintenance: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Lock {
+    File,
+    External,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub schema_version: u32,
+    pub latest_version: u32,
+    pub epoch: u64,
+    pub sqlite_version: &'static str,
+    pub sqlite_vec_version: String,
+}
+
+enum StatementStart {
+    Read,
+    Write,
+    Snapshot,
+}
+
+pub struct Instance {
+    conn: signet_core::compartment_cache::CompartmentConnection<Sqlite>,
+    pub epoch: u64,
+    checked: bool,
+    maintenance_allowed: bool,
+    queue: signet_core::queue::Queue,
+    network_filesystem: bool,
+    readonly: bool,
+    repair: bool,
+}
+
+pub fn latest_version() -> u32 {
+    signet_core::migrations::runner::latest_version()
+}
+
+impl Instance {
+    pub fn open(path: &str, options: OpenOptions) -> Result<Self> {
+        if options.target_version.is_some() {
+            return Err(signet_core::Error::TargetVersion);
+        }
+        if options.defer_migrations && options.lock == Some(Lock::External) {
+            return Err(signet_core::Error::Invalid(
+                "Deferred migration opens require the workspace file lock".into(),
+            ));
+        }
+        let (mut conn, _, now) = prepare(path, &options)?;
+        if !options.repair && !options.readonly && !options.defer_migrations {
+            policy::install_authority_epoch(&mut conn)?;
+        }
+        let epoch = if let Some(epoch) = options.join_epoch {
+            signet_core::ordering::check_epoch(&mut conn, epoch)?;
+            epoch
+        } else if options.readonly
+            || options.defer_migrations
+            || (options.repair && options.lock != Some(Lock::External))
+        {
+            0
+        } else {
+            signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
+        };
+        Ok(Self {
+            conn: signet_core::compartment_cache::CompartmentConnection::new(conn),
+            epoch,
+            checked: false,
+            maintenance_allowed: options.lock != Some(Lock::External) || options.maintenance,
+            queue: signet_core::queue::Queue::new(epoch.to_string(), 0)?,
+            network_filesystem: options.network_filesystem,
+            readonly: options.readonly,
+            repair: options.repair,
+        })
+    }
+
+    pub fn queue_call(
+        &mut self,
+        request: signet_core::queue::QueueRequest,
+        op: &str,
+        fingerprint: &str,
+        now: &str,
+    ) -> Result<signet_core::queue::QueueResponse> {
+        let id = request.request_id().map(str::to_owned);
+        if let Some(id) = id {
+            let queue = &self.queue;
+            let mut staged = None;
+            let result = signet_core::executor::run_write(
+                &mut self.conn,
+                self.epoch,
+                Some(&id),
+                op,
+                fingerprint,
+                now,
+                |_| {
+                    let mut next = queue.clone();
+                    let result = next.apply(request)?;
+                    staged = Some(next);
+                    Ok(result)
+                },
+            )?;
+            if let Some(next) = staged {
+                self.queue = next;
+            }
+            Ok(result)
+        } else {
+            signet_core::executor::run_read(&mut self.conn, |_| self.queue.clone().apply(request))
+        }
+    }
+
+    pub fn shard_call(
+        &mut self,
+        op: &str,
+        request: &signet_core::shard_ops::Request,
+        fingerprint: &str,
+    ) -> Result<serde_json::Value> {
+        signet_core::executor::run_write(
+            &mut self.conn,
+            self.epoch,
+            Some(&request.request_id),
+            op,
+            fingerprint,
+            &request.now,
+            |tx| tx.shard(op, request),
+        )
+    }
+    pub fn vector_state(&mut self, projection: &str) -> Result<serde_json::Value> {
+        signet_core::executor::run_read(&mut self.conn, |tx| tx.vector_state(projection))
+    }
+    pub fn offline_store(
+        &mut self,
+        operation: &str,
+        request: &signet_core::offline_store::OfflineStoreRequest,
+        fingerprint: &str,
+    ) -> Result<serde_json::Value> {
+        let mutation = signet_core::offline_store::mutates(operation).ok_or_else(|| {
+            signet_core::Error::Invalid(format!("Unknown offline store operation: {operation}"))
+        })?;
+        if mutation {
+            signet_core::executor::run_write(
+                &mut self.conn,
+                self.epoch,
+                Some(&request.request_id),
+                &format!("offline_store.{operation}"),
+                fingerprint,
+                &request.now,
+                |tx| tx.offline_store(operation, request),
+            )
+        } else {
+            signet_core::executor::run_read(&mut self.conn, |tx| {
+                tx.offline_store(operation, request)
+            })
+        }
+    }
+
+    pub fn core(&mut self, op: &str, payload: rmpv::Value) -> Result<rmpv::Value> {
+        let own = if crate::helpers::mutates(op) {
+            self.start("CORE", false)?
+        } else {
+            StatementStart::Read
+        };
+        let result = crate::helpers::call(Some(&mut self.conn), op, &payload);
+        self.finish(own, result)
+    }
+
+    pub fn status(&mut self) -> Result<Status> {
+        let schema_version = signet_core::migrations::runner::current_version(&mut self.conn)?;
+        Ok(Status {
+            schema_version,
+            latest_version: latest_version(),
+            epoch: self.epoch,
+            sqlite_version: Sqlite::sqlite_version(),
+            sqlite_vec_version: self
+                .conn
+                .query("SELECT vec_version() version", signet_core::Params::None)?
+                .first("version")
+                .and_then(signet_core::Value::as_str)
+                .ok_or_else(|| {
+                    signet_core::Error::Invalid("Bundled sqlite-vec is unavailable".into())
+                })?
+                .to_owned(),
+        })
+    }
+
+    pub fn legacy_schema(&mut self, operation: &str, now: &str) -> Result<Vec<u8>> {
+        use signet_core::migrations::legacy;
+        if operation == "detect" {
+            return Ok(crate::dispatch::encode(Ok(legacy::detect_schema(
+                &mut self.conn,
+            ))));
+        }
+        if self.epoch != 0 {
+            return Err(signet_core::Error::Invalid(
+                "Schema migration requires a staged or repair-open connection".into(),
+            ));
+        }
+        match operation {
+            "ensure" => Ok(crate::dispatch::encode(Ok(legacy::ensure_unified_schema(
+                &mut self.conn,
+                now,
+            )))),
+            "initialize" => {
+                let start = Instant::now();
+                let result =
+                    legacy::initialize_database_schema(&mut self.conn, None, &mut |_| (), &|| {
+                        signet_core::migrations::runner::Instant {
+                            timestamp: now.to_owned(),
+                            monotonic_ms: start.elapsed().as_millis() as i64,
+                        }
+                    });
+                Ok(crate::dispatch::encode(result))
+            }
+            _ => Err(signet_core::Error::Invalid(
+                "Unknown legacy schema operation".into(),
+            )),
+        }
+    }
+
+    pub fn pending_migrations(&mut self) -> Result<bool> {
+        signet_core::migrations::runner::has_pending(&mut self.conn)
+    }
+
+    pub fn migrate_connection(
+        &mut self,
+        target: Option<u32>,
+        now: &str,
+        progress: &mut dyn FnMut(signet_core::migrations::runner::Progress),
+    ) -> Result<signet_core::migrations::runner::Outcome> {
+        if self.readonly {
+            return Err(signet_core::Error::Sqlite {
+                code: 8,
+                message: "attempt to write a readonly database".into(),
+            });
+        }
+        if self.repair && self.epoch == 0 && target.is_none() {
+            policy::configure(&mut self.conn, false, self.network_filesystem, false)?;
+        }
+        if self.epoch != 0 {
+            signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
+        }
+        let start = Instant::now();
+        let outcome =
+            signet_core::migrations::runner::run(&mut self.conn, target, progress, &|| {
+                signet_core::migrations::runner::Instant {
+                    timestamp: now.to_owned(),
+                    monotonic_ms: start.elapsed().as_millis() as i64,
+                }
+            })?;
+        if target.is_none() && self.epoch == 0 {
+            policy::install_authority_epoch(&mut self.conn)?;
+            self.epoch = signet_core::ordering::acquire_epoch(&mut self.conn, "native", now)?;
+        }
+        Ok(outcome)
+    }
+
+    pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u64> {
+        self.conn.inner_mut().cursor(sql, params)
+    }
+    pub fn cursor_next<R>(
+        &mut self,
+        id: u64,
+        visit: impl FnOnce(Option<crate::storage::RowView<'_>>) -> Result<R>,
+    ) -> Result<R> {
+        self.conn.inner_mut().cursor_next(id, visit)
+    }
+    pub fn cursor_close(&mut self, id: u64) {
+        self.conn.inner_mut().cursor_close(id);
+    }
+
+    pub fn retain(&mut self, sql: &str) -> Result<u64> {
+        self.conn.inner_mut().retain(sql)
+    }
+    pub fn retained_metadata(&self, id: u64) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
+        self.conn.inner().retained_metadata(id)
+    }
+    pub fn finalize(&mut self, id: u64) {
+        self.conn.inner_mut().finalize(id);
+    }
+
+    pub fn retained_execute(
+        &mut self,
+        id: u64,
+        sql: &str,
+        params: Params<'_>,
+        readonly: bool,
+    ) -> Result<Changes> {
+        let own = self.start(sql, readonly)?;
+        self.conn.invalidate_for_sql(sql);
+        let result = self.conn.inner_mut().retained_execute(id, params);
+        self.finish(own, result)
+    }
+
+    pub fn retained_each(
+        &mut self,
+        id: u64,
+        sql: &str,
+        params: Params<'_>,
+        readonly: bool,
+        visit: impl FnMut(crate::storage::RowView<'_>) -> Result<bool>,
+    ) -> Result<()> {
+        let own = self.start(sql, readonly)?;
+        if !readonly {
+            self.conn.invalidate_for_sql(sql);
+        }
+        let result = self.conn.inner_mut().retained_each(id, params, visit);
+        self.finish(own, result)
+    }
+
+    pub fn begin(&mut self, mode: &str) -> Result<u32> {
+        if !matches!(mode, "DEFERRED" | "IMMEDIATE" | "EXCLUSIVE") {
+            return Err(signet_core::Error::Invalid(
+                "Invalid transaction mode".into(),
+            ));
+        }
+        if self.conn.is_autocommit() {
+            self.conn.execute_batch(&format!("BEGIN {mode}"))?;
+            self.checked = false;
+            Ok(0)
+        } else {
+            self.conn
+                .execute_batch("SAVEPOINT signet_nested_transaction")?;
+            Ok(1)
+        }
+    }
+    pub fn end(&mut self, nested: bool, commit: bool) -> Result<()> {
+        self.conn.execute_batch(match (nested, commit) {
+            (true, true) => "RELEASE signet_nested_transaction",
+            (true, false) => {
+                "ROLLBACK TO signet_nested_transaction; RELEASE signet_nested_transaction"
+            }
+            (false, true) => "COMMIT",
+            (false, false) => "ROLLBACK",
+        })?;
+        if self.conn.is_autocommit() {
+            self.checked = false;
+        }
+        Ok(())
+    }
+
+    pub fn metadata(&mut self, sql: &str) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
+        let statement = self
+            .conn
+            .inner_mut()
+            .db
+            .prepare_cached(sql)
+            .map_err(sqlite_error)?;
+        Ok((
+            statement.readonly(),
+            (1..=statement.parameter_count())
+                .map(|i| statement.parameter_name(i).map(str::to_owned))
+                .collect(),
+            statement
+                .column_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        ))
+    }
+
+    fn start(&mut self, sql: &str, readonly: bool) -> Result<StatementStart> {
+        if self.conn.is_autocommit() {
+            self.checked = false;
+        }
+        let keyword = first_keyword(sql);
+        if keyword == "VACUUM" || (keyword == "PRAGMA" && nontransactional_pragma(sql)) {
+            if !self.maintenance_allowed {
+                return Err(signet_core::Error::Invalid(
+                    "Maintenance requires the file lock or explicit maintenance authorization"
+                        .into(),
+                ));
+            }
+            if self.epoch != 0 {
+                signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
+            }
+            if self.readonly
+                && keyword == "VACUUM"
+                && first_keyword(sql_head(sql).get(6..).unwrap_or_default()) == "INTO"
+            {
+                self.conn.execute_batch("PRAGMA query_only=OFF")?;
+                return Ok(StatementStart::Snapshot);
+            }
+            return Ok(StatementStart::Read);
+        }
+        if readonly || self.epoch == 0 || self.checked {
+            return Ok(StatementStart::Read);
+        }
+        if matches!(
+            keyword.as_str(),
+            "BEGIN" | "COMMIT" | "END" | "ROLLBACK" | "SAVEPOINT" | "RELEASE"
+        ) {
+            return Ok(StatementStart::Read);
+        }
+        let own = self.conn.is_autocommit();
+        if own {
+            self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        }
+        if !self.checked {
+            if let Err(error) = signet_core::ordering::check_epoch(&mut self.conn, self.epoch) {
+                self.checked = false;
+                return Err(if own {
+                    self.rollback_error(error)
+                } else {
+                    error
+                });
+            }
+            self.checked = true;
+        }
+        Ok(if own {
+            StatementStart::Write
+        } else {
+            StatementStart::Read
+        })
+    }
+
+    fn rollback_error(&mut self, cause: signet_core::Error) -> signet_core::Error {
+        self.checked = false;
+        if !self.conn.is_autocommit()
+            && let Err(rollback) = self.conn.execute_batch("ROLLBACK")
+        {
+            return signet_core::Error::Rollback {
+                cause: Box::new(cause),
+                rollback: Box::new(rollback),
+            };
+        }
+        cause
+    }
+
+    fn finish<T>(&mut self, started: StatementStart, result: Result<T>) -> Result<T> {
+        if matches!(started, StatementStart::Snapshot) {
+            self.conn.execute_batch("PRAGMA query_only=ON")?;
+            return result;
+        }
+        let result = if matches!(started, StatementStart::Write) {
+            match result {
+                Ok(value) => match self.conn.execute_batch("COMMIT") {
+                    Ok(()) => Ok(value),
+                    Err(error) => Err(self.rollback_error(error)),
+                },
+                Err(error) => Err(self.rollback_error(error)),
+            }
+        } else {
+            result
+        };
+        if self.conn.is_autocommit() {
+            self.checked = false;
+        }
+        result
+    }
+
+    pub fn execute(&mut self, sql: &str, params: Params<'_>, readonly: bool) -> Result<Changes> {
+        let own = self.start(sql, readonly)?;
+        let result = self.conn.execute(sql, params);
+        self.finish(own, result)
+    }
+
+    pub fn exec(&mut self, sql: &str) -> Result<()> {
+        let source = std::ffi::CString::new(sql)
+            .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
+        let mut offset = 0;
+        while offset < sql.len() {
+            let length = self.conn.inner_mut().statement_prefix(&source, offset)?;
+            if length == 0 {
+                break;
+            }
+            let statement = &sql[offset..offset + length];
+            let (readonly, _, _) = self.metadata(statement)?;
+            self.execute(statement, Params::None, readonly)?;
+            offset += length;
+        }
+        Ok(())
+    }
+
+    pub fn is_autocommit(&self) -> bool {
+        self.conn.is_autocommit()
+    }
+}
+
+fn first_keyword(sql: &str) -> String {
+    sql_head(sql)
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
+fn prepare(
+    path: &str,
+    options: &OpenOptions,
+) -> Result<(Sqlite, signet_core::migrations::runner::Outcome, String)> {
+    if options.join_epoch.is_some()
+        && (options.lock != Some(Lock::External)
+            || options.repair
+            || options.readonly
+            || options.defer_migrations
+            || options.target_version.is_some())
+    {
+        return Err(signet_core::Error::Invalid(
+            "Epoch join requires an external-lock writable open without repair or migration".into(),
+        ));
+    }
+    let mut conn = Sqlite::open(
+        path,
+        options.readonly,
+        options.lock == Some(Lock::External),
+        options.create.unwrap_or(true),
+    )?;
+    if let Some(epoch) = options.join_epoch {
+        signet_core::ordering::check_epoch(&mut conn, epoch)?;
+    }
+    signet_core::migrations::configure_evidence_purge_connection(&mut conn)?;
+    policy::configure(
+        &mut conn,
+        options.readonly,
+        options.network_filesystem,
+        options.repair,
+    )?;
+    if options.join_epoch.is_some() && !options.network_filesystem {
+        conn.execute_batch("PRAGMA synchronous=NORMAL")?;
+    }
+    let start = Instant::now();
+    let now = options.now.as_str();
+    time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
+        .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
+    let migration = if options.repair
+        || options.readonly
+        || options.defer_migrations
+        || options.join_epoch.is_some()
+    {
+        signet_core::migrations::runner::Outcome {
+            from_version: 0,
+            to_version: 0,
+            applied: Vec::new(),
+            repaired_versions: Vec::new(),
+        }
+    } else {
+        use signet_core::migrations::legacy::{self, SchemaType};
+        if matches!(
+            legacy::detect_schema(&mut conn).schema_type,
+            SchemaType::Python | SchemaType::CliV1
+        ) {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let converted = legacy::ensure_unified_schema(&mut conn, now);
+            if !converted.errors.is_empty() {
+                conn.execute_batch("ROLLBACK")?;
+                return Err(signet_core::Error::Invalid(converted.errors.join("; ")));
+            }
+            conn.execute_batch("COMMIT")?;
+        }
+        signet_core::migrations::runner::run(
+            &mut conn,
+            options.target_version,
+            &mut |_| (),
+            &|| signet_core::migrations::runner::Instant {
+                timestamp: now.to_owned(),
+                monotonic_ms: start.elapsed().as_millis() as i64,
+            },
+        )?
+    };
+    Ok((conn, migration, now.to_owned()))
+}
+
+pub fn migrate(
+    path: &str,
+    options: OpenOptions,
+) -> Result<signet_core::migrations::runner::Outcome> {
+    if options.join_epoch.is_some() {
+        return Err(signet_core::Error::Invalid(
+            "Epoch join is only valid when opening a connection".into(),
+        ));
+    }
+    let (conn, outcome, _) = prepare(path, &options)?;
+    drop(conn);
+    Ok(outcome)
+}
+fn nontransactional_pragma(sql: &str) -> bool {
+    let remaining = sql_head(sql).get(6..).unwrap_or("");
+    fn word(sql: &str) -> (&str, &str) {
+        let sql = sql_head(sql);
+        if let Some(quote) = sql
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '\'' | '"' | '`' | '['))
+        {
+            let close = if quote == '[' { ']' } else { quote };
+            if let Some(end) = sql[1..].find(close) {
+                return (&sql[1..end + 1], &sql[end + 2..]);
+            }
+        }
+        let length = sql
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            .count();
+        (&sql[..length], &sql[length..])
+    }
+    let (name, remaining) = word(remaining);
+    let name = if let Some(remaining) = sql_head(remaining).strip_prefix('.') {
+        word(remaining).0
+    } else {
+        name
+    };
+    name.eq_ignore_ascii_case("journal_mode") || name.eq_ignore_ascii_case("wal_checkpoint")
+}
+
+fn sql_head(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start();
+        if let Some(rest) = sql.strip_prefix("--") {
+            sql = rest.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(rest) = sql.strip_prefix("/*") {
+            sql = rest.split_once("*/").map_or("", |(_, tail)| tail);
+        } else {
+            return sql;
+        }
+    }
+}
+pub fn validate_pragma(input: &str) -> Result<()> {
+    let pattern = regex::Regex::new(r#"(?ix)^\s*[a-z_][a-z0-9_]*(?:\s*\.\s*[a-z_][a-z0-9_]*)?\s*(?:(?:=\s*|\(\s*)(?:[+-]?[0-9]+|[a-z_][a-z0-9_]*|'(?:[^']|'')*'|"(?:[^"]|"")*")\s*\)?)?\s*$"#).map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
+    if !pattern.is_match(input) {
+        return Err(signet_core::Error::Invalid(
+            "Invalid PRAGMA argument".into(),
+        ));
+    }
+    Ok(())
+}

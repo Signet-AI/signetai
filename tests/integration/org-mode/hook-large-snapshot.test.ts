@@ -10,6 +10,7 @@ import { Fixture } from "./fixture";
 import { record, request, success, text, until } from "./http";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const SESSION_META = `${JSON.stringify({ type: "session_meta", payload: { id: "a21" } })}\n`;
 for (const [mebibytes, waitForCommit] of [
 	[64, false],
 	[2, true],
@@ -98,10 +99,11 @@ test("A21 captures a 100 MiB local transcript path without replacing the DB owne
 	});
 	try {
 		const sessionKey = "large-local-path",
-			transcriptPath = join(daemon.root, "large-local.txt");
+			transcriptPath = join(daemon.root, "large-local.jsonl");
 		const block = `User: ${"x".repeat(1000)}\nAssistant: ok\n`.repeat(1024);
 		const file = await open(transcriptPath, "w");
 		try {
+			await file.write(SESSION_META);
 			for (let written = 0; written < 100 * 1024 * 1024; written += Buffer.byteLength(block)) await file.write(block);
 			await file.write("User: LASTLOCALTURN\n");
 		} finally {
@@ -190,9 +192,9 @@ test("A21 a short-line local capture keeps the event loop responsive and stops w
 	});
 	try {
 		const shortLines = (name: string) =>
-			`${"<p>hello world</p>\n".repeat(Math.floor((16 * 1024 * 1024) / 19))}User: ${name}\n`;
+			`${SESSION_META}${"<p>hello world</p>\n".repeat(Math.floor((16 * 1024 * 1024) / 19))}User: ${name}\n`;
 		const raw = shortLines("LASTSHORTLINE");
-		const transcriptPath = join(daemon.root, "short-lines.txt");
+		const transcriptPath = join(daemon.root, "short-lines.jsonl");
 		await writeFile(transcriptPath, raw);
 		const captureStatus = async (job: string) =>
 			success(await request(daemon.origin, `/api/hooks/transcript-capture/${job}`), "short-line capture status");
@@ -265,7 +267,7 @@ test("A21 a short-line local capture keeps the event loop responsive and stops w
 			],
 		);
 
-		const interruptedPath = join(daemon.root, "short-lines-interrupted.txt");
+		const interruptedPath = join(daemon.root, "short-lines-interrupted.jsonl");
 		await writeFile(interruptedPath, shortLines("INTERRUPTED"));
 		const interrupted = text(
 			success(
@@ -307,10 +309,11 @@ test("A21 a capture attempt whose DB owner dies mid-job is settled rather than l
 	});
 	try {
 		const sessionKey = "owner-death-capture",
-			transcriptPath = join(daemon.root, "owner-death.txt");
+			transcriptPath = join(daemon.root, "owner-death.jsonl");
 		const block = `User: ${"x".repeat(1000)}\nAssistant: ok\n`.repeat(1024);
 		const file = await open(transcriptPath, "w");
 		try {
+			await file.write(SESSION_META);
 			for (let written = 0; written < 100 * 1024 * 1024; written += Buffer.byteLength(block)) await file.write(block);
 			await file.write("User: LASTOWNERDEATHTURN\n");
 		} finally {

@@ -164,6 +164,7 @@ import {
 	authRecallLlmLimiter,
 	getCurrentMemoryDbPath,
 	harnessLastSeen,
+	workspaceRoots,
 } from "./state";
 import {
 	parseOptionalBoolean,
@@ -596,6 +597,7 @@ function registerSessionStart(app: Hono): void {
 			if (recallAttempted && !recallOutcomeRecorded) {
 				recordRecallOutcome({ surface: "prompt_injection", error: true, delivery: "not_delivered" });
 			}
+			if (isDbOwnerUnavailable(e) && e.code === "STALE_EPOCH") return c.json({ error: e.message, code: e.code }, 503);
 			if (isRetryableWritePressure(e)) {
 				return captureUnavailableResponse(c, {
 					error: "Write pressure; retry the session start",
@@ -975,6 +977,7 @@ function registerStop(app: Hono): void {
 				});
 				return c.json(stopped, stopped.captured === "pending" ? 202 : 200);
 			} catch (e) {
+				if (isDbOwnerUnavailable(e) && e.code === "STALE_EPOCH") return c.json({ error: e.message, code: e.code }, 503);
 				if (isRetryableWritePressure(e)) {
 					logger.warn("hooks", "Stop hook deferred by write pressure; caller should retry", {
 						error: e instanceof Error ? e.message : String(e),
@@ -1073,7 +1076,7 @@ function registerSessionEnd(app: Hono): void {
 			}
 
 			try {
-				const result = await handleSessionEnd({ ...body, author: c.get("author") }, upload);
+				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
 				if (upload?.boundary === "turn") return c.json(result);
 				const wakeSince = requestStartedAt - SESSION_END_WAKE_GRACE_MS;
 				const woken = (): boolean =>
@@ -1095,6 +1098,7 @@ function registerSessionEnd(app: Hono): void {
 								transcriptPath,
 								harness: body.harness,
 								agentId,
+								agentsDir: workspaceRoots(),
 								origin: "scan",
 								expectedSessionId: sessionKey,
 							}),
@@ -1109,6 +1113,7 @@ function registerSessionEnd(app: Hono): void {
 				throw e;
 			}
 		} catch (e) {
+			if (isDbOwnerUnavailable(e) && e.code === "STALE_EPOCH") return c.json({ error: e.message, code: e.code }, 503);
 			if (isRetryableWritePressure(e)) {
 				logger.warn("hooks", "Session end deferred by write pressure; caller should retry", {
 					error: e instanceof Error ? e.message : String(e),
@@ -1253,7 +1258,7 @@ function registerCheckpointExtract(app: Hono): void {
 
 			renewSession(body.sessionKey, agentId);
 
-			const result = await handleCheckpointExtract({ ...body, author: c.get("author") });
+			const result = await handleCheckpointExtract({ ...body, author: c.get("author") }, workspaceRoots());
 			return c.json(result);
 		} catch (e) {
 			logger.error("hooks", "Checkpoint extract hook failed", e as Error);
@@ -1536,6 +1541,7 @@ function registerPreCompaction(app: Hono): void {
 							transcriptPath,
 							harness: body.harness,
 							agentId,
+							agentsDir: workspaceRoots(),
 							origin: "scan",
 							expectedSessionId: body.sessionKey,
 						}),

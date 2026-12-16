@@ -3,7 +3,8 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFreshWorkspaceV2, editYamlConfigFile, runMigrations } from "@signet/core";
+import { createFreshWorkspaceV2, editYamlConfigFile } from "@signet/core";
+import { openConnection } from "@signet/core-binding";
 import { buildHermeticEnvironment } from "../../../../../scripts/run-hermetic-tests";
 
 test.each([false, true])(
@@ -14,8 +15,7 @@ test.each([false, true])(
 		const layout = createFreshWorkspaceV2(workspace);
 		writeFileSync(layout.database, "");
 		if (cliCreated) {
-			const db = new Database(layout.database);
-			runMigrations(db);
+			const db = openConnection(layout.database, { networkFilesystem: false, now: new Date().toISOString() });
 			db.prepare("INSERT INTO telemetry_install (id, created_at) VALUES (?, ?)").run(
 				"cli-install",
 				"2020-01-01T00:00:00.000Z",

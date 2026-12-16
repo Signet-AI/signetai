@@ -857,3 +857,6 @@ requested state.
 Pause and resume are the only API routes that change `memory.pipelineV2.paused`.
 `POST /api/config` rejects an `agent.yaml` save that changes it, so the persisted
 flag and the running pipeline cannot drift apart.
+
+If `agent.yaml` is a symbolic link, pause and resume return
+`409 config_symlink` and leave the file alone.

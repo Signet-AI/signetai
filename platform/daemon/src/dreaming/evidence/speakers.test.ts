@@ -1,4 +1,6 @@
-import { up as migrateDreaming } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const migrateDreaming = migrationAt(179);
+
 import { backfillEvidenceCitations } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -154,10 +156,7 @@ describe("Dreaming authenticated speakers", () => {
 				enrichDreamingSpeakersInTx(db, "pass", [{ ...source, speakerUserId: "usr_forged" }]);
 			}
 			db.prepare("DELETE FROM evidence_citations").run();
-			backfillEvidenceCitations({
-				exec: (sql) => db.exec(sql),
-				prepare: (sql) => prepareTypedStatement<Record<string, unknown>>(db, sql),
-			});
+			backfillEvidenceCitations(db);
 			expect(
 				prepareTypedStatement<{ evidence_id: string }>(
 					db,

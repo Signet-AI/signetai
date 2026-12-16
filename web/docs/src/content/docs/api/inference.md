@@ -115,6 +115,10 @@ and model registry from pi-ai, the OAuth provider registry, and ACPX agent
 names. `modelErrors` reports provider-specific catalog failures; failures are
 never represented as a silent empty model list.
 
+`recommendedModels` maps a provider to Signet's default model for it, only when
+that provider's catalog contains the model. A provider with no entry needs an
+explicit model choice. The dashboard setup modal at `/#setup` uses this field.
+
 ### GET /api/inference/oauth/providers
 
 Requires `diagnostics` permission in authenticated modes. Returns the OAuth

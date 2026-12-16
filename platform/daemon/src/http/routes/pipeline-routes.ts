@@ -418,7 +418,7 @@ export function registerPipelineRoutes(app: Hono): void {
 							transcripts: {
 								capture: {
 									scope: "own",
-									...(await getTranscriptCaptureHealth(getDbAccessor(), null, undefined, author)),
+									...(await getTranscriptCaptureHealth(getDbAccessor(), null, undefined, author, { deadlineMs: 100 })),
 								},
 							},
 						}
@@ -482,7 +482,9 @@ export function registerPipelineRoutes(app: Hono): void {
 				pending: capture.pending,
 				failed: capture.failed,
 				dead: capture.dead,
-				...(await getTranscriptCaptureHealth(getDbAccessor(), resolveDaemonAgentId())),
+				...(await getTranscriptCaptureHealth(getDbAccessor(), resolveDaemonAgentId(), undefined, undefined, {
+					deadlineMs: 100,
+				})),
 				processing: capture.processing,
 			};
 		} catch {}
