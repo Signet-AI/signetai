@@ -75,10 +75,11 @@ MCP requests follow the daemon's [auth mode](/auth/#modes).
   scope checks. A denied call returns a tool error that contains the daemon's
   response body.
 - The GraphIQ code tools (`signet_code_*` and the `code_*` aliases) do not call
-  a daemon route. The caller needs `recall`, or `admin` for `signet_code_clear` and
-  `code_clear`. On an organization daemon they run only over the daemon's
-  private local socket; HTTP callers get `403` with reason
-  `host_operation_local_only`. In a JSON-RPC batch, every element is checked before any tool
+  a daemon route. They run the local GraphIQ CLI and need the GraphIQ plugin's
+  tool grant and an indexed project. Over HTTP, the caller also needs `recall`,
+  or `admin` for `signet_code_clear` and `code_clear`, and on an organization
+  daemon only the daemon's private local socket is accepted; other HTTP callers
+  get `403` with reason `host_operation_local_only`. In a JSON-RPC batch, every element is checked before any tool
   runs. If one element fails the check, the whole request returns `403`.
 
 The **Permission** line under each tool lists the permission the daemon route
@@ -665,8 +666,8 @@ Signet does not resend on its own; use
 In the `signet-mcp` stdio server, which calls the daemon over HTTP, the
 request times out after 10 seconds, even when
 `acp_timeout_ms` is longer ([#2473](https://github.com/Signet-AI/signetai/issues/2473)). The tool then returns a send error without the
-message ID, but the daemon has stored the message and may still deliver it. Find it with [`agent_message_inbox`](#agent_message_inbox)
-and `include_sent` before sending again; a new send creates a separate message.
+message ID, and the message may or may not be stored or delivered. Before sending again, check [`agent_message_inbox`](#agent_message_inbox)
+with `include_sent` and the sending agent as `agent_id`; a new send creates a separate message.
 
 **Daemon endpoint:** `POST /api/cross-agent/messages` ([Cross-agent message delivery](/api/sessions-hooks/#cross-agent-message-delivery))
 

@@ -19,7 +19,7 @@ signet daemon logs
 
 `signet start`, `stop`, `restart`, `pause`, `resume`, and `logs` are top-level aliases that take the same options. Options for each command are in [Daemon commands](/cli/operations/#daemon-commands).
 
-- `start` does nothing if a daemon is already running for the workspace, unless you pass a different `--runtime` or a `--daemon-js-path`; then it stops the running daemon first. When it launches a daemon, it reports success only after the daemon answers `/health/live` and then `/health/ready` reports `ready`. It fails if the daemon process exits or reports no startup progress for too long, and prints the last lines of the startup log.
+- `start` does nothing if a daemon is already running for the workspace, unless you pass a different `--runtime` or a `--daemon-js-path`; then it stops the running daemon first. When it launches a daemon, it reports success only after the daemon answers `/health/live` and then `/health/ready` reports `ready`. It fails if the daemon process exits or reports no startup progress for too long, and prints the last lines of the startup log. If a daemon process exists but has not yet answered `/health/live`, `start` reports success without checking readiness, so automation should check `/health/ready` itself (BUGREF-STARTREADY).
 - `start` refuses a workspace whose status is `missing` or `incomplete`; see [Workspace state](#workspace-state).
 - `stop` stops every daemon process it can attribute to the workspace and removes the PID file. On macOS it also unloads the launchd job so that launchd does not start the daemon again.
 - `pause` and `resume` set the saved pipeline pause setting. With the daemon running, they apply it through the API without stopping the daemon. If that request fails or returns `401`, `403`, or `404`, they save the setting and restart the daemon instead.
@@ -83,7 +83,7 @@ Profiling with a custom bundle is in [Profile the daemon](/cli/profiling/).
 
 ## Configuration changes
 
-The daemon watches `agent.yaml`. When the file changes it validates it, and rejects an invalid change with an error in the log. A valid change to `auth` applies without a restart, as do inference configuration and the telemetry switch. The daemon can refuse an `auth` mode change it cannot apply; it then keeps its current mode and logs the refusal.
+The daemon watches `agent.yaml`. When the file changes it validates it, and rejects an invalid change with an error in the log. While the invalid file stays on disk, `/health/ready` reports `not_ready`. A valid change to `auth` applies without a restart, as do inference configuration and the telemetry switch. The daemon can refuse an `auth` mode change it cannot apply; it then keeps its current mode and logs the refusal.
 
 Other settings are read at startup. Restart after changing `network.mode`, the `SIGNET_*` environment, or pipeline worker settings. Do not assume a key is live because the file is watched; confirm the effect with `/api/status`, `/api/pipeline/status`, or `/health/ready`.
 

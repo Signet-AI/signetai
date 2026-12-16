@@ -79,7 +79,7 @@ For both sync routes:
 - A provider other than `filesystem` returns `501`.
 - The response does not include a sync result. Poll the health route or the connector record until `status` leaves `syncing`.
 
-`documentCount` counts document rows whose `source_url` starts with the connector's `settings.rootPath`, in any status. It is `0` if `rootPath` is not set. The match is a plain prefix, so it also counts documents under a sibling path such as `/notes-archive` for a root of `/notes` ([#2465](https://github.com/Signet-AI/signetai/issues/2465)).
+`documentCount` counts document rows whose `source_url` starts with the connector's `settings.rootPath`, in any status. It is `0` if `rootPath` is not set. The prefix match ignores ASCII letter case, so it also counts documents under a sibling path such as `/notes-archive` for a root of `/notes` ([#2465](https://github.com/Signet-AI/signetai/issues/2465)).
 
 ## Filesystem connector
 
@@ -95,7 +95,7 @@ For both sync routes:
 
 A sync that finds files currently fails with `connector_agent_required` for a connector created through `POST /api/connectors`, even when `agentId` names an existing agent ([#2462](https://github.com/Signet-AI/signetai/issues/2462)).
 
-A relative `rootPath` is scanned from the daemon's working directory, but `documentCount` and cascade deletion compare the unresolved value with absolute document paths, so they miss those documents. A `rootPath` that is not a string is treated as not set. Other settings with the wrong type, and a `maxFileSize` that is not a positive number, fall back to their defaults. A `patterns` or `ignorePatterns` value that is not an array of strings is replaced with the default, not merged with it.
+A relative `rootPath` is scanned from the daemon's working directory, but `documentCount` and cascade deletion compare the unresolved value with absolute document paths, so they miss those documents. Sync treats a `rootPath` that is not a string as not set, but the health and cascade delete routes return HTTP 500 for it (BUGREF-ROOTTYPE). Other settings with the wrong type, and a `maxFileSize` that is not a positive number, fall back to their defaults. A `patterns` or `ignorePatterns` value that is not an array of strings is replaced with the default, not merged with it.
 
 ```bash
 curl -s -X POST http://127.0.0.1:3850/api/connectors \
@@ -168,7 +168,7 @@ Check `status` and `lastError` on the health route after each sync, and the daem
 
 `DELETE /api/connectors/:id` deletes the connector row. Without `cascade`, its documents and their memories are left in place.
 
-With `?cascade=true`, every document whose `source_url` starts with the connector's `rootPath` is set to status `deleted` with error `Connector removed` before the connector is removed. The match is the same plain prefix as `documentCount`, so it can also mark documents under a sibling path or from another source as deleted ([#2465](https://github.com/Signet-AI/signetai/issues/2465)). Cascade does nothing for a connector without `rootPath`.
+With `?cascade=true`, every document whose `source_url` starts with the connector's `rootPath` is set to status `deleted` with error `Connector removed` before the connector is removed. The match is the same prefix match as `documentCount`, so it can also mark documents under a sibling path or from another source as deleted ([#2465](https://github.com/Signet-AI/signetai/issues/2465)). Cascade does nothing for a connector without `rootPath`.
 
 ## Building custom connectors
 
