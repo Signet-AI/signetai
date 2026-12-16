@@ -51,13 +51,8 @@ signet login --url https://signet.example.com
 signet connect codex --agent <agent>
 ```
 
-To use a connector key created on the daemon machine instead, pipe it on stdin.
-Signet rejects `--api-key` so keys never appear in argv:
-
-```bash
-signet api-key create --name "codex tailnet" --connector codex --agent-id <agent>
-printf '%s' "$CODEX_CONNECTOR_KEY" | signet connect codex --url https://signet.example.com --api-key-stdin
-```
+`--api-key-stdin` accepts an already issued device-bound Codex connector key on
+stdin. Signet rejects `--api-key` so keys never appear in argv.
 
 Interactive setup can also detect Codex CLI and offer to configure it. On a
 machine where you only want to install the Codex integration, use the standalone
