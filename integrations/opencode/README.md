@@ -22,8 +22,9 @@ signet connect opencode
 ```
 
 For a remote daemon, run `signet login --url <url>` first; `signet connect`
-then stores a device-bound key for OpenCode in an owner-only key file. To use a
-connector key instead, pipe it with `--api-key-stdin`. Signet rejects
+then stores a device-bound key for OpenCode in an owner-only key file. To use an
+already issued device-bound OpenCode connector key instead, pipe it with
+`--api-key-stdin`. Signet rejects
 `--api-key` so keys never appear in argv.
 
 Interactive setup can also detect OpenCode and offer to configure it. On a
