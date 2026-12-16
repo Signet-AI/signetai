@@ -37,7 +37,7 @@ The connector package exposes programmatic cleanup that restores the previous me
 
 ```
 <hermes-home>/plugins/signet/   <-- plugin files installed here
-<hermes-home>/signet.install.json <-- install marker with metadata
+<hermes-home>/plugins/signet/signet.install.json <-- install marker with metadata
 ~/.agents/                       <-- agent workspace (identity, skills, memories)
 ```
 

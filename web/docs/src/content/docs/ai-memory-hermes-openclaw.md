@@ -20,7 +20,7 @@ signet connect hermes-agent
 signet connect openclaw
 ```
 
-The Hermes Agent connector installs a Python memory provider plugin and sets `memory.provider: signet` in the Hermes config. The OpenClaw connector installs the Signet runtime plugin and registers it in OpenClaw's config; it leaves OpenClaw's workspace setting as it is. The harness pages list the files each one writes and what each hook does:
+The Hermes Agent connector installs a Python memory provider plugin and sets `memory.provider: signet` in the Hermes config. `signet connect openclaw` registers the Signet runtime plugin, `signet-memory-openclaw`, in OpenClaw's config and sets OpenClaw's workspace to your Signet workspace. It does not install the plugin package itself (BUGREF-OCPKG), so also run `signet setup --non-interactive --harness openclaw`, then restart OpenClaw. The harness pages list the files each one writes and what each hook does:
 
 - [Hermes Agent](/harnesses/hermes-agent/)
 - [OpenClaw](/harnesses/openclaw/)
