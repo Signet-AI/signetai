@@ -46,9 +46,14 @@ function CreateKeyForm({ onCreated }: { onCreated: (key: CreatedApiKey) => void 
 	const [expiry, setExpiry] = useState("90");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const agentRequired = role !== "admin";
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
+		if (agentRequired && !agentId.trim()) {
+			setError("An agent is required for non-admin keys.");
+			return;
+		}
 		setBusy(true);
 		setError(null);
 		const days = EXPIRY.find((option) => option.value === expiry)?.days ?? null;
@@ -95,8 +100,21 @@ function CreateKeyForm({ onCreated }: { onCreated: (key: CreatedApiKey) => void 
 					))}
 				</NativeSelect>
 			</Field>
-			<Field label="Agent" htmlFor="api-key-agent" hint="Optional. Limits the key to one agent's memories.">
-				<Input id="api-key-agent" value={agentId} onChange={(event) => setAgentId(event.target.value)} />
+			<Field
+				label="Agent"
+				htmlFor="api-key-agent"
+				hint={
+					agentRequired
+						? "Required for non-admin keys. Limits the key to one agent's memories."
+						: "Optional for admin keys. Limits the key to one agent's memories."
+				}
+			>
+				<Input
+					id="api-key-agent"
+					value={agentId}
+					onChange={(event) => setAgentId(event.target.value)}
+					required={agentRequired}
+				/>
 			</Field>
 			<Field label="Expires" htmlFor="api-key-expiry">
 				<NativeSelect id="api-key-expiry" value={expiry} onChange={(event) => setExpiry(event.target.value)}>
@@ -113,7 +131,7 @@ function CreateKeyForm({ onCreated }: { onCreated: (key: CreatedApiKey) => void 
 				</p>
 			)}
 			<div className="sm:col-span-2">
-				<Button type="submit" size="compact" disabled={busy || !name.trim()}>
+				<Button type="submit" size="compact" disabled={busy || !name.trim() || (agentRequired && !agentId.trim())}>
 					{busy ? "Creating…" : "Create key"}
 				</Button>
 			</div>
