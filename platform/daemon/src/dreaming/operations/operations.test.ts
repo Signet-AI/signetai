@@ -1,19 +1,22 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const upgradeDreamingPartitions = migrationAt(179);
+
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, type DbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, type DbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { applyOntologyProposal, getOntologyProposal, rejectOntologyProposal } from "../../ontology/proposals/proposals";
 import { applyDreamingOperations, type DreamingOperationRequest } from "./operations";
 
 describe("dreaming operations", () => {
 	let dir = "";
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-dreaming-ops-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initDbAccessor(join(dir, "memory", "memories.db"));
 		getDbAccessor().withWriteTx((db) => {
 			upgradeDreamingPartitions(db);
 			for (const id of ["pass-1", "pass-2", "pass-3", "pass-4", "pass-merge"])
@@ -59,6 +62,15 @@ describe("dreaming operations", () => {
 				 VALUES (?, ?, 'manual', 'episodic', 'normal', ?, ?, datetime('now'), datetime('now'))`,
 			).run(id, content, agentId, reviewAfter);
 		});
+	}
+
+	function withFixedBatchClock<T>(write: () => T): T {
+		const clock = spyOn(performance, "now").mockReturnValue(0);
+		try {
+			return write();
+		} finally {
+			clock.mockRestore();
+		}
 	}
 
 	function flag(operation: Record<string, unknown>): DreamingOperationRequest {
@@ -545,7 +557,7 @@ describe("dreaming operations", () => {
 					committedPrefix = committed.count;
 					return Promise.reject(new Error("injected writer rejection"));
 				}
-				return enqueue(fn);
+				return enqueue((db) => withFixedBatchClock(() => fn(db)));
 			},
 		};
 		const operations: DreamingOperationRequest[] = Array.from({ length: 25 }, (_, index) => ({
@@ -615,7 +627,7 @@ describe("dreaming operations", () => {
 					committed.count >= 20
 				)
 					return Promise.reject(new Error("injected suffix writer rejection"));
-				return enqueue(fn);
+				return enqueue((db) => withFixedBatchClock(() => fn(db)));
 			},
 		};
 		const operations: DreamingOperationRequest[] = Array.from({ length: 20 }, (_, index) => ({
@@ -706,7 +718,7 @@ describe("dreaming operations", () => {
 					committed.count >= 10
 				)
 					return Promise.reject(new Error("injected in-range writer rejection"));
-				return enqueue(fn);
+				return enqueue((db) => withFixedBatchClock(() => fn(db)));
 			},
 		};
 		const operations: DreamingOperationRequest[] = Array.from({ length: 100 }, (_, index) => {

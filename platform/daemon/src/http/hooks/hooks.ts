@@ -12,7 +12,7 @@ import { requestMemoryHead } from "../../dreaming/head/head";
 import { buildCrossAgentSessionSection } from "../../agents/cross-agent/session-section";
 import { budgetIdentityContent } from "../../harness/identity/context";
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import {
 	type PROMPT_CONTEXT_VERSION,
 	type ReadScope,
@@ -28,6 +28,7 @@ import {
 	readScopeSql,
 } from "@signet/core";
 import { emitLifecycleProvider } from "@signet/lifecycle-proof";
+import { CLIENT_TRANSCRIPT_MAX_BYTES, readClientTranscriptFile } from "../../transcripts/capture/client-file";
 import { ensureAgentRegistered, getAgentScope, resolveAgentId } from "../../agents/identity/agent-id";
 import { applyTokenBudget, selectWithEstimatedTokenBudget } from "../../recall/context/budget";
 import {
@@ -212,6 +213,7 @@ export async function flushDeferredSessionEndWorkForTests(): Promise<void> {
 
 function scheduleDeferredSessionEndWork(params: {
 	readonly sessionKey: string | undefined;
+	readonly workspaces: readonly string[];
 	readonly agentId: string;
 	readonly memoryCfg: ResolvedMemoryConfig;
 }): void {
@@ -221,7 +223,7 @@ function scheduleDeferredSessionEndWork(params: {
 	const work = deferredSessionEndWorkTail.then(async () => {
 		await yieldToEventLoop();
 		try {
-			await runTranscriptCaptureOnce(dbAccessor, basePath);
+			await runTranscriptCaptureOnce(dbAccessor, basePath, undefined, () => params.workspaces);
 		} catch (error) {
 			logger.warn("hooks", "Deferred transcript capture job failed", {
 				error: error instanceof Error ? error.message : String(error),
@@ -2097,6 +2099,7 @@ async function appendSessionEndAssistantTurn(
 
 async function captureSessionEndEvidence(
 	req: SessionEndRequest,
+	workspaces: readonly string[],
 	upload: HookUploadRow | undefined,
 	endedAt: string | null,
 ): Promise<SessionEndResponse> {
@@ -2106,7 +2109,11 @@ async function captureSessionEndEvidence(
 	await ensureAgentRegistered(agentId);
 	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
 	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";
-	const sessionId = deriveSessionEndFallbackId(req.sessionId?.trim() || sessionKey, req.transcriptPath, transcript);
+	const sessionId = await deriveSessionEndFallbackId(
+		req.sessionId?.trim() || sessionKey,
+		req.transcriptPath,
+		transcript,
+	);
 
 	let transcriptCaptureJobId: string | null = null;
 	if (upload || req.transcriptPath || transcript.trim().length > 0 || sessionKey !== null) {
@@ -2123,6 +2130,7 @@ async function captureSessionEndEvidence(
 				transcript: req.transcriptPath ? "" : transcript,
 				transcriptPath: req.transcriptPath ?? null,
 				basePath: getAgentsDir(),
+				workspaceRoots: workspaces,
 				capturedAt,
 				endedAt,
 			});
@@ -2146,7 +2154,11 @@ async function captureSessionEndEvidence(
 	};
 }
 
-export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUploadRow): Promise<SessionEndResponse> {
+export async function handleSessionEnd(
+	req: SessionEndRequest,
+	workspaces: readonly string[],
+	upload?: HookUploadRow,
+): Promise<SessionEndResponse> {
 	requireWriteAuthor(req.author);
 	if (upload) {
 		const cached = hookUploadResult(upload);
@@ -2169,7 +2181,7 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 			if (replay) return replay;
 		}
 	}
-	if (upload?.boundary === "turn") return captureSessionEndEvidence(req, upload, null);
+	if (upload?.boundary === "turn") return captureSessionEndEvidence(req, workspaces, upload, null);
 	const sessionKey = req.sessionKey || req.sessionId;
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey || req.sessionId });
 	await ensureAgentRegistered(agentId);
@@ -2260,15 +2272,17 @@ export async function handleSessionEnd(req: SessionEndRequest, upload?: HookUplo
 	if (boundaryReason === null) {
 		scheduleDeferredSessionEndWork({
 			sessionKey,
+			workspaces,
 			agentId,
 			memoryCfg,
 		});
 		return { memoriesSaved: 0, queued: false };
 	}
-	const captured = await captureSessionEndEvidence(req, upload, endedAt);
+	const captured = await captureSessionEndEvidence(req, workspaces, upload, endedAt);
 
 	scheduleDeferredSessionEndWork({
 		sessionKey,
+		workspaces,
 		agentId,
 		memoryCfg,
 	});
@@ -2313,6 +2327,7 @@ async function shouldDeferStaleSessionSweep(): Promise<boolean> {
 
 async function runStaleSessionSweep(options: {
 	staleOlderThanMs: number;
+	workspaces: readonly string[];
 	limit?: number;
 }): Promise<StaleSessionSweepResult> {
 	if (await shouldDeferStaleSessionSweep()) return { closed: 0, skipped: 0, totalMatching: 0 };
@@ -2329,15 +2344,18 @@ async function runStaleSessionSweep(options: {
 		await yieldToEventLoop();
 
 		try {
-			await handleSessionEnd({
-				author: await sessionFinalizerAuthor(getDbAccessor(), session.agentId, session.sessionKey),
-				harness: session.harness ?? "hermes-agent",
-				sessionKey: session.sessionKey,
-				agentId: session.agentId,
-				cwd: session.project ?? undefined,
-				transcript: "",
-				reason: "stale-session-sweep",
-			});
+			await handleSessionEnd(
+				{
+					author: await sessionFinalizerAuthor(getDbAccessor(), session.agentId, session.sessionKey),
+					harness: session.harness ?? "hermes-agent",
+					sessionKey: session.sessionKey,
+					agentId: session.agentId,
+					cwd: session.project ?? undefined,
+					transcript: "",
+					reason: "stale-session-sweep",
+				},
+				options.workspaces,
+			);
 			closed++;
 			await waitForCurrentDeferredSessionEndWork();
 		} catch (error) {
@@ -2359,6 +2377,7 @@ async function runStaleSessionSweep(options: {
 
 export async function sweepStaleSessions(options: {
 	staleOlderThanMs: number;
+	workspaces: readonly string[];
 	limit?: number;
 }): Promise<StaleSessionSweepResult> {
 	if (staleSessionSweepInFlight) return staleSessionSweepInFlight;
@@ -2399,7 +2418,10 @@ async function deferSessionEndWork(params: {
 	}
 }
 
-export async function handleCheckpointExtract(req: CheckpointExtractRequest): Promise<CheckpointExtractResponse> {
+export async function handleCheckpointExtract(
+	req: CheckpointExtractRequest,
+	workspaces: readonly string[],
+): Promise<CheckpointExtractResponse> {
 	requireWriteAuthor(req.author);
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey });
 	await ensureAgentRegistered(agentId);
@@ -2413,13 +2435,19 @@ export async function handleCheckpointExtract(req: CheckpointExtractRequest): Pr
 	let fromStore = false;
 	if (req.transcript) {
 		transcript = normalizeSessionTranscript(req.harness, req.transcript);
-	} else if (req.transcriptPath && existsSync(req.transcriptPath)) {
+	} else if (req.transcriptPath) {
 		try {
-			rawTranscript = readFileSync(req.transcriptPath, "utf-8");
+			rawTranscript = (
+				await readClientTranscriptFile(req.transcriptPath, {
+					agentsDir: workspaces,
+					maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
+				})
+			).content;
 			transcript = normalizeSessionTranscript(req.harness, rawTranscript);
-		} catch {
+		} catch (err) {
 			logger.warn("hooks", "Could not read checkpoint transcript", {
 				path: req.transcriptPath,
+				error: err instanceof Error ? err.message : String(err),
 			});
 		}
 	}

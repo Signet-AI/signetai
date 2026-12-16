@@ -26,25 +26,14 @@ function writeAgentYaml(telemetryEnabled?: boolean): void {
 	);
 }
 
-function createTelemetryQueue(): string {
+function createTelemetryQueue(install = true): string {
 	const memoryDir = join(dir, "memory");
 	mkdirSync(memoryDir, { recursive: true });
 	const db = createDatabase(join(memoryDir, "memories.db"));
-	db.exec(`
-		CREATE TABLE telemetry_install (id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
-		CREATE TABLE telemetry_events (
-			id TEXT PRIMARY KEY,
-			event TEXT NOT NULL,
-			timestamp TEXT NOT NULL,
-			properties TEXT NOT NULL,
-			sent_to_posthog INTEGER NOT NULL DEFAULT 0,
-			created_at TEXT NOT NULL,
-			source TEXT NOT NULL DEFAULT 'daemon',
-			claim_token TEXT,
-			claimed_at TEXT
+	if (install)
+		db.exec(
+			"INSERT INTO telemetry_install (id, created_at) VALUES ('install-from-daemon', '2026-01-01T00:00:00.000Z')",
 		);
-		INSERT INTO telemetry_install (id, created_at) VALUES ('install-from-daemon', '2026-01-01T00:00:00.000Z');
-	`);
 	db.close();
 	return memoryDir;
 }
@@ -186,25 +175,7 @@ describe("cli telemetry (issue #1280)", () => {
 
 	it("flushes bounded command names with the daemon's persisted install id", async () => {
 		writeAgentYaml(true);
-		const memoryDir = join(dir, "memory");
-		mkdirSync(memoryDir, { recursive: true });
-		const db = createDatabase(join(memoryDir, "memories.db"));
-		db.exec(`
-			CREATE TABLE telemetry_install (id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
-			CREATE TABLE telemetry_events (
-				id TEXT PRIMARY KEY,
-				event TEXT NOT NULL,
-				timestamp TEXT NOT NULL,
-				properties TEXT NOT NULL,
-				sent_to_posthog INTEGER NOT NULL DEFAULT 0,
-				created_at TEXT NOT NULL,
-				source TEXT NOT NULL DEFAULT 'daemon',
-				claim_token TEXT,
-				claimed_at TEXT
-			);
-			INSERT INTO telemetry_install (id, created_at) VALUES ('install-from-daemon', '2026-01-01T00:00:00.000Z');
-		`);
-		db.close();
+		const memoryDir = createTelemetryQueue();
 
 		recordCommandInvoked(dir, "remember");
 		const request: {
@@ -254,24 +225,7 @@ describe("cli telemetry (issue #1280)", () => {
 
 	it("does not remotely deliver command events when the config disables telemetry", async () => {
 		writeAgentYaml(false);
-		const memoryDir = join(dir, "memory");
-		mkdirSync(memoryDir, { recursive: true });
-		const db = createDatabase(join(memoryDir, "memories.db"));
-		db.exec(`
-				CREATE TABLE telemetry_install (id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
-				CREATE TABLE telemetry_events (
-					id TEXT PRIMARY KEY,
-					event TEXT NOT NULL,
-					timestamp TEXT NOT NULL,
-					properties TEXT NOT NULL,
-					sent_to_posthog INTEGER NOT NULL DEFAULT 0,
-					created_at TEXT NOT NULL,
-					source TEXT NOT NULL DEFAULT 'daemon',
-					claim_token TEXT,
-					claimed_at TEXT
-				);
-			`);
-		db.close();
+		const memoryDir = createTelemetryQueue(false);
 
 		let calls = 0;
 		globalThis.fetch = (async () => {
@@ -290,25 +244,7 @@ describe("cli telemetry (issue #1280)", () => {
 
 	it("does not remotely deliver command events when the runtime opt-out is set", async () => {
 		writeAgentYaml(true);
-		const memoryDir = join(dir, "memory");
-		mkdirSync(memoryDir, { recursive: true });
-		const db = createDatabase(join(memoryDir, "memories.db"));
-		db.exec(`
-				CREATE TABLE telemetry_install (id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
-				CREATE TABLE telemetry_events (
-					id TEXT PRIMARY KEY,
-					event TEXT NOT NULL,
-					timestamp TEXT NOT NULL,
-					properties TEXT NOT NULL,
-					sent_to_posthog INTEGER NOT NULL DEFAULT 0,
-					created_at TEXT NOT NULL,
-					source TEXT NOT NULL DEFAULT 'daemon',
-					claim_token TEXT,
-					claimed_at TEXT
-				);
-				INSERT INTO telemetry_install (id, created_at) VALUES ('install-from-daemon', '2026-01-01T00:00:00.000Z');
-			`);
-		db.close();
+		const memoryDir = createTelemetryQueue();
 
 		recordCommandInvoked(dir, "remember");
 		let calls = 0;
@@ -330,25 +266,7 @@ describe("cli telemetry (issue #1280)", () => {
 
 	it("claims CLI rows so overlapping flushes send each event once", async () => {
 		writeAgentYaml(true);
-		const memoryDir = join(dir, "memory");
-		mkdirSync(memoryDir, { recursive: true });
-		const db = createDatabase(join(memoryDir, "memories.db"));
-		db.exec(`
-			CREATE TABLE telemetry_install (id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
-			CREATE TABLE telemetry_events (
-				id TEXT PRIMARY KEY,
-				event TEXT NOT NULL,
-				timestamp TEXT NOT NULL,
-				properties TEXT NOT NULL,
-				sent_to_posthog INTEGER NOT NULL DEFAULT 0,
-				created_at TEXT NOT NULL,
-				source TEXT NOT NULL DEFAULT 'daemon',
-				claim_token TEXT,
-				claimed_at TEXT
-			);
-			INSERT INTO telemetry_install (id, created_at) VALUES ('install-from-daemon', '2026-01-01T00:00:00.000Z');
-		`);
-		db.close();
+		const memoryDir = createTelemetryQueue();
 
 		recordCommandInvoked(dir, "status");
 		let calls = 0;

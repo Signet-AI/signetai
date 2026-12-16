@@ -138,20 +138,7 @@ ignored and returns every kind
 /api/knowledge/navigation/attributes?entity=Nicholai&aspect=food&group=restaurants&claim=favorite_restaurant
 ```
 
-CLI equivalents:
-
-```bash
-signet knowledge tree Nicholai
-signet knowledge tree Nicholai --max-total-claims 1000
-signet knowledge entities --query Nicholai
-signet knowledge entity Nicholai
-signet knowledge aspects Nicholai
-signet knowledge groups Nicholai food
-signet knowledge claims Nicholai food restaurants --limit 50 --offset 0
-signet knowledge attributes Nicholai food restaurants favorite_restaurant
-signet knowledge attributes Nicholai food restaurants favorite_restaurant --status all
-signet knowledge hygiene
-```
+For the matching CLI commands, see [`signet knowledge`](/cli/knowledge/#signet-knowledge).
 
 ### GET /api/knowledge/constellation
 
@@ -578,17 +565,7 @@ provenance from the old assertion, but replacement content is still required.
 Supersede keeps the old subject entity; use a new assertion when the subject
 entity changes.
 
-CLI equivalents:
-
-```bash
-signet ontology assertions --entity Signet --predicate believes --speaker Nicholai
-signet ontology assertion create --entity Signet --predicate believes --content "Signet should model attributed beliefs." --source-kind transcript
-signet ontology assertion show <assertion-id>
-signet ontology assertion link-claim <assertion-id> --attribute-id <claim-attribute-id>
-signet ontology assertion archive <assertion-id> --reason "superseded by newer evidence"
-signet ontology assertion supersede <assertion-id> --content "Updated attributed belief." --source-kind transcript
-signet ontology assertion import --file assertions.json
-```
+For the matching CLI commands, see [ontology assertions](/cli/knowledge/#assertions).
 
 ### POST /api/ontology/extract
 

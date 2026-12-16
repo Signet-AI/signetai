@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
 import { compartmentFor } from "@signet/core";
@@ -9,7 +10,7 @@ import { z } from "zod";
 import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization } from "../../auth/organization-store";
 import type { Principal } from "../../auth/principal";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { registerMemoryRoutes } from "./memory-routes";
@@ -27,7 +28,7 @@ test("HTTP recall resolves organization scope and ignores a forged readScope", a
 			join(directory, "agent.yaml"),
 			"embedding:\n  provider: none\nsearch:\n  min_score: 0\nmemory:\n  pipelineV2:\n    enabled: false\n",
 		);
-		initDbAccessor(join(directory, "memory", "memories.db"));
+		await initTestDbAccessor(join(directory, "memory", "memories.db"));
 		reloadAuthState(directory);
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.exec(

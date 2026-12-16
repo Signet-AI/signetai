@@ -7,18 +7,25 @@ touches their contracts.
 
 ## SQLite and migrations
 
-- `Database` supports `bun:sqlite` under Bun and `better-sqlite3` under Node.
-  Keep shared database behavior valid through the common adapter rather than
-  relying on one runtime's private API.
-- Schema changes are append-only numbered files in `src/migrations/` and are
-  registered at the end of `MIGRATIONS` in `src/migrations/index.ts`. Use the
-  next contiguous version; do not renumber or reuse a shipped version.
+- Only `crates/signet-core-sqlite` links SQLite (bundled, with sqlite-vec and
+  FTS5 statically linked). TypeScript reaches the database through
+  `@signet/core-binding` (`binding/`); never open it with `bun:sqlite`,
+  `better-sqlite3` or `node:sqlite` in a process that also loads the binding.
+  Two SQLite libraries on one file in one process can corrupt it.
+- Schema changes are append-only numbered files
+  (`crates/signet-core/src/migrations/vNNN_<name>.rs`) registered at the end of
+  the newest range file. Use the next contiguous version; do not renumber or
+  reuse a shipped version. `up` takes the connection and a `Context` carrying
+  the runtime-supplied `now`; core never reads the clock.
 - Migration `up` functions need to tolerate the legacy and partially repaired
   schemas they can encounter. Declare verifiable tables and columns in
   `artifacts` so phantom-migration detection can check them.
 - Cover a fresh database, a second idempotent run, and a representative upgrade
-  or backfill path. Preserve existing user data, agent scope, visibility, and
-  provenance while repairing uniqueness or deduplication.
+  or backfill path in `binding/test/migrations`, building earlier states with
+  `migrate(path, { targetVersion, now })`. The frozen catalog in
+  `schema/reference` must still match. Preserve existing user data, agent
+  scope, visibility, and provenance while repairing uniqueness or
+  deduplication.
 
 ## Shared data behavior
 
@@ -36,11 +43,11 @@ touches their contracts.
 - Keep exports and types compatible with current consumers in the daemon, CLI,
   integrations, and SDK-facing packages. Avoid exporting helpers needed by
   only one internal caller.
-- Run focused tests first, then build the public package when its exports,
-  runtime adapter, or generated declarations change:
+- Run focused tests first, then build the binding when its exports or the
+  native crates change:
 
 ```bash
-bun test platform/core/src/<area>.test.ts
-bun test platform/core/src/migrations/migrations.test.ts
-bun run --filter '@signet/core' build
+bun scripts/build-core-binding.ts
+bun scripts/run-hermetic-tests.ts platform/core/binding/test/<area>.test.ts
+bun scripts/run-hermetic-tests.ts platform/core/binding/test/schema-parity.test.ts
 ```

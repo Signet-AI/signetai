@@ -1,8 +1,9 @@
+import { compartmentForWrite } from "@signet/core-binding";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import { purgeHookUploadSessionBatchInTx } from "../capture/owner";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { compartmentForWrite } from "@signet/core";
+
 import { dirname, join } from "node:path";
 import { attempt, resolveWorkspaceLayout, redactCredentials } from "@signet/core";
 import {

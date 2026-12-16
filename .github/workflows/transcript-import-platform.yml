@@ -4,8 +4,8 @@ on:
   pull_request:
     paths:
       - "platform/daemon/src/transcripts/import/**"
-      - "platform/core/src/migrations/*transcript-import*.ts"
-      - "platform/core/src/migrations/contract.ts"
+      - "platform/core/crates/signet-core/src/migrations/*transcript_import*.rs"
+      - "platform/core/crates/signet-core/src/migrations/mod.rs"
       - "platform/daemon/src/http/routes/transcript-import-routes.ts"
       - "platform/daemon/src/http/routes/sources-routes.ts"
       - ".github/workflows/transcript-import-platform.yml"
@@ -13,8 +13,8 @@ on:
     branches: [main]
     paths:
       - "platform/daemon/src/transcripts/import/**"
-      - "platform/core/src/migrations/*transcript-import*.ts"
-      - "platform/core/src/migrations/contract.ts"
+      - "platform/core/crates/signet-core/src/migrations/*transcript_import*.rs"
+      - "platform/core/crates/signet-core/src/migrations/mod.rs"
       - "platform/daemon/src/http/routes/transcript-import-routes.ts"
       - "platform/daemon/src/http/routes/sources-routes.ts"
       - ".github/workflows/transcript-import-platform.yml"

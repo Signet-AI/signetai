@@ -1,10 +1,11 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeCrossAgentFixture, createAgentMessage } from "./__tests__/cross-agent-fixture";
 import { acknowledgeAgentMessage, resetCrossAgentStateForTest } from "./messages";
-import { initDbAccessor } from "../../db/owner/accessor";
+
 import {
 	appendNotificationInject,
 	collectCrossAgentNotifications,
@@ -13,9 +14,9 @@ import {
 
 let tempDir = "";
 
-beforeEach(() => {
+beforeEach(async () => {
 	tempDir = mkdtempSync(join(tmpdir(), "signet-notifications-"));
-	initDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
+	await initTestDbAccessor(join(tempDir, "memory.db"), { agentsDir: tempDir });
 });
 
 afterEach(async () => {

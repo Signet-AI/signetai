@@ -3,8 +3,8 @@ import { AgentMessageCapacityError, agentMessageWriteStatements } from "../messa
 import { closeDbAccessor } from "../../../db/owner/accessor";
 import { dbOwnerTransaction, ownerStatement } from "../../../db/owner/runtime";
 export async function closeCrossAgentFixture() {
-	await (await import("../../../db/owner/runtime")).closeDbOwner();
 	await closeDbAccessor();
+	await (await import("../../../db/owner/runtime")).closeDbOwner();
 }
 export async function createAgentMessage(input: CreateAgentMessageInput) {
 	const row = buildAgentMessageRow({ sessionTargets: "any", ...input });

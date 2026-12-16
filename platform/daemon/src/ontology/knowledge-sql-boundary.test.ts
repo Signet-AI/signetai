@@ -1,17 +1,18 @@
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { COMPARTMENT_TABLES } from "@signet/core";
 import ts from "typescript";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../db/owner/accessor";
+import { getDbAccessor, closeDbAccessor } from "../db/owner/accessor";
 import { knowledgeReadDb, scopedKnowledgeStatement } from "./graph/hygiene";
 import type { ReadScope } from "../recall/scope/read-scope";
 const scope: ReadScope = { reach: { kind: "all" }, compartments: [], projects: null };
 let dir = "";
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "signet-knowledge-sql-"));
-	initDbAccessor(join(dir, "test.db"));
+	await initTestDbAccessor(join(dir, "test.db"));
 	await getDbAccessor().withWriteTxAsync((db) =>
 		db.exec(
 			"INSERT INTO compartments(id,key) VALUES(9,'private'); INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('public','public','default','now','now'); INSERT INTO memories(id,content,agent_id,compartment_id,created_at,updated_at) VALUES('hidden','hidden','default',9,'now','now'); INSERT INTO derived_memory_sources(derived_memory_id,source_kind,source_id,agent_id,created_at) VALUES('public','memory','hidden','default','now'); INSERT INTO evidence_citations VALUES('memory','public','default','memory','hidden'); INSERT INTO dreaming_attention(id,agent_id,kind,subject_ref,compartment_id) VALUES('hidden-attention','default','hygiene','hidden',9); INSERT INTO dreaming_state(agent_id,tokens_since_last_pass) VALUES('default',99999) ON CONFLICT(agent_id,COALESCE(compartment_id,0)) DO UPDATE SET tokens_since_last_pass=99999",

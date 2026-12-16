@@ -1,3 +1,5 @@
+import { migrationAt } from "../../../core/binding/test/migrations/fixture.ts";
+
 import { expect, test } from "bun:test";
 import { compartmentFor } from "../../../core/src/compartment-shards";
 import { currentClassificationFixture } from "./classifications/test-support/classification-fixture.test";
@@ -212,7 +214,7 @@ test("reflection creation unions every evidence label and rolls back foreign evi
 
 test("community repair copies inherit cited evidence and retain citation edges", async () => {
 	const { classificationFixture } = await import("./classifications/test-support/classification-fixture.test");
-	const { up } = await import("../../../core/src/migrations/178-write-inheritance");
+	const { up } = await { up: migrationAt(178) };
 	const { persistCommunities } = await import("../ontology/graph/community-detection");
 	const { UndirectedGraph } = await import("graphology");
 	const { compartmentFor } = await import("../../../core/src/compartment-shards");

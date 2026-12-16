@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { openConnection } from "../../../platform/core/binding/index";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,7 +7,6 @@ import {
 	addObsidianSource,
 	loadSourcesConfig,
 	saveSourcesConfig,
-	findSqliteVecExtension,
 	syncEmbeddingCompartment,
 } from "../../../platform/core/dist/index";
 import { record, text } from "./http";
@@ -29,11 +28,15 @@ export interface DerivedSeed {
 export function seedDerived(input: DerivedSeed) {
 	assert.equal(process.env.SIGNET_PATH, input.workspace, "Offline seed must use the isolated workspace");
 	assert(input.workspace.startsWith(`${input.root}/`));
-	const db = new Database(join(input.workspace, "data/signet.db"));
+	const db = openConnection(join(input.workspace, "data/signet.db"), {
+		networkFilesystem: false,
+		now: new Date().toISOString(),
+	});
 	db.exec("PRAGMA foreign_keys=ON");
-	const extension = findSqliteVecExtension();
-	assert(extension, "sqlite-vec is required to exercise vector non-interference");
-	db.loadExtension(extension);
+	assert(
+		db.prepare("SELECT vec_version() version").get()?.version,
+		"sqlite-vec is required to exercise vector non-interference",
+	);
 	const memory = record(
 		db.query("SELECT compartment_id FROM memories WHERE id = ? AND agent_id = ?").get(input.memoryId, input.agentId),
 	);

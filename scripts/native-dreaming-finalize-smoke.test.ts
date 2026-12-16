@@ -1,10 +1,11 @@
+import { createMigrationDb } from "../platform/core/binding/test/migrations/fixture.ts";
+
 import { afterEach, describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { runMigrations } from "../platform/core/src/migrations";
+import { runMigrations } from "../platform/core/binding/test/migrations/fixture.ts";
 import type { DbOwnerDreamingPassFinalize } from "../platform/daemon/src/db/owner/protocol";
 
 const root = join(import.meta.dir, "..");
@@ -63,7 +64,7 @@ afterEach(async () => {
 test("force-closes prepared SQLite handles before temporary workspace cleanup (#1932)", () => {
 	const directory = mkdtempSync(join(tmpdir(), "signet-native-dreaming-finalize-cleanup-"));
 	tempDirs.push(directory);
-	const database = new Database(join(directory, "memory.db"));
+	const database = createMigrationDb(join(directory, "memory.db"));
 	const prepared = database.prepare("CREATE TABLE prepared_fixture (value TEXT NOT NULL)");
 	prepared.run();
 	database.close(true);
@@ -84,7 +85,7 @@ describe("compiled native Dreaming finalization", () => {
 			const directory = mkdtempSync(join(tmpdir(), "signet-native-dreaming-finalize-"));
 			tempDirs.push(directory);
 			const dbPath = join(directory, "memory.db");
-			const database = new Database(dbPath);
+			const database = createMigrationDb(dbPath);
 			runMigrations(database as unknown as Parameters<typeof runMigrations>[0]);
 			const prepared = database.prepare("INSERT INTO dreaming_passes (id, agent_id, mode, status) VALUES (?, ?, ?, ?)");
 			prepared.run("native-dreaming-finalize-pass", "native-smoke", "incremental", "running");
@@ -115,7 +116,7 @@ describe("compiled native Dreaming finalization", () => {
 
 			await waitForJsonEvent(outputText, stderrText, child, processErrorText, (event) => event.type === "ready");
 
-			const submit = (id: string, lane: "read" | "write", request: unknown): void => {
+			const submit = (id: string, lane: "read" | "write" | "maintenance", request: unknown): void => {
 				const now = Date.now();
 				child.stdin.write(
 					`${JSON.stringify({
@@ -134,6 +135,16 @@ describe("compiled native Dreaming finalization", () => {
 					})}\n`,
 				);
 			};
+
+			submit("native-dreaming-initialize", "maintenance", { kind: "initialize", agentsDir: directory });
+			const initialized = await waitForJsonEvent(
+				outputText,
+				stderrText,
+				child,
+				processErrorText,
+				(event) => event.type === "result" && event.jobId === "native-dreaming-initialize",
+			);
+			expect(initialized).toMatchObject({ outcome: "completed", result: { initialized: true } });
 
 			submit("native-dreaming-finalize", "write", {
 				kind: "dreaming_pass_finalize",

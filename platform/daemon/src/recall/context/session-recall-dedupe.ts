@@ -1,4 +1,5 @@
-import { compartmentFor, compartmentForWrite, type ReadScope, readScopeSql, requireReadScope } from "@signet/core";
+import { compartmentFor, compartmentForWrite } from "@signet/core-binding";
+import { type ReadScope, readScopeSql, requireReadScope } from "@signet/core";
 import { resolveAgentId } from "../../agents/identity/agent-id";
 import { type WriteDb, getDbAccessor } from "../../db/owner/accessor";
 import { logger } from "../../runtime/logging/logger";

@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +17,7 @@ const memoryDbPath = join(agentsDir, "memory", "memories.db");
 process.env.SIGNET_PATH = agentsDir;
 mkdirSync(join(agentsDir, "memory"), { recursive: true });
 
-const { closeDbAccessor, initDbAccessor } = await import("../../db/owner/accessor");
+const { closeDbAccessor } = await import("../../db/owner/accessor");
 const { handlePreCompaction, handleSessionStart, handleUserPromptSubmit } = await import("./hooks");
 const { loadMemoryConfig } = await import("../../config/memory-config");
 const { resolveHookReadScope } = await import("./read-scope");
@@ -267,7 +268,7 @@ describe("hook injection read scope", () => {
 	let beforePrompt: Awaited<ReturnType<typeof prompt>> | null = null;
 
 	beforeAll(async () => {
-		initDbAccessor(memoryDbPath, { agentsDir });
+		await initTestDbAccessor(memoryDbPath, { agentsDir });
 		hr =
 			getSyncDbAccessor().withWriteTx((db) => {
 				db.prepare(

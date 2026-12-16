@@ -70,6 +70,12 @@ for (const entry of readdirSync(daemonDist)) {
 	}
 	cpSync(source, join(output, entry));
 }
+const bindingDirectory = join(root, "platform/core/binding");
+const coreAddons = readdirSync(bindingDirectory).filter(
+	(entry) => entry.startsWith("signet-core.") && entry.endsWith(".node"),
+);
+if (coreAddons.length === 0) throw new Error("Core binding is missing from the daemon runtime");
+for (const addon of coreAddons) cpSync(join(bindingDirectory, addon), join(output, addon));
 copyDirectory(dashboard, join(output, "dashboard"));
 copyDirectory(skills, join(output, "skills"));
 if (!existsSync(tiktokenWasm) || !statSync(tiktokenWasm).isFile()) {

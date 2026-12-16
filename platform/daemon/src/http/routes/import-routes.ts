@@ -11,8 +11,8 @@ import { type DocumentImportStatus, importDocument } from "../../sources/imports
 import { type DurableImportAdmission, ImportAdmissionConflictError } from "../../sources/imports/inbox";
 import { IMPORT_MAX_BATCH_BYTES, IMPORT_MAX_FILE_BYTES, IMPORT_MAX_FILES } from "../../sources/imports/normalizer";
 import { requireLocalHost } from "../server/host-route-guard";
-import { isWorkspacePrivatePath } from "../../workspace/private-paths";
-import { AGENTS_DIR, authConfig, getCurrentAgentsDir } from "./state.js";
+import { isWorkspacePrivatePath, resolvedPath } from "../../workspace/private-paths";
+import { authConfig, workspaceRoots } from "./state.js";
 import { resolveScopedAgentId } from "./utils";
 
 const MAX_MULTIPART_OVERHEAD = 1 * 1024 * 1024;
@@ -55,10 +55,13 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 			if (denied) return denied;
 			if (!isLoopbackRequest(c))
 				return c.json({ error: "Filesystem path imports are only available on a local daemon" }, 400);
-			if (
-				pathEntries.some((path) => [AGENTS_DIR, getCurrentAgentsDir()].some((dir) => isWorkspacePrivatePath(path, dir)))
-			)
-				return c.json({ error: "Path is inside Signet's private workspace data" }, 400);
+			for (const path of pathEntries) {
+				const target = await resolvedPath(path);
+				for (const dir of workspaceRoots()) {
+					if (await isWorkspacePrivatePath(target, dir))
+						return c.json({ error: "Path is inside Signet's private workspace data" }, 400);
+				}
+			}
 		}
 		if (uploadedEntries.length + pathEntries.length === 0)
 			return c.json({ error: "At least one file is required" }, 400);

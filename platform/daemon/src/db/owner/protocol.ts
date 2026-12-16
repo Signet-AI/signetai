@@ -791,6 +791,7 @@ export type DbOwnerCommand =
 	| { readonly type: "submit"; readonly job: DbOwnerJob }
 	| { readonly type: "cancel"; readonly jobId: string }
 	| { readonly type: "set_write_blocked"; readonly blocked: boolean }
+	| { readonly type: "retire_writes" }
 	| { readonly type: "shutdown" };
 
 export type DbOwnerFailureCause = "provider_unavailable" | "internal_error";
@@ -823,7 +824,7 @@ type DbOwnerEventPayload =
 	  }
 	| { readonly type: "fatal"; readonly error: DbOwnerSerializedError };
 
-export type DbOwnerEvent = DbOwnerEventPayload & { readonly authorityVersion?: string };
+export type DbOwnerEvent = DbOwnerEventPayload & { readonly authorityVersion?: string; readonly coreEpoch?: number };
 
 function serializedCauseFamily(error: unknown): DbOwnerFailureCause | undefined {
 	if (typeof error !== "object" || error === null) return undefined;

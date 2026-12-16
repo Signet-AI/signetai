@@ -1,4 +1,5 @@
-import { compartmentForWrite } from "@signet/core";
+import { compartmentForWrite } from "@signet/core-binding";
+
 import { createHash } from "node:crypto";
 import type { WriteDb } from "../../db/owner/accessor";
 import { getDbAccessor, prepareTypedStatement } from "../../db/owner/accessor";

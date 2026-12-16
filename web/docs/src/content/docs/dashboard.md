@@ -29,7 +29,11 @@ A browser session lasts for `auth.sessionTokenTtlSeconds`, and never longer than
 
 When you are signed in, the top bar shows the mode and daemon address, for example `Team · signet.example.com`. Select it to see **Signed in as**, **Role**, **Expires**, and **Sign out of this browser**. Signing out removes the session from this browser only. The daemon does not track browser sessions, so revoking an API key stops new sign-ins with it but does not end sessions already started from it; those end when they expire.
 
-In organization mode, browser sessions use HttpOnly cookies and CSRF protection. The dashboard does not persist bearer credentials in browser storage. Signing in with a personal key keeps its permission and agent ceilings, never extends its expiry, and ends when the key is revoked. Connector keys cannot be exchanged for browser sessions. **Sign out of this browser** revokes the current session on the daemon. **Sign out everywhere** revokes all of your sessions. Neither action revokes connector keys; revoke a connector key or its device to stop capture. Legacy, unclaimed team deployments still use short-lived bearer sessions held only in browser memory.
+In organization mode:
+
+- Browser sessions use HttpOnly cookies. The dashboard keeps no bearer credential in browser storage.
+- Signing in with a personal API key keeps the key's permissions and agent limits, never outlasts it, and ends when the key is revoked. Connector keys cannot be used to sign in.
+- **Sign out of this browser** ends this session. **Sign out everywhere** ends all of your sessions. Neither revokes connector keys; revoke the key or its device to stop capture.
 
 The dashboard asks `GET /api/auth/whoami` what the signed-in credential may do. Pages and settings that need a permission you lack say what they require instead of failing; Settings marks them **Admin**. The daemon checks every request regardless of what the dashboard shows.
 
@@ -41,11 +45,14 @@ The identity menu shows your name, role, organization, instance origin, and sess
 - **API keys** asks for a name, agent, access preset, and expiry. Copy a new key immediately; dismissing it or leaving the page removes it from view. It cannot be revealed again.
 - **My agents** creates personal agents when organization policy allows it. Rename your personal agents from this screen when you have the modify permission.
 
-The global agent switcher offers the organization agent, your team agents, and your personal agents. The organization agent uses the organization’s name until it is renamed. The page title stays centered, with the switcher and identity menu on the right; on small screens, open your avatar to see your identity details. Only organization administrators see the instance-update availability indicator. Content reads in Home, Memory, and Dreams follow this context. A denied panel explains its missing requirement without signing you out or replacing the rest of the page.
+The agent switcher offers the organization agent, your team agents, and your personal agents. Home, Memory, and Dreams show the selected agent's content. A panel you lack permission for says what it needs and leaves the rest of the page alone. Only administrators see the update indicator.
 
-For a new instance, open the printed `/auth/setup` URL (or `/auth/claim`) and paste the setup token printed by the daemon. Supply the organization name and first administrator’s details. Keep the bootstrap password until SSO is configured and verified.
+The sign-in pages for organizations are:
 
-Open `/auth/device` while signed in, enter the code from the CLI or desktop app, and review the device name and instance before approving or denying it. Approved desktop requests offer **Return to Signet**, which opens the desktop app without putting credentials in the link. `/auth/invite` accepts an invitation token and lets password accounts choose their credentials. For SSO, Signet exchanges the invitation for a short-lived, one-use continuation code; the invitation token itself is never placed in the SSO URL.
+- `/auth/setup` (or `/auth/claim`): claim a new instance with the setup token the daemon printed. See [Set up an organization](/organization/setup/).
+- `/auth/device`: approve or deny a CLI or desktop sign-in by its code. After approving a desktop request, **Return to Signet** opens the app.
+- `/auth/invite`: accept an invitation. See [Manage people](/organization/people/).
+- `/auth/reset`: set a new password from an emailed reset link.
 
 ## Find your way around
 

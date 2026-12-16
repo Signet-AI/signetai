@@ -2,11 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DREAMING_CAPABILITY_IDS } from "../platform/daemon/src/dreaming/operations/capabilities";
+import {
+	DREAMING_CAPABILITY_IDS,
+	getDreamingCapabilityManifest,
+} from "../platform/daemon/src/dreaming/operations/capabilities";
 
 const root = join(import.meta.dir, "..");
 const enabled = process.env.SIGNET_DREAMING_MCP_SMOKE === "1";
 const children: ChildProcessWithoutNullStreams[] = [];
+const daemons: { stop(): void }[] = [];
 
 function nativeSmokeBinary(): string {
 	const override = process.env.SIGNET_NATIVE_SMOKE_BINARY;
@@ -80,6 +84,7 @@ afterEach(() => {
 	for (const child of children.splice(0)) {
 		if (child.exitCode === null) child.kill("SIGKILL");
 	}
+	for (const daemon of daemons.splice(0)) daemon.stop();
 });
 
 describe("compiled native Dreaming MCP", () => {
@@ -96,8 +101,21 @@ describe("compiled native Dreaming MCP", () => {
 			expect(resolve(config.command)).toBe(binary);
 			expect(config.args).toEqual([]);
 			expect(config.env).toContainEqual({ name: "SIGNET_MCP_STDIO_WORKER", value: "1" });
+			const requests: string[] = [];
+			const daemon = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				fetch(request) {
+					const path = new URL(request.url).pathname;
+					requests.push(path);
+					if (path === "/api/dream/tools") return Response.json({ items: getDreamingCapabilityManifest() });
+					return new Response("not found", { status: 404 });
+				},
+			});
+			daemons.push(daemon);
 			const env = { ...process.env, SIGNET_TELEMETRY_OPTOUT: "1" };
 			for (const entry of config.env) env[entry.name] = entry.value;
+			env.SIGNET_DAEMON_URL = `http://127.0.0.1:${daemon.port}`;
 			const child = spawn(config.command, [...config.args], {
 				env,
 				stdio: ["pipe", "pipe", "pipe"],
@@ -145,6 +163,7 @@ describe("compiled native Dreaming MCP", () => {
 			if (!Array.isArray(tools)) throw new Error("native MCP tools/list result has no tools array");
 			const names = tools.flatMap((tool) => (isRecord(tool) && typeof tool.name === "string" ? [tool.name] : []));
 			expect(names.sort()).toEqual([...DREAMING_CAPABILITY_IDS].sort());
+			expect(requests).toContain("/api/dream/tools");
 
 			child.stdin.end();
 			expect(await closed).toEqual({ code: 0, signal: null });

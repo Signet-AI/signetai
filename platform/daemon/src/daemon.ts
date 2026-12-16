@@ -24,7 +24,6 @@ import {
 	buildArchitectureDoc,
 	configuredRoutingTargetRefs,
 	DAEMON_RUNTIME_ENV,
-	findSqliteVecExtension,
 	formatWorkspacePreflightError,
 	identityModeManagesFiles,
 	loadConfiguredHarnesses,
@@ -86,10 +85,8 @@ import {
 	getVectorRuntimeStatus,
 	initDbAccessorLite,
 	initDbAccessorReadOnly,
-	isVectorRuntimeUsable,
 	pendingMigrationBackupPath,
 	pruneMigrationBackupsAfterIntegrity,
-	resolveSqliteRuntimeConfig,
 	setDatabaseIntegrityWritesBlocked,
 	VEC_EMBEDDING_POST_READY_BUDGET_MS,
 } from "./db/owner/accessor";
@@ -117,6 +114,7 @@ import {
 	dbOwnerQuery,
 	dbOwnerTransaction,
 	getDbOwnerForAccessor,
+	registerDbOwnerClient,
 	ownerStatement,
 } from "./db/owner/runtime";
 import { ownerReadOne } from "./db/owner/sql";
@@ -236,6 +234,7 @@ import { configureLlmConcurrency } from "./inference/router/provider";
 import { type ReflectionWorkerHandle, startReflectionWorker } from "./workers/reflection";
 import { startReconciler } from "./workers/skills/reconciler";
 import { mountProtectionRoutes } from "./workspace/protection.js";
+import { ensureRuntimeDirectory } from "./workspace/runtime-dir";
 import {
 	getResourceSnapshot,
 	logFdSnapshot,
@@ -321,6 +320,7 @@ import {
 	setTelemetryRef,
 	embeddingTrackerHandle as sharedEmbeddingTrackerHandle,
 	shuttingDown,
+	workspaceRoots,
 } from "./http/routes/state.js";
 import { registerTelemetryRoutes } from "./http/routes/telemetry-routes.js";
 import { registerTranscriptImportRoutes } from "./http/routes/transcript-import-routes.js";
@@ -553,7 +553,6 @@ app.use("*", async (c, next) => {
 		503,
 	);
 });
-const sqliteRuntime = resolveSqliteRuntimeConfig({ agentsDir: AGENTS_DIR });
 
 export function createRecallDbOwnerOptions(
 	sqlitePath: string | undefined,
@@ -561,7 +560,7 @@ export function createRecallDbOwnerOptions(
 ): DbOwnerClientOptions {
 	return { dbPath: MEMORY_DB, sqlitePath, migrationControl };
 }
-const recallOwner = createDbOwnerClient(createRecallDbOwnerOptions(sqliteRuntime.choice?.path, daemonMigrationControl));
+const recallOwner = createDbOwnerClient(createRecallDbOwnerOptions(undefined, daemonMigrationControl));
 recallDbOwner = recallOwner;
 
 registerGlobalMiddleware(app);
@@ -1531,7 +1530,7 @@ function startStaleSessionSweeper(): void {
 	if (staleSessionSweepTimer !== null) return;
 	staleSessionSweepTimer = setInterval(() => {
 		void Promise.allSettled([
-			sweepStaleSessions({ staleOlderThanMs: STALE_SESSION_TTL_MS, limit: 10 }),
+			sweepStaleSessions({ staleOlderThanMs: STALE_SESSION_TTL_MS, limit: 10, workspaces: workspaceRoots() }),
 			purgeExpiredHookUploads({ idleTtlMs: HOOK_HEAD_IDLE_TTL_MS }),
 		]).then((results) => {
 			results.forEach((result, index) => {
@@ -2523,7 +2522,7 @@ async function main() {
 		return;
 	}
 
-	mkdirSync(DAEMON_DIR, { recursive: true });
+	await ensureRuntimeDirectory(DAEMON_DIR);
 	mkdirSync(LOG_DIR, { recursive: true });
 	mkdirSync(dirname(MEMORY_DB), { recursive: true });
 
@@ -2573,6 +2572,7 @@ async function main() {
 	const startupMemoryConfig = loadMemoryConfig(AGENTS_DIR);
 	reloadAuthState(AGENTS_DIR);
 	dbOwnerClient = recallOwner;
+	await registerDbOwnerClient(MEMORY_DB, dbOwnerClient);
 	await dbOwnerClient.start();
 	const owner = dbOwnerClient;
 	const { createServer: nodeCreateServer } = await import("node:http");
@@ -2688,8 +2688,7 @@ async function main() {
 
 	const initResult =
 		retainedMigrationCorrupt || retainedMigrationReadFailed ? null : await owner.initialize(AGENTS_DIR);
-	const initExtensionPath =
-		initResult?.extensionPath ?? getVectorRuntimeStatus().extensionPath ?? findSqliteVecExtension() ?? "";
+	const initExtensionPath = initResult?.extensionPath ?? getVectorRuntimeStatus().extensionPath ?? "builtin:sqlite-vec";
 	const deferredMigrationVerification = initResult?.deferredMigrationVerification === true;
 	if (retainedMigrationCorrupt) {
 		armMigrationIntegrityWriteBlock();
@@ -2720,7 +2719,12 @@ async function main() {
 			"Prior-generation migration verification is still running; serving reads with writes blocked until restart",
 		);
 	} else {
-		initDbAccessorLite(MEMORY_DB, initExtensionPath ?? "");
+		initDbAccessorLite(
+			MEMORY_DB,
+			initExtensionPath ?? "",
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		releaseMigrationIntegrityWriteBlock();
 		if (retainedMigrationStatus === MIGRATION_VERIFY_PARKED_STATUS || retainedMigrationReadFailed) {
 			publishDatabaseIntegrityStatus(
@@ -2909,7 +2913,7 @@ async function main() {
 	}
 
 	if (!migrationIntegrityWritesBlocked && !shuttingDown) {
-		const captureWorker = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR);
+		const captureWorker = await startTranscriptCaptureWorker(getDbAccessor(), AGENTS_DIR, workspaceRoots);
 		if (shuttingDown) await captureWorker.stop();
 		else transcriptCaptureWorkerHandle = captureWorker;
 	}
@@ -2981,10 +2985,6 @@ async function main() {
 							"maintenance.vec-backfill-config",
 						);
 						if (migrationIntegrityWritesBlocked) return;
-						if (!isVectorRuntimeUsable()) {
-							logger.warn("startup-recovery", "Skipping vector backfill slice because sqlite-vec is unavailable");
-							return;
-						}
 						const deadlineAt = Date.now() + VEC_EMBEDDING_POST_READY_BUDGET_MS;
 						let cursor = "";
 						for (;;) {

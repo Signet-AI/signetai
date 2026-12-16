@@ -1,3 +1,4 @@
+import { compartmentForWrite } from "@signet/core-binding";
 import { z } from "zod";
 import { attempt as attemptRunbookJson } from "@signet/core";
 function runbookRecord(value: unknown): Record<string, unknown> | null {
@@ -272,7 +273,7 @@ import { readScopeSql } from "../../recall/scope/read-scope";
 import { dreamingPassPartitionInDb } from "../../memory/classifications/owner";
 import { evidenceLeasedByOtherPassesInScopes, releaseDreamingEvidenceLeasesInTx } from "../evidence/leases";
 import { createHash, randomUUID } from "node:crypto";
-import { compartmentForWrite, withWritePrincipal } from "@signet/core";
+import { withWritePrincipal } from "@signet/core";
 import type {
 	AccountingProvenance,
 	DreamingConfig,

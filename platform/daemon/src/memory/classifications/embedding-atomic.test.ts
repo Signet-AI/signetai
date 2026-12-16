@@ -1,11 +1,14 @@
-import { up as writeMigration } from "../../../../core/src/migrations/178-write-inheritance";
+import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const writeMigration = migrationAt(178);
+
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { stageEmbeddingBatch } from "../../embeddings/index/migration";
 import { initDbAccessorLite, getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
-import { compartmentFor, findSqliteVecExtension } from "@signet/core";
+import { compartmentFor } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { classificationFixture } from "./test-support/classification-fixture.test";
 import { executeEmbeddingProjection } from "../../embeddings/vectors/projection-owner";
 import { syncVecInsert } from "../../db/owner/helpers";
@@ -15,7 +18,6 @@ function vectorFixture() {
 	const db = classificationFixture(),
 		extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
 	db.exec(
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
@@ -56,7 +58,7 @@ for (const dimensions of [3, 4])
 		db.close();
 		const owner = createDbOwnerClient({ dbPath: path });
 		try {
-			await owner.start();
+			await owner.initialize();
 			const result = owner.submit(
 				{
 					kind: "batch",
@@ -135,8 +137,13 @@ test("the staging producer inherits and publishes classified rows in its owner b
 	try {
 		const extension = findSqliteVecExtension();
 		if (!extension) throw new Error("sqlite-vec required");
-		initDbAccessorLite(path, extension);
-		await owner.start();
+		await owner.initialize(directory);
+		initDbAccessorLite(
+			path,
+			extension,
+			() => owner.health(),
+			() => owner.retireWrites(),
+		);
 		const result = await stageEmbeddingBatch({
 			accessor: getDbAccessor(),
 			owner,

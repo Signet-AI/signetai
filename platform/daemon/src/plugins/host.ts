@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { getPluginRegistryPath, preflightWorkspace, resolveDefaultBasePath } from "@signet/core";
+import { getPluginRegistryPath } from "@signet/core/plugins";
+import { preflightWorkspace } from "@signet/core/workspace";
+import { resolveDefaultBasePath } from "@signet/core/constants";
 import { logger } from "../runtime/logging/logger.js";
 import { truncateToTokens } from "../recall/text/tokenizer.js";
 import { recordPluginAuditEvent } from "./audit.js";

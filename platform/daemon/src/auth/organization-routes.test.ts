@@ -1,10 +1,11 @@
+import { initTestDbAccessor, restartTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { ownerRequestProfiling } from "../db/observability/request-profile";
-import { closeDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor } from "../db/owner/accessor";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "./config";
 import { createIdentityMiddleware } from "./identity-middleware";
@@ -81,7 +82,7 @@ async function maintainVectorProjections() {
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-routes-"));
 	process.env.SIGNET_PATH = dir;
-	initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+	await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 	setup = (await ensureSetupToken()) ?? "";
 	admin = "";
 	app = new Hono();
@@ -536,7 +537,7 @@ describe("organization HTTP flows", () => {
 		const warm: unknown = JSON.parse(second.headers.get("x-signet-owner-profile") ?? "null");
 		expect(cold).toEqual(expect.arrayContaining([expect.objectContaining({ operation: "organization.read" })]));
 		expect(warm).toEqual([]);
-		await (await import("../db/owner/runtime")).closeDbOwner();
+		await restartTestDbAccessor(dir);
 		const restarted = await call("/api/cache-proof");
 		expect(restarted.status).toBe(200);
 		expect(JSON.parse(restarted.headers.get("x-signet-owner-profile") ?? "null")).toEqual(
@@ -598,7 +599,7 @@ describe("organization HTTP flows", () => {
 		);
 	});
 	test("health bypasses organization authentication when the owner is unavailable", async () => {
-		closeDbAccessor();
+		await closeDbAccessor();
 		app.get("/health", (c) => c.json({ status: "degraded" }));
 		const response = await call("/health", "GET", undefined, "");
 		expect(response.status).toBe(200);
@@ -1408,7 +1409,7 @@ describe("organization HTTP flows", () => {
 		expect((await call("/api/auth/onboarding", "GET", undefined, "")).status).toBe(401);
 		expect((await call("/api/auth/onboarding?userId=" + bob.userId, "GET", undefined, alice.token)).status).toBe(400);
 		expect((await call("/api/auth/onboarding", "POST", { action: "complete" }, alice.token)).status).toBe(200);
-		await (await import("../db/owner/runtime")).closeDbOwner();
+		await restartTestDbAccessor(dir);
 		expect((await (await call("/api/auth/onboarding", "GET", undefined, alice.token)).json()).complete).toBe(true);
 		const audit = await (await call("/api/org/audit?action=user.visibility_acknowledged")).json();
 		expect(
@@ -2252,7 +2253,7 @@ describe("organization HTTP flows", () => {
 		);
 		expect(persisted.access_expires_at).toBe(expiresAt);
 		await closeDbAccessor();
-		initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+		await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 		expect((await (await read("/api/auth/whoami")).json()).permissions).toEqual(["recall"]);
 		expect((await call(`/api/auth/api-keys/${issued.key.id}`, "DELETE")).status).toBe(200);
 		expect((await read("/api/agents")).status).toBe(401);
@@ -2543,7 +2544,7 @@ describe("organization HTTP flows", () => {
 		);
 		expect((await call("/api/auth/devices", "GET", undefined, issued.secret)).status).toBe(401);
 		await closeDbAccessor();
-		initDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
+		await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 		expect((await (await call(path, "GET", undefined, alice.token)).json()).errors[0]).toMatchObject({
 			status: 401,
 			reason: "revoked",
@@ -3415,7 +3416,7 @@ describe("organization HTTP flows", () => {
 		const later = clock() + 61_000;
 		try {
 			Date.now = () => later;
-			await (await import("../db/owner/runtime")).closeDbOwner();
+			await restartTestDbAccessor(dir);
 			const retry = await call("/api/auth/refresh", "POST", { refreshToken: session.refreshToken }, "");
 			expect(retry.status).toBe(200);
 			const same = await retry.json();

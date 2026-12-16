@@ -1,9 +1,11 @@
+import { ensureEmbeddingIndexState } from "../../../embeddings/index/state";
+import { initTestDbAccessor } from "../../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addObsidianSource, loadSourcesConfig } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../../db/owner/accessor";
 import { dbOwnerQuery, ownerStatement } from "../../../db/owner/runtime";
 import { resetEmbeddingCircuitBreakers } from "../../../inference/embeddings/circuit-breaker";
 import { logger } from "../../../runtime/logging/logger";
@@ -29,7 +31,7 @@ describe("native memory sources", () => {
 	let prevSignetPath: string | undefined;
 	let prevSignetAgentId: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		resetEmbeddingCircuitBreakers();
 		dir = mkdtempSync(join(tmpdir(), "signet-native-memory-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
@@ -38,7 +40,7 @@ describe("native memory sources", () => {
 		prevSignetAgentId = process.env.SIGNET_AGENT_ID;
 		process.env.SIGNET_PATH = dir;
 		Reflect.deleteProperty(process.env, "SIGNET_AGENT_ID");
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -688,7 +690,7 @@ describe("native memory sources", () => {
 			process.env.SIGNET_PATH = dir;
 		}
 
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		expect(await indexNativeMemoryFile(source, file, "agent-native")).toBe(true);
 	});
 
@@ -1638,18 +1640,23 @@ describe("native memory sources", () => {
 			},
 		});
 		expect((await fetch(`http://127.0.0.1:${provider.port}`, { method: "HEAD" })).status).toBe(503);
+		const embeddingConfig = {
+			provider: "openai",
+			model: "worker-owned-outage",
+			dimensions: 3,
+			base_url: `http://127.0.0.1:${provider.port}/v1`,
+			api_key: "test",
+		} as const;
+		getDbAccessor().withWriteTx((db) => {
+			db.exec("DELETE FROM embedding_index_state");
+			ensureEmbeddingIndexState(db, embeddingConfig);
+		});
 		const bridge = startNativeMemoryBridge([source], {
 			agentId: "agent-worker-owned-provider",
 			pollIntervalMs: 0,
 			maxFilesPerScan: files.length,
 			workerOwnedIndexing: true,
-			embeddingConfig: {
-				provider: "openai",
-				model: "worker-owned-outage",
-				dimensions: 3,
-				base_url: `http://127.0.0.1:${provider.port}/v1`,
-				api_key: "test",
-			},
+			embeddingConfig,
 			fetchEmbedding: async () => [9, 9, 9],
 		});
 		try {
@@ -1722,19 +1729,24 @@ describe("native memory sources", () => {
 				return Response.json({ data: [{ embedding: [1, 2, 3] }] });
 			},
 		});
+		const embeddingConfig = {
+			provider: "openai",
+			model: "worker-owned-success",
+			dimensions: 3,
+			base_url: `http://127.0.0.1:${provider.port}/v1`,
+			api_key: "test",
+		} as const;
+		getDbAccessor().withWriteTx((db) => {
+			db.exec("DELETE FROM embedding_index_state");
+			ensureEmbeddingIndexState(db, embeddingConfig);
+		});
 		const bridge = startNativeMemoryBridge([source], {
 			agentId: "agent-worker-owned-provider-success",
 			pollIntervalMs: 0,
 			maxFilesPerScan: files.length,
 			sourceGraphEnabled: false,
 			workerOwnedIndexing: true,
-			embeddingConfig: {
-				provider: "openai",
-				model: "worker-owned-success",
-				dimensions: 3,
-				base_url: `http://127.0.0.1:${provider.port}/v1`,
-				api_key: "test",
-			},
+			embeddingConfig,
 			fetchEmbedding: async () => [9, 9, 9],
 		});
 		try {
@@ -1774,6 +1786,17 @@ describe("native memory sources", () => {
 				return Response.json({ data: [{ embedding: [1, 2, 3] }] });
 			},
 		});
+		const embeddingConfig = {
+			provider: "openai",
+			model: "mid-batch",
+			dimensions: 3,
+			base_url: `http://127.0.0.1:${provider.port}/v1`,
+			api_key: "test",
+		} as const;
+		getDbAccessor().withWriteTx((db) => {
+			db.exec("DELETE FROM embedding_index_state");
+			ensureEmbeddingIndexState(db, embeddingConfig);
+		});
 		const makeHandle = () =>
 			startNativeMemoryBridge([source], {
 				agentId: "agent-mid-batch-provider",
@@ -1781,13 +1804,7 @@ describe("native memory sources", () => {
 				maxFilesPerScan: 1,
 				sourceGraphEnabled: false,
 				workerOwnedIndexing: true,
-				embeddingConfig: {
-					provider: "openai",
-					model: "mid-batch",
-					dimensions: 3,
-					base_url: `http://127.0.0.1:${provider.port}/v1`,
-					api_key: "test",
-				},
+				embeddingConfig,
 				fetchEmbedding: async (text) => {
 					calls.push(`parent:${text}`);
 					return [9, 9, 9];
@@ -1821,7 +1838,7 @@ describe("native memory sources", () => {
 		await closeDbAccessor();
 		resetEmbeddingCircuitBreakers();
 		resetObsidianSourceEmbeddingBackoff();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 		const callsBeforeRecovery = calls.length;
 		const recovered = makeHandle();
 		try {

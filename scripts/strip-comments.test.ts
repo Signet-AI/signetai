@@ -255,6 +255,7 @@ test("strips Astro frontmatter, markup, expression, script, and style comments",
 test("selects maintained source, tests, scripts, and configs only", () => {
 	const included = [
 		"platform/core/src/index.ts",
+		"platform/core/crates/signet-core/src/lib.rs",
 		"platform/core/src/index.test.ts",
 		"scripts/release.sh",
 		".github/workflows/ci.yml",

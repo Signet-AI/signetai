@@ -3,13 +3,13 @@ import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { confirm } from "@inquirer/prompts";
 import {
-	Database as CoreDatabase,
+	MemoryStore as CoreDatabase,
+	resolveSqliteJournalConfig,
 	type IdentityMode,
 	type ImportResult,
 	type SkillsResult,
 	createFreshWorkspaceV2,
 	disableGraphiqState,
-	initializeDatabaseSchema,
 	formatYaml,
 	hasExistingWorkspaceState,
 	importMemoryLogs,
@@ -17,6 +17,7 @@ import {
 	resolveWorkspaceLayout,
 	unifySkills,
 } from "@signet/core";
+import { initializeDatabaseSchema } from "@signet/core-binding";
 import { readNetworkMode } from "@signet/core";
 import chalk from "chalk";
 import ora from "ora";
@@ -25,7 +26,7 @@ import { createDaemonClient } from "../lib/daemon.js";
 import type { SetupDetection } from "../lib/setup-detection.js";
 import { openDashboardWithDesktopFallback, openUrlWithFallback } from "../lib/open-url.js";
 import { isDesktopWorkspacePath } from "../lib/workspace.js";
-import Database from "../sqlite.js";
+import { createCoreDatabase as Database } from "../sqlite.js";
 import { installGraphiqPlugin } from "./graphiq.js";
 import {
 	applySetupInferenceRoute,
@@ -463,7 +464,10 @@ export async function runExistingSetupWizard(
 			spinner.text = `Importing ${detection.memoryLogCount} memory logs...`;
 			let coreDb: CoreDatabase | null = null;
 			try {
-				coreDb = new CoreDatabase(dbPath);
+				coreDb = new CoreDatabase(dbPath, {
+					networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
+				});
+				await coreDb.init();
 				importResult = importMemoryLogs(basePath, coreDb, { agentId: "default", authorUserId: null });
 			} catch (err) {
 				console.warn(`\n  ⚠ Memory import warning: ${readErr(err)}`);
