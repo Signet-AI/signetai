@@ -153,8 +153,9 @@ returns memory context only when the prompt names a known entity.
 
 `harness` and at least one nonblank `userMessage` or `userPrompt` are
 required (`400` otherwise). Prefer `userMessage` when the harness can provide a
-cleaned user turn. `lastAssistantMessage`, `transcriptPath`, inline
-`transcript`, `project`, `agentId`, and `context` are optional.
+cleaned user turn. `lastAssistantMessage`, `transcriptPath` (an absolute path
+to a JSONL transcript file), inline `transcript`, `project`, `agentId`, and
+`context` are optional.
 
 **Recall.** A prompt that names a known person or project, or an active
 alias, runs normal recall with the prompt as the query. Results that clear
@@ -344,7 +345,7 @@ write a summary.
 | `harness` | string | Required. |
 | `sessionKey` | string | `sessionId` is an alias. |
 | `reason` | string | Session boundary; see below. |
-| `transcriptPath` | string | Path of the transcript on the daemon host. |
+| `transcriptPath` | string | Absolute path of a JSONL transcript on the daemon host; see [Transcript paths](#transcript-paths). |
 | `transcript` | string | Inline transcript. Inline captures over 4 MiB are not queued; use an [upload](#post-apihookssession-enduploads). |
 | `transcriptUpload` | object | `{ "uploadId": "<id>" }` of a completed upload. Cannot be combined with `transcript` or `transcriptPath` (`400`). |
 | `capturedAt` | string | ISO-8601 time of the original event; malformed values return `400`. Importers should send it so evidence keeps its chronology. |
@@ -365,6 +366,34 @@ daemon's own sweep of abandoned sessions).
   captures nothing and returns `{ "memoriesSaved": 0, "queued": false }`.
 - A request with `transcriptUpload` is treated as `session_shutdown`, or as a
   turn boundary when the upload was declared with `boundary: "turn"`.
+
+#### Transcript paths
+
+`transcriptPath` must be an absolute path to a regular `.jsonl` file whose
+first non-empty line is a JSON object that ends within the first 50 MiB. The
+file must be outside the Signet workspace and every workspace layout directory
+(data, cache, files, imports, skills, secrets, runtime, and transcript
+directories, including ones moved outside the workspace). The daemon resolves
+symlinks first, and the resolved file must pass the same checks. A path it
+cannot resolve, open, or read is refused, and so is any file when a workspace
+directory cannot be resolved, because the daemon cannot show the file is
+outside it.
+
+The daemon checks the file when it accepts the request:
+
+- If the file is missing or refused and the request has a `sessionKey` or
+  `sessionId`, the daemon captures the session's stored transcript instead, if
+  one exists. A non-empty `sessionKey` takes precedence over `sessionId`; a
+  whitespace-only `sessionKey` disables this fallback. Without either, nothing
+  is captured and the response has `queued: false`.
+- A transient error while checking, such as an I/O failure on a workspace
+  directory, is not a refusal: nothing is queued, the daemon logs the failure,
+  and the response has `queued: false`.
+
+The capture worker reads the file later. If it is refused then, the capture
+stops without falling back to the stored transcript; if it is missing, the
+worker retries. Session-end capture has no overall file size limit; the
+skill-invocation scan skips files larger than 50 MiB.
 
 **Response**
 
@@ -677,7 +706,10 @@ compaction prompt. It does not advance the recall context epoch; only
 ```
 
 `harness` is required. `sessionContext`, `messageCount`, `agentId`,
-`project`, and `transcriptPath` (used for skill analytics) are optional.
+`project`, and `transcriptPath` (or `transcript_path`) are optional. The
+daemon only scans `transcriptPath` for skill invocations, under the
+[transcript path](#transcript-paths) rules, and skips files larger than
+50 MiB. A refused file does not change the response.
 
 **Response**
 
@@ -757,6 +789,9 @@ Records a mid-session checkpoint for long-lived sessions that never call
 
 `harness` and `sessionKey` are required. Inline `transcript` takes precedence
 over `transcriptPath`; without either, the stored session transcript is used.
+The daemon reads `transcriptPath` only when it passes the
+[transcript path](#transcript-paths) rules and is at most 50 MiB; any other
+path is ignored and the stored transcript is used.
 A supplied transcript at least as long as the stored one replaces it. The
 daemon then writes a continuity checkpoint and resets the live continuity
 window. When `memory.pipelineV2.enabled` and `shadowMode` are both `false`,
