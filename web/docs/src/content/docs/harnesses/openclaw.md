@@ -3,7 +3,7 @@ title: "OpenClaw"
 description: "Install the Signet memory plugin in OpenClaw, see which OpenClaw events reach Signet, and check, configure, or remove the integration."
 ---
 
-In OpenClaw, Signet runs as a memory plugin, `signet-memory-openclaw`. The plugin adds Signet context to the first prompt of a session, adds recall to later prompts, records each turn with the daemon, sends compaction summaries, and registers memory tools. The connector can also point OpenClaw's agent workspace at your Signet workspace. OpenClaw gets no Signet MCP server; the plugin's tools take that role.
+In OpenClaw, Signet runs as a memory plugin, `signet-memory-openclaw`. The plugin returns Signet session context and recall for prompts, records each turn with the daemon, sends compaction summaries, and registers memory tools. The connector can also point OpenClaw's agent workspace at your Signet workspace. OpenClaw gets no Signet MCP server; the plugin's tools take that role.
 
 The plugin does not write memories from transcripts. Dreaming does that later, after the transcript is complete. The `memory_store` tool saves a memory when the agent calls it.
 
@@ -25,7 +25,7 @@ On an existing workspace this keeps your other settings and configures OpenClaw.
 
 `signet connect openclaw` writes the same OpenClaw config entries, always sets OpenClaw's workspace, and stores the connector target. It does not install the plugin package in that run (BUGREF-OCPKG). Run the `signet setup` command above after it. See [`signet connect`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector) for its flags.
 
-Restart OpenClaw after either command so it loads the plugin.
+Restart OpenClaw after either command.
 
 ### What changes
 
@@ -55,15 +55,15 @@ Signet writes `HOOK.md`, `handler.js`, `package.json`, and `MIGRATION.md` to `<w
 
 | OpenClaw event | Signet route | What the plugin does |
 |---|---|---|
-| `before_prompt_build` or `before_agent_start`, first in a session | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Fetches session context and adds it ahead of the first prompt |
-| `before_prompt_build`, `before_agent_start` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Sends the latest user message and adds recall for the turn. Prompts of three characters or fewer are not sent |
+| `before_prompt_build` or `before_agent_start`, first after the session starts or after each `agent_end` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Fetches session context and returns it to prepend to the prompt. The plugin clears this cache at each `agent_end`, so it runs again on the next turn |
+| `before_prompt_build`, `before_agent_start` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Sends the latest user message and returns recall for the turn. Prompts of three characters or fewer are not sent |
 | `message_received`, `before_tool_call` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Fetches agent messages and holds them for the next prompt |
-| Every 20th prompt in a session | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint for a long session |
+| `before_prompt_build`, `before_agent_start`, every 20th call since the last `agent_end` or compaction | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint |
 | `before_compaction` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Adds Signet's summary guidance to the compaction |
 | `after_compaction` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary. If the event carries no summary text, the plugin reads the latest one from the session file |
 | `agent_end` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Records the turn and sends the session file path, or the messages when there is no session file |
 
-`agent_end` is a turn boundary, not the end of the session. OpenClaw has no final session event, so Signet closes OpenClaw sessions through its own final reasons or the stale-session sweep. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
+`agent_end` is a turn boundary, not the end of the session. The plugin sends no final session event, so Signet closes OpenClaw sessions through its own final reasons or the stale-session sweep. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
 The plugin registers these tools: `memory_search`, `memory_store`, `memory_get`, `memory_list`, `memory_modify`, `memory_forget`, and `session_search`. It also adds a short memory section to OpenClaw's system prompt that tells the agent to use `memory_search` and `memory_get` before it answers about past work.
 
@@ -73,7 +73,7 @@ The plugin checks daemon health at startup and once a minute. While the daemon i
 
 The plugin's only config key is `daemonUrl`, under `plugins.entries.signet-memory-openclaw.config`. To turn the plugin off, set `plugins.entries.signet-memory-openclaw.enabled` to `false`.
 
-The plugin does not yet send a Signet credential, so it works only with a daemon on the same machine that does not require one ([#2341](https://github.com/Signet-AI/signetai/issues/2341)).
+The published plugin, version 1.0.1, sends no Signet credential, so it works only with a daemon on the same machine that does not require one ([#2341](https://github.com/Signet-AI/signetai/issues/2341)). `signet setup` installs the plugin at the same version as the Signet CLI.
 
 To move the Signet workspace and update `agents.defaults.workspace` in every OpenClaw config, run:
 
@@ -130,10 +130,10 @@ It leaves the global plugin package, the extension link, `plugins.load.paths`, `
 
 **OpenClaw cannot find the plugin.** If you used `signet connect openclaw`, run `signet setup --non-interactive --harness openclaw` to install the package. After a failed package install, Signet waits 10 minutes before it tries again. A warning that the package is missing `dist/index.js` means the published package was not built; it cannot be fixed locally.
 
-**`signet doctor` reports a dual-system conflict.** The legacy hook and the plugin are both enabled, so turns are captured twice and session claims fail with HTTP 409. Run `signet setup --non-interactive --harness openclaw`, or set `hooks.internal.entries["signet-memory"].enabled` to `false` in the OpenClaw config.
+**`signet doctor` reports a dual-system conflict.** The legacy hook and the plugin are both enabled. Run `signet setup --non-interactive --harness openclaw`, or set `hooks.internal.entries["signet-memory"].enabled` to `false` in the OpenClaw config.
 
 **`signet doctor` reports no plugin heartbeat.** Restart OpenClaw so the plugin registers. If it still fails, check OpenClaw's log for `signet-memory` lines.
 
-**The plugin cannot reach a daemon on another machine.** This is [#2341](https://github.com/Signet-AI/signetai/issues/2341). Use a daemon on the same machine for now.
+**The plugin cannot reach a daemon on another machine.** Plugin version 1.0.1 sends no credential; see [#2341](https://github.com/Signet-AI/signetai/issues/2341). Use a daemon on the same machine.
 
 **A warning says a config was skipped.** Signet could not parse that file, or `plugins`, `plugins.allow`, or `plugins.load` has an unexpected shape. Fix the file and run the setup command again.

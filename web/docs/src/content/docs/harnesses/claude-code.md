@@ -3,7 +3,7 @@ title: "Claude Code"
 description: "Connect Signet to Claude Code with command hooks in ~/.claude/settings.json and an MCP server in ~/.claude.json."
 ---
 
-The Claude Code connector installs command hooks and an MCP server. Each Claude Code session then gets Signet identity and memory context at session start, recall on each prompt, unread messages from other agents before tool calls, summary instructions before compaction, and a wake-up when another agent sends it a direct message while it is idle. The hooks record each prompt and each turn's final reply, and session end queues the Claude Code transcript for capture. MCP tools let the agent search and save memory when it decides to.
+The Claude Code connector installs command hooks and an MCP server. Each Claude Code session then gets Signet identity and memory context at session start, recall on each prompt, unread messages from other agents before tool calls, summary instructions before compaction, and a wake-up when another agent sends it a direct message while it is idle. The hooks record each prompt and each turn's final reply. On a local daemon, session end does not capture the Claude Code transcript file (BUGREF-LOCALEND). MCP tools let the agent search and save memory when it decides to.
 
 The hooks capture transcripts and send events. They do not write memories. [Dreaming](/pipeline/) reads captured transcripts later and decides what becomes memory.
 
@@ -75,17 +75,17 @@ The connector writes a stdio server to `~/.claude.json`, where Claude Code reads
 
 | Claude Code event | Signet route | Effect |
 |---|---|---|
-| `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Prints identity and memory context, which Claude Code adds to the session. If the daemon is offline or times out, the hook prints the workspace identity files instead. |
+| `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Prints identity and memory context, which Claude Code adds to the session. With a local daemon that is offline or times out, the hook prints the workspace identity files instead. |
 | `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the prompt and prints recalled memory and the current time. |
 | `PreToolUse` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Adds unread messages from other agents as context. |
 | `PreCompact` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Prints summary instructions, which Claude Code adds to its compaction instructions. |
 | `Stop` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records the turn's final reply from `last_assistant_message`. Prints nothing. |
-| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Ends the session and queues capture of the transcript file named in `transcript_path`. |
+| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Ends the session. On a local daemon it returns `"queued": false` and does not capture the transcript file named in `transcript_path` (BUGREF-LOCALEND). With a remote daemon, the transcript is uploaded and queued for capture. |
 | `SessionStart`, `Stop` (wake hooks) | [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake) | Waits for a direct message. When one arrives, the hook exits with code 2 and Claude Code passes the message to the model. |
 
 `Stop` is a turn boundary and `SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries). Wake limits are in [Direct-message wake](/hooks/#direct-message-wake).
 
-The `Stop` hook runs in the background, so it never delays or blocks a turn, and a reply can be recorded after the next prompt. In print mode (`claude -p`), Claude Code stops unfinished background hooks when it exits, so the last reply can be missing until session-end capture records the full transcript.
+The `Stop` hook runs in the background, so it never delays or blocks a turn, and a reply can be recorded after the next prompt. In print mode (`claude -p`), Claude Code stops unfinished background hooks when it exits, so the last reply can be missing.
 
 The connector does not register `SubagentStop`, so subagent replies are not recorded as turns of the main session.
 
@@ -110,7 +110,7 @@ Separately from the connector, the daemon indexes Claude Code's own memory files
 
 1. Run `claude mcp get signet`. It shows the stdio server with `connector mcp claude-code` in its arguments.
 2. In a Claude Code session, run `/hooks` and look for the `signet hook` entries on `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PreCompact`, `SessionEnd`, and `Stop`.
-3. Start a new session. It opens with Signet context. If it opens with the identity files and a status line only, the daemon was offline or slow.
+3. Start a new session. It opens with Signet context. If it opens with the identity files and a status line only, the local daemon was offline or slow.
 4. Run `signet connector doctor`. It reports connector credentials, key files, and session uploads still waiting.
 
 ## Disconnect
@@ -130,7 +130,5 @@ When `~/.claude/settings.json` exists, the command removes those entries and the
 **The `signet` MCP server is missing.** If `~/.claude.json` is not valid JSON, connect skips the MCP entry and still reports success (BUGREF-CCMCP). Fix the file and run `signet connect claude-code` again.
 
 **Session-start context is cut off by the timeout.** The hook timeout is fixed when the connector writes `settings.json`. After you change a timeout variable, run `signet connect claude-code` again.
-
-**The end of a session is missing.** At exit, Claude Code stops `SessionEnd` hooks after `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` (1.5 seconds by default), whatever timeout the hook entry sets. If session-end capture does not finish, raise that Claude Code variable.
 
 **Connect fails with "Refusing to modify".** `~/.claude/settings.json` is not valid JSON or its `hooks` value is not an object. Fix the file and run the command again.
