@@ -1,13 +1,13 @@
 ---
 title: "Kimi Code (Kimi CLI)"
-description: "Connect Signet to Kimi Code with [[hooks]] entries in config.toml and an MCP server in mcp.json."
+description: "Connect Signet to Kimi Code with hook entries in config.toml and an MCP server in mcp.json."
 ---
 
 The Kimi connector adds Signet lifecycle hooks to Kimi's `config.toml`, registers the Signet MCP server in Kimi's `mcp.json`, and links the workspace skills into the Kimi home. The hooks are meant to give each Kimi session Signet context at session start and recall on each prompt, and to close the session at session end. MCP tools let the agent search and save memory when it decides to.
 
-The session-start and prompt-submit hooks do not work today. Signet installs them with a `--kimi-json` flag that `signet hook` does not accept, so they exit with an error before they reach the daemon ([#2350](https://github.com/Signet-AI/signetai/issues/2350)). Until that is fixed, Kimi sessions get no automatic context or recall, and prompts are not recorded. The `SessionEnd` hook and the MCP server work.
+The session-start and prompt-submit hooks do not work today. Signet installs them with a `--kimi-json` flag that `signet hook` does not accept, so they exit with an error before they reach the daemon ([#2350](https://github.com/Signet-AI/signetai/issues/2350)). Until that is fixed, Kimi sessions get no automatic context or recall, and prompts are not recorded. Signet also installs a `SessionEnd` hook and an MCP server entry.
 
-Kimi installs no turn hook, so Signet does not record replies as they happen. The hooks never write memories; [Dreaming](/pipeline/) decides later what becomes memory.
+The Kimi connector installs no turn hook, so Signet does not record replies as they happen. The hooks never write memories; [Dreaming](/pipeline/) decides later what becomes memory.
 
 ## Requirements
 
@@ -80,9 +80,9 @@ The hook commands carry no daemon URL or credential. `signet hook` uses the targ
 |---|---|---|
 | `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Fails before the request today ([#2350](https://github.com/Signet-AI/signetai/issues/2350)). |
 | `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Fails before the request today ([#2350](https://github.com/Signet-AI/signetai/issues/2350)). |
-| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Ends the session and queues transcript capture from what the payload provides. |
+| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Ends the session. On a local daemon it returns `"queued": false` and captures no transcript file (BUGREF-LOCALEND). |
 
-`SessionEnd` is Kimi's final boundary, and Kimi has no turn boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries). Kimi has no notification hooks beyond session start and prompt submit, and no idle wake; see [Harness capabilities](/hooks/#harness-capabilities).
+Signet declares `SessionEnd` as Kimi's final boundary and declares no turn boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries). The connector installs no notification hooks beyond session start and prompt submit, and no idle wake; see [Harness capabilities](/hooks/#harness-capabilities).
 
 ## Configuration
 

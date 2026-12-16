@@ -80,4 +80,4 @@ Disconnect removes `mcpServers.signet` from `settings.json`, and the `mcpServers
 
 **Connect fails with "No valid Signet identity found".** The workspace is in managed identity mode and is missing required identity files. Run `signet setup`, or connect with `--path` pointing at your workspace.
 
-**Gemini CLI uses old identity text.** `GEMINI.md` is written only at connect. Run `signet connect gemini` again.
+**Gemini CLI uses old identity text.** The daemon does not rewrite `GEMINI.md` when identity files change. Run `signet connect gemini` again, or `signet sync` when `gemini` is listed under `harnesses` in `agent.yaml`.

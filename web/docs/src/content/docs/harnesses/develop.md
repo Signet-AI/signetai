@@ -52,7 +52,7 @@ A session can have only one active runtime path. If a plugin and hook commands b
    runConnectorInstaller("example", ExampleConnector);
    ```
 
-   `runConnectorInstaller` accepts `install`, `uninstall`, and `status` with `--url`, `--api-key-stdin`, `--agent-id`, and `--path`. It rejects `--api-key` and `--token`. With `--url` or `--api-key-stdin`, or when `SIGNET_DAEMON_URL` is set, it runs `signet connect <id>` instead of installing directly.
+   `runConnectorInstaller` accepts `install`, `uninstall`, and `status` with `--url`, `--api-key-stdin`, `--agent-id`, and `--path`. It rejects `--api-key` and `--token`. For `install` with `--url` or `--api-key-stdin`, or when `SIGNET_DAEMON_URL` is set, it runs `signet connect <id>` instead of installing directly. `uninstall` and `status` always run in place.
 
 ## Write install and uninstall
 
@@ -61,7 +61,7 @@ Use the `@signet/connector-base` helpers instead of writing config files by hand
 - `atomicWriteJson()` and `atomicWriteText()` write through a temporary file and rename. `writeConfigText()` writes in place.
 - `resolveSignetCliCommand()` finds the `signet` launcher for hook commands. `readMcpLauncher()` and `cliFromMcp()` keep a launcher the user already registered.
 - `this.stripLegacySignetBlock(basePath)` removes an old Signet block from the workspace `AGENTS.md`. Call it at the start of `install()`.
-- `this.symlinkSkills(source, target)` links the workspace `skills/` directory into the harness.
+- `this.symlinkSkills(source, target)` links each child directory of `source` into `target`. Pass the skills directories themselves, for example `this.symlinkSkills(join(basePath, "skills"), join(harnessHome, "skills"))`.
 - For an identity file, combine `this.generateHeader(sourcePath)`, the workspace `AGENTS.md` passed through `this.stripSignetBlock()`, and `this.composeIdentityExtras(basePath)`. In `uninstall()`, delete the file only if `isSignetGeneratedFile()` returns `true` for its content.
 
 `signet disconnect <id>` calls `uninstall()`, then checks that every path in `filesRemoved` no longer exists and that `isInstalled()` returns `false`. If either check fails, it stops and keeps the connector registered. List a file in `filesRemoved` only if you deleted it. Put files you edited in `configsPatched`.

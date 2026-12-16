@@ -3,13 +3,13 @@ title: "Muse Code"
 description: "Connect Signet to Muse Code with hooks and an MCP server in Muse's settings.json."
 ---
 
-The Muse Code connector adds Signet hooks and an MCP server to Muse's `settings.json`. Each Muse session then gets Signet identity and memory context at session start and recall on each prompt. The hooks record each prompt and, at the end of each turn, the turn's final reply. MCP tools let the agent search and save memory when it decides to.
+The Muse Code connector adds Signet hooks and an MCP server to Muse's `settings.json`. The hooks print Signet identity and memory context at session start and recall on each prompt. They record each prompt and, at the end of each turn, the turn's final reply. MCP tools let the agent search and save memory when it decides to.
 
 The hooks capture transcripts and send events. They do not write memories. [Dreaming](/pipeline/) reads captured transcripts later and decides what becomes memory. The connector installs no compaction hook, no notification hooks beyond session start and prompt submit, and no idle wake.
 
 ## Requirements
 
-- Muse Code on macOS or Linux. On Windows, connect refuses because Muse runs hooks through PowerShell.
+- Muse Code on macOS or Linux. Connect refuses on Windows.
 - The Signet daemon is running. `signet connect` asks the daemon who you are before it changes any file.
 - `SIGNET_AGENT_ID` is unset or `default` when you connect. Muse hooks cannot carry another agent yet, so connect refuses.
 - The hooks can run a Signet launcher. See [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
@@ -26,7 +26,7 @@ signet connect muse-code
 
 The connector edits `$XDG_CONFIG_HOME/muse/settings.json` when `XDG_CONFIG_HOME` is an absolute path, and `~/.config/muse/settings.json` otherwise. It adds Signet hook groups under `hooks` and a `signet` entry under `mcp_servers`. Other settings, hooks, and MCP servers are kept. Each install replaces only the Signet entries.
 
-If the file does not exist, the connector creates it with `"schema_version": 1`, in a directory with mode `0700` and with file mode `0600`. An existing file keeps its mode. If `settings.json` is a symlink, its target is updated.
+If the file does not exist, the connector creates it with `"schema_version": 1` and file mode `0600`. A directory it has to create gets mode `0700`; an existing directory keeps its mode, and an existing file keeps its mode. If `settings.json` is a symlink, its target is updated.
 
 The connector refuses to change an existing file, and says why, when:
 
@@ -81,17 +81,17 @@ The hook commands carry no credential. `signet hook` uses the key stored for Mus
 
 ### Skills
 
-The connector does not link skills. If your workspace is not `~/.agents`, connect warns that Muse looks for skills in `~/.agents/skills` and will not see the workspace's skills.
+The connector does not link skills.
 
 ## What happens during a session
 
 | Muse event | Signet route | Effect |
 |---|---|---|
-| `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Prints identity and memory context as `hookSpecificOutput.additionalContext` JSON. If the daemon is offline or times out, the context is the workspace identity files. |
+| `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Prints identity and memory context as `hookSpecificOutput.additionalContext` JSON. With a local daemon that is offline or times out, the context is the workspace identity files. |
 | `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the prompt and prints recalled memory and the current time as `additionalContext` JSON. |
-| `Stop` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Records the turn's final reply from `last_assistant_message` when the payload names no transcript file, and queues transcript capture for the session. |
+| `Stop` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Records the turn's final reply from `last_assistant_message` when the payload names no transcript file. On a local daemon it does not queue transcript capture. |
 
-The connector uses `Stop`, not `SessionEnd`, as the point where Signet captures the session. `Stop` is a turn boundary for Muse Code, and Muse has no verified final event; sessions close through Signet's own final reasons or the stale-session sweep. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
+The connector hooks `Stop`, not `SessionEnd`. Signet declares `Stop` as a turn boundary for Muse Code and declares no final event; sessions close through Signet's own final reasons or the stale-session sweep. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
 Signet records the prompt and the final reply of each turn. It does not record assistant text or tool calls in the middle of a turn.
 
@@ -104,8 +104,7 @@ To use a daemon on another machine, see [Remote harness connectors](/remote-conn
 ## Check that it works
 
 1. Open `~/.config/muse/settings.json` and find the three `-H muse-code` hook commands and `mcp_servers.signet`.
-2. Start a new Muse session. It should open with Signet context. If the context is only the workspace identity files, the daemon was offline or slow.
-3. Run `signet connector doctor`. It reports connector credentials, key files, and session uploads still waiting.
+2. Run `signet connector doctor`. It reports connector credentials, key files, and session uploads still waiting.
 
 ## Disconnect
 
