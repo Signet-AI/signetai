@@ -13,8 +13,6 @@ The Signet connector for Pi installs one extension file into Pi's extensions dir
 
 The connector registers no MCP server for Pi, and it does not write `AGENTS.md` or other identity files into Pi. The extension sends transcripts and hook events to the daemon. Memories come from Dreaming, or from an explicit `/remember` or `signet_remember` call.
 
-The extension works with current Pi (`@earendil-works/pi-coding-agent`) and with the older pi-mono package (`@mariozechner/pi-coding-agent`).
-
 ## Requirements
 
 - Pi installed.
@@ -39,7 +37,7 @@ The connector writes two files:
 
 The agent directory is, in order: `PI_CODING_AGENT_DIR`, the directory recorded in `pi.json`, then `~/.pi/agent`. If a managed `signet-pi.js` is left in another of those directories, connect removes it.
 
-The extension file is written with mode `0600`, and a broader mode is reset on every write. It holds no API key. When your workspace is not `~/.agents`, the file records the workspace path as a default `SIGNET_PATH`; a `SIGNET_PATH` set in Pi's environment wins.
+The extension file is written with mode `0600`, and a broader mode is reset on every write. It holds no API key. When your workspace is not `~/.agents` and its directory exists, the file records the workspace path as a default `SIGNET_PATH`; a `SIGNET_PATH` set in Pi's environment wins.
 
 Other Pi extensions are left alone. If a `signet-pi.js` that Signet did not write already exists at the target path, connect stops with `Refusing to overwrite unmanaged pi extension`.
 
@@ -58,7 +56,7 @@ Start a new Pi process after connecting so it loads the extension.
 | `session_before_compact` | Removes Signet's hidden messages from the text Pi summarizes, then reports the compaction. | [`pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) |
 | `session_compact` | Sends the compaction summary and requests fresh session context. | [`compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete), `session-start` |
 | `session_before_switch`, `session_before_fork` | Ends the previous session with its transcript. | [`session-end`](/api/sessions-hooks/#post-apihookssession-end) |
-| `session_switch`, `session_fork` | Starts the new session. pi-mono does not send these events, so the new session starts at its next `session_start` or prompt. | `session-start` |
+| `session_switch`, `session_fork` | Starts the new session. | `session-start` |
 | `session_shutdown` | Ends the current session with its transcript. | `session-end` |
 
 How these events count as turn and final boundaries is in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).

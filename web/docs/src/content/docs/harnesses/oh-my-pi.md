@@ -3,12 +3,12 @@ title: "Oh My Pi"
 description: "Install the Signet extension for Oh My Pi to get session context, prompt recall, and transcript capture."
 ---
 
-The Signet connector for Oh My Pi installs one extension file into Oh My Pi's extensions directory. The extension gives Oh My Pi:
+The Signet connector for Oh My Pi installs one extension file into Oh My Pi's extensions directory. The extension:
 
-- Signet context at session start and recall on each prompt, added as a hidden message the model sees.
-- Unread agent messages, added to the same hidden message when you send a prompt.
-- Transcript capture when a session ends, switches, or branches.
-- Compaction guidance from Signet when Oh My Pi compacts a session.
+- Requests Signet context at session start and recall on each prompt, and returns them as a hidden message.
+- Adds unread agent messages to the same hidden message when you send a prompt.
+- Sends the transcript when a session ends, switches, or branches.
+- Returns Signet's compaction guidance when Oh My Pi compacts a session.
 
 It adds no commands, no tools, and no direct-message wake. The connector registers no MCP server for Oh My Pi, and it does not write `AGENTS.md` or other identity files into Oh My Pi. The extension sends transcripts and hook events to the daemon; memories come from Dreaming.
 
@@ -40,17 +40,17 @@ The agent directory is, in order: `PI_CODING_AGENT_DIR`, the directory recorded 
 
 If your workspace `AGENTS.md` still has a Signet block from an older version, connect removes that block and keeps the rest of the file.
 
-The extension file is written with mode `0600`, and a broader mode is reset on every write. It holds no API key. When your workspace is not `~/.agents`, the file records the workspace path as a default `SIGNET_PATH`; a `SIGNET_PATH` set in Oh My Pi's environment wins.
+The extension file is written with mode `0600`, and a broader mode is reset on every write. It holds no API key. When your workspace is not `~/.agents` and its directory exists, the file records the workspace path as a default `SIGNET_PATH`; a `SIGNET_PATH` set in Oh My Pi's environment wins.
 
 Other extensions are left alone. If a `signet-oh-my-pi.js` that Signet did not write already exists at the target path, connect stops with `Refusing to overwrite unmanaged Oh My Pi extension`.
 
 The connector is also published on npm as `@signetai/connector-oh-my-pi`. `npx -y @signetai/connector-oh-my-pi install` installs the extension without `signet connect`. With `--url`, it runs `signet connect oh-my-pi` instead, so the Signet CLI must be installed.
 
-Start a new Oh My Pi process after connecting so it loads the extension.
+Start a new Oh My Pi process after connecting.
 
 ## What happens during a session
 
-| Oh My Pi event | Extension action | Daemon route |
+| Event the extension handles | Extension action | Daemon route |
 |---|---|---|
 | `session_start` | Requests session context. | [`session-start`](/api/sessions-hooks/#post-apihookssession-start) |
 | `input` | Starts the prompt-submit request without delaying input. | [`user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) |
