@@ -95,7 +95,7 @@ For both sync routes:
 
 A sync that finds files currently fails with `connector_agent_required` for a connector created through `POST /api/connectors`, even when `agentId` names an existing agent ([#2462](https://github.com/Signet-AI/signetai/issues/2462)).
 
-A relative `rootPath` is scanned from the daemon's working directory, but `documentCount` and cascade deletion compare the unresolved value with absolute document paths, so they miss those documents. Sync treats a `rootPath` that is not a string as not set, but the health and cascade delete routes return HTTP 500 for a non-string value such as a number ([#2497](https://github.com/Signet-AI/signetai/issues/2497)). Other settings with the wrong type, and a `maxFileSize` that is not a positive number, fall back to their defaults. A `patterns` or `ignorePatterns` value that is not an array of strings is replaced with the default, not merged with it.
+A relative `rootPath` is scanned from the daemon's working directory, but `documentCount` and cascade deletion compare the unresolved value with absolute document paths, so they miss those documents. Sync treats a `rootPath` that is not a string as not set, but the health and cascade delete routes return HTTP 500 for a non-empty non-string value such as a number ([#2497](https://github.com/Signet-AI/signetai/issues/2497)). Other settings with the wrong type, and a `maxFileSize` that is not a positive number, fall back to their defaults. A `patterns` or `ignorePatterns` value that is not an array of strings is replaced with the default, not merged with it.
 
 ```bash
 curl -s -X POST http://127.0.0.1:3850/api/connectors \
