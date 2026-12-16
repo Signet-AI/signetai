@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import { createDbOwnerClient } from "../db/owner/client";
-import { closeDbAccessor, getDbAccessor, initDbAccessor, prepareTypedStatement } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, prepareTypedStatement } from "../db/owner/accessor";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../transcripts/store/lifecycle";
 import { upsertSessionTranscriptAsync } from "../transcripts/store/session-transcripts";
 import { WriteProject } from "../memory/write-project";
@@ -20,7 +21,7 @@ beforeAll(async () => {
 		"embedding:\n  provider: none\nsearch:\n  rehearsal_enabled: false\nmemory:\n  pipelineV2:\n    enabled: true\n",
 	);
 	process.env.SIGNET_PATH = root;
-	initDbAccessor(join(root, "memory", "memories.db"));
+	await initTestDbAccessor(join(root, "memory", "memories.db"));
 	app = (await import("../daemon")).app;
 });
 

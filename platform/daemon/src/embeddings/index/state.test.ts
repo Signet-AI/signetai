@@ -1,9 +1,10 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb, migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const embeddingIndexGenerations = migrationAt(91);
 import { describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { up as embeddingIndexGenerations } from "../../../../core/src/migrations/091-embedding-index-generations";
+
 import {
 	beginEmbeddingIndexBuild,
 	ensureEmbeddingIndexState,
@@ -30,7 +31,7 @@ describe("embedding index state", () => {
 		const onnx: EmbeddingConfig = { ...config, runtime: "onnxruntime", onnxRuntimePath: "/opt/active-ort" };
 		const wasm: EmbeddingConfig = { ...config, runtime: "wasm" };
 		try {
-			const first = new Database(dbPath);
+			const first = createMigrationDb(dbPath);
 			try {
 				embeddingIndexGenerations(first as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 				first.exec("CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY)");
@@ -39,7 +40,7 @@ describe("embedding index state", () => {
 			} finally {
 				first.close();
 			}
-			const reopened = new Database(dbPath);
+			const reopened = createMigrationDb(dbPath);
 			try {
 				const db = reopened as unknown as WriteDb;
 				expect(resolveActiveEmbeddingConfig(db, wasm)).toMatchObject({
@@ -62,7 +63,7 @@ describe("embedding index state", () => {
 	});
 
 	it("seeds one legacy raw active profile and preserves it on later starts", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		const db = raw as unknown as WriteDb;
 
@@ -87,7 +88,7 @@ describe("embedding index state", () => {
 	});
 
 	it("builds Qwen in staging without changing the legacy active profile", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(
 			`CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT)`,
@@ -113,7 +114,7 @@ describe("embedding index state", () => {
 		const dir = mkdtempSync(join(tmpdir(), "embedding-index-state-restart-"));
 		const dbPath = join(dir, "memory.db");
 		try {
-			const first = new Database(dbPath);
+			const first = createMigrationDb(dbPath);
 			embeddingIndexGenerations(first as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 			first.exec(
 				"CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER)",
@@ -135,7 +136,7 @@ describe("embedding index state", () => {
 			});
 			first.close();
 
-			const reopened = new Database(dbPath);
+			const reopened = createMigrationDb(dbPath);
 			const reopenedDb = reopened as unknown as WriteDb;
 			const persisted = readEmbeddingIndexState(reopenedDb);
 			expect(persisted?.state).toBe("failed");
@@ -159,7 +160,7 @@ describe("embedding index state", () => {
 			).toBe("failed");
 			reopened.close();
 
-			const afterDeadline = new Database(dbPath);
+			const afterDeadline = createMigrationDb(dbPath);
 			const resumed = beginEmbeddingIndexBuild(
 				afterDeadline as unknown as WriteDb,
 				{ ...config, provider: "ollama", model: "qwen3-embedding:0.6b", dimensions: 1024 },
@@ -173,7 +174,7 @@ describe("embedding index state", () => {
 	});
 
 	it("stages unknown model changes with identity formatting instead of silently skipping them", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(
 			`CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT)`,
@@ -187,7 +188,7 @@ describe("embedding index state", () => {
 	});
 
 	it("abandons an in-flight build when the config flips back to the active generation (#1160)", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(
 			"CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT)",
@@ -213,7 +214,7 @@ describe("embedding index state", () => {
 	});
 
 	it("rejects writes that captured a superseded active generation", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(
 			`CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT)`,
@@ -231,7 +232,7 @@ describe("embedding index state", () => {
 	});
 
 	it("rejects the old active generation while the swapped projection rebuilds", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(
 			"CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER, source_type TEXT, source_id TEXT, chunk_text TEXT, created_at TEXT, agent_id TEXT)",
@@ -248,7 +249,7 @@ describe("embedding index state", () => {
 	});
 
 	it("alternates the inactive projection slot across promotions", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(
 			"CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY, content_hash TEXT UNIQUE, vector BLOB, dimensions INTEGER)",
@@ -267,7 +268,7 @@ describe("embedding index state", () => {
 		expect(second.staging?.projectionSlot).toBe("active");
 	});
 	it("normalizes malformed config before it becomes durable state", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		const db = raw as unknown as WriteDb;
 		const malformed = { ...config, provider: "not-a-provider", dimensions: 0 } as unknown as EmbeddingConfig;
@@ -278,10 +279,10 @@ describe("embedding index state", () => {
 	});
 
 	it("surfaces durable migration phase, counts, cursor, and endpoint", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(
-			`CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);
+			`DROP TABLE IF EXISTS embeddings; DROP TABLE IF EXISTS embeddings_staging; CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);
 			 ALTER TABLE embedding_index_state ADD COLUMN migration_phase TEXT;
 			 ALTER TABLE embedding_index_state ADD COLUMN progress_staged INTEGER NOT NULL DEFAULT 0;
 			 ALTER TABLE embedding_index_state ADD COLUMN progress_total INTEGER NOT NULL DEFAULT 0;
@@ -325,9 +326,11 @@ describe("embedding index state", () => {
 	});
 
 	it("keeps an endpoint-only change ready and normalizes the legacy fingerprint", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
-		raw.exec("CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);");
+		raw.exec(
+			"DROP TABLE IF EXISTS embeddings; DROP TABLE IF EXISTS embeddings_staging; CREATE TABLE embeddings (id TEXT PRIMARY KEY); CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);",
+		);
 		const db = raw as unknown as WriteDb;
 		const oldConfig: EmbeddingConfig = {
 			provider: "ollama",
@@ -369,13 +372,18 @@ describe("embedding index state", () => {
 	});
 
 	it("recovers an endpoint-only mid-promotion build without deleting active recall", () => {
-		const raw = new Database(":memory:");
+		const raw = createMigrationDb(":memory:");
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
 		raw.exec(`
+			DROP TABLE IF EXISTS memories;
 			CREATE TABLE memories (id TEXT PRIMARY KEY, embedding_model TEXT);
+			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (id TEXT PRIMARY KEY);
+			DROP TABLE IF EXISTS embeddings_staging;
 			CREATE TABLE embeddings_staging (id TEXT PRIMARY KEY);
+			DROP TABLE IF EXISTS vec_embeddings;
 			CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY);
+			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY);
 		`);
 		const db = raw as unknown as WriteDb;

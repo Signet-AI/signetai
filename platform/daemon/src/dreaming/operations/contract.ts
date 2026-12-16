@@ -4,7 +4,7 @@ import {
 	DEPENDENCY_TYPES,
 	ENTITY_TYPES,
 	ONTOLOGY_PROPOSAL_OPERATIONS,
-} from "@signet/core";
+} from "@signet/core/types";
 import { z } from "zod";
 
 const text = z.string().min(1);

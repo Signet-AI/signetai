@@ -1,10 +1,11 @@
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { resolveReadScope } from "../scope/read-scope";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { type ReadScope, compartmentFor } from "@signet/core";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorAsync } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, initDbAccessorAsync } from "../../db/owner/accessor";
 import type { DbOwnerJobHandle, DbOwnerRequest, DbOwnerSubmitOptions } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
 import { matchPromptEntities, promptPhraseSpan } from "./prompt-entity-context";
@@ -69,6 +70,8 @@ describe("matchPromptEntities", () => {
 		writeFileSync(join(dir, "agent.yaml"), "memory:\n  pipelineV2:\n    enabled: false\n");
 		process.env.SIGNET_PATH = dir;
 		await initDbAccessorAsync(DB_PATH(), { agentsDir: dir });
+		await closeDbAccessor();
+		copyFileSync(DB_PATH(), join(dir, "template.db"));
 	});
 
 	beforeEach(async () => {
@@ -76,7 +79,8 @@ describe("matchPromptEntities", () => {
 		for (const file of readdirSync(join(dir, "memory"))) {
 			if (file.startsWith("memories.db")) rmSync(join(dir, "memory", file), { force: true });
 		}
-		initDbAccessor(DB_PATH(), { agentsDir: dir });
+		copyFileSync(join(dir, "template.db"), DB_PATH());
+		await initDbAccessor(DB_PATH(), { agentsDir: dir });
 		seedEntities();
 	});
 
@@ -353,10 +357,13 @@ describe("matchPromptEntities", () => {
 				`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
 				 VALUES (?, ?, ?, 'project', 'default', 1, ?, ?)`,
 			);
-			for (let index = 0; index < 7_000; index += 1) {
-				const name = `Filler Project Number ${index} With A Deliberately Long Descriptive Name`;
-				insert.run(`ent-filler-${index}`, name, name.toLowerCase(), now, now);
-			}
+			db.prepare(
+				`WITH RECURSIVE filler(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM filler WHERE n<6999)
+				INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,mentions,created_at,updated_at)
+				SELECT 'ent-filler-'||n,'Filler Project Number '||n||' With A Deliberately Long Descriptive Name',
+				lower('Filler Project Number '||n||' With A Deliberately Long Descriptive Name'),'project','default',1,?,?
+				FROM filler ORDER BY n`,
+			).run(now, now);
 			insert.run("ent-zephyr", "Zephyrline", "zephyrline", now, now);
 		});
 		linkMentions("ent-zephyr", "default", 1);
@@ -639,20 +646,20 @@ describe("matchPromptEntities", () => {
 	describe("promptPhraseSpan matches precomputed prompt terms", () => {
 		const promptTerms = ["tell", "me", "about", "nicholai", "and", "the", "signet", "project"];
 
-		it("locates an exact entity phrase", () => {
+		it("locates an exact entity phrase", async () => {
 			expect(promptPhraseSpan(promptTerms, "Nicholai")).toEqual({ start: 3, end: 4 });
 			expect(promptPhraseSpan(promptTerms, "Signet")).toEqual({ start: 6, end: 7 });
 		});
 
-		it("normalizes possessive forms before matching", () => {
+		it("normalizes possessive forms before matching", async () => {
 			expect(promptPhraseSpan(promptTerms, "Nicholai's")).toEqual({ start: 3, end: 4 });
 		});
 
-		it("matches a pluralized prompt term for a singular phrase", () => {
+		it("matches a pluralized prompt term for a singular phrase", async () => {
 			expect(promptPhraseSpan(["i", "love", "signets"], "signet")).toEqual({ start: 2, end: 3 });
 		});
 
-		it("rejects absent, too-short, and over-long phrases", () => {
+		it("rejects absent, too-short, and over-long phrases", async () => {
 			expect(promptPhraseSpan(promptTerms, "zebra")).toBeNull();
 			expect(promptPhraseSpan(promptTerms, "ok")).toBeNull();
 			expect(promptPhraseSpan(promptTerms, "nicholai and the signet project plus extra")).toBeNull();

@@ -1,10 +1,12 @@
 import { expect, test, spyOn } from "bun:test";
-import { findSqliteVecExtension, repairVectorAdmissionStepInTx, syncEmbeddingCompartment } from "@signet/core";
+import { repairVectorAdmissionStepInTx, syncEmbeddingCompartment } from "@signet/core";
+import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient } from "../../db/owner/client";
+import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { executeClassificationJob, type ClassificationRequest } from "./classifications";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
 import { executeClassification } from "./owner";
@@ -40,7 +42,6 @@ test("one classification preparation turn shares a single elapsed budget across 
 	const db = currentClassificationFixture();
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
-	db.loadExtension(extension);
 	db.exec(
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
@@ -262,7 +263,8 @@ test("a polling reader never observes unlabelled classified content between owne
 	let completed = false;
 	let samples = 0;
 	try {
-		await owner.start();
+		await owner.initialize(directory);
+		await repairVectorAdmissionThroughOwner(owner);
 		const job = executeClassificationJob(value.jobId, request).finally(() => {
 			completed = true;
 		});
@@ -308,13 +310,18 @@ test("agent-level label removal moves rows per owner turn as fast as applying it
 			});
 			if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
 				throw new Error("missing job");
-			let turns = 0;
-			while (db.prepare("SELECT status FROM org_jobs WHERE id=?").get(queued.jobId)?.status !== "complete") {
-				executeClassification(db, { op: "execute", jobId: queued.jobId });
-				turns++;
-				if (turns > 400) break;
+			const clock = spyOn(performance, "now").mockReturnValue(0);
+			try {
+				let turns = 0;
+				while (db.prepare("SELECT status FROM org_jobs WHERE id=?").get(queued.jobId)?.status !== "complete") {
+					executeClassification(db, { op: "execute", jobId: queued.jobId });
+					turns++;
+					if (turns > 400) break;
+				}
+				return turns;
+			} finally {
+				clock.mockRestore();
 			}
-			return turns;
 		};
 		const labeled = () =>
 			db

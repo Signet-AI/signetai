@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ import {
 	upsertAgentPresence,
 } from "../../agents/cross-agent/messages";
 import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
-import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor } from "../../db/owner/accessor";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 const suiteDir = mkdtempSync(join(tmpdir(), "signet-context-routes-suite-"));
@@ -23,9 +24,9 @@ const { authConfig } = await import("./state");
 let dir = "";
 let app: Hono;
 
-beforeEach(() => {
+beforeEach(async () => {
 	dir = mkdtempSync(join(suiteDir, "case-"));
-	initDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
+	await initTestDbAccessor(join(dir, "memory.db"), { agentsDir: dir });
 	app = new Hono();
 	app.use("*", async (c, next) => {
 		const claims = c.get("auth")?.claims;

@@ -118,6 +118,8 @@ The migration owner sends sequenced progress after completed database operations
 
 The pre-migration backup uses the same progress supervision: it reports copied bytes only after each chunk and resume cursor are durable. During `Pre-migration backup`, `completedOperations` is the copied-byte offset. Slow but advancing copies can exceed the ordinary initialization budget; a copy or flush that makes no progress for 30 seconds still fails closed. Offline callers without a supervisor retain their absolute backup deadlines.
 
+Core binding migration callbacks also report `maxQueryRows`, the largest materialized query result observed within the current migration. It resets for each version and excludes streaming reads; it measures peak result rows, not total migrated rows, bytes, or a completion percentage. No SQL or corpus values are included.
+
 Migration transactions remain atomic. Restart skips committed migration versions; an interrupted version rolls back and repeats. Backup-copy checkpoints retain their existing resume behavior. The aggregate repair markers are not row-level resume cursors.
 
 ## Session transcript writes

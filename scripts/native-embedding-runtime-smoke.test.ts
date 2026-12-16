@@ -1,11 +1,13 @@
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../platform/core/binding/test/migrations/fixture.ts";
+import { resolveWorkspaceLayout } from "../platform/core/src/workspace-layout";
+
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type Server, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { MIGRATIONS } from "../platform/core/src/migrations";
+import { MIGRATIONS } from "../platform/core/binding/test/migrations/fixture.ts";
 
 const root = join(import.meta.dir, "..");
 const enabled = process.env.SIGNET_NATIVE_EMBEDDING_SMOKE === "1";
@@ -100,6 +102,7 @@ async function waitForJsonEvent(
 }
 
 function initializeWorkspace(binary: string, workspace: string): void {
+	mkdirSync(workspace, { recursive: true });
 	const result = spawnSync(
 		binary,
 		[
@@ -187,11 +190,29 @@ async function startOAuthLoginSse(origin: string, providerId: string): Promise<s
 	if (!response.body) throw new Error(`OAuth login ${providerId}: response has no body`);
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder();
+	const terminalEvent = providerId === "anthropic" ? /event: (auth|error|done)\b/ : /event: (auth|select|error|done)\b/;
 	let text = "";
-	while (!/event: (auth|select|error|done)\b/.test(text)) {
+	let selectedBrowser = false;
+	while (!terminalEvent.test(text)) {
 		const next = await reader.read();
 		if (next.done) break;
 		text += decoder.decode(next.value, { stream: true });
+		if (providerId !== "anthropic" || selectedBrowser) continue;
+		const selection = /event: select\ndata: ([^\n]+)\n\n/.exec(text)?.[1];
+		if (selection === undefined) continue;
+		const event: unknown = JSON.parse(selection);
+		const responseId = typeof event === "object" && event !== null ? Reflect.get(event, "responseId") : undefined;
+		const sessionId = response.headers.get("X-Signet-OAuth-Session-Id");
+		if (typeof responseId !== "string" || sessionId === null)
+			throw new Error("OAuth selection has no session or response ID");
+		const completed = await fetch(`${origin}/api/inference/oauth/complete`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ sessionId, responseId, value: "browser" }),
+			signal: AbortSignal.timeout(5_000),
+		});
+		if (!completed.ok) throw new Error(`OAuth browser selection failed: ${completed.status}`);
+		selectedBrowser = true;
 	}
 	controller.abort();
 	return text;
@@ -370,7 +391,7 @@ describe("compiled native embedding runtime", () => {
 			}
 			const directory = tempDir();
 			const dbPath = join(directory, "memory.db");
-			const database = new Database(dbPath);
+			const database = createMigrationDb(dbPath);
 			database.close();
 			const child = spawn(binary, [], {
 				env: { ...process.env, SIGNET_DB_OWNER_DB_PATH: dbPath, SIGNET_TELEMETRY_OPTOUT: "1" },
@@ -385,6 +406,27 @@ describe("compiled native embedding runtime", () => {
 			child.stderr.resume();
 
 			await waitForJsonEvent(outputText, (event) => event.type === "ready");
+			const initializedAt = Date.now();
+			child.stdin.write(
+				`${JSON.stringify({
+					type: "submit",
+					job: {
+						id: "native-db-owner-initialize",
+						operation: "db.initialize",
+						lane: "maintenance",
+						enqueuedAt: initializedAt,
+						deadlineAt: initializedAt + DB_OWNER_SMOKE_TIMEOUT_MS,
+						estimatedWorkUnits: 10_000,
+						cancellation: "pending",
+						request: { kind: "initialize", agentsDir: directory },
+					},
+				})}\n`,
+			);
+			const initialized = await waitForJsonEvent(
+				outputText,
+				(event) => event.type === "result" && event.jobId === "native-db-owner-initialize",
+			);
+			expect(initialized).toMatchObject({ outcome: "completed", result: { initialized: true } });
 			const now = Date.now();
 			child.stdin.write(
 				`${JSON.stringify({
@@ -432,7 +474,7 @@ describe("compiled native embedding runtime", () => {
 			}
 			const directory = tempDir();
 			const dbPath = join(directory, "memory.db");
-			const database = new Database(dbPath);
+			const database = createMigrationDb(dbPath);
 			database.close();
 			const child = spawn(binary, [], {
 				env: {
@@ -474,7 +516,7 @@ describe("compiled native embedding runtime", () => {
 			const home = tempDir();
 			const workspace = join(home, ".agents");
 			const hermesHome = join(home, ".hermes");
-			mkdirSync(workspace, { recursive: true });
+			initializeWorkspace(binary, workspace);
 			mkdirSync(hermesHome, { recursive: true });
 			writeFileSync(
 				join(workspace, "agent.yaml"),
@@ -513,7 +555,7 @@ describe("compiled native embedding runtime", () => {
 				expect(dashboardHtml.toLowerCase()).toContain("<!doctype html>");
 				expect(dashboardHtml).toContain("/assets/");
 
-				const db = new Database(join(workspace, "memory", "memories.db"), { readonly: true });
+				const db = createMigrationDb(resolveWorkspaceLayout(workspace).database, { readonly: true });
 				const applied = db.query("SELECT version FROM schema_migrations ORDER BY version").all() as Array<{
 					version: number;
 				}>;
@@ -589,7 +631,7 @@ describe("compiled native embedding runtime", () => {
 				expect(remember.embedded).toBe(true);
 				expect(typeof remember.id).toBe("string");
 
-				const db = new Database(join(workspace, "memory", "memories.db"), { readonly: true });
+				const db = createMigrationDb(resolveWorkspaceLayout(workspace).database, { readonly: true });
 				const row = db
 					.query("SELECT dimensions, vector FROM embeddings WHERE source_type = 'memory' AND source_id = ?")
 					.get(String(remember.id)) as { dimensions?: unknown; vector?: unknown } | null;
@@ -685,7 +727,7 @@ describe("compiled native OAuth sign-in", () => {
 			}
 			const home = tempDir();
 			const workspace = join(home, ".agents");
-			mkdirSync(workspace, { recursive: true });
+			initializeWorkspace(binary, workspace);
 			writeFileSync(
 				join(workspace, "agent.yaml"),
 				"version: 1\nschema: signet/v1\nagent:\n  name: Native OAuth Smoke\nmemory:\n  database: memory/memories.db\n  pipelineV2:\n    enabled: false\nembedding:\n  provider: none\n",

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { hashSessionKey, markSessionEndTelemetry } from "./end-state";
 import {
 	type SessionEvictionHandler,
@@ -44,12 +45,12 @@ afterEach(async () => {
 	}
 });
 
-function createTestTelemetry(): TelemetryCollector {
+async function createTestTelemetry(): Promise<TelemetryCollector> {
 	const dir = mkdtempSync(join(tmpdir(), "signet-session-tracker-telemetry-"));
 	telemetryDirs.push(dir);
 	mkdirSync(join(dir, "memory"), { recursive: true });
 	const dbPath = join(dir, "memory", "memories.db");
-	initDbAccessor(dbPath, { agentsDir: dir });
+	await initTestDbAccessor(dbPath, { agentsDir: dir });
 	return createTelemetryCollector(getDbAccessor(), TEST_TELEMETRY_CONFIG, "0.0.0-test", { dbPath });
 }
 
@@ -361,7 +362,7 @@ describe("TTL eviction lifecycle handler (#902)", () => {
 
 	describe("session.end telemetry on TTL eviction (#1212)", () => {
 		it("emits session.end once per session lifetime when a claim TTL-evicts", async () => {
-			const collector = createTestTelemetry();
+			const collector = await createTestTelemetry();
 			setActiveTelemetry(collector);
 			try {
 				claimSession("sess-evict", "legacy", "default", "claude-code");
@@ -385,7 +386,7 @@ describe("TTL eviction lifecycle handler (#902)", () => {
 		});
 
 		it("emits session.end for claims without a harness as harness null", async () => {
-			const collector = createTestTelemetry();
+			const collector = await createTestTelemetry();
 			setActiveTelemetry(collector);
 			try {
 				claimSession("sess-evict-noharness", "plugin");
@@ -402,7 +403,7 @@ describe("TTL eviction lifecycle handler (#902)", () => {
 		});
 
 		it("refreshes the harness on a same-path reclaim before TTL eviction", async () => {
-			const collector = createTestTelemetry();
+			const collector = await createTestTelemetry();
 			setActiveTelemetry(collector);
 			try {
 				claimSession("sess-evict-harness", "plugin", "default");
@@ -420,7 +421,7 @@ describe("TTL eviction lifecycle handler (#902)", () => {
 		});
 
 		it("does not double-count a lifetime when clear and TTL use different harness values", async () => {
-			const collector = createTestTelemetry();
+			const collector = await createTestTelemetry();
 			setActiveTelemetry(collector);
 			try {
 				markSessionEndTelemetry({
@@ -440,7 +441,7 @@ describe("TTL eviction lifecycle handler (#902)", () => {
 		});
 
 		it("does not double-count a lifetime whose clear used a session:-prefixed key (#1212)", async () => {
-			const collector = createTestTelemetry();
+			const collector = await createTestTelemetry();
 			setActiveTelemetry(collector);
 			try {
 				markSessionEndTelemetry({ agentId: "default", harness: "claude-code", sessionKey: "session:evict-prefixed" });

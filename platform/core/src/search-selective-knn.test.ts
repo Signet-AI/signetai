@@ -1,14 +1,19 @@
-import { Database } from "bun:sqlite";
+import { openConnection } from "@signet/core-binding";
 import { expect, test } from "bun:test";
-import { findSqliteVecExtension } from "./database";
+import { getLoadablePath as findSqliteVecExtension } from "sqlite-vec";
 import { vectorSearchWithMetadata } from "./search";
 
 test("selective indexed KNN remains exact beyond vec0's maximum k without raw vector blobs", () => {
-	const db = new Database(":memory:");
+	const db = openConnection(":memory:", {
+		networkFilesystem: false,
+		repair: true,
+		lock: "file",
+		now: new Date().toISOString(),
+	});
 	try {
 		const extension = findSqliteVecExtension();
 		if (!extension) throw new Error("sqlite-vec required");
-		db.loadExtension(extension);
+		db.prepare("SELECT vec_version()").get();
 		db.exec(
 			"CREATE TABLE memories(id TEXT PRIMARY KEY,agent_id TEXT,compartment_id INTEGER,project TEXT,visibility TEXT,type TEXT,source_type TEXT); CREATE TABLE embeddings(id TEXT PRIMARY KEY,source_id TEXT,agent_id TEXT,compartment_id INTEGER); CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 		);

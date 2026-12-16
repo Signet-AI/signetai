@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
-import { resolveWorkspaceLayout } from "@signet/core";
-import { closeDbAccessor, getDbAccessor, initDbAccessorAsync } from "../../db/owner/accessor";
-import { runTranscriptRecoveryScan, type TranscriptRecoveryScanOptions } from "./transcript-recovery-worker";
+import { runTranscriptRecoveryScanWithStore, type TranscriptRecoveryScanOptions } from "./transcript-recovery-worker";
+import { createRemoteRecoveryStore } from "./store-transport";
 
 interface ChildInput {
 	readonly basePath: string;
@@ -20,14 +19,14 @@ async function main(): Promise<void> {
 	const encoded = process.env.SIGNET_TRANSCRIPT_RECOVERY_INPUT;
 	if (encoded === undefined) throw new Error("Transcript recovery child input is missing");
 	const input = JSON.parse(encoded) as ChildInput;
-	await initDbAccessorAsync(resolveWorkspaceLayout(input.basePath).database, { agentsDir: input.basePath });
+	const remote = createRemoteRecoveryStore(process.stdin, process.stdout);
 	try {
 		const holdFile = process.env.SIGNET_TRANSCRIPT_RECOVERY_TEST_HOLD_FILE;
 		while (holdFile !== undefined && existsSync(holdFile)) await new Promise((resolve) => setTimeout(resolve, 5));
-		const result = await runTranscriptRecoveryScan(getDbAccessor(), input.basePath, input.agentId, input.options);
+		const result = await runTranscriptRecoveryScanWithStore(remote.store, input.options);
 		await writeLine(process.stdout, JSON.stringify({ type: "result", result }));
 	} finally {
-		await closeDbAccessor();
+		remote.close();
 	}
 }
 

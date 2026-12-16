@@ -1,12 +1,13 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addImportedSource, loadSourcesConfig } from "@signet/core";
 import { Hono } from "hono";
 import { localPrincipal } from "../../auth/principal";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { IMPORT_MAX_BATCH_BYTES } from "../../sources/imports/normalizer";
 import { purgeSourceArtifactStructureInTx } from "../../sources/lifecycle/artifact-graph";
 import { registerImportRoutes } from "./import-routes";
@@ -32,7 +33,7 @@ describe("import routes", () => {
 		process.env.SIGNET_PATH = dir;
 		process.env.SIGNET_AGENT_ID = "import-test-agent";
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 	});
 
 	afterEach(async () => {
@@ -228,6 +229,24 @@ describe("import routes", () => {
 		});
 	});
 
+	it("records a path that cannot be resolved as that file's failure and keeps importing", async () => {
+		const good = join(dir, "good.json");
+		writeFileSync(good, '{"good":true}');
+		const loop = join(dir, "looped.json");
+		symlinkSync(loop, loop);
+		const form = new FormData();
+		for (const path of [join(dir, "bad\0path.json"), loop, good]) form.append("paths", path);
+		const response = await app().request(
+			"http://localhost/api/sources/import",
+			{ method: "POST", body: form },
+			{ incoming: { socket: { remoteAddress: "127.0.0.1" } } },
+		);
+		expect(response.status).toBe(207);
+		const body = await response.json();
+		expect(body.imported).toBe(1);
+		expect(body.failed).toBe(2);
+	});
+
 	it("reports duplicates without creating a second source", async () => {
 		const file = new File(["name,email\nAda,ada@example.com\n"], "contacts.csv", { type: "text/csv" });
 		const first = await app().request("/api/sources/import", { method: "POST", body: formWithFile(file) });
@@ -333,7 +352,7 @@ describe("import routes", () => {
 			})}\n`,
 		);
 		await closeDbAccessor();
-		initDbAccessor(join(dir, "memory", "memories.db"));
+		await initTestDbAccessor(join(dir, "memory", "memories.db"));
 
 		const retry = await app().request("/api/sources/import", {
 			method: "POST",

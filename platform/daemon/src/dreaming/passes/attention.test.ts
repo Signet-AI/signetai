@@ -1,9 +1,12 @@
-import { up as upgradeDreamingPartitions } from "../../../../core/src/migrations/179-dreaming-evidence-leases";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { createMigrationDb, migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
+const upgradeDreamingPartitions = migrationAt(179);
+
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
-import { Database } from "bun:sqlite";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import {
@@ -18,12 +21,12 @@ import {
 } from "./attention";
 
 const databases: Database[] = [];
-afterEach(() => {
+afterEach(async () => {
 	for (const db of databases.splice(0)) db.close();
 });
 const scope: ReadScope = { reach: { kind: "own", agentId: "a" }, compartments: [], projects: null };
 function fixture() {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	databases.push(db);
 	db.exec(`CREATE TABLE dreaming_attention(id TEXT, agent_id TEXT, compartment_id INTEGER, kind TEXT, subject_ref TEXT, details_json TEXT, priority INTEGER, created_at TEXT, generation INTEGER, resolved_at TEXT);
 		INSERT INTO dreaming_attention VALUES('public','a',NULL,'hygiene','public','{}',1,'2026-11-25',1,NULL),('secret','a',1,'review_due','secret','{}',100,'2026-11-24',1,NULL),('other','b',NULL,'review_due','other','{}',100,'2026-11-24',1,NULL);`);
@@ -45,7 +48,7 @@ describe("Dreaming attention client reads", () => {
 	it("scopes paged lists, snapshots, id lookups and workload counts consistently", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "attention-scope-"));
 		try {
-			initDbAccessor(join(dir, "memory.db"));
+			await initDbAccessor(join(dir, "memory.db"));
 			const accessor = getDbAccessor();
 			accessor.withWriteTx((db) =>
 				db.exec(`INSERT INTO dreaming_attention(id,agent_id,compartment_id,kind,subject_ref,priority,created_at) VALUES
@@ -80,7 +83,7 @@ describe("Dreaming attention partition writes", () => {
 		it(`keeps equal subjects independent in label order ${JSON.stringify(labels)}`, async () => {
 			const dir = mkdtempSync(join(tmpdir(), "attention-write-"));
 			try {
-				initDbAccessor(join(dir, "memory.db"));
+				await initDbAccessor(join(dir, "memory.db"));
 				getDbAccessor().withWriteTx((db) => {
 					upgradeDreamingPartitions(db);
 					db.exec(

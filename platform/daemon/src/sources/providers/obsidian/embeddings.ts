@@ -1,4 +1,5 @@
-import { compartmentForWrite } from "@signet/core";
+import { compartmentForWrite } from "@signet/core-binding";
+
 import { buildObsidianSourceChunks, hash, normalizePath, relPath, type ObsidianSourceChunk } from "./chunks";
 import { LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE, SOURCE_CHUNK_SOURCE_TYPE, activeVectorProjectionTable } from "@signet/core";
 import { yieldEvery } from "../../../runtime/concurrency/async-yield";

@@ -95,6 +95,10 @@ jobs:
       - name: Install dependencies
         run: bun install
 
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
       - name: Build workspace dependencies
         run: bun run build
 
@@ -114,6 +118,15 @@ jobs:
         env:
           SIGNET_REQUIRE_NATIVE_ADDON: "1"
         run: bun run build:native-bun
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-addon-${{ matrix.platform }}
+          path: platform/core/binding/*.node
+          if-no-files-found: error
+
+      - name: Verify compiled core storage
+        run: bun scripts/run-hermetic-tests.ts ./scripts/build-native-bun-owner.test.ts
 
       - name: Audit shipped dependencies
         if: matrix.platform == 'linux-x64'
@@ -239,8 +252,18 @@ jobs:
       - name: Install dependencies
         run: bun install
 
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
       - name: Build
         run: bun run build
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-addon-*
+          path: platform/core/binding
+          merge-multiple: true
 
       - name: Download native release assets
         run: |
@@ -395,6 +418,7 @@ jobs:
           }
 
           STAGED_NPM_ROOT="${RUNNER_TEMP}/signet-npm-publish"
+          publish_npm_package "${STAGED_NPM_ROOT}/core-binding"
           publish_npm_package "${STAGED_NPM_ROOT}/core"
           publish_npm_package "${STAGED_NPM_ROOT}/sdk"
           publish_npm_package "${STAGED_NPM_ROOT}/connector-base"

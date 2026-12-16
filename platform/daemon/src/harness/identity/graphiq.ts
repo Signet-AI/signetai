@@ -1,8 +1,9 @@
-import { spawnHidden as spawn } from "@signet/core";
+import { spawnHidden as spawn } from "@signet/core/child-process";
 import { constants, accessSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { readGraphiqState, resolveDefaultBasePath } from "@signet/core";
+import { readGraphiqState } from "@signet/core/graphiq";
+import { resolveDefaultBasePath } from "@signet/core/constants";
 
 export interface GraphiqCommandResult {
 	readonly activeProject: string;

@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../owner/accessor";
+import { migrate } from "@signet/core-binding";
+import { registerDbOwnerClient } from "../owner/runtime";
+import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorLite } from "../owner/accessor";
 import { createDbOwnerClient, type DbOwnerClient } from "../owner/client";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import {
@@ -14,6 +16,19 @@ import {
 } from "./vacuum";
 import { reclaimIncrementalVacuum, startVacuumConversionWorker } from "./vacuum-worker";
 type PragmaDb = Parameters<typeof convertToIncrementalVacuum>[0];
+
+async function startConversionOwner(owner: DbOwnerClient, path: string): Promise<void> {
+	await closeDbAccessor();
+	await owner.start();
+	await registerDbOwnerClient(path, owner);
+	await owner.initialize();
+	initDbAccessorLite(
+		path,
+		"builtin:sqlite-vec",
+		() => owner.health(),
+		() => owner.retireWrites(),
+	);
+}
 
 function toPragmaDb(db: Database): PragmaDb {
 	return db as unknown as PragmaDb;
@@ -252,7 +267,7 @@ describe("deferred vacuum conversion (#1493)", () => {
 		dir = db.dir;
 		initDbAccessor(db.path);
 		const owner = createDbOwnerClient({ dbPath: db.path });
-		await owner.start();
+		await startConversionOwner(owner, db.path);
 		try {
 			const worker = startVacuumConversionWorker(getDbAccessor(), { owner, startImmediately: false });
 			const completed = await worker.run();
@@ -275,7 +290,7 @@ describe("deferred vacuum conversion (#1493)", () => {
 		dir = db.dir;
 		initDbAccessor(db.path);
 		const owner = createDbOwnerClient({ dbPath: db.path });
-		await owner.start();
+		await startConversionOwner(owner, db.path);
 		try {
 			const worker = startVacuumConversionWorker(getDbAccessor(), { owner, startImmediately: false });
 			await expect(worker.run()).resolves.toMatchObject({ state: "completed", attempts: 1 });
@@ -295,7 +310,7 @@ describe("deferred vacuum conversion (#1493)", () => {
 		const activeFile = join(db.dir, "vacuum-active");
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS = "5000";
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = activeFile;
-		await owner.start();
+		await startConversionOwner(owner, db.path);
 		try {
 			const worker = startVacuumConversionWorker(getDbAccessor(), { owner, startImmediately: false });
 			const running = worker.run();
@@ -311,7 +326,7 @@ describe("deferred vacuum conversion (#1493)", () => {
 			while (owner.health().pid !== null && Date.now() < closeDeadline) await Bun.sleep(5);
 			expect(owner.health().pid).toBeNull();
 			expect(getVacuumConversionStatus(getDbAccessor())).toMatchObject({ state: "running", attempts: 1 });
-			closeDbAccessor();
+			await closeDbAccessor();
 			initDbAccessor(db.path);
 			expect(getVacuumConversionStatus(getDbAccessor())).toMatchObject({ state: "pending", attempts: 1 });
 			const integrity = new Database(db.path, { readonly: true });
@@ -339,7 +354,7 @@ describe("deferred vacuum conversion (#1493)", () => {
 		const activeFile = join(db.dir, "vacuum-active");
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS = "5000";
 		process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = activeFile;
-		await owner.start();
+		await startConversionOwner(owner, db.path);
 		try {
 			const worker = startVacuumConversionWorker(getDbAccessor(), { owner, startImmediately: false });
 			const running = worker.run();
@@ -364,11 +379,11 @@ describe("deferred vacuum conversion (#1493)", () => {
 			"ok",
 		);
 		integrity.close();
-		closeDbAccessor();
+		await closeDbAccessor();
 		initDbAccessor(db.path);
 		expect(getVacuumConversionStatus(getDbAccessor()).state).toBe("pending");
 		const nextOwner = createDbOwnerClient({ dbPath: db.path });
-		await nextOwner.start();
+		await startConversionOwner(nextOwner, db.path);
 		try {
 			const resumed = startVacuumConversionWorker(getDbAccessor(), { owner: nextOwner, startImmediately: false });
 			expect(await resumed.run()).toMatchObject({ state: "completed", attempts: 2 });
@@ -388,7 +403,7 @@ describe("deferred vacuum conversion (#1493)", () => {
 				)
 				.run(new Date().toISOString(), new Date().toISOString());
 		});
-		closeDbAccessor();
+		await closeDbAccessor();
 		initDbAccessor(db.path);
 		expect(getVacuumConversionStatus(getDbAccessor())).toMatchObject({ state: "pending", attempts: 1 });
 
@@ -401,14 +416,14 @@ describe("deferred vacuum conversion (#1493)", () => {
 		const failed = await worker.run();
 		expect(failed).toMatchObject({ state: "failed", attempts: 2, lastError: "simulated conversion failure" });
 
-		closeDbAccessor();
+		await closeDbAccessor();
 		initDbAccessor(db.path);
 		expect(getVacuumConversionStatus(getDbAccessor())).toMatchObject({ state: "pending", attempts: 2 });
 
 		getSyncDbAccessor().withWriteTx((writeDb) => {
 			writeDb.prepare("UPDATE _signet_vacuum_conversion SET state = 'running', attempts = 3 WHERE id = 1").run();
 		});
-		closeDbAccessor();
+		await closeDbAccessor();
 		initDbAccessor(db.path);
 		expect(getVacuumConversionStatus(getDbAccessor())).toMatchObject({ state: "failed", attempts: 3 });
 	});
@@ -418,6 +433,7 @@ describe("integrated incremental reclaim resume (#1667)", () => {
 	it("observes owner batches and resumes from the durable checkpoint after SIGKILL", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "signet-vacuum-reclaim-test-"));
 		const dbPath = join(directory, "memories.db");
+		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
 		const seed = new Database(dbPath);
 		seed.exec("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; CREATE TABLE reclaim_bloat (data BLOB)");
 		const insert = seed.prepare("INSERT INTO reclaim_bloat (data) VALUES (?)");
@@ -433,7 +449,7 @@ describe("integrated incremental reclaim resume (#1667)", () => {
 		const checkpoints: Array<{ reclaimed: number; remaining: number }> = [];
 		let killed = false;
 		try {
-			await owner.start();
+			await owner.initialize();
 			await reclaimIncrementalVacuum(owner, {
 				batchPages: 1,
 				checkpointKey: "test.integrated-reclaim",
@@ -463,7 +479,7 @@ describe("integrated incremental reclaim resume (#1667)", () => {
 
 		const resumedOwner = createDbOwnerClient({ dbPath });
 		try {
-			await resumedOwner.start();
+			await resumedOwner.initialize();
 			const resumed = await reclaimIncrementalVacuum(resumedOwner, {
 				batchPages: 1,
 				checkpointKey: "test.integrated-reclaim",

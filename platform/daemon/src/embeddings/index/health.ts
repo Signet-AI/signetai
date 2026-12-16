@@ -197,8 +197,7 @@ function vecDetail(runtime: VectorRuntimeStatus, error?: string): Record<string,
 		sqliteAttempt: runtime.sqliteAttempt,
 		sqliteWarning: runtime.sqliteWarning,
 		extensionPath: runtime.extensionPath,
-		extensionLoaded: runtime.extensionLoaded,
-		extensionLoadError: runtime.extensionLoadError,
+		sqliteVecVersion: runtime.sqliteVecVersion,
 		error,
 	};
 }
@@ -250,15 +249,7 @@ function checkNullVectors(db: ReadDb, runtime: VectorRuntimeStatus): EmbeddingCh
 
 function vecFix(runtime: VectorRuntimeStatus): string {
 	if (runtime.extensionPath === null) {
-		return "Install the sqlite-vec platform package or set SIGNET_VEC_PATH to vec0.dylib/.so/.dll";
-	}
-
-	if (runtime.sqlite === null && runtime.sqliteWarning !== null) {
-		return "On macOS, set SIGNET_SQLITE_PATH, place libsqlite3.dylib in $SIGNET_PATH, or install Homebrew sqlite";
-	}
-
-	if (runtime.extensionLoadError) {
-		return `Vector extension failed to load: ${runtime.extensionLoadError}`;
+		return "Restart daemon; if the bundled vector extension remains unavailable, reinstall Signet";
 	}
 
 	return "Restart daemon to initialize the vector table";

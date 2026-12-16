@@ -1,9 +1,10 @@
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { localAllReadScope } from "@signet/core";
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getEntityHealth, getPinnedEntities } from "../../ontology/graph/knowledge-graph";
 import { applyOntologyOperation } from "../../ontology/proposals/proposals";
 import { applyFtsOverlapFeedback, decayAspectWeights } from "../../ontology/proposals/aspect-feedback";
@@ -61,7 +62,7 @@ describe("knowledge feedback", () => {
 
 	test("pinning updates entity state and focal resolution unions pinned entities", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initDbAccessor(dbPath);
 
 		insertEntity("entity-pinned", "Pinned Project", "project");
 		insertEntity("entity-project", "other-project", "project");
@@ -101,7 +102,7 @@ describe("knowledge feedback", () => {
 
 	test("focal source falls back to session_key even when project is present but unresolved", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initDbAccessor(dbPath);
 
 		insertEntity("entity-pinned", "Pinned Project", "project");
 		await applyOntologyOperation(getDbAccessor(), {
@@ -126,7 +127,7 @@ describe("knowledge feedback", () => {
 
 	test("entity health is empty after predictor comparison table retirement", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initDbAccessor(dbPath);
 
 		getDbAccessor().withWriteTx((db) => {
 			db.exec("DROP TABLE IF EXISTS predictor_comparisons");
@@ -135,9 +136,9 @@ describe("knowledge feedback", () => {
 		expect(await getEntityHealth(getDbAccessor(), "default")).toEqual([]);
 	});
 
-	test("fts overlap feedback raises aspect weights and decay respects the floor", () => {
+	test("fts overlap feedback raises aspect weights and decay respects the floor", async () => {
 		dbPath = makeDbPath();
-		initDbAccessor(dbPath);
+		await initDbAccessor(dbPath);
 
 		insertEntity("entity-1", "Alpha", "project");
 		insertMemory("memory-1", "remember alpha");

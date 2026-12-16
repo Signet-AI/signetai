@@ -4,6 +4,7 @@
 	"license": "Apache-2.0",
 	"description": "Core library for Signet - portable AI agent identity",
 	"type": "module",
+	"sideEffects": false,
 	"main": "./dist/index.js",
 	"types": "./dist/index.d.ts",
 	"exports": {
@@ -66,6 +67,42 @@
 		"./private-state": {
 			"import": "./dist/private-state.js",
 			"types": "./dist/private-state.d.ts"
+		},
+		"./child-process": {
+			"import": "./dist/child-process.js",
+			"types": "./dist/child-process.d.ts"
+		},
+		"./constants": {
+			"import": "./dist/constants.js",
+			"types": "./dist/constants.d.ts"
+		},
+		"./credential-detection": {
+			"import": "./dist/credential-detection.js",
+			"types": "./dist/credential-detection.d.ts"
+		},
+		"./graphiq": {
+			"import": "./dist/graphiq.js",
+			"types": "./dist/graphiq.d.ts"
+		},
+		"./plugins": {
+			"import": "./dist/plugins.js",
+			"types": "./dist/plugins.d.ts"
+		},
+		"./secrets": {
+			"import": "./dist/secrets.js",
+			"types": "./dist/secrets.d.ts"
+		},
+		"./types": {
+			"import": "./dist/types.js",
+			"types": "./dist/types.d.ts"
+		},
+		"./workspace": {
+			"import": "./dist/workspace.js",
+			"types": "./dist/workspace.d.ts"
+		},
+		"./workspace-layout": {
+			"import": "./dist/workspace-layout.js",
+			"types": "./dist/workspace-layout.d.ts"
 		}
 	},
 	"files": [
@@ -74,13 +111,14 @@
 		"!dist/**/__tests__/**"
 	],
 	"scripts": {
-		"build": "bun build --metafile=.bundle-inputs/bundle.json ./src/index.ts ./src/pipeline-providers.ts ./src/llm-model-catalog.ts ./src/secrets-keyring-child.ts ./src/secrets-keyring.ts ./src/daemon-url.ts ./src/local-endpoint.ts ./src/private-state.ts --outdir ./dist --target node --external better-sqlite3 --external @napi-rs/keyring && bun build --metafile=.bundle-inputs/bundle-2.json ./src/recall.ts ./src/assistant-chat.ts ./src/telemetry-consent.ts ./src/attempt.ts ./src/username.ts ./src/daemon-health.ts ./src/remember.ts ./src/auth-cookies.ts --outdir ./dist --target browser && bun run build:types",
+		"build": "bun ../../scripts/build-core-binding.ts && bun build --metafile=.bundle-inputs/bundle.json ./src/index.ts ./src/pipeline-providers.ts ./src/llm-model-catalog.ts ./src/secrets-keyring-child.ts ./src/secrets-keyring.ts ./src/daemon-url.ts ./src/local-endpoint.ts ./src/private-state.ts ./src/child-process.ts ./src/constants.ts ./src/credential-detection.ts ./src/graphiq.ts ./src/plugins.ts ./src/secrets.ts ./src/types.ts ./src/workspace.ts ./src/workspace-layout.ts --outdir ./dist --splitting --entry-naming '[name].js' --target node --external better-sqlite3 --external @napi-rs/keyring --external @signet/core-binding && bun build --metafile=.bundle-inputs/bundle-2.json ./src/recall.ts ./src/assistant-chat.ts ./src/telemetry-consent.ts ./src/attempt.ts ./src/username.ts ./src/daemon-health.ts ./src/remember.ts ./src/auth-cookies.ts --outdir ./dist --target browser --external @signet/core-binding && bun run build:types",
 		"build:types": "tsc --emitDeclarationOnly --declaration --outDir dist",
 		"dev": "bun --watch src/index.ts",
 		"test": "bun test",
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
+		"@signet/core-binding": "workspace:*",
 		"@napi-rs/keyring": "2.1.0",
 		"libsodium-wrappers": "^0.8.2",
 		"sqlite-vec": "^0.1.7-alpha.2",

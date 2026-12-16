@@ -1,8 +1,19 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import {
+	chmodSync,
+	closeSync,
+	existsSync,
+	fsyncSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	writeSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 
 export const WORKSPACE_LAYOUT_V1 = 1 as const;
 export const WORKSPACE_LAYOUT_V2 = 2 as const;
+export const PRIVATE_DIRECTORY_MODE = 0o700;
 export type WorkspaceLayoutVersion = typeof WORKSPACE_LAYOUT_V1 | typeof WORKSPACE_LAYOUT_V2;
 const PRIVATE_SEGMENTS: ReadonlySet<string> = new Set([".daemon", ".secrets", "memory"]);
 const PRIVATE_ROOT_DIRS: ReadonlySet<string> = new Set(["runtime", "data", "transcripts", "cache"]);
@@ -67,12 +78,23 @@ export function serializeWorkspaceLayout(input: {
 const layoutFile = (root: string) => join(root, "workspace-layout.json");
 const absolute = (root: string, value: string) => resolve(root, value);
 
-function readPersisted(root: string): PersistedLayout {
+function readLayoutContent(root: string): string | null {
 	const file = layoutFile(root);
-	if (!existsSync(file)) return { version: WORKSPACE_LAYOUT_V1 };
+	return existsSync(file) ? readFileSync(file, "utf8") : null;
+}
+
+function persistedFromContent(root: string, content: string | null): PersistedLayout {
+	return content === null ? { version: WORKSPACE_LAYOUT_V1 } : parsePersisted(layoutFile(root), content);
+}
+
+function readPersisted(root: string): PersistedLayout {
+	return persistedFromContent(root, readLayoutContent(root));
+}
+
+function parsePersisted(file: string, content: string): PersistedLayout {
 	let value: unknown;
 	try {
-		value = JSON.parse(readFileSync(file, "utf8"));
+		value = JSON.parse(content);
 	} catch (error) {
 		throw new Error(
 			`Invalid workspace layout state at ${file}: ${error instanceof Error ? error.message : String(error)}`,
@@ -107,8 +129,16 @@ export function persistWorkspaceLayout(
 }
 
 export function resolveWorkspaceLayout(rootPath: string, _options: { env?: NodeJS.ProcessEnv } = {}): WorkspaceLayout {
+	return workspaceLayoutFromContent(rootPath, readLayoutContent(resolve(rootPath)));
+}
+
+export function workspaceLayoutFilePath(rootPath: string): string {
+	return layoutFile(resolve(rootPath));
+}
+
+export function workspaceLayoutFromContent(rootPath: string, content: string | null): WorkspaceLayout {
 	const root = resolve(rootPath);
-	const state = readPersisted(root);
+	const state = persistedFromContent(root, content);
 	return layoutFor(root, state.version as WorkspaceLayoutVersion, state.overrides ?? {});
 }
 
@@ -179,16 +209,18 @@ export function createFreshWorkspaceV2(
 	const overrides = { ...existing?.overrides, ...options.overrides };
 	const file = persistWorkspaceLayout(root, { version: WORKSPACE_LAYOUT_V2, overrides });
 	const layout = resolveWorkspaceLayout(root, options);
+	const runtimeExisted = existsSync(layout.runtime);
 	for (const directory of [
 		layout.files,
 		layout.data,
 		layout.transcripts,
-		layout.runtime,
 		layout.cache,
 		layout.secrets,
 		layout.skills,
 		layout.imports,
 	])
 		mkdirSync(directory, { recursive: true });
+	mkdirSync(layout.runtime, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
+	if (!runtimeExisted) chmodSync(layout.runtime, PRIVATE_DIRECTORY_MODE);
 	return { ...layout, layoutFile: file };
 }

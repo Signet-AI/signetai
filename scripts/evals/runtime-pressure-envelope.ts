@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
 
-import { Database } from "bun:sqlite";
+import { createMigrationDb } from "../../platform/core/binding/test/migrations/fixture.ts";
+
+import type { Connection as Database } from "@signet/core-binding";
 import { performance } from "node:perf_hooks";
-import { runMigrations } from "../../platform/core/src/migrations";
+import { runMigrations } from "../../platform/core/binding/test/migrations/fixture.ts";
 import type { ReadDb } from "../../platform/daemon/src/db/owner/accessor";
 import { getQueuePressureSnapshot } from "../../platform/daemon/src/telemetry/diagnostics/queue";
 import {
@@ -25,7 +27,7 @@ function percentile(values: readonly number[], ratio: number): number {
 }
 
 function makePressureDb(): Database {
-	const db = new Database(":memory:");
+	const db = createMigrationDb(":memory:");
 	db.exec("PRAGMA journal_mode = WAL");
 	runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 

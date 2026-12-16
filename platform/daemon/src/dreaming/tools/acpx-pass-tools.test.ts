@@ -1,10 +1,11 @@
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DreamingConfig } from "@signet/core";
 import { Hono } from "hono";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getOrCreateInferenceRouter, resetInferenceRouterForTests } from "../../inference/router/router";
 import { registerPipelineRoutes } from "../../http/routes/pipeline-routes";
 import { localPrincipal } from "../../auth/principal";
@@ -90,12 +91,12 @@ describe("A Dreaming pass run by an out-of-process ACPX agent", () => {
 	let previous: string | undefined;
 	let server: ReturnType<typeof Bun.serve> | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "signet-dreaming-acpx-pass-tools-"));
 		previous = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = dir;
 		mkdirSync(join(dir, "memory"), { recursive: true });
-		initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
+		await initDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 		const app = new Hono();
 		app.use("*", async (c, next) => {
 			c.set("principal", localPrincipal());

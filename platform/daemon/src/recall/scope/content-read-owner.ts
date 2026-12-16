@@ -1,3 +1,4 @@
+import { classificationsForWrite, inFlightClassificationSql } from "@signet/core-binding";
 import { z } from "zod";
 import type { EpisodicSourceKind } from "../../dreaming/evidence/episodic-sources";
 import { dreamingReadPredicate } from "../../dreaming/evidence/read-scope";
@@ -5,7 +6,7 @@ import type { NamedContentReadRequest } from "./named-content-reads";
 import { buildBlackBoxSessionInDb, listBlackBoxSessionsInDb } from "../../telemetry/diagnostics/black-box";
 import { buildMemoryTimeline } from "../temporal/memory-timeline";
 import { buildForgetCandidatesWhere } from "./forget-read";
-import { classificationsForWrite } from "@signet/core";
+
 import { createHash } from "node:crypto";
 import {
 	ftsShardTables,
@@ -21,7 +22,7 @@ import type { ContentReadRequest, SourceVectorCandidateOutcome, SourceVectorCand
 import { attempt } from "@signet/core";
 import { buildMemorySearchFilterClause, activeMemoryStateSql } from "../search/filters";
 import { DB_OWNER_MAX_RESULT_BYTES } from "../../db/owner/protocol";
-import { inFlightClassificationSql, readScopeSql, type ReadScope } from "./read-scope";
+import { readScopeSql, type ReadScope } from "./read-scope";
 import { exportSourceSnapshotInDb } from "../../sources/lifecycle/snapshots";
 import { expandTemporalNodeInDb } from "../temporal/expand";
 import { sourceHasEligibleUnconsumedEvidence } from "../../dreaming/evidence/consumption";

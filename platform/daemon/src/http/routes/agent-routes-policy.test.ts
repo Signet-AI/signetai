@@ -1,3 +1,4 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,8 +15,8 @@ beforeAll(async () => {
 	await import("../../daemon");
 	const { Hono } = await import("hono");
 	const db = await import("../../db/owner/accessor");
-	db.closeDbAccessor();
-	db.initDbAccessor(join(workspace, "memory", "memories.db"));
+	await db.closeDbAccessor();
+	await initTestDbAccessor(join(workspace, "memory", "memories.db"));
 	closeDb = db.closeDbAccessor;
 	const { registerMiscRoutes } = await import("./misc-routes");
 	app = new Hono();

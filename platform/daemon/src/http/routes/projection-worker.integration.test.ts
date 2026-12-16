@@ -1,17 +1,18 @@
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { getDbAccessor, initDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
+import { getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
 import { closeRegisteredDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 const previousPath = process.env.SIGNET_PATH;
 const directory = mkdtempSync(join(tmpdir(), "projection-reads-")),
 	at = "2026-11-25T00:00:00.000Z";
-beforeAll(() => {
+beforeAll(async () => {
 	process.env.SIGNET_PATH = directory;
 	mkdirSync(join(directory, "memory"));
 	writeFileSync(join(directory, "agent.yaml"), "embedding:\n  provider: none\n");
-	initDbAccessor(join(directory, "memory/memories.db"));
+	await initTestDbAccessor(join(directory, "memory/memories.db"));
 	getDbAccessor().withWriteTx((db) =>
 		db.prepare("INSERT OR IGNORE INTO agents(id,name,created_at,updated_at) VALUES ('beta','Beta',?,?)").run(at, at),
 	);

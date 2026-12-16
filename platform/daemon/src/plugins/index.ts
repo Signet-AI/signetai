@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { getGraphiqStatePath } from "@signet/core";
+import { getGraphiqStatePath } from "@signet/core/graphiq";
 import { getAgentsDir } from "../harness/identity/graphiq.js";
 import { getLocalSecretProviderHealth } from "../secrets/secrets.js";
 import { signetGraphiqManifest } from "./bundled/graphiq.js";

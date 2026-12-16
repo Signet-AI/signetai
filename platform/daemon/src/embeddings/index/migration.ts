@@ -1,11 +1,7 @@
+import { compartmentForWrite, syncEmbeddingCompartment } from "@signet/core-binding";
 import { z } from "zod";
 import { projectEmbeddingRows, repairVectorAdmissionThroughOwner } from "../vectors/projection";
-import {
-	compartmentForWrite,
-	vectorShardSwapStatements,
-	resetCompartmentVectorShards,
-	syncEmbeddingCompartment,
-} from "@signet/core";
+import { vectorShardSwapStatements, resetCompartmentVectorShards } from "@signet/core";
 import { randomUUID } from "node:crypto";
 import { type DbAccessor, DbWriteQueueFullError, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import {

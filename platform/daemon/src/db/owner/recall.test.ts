@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, afterEach, describe, expect, test } from "bun:test";
+import { migrate } from "@signet/core-binding";
 import { repairVectorAdmissionStepInTx, syncEmbeddingCompartment } from "@signet/core";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, getDbAccessor, initDbAccessor } from "./accessor";
+import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorLite } from "./accessor";
 import { createDbOwnerClient } from "./client";
 import { vectorSearchThroughDbOwner, hybridRecallThroughDbOwner } from "./recall";
-import { getDbRecallOwner } from "./runtime";
+import { getDbRecallOwner, registerDbOwnerClient } from "./runtime";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall, type RecallResponse } from "../../recall/search/memory-search";
 import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
@@ -14,6 +15,15 @@ import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
 
 const ownerVectorFixture = new Float32Array(768);
 ownerVectorFixture[0] = 1;
+
+const templateDirectory = mkdtempSync(join(tmpdir(), "recall-owner-schema-"));
+const templateDatabase = join(templateDirectory, "schema.db");
+beforeAll(() => {
+	migrate(templateDatabase, { networkFilesystem: false, now: new Date().toISOString() });
+});
+afterAll(() => {
+	rmSync(templateDirectory, { recursive: true, force: true });
+});
 
 let directory: string | null = null;
 let previousSignetPath: string | undefined;
@@ -86,6 +96,7 @@ describe("DB owner recall lane", () => {
 		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallEmbeddingTest\n");
 		process.env.SIGNET_PATH = directory;
 		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		seedFacts();
 		const embedDelayMs = 250;
@@ -111,6 +122,7 @@ describe("DB owner recall lane", () => {
 		await closeDbAccessor();
 
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const routed = await hybridRecallThroughDbOwner(
 				client,
@@ -141,6 +153,7 @@ describe("DB owner recall lane", () => {
 		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallTest\n");
 		process.env.SIGNET_PATH = directory;
 		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		seedFacts();
 		const cfg = testConfig(directory);
@@ -154,11 +167,18 @@ describe("DB owner recall lane", () => {
 			trackRecallAccess: false,
 			claimRecallResults: false,
 		};
-		const direct = await hybridRecall(params, cfg, async () => null);
 		await closeDbAccessor();
-
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
 		try {
+			await client.initialize(directory ?? undefined);
+			await registerDbOwnerClient(databasePath, client);
+			initDbAccessorLite(
+				databasePath,
+				"builtin:sqlite-vec",
+				() => client.health(),
+				() => client.retireWrites(),
+			);
+			const direct = await hybridRecall(params, cfg, async () => null);
 			const routed = await hybridRecallThroughDbOwner(client, params, cfg, { queryEmbedding: null });
 			expect(comparable(routed)).toEqual(comparable(direct));
 			expect(routed.results.map((result) => result.id)).not.toContain("owner-fact-other-agent");
@@ -174,6 +194,7 @@ describe("DB owner recall lane", () => {
 		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallTest\n");
 		process.env.SIGNET_PATH = directory;
 		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		seedFacts();
 		const cfg = testConfig(directory);
@@ -184,6 +205,7 @@ describe("DB owner recall lane", () => {
 				events.push({ event, properties: { ...properties } }),
 		} as never);
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const routed = await hybridRecallThroughDbOwner(
 				client,
@@ -226,6 +248,7 @@ describe("DB owner recall lane", () => {
 		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallTest\n");
 		process.env.SIGNET_PATH = directory;
 		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		seedFacts();
 		const cfg = testConfig(directory);
@@ -238,6 +261,7 @@ describe("DB owner recall lane", () => {
 			},
 		} as never);
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const response = await hybridRecallThroughDbOwner(
 				client,
@@ -268,13 +292,14 @@ describe("DB owner recall lane", () => {
 		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerSharedInitRecallTest\n");
 		process.env.SIGNET_PATH = directory;
 		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		seedFacts();
 		await closeDbAccessor();
 
 		const client = createDbOwnerClient({ dbPath: databasePath });
 		try {
-			await client.initialize(directory);
+			await client.initialize(directory ?? undefined);
 			const cfg = testConfig(directory);
 			const result = await hybridRecallThroughDbOwner(
 				client,
@@ -304,6 +329,7 @@ describe("DB owner recall lane", () => {
 		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerVectorSearchTest\n");
 		process.env.SIGNET_PATH = directory;
 		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		getDbAccessor().withWriteTx((db) => {
 			expect(repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase).toBe("ready");
@@ -319,6 +345,7 @@ describe("DB owner recall lane", () => {
 		await closeDbAccessor();
 
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const result = await vectorSearchThroughDbOwner(client, Array.from(ownerVectorFixture), {
 				limit: 1,
@@ -341,6 +368,7 @@ describe("DB owner recall lane", () => {
 			writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerVectorScopeTest\n");
 			process.env.SIGNET_PATH = directory;
 			const databasePath = join(directory, "memory", "memories.db");
+			copyFileSync(templateDatabase, databasePath);
 			initDbAccessor(databasePath);
 			getDbAccessor().withWriteTx((db) => {
 				expect(repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase).toBe("ready");
@@ -383,6 +411,7 @@ describe("DB owner recall lane", () => {
 				}
 				await closeDbAccessor();
 				const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+				await client.initialize(directory ?? undefined);
 				try {
 					return await vectorSearchThroughDbOwner(client, Array.from(ownerVectorFixture), {
 						limit: 5,
@@ -405,6 +434,7 @@ describe("DB owner recall lane", () => {
 		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerNestedVectorSearchTest\n");
 		process.env.SIGNET_PATH = directory;
 		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		getDbAccessor().withWriteTx((db) => {
 			expect(repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase).toBe("ready");
@@ -501,6 +531,7 @@ inference:
 		);
 		process.env.SIGNET_PATH = directory;
 		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		seedFacts();
 		const cfg = testConfig(directory);
@@ -521,7 +552,9 @@ inference:
 			trackRecallAccess: false,
 			claimRecallResults: false,
 		};
+		await closeDbAccessor();
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			const routed = await hybridRecallThroughDbOwner(
 				client,
@@ -590,6 +623,7 @@ inference:
 		);
 		process.env.SIGNET_PATH = directory;
 		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		seedFacts();
 		const cfg = testConfig(directory);
@@ -610,7 +644,9 @@ inference:
 			trackRecallAccess: false,
 			claimRecallResults: false,
 		};
+		await closeDbAccessor();
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		await client.initialize(directory ?? undefined);
 		try {
 			let failure: unknown;
 			try {
