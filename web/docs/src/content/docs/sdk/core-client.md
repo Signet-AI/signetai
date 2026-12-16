@@ -171,8 +171,8 @@ const status = await transport.outbox.status();
 Delivery applies to `POST /api/hooks/session-end` and to any extra paths in `deliveryPaths`. For those calls the transport:
 
 1. Adds an `Idempotency-Key` header if the call has none. An explicit key must be 1 to 512 printable non-space ASCII characters.
-2. Writes the request to the outbox before sending it. If this step fails, the call rejects with `SignetOutboxAdmissionError` and the request was not sent, but an entry may already be in the outbox and a later flush can send it. Check `transport.outbox.status()` before retrying; a retry without an explicit `Idempotency-Key` creates a separate entry.
-3. Sends the request. On success it removes the entry and then flushes older entries. If removing the entry fails, the call still succeeds, but the entry stays claimed and no flush runs.
+2. Writes the request to the outbox before sending it. If this step fails, the call rejects with `SignetOutboxAdmissionError` and the foreground send does not run, but an entry may already be written and a flush may send it, or may already have sent it. `transport.outbox.entries()` lists only pending, unclaimed entries, so it cannot confirm whether the request was written or sent; a retry creates a separate entry.
+3. Sends the request. On success it removes the entry and then flushes older entries. If removing the entry fails, the call still succeeds and no flush runs; the entry may stay claimed.
 4. On failure the original call still rejects. Whether the entry stays queued depends on the response (see the rules below).
 
 A delivery call rejects with `TypeError` if it has query parameters, or per-call headers other than `Idempotency-Key` and the scope headers `x-signet-agent-id`, `x-signet-session-key`, `x-signet-session-id`, `x-signet-runtime-path`, and `x-signet-harness`. Put scope in the JSON body. Replay sends the recorded body and scope headers with the current credential.
