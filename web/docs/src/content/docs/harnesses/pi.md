@@ -122,7 +122,7 @@ Exact value rules and the full list are in [Environment variables](/configuratio
 
 The extension sends requests to the daemon saved by `signet connect pi`. Without a saved connection, it uses `SIGNET_DAEMON_URL`, then `http://127.0.0.1:3850`.
 
-On a local daemon, `signet connect pi --agent <id>` records the agent, but the extension does not use it. Requests go to the agent in `SIGNET_AGENT_ID`, or to the default agent when that is unset (BUGREF-PIAGENT). Set `SIGNET_AGENT_ID` in the environment Pi starts from to choose another agent.
+On a local daemon, `signet connect pi --agent <id>` records the agent, but the extension does not use it. Requests go to the agent in `SIGNET_AGENT_ID`, or to the default agent when that is unset ([#2494](https://github.com/Signet-AI/signetai/issues/2494)). Set `SIGNET_AGENT_ID` in the environment Pi starts from to choose another agent.
 
 ```bash
 # Turn Signet off for one session

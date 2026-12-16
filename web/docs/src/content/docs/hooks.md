@@ -119,7 +119,7 @@ Notes:
 
 - Codex, Muse Code, and OpenClaw have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
 - The pi extension ends the previous session with `session_switch` or `session_fork` when Pi sends `session_before_switch` or `session_before_fork`, and ends the current session with `session_shutdown` when Pi shuts down. The old session is captured as final before the new one starts.
-- Hermes Agent's `on_session_end` final boundary applies to remote connections only. On a local connection `on_session_end` sends no reason, so the daemon treats it as the end of a turn and does not capture the transcript. A remote connection marks it final (BUGREF-HERMESEND).
+- Hermes Agent's `on_session_end` final boundary applies to remote connections only. On a local connection `on_session_end` sends no reason, so the daemon treats it as the end of a turn and does not capture the transcript. A remote connection marks it final ([#2014](https://github.com/Signet-AI/signetai/issues/2014)).
 - Oh My Pi captures the previous session file after a switch or branch. `session_branch` is an Oh My Pi event, not a Pi event.
 
 When a connector targets a remote instance, it reads the transcript file on your machine and uploads the bytes; the instance never reads a path on your machine. Later turns upload only the new bytes, and an interrupted upload resumes instead of duplicating evidence. See [Remote harness connectors](/remote-connectors/).

@@ -48,7 +48,7 @@ The launcher may be an absolute path or a Node or Bun invocation instead of `sig
 
 `GEMINI.md` is built from the workspace `AGENTS.md`, then `SOUL.md`, `IDENTITY.md`, `USER.md`, and `MEMORY.md`, under a "do not edit" header. It ends with an instruction to check for cross-agent messages at the start of each user turn with the `agent_message_inbox` MCP tool and acknowledge them with `agent_message_ack`. If `settings.json` sets `context.fileName`, Signet writes to the first name in that list instead, as long as it resolves inside `~/.gemini`. Connect writes no file when the workspace has no `AGENTS.md`. In other [identity modes](/configuration/workspace-identity/#identity-files), connect deletes a previously generated copy and writes none.
 
-Signet owns `GEMINI.md`, but the daemon does not rewrite it when your identity files change (BUGREF-GEMSYNC). Run `signet connect gemini` again after you edit them, or `signet sync` when `gemini` is listed under `harnesses` in `agent.yaml`.
+Signet owns `GEMINI.md`, but the daemon does not rewrite it when your identity files change ([#2480](https://github.com/Signet-AI/signetai/issues/2480)). Run `signet connect gemini` again after you edit them, or `signet sync` when `gemini` is listed under `harnesses` in `agent.yaml`.
 
 If the workspace `AGENTS.md` still contains an old Signet-generated block, connect removes that block.
 

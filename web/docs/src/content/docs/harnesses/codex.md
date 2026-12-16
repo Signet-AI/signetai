@@ -74,7 +74,7 @@ Codex has no native final event that the connector uses. Sessions close through 
 
 ## Codex native memory
 
-The daemon indexes Codex's own memory files, such as `memories/memory_summary.md`, `memories/MEMORY.md`, rollout summaries, and `automations/*/memory.md`, as sources. It reads them in place and never rewrites them. This indexing always reads `~/.codex` and ignores `CODEX_HOME` (BUGREF-CXHOME). See [Sources](/sources/).
+The daemon indexes Codex's own memory files, such as `memories/memory_summary.md`, `memories/MEMORY.md`, rollout summaries, and `automations/*/memory.md`, as sources. It reads them in place and never rewrites them. This indexing always reads `~/.codex` and ignores `CODEX_HOME` ([#2490](https://github.com/Signet-AI/signetai/issues/2490)). See [Sources](/sources/).
 
 The `signet_save_note` MCP tool writes a markdown note to `memories/extensions/ad_hoc/notes/` under the daemon's `CODEX_HOME`, or `~/.codex` when it is unset. The full tool list is on the [MCP page](/mcp/).
 
