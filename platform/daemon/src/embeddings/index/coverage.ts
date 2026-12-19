@@ -200,15 +200,9 @@ export function listStaleEmbeddingRows(
 			   AND trim(m.content_hash) <> ''
 			   AND (b.retry_at IS NULL OR b.retry_at <= ?)
 			   AND (
-			     (
-			       NOT EXISTS (
-			         SELECT 1 FROM embeddings e
-			         WHERE e.source_type = 'memory' AND e.source_id = m.id
-			       )
-			       AND NOT EXISTS (
-			         SELECT 1 FROM embeddings e
-			         WHERE e.source_type = 'memory' AND e.content_hash = m.content_hash AND e.source_id = m.id AND e.compartment_id IS m.compartment_id AND (e.agent_id IS NULL OR e.agent_id = m.agent_id)
-			       )
+			     NOT EXISTS (
+			       SELECT 1 FROM embeddings e
+			       WHERE e.source_type = 'memory' AND e.source_id = m.id
 			     )
 			     OR EXISTS (
 			       SELECT 1 FROM embeddings e

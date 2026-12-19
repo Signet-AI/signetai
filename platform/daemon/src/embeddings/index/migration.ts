@@ -1,7 +1,7 @@
-import { compartmentForWrite, syncEmbeddingCompartment } from "@signet/core-binding";
+import { coreCall, compartmentFor, syncEmbeddingCompartment } from "@signet/core-binding";
 import { z } from "zod";
 import { projectEmbeddingRows, repairVectorAdmissionThroughOwner } from "../vectors/projection";
-import { vectorShardSwapStatements, resetCompartmentVectorShards } from "@signet/core";
+import { vectorShardSwapStatements } from "@signet/core";
 import { randomUUID } from "node:crypto";
 import { type DbAccessor, DbWriteQueueFullError, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import {
@@ -106,8 +106,8 @@ function isVecVirtualTable(db: ReadDb, name: string): boolean {
 	return typeof row?.sql === "string" && /^CREATE\s+VIRTUAL\s+TABLE/i.test(row.sql);
 }
 
-function createVectorIndex(db: WriteDb, table: string, dimensions: number): void {
-	resetCompartmentVectorShards(db, table);
+function createVectorIndex(db: WriteDb, table: "vec_embeddings" | "vec_embeddings_staging", dimensions: number): void {
+	coreCall(db, "shards.reset_vector_shards", { projection: table });
 	db.exec(`
 		CREATE VIRTUAL TABLE ${table} USING vec0(
 			id TEXT PRIMARY KEY,
@@ -1003,11 +1003,18 @@ export async function stageEmbeddingBatch(input: {
 			)
 				return false;
 			if (!row.agent_id) throw new Error("agent_required");
-			const c = compartmentForWrite(db, {
-				agentId: row.agent_id,
-				sourceId: row.source_id,
-				memoryId: row.source_type === "memory" ? row.source_id : undefined,
-			});
+			const c = compartmentFor(
+				db,
+				coreCall<readonly string[]>(db, "isolation.admit_write", {
+					principal: { kind: "local" },
+					input: {
+						agentId: row.agent_id,
+						sourceId: row.source_id,
+						...(row.source_type === "memory" ? { memoryId: row.source_id } : {}),
+					},
+					now: new Date().toISOString(),
+				}),
+			);
 			const previous = db
 				.prepare(
 					"SELECT id FROM embeddings_staging WHERE content_hash=? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ?",
@@ -1253,12 +1260,6 @@ export async function promoteStagingIndex(
 		if (state.staging.projectionRebuild) return null;
 		if (!stagingCoverage(db, state.staging.dimensions, state.staging.fingerprint).ready) return null;
 		if (!tableExists(db, vectorTableForSlot(state.staging.projectionSlot))) return null;
-		const shards = db
-			.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'vec_embeddings*__c[0-9]*'")
-			.all()
-			.flatMap((r) =>
-				typeof r === "object" && r !== null && "name" in r && typeof r.name === "string" ? [r.name] : [],
-			);
 
 		const stagingVectorTable = vectorTableForSlot(state.staging.projectionSlot);
 		const activeVectorTable = vectorTableForSlot(state.active.projectionSlot);
@@ -1287,7 +1288,7 @@ export async function promoteStagingIndex(
 				     state = 'ready', last_error = NULL, updated_at = ?
 				 WHERE id = 1`,
 			).run(JSON.stringify({ ...state.staging, projectionSlot: "active" }), new Date().toISOString());
-			for (const sql of vectorShardSwapStatements(shards, activeVectorTable, stagingVectorTable)) db.exec(sql);
+			coreCall(db, "shards.swap_vector_shards", { active: activeVectorTable, staging: stagingVectorTable });
 		}
 		return true;
 	});
