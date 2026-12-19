@@ -1279,7 +1279,7 @@ export function runDbOwnerWorker(): void {
 							}),
 						);
 		queryEmbedding.catch(() => undefined);
-		return await hybridRecall(
+		const recall = await hybridRecall(
 			payload.params as Parameters<typeof hybridRecall>[0],
 			{ ...config, embedding },
 			async () => {
@@ -1287,6 +1287,18 @@ export function runDbOwnerWorker(): void {
 				return vector === null ? null : [...vector];
 			},
 		);
+		if (payload.redactPointers === undefined) return recall;
+		const { publicRecallResponse } = await import("../../recall/search/public-response");
+		return { recall, response: await redactPointers(publicRecallResponse(recall), payload.redactPointers) };
+	}
+
+	async function redactPointers(
+		value: unknown,
+		redaction: import("../../recall/scope/pointers").PointerRedaction,
+	): Promise<unknown> {
+		const { pointerRedactionCommand, redactedResponse } = await import("../../recall/scope/pointers");
+		const { input, command } = pointerRedactionCommand(JSON.parse(JSON.stringify(value) ?? "null"), redaction);
+		return redactedResponse(input, isolationCommand(coreHandle, command));
 	}
 
 	async function executeInitialization(agentsDir: string | undefined, context?: JobExecutionContext): Promise<unknown> {
@@ -1529,9 +1541,13 @@ export function runDbOwnerWorker(): void {
 			}
 		}
 		if (job.request.kind === "query") {
-			return job.request.statement.readonly
+			if (job.request.redactPointers !== undefined && job.request.statement.result === "run")
+				throw new Error("Pointer redaction requires a row result");
+			const value = job.request.statement.readonly
 				? executeReadOnlyStatement(job.request.statement)
 				: executeStatement(job.request.statement, context);
+			if (job.request.redactPointers === undefined || value === undefined) return value;
+			return await redactPointers(value, job.request.redactPointers);
 		}
 		if ("command" in job.request) {
 			const mutating = coreOperationMutates(job.request.command.op);

@@ -45,6 +45,38 @@ export async function hybridRecallThroughDbOwner(
 	recordRecallPerformed(response, params.telemetrySurface ?? "other", effectiveRecallLimit(params.limit));
 	return response;
 }
+export interface RedactedRecallResponse {
+	readonly recall: RecallResponse;
+	readonly response: import("@signet/core-binding").JsonValue;
+}
+export async function hybridRecallResponseThroughDbOwner(
+	client: DbOwnerClient,
+	params: RecallParams,
+	config: ResolvedMemoryConfig,
+	redactPointers: import("../../recall/scope/pointers").PointerRedaction,
+): Promise<RedactedRecallResponse> {
+	const handle = client.submit<RedactedRecallResponse>(
+		{
+			kind: "recall",
+			payload: {
+				params,
+				config,
+				...(params.agentId !== undefined ? { agentId: params.agentId } : {}),
+				query: params.query,
+				redactPointers,
+			},
+		},
+		{
+			operation: "recall.hybrid",
+			lane: "read",
+			deadlineMs: 30_000,
+			estimatedWorkUnits: Math.max(1, Math.min(10_000, (params.limit ?? 10) * 100)),
+		},
+	);
+	const result = await client.awaitResult(handle);
+	recordRecallPerformed(result.recall, params.telemetrySurface ?? "other", effectiveRecallLimit(params.limit));
+	return result;
+}
 export interface RecallVectorResponse {
 	readonly results: ReadonlyArray<{ readonly id: string; readonly score: number }>;
 	readonly completeness: SearchCompleteness;
