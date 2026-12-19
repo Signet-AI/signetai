@@ -465,7 +465,7 @@ pub fn scope_kind_sql(
                     memory: Some(None),
                     session: Some(None),
                     source: Some(None),
-                    ..*cols
+                    ..ScopeColumns::default()
                 },
             )
         }

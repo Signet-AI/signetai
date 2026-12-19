@@ -84,6 +84,113 @@ impl ReadScope {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentReadPolicy {
+    Isolated,
+    Shared,
+    Group,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMemoryPolicy {
+    pub read_policy: AgentReadPolicy,
+    pub policy_group: Option<String>,
+}
+
+impl AgentMemoryPolicy {
+    pub fn effective_scope(&self) -> &'static str {
+        match self.read_policy {
+            AgentReadPolicy::Isolated => "agent",
+            AgentReadPolicy::Shared => "global",
+            AgentReadPolicy::Group => "group",
+        }
+    }
+
+    pub fn reach(&self, agent_id: &str) -> RequestedReach {
+        let agent_id = agent_id.to_owned();
+        match (self.read_policy, &self.policy_group) {
+            (AgentReadPolicy::Shared, _) => RequestedReach::Shared { agent_id },
+            (AgentReadPolicy::Group, Some(group)) if !group.is_empty() => RequestedReach::Group {
+                agent_id,
+                group: group.clone(),
+            },
+            _ => RequestedReach::Own { agent_id },
+        }
+    }
+}
+
+pub fn resolve_agent_memory_policy(
+    read_policy: &serde_json::Value,
+    policy_group: &serde_json::Value,
+) -> Result<AgentMemoryPolicy> {
+    let read_policy = match read_policy.as_str() {
+        Some("isolated") => AgentReadPolicy::Isolated,
+        Some("shared") => AgentReadPolicy::Shared,
+        Some("group") => AgentReadPolicy::Group,
+        _ => {
+            return Err(Error::Invalid(
+                "memory must be one of: isolated, shared, group".into(),
+            ));
+        }
+    };
+    let policy_group = match (read_policy, policy_group) {
+        (AgentReadPolicy::Group, serde_json::Value::String(group)) if !group.is_empty() => {
+            Some(group.clone())
+        }
+        (AgentReadPolicy::Group, _) => {
+            return Err(Error::Invalid(
+                "group is required when memory is group".into(),
+            ));
+        }
+        (_, serde_json::Value::Null) => None,
+        _ => {
+            return Err(Error::Invalid(
+                "group is only valid when memory is group".into(),
+            ));
+        }
+    };
+    Ok(AgentMemoryPolicy {
+        read_policy,
+        policy_group,
+    })
+}
+
+pub fn normalize_read_policy(
+    read_policy: &serde_json::Value,
+    policy_group: &serde_json::Value,
+) -> AgentMemoryPolicy {
+    let isolated = AgentMemoryPolicy {
+        read_policy: AgentReadPolicy::Isolated,
+        policy_group: None,
+    };
+    match (read_policy, policy_group) {
+        (serde_json::Value::String(policy), _) if policy == "shared" => AgentMemoryPolicy {
+            read_policy: AgentReadPolicy::Shared,
+            policy_group: None,
+        },
+        (serde_json::Value::Object(fields), _)
+            if fields.get("type").and_then(serde_json::Value::as_str) == Some("group") =>
+        {
+            match fields.get("group").and_then(serde_json::Value::as_str) {
+                Some(group) => AgentMemoryPolicy {
+                    read_policy: AgentReadPolicy::Group,
+                    policy_group: Some(group.into()),
+                },
+                None => isolated,
+            }
+        }
+        (serde_json::Value::String(policy), serde_json::Value::String(group))
+            if policy == "group" =>
+        {
+            AgentMemoryPolicy {
+                read_policy: AgentReadPolicy::Group,
+                policy_group: Some(group.clone()),
+            }
+        }
+        _ => isolated,
+    }
+}
+
 fn reach_agent(reach: &RequestedReach) -> Option<&str> {
     match reach {
         RequestedReach::All => None,
