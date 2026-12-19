@@ -1,6 +1,7 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
-import { audienceSubjectFromPrincipal, resolveReadScope } from "../../recall/scope/read-scope";
+import { resolveReadScope } from "../../recall/scope/read-scope";
 import { localPrincipal } from "../../auth/principal";
+import { sessionPrincipal } from "../../../test-support/reader-scope";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -186,12 +187,7 @@ describe("handleUserPromptSubmit entity-gated recall", () => {
 				VALUES ('hook-secret','user','hook-audience');
 				UPDATE entity_aliases SET compartment_id=9102 WHERE id='alias-signetai'`);
 		});
-		const principal = (userId: string) => ({
-			...localPrincipal(),
-			kind: "user" as const,
-			userId,
-			credential: { kind: "api_key" as const, id: `credential-${userId}` },
-		});
+		const principal = (userId: string) => sessionPrincipal(userId);
 		const req = {
 			author: { userId: null, credential: "local" },
 			harness: "codex",
@@ -202,7 +198,7 @@ describe("handleUserPromptSubmit entity-gated recall", () => {
 			principal: principal("hook-audience"),
 			readScope: await resolveReadScope(
 				{ reach: { kind: "own", agentId: "default" }, projects: null },
-				audienceSubjectFromPrincipal(principal("hook-audience")),
+				principal("hook-audience"),
 			),
 		});
 		expect(audience.memoryCount).toBeGreaterThan(0);
@@ -211,7 +207,7 @@ describe("handleUserPromptSubmit entity-gated recall", () => {
 			principal: principal("hook-reader"),
 			readScope: await resolveReadScope(
 				{ reach: { kind: "own", agentId: "default" }, projects: null },
-				audienceSubjectFromPrincipal(principal("hook-reader")),
+				principal("hook-reader"),
 			),
 		});
 		expect(reader).toMatchObject({ engine: "no-entity", inject: "", memoryCount: 0 });

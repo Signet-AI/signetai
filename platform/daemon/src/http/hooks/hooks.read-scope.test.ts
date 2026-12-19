@@ -9,7 +9,8 @@ import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { bindPrincipalAccess, principalAccess } from "../../auth/agent-access";
 import type {} from "../../auth/identity-middleware";
 import type { OrganizationRow } from "../../auth/organization-store";
-import { type Principal, localPrincipal, rolePermissions } from "../../auth/principal";
+import { type Principal, isolationPrincipal, localPrincipal, rolePermissions } from "../../auth/principal";
+import { localReaderScope, seedUserSession } from "../../../test-support/reader-scope";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 const agentsDir = mkdtempSync(join(tmpdir(), "signet-hooks-read-scope-"));
@@ -24,8 +25,9 @@ const { resolveHookReadScope } = await import("./read-scope");
 const { registerHooksRoutes } = await import("../routes/hooks-routes");
 
 let hr = 0;
-const outside = (): ReadScope => ({ reach: { kind: "own", agentId: "default" }, compartments: [], projects: null });
-const inside = (): ReadScope => ({ ...outside(), compartments: [hr] });
+const outside = (): ReadScope =>
+	localReaderScope({ reach: { kind: "own", agentId: "default" }, compartments: [], projects: null });
+const inside = (): ReadScope => localReaderScope({ ...outside(), compartments: [hr] });
 const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 
 function write(sql: string, ...args: (string | number | null)[]): void {
@@ -279,6 +281,10 @@ describe("hook injection read scope", () => {
 				).run();
 				return compartmentFor(db, ["cls_hr"]);
 			}) ?? 0;
+		for (const userId of ["usr_alice", "usr_bob"]) seedUserSession(userId, `ses_${userId}`);
+		write(
+			"INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES('usr_alice-personal','Alice','personal','usr_alice','now','now')",
+		);
 		seedVisible();
 		beforeSessionStart = await sessionStart("start-before", outside());
 		beforePrompt = await prompt("prompt-before", "Tell me about Atlas", outside());
@@ -354,11 +360,13 @@ describe("hook injection read scope", () => {
 
 	it("resolves the hook read scope from the authenticated principal", async () => {
 		const read = async (app: Hono, agent: string) => await (await app.request(`/scope/${agent}`)).json();
-		expect(await read(organizationApp(user("usr_alice"), organization), "default")).toEqual({
+		const alice = user("usr_alice");
+		expect(await read(organizationApp(alice, organization), "default")).toEqual({
 			organizationMode: true,
 			reach: { kind: "all" },
 			compartments: [hr],
 			projects: null,
+			source: { reader: { principal: isolationPrincipal(alice), requestedReach: { kind: "all" }, projects: null } },
 		});
 		expect(await read(organizationApp(user("usr_alice"), organization), "usr_alice-personal")).toMatchObject({
 			organizationMode: true,
@@ -374,6 +382,13 @@ describe("hook injection read scope", () => {
 			reach: { kind: "shared", agentId: "default" },
 			compartments: "all",
 			projects: null,
+			source: {
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "shared", agentId: "default" },
+					projects: null,
+				},
+			},
 		});
 		expect(await read(organizationApp(null, null), "default")).toMatchObject({ compartments: [] });
 	});
