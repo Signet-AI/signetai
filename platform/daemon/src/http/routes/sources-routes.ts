@@ -96,6 +96,29 @@ import { resolveScopedAgentId } from "./utils";
 import { currentWritePrincipal, withWritePrincipal } from "@signet/core";
 import { admitWriteDestination } from "../../auth/write-destination";
 
+async function privatePathRefusal(
+	path: string,
+	agentsDir: string,
+	options: { readonly skipsHiddenPaths: boolean },
+	context: { readonly provider: "obsidian" | "discord"; readonly agentId: string | null },
+): Promise<{ readonly reason: string; readonly error: string } | undefined> {
+	try {
+		if (await exposesWorkspacePrivatePath(path, agentsDir, options)) {
+			return { reason: "private workspace path", error: "Folder includes Signet's private workspace data" };
+		}
+		return undefined;
+	} catch (error) {
+		const code: unknown = error instanceof Error ? Reflect.get(error, "code") : undefined;
+		logger.warn("api", "Source folder check failed", {
+			code: typeof code === "string" && /^E[A-Z0-9_]{1,40}$/.test(code) ? code : "unknown",
+			route: `/api/sources/${context.provider}`,
+			provider: context.provider,
+			agentId: context.agentId,
+		});
+		return { reason: "unresolvable path", error: "Folder could not be checked" };
+	}
+}
+
 function resolveSourceAgentId(c: Context) {
 	if (c.get("organization") && !c.get("principal")) return { agentId: "", error: "principal_required" };
 	return resolveScopedAgentId(c, undefined, resolveDaemonAgentId());
@@ -357,13 +380,17 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		}
 
 		const root = body.root ?? body.path ?? "";
-		if (
-			typeof root === "string" &&
-			root.trim() &&
-			(await exposesWorkspacePrivatePath(root, agentsDir, { skipsHiddenPaths: true }))
-		) {
-			recordSourceConnectionFailure("obsidian", "private workspace path");
-			return c.json({ error: "Folder includes Signet's private workspace data" }, 400);
+		if (typeof root === "string" && root.trim()) {
+			const refusal = await privatePathRefusal(
+				root,
+				agentsDir,
+				{ skipsHiddenPaths: true },
+				{ provider: "obsidian", agentId: resolveSourceAgentId(c).agentId || null },
+			);
+			if (refusal) {
+				recordSourceConnectionFailure("obsidian", refusal.reason);
+				return c.json({ error: refusal.error }, 400);
+			}
 		}
 		const excludeGlobs = Array.isArray(body.excludeGlobs)
 			? body.excludeGlobs.filter((entry) => typeof entry === "string")
@@ -421,12 +448,17 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 			const denied = await requirePermission("admin", authConfig)(c, () => Promise.resolve());
 			if (denied) return denied;
 		}
-		if (
-			desktopCachePath !== undefined &&
-			(await exposesWorkspacePrivatePath(desktopCachePath, agentsDir, { skipsHiddenPaths: false }))
-		) {
-			recordSourceConnectionFailure("discord", "private workspace path");
-			return c.json({ error: "Folder includes Signet's private workspace data" }, 400);
+		if (desktopCachePath !== undefined) {
+			const refusal = await privatePathRefusal(
+				desktopCachePath,
+				agentsDir,
+				{ skipsHiddenPaths: false },
+				{ provider: "discord", agentId: resolveSourceAgentId(c).agentId || null },
+			);
+			if (refusal) {
+				recordSourceConnectionFailure("discord", refusal.reason);
+				return c.json({ error: refusal.error }, 400);
+			}
 		}
 		const guildIds = Array.isArray(body.guildIds)
 			? body.guildIds.filter((entry): entry is string => typeof entry === "string")
