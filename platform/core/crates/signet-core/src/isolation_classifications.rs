@@ -1,5 +1,6 @@
 mod access;
 mod closure;
+mod dreaming;
 mod graph;
 mod imports;
 mod jobs;
@@ -7,6 +8,9 @@ mod store;
 mod supersede;
 
 use access::{APPLIERS, AUDIENCE, Actor, Caller, compliance};
+use dreaming::{
+    DreamingMutationTable, DreamingPartition, EvidenceRef, ScopeSource, SemanticCitationKind,
+};
 use imports::{ImportBind, ImportCreate, ImportIdentity};
 use store::{Store, denied, text};
 
@@ -143,14 +147,7 @@ fn check_mutation(
 ) -> Result<()> {
     use ClassificationMutateRequest as M;
     match request {
-        M::Create { .. } | M::Recover { .. } => compliance(&caller.actor),
-        M::Rebuild { agent_id, .. } => {
-            compliance(&caller.actor)?;
-            match agent_id {
-                Some(agent) => require_agent_in_tx(store.tx, caller.authority, agent),
-                None => Ok(()),
-            }
-        }
+        M::Create { .. } | M::Recover { .. } | M::Rebuild { .. } => compliance(&caller.actor),
         M::Update { id, .. } | M::Audience { id, .. } | M::Appliers { id, .. } => {
             compliance(&caller.actor)?;
             store.definition(id, &caller.actor).map(drop)
@@ -699,4 +696,173 @@ pub fn classification_closure_in_tx(
     }
     let updated = store.recompute(selected, true, Some(jobs::TURN_ROWS))?;
     u64::try_from(updated).map_err(|e| store::invalid(&e.to_string()))
+}
+
+pub const BRIDGE_MUTATING: &[&str] = &[
+    "classifications.semantic_write_partition",
+    "classifications.record_semantic_citations",
+    "classifications.reconcile_supersede",
+    "classifications.detach_narrowing_supersede",
+];
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BridgeInput {
+    agent_id: Option<String>,
+    compartment_id: Option<i64>,
+    pass_id: Option<String>,
+    table: Option<DreamingMutationTable>,
+    id: Option<String>,
+    partition: Option<DreamingPartition>,
+    scope: Option<ScopeSource>,
+    payload: Option<serde_json::Map<String, serde_json::Value>>,
+    evidence: Option<Vec<EvidenceRef>>,
+    parents: Option<Vec<i64>>,
+    kind: Option<SemanticCitationKind>,
+    subject: Option<String>,
+    source_id: Option<String>,
+    labels: Option<String>,
+    author_user_id: Option<String>,
+    memory_id: Option<String>,
+    superseder_id: Option<String>,
+    cause: Option<String>,
+    request_id: Option<String>,
+    now: Option<String>,
+}
+
+fn required<T>(value: Option<T>, field: &str) -> Result<T> {
+    value.ok_or_else(|| store::invalid(&format!("Missing classification bridge field: {field}")))
+}
+
+fn encode<T: serde::Serialize>(value: T) -> Result<serde_json::Value> {
+    serde_json::to_value(value).map_err(|e| crate::Error::Invalid(e.to_string()))
+}
+
+fn json_value(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null | Value::Blob(_) => serde_json::Value::Null,
+        Value::Integer(v) => (*v).into(),
+        Value::Real(v) => (*v).into(),
+        Value::Text(v) => v.as_str().into(),
+    }
+}
+
+pub const MAX_BRIDGE_EVIDENCE: usize = 1000;
+
+pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<serde_json::Value> {
+    let input: BridgeInput = serde_json::from_value(payload.clone())
+        .map_err(|e| crate::Error::Invalid(e.to_string()))?;
+    if input
+        .evidence
+        .as_ref()
+        .is_some_and(|e| e.len() > MAX_BRIDGE_EVIDENCE)
+        || input
+            .parents
+            .as_ref()
+            .is_some_and(|p| p.len() > MAX_BRIDGE_EVIDENCE)
+    {
+        return Err(store::invalid("classification bridge input too large"));
+    }
+    let mut store = match &input.now {
+        Some(now) => Store::new(tx, input.request_id.as_deref().unwrap_or_default(), now)?,
+        None if BRIDGE_MUTATING.contains(&op) => {
+            return Err(store::invalid("Missing classification bridge field: now"));
+        }
+        None => Store::reader(tx),
+    };
+    match op {
+        "classifications.dreaming_read_scope" => {
+            encode(store.dreaming_compartments(
+                &required(input.agent_id, "agentId")?,
+                input.compartment_id,
+            )?)
+        }
+        "classifications.assert_dreaming_agent" => {
+            encode(store.assert_dreaming_agent(&required(input.agent_id, "agentId")?)?)
+        }
+        "classifications.dreaming_pass_partition" => encode(store.dreaming_pass_partition(
+            &required(input.pass_id, "passId")?,
+            input.agent_id.as_deref(),
+        )?),
+        "classifications.assert_dreaming_mutation_label" => {
+            encode(store.assert_dreaming_mutation_label(
+                required(input.table, "table")?,
+                &required(input.id, "id")?,
+                &required(input.partition, "partition")?,
+            )?)
+        }
+        "classifications.graph_read_tables" => {
+            let predicate = store.graph_read_tables(
+                &required(input.agent_id, "agentId")?,
+                &required(input.scope, "scope")?,
+            )?;
+            Ok(serde_json::json!({
+                "sql": predicate.sql,
+                "params": predicate.params.iter().map(json_value).collect::<Vec<_>>(),
+            }))
+        }
+        "classifications.ontology_target_labels" => encode(store.ontology_target_labels(
+            &required(input.agent_id, "agentId")?,
+            &required(input.scope, "scope")?,
+            &required(input.payload, "payload")?,
+        )?),
+        "classifications.semantic_write_partition" => encode(store.semantic_write_partition(
+            &required(input.agent_id, "agentId")?,
+            &required(input.scope, "scope")?,
+            &input.evidence.unwrap_or_default(),
+            &input.parents.unwrap_or_default(),
+        )?),
+        "classifications.dreaming_evidence_record" => encode(store.dreaming_evidence_record(
+            &required(input.agent_id, "agentId")?,
+            &required(
+                input.evidence.and_then(|e| e.into_iter().next()),
+                "evidence",
+            )?,
+        )?),
+        "classifications.evidence_citation" => encode(serde_json::json!({
+            "authorUserId": store.evidence_citation(
+                &required(input.partition, "partition")?,
+                &required(input.evidence.and_then(|e| e.into_iter().next()), "evidence")?,
+            )?
+        })),
+        "classifications.record_semantic_citations" => encode(store.record_semantic_citations(
+            required(input.kind, "kind")?,
+            &required(input.id, "id")?,
+            &required(input.partition, "partition")?,
+            &input.evidence.unwrap_or_default(),
+        )?),
+        "classifications.assert_dreaming_attention_subject" => {
+            encode(store.assert_dreaming_attention_subject(
+                &required(input.partition, "partition")?,
+                input.subject.as_deref(),
+            )?)
+        }
+        "classifications.admit_import_source" => {
+            let agent = required(input.agent_id, "agentId")?;
+            if agent.is_empty() {
+                return Err(denied(IsolationErrorCode::AgentRequired));
+            }
+            encode(store.admit_import_source(
+                &agent,
+                &required(input.source_id, "sourceId")?,
+                input.labels.as_deref(),
+                input.author_user_id.as_deref(),
+            )?)
+        }
+        "classifications.reconcile_supersede" => encode(store.reconcile_supersede(
+            &required(input.memory_id, "memoryId")?,
+            &required(input.cause, "cause")?,
+        )?),
+        "classifications.detach_narrowing_supersede" => {
+            encode(store.detach_narrowing_supersede_link(
+                &required(input.memory_id, "memoryId")?,
+                &required(input.cause, "cause")?,
+            )?)
+        }
+        "classifications.supersede_audience_covers" => encode(store.supersede_audience_covers(
+            &required(input.memory_id, "memoryId")?,
+            &required(input.superseder_id, "supersederId")?,
+        )?),
+        _ => Err(crate::Error::Unsupported(op.to_owned())),
+    }
 }

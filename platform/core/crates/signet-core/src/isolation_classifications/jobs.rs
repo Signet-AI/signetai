@@ -14,6 +14,7 @@ use crate::isolation_shards::{
 use crate::{Error, Result, Value};
 
 pub(super) const TURN_ROWS: usize = 1024;
+const TURN_INSPECTED: usize = 256;
 const FENCE_ROWS: u32 = 100;
 const REBUILD_PAGE: usize = 2000;
 const RECOVERY_PAGE: i64 = 100;
@@ -435,16 +436,18 @@ impl Store<'_, '_> {
         if text(&job, "kind") == Some("classify-preparing") {
             self.admit_job(&request)?;
             let fence = JobFence::open(self.tx, job_id)?;
-            return Ok(match prepare_fence_in_tx(self.tx, &fence, FENCE_ROWS)? {
+            match prepare_fence_in_tx(self.tx, &fence, FENCE_ROWS)? {
                 FencePhase::WaitingVectorProjection => {
-                    running(job_id, ClassificationJobPhase::WaitingVectorProjection)
+                    return Ok(running(
+                        job_id,
+                        ClassificationJobPhase::WaitingVectorProjection,
+                    ));
                 }
-                FencePhase::Preparing => running(job_id, ClassificationJobPhase::PreparingShards),
-                FencePhase::Prepared => {
-                    publish_fence_in_tx(self.tx, &fence)?;
-                    running(job_id, ClassificationJobPhase::PreparedShards)
+                FencePhase::Preparing => {
+                    return Ok(running(job_id, ClassificationJobPhase::PreparingShards));
                 }
-            });
+                FencePhase::Prepared => publish_fence_in_tx(self.tx, &fence)?,
+            }
         }
         if text(&job, "status") == Some("pending") && !self.admit_pending(job_id, &request)? {
             return Ok(progress(
@@ -467,7 +470,7 @@ impl Store<'_, '_> {
         let initial = cursor.updated;
         let mut done = false;
         let mut inspected = 0;
-        while inspected < TURN_ROWS
+        while inspected < TURN_INSPECTED
             && usize::try_from(cursor.updated - initial).unwrap_or(usize::MAX) < TURN_ROWS
         {
             let (rows, next, finished) = if request.target.kind == ClassificationTargetKind::Memory
