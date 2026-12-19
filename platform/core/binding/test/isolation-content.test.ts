@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	isolationCall,
+	maintenanceCall,
 	open,
 	type ContentRead,
 	type ContentReadResponse,
 	type CoreHandle,
 	type IsolationPrincipal,
 	type JsonValue,
+	type MaintenanceScope,
 	type ReaderInput,
 } from "@signet/core-binding";
 import { FTS_BASES, repairFtsAdmissionStepInTx } from "../../src/compartment-shards";
@@ -491,5 +493,65 @@ describe("content.redactPointers and content.publicResponse", () => {
 		let value: JsonValue = "leaf";
 		for (let depth = 0; depth < 40; depth++) value = [value];
 		expect(code(() => isolationCall(handle, "content.redactPointers", { reader: own(local), value, organizationMode: false }))).toBe("LIMIT_EXCEEDED");
+	});
+});
+
+describe("pinned export pages recheck live authority (7.1 item 7)", () => {
+	const budget = { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 };
+	const audience: MaintenanceScope = {
+		kind: "workspaceBackup",
+		principal: { kind: "workspaceMaintenance", operatorId: "export-test", local: true },
+		audienceUserId: "u1",
+	};
+	const agentScope: MaintenanceScope = {
+		kind: "agent",
+		agentId: "agent-a",
+		visibility: "global",
+		principal: { kind: "agent", agentId: "agent-a", userId: "u1" },
+	};
+	function pages(handle: CoreHandle, scope: MaintenanceScope): { readonly next: () => unknown } {
+		const opened = maintenanceCall(handle, "offline.exportOpen", { scope, budget, now });
+		let cursor: string | undefined;
+		return {
+			next: () => {
+				const page = maintenanceCall(handle, "offline.exportPage", {
+					scope,
+					snapshotId: opened.snapshotId,
+					...(cursor === undefined ? {} : { cursor }),
+					maxRows: 1,
+					maxBytes: 1048576,
+					includeEmbeddings: false,
+				});
+				cursor = page.nextCursor ?? undefined;
+				return page.rows.map((row) => row.row.id);
+			},
+		};
+	}
+	const cases: readonly [string, MaintenanceScope, string][] = [
+		["group G removed from user U", audience, "DELETE FROM group_members WHERE group_id='g1' AND user_id='u1'"],
+		["label L2 added to a page-2 row", audience, "UPDATE memories SET compartment_id=(SELECT id FROM compartments WHERE key='cls_l2') WHERE id='m-a3'"],
+		["a page-2 row deleted", audience, "UPDATE memories SET is_deleted=1 WHERE id='m-a3'"],
+		["group G removed from user U in an agent-scope export", agentScope, "DELETE FROM group_members WHERE group_id='g1' AND user_id='u1'"],
+		["a page-2 row deleted in an agent-scope export", agentScope, "UPDATE memories SET is_deleted=1 WHERE id='m-a3'"],
+	];
+	for (const [name, scope, change] of cases)
+		test(`${name} ends the export with AUTHORITY_CHANGED and no page-2 rows`, () => {
+			const { handle, db } = workspace({ claimed: true });
+			const export_ = pages(handle, scope);
+			expect(export_.next()).toEqual(["m-a1"]);
+			run(db, change);
+			expect(code(() => export_.next())).toBe("AUTHORITY_CHANGED");
+			expect(code(() => export_.next())).not.toBe("ok");
+		});
+
+	test("an unrelated agent's change leaves the export running", () => {
+		const { handle, db } = workspace({ claimed: true });
+		for (const scope of [audience, agentScope]) {
+			const export_ = pages(handle, scope);
+			expect(export_.next()).toEqual(["m-a1"]);
+			run(db, "UPDATE memories SET compartment_id=(SELECT id FROM compartments WHERE key='cls_l2'),content='changed' WHERE id='m-b1'");
+			expect(export_.next()).toEqual(["m-a3"]);
+			run(db, "UPDATE memories SET compartment_id=NULL WHERE id='m-b1'");
+		}
 	});
 });
