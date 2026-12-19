@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
+import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
 import { cachedAuthorityQuery } from "../../auth/authority-cache";
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
@@ -196,6 +196,7 @@ async function executeInlineOwnerRequest(
 	if (request.kind === "batch") {
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			const results = request.statements.map((statement) => inlineStatement(db, statement, true));
+			if (request.vectorShardSwap) coreCall(db, "shards.swap_vector_shards", request.vectorShardSwap);
 			if (
 				request.requireChanges === true ||
 				request.statements.some((statement) => statement.requireChanges === true)

@@ -510,6 +510,7 @@ export function runDbOwnerWorker(): void {
 		requireChanges: boolean,
 		context?: JobExecutionContext,
 		embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest,
+		vectorShardSwap?: import("./protocol").DbOwnerVectorShardSwap,
 	): readonly unknown[] {
 		if (embeddingProjection?.repair && embeddingProjection.ftsBase === undefined)
 			throw new Error("Vector admission repair requires a standalone owner operation");
@@ -527,6 +528,7 @@ export function runDbOwnerWorker(): void {
 				}
 				results.push(result);
 			}
+			if (vectorShardSwap) coreCall(db, "shards.swap_vector_shards", vectorShardSwap);
 			if (embeddingProjection)
 				coreCall(db, "shards.project", {
 					principal: { kind: "local" },
@@ -1622,6 +1624,7 @@ export function runDbOwnerWorker(): void {
 				job.request.requireChanges === true,
 				context,
 				job.request.embeddingProjection,
+				job.request.vectorShardSwap,
 			);
 		if (job.request.kind === "source_snapshot_import") return executeSourceSnapshotImport(job.request, context);
 		if (job.request.kind === "vector_repair") return executeVectorRepair(job.request, context);

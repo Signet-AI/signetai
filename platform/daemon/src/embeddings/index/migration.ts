@@ -1,7 +1,5 @@
 import { coreCall, compartmentFor, syncEmbeddingCompartment } from "@signet/core-binding";
-import { z } from "zod";
 import { projectEmbeddingRows, repairVectorAdmissionThroughOwner } from "../vectors/projection";
-import { vectorShardSwapStatements } from "@signet/core";
 import { randomUUID } from "node:crypto";
 import { type DbAccessor, DbWriteQueueFullError, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import {
@@ -1074,16 +1072,6 @@ async function promoteStagingIndexThroughOwner(
 	const rebuildVectorIndex =
 		(await ownerIsVecVirtualTable(owner, activeVectorTable)) &&
 		(await ownerIsVecVirtualTable(owner, stagingVectorTable));
-	const shards = z
-		.array(z.object({ name: z.string() }))
-		.parse(
-			await ownerReadAll(
-				owner,
-				"SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'vec_embeddings*__c[0-9]*'",
-				[],
-				ownerMaintenanceOptions("embedding-index.shards"),
-			),
-		);
 	const statements: Array<{
 		readonly sql: string;
 		readonly params?: readonly unknown[];
@@ -1125,15 +1113,10 @@ async function promoteStagingIndexThroughOwner(
 			},
 		);
 	}
-	if (!rebuildVectorIndex)
-		statements.push(
-			...vectorShardSwapStatements(
-				shards.map((r) => r.name),
-				activeVectorTable,
-				stagingVectorTable,
-			).map((sql) => ({ sql })),
-		);
-	await ownerBatch(owner, statements, ownerMaintenanceOptions("embedding-index.promote", statements.length));
+	await ownerBatch(owner, statements, {
+		...ownerMaintenanceOptions("embedding-index.promote", statements.length),
+		...(rebuildVectorIndex ? {} : { vectorShardSwap: { active: activeVectorTable, staging: stagingVectorTable } }),
+	});
 
 	await ownerRun(owner, "PRAGMA incremental_vacuum", [], ownerMaintenanceOptions("embedding-index.incremental-vacuum"));
 	return true;

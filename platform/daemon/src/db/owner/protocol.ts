@@ -42,6 +42,11 @@ export type DbOwnerParameter =
 			readonly parentMemoryId?: string;
 	  };
 
+export interface DbOwnerVectorShardSwap {
+	readonly active: "vec_embeddings" | "vec_embeddings_staging";
+	readonly staging: "vec_embeddings" | "vec_embeddings_staging";
+}
+
 export interface DbOwnerStatement {
 	readonly sql: string;
 	readonly params?: readonly DbOwnerParameter[];
@@ -504,6 +509,7 @@ export type DbOwnerRequest =
 			readonly statements: readonly DbOwnerStatement[];
 			readonly requireChanges?: boolean;
 			readonly embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
+			readonly vectorShardSwap?: DbOwnerVectorShardSwap;
 	  }
 	| {
 			readonly kind: "recall";
