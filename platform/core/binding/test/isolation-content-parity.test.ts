@@ -349,10 +349,7 @@ const cases: readonly Case[] = [
 		"fts memory candidates",
 		{ op: "fts_candidates", family: "memory", includeHints: false, match: "rust", limit: 10, filters: {} },
 	],
-	[
-		"dream pass review",
-		{ op: "dream_pass_review", ids: ["pass-a", "pass-b", "pass-s"] },
-	],
+	["dream pass review", { op: "dream_pass_review", ids: ["pass-a", "pass-b", "pass-s"] }],
 	[
 		"memory list",
 		{ op: "memory_list", limit: 10, offset: 0, type: null, author: null, team: null, classification: null },
@@ -379,14 +376,8 @@ const cases: readonly Case[] = [
 			],
 		},
 	],
-	[
-		"continuity latest",
-		{ op: "continuity", latest: true, project: null, limit: 5 },
-	],
-	[
-		"continuity sessions",
-		{ op: "continuity", latest: false, project: "p1", limit: 5 },
-	],
+	["continuity latest", { op: "continuity", latest: true, project: null, limit: 5 }],
+	["continuity sessions", { op: "continuity", latest: false, project: "p1", limit: 5 }],
 	[
 		"forget candidates by ids",
 		{
@@ -417,10 +408,7 @@ const cases: readonly Case[] = [
 			mutation: { agentId: "agent-a", project: null },
 		},
 	],
-	[
-		"embeddings",
-		{ op: "embeddings", vectors: true, limit: 10, offset: 0 },
-	],
+	["embeddings", { op: "embeddings", vectors: true, limit: 10, offset: 0 }],
 	[
 		"documents list",
 		{
@@ -491,14 +479,8 @@ const cases: readonly Case[] = [
 		},
 		flattenHits,
 	],
-	[
-		"summaries",
-		{ op: "summaries", depth: null, sessionKey: null, limit: 10, offset: 0 },
-	],
-	[
-		"checkpoints",
-		{ op: "checkpoints", sessionKey: null, project: null, limit: 10 },
-	],
+	["summaries", { op: "summaries", depth: null, sessionKey: null, limit: 10, offset: 0 }],
+	["checkpoints", { op: "checkpoints", sessionKey: null, project: null, limit: 10 }],
 	["shards", { op: "shards", base: "memories_fts" }],
 	[
 		"export memories",
@@ -515,10 +497,7 @@ const cases: readonly Case[] = [
 		{ op: "export", table: "memory_artifacts", author: "u1", cursor: 0, limit: 10, expectedScopeFingerprint: null },
 		exportRows,
 	],
-	[
-		"source access",
-		{ op: "source_access", sourceId: "src", agentId: "agent-a" },
-	],
+	["source access", { op: "source_access", sourceId: "src", agentId: "agent-a" }],
 	[
 		"sources stats artifacts",
 		{
@@ -533,26 +512,11 @@ const cases: readonly Case[] = [
 		"sources health failures",
 		{ op: "sources.health_failures", agentId: "agent-a", sourceId: "src", sourceKind: "source_obsidian_failure" },
 	],
-	[
-		"sources health entities",
-		{ op: "sources.health_entities", agentId: "agent-a", sourceId: "src" },
-	],
-	[
-		"sources health document entity",
-		{ op: "sources.health_document_entity", agentId: "agent-a", sourceId: "src" },
-	],
-	[
-		"memory projection top",
-		{ op: "memory.projection.top" },
-	],
-	[
-		"memory projection temporal",
-		{ op: "memory.projection.temporal", agentId: "agent-a" },
-	],
-	[
-		"memory projection ledger",
-		{ op: "memory.projection.ledger", agentId: "agent-a", since: "2020" },
-	],
+	["sources health entities", { op: "sources.health_entities", agentId: "agent-a", sourceId: "src" }],
+	["sources health document entity", { op: "sources.health_document_entity", agentId: "agent-a", sourceId: "src" }],
+	["memory projection top", { op: "memory.projection.top" }],
+	["memory projection temporal", { op: "memory.projection.temporal", agentId: "agent-a" }],
+	["memory projection ledger", { op: "memory.projection.ledger", agentId: "agent-a", since: "2020" }],
 	[
 		"result attribution",
 		{
@@ -563,15 +527,8 @@ const cases: readonly Case[] = [
 			artifactPaths: [],
 		},
 	],
-	[
-		"similar",
-		{ op: "similar", vector: [21, 1, 4], excludeId: "none", limit: 10, type: null },
-	],
-	[
-		"projection rows",
-		{ op: "projection_rows", query: { limit: 10, filters: { query: "rust" } } },
-		withoutVersions,
-	],
+	["similar", { op: "similar", vector: [21, 1, 4], excludeId: "none", limit: 10, type: null }],
+	["projection rows", { op: "projection_rows", query: { limit: 10, filters: { query: "rust" } } }, withoutVersions],
 	[
 		"documents local global",
 		{

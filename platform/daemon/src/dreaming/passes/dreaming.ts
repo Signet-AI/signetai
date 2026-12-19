@@ -541,8 +541,7 @@ export function _testParseEpisodicCursor(value: string | null): EpisodicCursor |
 	return parseEpisodicCursor(value);
 }
 
-export interface DreamingPassRow
-	extends Partial<Omit<import("@signet/core-binding").DreamPassReview, "id">> {
+export interface DreamingPassRow extends Partial<Omit<import("@signet/core-binding").DreamPassReview, "id">> {
 	readonly id: string;
 	readonly mode: string;
 	readonly status: string;

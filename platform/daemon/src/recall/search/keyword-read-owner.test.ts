@@ -56,7 +56,14 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 			const response = await ownerContentRead(
 				owner,
 				reader,
-				{ op: "fts_candidates", family, match: "alpha OR beta", limit, includeHints: family === "combined", filters: {} },
+				{
+					op: "fts_candidates",
+					family,
+					match: "alpha OR beta",
+					limit,
+					includeHints: family === "combined",
+					filters: {},
+				},
 				{ operation: `test.keyword-${family}`, lane: "read", deadlineMs: 5000 },
 			);
 			return response.result;

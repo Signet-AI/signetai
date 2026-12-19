@@ -404,9 +404,7 @@ describe("hybridRecall read scope", () => {
 					active,
 					async () => [1, 0, 0],
 				);
-			const below = await perform(
-				localReaderScope({ reach: { kind: "all" }, compartments: [], projects: ["cap-0"] }),
-			);
+			const below = await perform(localReaderScope({ reach: { kind: "all" }, compartments: [], projects: ["cap-0"] }));
 			expect(below.meta.vectorCompleteness).toBe("complete");
 			expect(below.meta.degraded).toBeUndefined();
 			expect(below.results.map((r) => r.id)).toContain("cap-0");

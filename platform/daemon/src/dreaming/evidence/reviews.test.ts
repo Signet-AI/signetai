@@ -11,10 +11,7 @@ import { runMigrations } from "@signet/core-binding";
 import type { DbAccessor } from "../../db/owner/accessor";
 import { registerDbOwnerIsolatedTestAccessor } from "../../db/owner/runtime";
 import { searchDreamingEvidenceInDb } from "../operations/capabilities";
-import {
-	recordDreamingReviewedExcludedEvidenceInTx,
-	requestDreamingReviewedEvidenceRequeue,
-} from "./reviews";
+import { recordDreamingReviewedExcludedEvidenceInTx, requestDreamingReviewedEvidenceRequeue } from "./reviews";
 
 let handle: CoreHandle;
 let db: Database;

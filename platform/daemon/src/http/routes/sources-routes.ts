@@ -1,6 +1,11 @@
 import type { SourceChunkHealthRow } from "@signet/core-binding";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
-import { contentRead, type ContentReadAnswer, type ContentReadOf, type ContentReadOp } from "../../recall/scope/content-read";
+import {
+	contentRead,
+	type ContentReadAnswer,
+	type ContentReadOf,
+	type ContentReadOp,
+} from "../../recall/scope/content-read";
 import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
 import { createHash, randomUUID } from "node:crypto";
@@ -230,11 +235,7 @@ export async function stopSourceIndexJobs(): Promise<void> {
 	routeSourceJobs.clear();
 }
 
-async function sourceReadable(
-	source: SignetSourceEntry,
-	agentId: string,
-	scope: ReadScope,
-): Promise<boolean> {
+async function sourceReadable(source: SignetSourceEntry, agentId: string, scope: ReadScope): Promise<boolean> {
 	const { result } = await contentRead(scopeReader(scope), {
 		op: "source_access",
 		sourceId: source.id,

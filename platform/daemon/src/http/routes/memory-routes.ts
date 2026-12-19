@@ -1,4 +1,10 @@
-import { compartmentForWrite, type AuthoredExportRow, type DocumentRow, type ScopeFingerprint, type ForgetCandidatesQuery } from "@signet/core-binding";
+import {
+	compartmentForWrite,
+	type AuthoredExportRow,
+	type DocumentRow,
+	type ScopeFingerprint,
+	type ForgetCandidatesQuery,
+} from "@signet/core-binding";
 import { auditOrgExport } from "../../auth/organization-admin";
 import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
 import { readPointerMiddleware } from "../../recall/scope/pointers";

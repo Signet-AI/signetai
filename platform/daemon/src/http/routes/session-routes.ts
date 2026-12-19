@@ -106,7 +106,11 @@ async function transcriptList(scope: ReadScope, signal: AbortSignal): Promise<re
 	return result.transcripts;
 }
 
-async function transcriptDetail(scope: ReadScope, sessionKey: string, signal: AbortSignal): Promise<TranscriptRow | null> {
+async function transcriptDetail(
+	scope: ReadScope,
+	sessionKey: string,
+	signal: AbortSignal,
+): Promise<TranscriptRow | null> {
 	const { result } = await contentRead(
 		scopeReader(scope),
 		{ op: "transcripts", mode: "detail", sessionKey, query: null, excludeSessionKey: null, limit: 1 },

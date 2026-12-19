@@ -2,17 +2,18 @@ import { resolveImportSourceIdentity } from "../../sources/imports/source-identi
 import { encodeTranscriptExport } from "../../embeddings/vectors/projection-worker-client";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { ImportFileRow, ImportJobRow, ImportRecordRow } from "@signet/core-binding";
-import { contentRead, type ContentReadAnswer, type ContentReadOf, type ContentReadOp } from "../../recall/scope/content-read";
+import {
+	contentRead,
+	type ContentReadAnswer,
+	type ContentReadOf,
+	type ContentReadOp,
+} from "../../recall/scope/content-read";
 import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
 import { IdentityError } from "../../auth/organization-store";
 import { importPrincipal } from "../../memory/classifications/classifications";
 import { randomUUID } from "node:crypto";
-import {
-	addImportedSource,
-	loadSourcesConfig,
-	resolveDefaultBasePath,
-} from "@signet/core";
+import { addImportedSource, loadSourcesConfig, resolveDefaultBasePath } from "@signet/core";
 import { type Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { type AuthMode, requirePermission, type TokenClaims } from "../../auth";
@@ -53,10 +54,7 @@ function isDuplicateMode(value: unknown): value is ImportDuplicateMode {
 	return typeof value === "string" && (IMPORT_DUPLICATE_MODES as readonly string[]).includes(value);
 }
 const importReadScopes = new WeakMap<Context, ReadScope>();
-async function readImport<K extends ContentReadOp>(
-	c: Context,
-	read: ContentReadOf<K>,
-): Promise<ContentReadAnswer<K>> {
+async function readImport<K extends ContentReadOp>(c: Context, read: ContentReadOf<K>): Promise<ContentReadAnswer<K>> {
 	const scope = importReadScopes.get(c);
 	if (!scope) throw new Error("Import read scope missing");
 	return contentRead(scopeReader(scope), read, c.req.raw.signal);

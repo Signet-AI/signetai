@@ -141,9 +141,7 @@ function unreachableInlineRequest(request: never): never {
 
 let inlineIsolationCommand: ((command: IsolationCommand) => unknown) | null = null;
 
-export function registerInlineIsolationCommand(
-	execute: (command: IsolationCommand) => unknown,
-): void {
+export function registerInlineIsolationCommand(execute: (command: IsolationCommand) => unknown): void {
 	inlineIsolationCommand = execute;
 }
 

@@ -884,7 +884,9 @@ test("B2 own identities and foreign session links survive without transcripts in
 	}
 	const { redactReadPointers } = await import("../../recall/scope/pointers");
 	const { resolveReadScope, scopeReader } = await import("../../recall/scope/read-scope");
-	const scope = scopeReader(await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("bob")));
+	const scope = scopeReader(
+		await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("bob")),
+	);
 	expect(
 		await redactReadPointers({ sessionId: "b2-claim", source_type: "session", source_id: "b2-nox" }, scope),
 	).toEqual({ sessionId: "b2-claim", source_type: "session", source_id: "b2-nox" });

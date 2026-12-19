@@ -152,7 +152,9 @@ function boundedTelemetryLimit(raw: string | undefined, fallback: number, maximu
 	return Number.isSafeInteger(parsed) ? Math.min(Math.max(parsed, 1), maximum) : fallback;
 }
 
-function continuityRecords(result: ContinuityResponse): ReadonlyArray<Record<string, unknown> & { readonly score: number }> {
+function continuityRecords(
+	result: ContinuityResponse,
+): ReadonlyArray<Record<string, unknown> & { readonly score: number }> {
 	if (result.kind === "latest")
 		return result.rows.map((row) => ({ project: row.project, score: row.score, created_at: row.createdAt }));
 	return result.rows.map((row) => ({

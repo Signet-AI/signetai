@@ -3,11 +3,13 @@ import { localPrincipal, rolePermissions, type Principal } from "../src/auth/pri
 import { getSyncDbAccessor } from "../legacy-sync/db-accessor-sync";
 import type { ReadScope } from "../src/recall/scope/read-scope";
 
-export function seedUserSession(userId: string, sessionId: string, role: "admin" | "operator" | "member" = "member"): void {
+export function seedUserSession(
+	userId: string,
+	sessionId: string,
+	role: "admin" | "operator" | "member" = "member",
+): void {
 	getSyncDbAccessor().withWriteTx((db) => {
-		db.prepare(
-			"UPDATE organization SET claimed_at=COALESCE(claimed_at,'2020-01-01T00:00:00.000Z') WHERE id=1",
-		).run();
+		db.prepare("UPDATE organization SET claimed_at=COALESCE(claimed_at,'2020-01-01T00:00:00.000Z') WHERE id=1").run();
 		db.prepare("INSERT OR IGNORE INTO users(id,username,display_name,role,status) VALUES(?,?,?,?,'active')").run(
 			userId,
 			userId,

@@ -296,10 +296,7 @@ describe("matchPromptEntities", () => {
 				VALUES ('public-parent-alias','ent-nicholai','default','Public Persona','public persona','active')`);
 		});
 		const scopeFor = (userId: string) =>
-			resolveReadScope(
-				{ reach: { kind: "own", agentId: "default" }, projects: null },
-				sessionPrincipal(userId),
-			);
+			resolveReadScope({ reach: { kind: "own", agentId: "default" }, projects: null }, sessionPrincipal(userId));
 		const reader = await scopeFor("prompt-reader");
 		const audience = await scopeFor("prompt-audience");
 		const match = (prompt: string, scope: ReadScope) =>
