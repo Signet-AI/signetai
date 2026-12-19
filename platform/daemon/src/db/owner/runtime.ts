@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
 import { cachedAuthorityQuery } from "../../auth/authority-cache";
 import { ownerAdmittedScan } from "./native";
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
@@ -138,11 +139,24 @@ function unreachableInlineRequest(request: never): never {
 	throw new Error(`Unreachable inline DB owner request: ${String(request)}`);
 }
 
+let inlineIsolationCommand: ((command: IsolationCommand) => unknown) | null = null;
+
+export function registerInlineIsolationCommand(
+	execute: (command: IsolationCommand) => unknown,
+): void {
+	inlineIsolationCommand = execute;
+}
+
 async function executeInlineOwnerRequest(
 	accessor: DbAccessor,
 	request: DbOwnerRequest,
 	deadlineAt: number,
 ): Promise<unknown> {
+	if (request.kind === "classification" || request.kind === "content_read") {
+		if (!inlineIsolationCommand || coreOperationMutates(request.command.op))
+			throw new Error(`Unsupported inline owner request: ${request.kind}`);
+		return inlineIsolationCommand(request.command);
+	}
 	if (request.kind === "query") {
 		if (
 			request.statement.readonly === false ||
@@ -360,8 +374,6 @@ async function executeInlineOwnerRequest(
 		case "connector_errors":
 		case "organization_purge_plan":
 		case "operator_job":
-		case "classification":
-		case "content_read":
 		case "embedding_projection":
 		case "initialize":
 		case "recall":

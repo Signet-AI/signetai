@@ -5,6 +5,7 @@ import {
 	inFlightClassificationSql,
 } from "@signet/core-binding";
 import { indexProjectMode } from "../../embeddings/vectors/projection";
+import { registerInlineIsolationCommand } from "./runtime";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
@@ -259,6 +260,7 @@ export function runDbOwnerWorker(): void {
 		});
 		coreConnection = coreHandle.connection();
 		db = coreConnection;
+		registerInlineIsolationCommand((command) => isolationCommand(coreHandle, command));
 	} catch (error) {
 		send({ type: "fatal", error: serializeError(error) });
 		closeAndExit(1);

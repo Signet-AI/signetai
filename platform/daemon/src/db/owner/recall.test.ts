@@ -188,6 +188,43 @@ describe("DB owner recall lane", () => {
 		}
 	});
 
+	test("admission-sharded recall inside the recall owner reads content natively", async () => {
+		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-admission-"));
+		previousSignetPath = process.env.SIGNET_PATH;
+		mkdirSync(join(directory, "memory"), { recursive: true });
+		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallAdmissionTest\n");
+		process.env.SIGNET_PATH = directory;
+		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
+		initDbAccessor(databasePath);
+		seedFacts();
+		const cfg = testConfig(directory);
+		await closeDbAccessor();
+		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		try {
+			await client.initialize(directory ?? undefined);
+			const scope = localTestReadScope("agent-a");
+			const routed = await hybridRecallThroughDbOwner(
+				client,
+				{
+					query: "owner recall fixture",
+					keywordQuery: "owner recall fixture",
+					limit: 5,
+					agentId: "agent-a",
+					readScope: { ...scope, inFlightUserId: "outsider" },
+					readPolicy: "isolated",
+					trackRecallAccess: false,
+					claimRecallResults: false,
+				},
+				cfg,
+				{ queryEmbedding: null },
+			);
+			expect(routed.results.map((row) => row.id)).not.toContain("owner-fact-other-agent");
+		} finally {
+			await client.close();
+		}
+	});
+
 	test.each([5, 1])("records recall.performed in the daemon for owner recalls with limit %i", async (limit) => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-telemetry-"));
 		previousSignetPath = process.env.SIGNET_PATH;
