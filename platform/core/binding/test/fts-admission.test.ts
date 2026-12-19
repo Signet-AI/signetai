@@ -1037,7 +1037,7 @@ test("a reused keyword write runs against the schema another connection changed"
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
-test("admitting rows reuses the admission statements its connection compiled", () => {
+test("admitting rows runs the admission statements in the native connection, not the JS writer", () => {
 	const { dir, writer, db } = countingWriter("fts-admission-statements-");
 	const member = "INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)";
 	try {
@@ -1045,7 +1045,7 @@ test("admitting rows reuses the admission statements its connection compiled", (
 			db.prepare(
 				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,?,'alice','global','2026-12-09','2026-12-09')",
 			).run(id, `alpha ${id}`);
-		expect(writer.compiled.filter((sql) => sql === member)).toHaveLength(1);
+		expect(writer.compiled.filter((sql) => sql === member)).toHaveLength(0);
 		expect(writer.query("SELECT count(*) n FROM fts_shard_members WHERE base='memories_fts'").get()).toEqual({ n: 3 });
 		expect(
 			keywordSearch(writer, "alpha", 20, scope)

@@ -76,6 +76,19 @@ impl ReadScope {
         }
     }
 
+    pub fn system(agent_id: &str, compartments: Vec<i64>) -> Self {
+        Self {
+            reach: RequestedReach::Own {
+                agent_id: agent_id.to_owned(),
+            },
+            compartments: Compartments::Only(compartments),
+            projects: None,
+            in_flight_user_id: None,
+            organization_mode: false,
+            session_key: None,
+        }
+    }
+
     pub fn with_all_compartments(&self) -> Self {
         Self {
             compartments: Compartments::All,
@@ -281,6 +294,15 @@ pub fn readable_compartments_in_tx(tx: &mut Tx<'_>, authority: &Authority) -> Re
     }
 }
 
+pub fn user_visibility_in_tx(tx: &mut Tx<'_>, user_id: &str) -> Result<(Vec<i64>, Option<String>)> {
+    if user_id.is_empty() {
+        return Err(denied(IsolationErrorCode::Unauthorized));
+    }
+    let compartments = readable(tx, user_id)?;
+    let in_flight = in_flight(tx, user_id)?.then(|| user_id.to_owned());
+    Ok((compartments, in_flight))
+}
+
 fn in_flight(tx: &mut Tx<'_>, user_id: &str) -> Result<bool> {
     if !table_exists(tx, "org_jobs")? {
         return Ok(false);
@@ -386,6 +408,58 @@ fn agent_material(tx: &mut Tx<'_>, agent_id: &str) -> Result<Option<ScopeFingerp
         read_policy: text(&agent, "read_policy"),
         policy_group: text(&agent, "policy_group"),
     }))
+}
+
+pub fn reader_scope_fingerprint_in_tx(
+    tx: &mut Tx<'_>,
+    authority: &Authority,
+    scope: &ReadScope,
+) -> Result<ScopeFingerprint> {
+    let (group_ids, classification_ids) = match (authority.kind(), authority.user_id()) {
+        (AuthorityKind::User, Some(user)) => audience_material(tx, user)?,
+        _ => (Vec::new(), Vec::new()),
+    };
+    let agent = match scope.reach() {
+        RequestedReach::All => None,
+        RequestedReach::Own { agent_id }
+        | RequestedReach::Shared { agent_id }
+        | RequestedReach::Group { agent_id, .. } => agent_material(tx, agent_id)?,
+    };
+    let compartments = match scope.compartments() {
+        Compartments::All => serde_json::Value::from("all"),
+        Compartments::Only(held) => {
+            let mut held = held.clone();
+            held.sort_unstable();
+            serde_json::Value::from(held)
+        }
+    };
+    let material = serde_json::json!({
+        "kind": format!("{:?}", authority.kind()),
+        "credential": authority.credential(),
+        "user": authority.user_id(),
+        "groupIds": group_ids,
+        "classificationIds": classification_ids,
+        "agent": agent,
+        "reach": scope.reach(),
+        "compartments": compartments,
+        "projects": scope.projects(),
+        "inFlight": scope.in_flight_user_id(),
+        "organizationMode": scope.organization_mode(),
+    });
+    let canonical =
+        serde_json::to_vec(&material).map_err(|error| Error::Invalid(error.to_string()))?;
+    Ok(ScopeFingerprint(
+        Sha256::digest(canonical)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    ))
+}
+
+pub fn reader_fingerprint_in_tx(tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<ScopeFingerprint> {
+    let authority = require_principal_in_tx(tx, &reader.principal, None)?;
+    let scope = resolve_scope_in_tx(tx, &authority, reader)?;
+    reader_scope_fingerprint_in_tx(tx, &authority, &scope)
 }
 
 pub fn scope_fingerprint_in_tx(

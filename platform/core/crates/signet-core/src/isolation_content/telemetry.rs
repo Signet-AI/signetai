@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 
 use super::named::scoped;
-use super::{Reader, pending, predicate};
+use super::{Reader, predicate};
 use crate::executor::Tx;
 use crate::isolation_contract::{
     BlackBoxEvent, BlackBoxEventKind, BlackBoxFrame, BlackBoxInfluence, BlackBoxRef,
@@ -32,8 +32,28 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             project.as_deref(),
             *limit,
         )?)),
-        ContentRead::Blackbox { .. } => Err(pending("content.read.blackbox", "P-C1")),
-        ContentRead::Timeline { .. } => Err(pending("content.read.timeline", "P-C1")),
+        ContentRead::Blackbox {
+            agent_id,
+            project,
+            session_key,
+            at,
+            limit,
+            now,
+        } => Ok(ContentReadResponse::Blackbox(blackbox(
+            tx,
+            reader,
+            &BlackboxQuery {
+                agent_id,
+                project: project.as_deref(),
+                session_key,
+                at: at.as_deref(),
+                limit: *limit,
+                now,
+            },
+        )?)),
+        ContentRead::Timeline { tz_offset_min, now } => Ok(ContentReadResponse::Timeline(
+            timeline(tx, reader, *tz_offset_min, now)?,
+        )),
         _ => Err(Error::Invalid("Unknown content read operation".into())),
     }
 }

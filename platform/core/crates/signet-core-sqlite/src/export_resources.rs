@@ -320,14 +320,6 @@ impl Exports {
         if scope != resource.scope {
             return Err(Error::Invalid("Export scope changed".into()));
         }
-        if scope_fingerprint(live, &request.scope)? != resource.fingerprint {
-            registry.remove(&request.snapshot_id)?;
-            return Err(Error::AuthorityChanged);
-        }
-        let resource = registry
-            .resources
-            .get_mut(&request.snapshot_id)
-            .ok_or(Error::SnapshotExpired)?;
         let previous = resource
             .progress
             .get(&request.cursor)
@@ -344,6 +336,27 @@ impl Exports {
                 |tx| signet_core::offline_portable::export_snapshot_page(tx, request),
             )
         })?;
+        let fingerprint = resource.fingerprint.clone();
+        let live_check = signet_core::executor::run_read(live, |tx| {
+            if signet_core::isolation_scope::scope_fingerprint_in_tx(tx, &request.scope)?
+                != fingerprint
+            {
+                return Err(Error::AuthorityChanged);
+            }
+            signet_core::isolation_content::recheck_export_rows_in_tx(
+                tx,
+                &request.scope,
+                &page.rows,
+            )
+        });
+        if let Err(error) = live_check {
+            registry.remove(&request.snapshot_id)?;
+            return Err(error);
+        }
+        let resource = registry
+            .resources
+            .get_mut(&request.snapshot_id)
+            .ok_or(Error::SnapshotExpired)?;
         let total = previous.saturating_add(page.rows.len());
         if let Some(cursor) = &page.next_cursor {
             resource.progress.insert(Some(cursor.clone()), total);

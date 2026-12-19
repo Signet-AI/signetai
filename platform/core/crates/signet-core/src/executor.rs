@@ -159,6 +159,17 @@ impl Tx<'_> {
         fts_writer::repair(self, base)
     }
 
+    pub(crate) fn trial<R>(
+        &mut self,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
+    ) -> Result<Result<R>> {
+        self.conn.execute_batch("SAVEPOINT core_trial")?;
+        let outcome = f(self);
+        self.conn
+            .execute_batch("ROLLBACK TO core_trial; RELEASE core_trial")?;
+        Ok(outcome)
+    }
+
     pub fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
         operation_sql(sql)?;
         self.conn.execute(sql, params)

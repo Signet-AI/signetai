@@ -26,6 +26,7 @@ export interface MigrationDb {
 	};
 }
 export * from "./compartments.ts";
+export * from "./classifications.ts";
 export * from "./read-scope.ts";
 export * from "./fts.ts";
 export * from "./evidence.ts";

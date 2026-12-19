@@ -118,6 +118,14 @@ pub enum IsolationErrorCode {
     InvalidCursor,
     AgentNotPermitted,
     OrgPolicy,
+    TooManyPrincipals,
+    PrincipalNotFound,
+    InvalidJob,
+    ClassificationReversalRequired,
+    SupersedeRestoreFailed,
+    CompartmentMismatch,
+    PersonIdentityImmutable,
+    ProjectScopeUnsupported,
 }
 
 impl IsolationErrorCode {
@@ -139,6 +147,14 @@ impl IsolationErrorCode {
             Self::InvalidCursor => "invalid_cursor",
             Self::AgentNotPermitted => "agent_not_permitted",
             Self::OrgPolicy => "org_policy",
+            Self::TooManyPrincipals => "too_many_principals",
+            Self::PrincipalNotFound => "principal_not_found",
+            Self::InvalidJob => "invalid_job",
+            Self::ClassificationReversalRequired => "classification_reversal_required",
+            Self::SupersedeRestoreFailed => "supersede_restore_failed",
+            Self::CompartmentMismatch => "compartment_mismatch",
+            Self::PersonIdentityImmutable => "person_identity_immutable",
+            Self::ProjectScopeUnsupported => "project_scope_unsupported",
         }
     }
 }
@@ -660,7 +676,7 @@ pub enum ContentRead {
         mutation: MemoryMutationScope,
     },
     #[serde(rename = "timeline", rename_all = "camelCase")]
-    Timeline { tz_offset_min: i32 },
+    Timeline { tz_offset_min: i32, now: String },
     #[serde(rename = "blackbox_list", rename_all = "camelCase")]
     BlackboxList {
         agent_id: String,
@@ -674,6 +690,7 @@ pub enum ContentRead {
         session_key: String,
         at: Option<String>,
         limit: u32,
+        now: String,
     },
     #[serde(rename = "import_file", rename_all = "camelCase")]
     ImportFile {
@@ -694,6 +711,7 @@ pub enum ContentRead {
         source: SnapshotSource,
         agent_id: String,
         include_local_discord: bool,
+        now: String,
     },
     #[serde(rename = "source_eligibility", rename_all = "camelCase")]
     SourceEligibility {
@@ -865,6 +883,8 @@ pub enum ContentRead {
     MemoryProjectionTemporal { agent_id: String },
     #[serde(rename = "memory.projection.ledger", rename_all = "camelCase")]
     MemoryProjectionLedger { agent_id: String, since: String },
+    #[serde(rename = "dreaming_reviewed", rename_all = "camelCase")]
+    DreamingReviewed {},
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1013,10 +1033,10 @@ pub struct MemoryListItem {
     pub author_user_id: Option<String>,
     pub created_at: String,
     pub who: Option<String>,
-    pub importance: f64,
+    pub importance: Option<f64>,
     pub tags: Option<String>,
     pub source_type: Option<String>,
-    pub pinned: bool,
+    pub pinned: Option<bool>,
     pub r#type: String,
     pub agent_id: String,
     pub project: Option<String>,
@@ -1097,8 +1117,8 @@ pub struct DedupeCompartmentResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ForgetCandidate {
     pub id: String,
-    pub pinned: bool,
-    pub version: i64,
+    pub pinned: Option<bool>,
+    pub version: Option<i64>,
     pub score: f64,
 }
 
@@ -1808,7 +1828,7 @@ pub struct ImportFileRow {
     pub updated_at: Option<String>,
     pub upload_generation: i64,
     pub upload_offset: u64,
-    pub upload_size: u64,
+    pub upload_size: Option<u64>,
     pub upload_digest: Option<String>,
     pub storage_state: String,
 }
@@ -2016,6 +2036,33 @@ pub enum ContentReadResponse {
     MemoryProjectionTemporal(Vec<ProjectionSummaryRow>),
     #[serde(rename = "memory.projection.ledger")]
     MemoryProjectionLedger(Vec<LedgerArtifactRow>),
+    #[serde(rename = "dreaming_reviewed")]
+    DreamingReviewed(Vec<DreamingReviewedEvidence>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewedSourceKind {
+    Memory,
+    Artifact,
+    Transcript,
+    Summary,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct DreamingReviewedEvidence {
+    pub agent_id: String,
+    pub source_kind: ReviewedSourceKind,
+    pub source_id: String,
+    pub source_captured_at: String,
+    pub source_entry_id: String,
+    pub source_revision: String,
+    pub reason: String,
+    pub pass_id: String,
+    pub reviewed_at: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2103,6 +2150,10 @@ pub enum ClassificationRead {
     Items {
         id: String,
         cursor: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReadableBy {
+        user_id: String,
     },
 }
 
@@ -2213,6 +2264,7 @@ pub enum ClassificationReadResponse {
     Get(ClassificationDefinition),
     Preview(ClassificationPreview),
     Items(ClassificationItemsPage),
+    ReadableBy(Vec<ClassificationDefinition>),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2379,8 +2431,16 @@ pub struct ClassificationRebuildPage {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
+pub struct ClassificationRecoveryJob {
+    pub job_id: String,
+    pub agent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct ClassificationRecoveryPage {
-    pub jobs: Vec<String>,
+    pub jobs: Vec<ClassificationRecoveryJob>,
     pub next_cursor: Option<String>,
 }
 
@@ -3033,25 +3093,27 @@ pub fn execute(tx: &mut Tx<'_>, request: &IsolationRequest) -> Result<serde_json
         IsolationRequest::ScopeResolveWrite(request) => encode(
             crate::isolation_admission::scope_resolve_write(tx, request)?,
         ),
-        IsolationRequest::ContentRead(request) => encode(stubs::content_read(tx, request)?),
-        IsolationRequest::ContentPublicResponse(request) => {
-            encode(stubs::content_public_response(tx, request)?)
+        IsolationRequest::ContentRead(request) => {
+            encode(crate::isolation_content::content_read(tx, request)?)
         }
-        IsolationRequest::ContentRedactPointers(request) => {
-            encode(stubs::content_redact_pointers(tx, request)?)
-        }
-        IsolationRequest::ClassificationRead(request) => {
-            encode(stubs::classification_read(tx, request)?)
-        }
-        IsolationRequest::ClassificationMutate(request) => {
-            encode(stubs::classification_mutate(tx, request)?)
-        }
-        IsolationRequest::ClassificationImport(request) => {
-            encode(stubs::classification_import(tx, request)?)
-        }
-        IsolationRequest::ClassificationReconcileSupersede(request) => {
-            encode(stubs::classification_reconcile_supersede(tx, request)?)
-        }
+        IsolationRequest::ContentPublicResponse(request) => encode(
+            crate::isolation_content::content_public_response(tx, request)?,
+        ),
+        IsolationRequest::ContentRedactPointers(request) => encode(
+            crate::isolation_content::content_redact_pointers(tx, request)?,
+        ),
+        IsolationRequest::ClassificationRead(request) => encode(
+            crate::isolation_classifications::classification_read(tx, request)?,
+        ),
+        IsolationRequest::ClassificationMutate(request) => encode(
+            crate::isolation_classifications::classification_mutate(tx, request)?,
+        ),
+        IsolationRequest::ClassificationImport(request) => encode(
+            crate::isolation_classifications::classification_import(tx, request)?,
+        ),
+        IsolationRequest::ClassificationReconcileSupersede(request) => encode(
+            crate::isolation_classifications::classification_reconcile_supersede(tx, request)?,
+        ),
         IsolationRequest::IndexProject(request) => {
             encode(crate::isolation_shards::index_project(tx, request)?)
         }

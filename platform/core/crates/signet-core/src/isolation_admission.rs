@@ -233,6 +233,13 @@ pub fn classifications_for_write(
     labels_for_write(conn, input).map(sorted)
 }
 
+pub fn classifications_for_write_in_tx(
+    tx: &mut Tx<'_>,
+    input: &CompartmentWriteScope<'_>,
+) -> Result<Vec<String>> {
+    labels_for_write(tx, input).map(sorted)
+}
+
 pub fn admit_write_in_tx(
     tx: &mut Tx<'_>,
     principal: &IsolationPrincipal,

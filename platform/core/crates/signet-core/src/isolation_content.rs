@@ -12,18 +12,16 @@ use crate::executor::Tx;
 use crate::isolation_authorization::{Authority, require_principal_in_tx};
 use crate::isolation_contract::{
     ContentPublicResponseRequest, ContentRead, ContentReadRequest, ContentReadResponse,
-    ContentRedactPointersRequest, ProjectedValue, ProjectionQuery, ReaderInput, RequestedReach,
-    ScopeFingerprint,
+    ContentRedactPointersRequest, ProjectedValue, ProjectionQuery, ProjectionRowsResponse,
+    ReaderInput, RequestedReach, ScopeFingerprint,
 };
 use crate::isolation_scope::{Compartments, ReadScope, resolve_scope_in_tx};
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
 use crate::{Error, Params, Result, Rows, Value};
 
 pub use evidence::{
-    DreamingReviewedEvidence, SnapshotQuery, dreaming_reviewed_in_tx, recheck_export_rows_in_tx,
-    source_snapshot_in_tx,
+    SnapshotQuery, dreaming_reviewed_in_tx, recheck_export_rows_in_tx, source_snapshot_in_tx,
 };
-pub use memory::{ProjectionRows, VersionedProjectionRow};
 pub use telemetry::{BlackboxQuery, blackbox_in_tx, timeline_in_tx};
 
 pub(crate) struct Reader {
@@ -51,31 +49,8 @@ impl Reader {
         }
     }
 
-    pub fn fingerprint(&self) -> ScopeFingerprint {
-        let compartments = match self.scope.compartments() {
-            Compartments::All => serde_json::Value::from("all"),
-            Compartments::Only(held) => {
-                let mut held = held.clone();
-                held.sort_unstable();
-                serde_json::Value::from(held)
-            }
-        };
-        let material = serde_json::json!({
-            "kind": format!("{:?}", self.authority.kind()),
-            "credential": self.authority.credential(),
-            "user": self.authority.user_id(),
-            "reach": serde_json::to_value(self.scope.reach()).unwrap_or(serde_json::Value::Null),
-            "compartments": compartments,
-            "projects": self.scope.projects(),
-            "inFlight": self.scope.in_flight_user_id(),
-            "organizationMode": self.scope.organization_mode(),
-        });
-        ScopeFingerprint(
-            Sha256::digest(material.to_string().as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        )
+    pub fn fingerprint(&self, tx: &mut Tx<'_>) -> Result<ScopeFingerprint> {
+        crate::isolation_scope::reader_scope_fingerprint_in_tx(tx, &self.authority, &self.scope)
     }
 }
 
@@ -187,10 +162,6 @@ pub(crate) fn limited(message: &str) -> Error {
     Error::LimitExceeded(message.into())
 }
 
-pub(crate) fn pending(operation: &str, amendment: &str) -> Error {
-    Error::Unsupported(format!("{operation} awaits contract amendment {amendment}"))
-}
-
 pub fn content_read(tx: &mut Tx<'_>, request: &ContentReadRequest) -> Result<ContentReadResponse> {
     let reader = Reader::resolve(tx, &request.reader)?;
     match &request.read {
@@ -221,7 +192,8 @@ pub fn content_read(tx: &mut Tx<'_>, request: &ContentReadRequest) -> Result<Con
         | ContentRead::Transcripts { .. }
         | ContentRead::Summaries { .. }
         | ContentRead::Checkpoints { .. }
-        | ContentRead::Export { .. } => evidence::read(tx, &reader, &request.read),
+        | ContentRead::Export { .. }
+        | ContentRead::DreamingReviewed {} => evidence::read(tx, &reader, &request.read),
         named => named::read(tx, &reader, named),
     }
 }
@@ -230,7 +202,7 @@ pub fn projection_rows_in_tx(
     tx: &mut Tx<'_>,
     reader: &ReaderInput,
     request: &ProjectionQuery,
-) -> Result<ProjectionRows> {
+) -> Result<ProjectionRowsResponse> {
     let reader = Reader::resolve(tx, reader)?;
     memory::projection_page(tx, &reader, request)
 }

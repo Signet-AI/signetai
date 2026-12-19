@@ -1943,6 +1943,23 @@
             "id"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "readableBy",
+              "type": "string"
+            },
+            "userId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "userId"
+          ],
+          "type": "object"
         }
       ],
       "title": "ClassificationRead"
@@ -2064,6 +2081,25 @@
             "result"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "readableBy",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/components/schemas/ClassificationDefinition"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
         }
       ],
       "title": "ClassificationReadResponse"
@@ -2143,11 +2179,29 @@
       "title": "ClassificationReconcileSupersedeResponse",
       "type": "object"
     },
+    "ClassificationRecoveryJob": {
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jobId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "title": "ClassificationRecoveryJob",
+      "type": "object"
+    },
     "ClassificationRecoveryPage": {
       "properties": {
         "jobs": {
           "items": {
-            "type": "string"
+            "$ref": "#/components/schemas/ClassificationRecoveryJob"
           },
           "type": "array"
         },
@@ -2731,6 +2785,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "now": {
+              "type": "string"
+            },
             "op": {
               "const": "timeline",
               "type": "string"
@@ -2742,7 +2799,8 @@
           },
           "required": [
             "op",
-            "tzOffsetMin"
+            "tzOffsetMin",
+            "now"
           ],
           "type": "object"
         },
@@ -2792,6 +2850,9 @@
               "minimum": 0,
               "type": "integer"
             },
+            "now": {
+              "type": "string"
+            },
             "op": {
               "const": "blackbox",
               "type": "string"
@@ -2810,7 +2871,8 @@
             "op",
             "agentId",
             "sessionKey",
-            "limit"
+            "limit",
+            "now"
           ],
           "type": "object"
         },
@@ -2888,6 +2950,9 @@
             "includeLocalDiscord": {
               "type": "boolean"
             },
+            "now": {
+              "type": "string"
+            },
             "op": {
               "const": "source_snapshot",
               "type": "string"
@@ -2900,7 +2965,8 @@
             "op",
             "source",
             "agentId",
-            "includeLocalDiscord"
+            "includeLocalDiscord",
+            "now"
           ],
           "type": "object"
         },
@@ -3893,6 +3959,19 @@
             "since"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "dreaming_reviewed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
         }
       ],
       "title": "ContentRead"
@@ -4836,6 +4915,25 @@
             "result"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "dreaming_reviewed",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/components/schemas/DreamingReviewedEvidence"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
         }
       ],
       "title": "ContentReadResponse"
@@ -5337,6 +5435,50 @@
       "title": "DreamPassReview",
       "type": "object"
     },
+    "DreamingReviewedEvidence": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "passId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "reviewedAt": {
+          "type": "string"
+        },
+        "sourceCapturedAt": {
+          "type": "string"
+        },
+        "sourceEntryId": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "sourceKind": {
+          "$ref": "#/components/schemas/ReviewedSourceKind"
+        },
+        "sourceRevision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "sourceKind",
+        "sourceId",
+        "sourceCapturedAt",
+        "sourceEntryId",
+        "sourceRevision",
+        "reason",
+        "passId",
+        "reviewedAt"
+      ],
+      "title": "DreamingReviewedEvidence",
+      "type": "object"
+    },
     "Effect": {
       "oneOf": [
         {
@@ -5573,7 +5715,10 @@
           "type": "string"
         },
         "pinned": {
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "score": {
           "format": "double",
@@ -5581,13 +5726,14 @@
         },
         "version": {
           "format": "int64",
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
         "id",
-        "pinned",
-        "version",
         "score"
       ],
       "title": "ForgetCandidate",
@@ -6040,7 +6186,10 @@
         "uploadSize": {
           "format": "uint64",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -6056,7 +6205,6 @@
         "createdAt",
         "uploadGeneration",
         "uploadOffset",
-        "uploadSize",
         "storageState"
       ],
       "title": "ImportFileRow",
@@ -7037,7 +7185,15 @@
         "job_not_pending",
         "invalid_cursor",
         "agent_not_permitted",
-        "org_policy"
+        "org_policy",
+        "too_many_principals",
+        "principal_not_found",
+        "invalid_job",
+        "classification_reversal_required",
+        "supersede_restore_failed",
+        "compartment_mismatch",
+        "person_identity_immutable",
+        "project_scope_unsupported"
       ],
       "title": "IsolationErrorCode",
       "type": "string"
@@ -7885,10 +8041,16 @@
         },
         "importance": {
           "format": "double",
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "pinned": {
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "project": {
           "type": [
@@ -7922,8 +8084,6 @@
         "id",
         "content",
         "createdAt",
-        "importance",
-        "pinned",
         "type",
         "agentId"
       ],
@@ -10675,6 +10835,16 @@
       ],
       "title": "ResultAttributionResponse",
       "type": "object"
+    },
+    "ReviewedSourceKind": {
+      "enum": [
+        "memory",
+        "artifact",
+        "transcript",
+        "summary"
+      ],
+      "title": "ReviewedSourceKind",
+      "type": "string"
     },
     "SchemaConstants": {
       "properties": {

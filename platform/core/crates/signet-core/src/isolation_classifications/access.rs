@@ -255,7 +255,7 @@ impl Store<'_, '_> {
         values: &[ClassificationPrincipalRef],
     ) -> Result<()> {
         if values.len() > MAX_PRINCIPALS {
-            return Err(invalid("too_many_principals"));
+            return Err(denied(IsolationErrorCode::TooManyPrincipals));
         }
         for p in values {
             let source = match p.kind {
@@ -266,7 +266,7 @@ impl Store<'_, '_> {
                 &format!("SELECT 1 FROM {source} WHERE id=?"),
                 &[p.id.as_str().into()],
             )? {
-                return Err(invalid("principal_not_found"));
+                return Err(denied(IsolationErrorCode::PrincipalNotFound));
             }
         }
         self.run(

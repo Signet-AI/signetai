@@ -448,7 +448,7 @@ pub fn require_principal_in_tx(
 ) -> Result<Authority> {
     match principal {
         IsolationPrincipal::Local {} => {
-            host_authority(tx, AuthorityKind::Local, "local:local".into(), true)
+            host_authority(tx, AuthorityKind::Local, "local".into(), true)
         }
         IsolationPrincipal::HostOperator { uid, username } => host_authority(
             tx,
@@ -634,15 +634,14 @@ pub fn authorize_request_in_tx(tx: &mut Tx<'_>, request: &IsolationRequest) -> R
             | M::Appliers { .. }
             | M::Recover { .. },
         ) => require_compliance(&authority)?,
-        IsolationRequest::ClassificationMutate(M::Rebuild { agent_id, .. }) => {
-            require_compliance(&authority)?;
-            if let Some(agent) = agent_id {
-                require_agent_in_tx(tx, &authority, agent)?;
-            }
+        IsolationRequest::ClassificationMutate(M::Rebuild { .. }) => {
+            require_compliance(&authority)?
         }
         IsolationRequest::ClassificationMutate(M::Enqueue { target, .. }) => {
             require_kind(&authority, &[AuthorityKind::Local, AuthorityKind::User])?;
-            require_agent_in_tx(tx, &authority, &target.agent_id)?;
+            if !authority.compliance() {
+                require_agent_in_tx(tx, &authority, &target.agent_id)?;
+            }
         }
         IsolationRequest::ClassificationMutate(M::Cancel { .. }) => {
             require_kind(&authority, &[AuthorityKind::Local, AuthorityKind::User])?

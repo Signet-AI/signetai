@@ -24,7 +24,7 @@ use crate::isolation_contract::{
     ClassificationRead, ClassificationReadRequest, ClassificationReadResponse,
     ClassificationReconcileSupersedeRequest, ClassificationReconcileSupersedeResponse,
     ClassificationTextUpdate, ClassificationVisibility, CompartmentSet, IdRow, IsolationErrorCode,
-    IsolationPrincipal, IsolationRequest, SupersedeOutcome,
+    IsolationPermission, IsolationPrincipal, IsolationRequest, IsolationRole, SupersedeOutcome,
 };
 use crate::isolation_scope::{Compartments, resolve_scope_in_tx};
 use crate::{Result, Value};
@@ -171,7 +171,7 @@ fn check_mutation(
                 )?
                 .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
             let enqueued = jobs::Enqueued::parse(text(&job, "params_json"))
-                .ok_or_else(|| store::invalid("invalid_job"))?;
+                .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
             store.authorize(
                 &enqueued.target,
                 &enqueued.id,
@@ -328,6 +328,25 @@ pub fn classification_read(
             store.authorize(target, id, &caller.actor, Some(&caller), false, true)?;
             let scope = resolve_scope_in_tx(store.tx, &authority, &request.reader)?;
             ClassificationReadResponse::Preview(store.preview(target, &scope)?)
+        }
+        ClassificationRead::ReadableBy { user_id } => {
+            let inspector = authority.local()
+                || authority.user_id() == Some(user_id.as_str())
+                || (authority.has(IsolationPermission::Audit)
+                    && (authority.role() == IsolationRole::Admin || authority.compliance()));
+            if !inspector {
+                return Err(denied(IsolationErrorCode::Permission));
+            }
+            let subject = Actor {
+                user_id: Some(user_id.clone()),
+                group_ids: Vec::new(),
+                local: false,
+                compliance: false,
+                bound_agent_id: None,
+                allowed_projects: None,
+                credential: "system:access-inspection".into(),
+            };
+            ClassificationReadResponse::ReadableBy(store.list_definitions(&subject, false)?)
         }
         ClassificationRead::Items { id, cursor } => {
             let scope = resolve_scope_in_tx(store.tx, &authority, &request.reader)?;
@@ -698,6 +717,16 @@ pub fn classification_closure_in_tx(
     u64::try_from(updated).map_err(|e| store::invalid(&e.to_string()))
 }
 
+fn user_visibility(tx: &mut Tx<'_>, user_id: &str) -> Result<serde_json::Value> {
+    let (compartments, in_flight_user_id) =
+        crate::isolation_scope::user_visibility_in_tx(tx, user_id)?;
+    encode(ClassificationVisibility {
+        organization_mode: true,
+        compartments: CompartmentSet::Ids(compartments),
+        in_flight_user_id,
+    })
+}
+
 pub const BRIDGE_MUTATING: &[&str] = &[
     "classifications.semantic_write_partition",
     "classifications.record_semantic_citations",
@@ -858,6 +887,9 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
                 &required(input.memory_id, "memoryId")?,
                 &required(input.cause, "cause")?,
             )?)
+        }
+        "classifications.user_visibility" => {
+            user_visibility(store.tx, &required(input.author_user_id, "authorUserId")?)
         }
         "classifications.supersede_audience_covers" => encode(store.supersede_audience_covers(
             &required(input.memory_id, "memoryId")?,

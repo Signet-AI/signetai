@@ -366,10 +366,22 @@ const every: readonly ContentRead[] = [
 	{ op: "memory.projection.top" },
 	{ op: "memory.projection.temporal", agentId: "agent-a" },
 	{ op: "memory.projection.ledger", agentId: "agent-a", since: "2020" },
+	{ op: "timeline", tzOffsetMin: 300, now },
+	{ op: "blackbox", agentId: "agent-a", project: null, sessionKey: "s", at: null, limit: 5, now },
+	{ op: "blackbox", agentId: "agent-a", project: "p", sessionKey: "s", at: now, limit: 5, now },
+	{
+		op: "source_snapshot",
+		source: { id: "src", kind: "obsidian", name: "v", root: "/v" },
+		agentId: "agent-a",
+		includeLocalDiscord: false,
+		now,
+	},
+	{ op: "dedupe_compartment", destination: { agentId: "agent-a", sessionKey: "s" } },
+	{ op: "dreaming_reviewed" },
 ];
 
 describe("content.read variants", () => {
-	test("every variant without a pending amendment runs against a migrated workspace for local, user and claimed-organization readers", () => {
+	test("every variant runs against a migrated workspace for local, user and claimed-organization readers", () => {
 		for (const claimed of [false, true]) {
 			const { handle } = workspace({ claimed });
 			const readers = claimed ? [own(local), own(user("u1", "s1"))] : [own(local)];
@@ -386,22 +398,6 @@ describe("content.read variants", () => {
 				}
 			}
 		}
-	});
-
-	test("variants awaiting a contract amendment fail as unsupported, never as a partial success", () => {
-		const { handle } = workspace({ claimed: false });
-		for (const request of [
-			{ op: "timeline", tzOffsetMin: 0 },
-			{ op: "blackbox", agentId: "agent-a", project: null, sessionKey: "s", at: null, limit: 5 },
-			{
-				op: "source_snapshot",
-				source: { id: "src", kind: "obsidian", name: "v", root: "/v" },
-				agentId: "agent-a",
-				includeLocalDiscord: false,
-			},
-			{ op: "dedupe_compartment", destination: { agentId: "agent-a" } },
-		] satisfies ContentRead[])
-			expect(code(() => read(handle, own(local), request))).toBe("UNSUPPORTED");
 	});
 });
 
@@ -816,5 +812,175 @@ describe("pinned export pages recheck live authority (7.1 item 7)", () => {
 			expect(export_.next()).toEqual(["m-a3"]);
 			run(db, "UPDATE memories SET compartment_id=NULL WHERE id='m-b1'");
 		}
+	});
+});
+
+describe("clock-bound and write-preview reads", () => {
+	test("the timeline counts only readable memories and buckets them around the supplied now", () => {
+		const { handle } = workspace({ claimed: true });
+		const today = (reader: ReaderInput) => {
+			const timeline = answer(read(handle, reader, { op: "timeline", tzOffsetMin: 0, now }), "timeline").result;
+			expect(timeline.generatedAt).toBe(now);
+			expect(timeline.generatedFor).toBe("2026-12-19T00:00:00.000Z");
+			expect(timeline.dailyBuckets).toHaveLength(252);
+			expect(timeline.dailyBuckets.at(-1)).toEqual({
+				date: "2026-12-19",
+				memoriesAdded: timeline.buckets[0]?.memoriesAdded,
+			});
+			return timeline.buckets[0]?.memoriesAdded;
+		};
+		expect(today(own(local))).toBe(3);
+		expect(today(own(user("u1", "s1")))).toBe(2);
+	});
+
+	test("the black box shows only the reader's agent and a frame at the supplied now", () => {
+		const { handle, db } = workspace({ claimed: false });
+		for (const [id, agent] of [
+			["t-a", "agent-a"],
+			["t-b", "agent-b"],
+		] as const)
+			run(
+				db,
+				"INSERT INTO memory_search_telemetry(id,created_at,route,agent_id,session_key,query,filters_json,method,result_count,timings_json,results_json) VALUES(?,?,'recall',?,'s-x','alpha','{}','hybrid',1,'{}',?)",
+				id,
+				now,
+				agent,
+				JSON.stringify([{ id: `m-${agent}`, content: "alpha   notes", score: 0.9 }]),
+			);
+		const session = answer(
+			read(handle, own(local), {
+				op: "blackbox",
+				agentId: "agent-a",
+				project: null,
+				sessionKey: "s-x",
+				at: null,
+				limit: 10,
+				now,
+			}),
+			"blackbox",
+		).result;
+		expect(session.generatedAt).toBe(now);
+		expect(session.events.map((event) => event.id)).toEqual(["telemetry:t-a:query", "telemetry:t-a:results"]);
+		expect(session.frame.activeRefs.map((ref) => `${ref.kind}:${ref.id}:${ref.label}`)).toEqual([
+			"memory:m-agent-a:alpha notes",
+		]);
+		const empty = answer(
+			read(handle, own(local), {
+				op: "blackbox",
+				agentId: "agent-a",
+				project: null,
+				sessionKey: "none",
+				at: null,
+				limit: 10,
+				now,
+			}),
+			"blackbox",
+		).result;
+		expect(empty.frame.at).toBe(now);
+		const list = answer(
+			read(handle, own(local), { op: "blackbox_list", agentId: "agent-a", project: null, limit: 10 }),
+			"blackbox_list",
+		).result;
+		expect(list.map((entry) => `${entry.sessionKey}:${entry.recallEvents}`)).toEqual(["s-x:1"]);
+	});
+
+	test("a source snapshot exports only the reader's artifacts and skips local discord unless asked", () => {
+		const { handle, db } = workspace({ claimed: true });
+		for (const [agent, path, meta] of [
+			["agent-a", "/v/a.md", null],
+			["agent-a", "discord-cache://guild/@me/x", null],
+			["agent-b", "/v/b.md", null],
+		] as const)
+			run(
+				db,
+				"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,captured_at,content,updated_at,source_id,source_meta_json) VALUES(?,?,'sha','source_obsidian','sid','tok',?,'body',?,'src',?)",
+				agent,
+				path,
+				now,
+				now,
+				meta,
+			);
+		const snapshot = (reader: ReaderInput, includeLocalDiscord: boolean) =>
+			answer(
+				read(handle, reader, {
+					op: "source_snapshot",
+					source: { id: "src", kind: "obsidian", name: "Vault", root: "/v" },
+					agentId: "agent-a",
+					includeLocalDiscord,
+					now,
+				}),
+				"source_snapshot",
+			).result;
+		const scoped = snapshot(own(user("u1", "s1")), false);
+		expect(scoped.exportedAt).toBe(now);
+		expect(scoped.artifacts.map((artifact) => artifact.sourcePath)).toEqual(["/v/a.md"]);
+		expect(scoped.skipped.localDiscordArtifacts).toBe(1);
+		expect(snapshot(own(user("u1", "s1")), true).artifacts).toHaveLength(2);
+	});
+
+	test("the dedupe preview resolves the write key without creating a compartment and refuses a peer agent", () => {
+		const { handle, db } = workspace({ claimed: true });
+		run(db, "INSERT INTO classification_assignments VALUES('session','s-sec','agent-a','cls_l2','u2',?)", now);
+		const before = db.prepare("SELECT COUNT(*) AS n FROM compartments").get()?.n;
+		const preview = (reader: ReaderInput, sessionKey: string) =>
+			answer(
+				read(handle, reader, { op: "dedupe_compartment", destination: { agentId: "agent-a", sessionKey } }),
+				"dedupe_compartment",
+			).result;
+		expect(preview(own(local), "s-sec")).toEqual({ exists: true, id: compartment(db, "cls_l2"), key: "cls_l2" });
+		expect(preview(own(local), "s-open")).toEqual({ exists: true, id: null, key: "" });
+		expect(db.prepare("SELECT COUNT(*) AS n FROM compartments").get()?.n).toBe(before);
+		expect(code(() => preview(own(user("u2", "s2", { boundAgentId: "agent-b" }), "agent-b"), "s-sec"))).toBe(
+			"agent_binding_conflict",
+		);
+	});
+
+	test("projection pages carry a row version that moves with the row and a scope fingerprint that moves with authority", () => {
+		const { handle, db } = workspace({ claimed: true });
+		const u1 = own(user("u1", "s1"));
+		const page = () =>
+			answer(read(handle, u1, { op: "projection_rows", query: { limit: 50 } }), "projection_rows").result;
+		const first = page();
+		const version = (rows: typeof first.rows, id: string) => rows.find((row) => row.id === id)?.version;
+		run(db, "UPDATE memories SET content='alpha notes v2',version=version+1 WHERE id='m-a1'");
+		const second = page();
+		expect(version(second.rows, "m-a1")).not.toBe(version(first.rows, "m-a1"));
+		expect(version(second.rows, "m-a3")).toBe(version(first.rows, "m-a3"));
+		expect(second.scopeFingerprint).toBe(first.scopeFingerprint);
+		run(db, "DELETE FROM group_members WHERE group_id='g1' AND user_id='u1'");
+		const third = page();
+		expect(third.scopeFingerprint).not.toBe(first.scopeFingerprint);
+		expect(third.rows.map((row) => row.id)).toEqual(["m-a1"]);
+	});
+});
+
+describe("reviewed Dreaming evidence", () => {
+	test("reviews are read only for the reader's agent and only for passes that agent owns", () => {
+		const { handle, db } = workspace({ claimed: false });
+		run(db, "INSERT INTO dreaming_passes(id,agent_id) VALUES('pass-a','agent-a'),('pass-b','agent-b')");
+		for (const [agent, pass, source] of [
+			["agent-a", "pass-a", "m-a1"],
+			["agent-b", "pass-b", "m-b1"],
+			["agent-a", "pass-b", "m-a3"],
+		] as const)
+			run(
+				db,
+				"INSERT INTO dreaming_evidence_reviews(agent_id,source_kind,source_id,source_captured_at,source_revision,reason,pass_id,reviewed_at) VALUES(?,'memory',?,?,'r1','ok',?,?)",
+				agent,
+				source,
+				now,
+				pass,
+				now,
+			);
+		const reviewed = answer(read(handle, own(local), { op: "dreaming_reviewed" }), "dreaming_reviewed").result;
+		expect(reviewed.map((row) => `${row.agentId}:${row.sourceId}:${row.passId}`)).toEqual(["agent-a:m-a1:pass-a"]);
+		expect(
+			answer(read(handle, own(local), { op: "dreaming_reviewed" }), "dreaming_reviewed").result[0]?.sourceKind,
+		).toBe("memory");
+		const scoped = answer(
+			read(handle, own(local, "agent-a", { projects: ["p1"] }), { op: "dreaming_reviewed" }),
+			"dreaming_reviewed",
+		).result;
+		expect(scoped).toEqual([]);
 	});
 });

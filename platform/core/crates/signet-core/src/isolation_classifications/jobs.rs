@@ -5,8 +5,9 @@ use super::store::{ContentRow, Row, Store, cell, denied, invalid, json, present,
 use super::supersede::{CLASSIFICATION_CANCELLED, CLASSIFICATION_FAILED, Turn, restore_job_id};
 use crate::isolation_contract::{
     ClassificationJobFailure, ClassificationJobPhase, ClassificationJobProgress,
-    ClassificationJobStatus, ClassificationRebuildPage, ClassificationRecoveryPage,
-    ClassificationTarget, ClassificationTargetKind, IsolationErrorCode, RebuildCursor,
+    ClassificationJobStatus, ClassificationRebuildPage, ClassificationRecoveryJob,
+    ClassificationRecoveryPage, ClassificationTarget, ClassificationTargetKind, IsolationErrorCode,
+    RebuildCursor,
 };
 use crate::isolation_shards::{
     FencePhase, JobFence, cancel_fence_in_tx, prepare_fence_in_tx, publish_fence_in_tx,
@@ -75,7 +76,7 @@ fn status(value: Option<&str>) -> Result<ClassificationJobStatus> {
         Some("complete") => ClassificationJobStatus::Complete,
         Some("failed") => ClassificationJobStatus::Failed,
         Some("cancelled") => ClassificationJobStatus::Cancelled,
-        _ => return Err(invalid("invalid_job")),
+        _ => return Err(denied(IsolationErrorCode::InvalidJob)),
     })
 }
 
@@ -260,7 +261,7 @@ impl Store<'_, '_> {
                 serde_json::Value::String(s) => Some(Some(s.clone())),
                 _ => None,
             })
-            .ok_or_else(|| invalid("invalid_job"))?;
+            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
         let fence = JobFence::open(self.tx, job_id)?;
         if !cancel_fence_in_tx(self.tx, &fence)? {
             return Ok(running(job_id, ClassificationJobPhase::CancellingShards));
@@ -274,7 +275,7 @@ impl Store<'_, '_> {
             }
         }
         if self.supersede_restore_status(job_id)?.as_deref() == Some("failed") {
-            return Err(invalid("supersede_restore_failed"));
+            return Err(denied(IsolationErrorCode::SupersedeRestoreFailed));
         }
         if self.supersede_restore_pending(job_id)?
             && matches!(
@@ -338,7 +339,7 @@ impl Store<'_, '_> {
                 &[parent.as_str().into(), job_id.into(), request.id.as_str().into(), t.agent_id.as_str().into()],
             )?
         {
-            return Err(invalid("invalid_job"));
+            return Err(denied(IsolationErrorCode::InvalidJob));
         }
         self.change_assignment(request)?;
         if let Some(parent) = &request.cancellation_of {
@@ -431,8 +432,8 @@ impl Store<'_, '_> {
             )?
             .filter(|j| matches!(text(j, "status"), Some("pending" | "running")))
             .ok_or_else(|| denied(IsolationErrorCode::JobNotPending))?;
-        let request =
-            Enqueued::parse(text(&job, "params_json")).ok_or_else(|| invalid("invalid_job"))?;
+        let request = Enqueued::parse(text(&job, "params_json"))
+            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
         if text(&job, "kind") == Some("classify-preparing") {
             self.admit_job(&request)?;
             let fence = JobFence::open(self.tx, job_id)?;
@@ -556,7 +557,7 @@ impl Store<'_, '_> {
             .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
             .and_then(|p| p.get("agentId")?.as_str().map(str::to_owned))
             .filter(|a| !a.is_empty())
-            .ok_or_else(|| invalid("invalid_job"))?;
+            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
         let tables = self.content_tables().len();
         let cursor = match text(job, "progress_json") {
             Some(p) => {
@@ -611,6 +612,30 @@ impl Store<'_, '_> {
         }
     }
 
+    fn fail_pending(&mut self, job_id: &str, reason: &str) -> Result<()> {
+        let now = self.now.clone();
+        self.run(
+            "UPDATE org_jobs SET status='failed',error=?,finished_at=? WHERE id=? AND status='pending'",
+            &[reason.into(), now.into(), job_id.into()],
+        )?;
+        self.restore_after_classification(job_id, CLASSIFICATION_FAILED)
+    }
+
+    fn admission_trial(&mut self, job_id: &str, job: &Row) -> Result<Option<String>> {
+        if !matches!(text(job, "kind"), Some("classify" | "unclassify"))
+            || self.cancelling(job_id)?
+        {
+            return Ok(None);
+        }
+        let Some(request) = Enqueued::parse(text(job, "params_json")) else {
+            return Ok(Some("invalid_job".into()));
+        };
+        Ok(self
+            .trial(|store| store.admit_pending(job_id, &request))?
+            .err()
+            .map(|error| error.to_string()))
+    }
+
     fn admission_denied(&mut self, job_id: &str, job: &Row) -> Result<Option<String>> {
         if !matches!(
             text(job, "kind"),
@@ -640,15 +665,32 @@ impl Store<'_, '_> {
         let now = self.now.clone();
         if text(&job, "status") != Some("running") {
             let mut current = status(text(&job, "status"))?;
+            let mut failures = 0;
             if current == ClassificationJobStatus::Pending {
-                match self.admission_denied(job_id, &job)? {
+                let denial = match self.admission_denied(job_id, &job)? {
+                    Some(denial) => Some(denial),
+                    None => self.admission_trial(job_id, &job)?,
+                };
+                match denial {
                     Some(denial) => {
-                        self.run(
-                            "UPDATE org_jobs SET status='failed',error=?,finished_at=? WHERE id=? AND status='pending'",
-                            &[denial.into(), now.into(), job_id.into()],
-                        )?;
-                        self.restore_after_classification(job_id, CLASSIFICATION_FAILED)?;
+                        self.fail_pending(job_id, &denial)?;
                         current = ClassificationJobStatus::Failed;
+                    }
+                    None if matches!(text(&job, "kind"), Some("classify" | "unclassify")) => {
+                        failures = text(&job, "progress_json")
+                            .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+                            .and_then(|p| p.get("failures").and_then(serde_json::Value::as_u64))
+                            .unwrap_or_default()
+                            + 1;
+                        if failures >= MAX_FAILURES {
+                            self.fail_pending(job_id, &error)?;
+                            current = ClassificationJobStatus::Failed;
+                        } else {
+                            self.run(
+                                "UPDATE org_jobs SET error=?,progress_json=json_set(COALESCE(progress_json,'{}'),'$.failures',?) WHERE id=?",
+                                &[error.into(), i64::try_from(failures).unwrap_or(i64::MAX).into(), job_id.into()],
+                            )?;
+                        }
                     }
                     None => {
                         self.run(
@@ -663,16 +705,18 @@ impl Store<'_, '_> {
                 .then(|| restore_job_id(job_id));
             return Ok(ClassificationJobFailure {
                 status: current,
-                failures: 0,
+                failures: u32::try_from(failures).unwrap_or(u32::MAX),
                 follow_up,
             });
         }
         let mut progress: serde_json::Map<String, serde_json::Value> = text(&job, "progress_json")
             .and_then(|p| serde_json::from_str(p).ok())
-            .ok_or_else(|| invalid("invalid_job"))?;
+            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
         let failures = match progress.get("failures") {
             None => 0,
-            Some(value) => value.as_u64().ok_or_else(|| invalid("invalid_job"))?,
+            Some(value) => value
+                .as_u64()
+                .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?,
         } + 1;
         progress.insert("failures".into(), failures.into());
         let failed = failures >= MAX_FAILURES;
@@ -698,8 +742,8 @@ impl Store<'_, '_> {
                 "recompute" | "supersede-audience-repair" | "supersede-restore"
             )
         {
-            let params =
-                Enqueued::parse(text(&job, "params_json")).ok_or_else(|| invalid("invalid_job"))?;
+            let params = Enqueued::parse(text(&job, "params_json"))
+                .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
             self.audit(
                 &params.actor,
                 "classification.failed",
@@ -736,8 +780,8 @@ impl Store<'_, '_> {
                 &[job_id.into(), actor.bound_agent_id.clone().into(), actor.bound_agent_id.clone().into()],
             )?
             .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
-        let request =
-            Enqueued::parse(text(&job, "params_json")).ok_or_else(|| invalid("invalid_job"))?;
+        let request = Enqueued::parse(text(&job, "params_json"))
+            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
         self.authorize(
             &request.target,
             &request.id,
@@ -789,7 +833,7 @@ impl Store<'_, '_> {
         let mut reversal = None;
         if kind == "classify" && present(&job, "started_at") {
             match request.previous_assignment {
-                None => return Err(invalid("classification_reversal_required")),
+                None => return Err(denied(IsolationErrorCode::ClassificationReversalRequired)),
                 Some(false) => {
                     let id = self.id("job");
                     let params = Enqueued {
@@ -886,13 +930,21 @@ impl Store<'_, '_> {
         if cursor.is_none() {
             self.ensure_supersede_repair()?;
         }
-        let jobs = self.strings(
-            &format!("SELECT id FROM org_jobs WHERE kind IN {JOB_KINDS} AND status IN ('pending','running') AND id>? ORDER BY id LIMIT ?"),
-            &[cursor.unwrap_or_default().into(), RECOVERY_PAGE.into()],
-            "id",
-        )?;
+        let jobs: Vec<ClassificationRecoveryJob> = self
+            .rows(
+                &format!("SELECT id,CASE WHEN json_valid(params_json) THEN COALESCE(json_extract(params_json,'$.target.agentId'),json_extract(params_json,'$.agentId')) END AS agent_id FROM org_jobs WHERE kind IN {JOB_KINDS} AND status IN ('pending','running') AND id>? ORDER BY id LIMIT ?"),
+                &[cursor.unwrap_or_default().into(), RECOVERY_PAGE.into()],
+            )?
+            .iter()
+            .filter_map(|row| {
+                Some(ClassificationRecoveryJob {
+                    job_id: text(row, "id")?.to_owned(),
+                    agent_id: text(row, "agent_id").map(str::to_owned),
+                })
+            })
+            .collect();
         let next_cursor = (i64::try_from(jobs.len()).unwrap_or_default() == RECOVERY_PAGE)
-            .then(|| jobs.last().cloned())
+            .then(|| jobs.last().map(|job| job.job_id.clone()))
             .flatten();
         Ok(ClassificationRecoveryPage { jobs, next_cursor })
     }

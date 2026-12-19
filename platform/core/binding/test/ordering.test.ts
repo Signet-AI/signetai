@@ -467,6 +467,31 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			base: "memories_fts",
 			budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
 		}),
+		"classification.mutate": () => ({
+			op: "create",
+			principal: { kind: "local" },
+			name: "Replay label",
+			color: null,
+			description: null,
+			audience: [],
+			appliers: [],
+		}),
+		"classification.import": () => ({
+			op: "import-identity",
+			principal: { kind: "local" },
+			agentId: "fixture",
+			classificationId: null,
+			jobId: null,
+			contentHash: "b".repeat(64),
+			newGeneration: false,
+			legacySources: [],
+		}),
+		"classification.reconcileSupersede": () => {
+			db.prepare(
+				"INSERT OR IGNORE INTO memories(id,type,content,agent_id,created_at,updated_at) VALUES('replay-supersede','fact','replay','fixture',?,?)",
+			).run(seedTime, seedTime);
+			return { principal: { kind: "local" }, memoryId: "replay-supersede", cause: "replay" };
+		},
 	};
 	for (const operation of operations) {
 		assert.equal(coreOperationMutates(operation.name), operation.mutating, operation.name);

@@ -411,10 +411,10 @@ impl Store<'_, '_> {
         }
         let window: RestoreWindow = text(&job, "params_json")
             .and_then(|p| serde_json::from_str(p).ok())
-            .ok_or_else(|| invalid("invalid_job"))?;
+            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
         let mut cursor = text(&job, "progress_json")
             .and_then(|p| serde_json::from_str::<RestoreProgress>(p).ok())
-            .ok_or_else(|| invalid("invalid_job"))?
+            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?
             .cursor;
         for _ in 0..RESTORE_BATCHES_PER_TURN {
             cursor = self.restore_window_batch(&window, cursor)?;
@@ -465,7 +465,7 @@ impl Store<'_, '_> {
         let mut progress: RepairProgress = text(&job, "progress_json")
             .and_then(|p| serde_json::from_str(p).ok())
             .filter(|p: &RepairProgress| p.rowid >= 0)
-            .ok_or_else(|| invalid("invalid_job"))?;
+            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
         let end = self
             .one("SELECT COALESCE(MAX(rowid),0) AS last FROM memories", &[])?
             .and_then(|r| r.get("last").and_then(Value::as_i64))

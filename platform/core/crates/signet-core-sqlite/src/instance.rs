@@ -177,8 +177,9 @@ impl Instance {
                 fingerprint,
                 now,
                 |tx| {
-                    signet_core::isolation_authorization::authorize_request_in_tx(tx, request)
-                        .map(drop)
+                    let authority =
+                        signet_core::isolation_authorization::authorize_request_in_tx(tx, request)?;
+                    signet_core::isolation_classifications::authorize_in_tx(tx, request, &authority)
                 },
                 execute,
             ),

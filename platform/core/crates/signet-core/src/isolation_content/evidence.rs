@@ -1,13 +1,13 @@
 use super::credentials::redact_credentials;
 use super::memory::fts_tables;
 use super::named::scoped;
-use super::{Reader, count, decode, decode_one, limited, object, pending, predicate, query};
+use super::{Reader, count, decode, decode_one, limited, object, predicate, query};
 use crate::executor::Tx;
 use crate::isolation_contract::{
     AuthoredExportRow, AuthoredExportTable, CheckpointRow, ContentRead, ContentReadResponse,
-    DocumentChunk, DocumentRow, DocumentsMode, DocumentsResponse, ExportContentResponse,
-    ExportResponse, FtsBase, ImportFileResponse, MAX_EXPORT_RECHECK_BATCH, ReaderInput,
-    ScopeFingerprint, SnapshotSource, SourceSnapshotArtifact, SourceSnapshotResponse,
+    DocumentChunk, DocumentRow, DocumentsMode, DocumentsResponse, DreamingReviewedEvidence,
+    ExportContentResponse, ExportResponse, FtsBase, ImportFileResponse, MAX_EXPORT_RECHECK_BATCH,
+    ReaderInput, ScopeFingerprint, SnapshotSource, SourceSnapshotArtifact, SourceSnapshotResponse,
     SourceSnapshotSkipped, SummariesResponse, SummaryExpandResponse, TemporalExpandMemory,
     TemporalExpandNode, TemporalExpandTranscript, TranscriptRow, TranscriptSearchHit,
     TranscriptsMode, TranscriptsResponse,
@@ -39,7 +39,7 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             expected_updated_at,
             expected_scope_fingerprint,
         } => {
-            let fingerprint = current_fingerprint(reader, Some(expected_scope_fingerprint))?;
+            let fingerprint = current_fingerprint(tx, reader, Some(expected_scope_fingerprint))?;
             O::ExportContent(ExportContentResponse {
                 content_hex: export_content(
                     tx,
@@ -64,7 +64,7 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             limit,
             expected_scope_fingerprint,
         } => {
-            let fingerprint = current_fingerprint(reader, expected_scope_fingerprint.as_ref())?;
+            let fingerprint = current_fingerprint(tx, reader, expected_scope_fingerprint.as_ref())?;
             O::Export(ExportResponse {
                 rows: export(tx, reader, *table, author.as_deref(), *cursor, *limit)?,
                 scope_fingerprint: fingerprint,
@@ -84,7 +84,21 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
         } => O::ImportBytes(import_bytes(
             tx, reader, job_id, file_id, record_id, *offset, *length,
         )?),
-        R::SourceSnapshot { .. } => return Err(pending("content.read.source_snapshot", "P-C1")),
+        R::SourceSnapshot {
+            source,
+            agent_id,
+            include_local_discord,
+            now,
+        } => O::SourceSnapshot(source_snapshot(
+            tx,
+            reader,
+            &SnapshotQuery {
+                source,
+                agent_id,
+                include_local_discord: *include_local_discord,
+                now,
+            },
+        )?),
         R::SourceEligibility {
             source_id,
             legacy_root,
@@ -170,15 +184,17 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             project.as_deref(),
             *limit,
         )?),
+        R::DreamingReviewed {} => O::DreamingReviewed(dreaming_reviewed(tx, reader)?),
         _ => return Err(Error::Invalid("Unknown content read operation".into())),
     })
 }
 
 fn current_fingerprint(
+    tx: &mut Tx<'_>,
     reader: &Reader,
     expected: Option<&ScopeFingerprint>,
 ) -> Result<ScopeFingerprint> {
-    let current = reader.fingerprint();
+    let current = reader.fingerprint(tx)?;
     match expected {
         Some(expected) if *expected != current => Err(Error::AuthorityChanged),
         _ => Ok(current),
@@ -1274,23 +1290,15 @@ fn checkpoints(
     )
 }
 
-pub struct DreamingReviewedEvidence {
-    pub agent_id: String,
-    pub source_kind: String,
-    pub source_id: String,
-    pub source_captured_at: String,
-    pub source_entry_id: String,
-    pub source_revision: String,
-    pub reason: String,
-    pub pass_id: String,
-    pub reviewed_at: String,
-}
-
 pub fn dreaming_reviewed_in_tx(
     tx: &mut Tx<'_>,
     reader: &ReaderInput,
 ) -> Result<Vec<DreamingReviewedEvidence>> {
     let reader = Reader::resolve(tx, reader)?;
+    dreaming_reviewed(tx, &reader)
+}
+
+fn dreaming_reviewed(tx: &mut Tx<'_>, reader: &Reader) -> Result<Vec<DreamingReviewedEvidence>> {
     if !super::table_exists(tx, "dreaming_evidence_reviews")? {
         return Ok(Vec::new());
     }
@@ -1316,36 +1324,7 @@ pub fn dreaming_reviewed_in_tx(
         ),
         &args,
     )?;
-    (0..rows.len())
-        .map(|index| {
-            let text = |column: &str| {
-                rows.value(index, column)
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| Error::Invalid(format!("invalid reviewed evidence {column}")))
-            };
-            let source_kind = text("source_kind")?;
-            if !matches!(
-                source_kind.as_str(),
-                "memory" | "artifact" | "transcript" | "summary"
-            ) {
-                return Err(Error::Invalid(
-                    "invalid reviewed evidence source_kind".into(),
-                ));
-            }
-            Ok(DreamingReviewedEvidence {
-                agent_id: text("agent_id")?,
-                source_kind,
-                source_id: text("source_id")?,
-                source_captured_at: text("source_captured_at")?,
-                source_entry_id: text("source_entry_id")?,
-                source_revision: text("source_revision")?,
-                reason: text("reason")?,
-                pass_id: text("pass_id")?,
-                reviewed_at: text("reviewed_at")?,
-            })
-        })
-        .collect()
+    decode(&rows, &[])
 }
 
 fn live_access(alias: &str, user: &str) -> Result<(String, Vec<Value>)> {

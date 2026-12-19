@@ -3,6 +3,7 @@ import {
 	missingClassificationAudienceSql,
 	inFlightClassificationLabelsSql,
 	classificationLabelsForJobsSql,
+	type ScopeSource,
 } from "@signet/core-binding";
 export {
 	classificationJobTargetIndexSql,
@@ -23,6 +24,7 @@ export interface ReadScope {
 	readonly inFlightUserId?: string;
 	readonly compartments: "all" | readonly number[];
 	readonly projects: readonly string[] | null;
+	readonly source?: ScopeSource;
 }
 const REACH_KINDS: ReadonlySet<string> = new Set(["all", "own", "shared", "group"]);
 function field(value: object, key: string): unknown {

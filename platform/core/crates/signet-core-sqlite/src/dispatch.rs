@@ -265,6 +265,34 @@ pub const OPERATIONS: &[Operation] = &[
         name: "fts.partition",
         mutating: true,
     },
+    Operation {
+        name: "content.read",
+        mutating: false,
+    },
+    Operation {
+        name: "content.publicResponse",
+        mutating: false,
+    },
+    Operation {
+        name: "content.redactPointers",
+        mutating: false,
+    },
+    Operation {
+        name: "classification.read",
+        mutating: false,
+    },
+    Operation {
+        name: "classification.mutate",
+        mutating: true,
+    },
+    Operation {
+        name: "classification.import",
+        mutating: true,
+    },
+    Operation {
+        name: "classification.reconcileSupersede",
+        mutating: true,
+    },
 ];
 
 fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> {

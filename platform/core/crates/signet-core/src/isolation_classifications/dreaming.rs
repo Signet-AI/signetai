@@ -1,13 +1,9 @@
 use std::collections::BTreeSet;
 
-use super::access::{reader, restricted};
 use super::store::{Store, denied, integer, invalid, text};
 use crate::isolation_admission::CompartmentWriteScope;
-use crate::isolation_authorization::require_principal_in_tx;
-use crate::isolation_contract::{
-    IsolationErrorCode, IsolationPrincipal, ReaderInput, RequestedReach,
-};
-use crate::isolation_scope::{ReadScope, resolve_reader_in_tx, resolve_scope_in_tx};
+use crate::isolation_contract::{IsolationErrorCode, ReaderInput};
+use crate::isolation_scope::{ReadScope, resolve_reader_in_tx};
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
 use crate::{Result, Value};
 
@@ -136,7 +132,7 @@ fn citation_name(kind: SemanticCitationKind) -> &'static str {
 }
 
 fn mismatch() -> crate::Error {
-    invalid("compartment_mismatch")
+    denied(IsolationErrorCode::CompartmentMismatch)
 }
 
 fn with_scope(scope: &ScopePredicate, args: Vec<Value>) -> Vec<Value> {
@@ -177,18 +173,7 @@ impl Store<'_, '_> {
     fn dreaming_scope(&mut self, partition: &DreamingPartition) -> Result<ReadScope> {
         let compartments =
             self.dreaming_compartments(&partition.agent_id, partition.compartment_id)?;
-        let authority = require_principal_in_tx(self.tx, &IsolationPrincipal::Local, None)?;
-        let input = restricted(
-            reader(
-                IsolationPrincipal::Local,
-                RequestedReach::Own {
-                    agent_id: partition.agent_id.clone(),
-                },
-                None,
-            ),
-            compartments,
-        );
-        resolve_scope_in_tx(self.tx, &authority, &input)
+        Ok(ReadScope::system(&partition.agent_id, compartments))
     }
 
     fn scope_of(&mut self, source: &ScopeSource) -> Result<ReadScope> {
@@ -203,7 +188,7 @@ impl Store<'_, '_> {
             "SELECT a.id FROM agents a WHERE a.id = ? AND (a.archived_at IS NOT NULL OR (a.kind = 'organization' AND EXISTS (SELECT 1 FROM organization o WHERE o.id = 1 AND o.claimed_at IS NOT NULL AND o.agent_model = 'personal'))) LIMIT 1",
             &[agent.into()],
         )? {
-            return Err(invalid("org_policy"));
+            return Err(denied(IsolationErrorCode::OrgPolicy));
         }
         Ok(())
     }
@@ -228,7 +213,7 @@ impl Store<'_, '_> {
             .unwrap_or(&owner)
             .to_owned();
         if !scopes.split(',').any(|s| s == target) {
-            return Err(invalid("agent_not_permitted"));
+            return Err(denied(IsolationErrorCode::AgentNotPermitted));
         }
         self.assert_dreaming_agent(&target)?;
         let valid = self
@@ -266,7 +251,7 @@ impl Store<'_, '_> {
             )?
             .ok_or_else(mismatch)?;
         if super::store::present(&row, "person_user_id") {
-            return Err(invalid("person_identity_immutable"));
+            return Err(denied(IsolationErrorCode::PersonIdentityImmutable));
         }
         Ok(())
     }
@@ -278,7 +263,7 @@ impl Store<'_, '_> {
     ) -> Result<ScopePredicate> {
         let scope = self.scope_of(source)?;
         if scope.projects().is_some() {
-            return Err(invalid("project_scope_unsupported"));
+            return Err(denied(IsolationErrorCode::ProjectScopeUnsupported));
         }
         let columns = ScopeColumns {
             memory: Some(None),
@@ -312,7 +297,7 @@ impl Store<'_, '_> {
     ) -> Result<Vec<i64>> {
         let scope = self.scope_of(source)?;
         if scope.projects().is_some() {
-            return Err(invalid("project_scope_unsupported"));
+            return Err(denied(IsolationErrorCode::ProjectScopeUnsupported));
         }
         let predicate = read_scope_sql(
             "t",

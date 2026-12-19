@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 
 use super::access::{APPLIERS, AUDIENCE, Actor, Caller};
 use super::store::{Store, cell, denied, invalid, json, present, text};
-use crate::isolation_admission::{CompartmentWriteScope, admit_write_in_tx};
+use crate::isolation_admission::{CompartmentWriteScope, classifications_for_write_in_tx};
 use crate::isolation_authorization::AuthorityKind;
 use crate::isolation_contract::{
     ImportBinding, ImportDuplicateMode, ImportFileRef, ImportIdentityResult, ImportJobLabels,
-    IsolationErrorCode, IsolationPrincipal, LegacyImportSource, RequestedReach,
+    IsolationErrorCode, LegacyImportSource, RequestedReach,
 };
 use crate::read_scope::{ScopeColumns, read_scope_sql};
 use crate::{Error, Result, Value};
@@ -66,12 +66,9 @@ pub(super) struct ImportBind<'a> {
 
 impl Store<'_, '_> {
     pub fn write_labels(&mut self, scope: &CompartmentWriteScope<'_>) -> Result<BTreeSet<String>> {
-        let now = self.now.clone();
-        Ok(
-            admit_write_in_tx(self.tx, &IsolationPrincipal::Local, scope, &now)?
-                .into_iter()
-                .collect(),
-        )
+        Ok(classifications_for_write_in_tx(self.tx, scope)?
+            .into_iter()
+            .collect())
     }
 
     pub fn import_source_labels(&mut self, agent: &str, source: &str) -> Result<Vec<String>> {

@@ -153,6 +153,29 @@ impl<'a, 'c> Store<'a, 'c> {
         })
     }
 
+    pub fn trial<R>(
+        &mut self,
+        f: impl FnOnce(&mut Store<'_, '_>) -> Result<R>,
+    ) -> Result<Result<R>> {
+        let (seed, now) = (self.seed.clone(), self.now.clone());
+        let mut sequence = self.sequence;
+        let outcome = self.tx.trial(|tx| {
+            let mut inner = Store {
+                tx,
+                now,
+                seed,
+                sequence,
+                tables: BTreeMap::new(),
+                content_tables: crate::migrations::schema_constants().compartment_tables,
+            };
+            let result = f(&mut inner);
+            sequence = inner.sequence;
+            result
+        })?;
+        self.sequence = sequence;
+        Ok(outcome)
+    }
+
     pub fn reader(tx: &'a mut Tx<'c>) -> Self {
         Self {
             tx,

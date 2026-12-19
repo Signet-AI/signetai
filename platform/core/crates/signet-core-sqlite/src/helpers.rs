@@ -113,6 +113,7 @@ pub fn mutates(op: &str) -> bool {
             | "fts.recreate_memories_fts"
             | "fts.refresh_memories_fts_state"
     ) || signet_core::isolation_shards::BRIDGE_MUTATING.contains(&op)
+        || signet_core::isolation_classifications::BRIDGE_MUTATING.contains(&op)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(p: &Value, key: &str) -> Result<T> {
@@ -509,6 +510,15 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                         now,
                     )
                 },
+            )?)
+        }
+        op if op.starts_with("classifications.") => {
+            let payload: serde_json::Value =
+                rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                mutates(op),
+                |tx| signet_core::isolation_classifications::bridge(tx, op, &payload),
             )?)
         }
         op if op.starts_with("shards.") => {

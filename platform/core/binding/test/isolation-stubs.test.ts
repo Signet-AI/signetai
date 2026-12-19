@@ -41,60 +41,25 @@ function host(): CoreHandle {
 	return handle;
 }
 
-function mutation(requestId: string) {
-	return { requestId, now, principal };
-}
-
-type Unwired = Exclude<IsolationOperation, "scope.resolveWrite" | "index.project" | "fts.partition">;
+type Unwired = Exclude<
+	IsolationOperation,
+	| "scope.resolveWrite"
+	| "index.project"
+	| "fts.partition"
+	| "classification.read"
+	| "classification.mutate"
+	| "classification.import"
+	| "classification.reconcileSupersede"
+	| "content.read"
+	| "content.publicResponse"
+	| "content.redactPointers"
+>;
 const cases: { readonly [K in Unwired]: readonly IsolationRequests[K][] } = {
-	"content.read": [
-		{ reader, read: { op: "shards", base: "memories_fts" } },
-		{ reader, read: { op: "sources.health_entities", agentId: "agent-a", sourceId: "source-a" } },
-	],
-	"content.publicResponse": [{ reader, value: { id: "memory-a" }, organizationMode: false }],
-	"content.redactPointers": [{ reader, value: ["memory:memory-a"], organizationMode: false }],
-	"classification.read": [{ reader, read: { op: "visibility" } }],
-	"classification.mutate": [
-		{
-			op: "create",
-			...mutation("classification-create"),
-			name: "L1",
-			color: null,
-			description: null,
-			audience: [],
-			appliers: [],
-		},
-	],
-	"classification.import": [
-		{
-			op: "import-document",
-			...mutation("classification-import"),
-			jobId: "job-a",
-			agentId: "agent-a",
-			sourceId: "source-a",
-			duplicateSourceId: null,
-			classificationId: null,
-		},
-	],
-	"classification.reconcileSupersede": [
-		{ ...mutation("classification-supersede"), memoryId: "memory-a", cause: "fixture" },
-	],
 	"search.keyword": [{ reader, query: "alpha", filters, limit: 10 }],
 	"search.vector": [{ reader, queryEmbedding: [0.5, 0.5], filters, currentOnly: true, limit: 10, maxScanRows: 100 }],
 	"search.hybrid": [{ reader, query: "alpha", filters, alpha: 0.5, minScore: 0, topK: 10, limit: 10 }],
 };
-const operations: readonly Unwired[] = [
-	"content.read",
-	"content.publicResponse",
-	"content.redactPointers",
-	"classification.read",
-	"classification.mutate",
-	"classification.import",
-	"classification.reconcileSupersede",
-	"search.keyword",
-	"search.vector",
-	"search.hybrid",
-];
+const operations: readonly Unwired[] = ["search.keyword", "search.vector", "search.hybrid"];
 
 function expectUnsupported<K extends Unwired>(handle: CoreHandle, op: K): void {
 	for (const payload of cases[op]) {

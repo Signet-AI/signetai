@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{
-    Reader, count, decode, hex, json_text, limited, marks, pending, predicate, query, texts,
-};
+use super::{Reader, count, decode, hex, json_text, limited, marks, predicate, query, texts};
 use crate::executor::Tx;
 use crate::isolation_contract::{
     AttributedMemory, AttributionAgent, AttributionAuthor, ContentRead, ContentReadResponse,
@@ -10,9 +8,8 @@ use crate::isolation_contract::{
     FtsHintCandidate, MemoryListItem, MemoryListResponse, MemoryListStats, MemoryMutationScope,
     MemorySearchFilters, NamedRef, PointerKind, PointerReference, ProjectionFilters,
     ProjectionInputRow, ProjectionQuery, ProjectionRowsResponse, RequestedReach,
-    ResultAttributionResponse, ScopeFingerprint, ScoredId, SearchCompleteness, SimilarMethod,
-    SimilarResponse, SourceVectorCandidate, SourceVectorCandidatesResponse, SystemAuthor,
-    SystemAuthorKind,
+    ResultAttributionResponse, ScoredId, SearchCompleteness, SimilarMethod, SimilarResponse,
+    SourceVectorCandidate, SourceVectorCandidatesResponse, SystemAuthor, SystemAuthorKind,
 };
 use crate::isolation_scope::{Compartments, ReadScope};
 use crate::isolation_shards::{
@@ -114,8 +111,8 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             project.as_deref(),
             *limit,
         )?),
-        ContentRead::DedupeCompartment { .. } => {
-            return Err(pending("content.read.dedupe_compartment", "P-S1"));
+        ContentRead::DedupeCompartment { destination } => {
+            ContentReadResponse::DedupeCompartment(dedupe_compartment(tx, reader, destination)?)
         }
         ContentRead::ForgetCandidates {
             legacy,
@@ -131,15 +128,7 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             mutation,
         )?),
         ContentRead::ProjectionRows { query: request } => {
-            let page = projection_page(tx, reader, request)?;
-            ContentReadResponse::ProjectionRows(ProjectionRowsResponse {
-                rows: page.rows.into_iter().map(|row| row.row).collect(),
-                total: page.total,
-                offset: page.offset,
-                limit: page.limit,
-                has_more: page.has_more,
-                agents: page.agents,
-            })
+            ContentReadResponse::ProjectionRows(projection_page(tx, reader, request)?)
         }
         ContentRead::Similar {
             vector,
@@ -646,6 +635,49 @@ fn source_vector_scan(
         indexed_queries,
         work_units: u64::try_from(work_units).unwrap_or(0),
         budget_limited: false,
+    })
+}
+
+fn dedupe_compartment(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    destination: &crate::isolation_contract::DedupeDestination,
+) -> Result<crate::isolation_contract::DedupeCompartmentResponse> {
+    crate::isolation_authorization::require_agent_in_tx(
+        tx,
+        &reader.authority,
+        &destination.agent_id,
+    )?;
+    let key = crate::isolation_admission::classifications_for_write_in_tx(
+        tx,
+        &crate::isolation_admission::CompartmentWriteScope {
+            agent_id: &destination.agent_id,
+            session_key: destination.session_key.as_deref(),
+            source_id: destination.source_id.as_deref(),
+            memory_id: destination.memory_id.as_deref(),
+            parent_compartment: destination.parent_compartment,
+            principal_user_id: None,
+        },
+    )?
+    .join(",");
+    if key.is_empty() {
+        return Ok(crate::isolation_contract::DedupeCompartmentResponse {
+            exists: true,
+            id: None,
+            key,
+        });
+    }
+    let id = query(
+        tx,
+        "SELECT id FROM compartments WHERE key=?",
+        &[key.as_str().into()],
+    )?
+    .first("id")
+    .and_then(Value::as_i64);
+    Ok(crate::isolation_contract::DedupeCompartmentResponse {
+        exists: id.is_some(),
+        id,
+        key,
     })
 }
 
@@ -1436,8 +1468,8 @@ fn forget_candidates(
 #[serde(rename_all = "camelCase")]
 struct ForgetRaw {
     id: String,
-    pinned: bool,
-    version: i64,
+    pinned: Option<bool>,
+    version: Option<i64>,
     raw_score: f64,
 }
 
@@ -1819,21 +1851,6 @@ fn projection_where(filters: Option<&ProjectionFilters>) -> ScopePredicate {
     }
 }
 
-pub struct VersionedProjectionRow {
-    pub row: ProjectionInputRow,
-    pub version: String,
-}
-
-pub struct ProjectionRows {
-    pub rows: Vec<VersionedProjectionRow>,
-    pub total: u64,
-    pub offset: u32,
-    pub limit: u32,
-    pub has_more: bool,
-    pub agents: Vec<String>,
-    pub scope_fingerprint: ScopeFingerprint,
-}
-
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectionRaw {
@@ -1856,7 +1873,7 @@ pub(crate) fn projection_page(
     tx: &mut Tx<'_>,
     reader: &Reader,
     request: &ProjectionQuery,
-) -> Result<ProjectionRows> {
+) -> Result<ProjectionRowsResponse> {
     let scope = &reader.scope;
     let offset = request.offset.unwrap_or(0);
     let limit = request.limit.unwrap_or(100).clamp(1, 100);
@@ -1919,22 +1936,20 @@ pub(crate) fn projection_page(
             .unwrap_or(vector.len() / 4)
             .min(UMAP_MAX_DIMENSIONS);
         let head = &vector[..vector.len().min(UMAP_MAX_DIMENSIONS * 4)];
-        rows.push(VersionedProjectionRow {
-            row: ProjectionInputRow {
-                id: value.id,
-                content: value.content,
-                author_user_id: value.author_user_id,
-                who: value.who,
-                importance: value.importance,
-                r#type: value.r#type,
-                tags: value.tags,
-                pinned: value.pinned,
-                source_type: value.source_type,
-                source_id: value.source_id,
-                created_at: value.created_at,
-                dimensions: u32::try_from(width).unwrap_or(0),
-                vector_hex: hex(head).to_ascii_lowercase(),
-            },
+        rows.push(ProjectionInputRow {
+            id: value.id,
+            content: value.content,
+            author_user_id: value.author_user_id,
+            who: value.who,
+            importance: value.importance,
+            r#type: value.r#type,
+            tags: value.tags,
+            pinned: value.pinned,
+            source_type: value.source_type,
+            source_id: value.source_id,
+            created_at: value.created_at,
+            dimensions: u32::try_from(width).unwrap_or(0),
+            vector_hex: hex(head).to_ascii_lowercase(),
             version: value.row_version,
         });
     }
@@ -1955,7 +1970,7 @@ pub(crate) fn projection_page(
         "SELECT id FROM agents WHERE archived_at IS NULL ORDER BY id LIMIT 10001",
         &[],
     )?;
-    Ok(ProjectionRows {
+    Ok(ProjectionRowsResponse {
         rows,
         total,
         offset,
@@ -1969,6 +1984,6 @@ pub(crate) fn projection_page(
                     .map(str::to_owned)
             })
             .collect(),
-        scope_fingerprint: reader.fingerprint(),
+        scope_fingerprint: reader.fingerprint(tx)?,
     })
 }

@@ -567,6 +567,29 @@ describe("V: authorization runs before replay", () => {
 			"REQUEST_ID_CONFLICT",
 		);
 	});
+	test("a revoked principal is denied instead of its real stored receipt", () => {
+		const { handle, db } = workspace({ claimed: true });
+		const boss = user("boss", "s-boss", { compliance: true, permissions: ["classify", "admin"] });
+		const create = (principal: IsolationPrincipal) =>
+			isolationCall(handle, "classification.mutate", {
+				op: "create",
+				requestId: "r-real",
+				now,
+				principal,
+				name: "Receipt",
+				color: null,
+				description: null,
+				audience: [],
+				appliers: [],
+			});
+		const first = create(boss);
+		expect(first.op).toBe("create");
+		expect(create(boss)).toEqual(first);
+		expect(code(() => create(local))).toBe("REQUEST_ID_CONFLICT");
+		db.prepare("UPDATE auth_sessions SET revoked_at=? WHERE id='s-boss'").run(now);
+		expect(code(() => create(boss))).toBe("unauthorized");
+		expect(db.prepare("SELECT count(*) n FROM classifications WHERE name='Receipt'").get()).toEqual({ n: 1 });
+	});
 	test("index and FTS maintenance require maintenance authority", () => {
 		const { handle } = workspace({ claimed: true });
 		const fts = (principal: IsolationPrincipal, requestId: string) =>
@@ -600,7 +623,7 @@ describe("V: authorization runs before replay", () => {
 		expect(
 			code(() => doc(legacy("k-legacy", { role: "readonly", permissions: ["remember"] }), "org-agent", "i3")),
 		).toBe("permission");
-		expect(code(() => doc(user("u1", "s1"), "agent-a", "i4"))).toBe("UNSUPPORTED");
+		expect(code(() => doc(user("u1", "s1"), "agent-a", "i4"))).toBeUndefined();
 	});
 });
 
