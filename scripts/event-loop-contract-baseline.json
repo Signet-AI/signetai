@@ -1072,14 +1072,6 @@
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1235,
-      "api": "withReadDbAsync",
-      "source": "return await getDbAccessor().withReadDbAsync(",
-      "category": "hot-path",
-      "siteToken": "db:recall.vector.search.read"
-    },
-    {
-      "path": "db/owner/db-owner-worker.ts",
       "line": 1254,
       "api": "writeFileSync",
       "source": "writeFileSync(startedMarker, \"started\\n\");",
