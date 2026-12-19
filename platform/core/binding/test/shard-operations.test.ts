@@ -95,7 +95,11 @@ describe("index.project", () => {
 		const { handle, db } = fixture();
 		embed(db, "open-a", "default", 1);
 		embed(db, "hidden-b", "agent-b", 0);
-		const result = isolationCall(handle, "index.project", project("sync-1", { kind: "sync", ids: ["open-a", "hidden-b", "open-a"] }));
+		const result = isolationCall(
+			handle,
+			"index.project",
+			project("sync-1", { kind: "sync", ids: ["open-a", "hidden-b", "open-a"] }),
+		);
 		assert.equal(result.updated, 2);
 		assert.equal(result.complete, true);
 		const c = compartment(db, "hidden-b");
@@ -142,9 +146,12 @@ describe("index.project", () => {
 		isolationCall(handle, "index.project", project("sync-shard", { kind: "sync", ids: ["hidden-b"] }));
 		const c = compartment(db, "hidden-b");
 		const sync = project("named-shard", { kind: "sync", ids: ["hidden-b"] });
-		assert.throws(() => handle.call("index.project", { ...sync, projection: `vec_embeddings__c${c}` }, sync.requestId), {
-			code: "INVALID_REQUEST",
-		});
+		assert.throws(
+			() => handle.call("index.project", { ...sync, projection: `vec_embeddings__c${c}` }, sync.requestId),
+			{
+				code: "INVALID_REQUEST",
+			},
+		);
 		assert.throws(() => handle.call("index.project", { ...sync, shard: `vec_embeddings__c${c}` }, sync.requestId), {
 			code: "INVALID_REQUEST",
 		});
@@ -154,7 +161,8 @@ describe("index.project", () => {
 		});
 		for (const dimensions of [0, 65537])
 			assert.throws(
-				() => isolationCall(handle, "index.project", project(`dims-${dimensions}`, { kind: "reset", ids: [], dimensions })),
+				() =>
+					isolationCall(handle, "index.project", project(`dims-${dimensions}`, { kind: "reset", ids: [], dimensions })),
 				{ code: "INVALID_REQUEST" },
 			);
 		assert.throws(
@@ -241,11 +249,15 @@ describe("fts.partition", () => {
 		for (let index = 0; index < 5; index++) embed(db, `memory-${index}`, "default", index / 10);
 		const started = isolationCall(handle, "fts.partition", partition("start", "rebuild"));
 		assert.equal(started.complete, false);
-		const state = () => db.prepare("SELECT phase,cursor,partition_cursor FROM fts_shard_repairs WHERE base='memories_fts'").get();
+		const state = () =>
+			db.prepare("SELECT phase,cursor,partition_cursor FROM fts_shard_repairs WHERE base='memories_fts'").get();
 		const before = state();
-		assert.throws(() => isolationCall(handle, "fts.partition", partition("stale-cursor", "rebuild", { cursor: "0:0:0" })), {
-			code: "invalid_cursor",
-		});
+		assert.throws(
+			() => isolationCall(handle, "fts.partition", partition("stale-cursor", "rebuild", { cursor: "0:0:0" })),
+			{
+				code: "invalid_cursor",
+			},
+		);
 		assert.throws(
 			() =>
 				isolationCall(
@@ -255,13 +267,13 @@ describe("fts.partition", () => {
 				),
 			{ code: "CONFLICT" },
 		);
-		outsiders.forEach((principal, index) =>
+		outsiders.forEach((principal, index) => {
 			assert.throws(
 				() => isolationCall(handle, "fts.partition", { ...partition(`outsider-${index}`, "ensure"), principal }),
 				{ code: "unauthorized" },
 				principal.kind,
-			),
-		);
+			);
+		});
 		assert.deepEqual(state(), before);
 	});
 });
