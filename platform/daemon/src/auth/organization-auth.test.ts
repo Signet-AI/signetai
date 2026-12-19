@@ -536,6 +536,7 @@ describe("organization credential boundary", () => {
 			workspaceRoot: dir,
 			agentId: "default",
 			author: { userId, credential: "session:test" },
+			principal: { kind: "local" },
 		});
 		if (result.status.status !== "imported") throw new Error("Expected imported evidence");
 		expect(
@@ -644,8 +645,27 @@ describe("organization credential boundary", () => {
 	test("queued transcript imports retain their principal author through the durable admission record", async () => {
 		const { createJob } = await import("../transcripts/import/store");
 		const jobId = crypto.randomUUID();
-		const author = { userId, credential: "session:test" };
-		await createJob({ jobId, agentId: "default", author });
+		const session = await organizationQuery<{ id: string } | null>(
+			statement("SELECT id FROM auth_sessions WHERE user_id=? ORDER BY id LIMIT 1", [userId], "get"),
+		);
+		if (!session) throw new Error("Missing claimed owner session");
+		const author = { userId, credential: `session:${session.id}` };
+		await createJob({
+			jobId,
+			agentId: "default",
+			principal: {
+				kind: "user",
+				userId,
+				credential: { kind: "session", id: session.id },
+				role: "admin",
+				permissions: ["remember", "recall", "modify", "forget", "documents"],
+				compliance: false,
+				sessionId: session.id,
+				sourceKeyId: null,
+				boundAgentId: null,
+				allowedProjects: null,
+			},
+		});
 		expect(
 			await organizationQuery(
 				statement(

@@ -1,6 +1,6 @@
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
 import { openConnection } from "@signet/core-binding";
-import { FTS_BASES, hasPendingFtsAdmissionRepair, localAllReadScope, type MigrationDb } from "@signet/core";
+import { FTS_BASES, hasPendingFtsAdmissionRepair, localAllReadScope } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,20 +18,7 @@ import { withContentPassWrites } from "./owner";
 import { readCuratedMemoryHead, requestMemoryHead, writeMemoryHead, type MemoryHeadRequest } from "./head";
 
 async function settleOwnerMaintenance(path: string): Promise<void> {
-	const db = createMigrationDb(path, { readonly: true });
-	const reader: MigrationDb = {
-		exec(sql: string) {
-			db.exec(sql);
-		},
-		prepare(sql: string) {
-			const statement = db.prepare<Record<string, unknown>, unknown[]>(sql);
-			return {
-				get: (...params: unknown[]) => statement.get(...params) ?? undefined,
-				all: (...params: unknown[]) => statement.all(...params),
-				run: (...params: unknown[]) => statement.run(...params),
-			};
-		},
-	};
+	const reader = openConnection(path, { networkFilesystem: false, now: new Date().toISOString(), readonly: true });
 	try {
 		const deadline = Date.now() + 10_000;
 		while (FTS_BASES.some((base) => hasPendingFtsAdmissionRepair(reader, base))) {
@@ -39,7 +26,7 @@ async function settleOwnerMaintenance(path: string): Promise<void> {
 			await new Promise((resolve) => setTimeout(resolve, 25));
 		}
 	} finally {
-		db.close();
+		reader.close();
 	}
 }
 
