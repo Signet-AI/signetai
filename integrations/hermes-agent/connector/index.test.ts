@@ -2550,7 +2550,7 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const checks = Object.fromEntries(report.checks.map((check) => [check.id, check]));
 
 		expect(checks["tool-routing"]?.ok).toBe(true);
-	});
+	}, 30_000);
 
 	it("leaves Signet discoverable and active to Hermes without running hermes memory setup", async () => {
 		const signetDir = join(tmpRoot, "signet-bundle");

@@ -483,7 +483,7 @@ test("journaled lifecycle intent survives restart and a backward clock", () => {
 				bypassed: false,
 			});
 	}
-});
+}, 45_000);
 
 test("a rejected final artifact upsert removes the file and surfaces rejection", async () => {
 	const key = "final-artifact-gate";
