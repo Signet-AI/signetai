@@ -225,6 +225,18 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         self.connection.end_maintenance_budget()
     }
 
+    fn holds_write_transaction(&self) -> Option<bool> {
+        self.connection.holds_write_transaction()
+    }
+
+    fn read_guard(&self) -> Option<bool> {
+        self.connection.read_guard()
+    }
+
+    fn set_read_guard(&mut self, active: bool) {
+        self.connection.set_read_guard(active);
+    }
+
     fn is_autocommit(&self) -> bool {
         self.connection.is_autocommit()
     }
