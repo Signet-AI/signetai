@@ -92,7 +92,23 @@ export async function writePortableExport(
 				}
 			}
 		};
-		const data = await collectExportData(workspace, client, options, writePage);
+		const restartOutput = () => {
+			counts.memory = 0;
+			counts.entity = 0;
+			counts.relation = 0;
+			if (fd !== undefined) {
+				closeSync(fd);
+				fd = openSync(temporary, "w", 0o600);
+				phase = 0;
+				writeSync(fd, '{"memories.jsonl":"');
+				return;
+			}
+			for (const [name, target] of files) {
+				closeSync(target);
+				files.set(name, openSync(join(output, name), "w", 0o600));
+			}
+		};
+		const data = await collectExportData(workspace, client, options, writePage, restartOutput);
 		if (fd !== undefined) {
 			while (phase < 2) {
 				phase++;
