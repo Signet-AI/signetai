@@ -26,7 +26,7 @@ import {
 
 import type { FtsBase } from "../../src/compartment-shards";
 import type { ReadScope } from "../../src/read-scope";
-import { keywordSearch } from "../../src/search";
+import { admittedKeywordSearch as keywordSearch } from "./keyword-oracle";
 
 let templateDirectory = "";
 let templatePath = "";

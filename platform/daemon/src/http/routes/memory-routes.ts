@@ -13,12 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import {
-	type AgentRosterReadPolicy,
-	applyRecallScoreThreshold,
-	redactCredentials,
-	vectorSearchWithMetadata,
-} from "@signet/core";
+import { type AgentRosterReadPolicy, applyRecallScoreThreshold, redactCredentials } from "@signet/core";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { ftsRepairPendingResponse } from "../../db/integrity/fts-read-status";
 import { stream } from "hono/streaming";

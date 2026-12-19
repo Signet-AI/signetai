@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
+	isolationCall,
 	open,
 	maintenanceCall,
+	type ReaderInput,
 	type Connection,
 	type CoreHandle,
 	type OpenOptions,
@@ -16,6 +18,38 @@ export function fixtureCore(db: Connection): CoreHandle {
 	const handle = handles.get(db);
 	if (!handle) throw new Error("Missing native fixture handle");
 	return handle;
+}
+export const fixtureOutsiderReader: ReaderInput = {
+	principal: {
+		kind: "legacy",
+		credential: { kind: "token", id: "fixture-outsider" },
+		role: "member",
+		permissions: ["recall"],
+		boundAgentId: null,
+		allowedProjects: null,
+	},
+	requestedReach: { kind: "own", agentId: "default" },
+	projects: null,
+};
+export const fixtureLocalReader: ReaderInput = {
+	principal: { kind: "local" },
+	requestedReach: { kind: "own", agentId: "default" },
+	projects: null,
+};
+export function fixtureVectorSearch(
+	db: Connection,
+	reader: ReaderInput,
+	queryEmbedding: readonly number[],
+	limit: number,
+): string[] {
+	return isolationCall(fixtureCore(db), "search.vector", {
+		reader,
+		queryEmbedding: [...queryEmbedding],
+		filters: {},
+		currentOnly: true,
+		limit,
+		maxScanRows: 10_000,
+	}).results.map((row) => row.id);
 }
 export function openVectorFixtureConnection(path: string, options: OpenOptions): Connection {
 	const handle = open(path, options);

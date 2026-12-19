@@ -1178,5 +1178,30 @@
 		"path": "platform/daemon/src/recall/search/memory-access-scope.ts",
 		"reason": "Recall read predicates are native statement scope slots (db/owner/statement-scope.ts); the TS agent scope clause builder had no production caller.",
 		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/db/owner/native.ts",
+		"reason": "The owner no longer runs the TypeScript admitted-vector scan; search.vector runs the native scan inside signet-core.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/search.test.ts",
+		"reason": "Low-level keyword, vector and hybrid search are native search.* operations; their proofs are platform/core/binding/test/isolation-search.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/search-read-scope.test.ts",
+		"reason": "Read-scope invariance of search is proven through search.* in platform/core/binding/test/isolation-search.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/search-selective-knn.test.ts",
+		"reason": "Selective KNN exactness is proven through search.vector in platform/core/binding/test/isolation-search.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/search-oversampling.test.ts",
+		"reason": "KNN oversampling is internal to the native search.vector operation; only its exact results are observable.",
+		"retiredIn": "2026-12-19"
 	}
 ]

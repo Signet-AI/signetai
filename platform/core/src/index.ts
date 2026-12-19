@@ -318,24 +318,7 @@ export {
 	preflightWorkspace,
 	resolveWorkspacePath,
 } from "./workspace";
-export {
-	search,
-	vectorSearch,
-	vectorSearchWithMetadata,
-	keywordSearch,
-	promptEntityPageSql,
-	hybridSearch,
-	cosineSimilarity,
-	activeVectorProjectionTable,
-	activeVectorSearchTables,
-	buildFtsMatchQuery,
-	type SearchOptions,
-	type SearchResult,
-	type VectorSearchOptions,
-	type VectorSearchCompleteness,
-	type VectorSearchResponse,
-	type HybridSearchOptions,
-} from "./search";
+export { promptEntityPageSql, cosineSimilarity, activeVectorProjectionTable, activeVectorSearchTables } from "./search";
 export {
 	parseRememberResponse,
 	type RememberResult,

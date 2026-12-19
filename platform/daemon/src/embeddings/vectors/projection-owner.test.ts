@@ -2,7 +2,8 @@ import { executeClassification } from "../../memory/classifications/test-support
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { isolationCall, type CoreHandle } from "@signet/core-binding";
-import { bindVectorAdmissionWriters, syncEmbeddingCompartment, vectorSearchWithMetadata } from "@signet/core";
+import { bindVectorAdmissionWriters, syncEmbeddingCompartment } from "@signet/core";
+import { fixtureLocalReader, fixtureVectorSearch } from "./test-support/vector-fixture.test";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import {
 	currentClassificationFixture,
@@ -166,12 +167,7 @@ test.each(["promoted", "rebuild"] as const)(
 			expect(db.query("SELECT embedding_id FROM vector_shard_members WHERE projection=?").all(projection)).toEqual([
 				{ embedding_id: "legacy" },
 			]);
-			expect(
-				vectorSearchWithMetadata(db, new Float32Array([1, 0, 0]), {
-					limit: 1,
-					readScope: { reach: { kind: "own", agentId: "default" }, projects: null, compartments: "all" },
-				}).results.map((r) => r.id),
-			).toEqual(["m"]);
+			expect(fixtureVectorSearch(db, fixtureLocalReader, [1, 0, 0], 1)).toEqual(["m"]);
 		} finally {
 			db.close();
 		}

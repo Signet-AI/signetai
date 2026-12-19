@@ -427,6 +427,21 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             text(p, "condition")?,
         )?),
         "read_scope.identifier" => value(r::identifier(text(p, "value")?)?),
+        "index_profile.active" => {
+            let row = match field(p, "row") {
+                None | Some(Value::Nil) => None,
+                Some(row) => Some(signet_core::isolation_index_profile::StoredIndexState {
+                    active_profile_json: optional_text(row, "activeProfileJson")?,
+                    state: optional_text(row, "state")?,
+                    staging_profile_json: optional_text(row, "stagingProfileJson")?,
+                }),
+            };
+            let index = signet_core::isolation_index_profile::parse_active_index(row.as_ref())?;
+            value(serde_json::json!({
+                "projection": index.projection_table(),
+                "embeddings": index.store_table(),
+            }))
+        }
         "read_scope.missing_classification_audience_sql" => value(
             r::missing_classification_audience_sql(text(p, "classification")?),
         ),

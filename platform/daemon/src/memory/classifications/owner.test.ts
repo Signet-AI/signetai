@@ -1,5 +1,7 @@
 import { executeClassification, fixtureCall } from "./test-support/native-classification.test";
 import {
+	fixtureOutsiderReader,
+	fixtureVectorSearch,
 	fixtureVectorStep,
 	openVectorFixtureConnection,
 } from "../../embeddings/vectors/test-support/vector-fixture.test";
@@ -16,7 +18,6 @@ import {
 	compartmentFor,
 	syncEmbeddingCompartment,
 	resetVectorAdmissionProjection,
-	vectorSearchWithMetadata,
 	FTS_BASES,
 	repairFtsAdmissionStepInTx,
 	withFtsAdmissionWrites,
@@ -637,16 +638,7 @@ describe("classification cancellation durability", () => {
 		});
 		let initialClosed = false;
 		initial.exec("PRAGMA synchronous=FULL");
-		const scope = {
-			reach: { kind: "own", agentId: "default" },
-			projects: null,
-			compartments: [],
-			inFlightUserId: "bob",
-		} as const;
-		const read = (db: Database) =>
-			vectorSearchWithMetadata(db, new Float32Array([1, 0, 0]), { limit: 1, readScope: scope }).results.map(
-				(r) => r.id,
-			);
+		const read = (db: Database) => fixtureVectorSearch(db, fixtureOutsiderReader, [1, 0, 0], 1);
 		const membership = (db: Database) =>
 			db
 				.query(
@@ -874,16 +866,7 @@ test("classification owner prepares vector membership before publishing its read
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
 		).run(new Float32Array([1, 0, 0]));
 		syncEmbeddingCompartment(db, "embeddings", "vector");
-		const read = () =>
-			vectorSearchWithMetadata(db, new Float32Array([1, 0, 0]), {
-				limit: 2,
-				readScope: {
-					reach: { kind: "own", agentId: "default" },
-					projects: null,
-					compartments: [],
-					inFlightUserId: "bob",
-				},
-			}).results.map((row) => row.id);
+		const read = () => fixtureVectorSearch(db, fixtureOutsiderReader, [1, 0, 0], 2);
 		expect(read()).toEqual(["m"]);
 		const classification = field(
 			executeClassification(db, {
@@ -1011,16 +994,7 @@ function vectorStagedFixture() {
 			"jobId",
 		);
 	};
-	const read = () =>
-		vectorSearchWithMetadata(db, new Float32Array([1, 0, 0]), {
-			limit: 2,
-			readScope: {
-				reach: { kind: "own", agentId: "default" },
-				projects: null,
-				compartments: [],
-				inFlightUserId: "bob",
-			},
-		}).results.map((row) => row.id);
+	const read = () => fixtureVectorSearch(db, fixtureOutsiderReader, [1, 0, 0], 2);
 	const job = (jobId: string) => db.prepare("SELECT kind,status,error FROM org_jobs WHERE id=?").get(jobId);
 	const projection = () =>
 		db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection='vec_embeddings'").get();

@@ -1,14 +1,15 @@
 import {
+	isolationCall,
 	open,
 	openConnection,
 	maintenanceCall,
 	type CoreHandle,
+	type MemorySearchFilters,
+	type ReaderInput,
 	type Connection as Database,
 } from "@signet/core-binding";
 import type { SQLQueryBindings } from "bun:sqlite";
-import { expect, test, spyOn, beforeAll, afterAll } from "bun:test";
-import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { expect, test, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +27,7 @@ import {
 import { getLoadablePath as findSqliteVecExtension } from "sqlite-vec";
 import { runMigrations } from "@signet/core-binding";
 import { readScopeSql, type ReadScope } from "../../src/read-scope";
-import { vectorSearchWithMetadata, keywordSearch } from "../../src/search";
+import { admittedKeywordSearch as keywordSearch } from "./keyword-oracle";
 
 const fixtureDirectory = mkdtempSync(join(tmpdir(), "native-vector-fixtures-"));
 let fixtureSequence = 0;
@@ -91,7 +92,10 @@ function migratedFixture(path: string): Database {
 		DROP TABLE IF EXISTS vec_embeddings;
 		CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);
 		INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES('other','Other','legacy','2020','2020'),('third','Third','legacy','2020','2020');
-		INSERT INTO classifications(id,name) VALUES('cls_hidden_a','Hidden A'),('cls_hidden_b','Hidden B')`);
+		INSERT INTO classifications(id,name) VALUES('cls_hidden_a','Hidden A'),('cls_hidden_b','Hidden B');
+		UPDATE organization SET claimed_at='2020-01-01T00:00:00.000Z' WHERE id=1;
+		INSERT INTO users(id,username,display_name,role,status) VALUES('reader','reader','reader','member','active');
+		INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('reader-session','reader','browser','h','2099-01-01T00:00:00.000Z')`);
 	return db;
 }
 function keywordFixture(db: Database): Database {
@@ -100,6 +104,8 @@ function keywordFixture(db: Database): Database {
 	for (let turn = 0; turn < 100 && !ready; turn++)
 		ready = repairFtsAdmissionStepInTx(db, "memories_fts").phase === "ready";
 	if (!ready) throw new Error("keyword fixture repair did not finish");
+	const handle = handles.get(db);
+	if (handle) handles.set(synchronized, handle);
 	return synchronized;
 }
 function add(db: Database, id: string, agent: string, offset: number, kind = "memory"): void {
@@ -210,55 +216,73 @@ const own: ReadScope = {
 	compartments: [],
 	inFlightUserId: "reader",
 };
-function recall(
+function userReader(scope: ReadScope): ReaderInput {
+	return {
+		principal: {
+			kind: "user",
+			userId: "reader",
+			credential: { kind: "session", id: "reader-session" },
+			role: "member",
+			permissions: ["recall"],
+			compliance: false,
+			sessionId: "reader-session",
+			sourceKeyId: null,
+			boundAgentId: null,
+			allowedProjects: null,
+		},
+		requestedReach: scope.reach,
+		projects: scope.projects === null ? null : [...scope.projects],
+	};
+}
+function legacyReader(scope: ReadScope): ReaderInput {
+	return {
+		principal: {
+			kind: "legacy",
+			credential: { kind: "token", id: "fanout" },
+			role: "member",
+			permissions: ["recall"],
+			boundAgentId: null,
+			allowedProjects: null,
+		},
+		requestedReach: scope.reach,
+		projects: scope.projects === null ? null : [...scope.projects],
+	};
+}
+function nativeVectorSearch(
 	db: Database,
-	scope: ReadScope = own,
-	existingSnapshot = false,
-	filters: Partial<Omit<import("./search").VectorSearchOptions, "readScope" | "limit">> = {},
+	scope: ReadScope,
+	limit: number,
+	filters: MemorySearchFilters = {},
+	reader: ReaderInput = userReader(scope),
 ) {
-	const windows: unknown[] = [];
-	const tracked = observed(db, windows);
-	const kernel: typeof import("@signet/native") = createRequire(import.meta.url)("@signet/native");
-	const original = kernel.scanAdmittedVectors;
-	const admittedInputs: string[] = [];
-	const scan = spyOn(kernel, "scanAdmittedVectors").mockImplementation((query, chunks, limit) => {
-		windows.push(limit);
-		const rows: string[] = [];
-		for (const chunk of chunks)
-			for (let row = 0; row < chunk.rowids.length / 8; row++) {
-				if ((chunk.validity[row >> 3] & (1 << (row & 7))) === 0) continue;
-				rows.push(
-					JSON.stringify([
-						chunk.rowids.readBigInt64LE(row * 8).toString(),
-						(chunk.eligibility[row >> 3] >> (row & 7)) & 1,
-						createHash("sha256")
-							.update(chunk.vectors.subarray(row * query.length * 4, (row + 1) * query.length * 4))
-							.digest("hex"),
-					]),
-				);
-			}
-		admittedInputs.push(createHash("sha256").update(JSON.stringify(rows.sort())).digest("hex"));
-		return original(query, chunks, limit);
+	const handle = handles.get(db);
+	if (!handle) throw new Error("fixture core handle missing");
+	return isolationCall(handle, "search.vector", {
+		reader,
+		queryEmbedding: [1, 0, 0],
+		filters,
+		currentOnly: true,
+		limit,
+		maxScanRows: 10_000,
 	});
-	try {
-		const response = vectorSearchWithMetadata(
-			existingSnapshot ? { prepare: tracked.prepare } : tracked,
-			new Float32Array([1, 0, 0]),
-			{ limit: 2, currentOnly: true, memoryScope: null, readScope: scope, ...filters },
-		);
-		return { response, windows, admittedInputs };
-	} finally {
-		scan.mockRestore();
-	}
+}
+function recall(db: Database, scope: ReadScope = own, filters: MemorySearchFilters = {}, reader = userReader(scope)) {
+	const { results, completeness } = nativeVectorSearch(db, scope, 2, filters, reader);
+	return { response: { results, completeness } };
 }
 
-function uncachedRecall(db: Database, scope: ReadScope = own) {
-	db.exec("SAVEPOINT without_singletons");
+function uncachedRecall(db: Database, scope: ReadScope = own, reader = userReader(scope)) {
+	const kept = db.query<Record<string, unknown>, []>("SELECT * FROM vector_shard_singletons").all();
+	db.exec("DELETE FROM vector_shard_singletons");
 	try {
-		db.exec("DELETE FROM vector_shard_singletons");
-		return recall(db, scope, true);
+		return recall(db, scope, {}, reader);
 	} finally {
-		db.exec("ROLLBACK TO without_singletons;RELEASE without_singletons");
+		for (const row of kept) {
+			const columns = Object.keys(row);
+			db.prepare<Record<string, unknown>, SQLQueryBindings[]>(
+				`INSERT INTO vector_shard_singletons(${columns.join(",")}) VALUES(${columns.map(() => "?").join(",")})`,
+			).run(...bindings(Object.values(row)));
+		}
 	}
 }
 
@@ -295,8 +319,6 @@ test("admitted eligibility keeps nearest memory hits beyond non-memory vectors",
 		const result = recall(db);
 		expect(result.response.completeness).toBe("complete");
 		expect(result.response.results.map((row) => row.id)).toEqual(["memory-0", "memory-1"]);
-		expect(result.windows).toEqual([2]);
-		expect(result.admittedInputs).toHaveLength(1);
 		deleteCompartmentVectors(db, ["chunk-a", "chunk-b"]);
 		expect(recall(db).response.results.map((row) => row.id)).toEqual(["memory-0", "memory-1"]);
 	} finally {
@@ -342,8 +364,6 @@ test("memory and non-memory vectors use separate admitted KNN shards", () => {
 		const result = recall(db);
 		expect(result.response.results.map((row) => row.id)).toEqual(["separate-memory-0", "separate-memory-1"]);
 		expect(db.query("SELECT COUNT(*) n FROM vector_shard_keys WHERE row_count>0").get()).toEqual({ n: 2 });
-		expect(result.windows).toHaveLength(1);
-		expect(result.admittedInputs).toEqual([]);
 	} finally {
 		db.close();
 	}
@@ -358,20 +378,7 @@ test("dense admitted shards stay inside SQLite through hidden mutations", () => 
 		const before = recall(db);
 		expect(before.response.completeness).toBe("complete");
 		expect(before.response.results.map((row) => row.id)).toEqual(["dense-100", "dense-101"]);
-		expect(before.admittedInputs).toEqual([]);
-		expect(before.windows).toHaveLength(1);
-		for (const limit of [1, 5, 20, 64]) {
-			const plans: string[] = [];
-			const response = vectorSearchWithMetadata(observed(db, [], plans), new Float32Array([1, 0, 0]), {
-				limit,
-				currentOnly: true,
-				memoryScope: null,
-				readScope: own,
-			});
-			expect(response.completeness).toBe("complete");
-			expect(plans.some((plan) => plan.includes("SEARCH e USING INDEX"))).toBe(true);
-			expect(plans.some((plan) => /^SCAN [em]\b/.test(plan))).toBe(false);
-		}
+		for (const limit of [1, 5, 20, 64]) expect(nativeVectorSearch(db, own, limit).completeness).toBe("complete");
 		db.exec("BEGIN");
 		for (let i = 0; i < 256; i++) add(db, `hidden-dense-${i}`, "other", 0);
 		db.exec("COMMIT");
@@ -403,8 +410,6 @@ test("current filtering resolves a fourfold cohort in one native pass", () => {
 		const result = recall(db);
 		expect(result.response.results.map((row) => row.id)).toEqual(["current-a", "current-b"]);
 		expect(result.response.completeness).toBe("complete");
-		expect(result.windows).toEqual([2]);
-		expect(result.admittedInputs).toHaveLength(1);
 	} finally {
 		db.close();
 	}
@@ -429,10 +434,8 @@ test.each([
 		);
 		if ("until" in filter) db.exec("UPDATE memories SET created_at='2018' WHERE id LIKE 'eligible-%'");
 		if ("project" in filter) db.exec("UPDATE memories SET project='selected' WHERE id LIKE 'eligible-%'");
-		const result = recall(db, own, false, filter);
+		const result = recall(db, own, filter);
 		expect(result.response.results.map((row) => row.id)).toEqual(["eligible-a", "eligible-b"]);
-		expect(result.windows).toEqual([2]);
-		expect(result.admittedInputs).toHaveLength(1);
 	} finally {
 		db.close();
 	}
@@ -451,10 +454,11 @@ test("admitted fan-out batches 192 physical shards without losing the nearest hi
 			add(db, `admitted-${i}`, agent, i / 1000);
 		}
 		db.exec("COMMIT");
+		db.exec("UPDATE organization SET claimed_at=NULL WHERE id=1");
 		const scope: ReadScope = { ...own, reach: { kind: "shared", agentId: "default" }, compartments: [] };
-		const result = recall(db, scope);
+		const reader = legacyReader(scope);
+		const result = recall(db, scope, {}, reader);
 		expect(result.response.results.map((r) => r.id)).toEqual(["admitted-0", "admitted-1"]);
-		expect(result.windows.length).toBeLessThanOrEqual(1);
 		const plans: string[] = [];
 		admittedVectorPartitions(observed(db, [], plans), "vec_embeddings", scope);
 		expect(plans.some((p) => p.includes("USING COVERING INDEX idx_vector_shard_keys_admission"))).toBe(true);
@@ -463,8 +467,8 @@ test("admitted fan-out batches 192 physical shards without losing the nearest hi
 			add(db, `private-${i}`, "other", 0);
 			db.prepare("UPDATE memories SET visibility='private' WHERE id=?").run(`private-${i}`);
 			db.exec("COMMIT");
-			expect(recall(db, scope)).toEqual(result);
-			expect(uncachedRecall(db, scope)).toEqual(result);
+			expect(recall(db, scope, {}, reader)).toEqual(result);
+			expect(uncachedRecall(db, scope, reader)).toEqual(result);
 		}
 	} finally {
 		db.close();
@@ -487,43 +491,31 @@ test("a single admitted cohort cannot exceed the native candidate budget", () =>
 			"INSERT INTO embeddings(id,content_hash,source_id,source_type,agent_id,vector,dimensions,chunk_text,created_at) VALUES(?,?,?,'memory','default',?,3,'','2020')",
 		);
 		const key = db.prepare(
-			"INSERT INTO vector_shard_keys(id,projection,generation,fingerprint,agent_id,visibility,in_flight_jobs) VALUES(?,'vec_embeddings',?,?,'default','global','[]')",
+			"INSERT INTO vector_shard_keys(id,projection,generation,fingerprint,agent_id,visibility,in_flight_jobs,recall_kind) VALUES(?,'vec_embeddings',?,?,'default','global','[]',1)",
 		);
+		const recallRow = db.prepare("INSERT INTO vector_shard_recall_rows VALUES(?,?,?,NULL,1,0)");
 		const vector = db.prepare("INSERT INTO vec_embeddings__admission_0(id,admission,embedding) VALUES(?,?,?)");
 		const member = db.prepare("INSERT INTO vector_shard_members VALUES('vec_embeddings',?,?,?)");
 		db.exec("BEGIN IMMEDIATE");
 		for (let i = 0; i < 2050; i++) {
 			const generation = i + 2,
 				partition = i + 1;
-			key.run(partition, generation, JSON.stringify(["default", "global", null, null, null, []]));
+			key.run(partition, generation, JSON.stringify(["default", "global", null, null, null, [], 1]));
 			for (let j = 0; j < 2; j++) {
 				const id = `budget-${i}-${j}`;
 				memory.run(id);
 				embedding.run(id, id, id, new Float32Array([1, 0, 0]));
 				vector.run(JSON.stringify([id, generation]), partition, new Float32Array([1, 0, 0]));
 				member.run(generation, id, partition);
+				recallRow.run(partition, id, id);
 			}
 		}
 		db.prepare(
 			"UPDATE vector_shard_repairs SET active_generation=2051,last_generation=2051 WHERE projection='vec_embeddings'",
 		).run();
 		db.exec("COMMIT");
-		expect(recall(db)).toEqual({
-			response: { results: [], completeness: "unavailable" },
-			windows: [],
-			admittedInputs: [],
-		});
-		const tracked = observed(db, []);
-		const indexed = {
-			...tracked,
-			prepare(sql: string) {
-				if (sql.includes("e.vector")) throw new Error("unexpected_cosine_fallback");
-				return tracked.prepare(sql);
-			},
-		};
-		expect(
-			vectorSearchWithMetadata(indexed, new Float32Array([1, 0, 0]), { limit: 1, readScope: own }).results,
-		).toHaveLength(1);
+		expect(recall(db)).toEqual({ response: { results: [], completeness: "unavailable" } });
+		expect(nativeVectorSearch(db, own, 1).results).toHaveLength(1);
 	} finally {
 		db.close();
 	}
@@ -538,7 +530,6 @@ test("hidden memory id collisions cannot turn source chunks into candidate work"
 		add(db, "visible-b", "default", 0.3);
 		const before = recall(db);
 		expect(before.response.results.map((row) => row.id)).toEqual(["visible-a", "visible-b"]);
-		expect(before.admittedInputs).toHaveLength(1);
 		for (const id of ["chunk-a", "chunk-b"])
 			db.prepare(
 				"INSERT INTO memories(id,content,agent_id,visibility,type,created_at,updated_at) VALUES(?,'hidden','other','private','fact','2020','2020')",
@@ -559,7 +550,6 @@ test("hidden agent vectors cannot change a fully admitted shard's visible result
 		const before = recall(db);
 		add(db, "hidden", "other", 10);
 		expect(recall(db).response).toEqual(before.response);
-		expect(recall(db).windows).toEqual(before.windows);
 	} finally {
 		db.close();
 	}
@@ -941,13 +931,15 @@ test("restarted connections preserve admission across preparation and publicatio
 			});
 		};
 		const inspect = (expected: readonly string[]) => {
-			const reader = openConnection(path, {
+			const readerHandle = open(path, {
 				networkFilesystem: false,
 				repair: true,
 				lock: "file",
 				now: new Date().toISOString(),
 				...{ readonly: true },
 			});
+			const reader = readerHandle.connection();
+			handles.set(reader, readerHandle);
 			reader.prepare("SELECT vec_version()").get();
 			try {
 				expect(recall(reader, { ...own, projects: ["alpha"] }).response.results.map((r) => r.id)).toEqual([

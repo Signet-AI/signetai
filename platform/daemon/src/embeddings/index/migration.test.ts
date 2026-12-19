@@ -4,17 +4,14 @@ const embeddingIndexGenerations = migrationAt(91);
 
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
-import { localAllReadScope } from "@signet/core";
+import { activeVectorProjectionTable } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
-import { vectorSearchWithMetadata } from "../../../../core/src/search";
 import { syncVecInsert } from "../../db/owner/helpers";
 
 import type { DbAccessor, ReadDb, SqliteStatement, WriteDb } from "../../db/owner/accessor";
 import { backfillVecEmbeddings } from "../../db/owner/accessor";
 import { promoteStagingIndex, stageEmbeddingBatch, stagingCoverage, startEmbeddingIndexMigration } from "./migration";
 import { beginEmbeddingIndexBuild, ensureEmbeddingIndexState, readEmbeddingIndexState } from "./state";
-
-const LOCAL_DEFAULT_SCOPE = localAllReadScope({ kind: "own", agentId: "default" });
 
 const VEC_EXTENSION = findSqliteVecExtension();
 
@@ -102,6 +99,16 @@ function ownedEmbeddingFixture(db: Database): Database {
 		);
 	}
 	return db;
+}
+
+function activeKnn(db: Database, vector: readonly number[], k: number): string[] {
+	const table = activeVectorProjectionTable(db);
+	return db
+		.prepare<{ source_id: string }, [Float32Array, number]>(
+			`SELECT e.source_id FROM ${table} v JOIN embeddings e ON e.id = v.id WHERE v.embedding MATCH ? AND k = ? ORDER BY v.distance`,
+		)
+		.all(new Float32Array(vector), k)
+		.map((row) => row.source_id);
 }
 
 function testTransaction<T>(raw: Database, db: WriteDb, fn: (writeDb: WriteDb) => T): T {
@@ -539,11 +546,7 @@ describe("staging promotion", () => {
 		`);
 		syncVecInsert(db, "fresh", [0, 0, 1]);
 
-		const found = vectorSearchWithMetadata(ownedEmbeddingFixture(raw), new Float32Array([0, 0, 1]), {
-			limit: 1,
-			readScope: LOCAL_DEFAULT_SCOPE,
-		});
-		expect(found.results.map((row) => row.id)).toEqual(["memory-2"]);
+		expect(activeKnn(ownedEmbeddingFixture(raw), [0, 0, 1], 1)).toEqual(["memory-2"]);
 	});
 
 	it("heals a vector stranded in the inactive slot on the startup backfill", async () => {
@@ -598,20 +601,11 @@ describe("staging promotion", () => {
 			INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,created_at) VALUES ('fresh', 'fresh-content', X'00000000000000000000803F', 3, 'memory', 'memory-2', '2026-01-02');
 		`);
 		raw.prepare("INSERT INTO vec_embeddings (id, embedding) VALUES (?, ?)").run("fresh", new Float32Array([0, 0, 1]));
-		expect(
-			vectorSearchWithMetadata(ownedEmbeddingFixture(raw), new Float32Array([0, 0, 1]), {
-				limit: 5,
-				readScope: LOCAL_DEFAULT_SCOPE,
-			}).results.map((row) => row.id),
-		).not.toContain("memory-2");
+		expect(activeKnn(ownedEmbeddingFixture(raw), [0, 0, 1], 5)).not.toContain("memory-2");
 
 		backfillVecEmbeddings(raw, 3, undefined, { log: () => undefined });
 
-		const found = vectorSearchWithMetadata(ownedEmbeddingFixture(raw), new Float32Array([0, 0, 1]), {
-			limit: 1,
-			readScope: LOCAL_DEFAULT_SCOPE,
-		});
-		expect(found.results.map((row) => row.id)).toEqual(["memory-2"]);
+		expect(activeKnn(ownedEmbeddingFixture(raw), [0, 0, 1], 1)).toEqual(["memory-2"]);
 	});
 
 	it("rolls back vec rebuild when index state commit fails after vector insertion", async () => {
