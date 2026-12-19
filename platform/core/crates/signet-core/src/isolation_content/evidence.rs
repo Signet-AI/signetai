@@ -99,15 +99,6 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
                 now,
             },
         )?),
-        R::SourceEligibility {
-            source_id,
-            legacy_root,
-        } => O::SourceEligibility(source_eligibility(
-            tx,
-            reader,
-            source_id,
-            legacy_root.as_deref(),
-        )?),
         R::SourceAccess {
             source_id,
             agent_id,
@@ -509,100 +500,6 @@ fn has_column(tx: &mut Tx<'_>, table: &str, column: &str) -> Result<bool> {
     }
     let rows = tx.table_columns(table)?;
     Ok((0..rows.len()).any(|i| rows.value(i, "name").and_then(Value::as_str) == Some(column)))
-}
-
-fn source_eligibility(
-    tx: &mut Tx<'_>,
-    reader: &Reader,
-    source: &str,
-    legacy_root: Option<&str>,
-) -> Result<bool> {
-    let tables = ["memory_artifacts", "session_transcripts"];
-    let agents = scoped(
-        tx,
-        reader,
-        &tables,
-        "SELECT DISTINCT agent_id FROM memory_artifacts WHERE source_id=? UNION SELECT DISTINCT agent_id FROM session_transcripts WHERE source_id=? LIMIT 1001",
-        &[source.into(), source.into()],
-    )?;
-    if agents.len() > 1000 {
-        return Err(limited(
-            "Source eligibility exceeds the 1000-agent admission limit",
-        ));
-    }
-    if agents.is_empty() {
-        return Ok(false);
-    }
-    if !super::table_exists(tx, "dreaming_evidence_consumption")? {
-        return Ok(true);
-    }
-    let reviewed = super::table_exists(tx, "dreaming_evidence_reviews")?;
-    let prefix = legacy_root.map(|root| {
-        let root = root.replace('\\', "/");
-        root.strip_suffix('/').unwrap_or(&root).to_owned()
-    });
-    let identity = |kind: &str,
-                    alias: &str,
-                    id: &str,
-                    captured: &str,
-                    entry: &str,
-                    revision: &str| {
-        format!(
-            "e.compartment_id IS {alias}.compartment_id AND e.agent_id = {alias}.agent_id AND e.source_kind = '{kind}' AND e.source_id = {id} AND e.source_captured_at = {captured} AND e.source_entry_id = {entry} AND e.source_revision = {revision}"
-        )
-    };
-    let mut branches: Vec<(String, String)> = vec![(
-        "SELECT ma.source_path AS id FROM memory_artifacts ma WHERE ma.agent_id = ? AND ma.compartment_id IS NULL AND COALESCE(ma.is_deleted, 0) = 0 AND length(ma.content) > 0 AND (ma.source_id = ? OR (? IS NOT NULL AND ma.harness = 'obsidian' AND ma.source_id IS NULL AND ma.source_path >= ? AND ma.source_path < ?))".into(),
-        identity("artifact", "ma", "ma.source_path", "ma.captured_at", "COALESCE(ma.source_id, '')", "CASE WHEN ma.source_sha256 IS NULL OR ma.source_sha256 = '' THEN ma.captured_at ELSE ma.source_sha256 END"),
-    )];
-    if has_column(tx, "session_transcripts", "source_id")?
-        && has_column(tx, "session_transcripts", "completed_at")?
-    {
-        let updated = if has_column(tx, "session_transcripts", "updated_at")? {
-            "st.updated_at"
-        } else {
-            "NULL"
-        };
-        let hash = if has_column(tx, "session_transcripts", "content_hash")? {
-            "st.content_hash"
-        } else {
-            "NULL"
-        };
-        let captured = format!("COALESCE(st.completed_at, {updated}, st.created_at)");
-        branches.push((
-            "SELECT st.session_key AS id FROM session_transcripts st WHERE st.agent_id = ? AND st.compartment_id IS NULL AND st.source_id = ? AND st.completed_at IS NOT NULL".into(),
-            identity("transcript", "st", "st.session_key", &captured, "COALESCE(st.source_id, '')", &format!("CASE WHEN st.source_id IS NULL OR st.source_id = '' THEN {captured} ELSE COALESCE({hash}, {captured}) END")),
-        ));
-    }
-    for index in 0..agents.len() {
-        let Some(agent) = agents.value(index, "agent_id").and_then(Value::as_str) else {
-            continue;
-        };
-        for (position, (select, identity)) in branches.iter().enumerate() {
-            let mut args: Vec<Value> = vec![agent.into(), source.into()];
-            if position == 0 {
-                args.extend([
-                    prefix.clone().into(),
-                    prefix.clone().unwrap_or_default().into(),
-                    format!("{}/\u{ffff}", prefix.clone().unwrap_or_default()).into(),
-                ]);
-            }
-            let not_reviewed = if reviewed {
-                format!(
-                    " AND NOT EXISTS (SELECT 1 FROM dreaming_evidence_reviews e WHERE {identity})"
-                )
-            } else {
-                String::new()
-            };
-            let undrained = format!(
-                "{select}{not_reviewed} AND (EXISTS (SELECT 1 FROM dreaming_evidence_consumption e WHERE {identity} AND e.delivered_offset < e.source_length) OR NOT EXISTS (SELECT 1 FROM dreaming_evidence_consumption e WHERE {identity})) LIMIT 1"
-            );
-            if !scoped(tx, reader, &tables, &undrained, &args)?.is_empty() {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 pub struct SnapshotQuery<'a> {

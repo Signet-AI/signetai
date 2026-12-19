@@ -6,7 +6,6 @@ mod pointers;
 mod telemetry;
 
 use serde::de::DeserializeOwned;
-use sha2::{Digest, Sha256};
 
 use crate::executor::Tx;
 use crate::isolation_authorization::{Authority, require_principal_in_tx};
@@ -15,7 +14,7 @@ use crate::isolation_contract::{
     ContentRedactPointersRequest, ProjectedValue, ProjectionQuery, ProjectionRowsResponse,
     ReaderInput, RequestedReach, ScopeFingerprint,
 };
-use crate::isolation_scope::{Compartments, ReadScope, resolve_scope_in_tx};
+use crate::isolation_scope::{ReadScope, resolve_scope_in_tx};
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
 use crate::{Error, Params, Result, Rows, Value};
 
@@ -185,7 +184,6 @@ pub fn content_read(tx: &mut Tx<'_>, request: &ContentReadRequest) -> Result<Con
         | ContentRead::ImportFile { .. }
         | ContentRead::ImportBytes { .. }
         | ContentRead::SourceSnapshot { .. }
-        | ContentRead::SourceEligibility { .. }
         | ContentRead::SourceAccess { .. }
         | ContentRead::Documents { .. }
         | ContentRead::SummaryExpand { .. }

@@ -260,7 +260,6 @@ const every: readonly ContentRead[] = [
 	{ op: "blackbox_list", agentId: "agent-a", project: null, limit: 5 },
 	{ op: "import_file", jobId: "j", fileId: "f", cursor: null },
 	{ op: "import_file", jobId: "j", fileId: "f", cursor: 0 },
-	{ op: "source_eligibility", sourceId: "src", legacyRoot: "/vault/" },
 	{ op: "source_access", sourceId: "src", agentId: "agent-a" },
 	{
 		op: "projection_rows",
