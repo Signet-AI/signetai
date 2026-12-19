@@ -28,8 +28,14 @@ interface TranscriptFileTarget {
 	readonly agentsDir: readonly string[];
 }
 
+interface TranscriptContentTarget {
+	readonly raw: string;
+	readonly size: number;
+	readonly source: string;
+}
+
 type BackgroundScan = Pick<SkillScanTarget, "harness" | "agentId" | "expectedSessionId" | "signal"> &
-	TranscriptFileTarget;
+	(TranscriptFileTarget | TranscriptContentTarget);
 const BACKGROUND_SCAN_LIMIT = 32;
 const backgroundScans = new Map<string, { args: BackgroundScan & { readonly startedAt: string }; pending: boolean }>();
 const backgroundQueue: string[] = [];
@@ -47,7 +53,10 @@ function startBackgroundScan(): void {
 	setImmediate(() => {
 		void attemptAsync(async () => {
 			try {
-				if (!target.signal?.aborted) await recordSkillsFromTranscript({ ...target, deadlineMs: 30_000 });
+				if (!target.signal?.aborted && "transcriptPath" in target)
+					await recordSkillsFromTranscript({ ...target, deadlineMs: 30_000 });
+				if (!target.signal?.aborted && "raw" in target)
+					await recordSkillsFromContent({ ...target, deadlineMs: 30_000 });
 			} catch (error) {
 				logger.warn("skills", "Background transcript skill scan failed", {
 					agentId: target.agentId,
@@ -68,7 +77,11 @@ function startBackgroundScan(): void {
 
 export function scheduleTranscriptSkillScan(args: BackgroundScan): void {
 	if (args.signal?.aborted) return;
-	const key = JSON.stringify([args.agentId, args.expectedSessionId ?? null, args.transcriptPath]);
+	const key = JSON.stringify([
+		args.agentId,
+		args.expectedSessionId ?? null,
+		"transcriptPath" in args ? ["path", args.transcriptPath] : ["content", args.source],
+	]);
 	const target = { ...args, startedAt: new Date().toISOString() };
 	const running = backgroundScans.get(key);
 	if (running) {
@@ -116,9 +129,7 @@ export async function recordSkillsFromTranscript(args: SkillScanTarget & Transcr
 	}
 }
 
-export async function recordSkillsFromContent(
-	args: SkillScanTarget & { readonly raw: string; readonly size: number; readonly source: string },
-): Promise<void> {
+export async function recordSkillsFromContent(args: SkillScanTarget & TranscriptContentTarget): Promise<void> {
 	await recordScan(args, args.source, async (signal) =>
 		args.size > CLIENT_TRANSCRIPT_MAX_BYTES
 			? { status: "skipped", reason: "oversized", size: args.size }
