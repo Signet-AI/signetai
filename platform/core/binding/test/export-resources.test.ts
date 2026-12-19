@@ -507,3 +507,56 @@ test("export totals have no cap across memories, entities and relations", () => 
 	}
 	assert.equal(existsSync(scratch), false);
 });
+
+test("an export page after an authority change fails and drops the resource", () => {
+	const { core } = fixture();
+	const db = core.connection();
+	db.exec(`INSERT INTO users(id,username,display_name,role,compliance,status) VALUES('u1','u1','u1','member',0,'active');
+		INSERT INTO groups(id,name) VALUES('g1','g1');
+		INSERT INTO group_members(group_id,user_id,role) VALUES('g1','u1','member');
+		INSERT OR REPLACE INTO agents(id,name,read_policy,created_at,updated_at,kind,owner_user_id) VALUES('agent-a','agent-a','isolated','${now}','${now}','personal','u1'),('agent-b','agent-b','isolated','${now}','${now}','personal','u1')`);
+	const scopes: readonly [MaintenanceScope, string][] = [
+		[
+			{
+				kind: "agent",
+				agentId: "agent-a",
+				visibility: "global",
+				principal: { kind: "agent", agentId: "agent-a", userId: "u1" },
+			},
+			"DELETE FROM group_members WHERE user_id='u1' AND group_id='g1'",
+		],
+		[
+			{
+				kind: "agent",
+				agentId: "agent-a",
+				visibility: "global",
+				principal: { kind: "agent", agentId: "agent-a", userId: "u1" },
+			},
+			`UPDATE agents SET archived_at='${now}' WHERE id='agent-a'`,
+		],
+		[
+			{ kind: "workspaceBackup", principal, audienceUserId: "u1" },
+			"DELETE FROM group_members WHERE user_id='u1' AND group_id='g1'",
+		],
+	];
+	for (const [requested, revoke] of scopes) {
+		db.exec(
+			`UPDATE agents SET archived_at=NULL,name=id; INSERT OR IGNORE INTO group_members(group_id,user_id,role) VALUES('g1','u1','member')`,
+		);
+		const { snapshotId } = maintenanceCall(core, "offline.exportOpen", { scope: requested, budget, now });
+		const read = () =>
+			maintenanceCall(core, "offline.exportPage", {
+				scope: requested,
+				snapshotId,
+				maxRows: 1,
+				maxBytes: 1048576,
+				includeEmbeddings: false,
+			});
+		read();
+		db.exec("UPDATE agents SET name='renamed' WHERE id='agent-b'");
+		read();
+		db.exec(revoke);
+		assert.throws(read, { code: "AUTHORITY_CHANGED" });
+		assert.throws(read, { code: "SNAPSHOT_EXPIRED" });
+	}
+});

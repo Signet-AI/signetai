@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 struct Resource {
     scope: String,
+    fingerprint: signet_core::isolation_contract::ScopeFingerprint,
     principal: String,
     client_nonce: Option<String>,
     created: Instant,
@@ -78,6 +79,15 @@ fn identity(scope: &MaintenanceScope, client_nonce: Option<&str>) -> Result<(Str
         serde_json::to_string(&(scope, client_nonce)).map_err(|e| Error::Invalid(e.to_string()))?,
         serde_json::to_string(principal).map_err(|e| Error::Invalid(e.to_string()))?,
     ))
+}
+
+fn scope_fingerprint(
+    live: &mut dyn Connection,
+    scope: &MaintenanceScope,
+) -> Result<signet_core::isolation_contract::ScopeFingerprint> {
+    signet_core::executor::run_read(live, |tx| {
+        signet_core::isolation_scope::scope_fingerprint_in_tx(tx, scope)
+    })
 }
 
 fn random() -> Result<String> {
@@ -178,6 +188,7 @@ impl Exports {
 
     pub fn open(
         &mut self,
+        live: &mut dyn Connection,
         request: &OfflineExportOpenRequest,
     ) -> Result<OfflineExportOpenResponse> {
         if self.path == ":memory:" {
@@ -211,6 +222,7 @@ impl Exports {
                 "Export resource concurrency limit reached".into(),
             ));
         }
+        let fingerprint = scope_fingerprint(live, &request.scope)?;
         let mut conn = Sqlite::open(&self.path, true, false, false, false)?;
         conn.execute_batch(
             "PRAGMA query_only=ON; PRAGMA busy_timeout=0; PRAGMA temp_store=MEMORY",
@@ -252,6 +264,7 @@ impl Exports {
             token.clone(),
             Resource {
                 scope,
+                fingerprint,
                 principal,
                 client_nonce: request.client_nonce.clone(),
                 created,
@@ -282,6 +295,7 @@ impl Exports {
 
     pub fn page(
         &mut self,
+        live: &mut dyn Connection,
         request: &OfflineExportPageRequest,
     ) -> Result<OfflineExportPageResponse> {
         let (scope, _) = identity(&request.scope, request.client_nonce.as_deref())?;
@@ -306,6 +320,14 @@ impl Exports {
         if scope != resource.scope {
             return Err(Error::Invalid("Export scope changed".into()));
         }
+        if scope_fingerprint(live, &request.scope)? != resource.fingerprint {
+            registry.remove(&request.snapshot_id)?;
+            return Err(Error::AuthorityChanged);
+        }
+        let resource = registry
+            .resources
+            .get_mut(&request.snapshot_id)
+            .ok_or(Error::SnapshotExpired)?;
         let previous = resource
             .progress
             .get(&request.cursor)

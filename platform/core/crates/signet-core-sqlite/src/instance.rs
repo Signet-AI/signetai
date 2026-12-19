@@ -157,7 +157,7 @@ impl Instance {
                 "Export page exceeds native caps".into(),
             ));
         }
-        self.exports.page(request)
+        self.exports.page(&mut self.conn, request)
     }
 
     pub fn isolation_call(
@@ -284,7 +284,7 @@ impl Instance {
                 }
                 request.scope.validate()?;
                 request.budget.validate()?;
-                serde_json::to_value(self.exports.open(&request)?)
+                serde_json::to_value(self.exports.open(&mut self.conn, &request)?)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "offline.exportClose" => {
