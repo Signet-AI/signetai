@@ -1,7 +1,3 @@
-#[allow(clippy::duplicate_mod)]
-#[path = "isolation_content/credentials.rs"]
-mod credentials;
-
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::OnceLock;
@@ -9,6 +5,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::executor::Tx;
+use crate::isolation_content::redact_credentials;
 use crate::isolation_contract::{
     FtsBase, FtsFamily, MemorySearchFilters, RequestedReach, ScoredId, SearchCompleteness,
     SearchDegradation, SearchHybridRequest, SearchHybridResponse, SearchKeywordRequest,
@@ -458,7 +455,7 @@ fn hydrate(
         let content = cell("content").and_then(Value::as_str).unwrap_or_default();
         results.push(SearchResult {
             id: row.id.clone(),
-            content: credentials::redact_credentials(content)?,
+            content: redact_credentials(content)?,
             score: if round {
                 (row.score * 100.0).round() / 100.0
             } else {

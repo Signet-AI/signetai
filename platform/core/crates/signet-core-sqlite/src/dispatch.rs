@@ -293,6 +293,18 @@ pub const OPERATIONS: &[Operation] = &[
         name: "classification.reconcileSupersede",
         mutating: true,
     },
+    Operation {
+        name: "search.keyword",
+        mutating: false,
+    },
+    Operation {
+        name: "search.vector",
+        mutating: false,
+    },
+    Operation {
+        name: "search.hybrid",
+        mutating: false,
+    },
 ];
 
 fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> {

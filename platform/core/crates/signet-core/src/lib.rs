@@ -14,7 +14,6 @@ pub mod isolation_index_profile;
 pub mod isolation_scope;
 pub mod isolation_search;
 pub mod isolation_shards;
-mod isolation_stubs;
 pub mod memory_provenance;
 pub mod migrations;
 pub mod normalization;

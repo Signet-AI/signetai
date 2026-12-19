@@ -3081,7 +3081,6 @@ fn encode<T: serde::Serialize>(response: T) -> Result<serde_json::Value> {
 }
 
 pub fn execute(tx: &mut Tx<'_>, request: &IsolationRequest) -> Result<serde_json::Value> {
-    use crate::isolation_stubs as stubs;
     match request {
         IsolationRequest::ScopeResolveWrite(request) => encode(
             crate::isolation_admission::scope_resolve_write(tx, request)?,
@@ -3113,8 +3112,14 @@ pub fn execute(tx: &mut Tx<'_>, request: &IsolationRequest) -> Result<serde_json
         IsolationRequest::FtsPartition(request) => {
             encode(crate::isolation_shards::fts_partition(tx, request)?)
         }
-        IsolationRequest::SearchKeyword(request) => encode(stubs::search_keyword(tx, request)?),
-        IsolationRequest::SearchVector(request) => encode(stubs::search_vector(tx, request)?),
-        IsolationRequest::SearchHybrid(request) => encode(stubs::search_hybrid(tx, request)?),
+        IsolationRequest::SearchKeyword(request) => {
+            encode(crate::isolation_search::search_keyword(tx, request)?)
+        }
+        IsolationRequest::SearchVector(request) => {
+            encode(crate::isolation_search::search_vector(tx, request)?)
+        }
+        IsolationRequest::SearchHybrid(request) => {
+            encode(crate::isolation_search::search_hybrid(tx, request)?)
+        }
     }
 }

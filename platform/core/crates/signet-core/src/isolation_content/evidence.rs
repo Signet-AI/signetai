@@ -1,5 +1,4 @@
 use super::credentials::redact_credentials;
-use super::memory::fts_tables;
 use super::named::scoped;
 use super::{Reader, count, decode, decode_one, limited, object, predicate, query};
 use crate::executor::Tx;
@@ -12,6 +11,7 @@ use crate::isolation_contract::{
     TemporalExpandNode, TemporalExpandTranscript, TranscriptRow, TranscriptSearchHit,
     TranscriptsMode, TranscriptsResponse,
 };
+use crate::isolation_search::fts_tables;
 use crate::maintenance_contract::{
     MaintenancePrincipal, MaintenanceScope, MaintenanceVisibility, PortableExportRow,
 };

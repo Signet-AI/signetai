@@ -18,6 +18,7 @@ use crate::isolation_scope::{ReadScope, resolve_scope_in_tx};
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
 use crate::{Error, Params, Result, Rows, Value};
 
+pub use credentials::redact_credentials;
 pub use evidence::{
     SnapshotQuery, dreaming_reviewed_in_tx, recheck_export_rows_in_tx, source_snapshot_in_tx,
 };

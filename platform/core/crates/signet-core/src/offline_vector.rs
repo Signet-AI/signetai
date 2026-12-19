@@ -61,58 +61,9 @@ pub(crate) fn store_name(store: &MaintenanceVectorStore) -> &'static str {
     }
 }
 
-fn profile(encoded: Option<&Value>) -> Result<serde_json::Value> {
-    let value: serde_json::Value = serde_json::from_str(
-        encoded
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Invalid("Invalid embedding index profile".into()))?,
-    )
-    .map_err(|e| Error::Invalid(e.to_string()))?;
-    if !value.is_object() {
-        return Err(Error::Invalid("Invalid embedding index profile".into()));
-    }
-    Ok(value)
-}
-
 pub(crate) fn active(tx: &mut Tx<'_>) -> Result<(MaintenanceProjection, MaintenanceVectorStore)> {
-    let default = (
-        MaintenanceProjection::Embeddings,
-        MaintenanceVectorStore::Embeddings,
-    );
-    if !exists(tx, "embedding_index_state")? {
-        return Ok(default);
-    }
-    let state = query(
-        tx,
-        "SELECT active_profile_json,state,staging_profile_json FROM embedding_index_state WHERE id=1",
-        &[],
-    )?;
-    if state.is_empty() {
-        return Ok(default);
-    }
-    let active = profile(state.first("active_profile_json"))?;
-    let projection = match active.get("projectionSlot") {
-        None => MaintenanceProjection::Embeddings,
-        Some(serde_json::Value::String(slot)) if slot == "active" => {
-            MaintenanceProjection::Embeddings
-        }
-        Some(serde_json::Value::String(slot)) if slot == "staging" => {
-            MaintenanceProjection::EmbeddingsStaging
-        }
-        _ => return Err(Error::Invalid("Invalid vector projection slot".into())),
-    };
-    let mut store = MaintenanceVectorStore::Embeddings;
-    if state.first("state").and_then(Value::as_str) == Some("building") {
-        let staged = profile(state.first("staging_profile_json"))?;
-        match staged.get("projectionRebuild") {
-            None | Some(serde_json::Value::Bool(false)) => {}
-            Some(serde_json::Value::Bool(true)) => {
-                store = MaintenanceVectorStore::EmbeddingsStaging
-            }
-            _ => return Err(Error::Invalid("Invalid embedding index profile".into())),
-        }
-    }
-    Ok((projection, store))
+    let index = crate::isolation_index_profile::active_index_in_tx(tx)?;
+    Ok((index.projection, index.store))
 }
 
 fn dimensions(tx: &mut Tx<'_>, store: &str) -> Result<Option<u32>> {

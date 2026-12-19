@@ -12,9 +12,9 @@ use crate::isolation_contract::{
     SourceVectorCandidate, SourceVectorCandidatesResponse, SystemAuthor, SystemAuthorKind,
 };
 use crate::isolation_scope::{Compartments, ReadScope};
+use crate::isolation_search::{admission_filter, fts_tables, keyword_rows};
 use crate::isolation_shards::{
-    PartitionFilter, VectorPartitions, admitted_fts_partitions, admitted_vector_partitions,
-    fts_admission_reach, fts_base_name, physical_shard_tables,
+    VectorPartitions, admitted_vector_partitions, physical_shard_tables,
 };
 use crate::maintenance_contract::{MaintenanceProjection, MaintenanceVectorStore};
 use crate::read_scope::{ScopeColumns, ScopePredicate, in_flight_classification_sql};
@@ -168,47 +168,6 @@ fn compartments(scope: &ReadScope) -> Option<&[i64]> {
     }
 }
 
-fn own_or_all(scope: &ReadScope) -> ReadScope {
-    match scope.reach() {
-        RequestedReach::Own { .. } => scope.clone(),
-        _ => scope.with_reach(RequestedReach::All),
-    }
-}
-
-pub(crate) fn admission_filter(scope: &ReadScope) -> Result<PartitionFilter> {
-    let parent = predicate(
-        "k",
-        scope,
-        &ScopeColumns {
-            in_flight_jobs: Some("in_flight_jobs"),
-            ..ScopeColumns::default()
-        },
-    )?;
-    let child = predicate(
-        "k",
-        &own_or_all(scope),
-        &ScopeColumns {
-            visibility: Some(None),
-            compartment: Some("embedding_compartment_id"),
-            in_flight_jobs: Some("in_flight_jobs"),
-            ..ScopeColumns::default()
-        },
-    )?;
-    Ok(PartitionFilter {
-        sql: format!("{}{}", parent.sql, child.sql),
-        params: parent.params.into_iter().chain(child.params).collect(),
-    })
-}
-
-pub(crate) fn fts_tables(tx: &mut Tx<'_>, base: FtsBase, scope: &ReadScope) -> Result<Vec<String>> {
-    if scope.uses_admission_shards() {
-        let scope = scope.with_reach(fts_admission_reach(base, scope.reach()));
-        let filter = admission_filter(&scope)?;
-        return admitted_fts_partitions(tx, base, &filter);
-    }
-    physical_shard_tables(tx, fts_base_name(base), compartments(scope))
-}
-
 fn vector_partitions(
     tx: &mut Tx<'_>,
     projection: &MaintenanceProjection,
@@ -249,70 +208,6 @@ fn like(text: &str) -> String {
     out.push('%');
     out
 }
-
-pub(crate) fn memory_search_filter(
-    filters: &MemorySearchFilters,
-    scope: &ReadScope,
-) -> Result<ScopePredicate> {
-    let mut parts: Vec<String> = Vec::new();
-    let mut params: Vec<Value> = Vec::new();
-    match &filters.scope {
-        Some(value) => {
-            parts.push("m.scope = ?".into());
-            params.push(value.as_str().into());
-        }
-        None => parts.push("m.scope IS NULL".into()),
-    }
-    if let Some(kind) = filters.r#type.as_deref().filter(|v| !v.is_empty()) {
-        parts.push("m.type = ?".into());
-        params.push(kind.into());
-    }
-    if let Some(tags) = &filters.tags {
-        for tag in tags.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-            parts.push("m.tags LIKE ? ESCAPE '\\'".into());
-            params.push(like(tag).into());
-        }
-    }
-    if let Some(who) = filters.who.as_deref().filter(|v| !v.is_empty()) {
-        parts.push("m.who = ?".into());
-        params.push(who.into());
-    }
-    if filters.pinned == Some(true) {
-        parts.push("m.pinned = 1".into());
-    }
-    if let Some(min) = filters.importance_min {
-        parts.push("m.importance >= ?".into());
-        params.push(min.into());
-    }
-    if filters.exclude_aggregate_recall == Some(true) {
-        parts.push("COALESCE(m.source_type, '') != 'aggregate-recall'".into());
-    }
-    for (column, value) in [
-        ("m.created_at >= ?", &filters.since),
-        ("m.created_at <= ?", &filters.until),
-        ("m.project = ?", &filters.project),
-    ] {
-        if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
-            parts.push(column.into());
-            params.push(value.into());
-        }
-    }
-    let access = predicate(
-        "m",
-        scope,
-        &ScopeColumns {
-            current: true,
-            ..ScopeColumns::default()
-        },
-    )?;
-    params.extend(access.params);
-    Ok(ScopePredicate {
-        sql: format!(" AND {}{}", parts.join(" AND "), access.sql),
-        params,
-    })
-}
-
-const ACTIVE_MEMORY: &str = " AND m.is_deleted = 0 AND m.stale_at IS NULL";
 
 fn fts_candidates(
     tx: &mut Tx<'_>,
@@ -372,124 +267,6 @@ fn fatal(error: &Error) -> bool {
                 ..
             }
     )
-}
-
-fn keyword_rows(
-    tx: &mut Tx<'_>,
-    scope: &ReadScope,
-    family: FtsFamily,
-    text: &str,
-    limit: u32,
-    filters: &MemorySearchFilters,
-) -> Result<Rows> {
-    let base = if family == FtsFamily::Memory {
-        FtsBase::MemoriesFts
-    } else {
-        FtsBase::MemoryHintsFts
-    };
-    let tables = fts_tables(tx, base, scope)?;
-    let filter = memory_search_filter(filters, scope)?;
-    let child = predicate(
-        "h",
-        &scope.with_reach(RequestedReach::All),
-        &ScopeColumns {
-            visibility: Some(None),
-            memory: Some(Some("memory_id")),
-            source: Some(None),
-            session: Some(None),
-            ..ScopeColumns::default()
-        },
-    )?;
-    let hints = if scope.projects().is_some() {
-        "WITH hint_rows AS (SELECT memory_hints.rowid AS rowid,memory_hints.*,(SELECT owner.project FROM memories owner WHERE owner.id=memory_hints.memory_id) AS project FROM memory_hints) "
-    } else {
-        ""
-    };
-    let hint_table = if hints.is_empty() {
-        "memory_hints"
-    } else {
-        "hint_rows"
-    };
-    let statement = |table: &str| match family {
-        FtsFamily::Memory => format!(
-            "SELECT m.id, bm25({table}) AS raw_score FROM {table} CROSS JOIN memories m ON {table}.rowid=m.rowid WHERE {table} MATCH ?{ACTIVE_MEMORY}{} ORDER BY raw_score LIMIT ?",
-            filter.sql
-        ),
-        _ => format!(
-            "SELECT h.memory_id AS id,h.hint AS hint,bm25({table}) AS raw_score FROM {table} CROSS JOIN {hint_table} h ON {table}.rowid=h.rowid CROSS JOIN memories m ON m.id=h.memory_id WHERE {table} MATCH ? AND h.agent_id=m.agent_id{}{ACTIVE_MEMORY}{} ORDER BY raw_score LIMIT ?",
-            child.sql, filter.sql
-        ),
-    };
-    let mut parameters: Vec<Value> = vec![text.into()];
-    if family != FtsFamily::Memory {
-        parameters.extend(child.params.iter().cloned());
-    }
-    parameters.extend(filter.params.iter().cloned());
-    parameters.push(i64::from(limit).into());
-    let prefix = if family == FtsFamily::Memory {
-        ""
-    } else {
-        hints
-    };
-    if let [single] = tables.as_slice() {
-        return query(tx, &format!("{prefix}{}", statement(single)), &parameters);
-    }
-    let mut merged = Rows::default();
-    for batch in tables.chunks(256) {
-        let sql = batch
-            .iter()
-            .enumerate()
-            .map(|(index, table)| {
-                format!(
-                    "SELECT shard.*,{index} AS _fts_ordinal FROM ({}) shard",
-                    statement(table)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        let mut args: Vec<Value> = batch.iter().flat_map(|_| parameters.clone()).collect();
-        args.push(i64::from(limit).into());
-        let rows = query(
-            tx,
-            &format!("{prefix}{sql} ORDER BY raw_score,_fts_ordinal LIMIT ?"),
-            &args,
-        )?;
-        let keep: Vec<usize> = (0..rows.columns.len())
-            .filter(|i| rows.columns[*i] != "_fts_ordinal")
-            .collect();
-        merged.columns = keep.iter().map(|i| rows.columns[*i].clone()).collect();
-        merged.rows.extend(
-            rows.rows
-                .into_iter()
-                .map(|row| keep.iter().map(|i| row[*i].clone()).collect()),
-        );
-    }
-    let score = merged
-        .column("raw_score")
-        .ok_or_else(|| Error::Invalid("invalid_keyword_score".into()))
-        .or_else(|error| {
-            if merged.rows.is_empty() {
-                Ok(0)
-            } else {
-                Err(error)
-            }
-        })?;
-    let mut keyed = Vec::with_capacity(merged.rows.len());
-    for row in merged.rows {
-        let value = match row.get(score) {
-            Some(Value::Real(v)) => *v,
-            Some(Value::Integer(v)) => *v as f64,
-            _ => return Err(Error::Invalid("invalid_keyword_score".into())),
-        };
-        keyed.push((value, row));
-    }
-    keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
-    merged.rows = keyed
-        .into_iter()
-        .take(limit as usize)
-        .map(|(_, row)| row)
-        .collect();
-    Ok(merged)
 }
 
 struct VectorQuery<'a> {
