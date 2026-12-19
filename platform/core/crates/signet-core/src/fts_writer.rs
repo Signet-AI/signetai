@@ -1,6 +1,71 @@
 use crate::compartments::{self as c, query, run};
 use crate::executor::Tx;
-use crate::{Error, Result, Value};
+use crate::shard_ops::Step;
+use crate::{Error, Result, Rows, Value};
+
+const PAGE: i64 = 100;
+
+fn invalid(message: &str) -> Error {
+    Error::Invalid(message.into())
+}
+
+fn step(phase: &str, updated: usize) -> Step {
+    Step {
+        phase: phase.into(),
+        updated,
+    }
+}
+
+fn number(rows: &Rows, key: &str) -> Result<i64> {
+    rows.first(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::Invalid(format!("invalid_fts_{key}")))
+}
+
+fn integers(rows: &Rows, key: &str, error: &str) -> Result<Vec<i64>> {
+    (0..rows.len())
+        .map(|i| {
+            rows.value(i, key)
+                .and_then(Value::as_i64)
+                .ok_or_else(|| invalid(error))
+        })
+        .collect()
+}
+
+fn base_name(base: &str) -> Result<&'static str> {
+    c::FTS_BASES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == base)
+        .ok_or_else(|| invalid("invalid_fts_dirty_row"))
+}
+
+fn partition(base: &str, id: i64) -> Result<String> {
+    if id < 1 {
+        return Err(invalid("invalid_fts_admission_key"));
+    }
+    Ok(format!("{base}__admission_{id}"))
+}
+
+fn exists(tx: &mut Tx<'_>, name: &str) -> Result<bool> {
+    c::exists(&mut *tx.conn, name)
+}
+
+fn job_labels(tx: &mut Tx<'_>, base: &str, rowid: i64) -> Result<Vec<String>> {
+    let sql =
+        c::fts_admission_rows_sql(&mut *tx.conn, base, "r.rowid=?", "_fts_build.job_id", false)?;
+    let rows = query(
+        &mut *tx.conn,
+        &format!("SELECT r.in_flight_jobs FROM ({sql}) r"),
+        &[rowid.into()],
+    )?;
+    match rows.first("in_flight_jobs").and_then(Value::as_str) {
+        Some(encoded) => {
+            serde_json::from_str::<Vec<String>>(encoded).map_err(|e| Error::Invalid(e.to_string()))
+        }
+        None => Ok(Vec::new()),
+    }
+}
 
 pub(super) fn prepare(tx: &mut Tx<'_>) -> Result<()> {
     let conn = &mut *tx.conn;
@@ -16,12 +81,6 @@ pub(super) fn prepare(tx: &mut Tx<'_>) -> Result<()> {
     Ok(())
 }
 
-fn number(rows: &crate::Rows, key: &str) -> Result<i64> {
-    rows.first(key)
-        .and_then(Value::as_i64)
-        .ok_or_else(|| Error::Invalid(format!("invalid_fts_{key}")))
-}
-
 fn remove(tx: &mut Tx<'_>, base: &str, generation: i64, rowid: i64) -> Result<()> {
     let conn = &mut *tx.conn;
     let old = query(
@@ -30,12 +89,9 @@ fn remove(tx: &mut Tx<'_>, base: &str, generation: i64, rowid: i64) -> Result<()
         &[base.into(), generation.into(), rowid.into()],
     )?;
     if let Some(id) = old.first("partition_id").and_then(Value::as_i64) {
-        if id < 1 {
-            return Err(Error::Invalid("invalid_fts_admission_key".into()));
-        }
         run(
             conn,
-            &format!("DELETE FROM {base}__admission_{id} WHERE rowid=?"),
+            &format!("DELETE FROM {} WHERE rowid=?", partition(base, id)?),
             &[rowid.into()],
         )?;
         run(
@@ -87,7 +143,7 @@ fn move_member(
     let fingerprint = row
         .first("fingerprint")
         .and_then(Value::as_str)
-        .ok_or_else(|| Error::Invalid("invalid_fts_admission_key".into()))?;
+        .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
     let mut key = query(
         conn,
         if preparing {
@@ -129,7 +185,7 @@ fn move_member(
         let schema = schema
             .first("sql")
             .and_then(Value::as_str)
-            .ok_or_else(|| Error::Invalid("fts_schema_missing".into()))?;
+            .ok_or_else(|| invalid("fts_schema_missing"))?;
         let name = regex::Regex::new(
             r#"(?i)CREATE VIRTUAL TABLE\s+(?:IF NOT EXISTS\s+)?["`\[]?\w+["`\]]?"#,
         )
@@ -138,7 +194,7 @@ fn move_member(
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let schema = name.replace(
             schema,
-            format!("CREATE VIRTUAL TABLE {base}__admission_{id}"),
+            format!("CREATE VIRTUAL TABLE {}", partition(base, id)?),
         );
         conn.execute_batch(&content.replace_all(&schema, ""))?;
     }
@@ -153,7 +209,8 @@ fn move_member(
     run(
         conn,
         &format!(
-            "INSERT INTO {base}__admission_{id}(rowid,{}) VALUES(?,{})",
+            "INSERT INTO {}(rowid,{}) VALUES(?,{})",
+            partition(base, id)?,
             columns.join(","),
             vec!["?"; columns.len()].join(",")
         ),
@@ -171,262 +228,977 @@ fn move_member(
     )
 }
 
-use crate::shard_ops::Step;
-fn step(phase: &str, updated: usize) -> Step {
-    Step {
-        phase: phase.into(),
-        updated,
-    }
+fn job_agent(tx: &mut Tx<'_>, job: &str) -> Result<String> {
+    query(
+        &mut *tx.conn,
+        "SELECT json_extract(params_json,'$.target.agentId') agent_id FROM org_jobs WHERE id=?",
+        &[job.into()],
+    )?
+    .first("agent_id")
+    .and_then(Value::as_str)
+    .map(str::to_owned)
+    .ok_or_else(|| invalid("invalid_fts_repair_job"))
 }
 
-pub(super) fn repair(tx: &mut Tx<'_>, base: &str) -> Result<Step> {
-    c::fts_source(base)?;
+fn dirty_for(tx: &mut Tx<'_>, base: &str, agent: Option<&str>) -> Result<bool> {
+    let rows = match agent {
+        None => query(
+            &mut *tx.conn,
+            "SELECT 1 FROM fts_shard_dirty WHERE base=? LIMIT 1",
+            &[base.into()],
+        )?,
+        Some(agent) => query(
+            &mut *tx.conn,
+            "SELECT 1 FROM fts_shard_pending_rows WHERE base=? AND agent_id=? LIMIT 1",
+            &[base.into(), agent.into()],
+        )?,
+    };
+    Ok(!rows.is_empty())
+}
+
+fn synchronize(
+    tx: &mut Tx<'_>,
+    repair: Option<&str>,
+    limit: i64,
+    agent: Option<&str>,
+) -> Result<usize> {
+    let rows = match (repair, agent) {
+        (None, _) => query(
+            &mut *tx.conn,
+            "SELECT base,rowid FROM fts_admission_turn_dirty LIMIT 101",
+            &[],
+        )?,
+        (Some(base), None) => query(
+            &mut *tx.conn,
+            "SELECT base,rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?",
+            &[base.into(), limit.into()],
+        )?,
+        (Some(base), Some(agent)) => query(
+            &mut *tx.conn,
+            "SELECT DISTINCT base,rowid FROM fts_shard_pending_rows WHERE base=? AND agent_id=? ORDER BY rowid LIMIT ?",
+            &[base.into(), agent.into(), limit.into()],
+        )?,
+    };
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    if repair.is_none() {
+        run(&mut *tx.conn, "DELETE FROM fts_admission_turn_dirty", &[])?;
+    }
+    if rows.len() > 100 {
+        return Ok(0);
+    }
+    for i in 0..rows.len() {
+        let base = base_name(
+            rows.value(i, "base")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let rowid = rows
+            .value(i, "rowid")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| invalid("invalid_fts_dirty_row"))?;
+        synchronize_row(tx, base, rowid)?;
+    }
+    Ok(rows.len())
+}
+
+fn cohort(tx: &mut Tx<'_>, base: &str, building: Option<i64>, partition: i64) -> Result<bool> {
+    Ok(!query(
+        &mut *tx.conn,
+        "SELECT 1 FROM fts_shard_repair_partitions WHERE base=? AND generation=? AND partition_id=?",
+        &[base.into(), building.into(), partition.into()],
+    )?
+    .is_empty())
+}
+
+fn synchronize_row(tx: &mut Tx<'_>, base: &str, rowid: i64) -> Result<()> {
     let state = query(
         &mut *tx.conn,
         "SELECT * FROM fts_shard_repairs WHERE base=?",
         &[base.into()],
     )?;
-    if state.is_empty() || state.first("source_root") == Some(&Value::Null) {
-        return Ok(step("unavailable", 0));
-    }
-    if state.first("job_id") != Some(&Value::Null) {
-        return Ok(step("busy", 0));
-    }
-    let generation = number(&state, "active_generation")?;
+    let active = state
+        .first("active_generation")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| invalid("fts_repair_marker_missing"))?;
     let building = state.first("building_generation").and_then(Value::as_i64);
-    let dirty = query(
+    let job = state
+        .first("job_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let live = query(
         &mut *tx.conn,
-        "SELECT rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT 100",
-        &[base.into()],
+        "SELECT m.generation,m.partition_id,k.retired_generation FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.rowid=?",
+        &[base.into(), rowid.into()],
     )?;
-    for row in &dirty.rows {
-        let rowid = row
-            .first()
-            .and_then(Value::as_i64)
-            .ok_or_else(|| Error::Invalid("invalid_fts_dirty_row".into()))?;
-        let live = query(
-            &mut *tx.conn,
-            "SELECT generation FROM fts_shard_members WHERE base=? AND rowid=?",
-            &[base.into(), rowid.into()],
-        )?;
-        for member in live.rows {
-            if let Some(old) = member.first().and_then(Value::as_i64) {
-                remove(tx, base, old, rowid)?;
+    let mut affected = false;
+    if job.is_some() {
+        for i in 0..live.len() {
+            let generation = live.value(i, "generation").and_then(Value::as_i64);
+            if live.value(i, "retired_generation") == Some(&Value::Null)
+                && generation != building
+                && let Some(partition) = live.value(i, "partition_id").and_then(Value::as_i64)
+                && cohort(tx, base, building, partition)?
+            {
+                affected = true;
             }
         }
-        if generation > 0 {
-            move_member(tx, base, generation, rowid, false)?;
-        }
-        if let Some(building) = building {
-            move_member(tx, base, building, rowid, true)?;
-        }
-        run(
-            &mut *tx.conn,
-            "DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?",
-            &[base.into(), rowid.into()],
-        )?;
     }
-    if !dirty.is_empty() {
-        return Ok(step("copying", dirty.len()));
+    for generation in integers(&live, "generation", "invalid_fts_admission_key")? {
+        remove(tx, base, generation, rowid)?;
     }
-    let phase = state.first("phase").and_then(Value::as_str).unwrap_or("");
-    if phase == "ready" {
-        let marker = format!("{base}:duplicate_scan");
-        let scan = query(
-            &mut *tx.conn,
-            "SELECT phase,cursor FROM fts_shard_repairs WHERE base=?",
-            &[marker.clone().into()],
-        )?;
-        if scan.first("phase").and_then(Value::as_str) != Some("complete") {
-            let cursor = scan.first("cursor").and_then(Value::as_i64).unwrap_or(0);
-            let rows = query(
-                &mut *tx.conn,
-                "SELECT DISTINCT rowid FROM fts_shard_members WHERE base=? AND rowid>? ORDER BY rowid LIMIT 100",
-                &[base.into(), cursor.into()],
-            )?;
-            let mut cursor = cursor;
-            for row in &rows.rows {
-                cursor = row
-                    .first()
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| Error::Invalid("invalid_fts_dirty_row".into()))?;
-                let live = query(
+    if active > 0 {
+        move_member(tx, base, active, rowid, false)?;
+    }
+    if let Some(building) = building {
+        match &job {
+            None => move_member(tx, base, building, rowid, true)?,
+            Some(job) => {
+                let current = query(
                     &mut *tx.conn,
-                    "SELECT m.partition_id FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id JOIN fts_shard_repairs r ON r.base=m.base WHERE m.base=? AND m.rowid=? AND k.retired_generation IS NULL AND m.generation<=r.active_generation LIMIT 2",
-                    &[base.into(), cursor.into()],
-                )?;
-                if live.len() > 1 {
+                    "SELECT m.partition_id FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.rowid=? AND k.retired_generation IS NULL AND k.generation<=?",
+                    &[base.into(), rowid.into(), active.into()],
+                )?
+                .first("partition_id")
+                .and_then(Value::as_i64);
+                let targeted = job_labels(tx, base, rowid)?.contains(job);
+                let current_cohort = match current {
+                    Some(partition) => cohort(tx, base, Some(building), partition)?,
+                    None => false,
+                };
+                if let Some(partition) = current
+                    && (affected || targeted)
+                    && !current_cohort
+                {
                     run(
                         &mut *tx.conn,
-                        "INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES(?,?)",
-                        &[base.into(), cursor.into()],
+                        "INSERT OR IGNORE INTO fts_shard_repair_partitions(base,generation,partition_id) VALUES(?,?,?)",
+                        &[base.into(), building.into(), partition.into()],
                     )?;
-                    let pending =
-                        c::fts_pending_rows_sql(&mut *tx.conn, base, &format!("r.rowid={cursor}"))?;
-                    tx.conn.execute_batch(&pending)?;
+                    run(
+                        &mut *tx.conn,
+                        "UPDATE fts_shard_repairs SET phase='enroll',cursor=0,partition_cursor=0 WHERE base=?",
+                        &[base.into()],
+                    )?;
+                }
+                if affected || targeted || current_cohort {
+                    move_member(tx, base, building, rowid, true)?;
                 }
             }
-            run(
-                &mut *tx.conn,
-                "INSERT INTO fts_shard_repairs(base,phase,cursor) VALUES(?,?,?) ON CONFLICT(base) DO UPDATE SET phase=excluded.phase,cursor=excluded.cursor",
-                &[
-                    marker.into(),
-                    if rows.len() < 100 {
-                        "complete".into()
-                    } else {
-                        "scanning".into()
-                    },
-                    cursor.into(),
-                ],
-            )?;
-            if !rows.is_empty() {
-                return Ok(step("copying", rows.len()));
-            }
         }
-        let keys = query(
-            &mut *tx.conn,
-            "SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL ORDER BY retired_generation,id LIMIT 1",
-            &[base.into()],
-        )?;
-        if let Some(id) = keys.first("id").and_then(Value::as_i64) {
-            let members = query(
-                &mut *tx.conn,
-                "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=? ORDER BY rowid LIMIT 100",
-                &[id.into()],
-            )?;
-            if members.is_empty() {
-                tx.conn
-                    .execute_batch(&format!("DROP TABLE {base}__admission_{id}"))?;
-                run(
-                    &mut *tx.conn,
-                    "DELETE FROM fts_shard_repair_partitions WHERE base=? AND partition_id=?",
-                    &[base.into(), id.into()],
-                )?;
-                run(
-                    &mut *tx.conn,
-                    "DELETE FROM fts_shard_keys WHERE id=?",
-                    &[id.into()],
-                )?;
-                return Ok(step("copying", 1));
-            }
-            for i in 0..members.len() {
-                let generation = members
-                    .value(i, "generation")
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| Error::Invalid("invalid_fts_admission_key".into()))?;
-                let rowid = members
-                    .value(i, "rowid")
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| Error::Invalid("invalid_fts_admission_key".into()))?;
-                remove(tx, base, generation, rowid)?;
-            }
-            return Ok(step("copying", members.len()));
-        }
-        return Ok(step("ready", 0));
     }
-    if phase == "pending" {
-        run(
-            &mut *tx.conn,
-            "UPDATE fts_shard_repairs SET phase='copying',last_generation=last_generation+1,building_generation=last_generation+1,cursor=0,partition_cursor=0,job_id=NULL WHERE base=?",
-            &[base.into()],
-        )?;
-        return Ok(step("copying", 0));
-    }
-    if phase == "prepared" {
-        let building = building.ok_or_else(|| Error::Invalid("invalid_fts_repair_state".into()))?;
-        run(
-            &mut *tx.conn,
-            "UPDATE fts_shard_keys SET retired_generation=? WHERE base=? AND generation<? AND retired_generation IS NULL",
-            &[building.into(), base.into(), building.into()],
-        )?;
-        run(
-            &mut *tx.conn,
-            "UPDATE fts_shard_repairs SET phase='ready',active_generation=building_generation,building_generation=NULL,job_id=NULL,cursor=0,partition_cursor=0 WHERE base=?",
-            &[base.into()],
-        )?;
-        return Ok(step("copying", 0));
-    }
-    if !["copying", "verify"].contains(&phase) {
-        return Err(Error::Invalid("invalid_fts_repair_phase".into()));
-    }
-    let building = building.ok_or_else(|| Error::Invalid("invalid_fts_repair_state".into()))?;
-    let cursor = number(&state, "cursor")?;
-    let (table, columns) = c::fts_source(base)?;
-    let rows = query(
+    run(
         &mut *tx.conn,
-        &format!("SELECT rowid FROM {table} WHERE rowid>? ORDER BY rowid LIMIT 100"),
-        &[cursor.into()],
-    )?;
-    let mut cursor = cursor;
-    for row in &rows.rows {
-        cursor = row
-            .first()
-            .and_then(Value::as_i64)
-            .ok_or_else(|| Error::Invalid("invalid_fts_repair_cursor".into()))?;
-        if phase == "copying" {
-            move_member(tx, base, building, cursor, true)?;
-        } else {
-            let admission = c::fts_admission_rows_sql(
+        "DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?",
+        &[base.into(), rowid.into()],
+    )
+}
+
+fn cleanup(tx: &mut Tx<'_>, base: &str, limit: i64, agent: Option<&str>) -> Result<usize> {
+    let mut updated = 0_i64;
+    while updated < limit {
+        let key = match agent {
+            None => query(
                 &mut *tx.conn,
-                base,
-                "r.rowid=?",
-                "_fts_build.job_id",
-                false,
-            )?;
-            let expected = query(
+                "SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL ORDER BY retired_generation,id LIMIT 1",
+                &[base.into()],
+            )?,
+            Some(agent) => query(
                 &mut *tx.conn,
-                &format!(
-                    "SELECT r.*,{} fingerprint FROM ({admission}) r",
-                    c::admission_fingerprint("r")
-                ),
-                &[cursor.into()],
-            )?;
-            if !expected.is_empty() {
-                let actual = query(
-                    &mut *tx.conn,
-                    "SELECT k.id,k.fingerprint FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.generation=? AND m.rowid=?",
-                    &[base.into(), building.into(), cursor.into()],
-                )?;
-                let id = number(&actual, "id")?;
-                let indexed = query(
-                    &mut *tx.conn,
-                    &format!(
-                        "SELECT {} FROM {base}__admission_{id} WHERE rowid=?",
-                        columns.join(",")
-                    ),
-                    &[cursor.into()],
-                )?;
-                if expected.first("fingerprint") != actual.first("fingerprint")
-                    || columns
-                        .iter()
-                        .any(|column| expected.first(column) != indexed.first(column))
-                {
-                    return Err(Error::Invalid("fts_repair_verification_failed".into()));
-                }
-            }
+                "SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL AND agent_id=? ORDER BY id LIMIT 1",
+                &[base.into(), agent.into()],
+            )?,
+        };
+        if key.is_empty() {
+            break;
+        }
+        let id = number(&key, "id")?;
+        let members = query(
+            &mut *tx.conn,
+            "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=? ORDER BY rowid LIMIT ?",
+            &[id.into(), (limit - updated).into()],
+        )?;
+        if members.is_empty() {
+            drop_partition(tx, base, id)?;
+            updated += 1;
+        }
+        for i in 0..members.len() {
+            let generation = members
+                .value(i, "generation")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
+            let rowid = members
+                .value(i, "rowid")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
+            remove(tx, base, generation, rowid)?;
+            updated += 1;
         }
     }
-    let next = if rows.len() < 100 {
+    usize::try_from(updated).map_err(|e| Error::Invalid(e.to_string()))
+}
+
+fn drop_partition(tx: &mut Tx<'_>, base: &str, id: i64) -> Result<()> {
+    tx.conn
+        .execute_batch(&format!("DROP TABLE IF EXISTS {}", partition(base, id)?))?;
+    run(
+        &mut *tx.conn,
+        "DELETE FROM fts_shard_repair_partitions WHERE base=? AND partition_id=?",
+        &[base.into(), id.into()],
+    )?;
+    run(
+        &mut *tx.conn,
+        "DELETE FROM fts_shard_keys WHERE id=?",
+        &[id.into()],
+    )
+}
+
+fn begin(tx: &mut Tx<'_>, base: &str, job: Option<&str>) -> Result<()> {
+    let state = query(
+        &mut *tx.conn,
+        "SELECT phase,last_generation,building_generation,job_id FROM fts_shard_repairs WHERE base=?",
+        &[base.into()],
+    )?;
+    if state
+        .first("last_generation")
+        .and_then(Value::as_i64)
+        .is_none()
+    {
+        return Err(invalid("fts_repair_marker_missing"));
+    }
+    if state.first("building_generation") != Some(&Value::Null) {
+        if state.first("job_id").and_then(Value::as_str) == job {
+            return Ok(());
+        }
+        return Err(Error::Conflict("fts_repair_busy".into()));
+    }
+    run(
+        &mut *tx.conn,
+        "UPDATE fts_shard_repairs SET phase=?,last_generation=last_generation+1,building_generation=last_generation+1,cursor=0,partition_cursor=0,job_id=? WHERE base=?",
+        &[
+            if job.is_none() { "copying" } else { "enroll" }.into(),
+            job.into(),
+            base.into(),
+        ],
+    )
+}
+
+fn enroll(tx: &mut Tx<'_>, base: &str, state: &Rows, limit: i64) -> Result<Step> {
+    let job = state
+        .first("job_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("invalid_fts_repair_job"))?
+        .to_owned();
+    let agent = job_agent(tx, &job)?;
+    let cursor = number(state, "cursor")?;
+    let partition_cursor = number(state, "partition_cursor")?;
+    let partition = query(
+        &mut *tx.conn,
+        "SELECT id FROM fts_shard_keys WHERE base=? AND agent_id=? AND id>=? AND retired_generation IS NULL AND generation<=? AND row_count>0 ORDER BY id LIMIT 1",
+        &[
+            base.into(),
+            agent.into(),
+            partition_cursor.into(),
+            state
+                .first("active_generation")
+                .cloned()
+                .unwrap_or(Value::Null),
+        ],
+    )?;
+    let Some(partition) = partition.first("id").and_then(Value::as_i64) else {
+        run(
+            &mut *tx.conn,
+            "UPDATE fts_shard_repairs SET phase='copying',cursor=0,partition_cursor=0 WHERE base=?",
+            &[base.into()],
+        )?;
+        return Ok(step("copying", 0));
+    };
+    let start = if partition == partition_cursor {
+        cursor
+    } else {
+        0
+    };
+    let rows = integers(
+        &query(
+            &mut *tx.conn,
+            "SELECT rowid FROM fts_shard_members WHERE partition_id=? AND rowid>? ORDER BY rowid LIMIT ?",
+            &[partition.into(), start.into(), limit.into()],
+        )?,
+        "rowid",
+        "invalid_fts_repair_cursor",
+    )?;
+    let mut cursor = start;
+    let mut updated = 0;
+    let mut affected = false;
+    for rowid in &rows {
+        cursor = *rowid;
+        updated += 1;
+        if job_labels(tx, base, *rowid)?.contains(&job) {
+            affected = true;
+            break;
+        }
+    }
+    if affected {
+        run(
+            &mut *tx.conn,
+            "INSERT OR IGNORE INTO fts_shard_repair_partitions(base,generation,partition_id) VALUES(?,?,?)",
+            &[
+                base.into(),
+                state
+                    .first("building_generation")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                partition.into(),
+            ],
+        )?;
+    }
+    let done = affected
+        || (updated == rows.len() && i64::try_from(rows.len()).unwrap_or(i64::MAX) < limit);
+    run(
+        &mut *tx.conn,
+        "UPDATE fts_shard_repairs SET partition_cursor=?,cursor=? WHERE base=?",
+        &[
+            if done { partition + 1 } else { partition }.into(),
+            if done { 0 } else { cursor }.into(),
+            base.into(),
+        ],
+    )?;
+    Ok(step("enroll", updated))
+}
+
+fn verify_member(tx: &mut Tx<'_>, base: &str, building: i64, rowid: i64) -> Result<()> {
+    let (_, columns) = c::fts_source(base)?;
+    let admission =
+        c::fts_admission_rows_sql(&mut *tx.conn, base, "r.rowid=?", "_fts_build.job_id", false)?;
+    let expected = query(
+        &mut *tx.conn,
+        &format!(
+            "SELECT r.*,{} fingerprint FROM ({admission}) r",
+            c::admission_fingerprint("r")
+        ),
+        &[rowid.into()],
+    )?;
+    if expected.is_empty() {
+        return Ok(());
+    }
+    let actual = query(
+        &mut *tx.conn,
+        "SELECT k.id,k.fingerprint FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base=? AND m.generation=? AND m.rowid=?",
+        &[base.into(), building.into(), rowid.into()],
+    )?;
+    let failed = || invalid("fts_repair_verification_failed");
+    let id = actual
+        .first("id")
+        .and_then(Value::as_i64)
+        .ok_or_else(failed)?;
+    let table = partition(base, id)?;
+    if actual.first("fingerprint") != expected.first("fingerprint")
+        || query(
+            &mut *tx.conn,
+            &format!("SELECT 1 FROM {table}_docsize WHERE id=?"),
+            &[rowid.into()],
+        )?
+        .is_empty()
+    {
+        return Err(failed());
+    }
+    let indexed = query(
+        &mut *tx.conn,
+        &format!("SELECT {} FROM {table} WHERE rowid=?", columns.join(",")),
+        &[rowid.into()],
+    )?;
+    if indexed.is_empty()
+        || columns
+            .iter()
+            .any(|column| indexed.first(column) != expected.first(column))
+    {
+        return Err(failed());
+    }
+    Ok(())
+}
+
+fn advance(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<Step> {
+    if !(1..=PAGE).contains(&limit) {
+        return Err(invalid("fts_repair_admission_limit"));
+    }
+    let state = query(
+        &mut *tx.conn,
+        "SELECT * FROM fts_shard_repairs WHERE base=?",
+        &[base.into()],
+    )?;
+    let malformed = || invalid("invalid_fts_repair_state");
+    let building = state
+        .first("building_generation")
+        .and_then(Value::as_i64)
+        .ok_or_else(malformed)?;
+    let cursor = state
+        .first("cursor")
+        .and_then(Value::as_i64)
+        .ok_or_else(malformed)?;
+    let partition_cursor = state
+        .first("partition_cursor")
+        .and_then(Value::as_i64)
+        .ok_or_else(malformed)?;
+    let phase = state
+        .first("phase")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let job = state
+        .first("job_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    match phase.as_str() {
+        "prepared" => return Ok(step("prepared", 0)),
+        "enroll" => return enroll(tx, base, &state, limit),
+        "copying" | "verify" => {}
+        _ => return Err(invalid("invalid_fts_repair_phase")),
+    }
+    let (rows, mut partition) = if job.is_none() {
+        let (table, _) = c::fts_source(base)?;
+        let rows = query(
+            &mut *tx.conn,
+            &format!("SELECT rowid FROM {table} WHERE rowid>? ORDER BY rowid LIMIT ?"),
+            &[cursor.into(), limit.into()],
+        )?;
+        (integers(&rows, "rowid", "invalid_fts_repair_cursor")?, None)
+    } else {
+        let next = query(
+            &mut *tx.conn,
+            "SELECT partition_id FROM fts_shard_repair_partitions WHERE base=? AND generation=? AND partition_id>=? ORDER BY partition_id LIMIT 1",
+            &[base.into(), building.into(), partition_cursor.into()],
+        )?;
+        match next.first("partition_id") {
+            None => (Vec::new(), None),
+            Some(Value::Integer(partition)) => {
+                let rows = query(
+                    &mut *tx.conn,
+                    "SELECT rowid FROM fts_shard_members WHERE partition_id=? AND rowid>? ORDER BY rowid LIMIT ?",
+                    &[
+                        (*partition).into(),
+                        if *partition == partition_cursor {
+                            cursor
+                        } else {
+                            0
+                        }
+                        .into(),
+                        limit.into(),
+                    ],
+                )?;
+                (
+                    integers(&rows, "rowid", "invalid_fts_repair_cursor")?,
+                    Some(*partition),
+                )
+            }
+            Some(_) => return Err(invalid("invalid_fts_repair_cursor")),
+        }
+    };
+    let mut cursor = cursor;
+    for rowid in &rows {
+        cursor = *rowid;
         if phase == "copying" {
+            move_member(tx, base, building, *rowid, true)?;
+        } else {
+            verify_member(tx, base, building, *rowid)?;
+        }
+    }
+    let done = i64::try_from(rows.len()).unwrap_or(i64::MAX) < limit;
+    let mut next = phase.as_str();
+    if job.is_some()
+        && let Some(current) = partition
+        && done
+    {
+        partition = Some(current + 1);
+        cursor = 0;
+    }
+    if done && (job.is_none() || partition.is_none()) {
+        next = if phase == "copying" {
             "verify"
         } else {
             "prepared"
-        }
-    } else {
-        phase
-    };
+        };
+        cursor = 0;
+        partition = Some(0);
+    }
     run(
         &mut *tx.conn,
-        "UPDATE fts_shard_repairs SET phase=?,cursor=?,partition_cursor=0 WHERE base=?",
+        "UPDATE fts_shard_repairs SET phase=?,cursor=?,partition_cursor=? WHERE base=?",
         &[
             next.into(),
-            if rows.len() < 100 {
-                0.into()
-            } else {
-                cursor.into()
-            },
+            cursor.into(),
+            partition.unwrap_or(0).into(),
             base.into(),
         ],
     )?;
     Ok(step(next, rows.len()))
+}
+
+fn publish(tx: &mut Tx<'_>, base: &str, job: Option<&str>) -> Result<()> {
+    let state = query(
+        &mut *tx.conn,
+        "SELECT phase,job_id,building_generation FROM fts_shard_repairs WHERE base=?",
+        &[base.into()],
+    )?;
+    let building = state.first("building_generation").and_then(Value::as_i64);
+    if state.first("phase").and_then(Value::as_str) != Some("prepared")
+        || state.first("job_id").and_then(Value::as_str) != job
+        || building.is_none()
+    {
+        return Err(invalid("fts_repair_not_prepared"));
+    }
+    let agent = job.map(|job| job_agent(tx, job)).transpose()?;
+    if dirty_for(tx, base, agent.as_deref())? {
+        return Err(Error::Conflict(
+            "fts_repair_changed_after_verification".into(),
+        ));
+    }
+    run(
+        &mut *tx.conn,
+        "UPDATE fts_shard_keys SET retired_generation=? WHERE base=? AND generation<? AND retired_generation IS NULL AND (? IS NULL OR id IN(SELECT partition_id FROM fts_shard_repair_partitions WHERE base=? AND generation=?))",
+        &[
+            building.into(),
+            base.into(),
+            building.into(),
+            job.into(),
+            base.into(),
+            building.into(),
+        ],
+    )?;
+    run(
+        &mut *tx.conn,
+        "UPDATE fts_shard_repairs SET phase='ready',active_generation=building_generation,building_generation=NULL,job_id=NULL,cursor=0,partition_cursor=0 WHERE base=?",
+        &[base.into()],
+    )
+}
+
+fn scan_duplicates(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<usize> {
+    let marker = format!("{base}:duplicate_scan");
+    let scan = query(
+        &mut *tx.conn,
+        "SELECT phase,cursor FROM fts_shard_repairs WHERE base=?",
+        &[marker.clone().into()],
+    )?;
+    if scan.first("phase").and_then(Value::as_str) == Some("complete") {
+        return Ok(0);
+    }
+    let mut cursor = match scan.first("cursor") {
+        None => 0,
+        Some(Value::Integer(cursor)) => *cursor,
+        Some(_) => return Err(invalid("invalid_fts_duplicate_scan_cursor")),
+    };
+    let rows = integers(
+        &query(
+            &mut *tx.conn,
+            "SELECT DISTINCT rowid FROM fts_shard_members WHERE base=? AND rowid>? ORDER BY rowid LIMIT ?",
+            &[base.into(), cursor.into(), limit.into()],
+        )?,
+        "rowid",
+        "invalid_fts_dirty_row",
+    )?;
+    for rowid in &rows {
+        let live = query(
+            &mut *tx.conn,
+            "SELECT m.partition_id FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id JOIN fts_shard_repairs r ON r.base=m.base WHERE m.base=? AND m.rowid=? AND k.retired_generation IS NULL AND m.generation<=r.active_generation LIMIT 2",
+            &[base.into(), (*rowid).into()],
+        )?;
+        if live.len() > 1 {
+            run(
+                &mut *tx.conn,
+                "INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES(?,?)",
+                &[base.into(), (*rowid).into()],
+            )?;
+            let pending =
+                c::fts_pending_rows_sql(&mut *tx.conn, base, &format!("r.rowid={rowid}"))?;
+            tx.conn.execute_batch(&pending)?;
+        }
+        cursor = *rowid;
+    }
+    run(
+        &mut *tx.conn,
+        "INSERT INTO fts_shard_repairs(base,phase,cursor) VALUES(?,?,?) ON CONFLICT(base) DO UPDATE SET phase=excluded.phase,cursor=excluded.cursor",
+        &[
+            marker.into(),
+            if i64::try_from(rows.len()).unwrap_or(i64::MAX) < limit {
+                "complete"
+            } else {
+                "scanning"
+            }
+            .into(),
+            cursor.into(),
+        ],
+    )?;
+    Ok(rows.len())
+}
+
+fn has_pending(tx: &mut Tx<'_>, base: &str, agent: Option<&str>) -> Result<bool> {
+    if !exists(tx, "fts_shard_repairs")? {
+        return Ok(false);
+    }
+    if agent.is_none()
+        && !query(
+            &mut *tx.conn,
+            "SELECT 1 FROM fts_shard_repairs r LEFT JOIN fts_shard_repairs s ON s.base=? WHERE r.base=? AND r.source_root IS NOT NULL AND r.job_id IS NULL AND s.phase IS NOT 'complete'",
+            &[format!("{base}:duplicate_scan").into(), base.into()],
+        )?
+        .is_empty()
+    {
+        return Ok(true);
+    }
+    if dirty_for(tx, base, agent)? {
+        return Ok(true);
+    }
+    if !query(
+        &mut *tx.conn,
+        "SELECT 1 FROM fts_shard_repairs WHERE base=? AND source_root IS NOT NULL AND job_id IS NULL AND phase!='ready'",
+        &[base.into()],
+    )?
+    .is_empty()
+    {
+        return Ok(true);
+    }
+    let retired = match agent {
+        None => query(
+            &mut *tx.conn,
+            "SELECT 1 FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL LIMIT 1",
+            &[base.into()],
+        )?,
+        Some(agent) => query(
+            &mut *tx.conn,
+            "SELECT 1 FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL AND agent_id=? LIMIT 1",
+            &[base.into(), agent.into()],
+        )?,
+    };
+    Ok(!retired.is_empty())
+}
+
+fn repair_step(tx: &mut Tx<'_>, base: &str, limit: i64, agent: Option<&str>) -> Result<Step> {
+    c::fts_source(base)?;
+    if !(1..=PAGE).contains(&limit) {
+        return Err(invalid("fts_repair_admission_limit"));
+    }
+    let state = query(
+        &mut *tx.conn,
+        "SELECT phase,job_id,source_root,active_generation,building_generation FROM fts_shard_repairs WHERE base=?",
+        &[base.into()],
+    )?;
+    if state.is_empty() || state.first("source_root") == Some(&Value::Null) {
+        return Ok(step("unavailable", 0));
+    }
+    let updated = synchronize(tx, Some(base), limit, agent)?;
+    if updated > 0 {
+        return Ok(step("copying", updated));
+    }
+    if state.first("job_id") != Some(&Value::Null) {
+        return Ok(step("busy", 0));
+    }
+    let phase = state
+        .first("phase")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if state.first("active_generation").and_then(Value::as_i64) == Some(0)
+        && let Some(building) = state.first("building_generation").and_then(Value::as_i64)
+    {
+        let rows = integers(
+            &query(
+                &mut *tx.conn,
+                "SELECT rowid FROM fts_shard_dirty WHERE base=? ORDER BY rowid LIMIT ?",
+                &[base.into(), limit.into()],
+            )?,
+            "rowid",
+            "invalid_fts_dirty_row",
+        )?;
+        for rowid in &rows {
+            move_member(tx, base, building, *rowid, true)?;
+            run(
+                &mut *tx.conn,
+                "DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?",
+                &[base.into(), (*rowid).into()],
+            )?;
+        }
+        if !rows.is_empty() {
+            if phase == "copying" {
+                return Ok(step("copying", rows.len()));
+            }
+            run(
+                &mut *tx.conn,
+                "UPDATE fts_shard_repairs SET phase='verify',cursor=0,partition_cursor=0 WHERE base=?",
+                &[base.into()],
+            )?;
+            return Ok(step("verify", rows.len()));
+        }
+    }
+    match phase.as_str() {
+        "ready" => {
+            let scanned = if agent.is_none() {
+                scan_duplicates(tx, base, limit)?
+            } else {
+                0
+            };
+            if scanned > 0 {
+                return Ok(step("copying", scanned));
+            }
+            let cleaned = cleanup(tx, base, limit, agent)?;
+            Ok(step(if cleaned > 0 { "copying" } else { "ready" }, cleaned))
+        }
+        "pending" => {
+            begin(tx, base, None)?;
+            Ok(step("copying", 0))
+        }
+        "prepared" => {
+            publish(tx, base, None)?;
+            Ok(step("copying", 0))
+        }
+        _ => advance(tx, base, limit),
+    }
+}
+
+pub(super) fn repair(tx: &mut Tx<'_>, base: &str) -> Result<Step> {
+    repair_step(tx, base, PAGE, None)
+}
+
+fn purge_agent(tx: &mut Tx<'_>, agent: &str) -> Result<usize> {
+    if !exists(tx, "fts_shard_keys")? {
+        return Ok(0);
+    }
+    let keys = query(
+        &mut *tx.conn,
+        "SELECT id,base FROM fts_shard_keys WHERE agent_id=? ORDER BY id",
+        &[agent.into()],
+    )?;
+    for i in 0..keys.len() {
+        let id = keys
+            .value(i, "id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
+        let base = keys
+            .value(i, "base")
+            .and_then(Value::as_str)
+            .map(base_name)
+            .transpose()?
+            .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
+        let members = query(
+            &mut *tx.conn,
+            "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=?",
+            &[id.into()],
+        )?;
+        for j in 0..members.len() {
+            let generation = members
+                .value(j, "generation")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
+            let rowid = members
+                .value(j, "rowid")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
+            remove(tx, base, generation, rowid)?;
+        }
+        drop_partition(tx, base, id)?;
+    }
+    Ok(keys.len())
+}
+
+fn prepare_fence(tx: &mut Tx<'_>, job: &str, limit: i64) -> Result<(bool, i64)> {
+    let mut updated = 0_i64;
+    let mut agent = None;
+    for base in c::FTS_BASES {
+        if updated >= limit {
+            return Ok((false, updated));
+        }
+        let mut state = query(
+            &mut *tx.conn,
+            "SELECT phase,job_id,source_root FROM fts_shard_repairs WHERE base=?",
+            &[base.into()],
+        )?;
+        if state.is_empty() || state.first("source_root") == Some(&Value::Null) {
+            continue;
+        }
+        if agent.is_none() {
+            agent = Some(job_agent(tx, job)?);
+        }
+        let owner = agent.as_deref();
+        if state.first("job_id") == Some(&Value::Null)
+            && (state.first("phase").and_then(Value::as_str) != Some("ready")
+                || has_pending(tx, base, owner)?)
+        {
+            let result = repair_step(tx, base, limit - updated, owner)?;
+            updated += i64::try_from(result.updated).map_err(|e| Error::Invalid(e.to_string()))?;
+            if result.phase != "ready" || has_pending(tx, base, owner)? {
+                return Ok((false, updated));
+            }
+            state = query(
+                &mut *tx.conn,
+                "SELECT phase,job_id FROM fts_shard_repairs WHERE base=?",
+                &[base.into()],
+            )?;
+        }
+        if state.first("phase").and_then(Value::as_str) == Some("ready") {
+            if updated >= limit {
+                return Ok((false, updated));
+            }
+            let cleaned = cleanup(tx, base, limit - updated, owner)?;
+            updated += i64::try_from(cleaned).map_err(|e| Error::Invalid(e.to_string()))?;
+            if cleaned > 0 {
+                return Ok((false, updated));
+            }
+            begin(tx, base, Some(job))?;
+        } else if state.first("job_id").and_then(Value::as_str) != Some(job) {
+            return Ok((false, updated));
+        }
+        if updated >= limit {
+            return Ok((false, updated));
+        }
+        let result = advance(tx, base, limit - updated)?;
+        updated += i64::try_from(result.updated).map_err(|e| Error::Invalid(e.to_string()))?;
+        if result.phase != "prepared" {
+            return Ok((false, updated));
+        }
+    }
+    Ok((true, updated))
+}
+
+fn publish_fence(tx: &mut Tx<'_>, job: &str) -> Result<()> {
+    for base in c::FTS_BASES {
+        if !query(
+            &mut *tx.conn,
+            "SELECT 1 FROM fts_shard_repairs WHERE base=? AND job_id=?",
+            &[base.into(), job.into()],
+        )?
+        .is_empty()
+        {
+            publish(tx, base, Some(job))?;
+        }
+    }
+    Ok(())
+}
+
+fn cancel_fence(tx: &mut Tx<'_>, job: &str) -> Result<bool> {
+    let rows = query(
+        &mut *tx.conn,
+        "SELECT m.base,m.generation,m.rowid FROM fts_shard_repairs r JOIN fts_shard_members m ON m.base=r.base AND m.generation=r.building_generation WHERE r.job_id=? ORDER BY m.base,m.rowid LIMIT 100",
+        &[job.into()],
+    )?;
+    for i in 0..rows.len() {
+        let base = base_name(
+            rows.value(i, "base")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let generation = rows
+            .value(i, "generation")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| invalid("invalid_fts_repair_cursor"))?;
+        let rowid = rows
+            .value(i, "rowid")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| invalid("invalid_fts_repair_cursor"))?;
+        remove(tx, base, generation, rowid)?;
+    }
+    if !rows.is_empty() {
+        return Ok(false);
+    }
+    let states = query(
+        &mut *tx.conn,
+        "SELECT base,building_generation FROM fts_shard_repairs WHERE job_id=? ORDER BY base",
+        &[job.into()],
+    )?;
+    for i in 0..states.len() {
+        let base = base_name(
+            states
+                .value(i, "base")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let building = states
+            .value(i, "building_generation")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| invalid("invalid_fts_repair_cursor"))?;
+        run(
+            &mut *tx.conn,
+            "UPDATE fts_shard_keys SET retired_generation=? WHERE base=? AND generation=?",
+            &[building.into(), base.into(), building.into()],
+        )?;
+        let agent = job_agent(tx, job)?;
+        if cleanup(tx, base, PAGE, Some(&agent))? > 0 {
+            return Ok(false);
+        }
+        run(
+            &mut *tx.conn,
+            "DELETE FROM fts_shard_repair_partitions WHERE base=? AND generation=? AND partition_id IN (SELECT partition_id FROM fts_shard_repair_partitions WHERE base=? AND generation=? LIMIT 100)",
+            &[base.into(), building.into(), base.into(), building.into()],
+        )?;
+        if !query(
+            &mut *tx.conn,
+            "SELECT 1 FROM fts_shard_repair_partitions WHERE base=? AND generation=? LIMIT 1",
+            &[base.into(), building.into()],
+        )?
+        .is_empty()
+        {
+            return Ok(false);
+        }
+    }
+    run(
+        &mut *tx.conn,
+        "UPDATE fts_shard_repairs SET phase='ready',building_generation=NULL,job_id=NULL,cursor=0,partition_cursor=0 WHERE job_id=?",
+        &[job.into()],
+    )?;
+    Ok(true)
+}
+
+impl Tx<'_> {
+    pub(crate) fn fts_repair_step(
+        &mut self,
+        base: &str,
+        limit: i64,
+        agent: Option<&str>,
+    ) -> Result<Step> {
+        repair_step(self, base, limit, agent)
+    }
+
+    pub(crate) fn fts_synchronize_writes(&mut self) -> Result<usize> {
+        if !exists(self, "fts_shard_repairs")? || !exists(self, "fts_shard_pending")? {
+            return Ok(0);
+        }
+        synchronize(self, None, PAGE, None)
+    }
+
+    pub(crate) fn fts_purge_agent(&mut self, agent: &str) -> Result<usize> {
+        purge_agent(self, agent)
+    }
+
+    pub(crate) fn fts_prepare_fence(&mut self, job: &str, limit: i64) -> Result<(bool, i64)> {
+        prepare_fence(self, job, limit)
+    }
+
+    pub(crate) fn fts_publish_fence(&mut self, job: &str) -> Result<()> {
+        publish_fence(self, job)
+    }
+
+    pub(crate) fn fts_cancel_fence(&mut self, job: &str) -> Result<bool> {
+        cancel_fence(self, job)
+    }
+
+    pub(crate) fn fts_state(&mut self, base: &str) -> Result<Rows> {
+        if !exists(self, "fts_shard_repairs")? {
+            return Ok(Rows::default());
+        }
+        query(
+            &mut *self.conn,
+            "SELECT phase,job_id,source_root,active_generation,building_generation,cursor,partition_cursor FROM fts_shard_repairs WHERE base=?",
+            &[base.into()],
+        )
+    }
+
+    pub(crate) fn reset_vector_projection(&mut self, base: &str) -> Result<()> {
+        c::reset_vector_admission_projection(&mut *self.conn, base)
+    }
+
+    pub(crate) fn ensure_memories_fts(&mut self, rebuild: bool) -> Result<()> {
+        if rebuild {
+            crate::fts::recreate_memories_fts_schema(&mut *self.conn)
+        } else {
+            crate::fts::create_memories_fts(&mut *self.conn)
+        }
+    }
 }

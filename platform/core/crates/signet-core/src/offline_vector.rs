@@ -47,14 +47,14 @@ fn natural(value: i64) -> Result<u64> {
     u64::try_from(value).map_err(|_| Error::Invalid("Invalid vector generation or count".into()))
 }
 
-fn projection_name(projection: &MaintenanceProjection) -> &'static str {
+pub(crate) fn projection_name(projection: &MaintenanceProjection) -> &'static str {
     match projection {
         MaintenanceProjection::Embeddings => "vec_embeddings",
         MaintenanceProjection::EmbeddingsStaging => "vec_embeddings_staging",
     }
 }
 
-fn store_name(store: &MaintenanceVectorStore) -> &'static str {
+pub(crate) fn store_name(store: &MaintenanceVectorStore) -> &'static str {
     match store {
         MaintenanceVectorStore::Embeddings => "embeddings",
         MaintenanceVectorStore::EmbeddingsStaging => "embeddings_staging",
@@ -205,7 +205,7 @@ fn inspect_state(tx: &mut Tx<'_>) -> Result<OfflineVectorInspectResponse> {
     })
 }
 
-fn state(tx: &mut Tx<'_>, base: &str) -> Result<Rows> {
+pub(crate) fn state(tx: &mut Tx<'_>, base: &str) -> Result<Rows> {
     let rows = query(
         tx,
         "SELECT * FROM vector_shard_repairs WHERE projection=?",
@@ -217,7 +217,7 @@ fn state(tx: &mut Tx<'_>, base: &str) -> Result<Rows> {
     Ok(rows)
 }
 
-fn generation(state: &Rows) -> Result<i64> {
+pub(crate) fn generation(state: &Rows) -> Result<i64> {
     let generation = match state.first("building_generation") {
         Some(Value::Integer(value)) => *value,
         Some(Value::Null) => integer(state, "active_generation")?,
@@ -384,20 +384,42 @@ fn repair_step(
     tx: &mut Tx<'_>,
     request: &IndexAdmissionRepairStepRequest,
 ) -> Result<IndexAdmissionRepairStepResponse> {
-    let base = projection_name(&request.projection);
     let store = if request.resolve_active_store == Some(true) {
-        let (projection, store) = active(tx)?;
-        if projection_name(&projection) == base {
-            store_name(&store)
-        } else {
-            match store {
-                MaintenanceVectorStore::Embeddings => "embeddings_staging",
-                MaintenanceVectorStore::EmbeddingsStaging => "embeddings",
-            }
-        }
+        bound_store(tx, &request.projection)?
     } else {
         store_name(&request.store)
     };
+    repair_kernel(
+        tx,
+        projection_name(&request.projection),
+        store,
+        request.expected_generation,
+        &request.budget,
+    )
+}
+
+pub(crate) fn bound_store(
+    tx: &mut Tx<'_>,
+    projection: &MaintenanceProjection,
+) -> Result<&'static str> {
+    let (active_projection, store) = active(tx)?;
+    if projection_name(&active_projection) == projection_name(projection) {
+        Ok(store_name(&store))
+    } else {
+        Ok(match store {
+            MaintenanceVectorStore::Embeddings => "embeddings_staging",
+            MaintenanceVectorStore::EmbeddingsStaging => "embeddings",
+        })
+    }
+}
+
+pub(crate) fn repair_kernel(
+    tx: &mut Tx<'_>,
+    base: &str,
+    store: &str,
+    expected_generation: Option<u64>,
+    budget: &MaintenanceBudget,
+) -> Result<IndexAdmissionRepairStepResponse> {
     if !exists(tx, "vector_shard_repairs")? || !exists(tx, store)? || !exists(tx, base)? {
         return Ok(IndexAdmissionRepairStepResponse {
             phase: VectorRepairPhase::Unavailable,
@@ -410,10 +432,7 @@ fn repair_step(
     }
     let initial = state(tx, base)?;
     let current_generation = natural(generation(&initial)?)?;
-    if request
-        .expected_generation
-        .is_some_and(|expected| expected != current_generation)
-    {
+    if expected_generation.is_some_and(|expected| expected != current_generation) {
         return Err(Error::Invalid("Vector repair generation conflict".into()));
     }
     if initial.first("job_id") != Some(&Value::Null) {
@@ -459,7 +478,7 @@ fn repair_step(
     if generation <= integer(&state, "active_generation")? {
         return Err(Error::Invalid("Invalid vector repair generation".into()));
     }
-    let limit = request.budget.max_rows.min(100);
+    let limit = budget.max_rows.min(100);
     let dirty = if phase == "copying" {
         Rows::default()
     } else {
@@ -526,12 +545,12 @@ fn repair_step(
             &[(i64::from(dims) * 4).into(), id.into()],
         )?;
         let needed = natural(size.first("bytes").and_then(Value::as_i64).unwrap_or(0))?;
-        if needed > request.budget.max_bytes {
+        if needed > budget.max_bytes {
             return Err(Error::LimitExceeded(
                 "Vector repair row exceeds byte budget".into(),
             ));
         }
-        if bytes.saturating_add(needed) > request.budget.max_bytes {
+        if bytes.saturating_add(needed) > budget.max_bytes {
             break;
         }
         bytes += needed;
@@ -596,4 +615,637 @@ fn repair_step(
         },
         processed,
     )
+}
+
+fn base_name(base: &str) -> Result<&'static str> {
+    match base {
+        "vec_embeddings" => Ok("vec_embeddings"),
+        "vec_embeddings_staging" => Ok("vec_embeddings_staging"),
+        _ => Err(Error::Invalid("vector_projection_binding_invalid".into())),
+    }
+}
+
+fn stored(state: &Rows) -> Result<&'static str> {
+    match state.first("store").and_then(Value::as_str) {
+        Some("embeddings") => Ok("embeddings"),
+        Some("embeddings_staging") => Ok("embeddings_staging"),
+        _ => Err(Error::Invalid("vector_repair_not_started".into())),
+    }
+}
+
+fn slot(state: &Rows) -> i64 {
+    i64::from(state.first("active_slot").and_then(Value::as_i64) == Some(1))
+}
+
+pub(crate) fn projection_ready(tx: &mut Tx<'_>, base: &str, store: &str) -> Result<bool> {
+    let base = base_name(base)?;
+    if !exists(tx, "vector_shard_repairs")? {
+        return Ok(false);
+    }
+    let state = query(
+        tx,
+        "SELECT phase,store,source_root,job_id,active_slot,active_generation FROM vector_shard_repairs WHERE projection=?",
+        &[base.into()],
+    )?;
+    if state.first("phase").and_then(Value::as_str) != Some("ready")
+        || state.first("job_id") != Some(&Value::Null)
+        || state.first("store").and_then(Value::as_str) != Some(store)
+        || !state
+            .first("active_generation")
+            .and_then(Value::as_i64)
+            .is_some_and(|generation| generation >= 1)
+    {
+        return Ok(false);
+    }
+    let root = query(
+        tx,
+        "SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'",
+        &[store.into()],
+    )?;
+    if root.first("rootpage").and_then(Value::as_i64).is_none()
+        || state.first("source_root") != root.first("rootpage")
+    {
+        return Ok(false);
+    }
+    let admission = format!("{base}__admission_{}", slot(&state));
+    Ok(vector_definition(tx, base)?.is_some_and(|dims| {
+        vector_definition(tx, &admission)
+            .ok()
+            .flatten()
+            .is_some_and(|actual| actual == dims)
+    }))
+}
+
+pub(crate) fn begin_job(tx: &mut Tx<'_>, base: &str, store: &str, job: &str) -> Result<()> {
+    let base = base_name(base)?;
+    let state = query(
+        tx,
+        "SELECT phase,active_slot,active_generation,job_id,building_generation FROM vector_shard_repairs WHERE projection=?",
+        &[base.into()],
+    )?;
+    let active = state
+        .first("active_generation")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::Invalid("vector_repair_marker_missing".into()))?;
+    let owned = state.first("job_id").and_then(Value::as_str) == Some(job);
+    if owned
+        && state
+            .first("building_generation")
+            .and_then(Value::as_i64)
+            .is_some()
+    {
+        return Ok(());
+    }
+    let phase = text(&state, "phase")?;
+    if phase != "ready" && phase != "pending" {
+        if owned {
+            return Ok(());
+        }
+        return Err(Error::Conflict("vector_repair_busy".into()));
+    }
+    if vector_definition(tx, base)?.is_none() {
+        return Err(Error::Invalid("vector_projection_unavailable".into()));
+    }
+    if phase != "ready" || active < 1 {
+        return Err(Error::Conflict("vector_repair_busy".into()));
+    }
+    tx.prepare_vector_writer(base, store)?;
+    if query(
+        tx,
+        "SELECT phase FROM vector_shard_repairs WHERE projection=?",
+        &[base.into()],
+    )?
+    .first("phase")
+    .and_then(Value::as_str)
+        != Some("ready")
+    {
+        return Err(Error::Conflict("vector_repair_busy".into()));
+    }
+    run(
+        tx,
+        "UPDATE vector_shard_repairs SET phase='pending',store=?,active_generation=MAX(active_generation,1),building_generation=MAX(active_generation,last_generation)+1,last_generation=MAX(active_generation,last_generation)+1,cursor='',job_id=? WHERE projection=?",
+        &[store.into(), job.into(), base.into()],
+    )?;
+    tx.prepare_vector_writer(base, store)?;
+    Ok(())
+}
+
+struct JobPage {
+    ids: Vec<String>,
+    partition: Option<i64>,
+}
+
+fn job_checkpoint(tx: &mut Tx<'_>, job: &str, path: &str, cursor: &str) -> Result<(i64, String)> {
+    let version = query(
+        tx,
+        "SELECT json_extract(progress_json,?) version FROM org_jobs WHERE id=?",
+        &[path.into(), job.into()],
+    )?;
+    if version.first("version").and_then(Value::as_i64) != Some(1) || cursor.is_empty() {
+        return Ok((0, String::new()));
+    }
+    let invalid = || Error::Invalid("vector_repair_cursor_invalid".into());
+    let parsed: serde_json::Value = serde_json::from_str(cursor).map_err(|_| invalid())?;
+    let partition = parsed
+        .get("partition")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|partition| *partition >= 0)
+        .ok_or_else(invalid)?;
+    let id = parsed
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(invalid)?;
+    Ok((partition, id.to_owned()))
+}
+
+fn job_page(
+    tx: &mut Tx<'_>,
+    base: &str,
+    store: &str,
+    generation: i64,
+    checkpoint: &(i64, String),
+    limit: i64,
+) -> Result<JobPage> {
+    let next = query(
+        tx,
+        "SELECT partition_id FROM vector_shard_repair_partitions WHERE projection=? AND generation=? AND partition_id>=? ORDER BY partition_id LIMIT 1",
+        &[base.into(), generation.into(), checkpoint.0.into()],
+    )?;
+    let Some(partition) = next.first("partition_id") else {
+        return Ok(JobPage {
+            ids: Vec::new(),
+            partition: None,
+        });
+    };
+    let partition = partition
+        .as_i64()
+        .ok_or_else(|| Error::Invalid("vector_repair_cursor_invalid".into()))?;
+    let after = if partition == checkpoint.0 {
+        checkpoint.1.clone()
+    } else {
+        String::new()
+    };
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT m.embedding_id id FROM vector_shard_members m INDEXED BY idx_vector_shard_members_partition JOIN vector_shard_keys k ON k.id=m.partition_id JOIN {store} e ON e.id=m.embedding_id WHERE m.partition_id=? AND m.embedding_id>? AND k.retired_generation IS NULL ORDER BY m.embedding_id LIMIT ?"
+        ),
+        &[partition.into(), after.into(), limit.into()],
+    )?;
+    Ok(JobPage {
+        ids: ids(&rows, "id")?,
+        partition: Some(partition),
+    })
+}
+
+fn ids(rows: &Rows, field: &str) -> Result<Vec<String>> {
+    (0..rows.len())
+        .map(|index| {
+            rows.value(index, field)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Invalid("vector_repair_cursor_invalid".into()))
+        })
+        .collect()
+}
+
+struct JobRepair<'a> {
+    base: &'a str,
+    store: &'a str,
+    job: &'a str,
+    table: String,
+    fallback: String,
+    generation: i64,
+    active: i64,
+    dims: u32,
+}
+
+impl JobRepair<'_> {
+    fn enroll(&self, tx: &mut Tx<'_>, id: &str) -> Result<()> {
+        let rows =
+            compartments::vector_admission_rows_sql(self.store, "candidate.id", Some(self.base))?;
+        let parts = query(
+            tx,
+            &format!(
+                "SELECT DISTINCT m.partition_id FROM org_jobs j CROSS JOIN {} candidate CROSS JOIN vector_shard_members m CROSS JOIN vector_shard_keys k WHERE j.id=? AND candidate.id=? AND candidate.agent_id=json_extract(j.params_json,'$.target.agentId') AND m.projection=? AND m.embedding_id=candidate.id AND k.id=m.partition_id AND k.retired_generation IS NULL AND k.generation<=? AND NOT EXISTS(SELECT 1 FROM vector_shard_repair_partitions p WHERE p.projection=? AND p.generation=? AND p.partition_id=m.partition_id) AND EXISTS(SELECT 1 FROM ({rows}) r,json_each(r.in_flight_jobs) labels WHERE labels.value=j.id) LIMIT 4097",
+                self.store
+            ),
+            &[
+                self.job.into(),
+                id.into(),
+                self.base.into(),
+                self.active.into(),
+                self.base.into(),
+                self.generation.into(),
+            ],
+        )?;
+        for index in 0..parts.len() {
+            run(
+                tx,
+                "INSERT OR IGNORE INTO vector_shard_repair_partitions VALUES(?,?,?)",
+                &[
+                    self.base.into(),
+                    self.generation.into(),
+                    parts
+                        .value(index, "partition_id")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                ],
+            )?;
+        }
+        if !parts.is_empty()
+            && integer(
+                &query(
+                    tx,
+                    "SELECT count(*) n FROM (SELECT 1 FROM vector_shard_repair_partitions WHERE projection=? AND generation=? LIMIT 4097)",
+                    &[self.base.into(), self.generation.into()],
+                )?,
+                "n",
+            )? == 4097
+        {
+            return Err(Error::LimitExceeded("vector_shard_fanout_limit".into()));
+        }
+        Ok(())
+    }
+
+    fn movement(&self) -> compartments::VectorAdmissionMove<'_> {
+        compartments::VectorAdmissionMove {
+            base: self.base,
+            store: self.store,
+            table: &self.table,
+            wanted: "(SELECT id FROM _vector_admission_wanted)",
+            generation: self.generation,
+            preparing: true,
+            fallback_table: &self.fallback,
+            vector_bytes: Some(i64::from(self.dims) * 4),
+        }
+    }
+
+    fn relocate(&self, tx: &mut Tx<'_>, id: &str) -> Result<()> {
+        if query(
+            tx,
+            "SELECT 1 FROM vector_shard_members m JOIN vector_shard_repair_partitions p ON p.partition_id=m.partition_id JOIN vector_shard_keys k ON k.id=m.partition_id WHERE p.projection=? AND p.generation=? AND m.embedding_id=? AND k.retired_generation IS NULL LIMIT 1",
+            &[self.base.into(), self.generation.into(), id.into()],
+        )?
+        .is_empty()
+        {
+            run(
+                tx,
+                &format!("DELETE FROM {} WHERE id=json_array(?,?)", self.table),
+                &[id.into(), self.generation.into()],
+            )?;
+            for journal in ["vector_shard_members", "vector_shard_unresolved"] {
+                run(
+                    tx,
+                    &format!(
+                        "DELETE FROM {journal} WHERE projection=? AND generation=? AND embedding_id=?"
+                    ),
+                    &[self.base.into(), self.generation.into(), id.into()],
+                )?;
+            }
+            return Ok(());
+        }
+        move_row(tx, &self.movement(), id)
+    }
+
+    fn checkpoint(
+        &self,
+        tx: &mut Tx<'_>,
+        path: &str,
+        page: &JobPage,
+        cursor: &str,
+        limit: i64,
+    ) -> Result<Option<String>> {
+        let Some(partition) = page.partition else {
+            return Ok(None);
+        };
+        let finished = i64::try_from(page.ids.len()).unwrap_or(i64::MAX) < limit;
+        let saved = serde_json::json!({
+            "partition": if finished { partition + 1 } else { partition },
+            "id": if finished { "" } else { cursor },
+        })
+        .to_string();
+        run(
+            tx,
+            "UPDATE org_jobs SET progress_json=json_set(json_remove(COALESCE(progress_json,'{}'),'$.vectorPreparation'),?,1) WHERE id=?",
+            &[path.into(), self.job.into()],
+        )?;
+        Ok(Some(saved))
+    }
+}
+
+pub(crate) fn step_job(
+    tx: &mut Tx<'_>,
+    base: &str,
+    limit: i64,
+) -> Result<(VectorRepairPhase, u64)> {
+    let base = base_name(base)?;
+    if !(1..=100).contains(&limit) {
+        return Err(Error::Invalid("vector_repair_batch_limit".into()));
+    }
+    let state = state(tx, base)?;
+    let store = stored(&state)?;
+    let generation = state
+        .first("building_generation")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::Invalid("vector_repair_not_started".into()))?;
+    let cursor = text(&state, "cursor")?;
+    let job = text(&state, "job_id")?;
+    tx.prepare_vector_writer(base, store)?;
+    let table = format!("{base}__admission_{}", slot(&state));
+    let fallback = if exists(tx, &table)? {
+        table.clone()
+    } else {
+        base.to_owned()
+    };
+    let dims = vector_definition(tx, base)?
+        .ok_or_else(|| Error::Invalid("vector_projection_unavailable".into()))?;
+    run(
+        tx,
+        "CREATE TEMP TABLE IF NOT EXISTS _vector_admission_wanted(id TEXT PRIMARY KEY)",
+        &[],
+    )?;
+    let repair = JobRepair {
+        base,
+        store,
+        job: &job,
+        table,
+        fallback,
+        generation,
+        active: integer(&state, "active_generation")?,
+        dims,
+    };
+    let phase = text(&state, "phase")?;
+    if phase == "pending" {
+        let page = query(
+            tx,
+            &format!(
+                "SELECT candidate.id,candidate.rowid scan_rowid FROM {store} candidate WHERE candidate.agent_id=(SELECT json_extract(params_json,'$.target.agentId') FROM org_jobs WHERE id=?) AND candidate.rowid>CAST(? AS INTEGER) ORDER BY candidate.rowid LIMIT ?"
+            ),
+            &[job.as_str().into(), cursor.into(), limit.into()],
+        )?;
+        let mut last = String::new();
+        for index in 0..page.len() {
+            let id = page
+                .value(index, "id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Invalid("vector_repair_cursor_invalid".into()))?;
+            let rowid = page
+                .value(index, "scan_rowid")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| Error::Invalid("vector_repair_cursor_invalid".into()))?;
+            repair.enroll(tx, id)?;
+            last = rowid.to_string();
+        }
+        let copying = i64::try_from(page.len()).unwrap_or(i64::MAX) < limit;
+        run(
+            tx,
+            "UPDATE vector_shard_repairs SET phase=?,cursor=? WHERE projection=?",
+            &[
+                if copying { "copying" } else { "pending" }.into(),
+                if copying { String::new() } else { last }.into(),
+                base.into(),
+            ],
+        )?;
+        let processed = natural(i64::try_from(page.len()).unwrap_or(i64::MAX))?;
+        return Ok((
+            if copying {
+                VectorRepairPhase::Copying
+            } else {
+                VectorRepairPhase::Pending
+            },
+            processed,
+        ));
+    }
+    let path = format!("$.vectorPreparationCursor.{base}");
+    if phase == "copying" {
+        let checkpoint = job_checkpoint(tx, &job, &path, &cursor)?;
+        let page = job_page(tx, base, store, generation, &checkpoint, limit)?;
+        for id in &page.ids {
+            repair.relocate(tx, id)?;
+        }
+        let last = page.ids.last().cloned().unwrap_or(cursor);
+        let saved = repair.checkpoint(tx, &path, &page, &last, limit)?;
+        run(
+            tx,
+            "UPDATE vector_shard_repairs SET phase=?,cursor=? WHERE projection=?",
+            &[
+                if saved.is_none() { "verify" } else { "copying" }.into(),
+                saved.clone().unwrap_or_default().into(),
+                base.into(),
+            ],
+        )?;
+        return Ok((
+            if saved.is_none() {
+                VectorRepairPhase::Verify
+            } else {
+                VectorRepairPhase::Copying
+            },
+            natural(i64::try_from(page.ids.len()).unwrap_or(i64::MAX))?,
+        ));
+    }
+    let dirty = ids(
+        &query(
+            tx,
+            "SELECT embedding_id FROM vector_shard_dirty WHERE projection=? AND generation=? ORDER BY embedding_id LIMIT ?",
+            &[base.into(), generation.into(), limit.into()],
+        )?,
+        "embedding_id",
+    )?;
+    if !dirty.is_empty() {
+        for id in &dirty {
+            repair.relocate(tx, id)?;
+            run(
+                tx,
+                "DELETE FROM vector_shard_dirty WHERE projection=? AND generation=? AND embedding_id=?",
+                &[base.into(), generation.into(), id.as_str().into()],
+            )?;
+        }
+        run(
+            tx,
+            "UPDATE vector_shard_repairs SET phase='verify',cursor='' WHERE projection=?",
+            &[base.into()],
+        )?;
+        return Ok((
+            VectorRepairPhase::Verify,
+            natural(i64::try_from(dirty.len()).unwrap_or(i64::MAX))?,
+        ));
+    }
+    if phase == "prepared" {
+        return Ok((VectorRepairPhase::Prepared, 0));
+    }
+    if phase != "verify" {
+        return Err(Error::Invalid("vector_repair_invalid_phase".into()));
+    }
+    let checkpoint = job_checkpoint(tx, &job, &path, &cursor)?;
+    let page = job_page(tx, base, store, generation, &checkpoint, limit)?;
+    for id in &page.ids {
+        verify_row(tx, base, store, &repair.table, generation, dims, id)?;
+    }
+    let last = page.ids.last().cloned().unwrap_or(cursor);
+    let saved = repair.checkpoint(tx, &path, &page, &last, limit)?;
+    run(
+        tx,
+        "UPDATE vector_shard_repairs SET phase=?,cursor=? WHERE projection=?",
+        &[
+            if saved.is_none() {
+                "prepared"
+            } else {
+                "verify"
+            }
+            .into(),
+            saved.clone().unwrap_or_default().into(),
+            base.into(),
+        ],
+    )?;
+    Ok((
+        if saved.is_none() {
+            VectorRepairPhase::Prepared
+        } else {
+            VectorRepairPhase::Verify
+        },
+        natural(i64::try_from(page.ids.len()).unwrap_or(i64::MAX))?,
+    ))
+}
+
+pub(crate) fn publish_job(tx: &mut Tx<'_>, base: &str, job: &str) -> Result<()> {
+    let base = base_name(base)?;
+    let state = state(tx, base)?;
+    let building = state.first("building_generation").and_then(Value::as_i64);
+    if state.first("phase").and_then(Value::as_str) != Some("prepared")
+        || state.first("job_id").and_then(Value::as_str) != Some(job)
+        || building.is_none()
+    {
+        return Err(Error::Invalid("vector_repair_not_prepared".into()));
+    }
+    let store = stored(&state)?;
+    if !query(
+        tx,
+        "SELECT 1 FROM vector_shard_dirty WHERE projection=? AND generation=? LIMIT 1",
+        &[base.into(), building.into()],
+    )?
+    .is_empty()
+    {
+        return Err(Error::Conflict(
+            "vector_repair_changed_after_verification".into(),
+        ));
+    }
+    run(
+        tx,
+        "UPDATE vector_shard_keys SET retired_generation=? WHERE projection=? AND generation<? AND retired_generation IS NULL AND id IN(SELECT partition_id FROM vector_shard_repair_partitions WHERE projection=? AND generation=?)",
+        &[
+            building.into(),
+            base.into(),
+            building.into(),
+            base.into(),
+            building.into(),
+        ],
+    )?;
+    run(
+        tx,
+        "UPDATE org_jobs SET kind=CASE kind WHEN 'classify-preparing' THEN 'classify' WHEN 'unclassify-preparing' THEN 'unclassify' ELSE kind END WHERE id=?",
+        &[job.into()],
+    )?;
+    run(
+        tx,
+        "UPDATE vector_shard_repairs SET phase='ready',active_generation=building_generation,building_generation=NULL,cursor='',job_id=NULL WHERE projection=?",
+        &[base.into()],
+    )?;
+    tx.prepare_vector_writer(base, store)?;
+    Ok(())
+}
+
+pub(crate) fn cancel_job(tx: &mut Tx<'_>, base: &str, job: &str) -> Result<bool> {
+    let base = base_name(base)?;
+    let state = query(
+        tx,
+        "SELECT store,active_slot,active_generation,building_generation FROM vector_shard_repairs WHERE projection=? AND job_id=?",
+        &[base.into(), job.into()],
+    )?;
+    if state.is_empty() {
+        return Ok(true);
+    }
+    let store = stored(&state)?;
+    let generation = state.first("building_generation").and_then(Value::as_i64);
+    let active = state.first("active_generation").and_then(Value::as_i64);
+    let (Some(generation), Some(active)) = (generation, active) else {
+        return Err(Error::Invalid("vector_cancel_generation_invalid".into()));
+    };
+    if generation <= active {
+        return Err(Error::Invalid("vector_cancel_generation_invalid".into()));
+    }
+    let table = format!("{base}__admission_{}", slot(&state));
+    let members = ids(
+        &query(
+            tx,
+            "SELECT embedding_id FROM vector_shard_members WHERE projection=? AND generation=? ORDER BY embedding_id LIMIT 100",
+            &[base.into(), generation.into()],
+        )?,
+        "embedding_id",
+    )?;
+    for id in &members {
+        run(
+            tx,
+            &format!("DELETE FROM {table} WHERE id=json_array(?,?)"),
+            &[id.as_str().into(), generation.into()],
+        )?;
+        run(
+            tx,
+            "DELETE FROM vector_shard_members WHERE projection=? AND generation=? AND embedding_id=?",
+            &[base.into(), generation.into(), id.as_str().into()],
+        )?;
+    }
+    for journal in ["vector_shard_dirty", "vector_shard_unresolved"] {
+        run(
+            tx,
+            &format!(
+                "DELETE FROM {journal} WHERE projection=? AND generation=? AND embedding_id IN(SELECT embedding_id FROM {journal} WHERE projection=? AND generation=? LIMIT 100)"
+            ),
+            &[
+                base.into(),
+                generation.into(),
+                base.into(),
+                generation.into(),
+            ],
+        )?;
+    }
+    run(
+        tx,
+        "DELETE FROM vector_shard_repair_partitions WHERE projection=? AND generation=? AND partition_id IN(SELECT partition_id FROM vector_shard_repair_partitions WHERE projection=? AND generation=? LIMIT 100)",
+        &[
+            base.into(),
+            generation.into(),
+            base.into(),
+            generation.into(),
+        ],
+    )?;
+    run(
+        tx,
+        "DELETE FROM vector_shard_keys WHERE id IN(SELECT id FROM vector_shard_keys WHERE projection=? AND generation=? AND row_count=0 LIMIT 100)",
+        &[base.into(), generation.into()],
+    )?;
+    for remaining in [
+        "vector_shard_members",
+        "vector_shard_dirty",
+        "vector_shard_unresolved",
+        "vector_shard_repair_partitions",
+        "vector_shard_keys",
+    ] {
+        if !query(
+            tx,
+            &format!("SELECT 1 FROM {remaining} WHERE projection=? AND generation=? LIMIT 1"),
+            &[base.into(), generation.into()],
+        )?
+        .is_empty()
+        {
+            return Ok(false);
+        }
+    }
+    run(
+        tx,
+        "UPDATE vector_shard_repairs SET phase='ready',building_generation=NULL,job_id=NULL,cursor='' WHERE projection=? AND job_id=?",
+        &[base.into(), job.into()],
+    )?;
+    tx.prepare_vector_writer(base, store)?;
+    Ok(true)
 }
