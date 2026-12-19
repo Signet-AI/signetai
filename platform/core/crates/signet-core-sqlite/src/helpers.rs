@@ -125,6 +125,10 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                     .find(|entry| entry.name == op)
                     .map(|entry| entry.mutating)
                     .or_else(|| {
+                        signet_core::isolation_contract::IsolationOperation::from_name(op)
+                            .map(signet_core::isolation_contract::IsolationOperation::mutating)
+                    })
+                    .or_else(|| {
                         op.strip_prefix("offline_store.")
                             .and_then(signet_core::offline_store::mutates)
                     })

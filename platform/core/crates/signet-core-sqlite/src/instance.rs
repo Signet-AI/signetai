@@ -160,6 +160,28 @@ impl Instance {
         self.exports.page(request)
     }
 
+    pub fn isolation_call(
+        &mut self,
+        request: &signet_core::isolation_contract::IsolationRequest,
+        fingerprint: &str,
+    ) -> Result<serde_json::Value> {
+        let execute = |tx: &mut signet_core::executor::Tx<'_>| {
+            signet_core::isolation_contract::execute(tx, request)
+        };
+        match request.mutation() {
+            Some((request_id, now)) => signet_core::executor::run_write(
+                &mut self.conn,
+                self.epoch,
+                Some(request_id),
+                request.operation().name(),
+                fingerprint,
+                now,
+                execute,
+            ),
+            None => signet_core::executor::run_read(&mut self.conn, execute),
+        }
+    }
+
     pub fn maintenance_call(
         &mut self,
         op: &str,

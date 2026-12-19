@@ -17,6 +17,14 @@ const readOperations = new Set([
 	"IntegrityCheckRequest",
 	"IntegrityCheckpointGetRequest",
 	"StorageSnapshotRequest",
+	"ScopeResolveWriteRequest",
+	"ContentReadRequest",
+	"ContentPublicResponseRequest",
+	"ContentRedactPointersRequest",
+	"ClassificationReadRequest",
+	"SearchKeywordRequest",
+	"SearchVectorRequest",
+	"SearchHybridRequest",
 ]);
 
 export function auditRequestIds(source: string): readonly string[] {

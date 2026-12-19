@@ -15,6 +15,7 @@ import {
 export { MemoryStore } from "./offline-store.ts";
 export * from "./constants.ts";
 export * from "./maintenance.ts";
+export * from "./isolation.ts";
 export interface MigrationDb {
 	exec(sql: string): void;
 	prepare(sql: string): {

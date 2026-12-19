@@ -1,12 +1,12 @@
 import { compartmentCall, pure } from "./helpers.ts";
+import type { FtsBase } from "./generated/index.ts";
 export const FTS_BASES = [
 	"memories_fts",
 	"memory_hints_fts",
 	"session_transcripts_fts",
 	"memory_artifacts_fts",
 	"entities_fts",
-] as const;
-export type FtsBase = (typeof FTS_BASES)[number];
+] as const satisfies readonly FtsBase[];
 export function compartment(c: number): number {
 	return pure("compartments.validate_compartment", { c });
 }

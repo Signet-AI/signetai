@@ -1,0 +1,47 @@
+import type { CoreHandle } from "./index.ts";
+import type * as Wire from "./generated/index.ts";
+
+export interface IsolationRequests {
+	readonly "scope.resolveWrite": Wire.ScopeResolveWriteRequest;
+	readonly "content.read": Wire.ContentReadRequest;
+	readonly "content.publicResponse": Wire.ContentPublicResponseRequest;
+	readonly "content.redactPointers": Wire.ContentRedactPointersRequest;
+	readonly "classification.read": Wire.ClassificationReadRequest;
+	readonly "classification.mutate": Wire.ClassificationMutateRequest;
+	readonly "classification.import": Wire.ClassificationImportRequest;
+	readonly "classification.reconcileSupersede": Wire.ClassificationReconcileSupersedeRequest;
+	readonly "index.project": Wire.IndexProjectRequest;
+	readonly "fts.partition": Wire.FtsPartitionRequest;
+	readonly "search.keyword": Wire.SearchKeywordRequest;
+	readonly "search.vector": Wire.SearchVectorRequest;
+	readonly "search.hybrid": Wire.SearchHybridRequest;
+}
+
+export interface IsolationResponses {
+	readonly "scope.resolveWrite": Wire.LogSubject;
+	readonly "content.read": Wire.ContentReadResponse;
+	readonly "content.publicResponse": Wire.ProjectedValue;
+	readonly "content.redactPointers": Wire.ProjectedValue;
+	readonly "classification.read": Wire.ClassificationReadResponse;
+	readonly "classification.mutate": Wire.ClassificationMutateResponse;
+	readonly "classification.import": Wire.ClassificationImportResponse;
+	readonly "classification.reconcileSupersede": Wire.ClassificationReconcileSupersedeResponse;
+	readonly "index.project": Wire.IndexProjectResponse;
+	readonly "fts.partition": Wire.FtsPartitionResponse;
+	readonly "search.keyword": Wire.SearchKeywordResponse;
+	readonly "search.vector": Wire.SearchVectorResponse;
+	readonly "search.hybrid": Wire.SearchHybridResponse;
+}
+
+export type IsolationCommand = {
+	[K in Wire.IsolationOperation]: { readonly op: K; readonly payload: IsolationRequests[K] };
+}[Wire.IsolationOperation];
+
+export function isolationCall<K extends Wire.IsolationOperation>(
+	handle: CoreHandle,
+	op: K,
+	payload: IsolationRequests[K],
+): IsolationResponses[K] {
+	const requestId = "requestId" in payload ? payload.requestId : undefined;
+	return handle.call<IsolationResponses[K]>(op, payload, requestId);
+}

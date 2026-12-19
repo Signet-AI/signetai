@@ -41,6 +41,8 @@ impl From<Error> for WireError {
             Error::WorkspaceLock(_) => "WORKSPACE_LOCK",
             Error::TargetVersion => "TARGET_VERSION_UNSUPPORTED",
             Error::ClassifiedDestination => "classified_destination",
+            Error::AuthorityChanged => "AUTHORITY_CHANGED",
+            Error::Isolation(code) => code.code(),
             Error::Conflict(_) => "CONFLICT",
             Error::Invalid(_) => "INVALID_REQUEST",
             Error::Unsupported(_) => "UNSUPPORTED",
@@ -284,6 +286,20 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
         if let Err(error) = instance.admit_import_call(&envelope.op) {
             abort_on_error = false;
             return Err(error);
+        }
+        if let Some(operation) =
+            signet_core::isolation_contract::IsolationOperation::from_name(&envelope.op)
+        {
+            let payload = rmpv::ext::from_value::<serde_json::Value>(envelope.payload)
+                .map_err(|e| Error::Invalid(e.to_string()))?;
+            let fingerprint = request_fingerprint(&envelope.op, &payload)?;
+            let request = signet_core::isolation_contract::IsolationRequest::decode(
+                operation,
+                payload,
+                envelope.request_id.as_deref(),
+            )?;
+            return crate::helpers::value(instance.isolation_call(&request, &fingerprint)?)
+                .map(CallOutput::Value);
         }
         if !OPERATIONS.iter().any(|op| op.name == envelope.op)
             && !signet_core::shard_ops::MUTATING.contains(&envelope.op.as_str())
