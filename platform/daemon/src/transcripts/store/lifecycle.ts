@@ -358,6 +358,7 @@ async function openLiveTurn(
 	const captureId = randomUUID();
 	const intent = {
 		id: `tcj_${captureId.replaceAll("-", "")}`,
+		lifecycleToken: randomUUID(),
 		agentId: capture.input.agentId,
 		harness: capture.input.harness,
 		sessionKey: capture.input.sessionKey,
@@ -378,6 +379,7 @@ async function openLiveTurn(
 	if (recorded !== "inline") throw new TranscriptCaptureQueuedError(intent.id, "pending");
 	return {
 		id: intent.id,
+		lifecycleToken: intent.lifecycleToken,
 		agentId: intent.agentId,
 		sourceSha256: intent.sourceSha256,
 		sourceSizeBytes: null,

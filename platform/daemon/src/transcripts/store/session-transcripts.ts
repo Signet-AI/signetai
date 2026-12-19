@@ -28,10 +28,7 @@ import {
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import { cancellableOwner, ownerReadAll, ownerReadOne } from "../../db/owner/sql";
-import {
-	linkDerivedMemorySourcesInTx,
-	markDerivedMemoriesStaleForSourceInTx,
-} from "../../memory/derived-memory-provenance";
+import { markDerivedMemoriesStaleForSourceInTx } from "../../memory/derived-memory-provenance";
 import { logger } from "../../runtime/logging/logger";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 import { normalizeSessionKey, sessionKeyForms } from "../../sessions/end-state";
@@ -844,6 +841,24 @@ export function deleteSessionTranscriptInTx(
 	if (Date.now() >= deadlineAt - 100) budget = 0;
 	if (phase === "cleanup" && budget > 0) {
 		for (const key of keys) purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
+		const skills = prepareTypedStatement<{ skill_name: string }>(
+			db,
+			"DELETE FROM skill_invocations WHERE id IN (SELECT id FROM skill_invocations WHERE agent_id = ? AND session_id IN (?,?) AND source = 'agent' AND origin = 'scan' LIMIT ?) RETURNING skill_name",
+		).all(input.agentId, ...keys, budget);
+		const at = new Date().toISOString();
+		for (const skill of new Set(skills.map((item) => item.skill_name))) {
+			db.prepare(`UPDATE skill_meta SET
+    use_count = (SELECT COUNT(*) FROM skill_invocations WHERE agent_id = ?1 AND skill_name = ?2),
+    last_used_at = (SELECT created_at FROM skill_invocations WHERE agent_id = ?1 AND skill_name = ?2 ORDER BY julianday(created_at) DESC LIMIT 1),
+    updated_at = ?3
+    WHERE agent_id = ?1 AND entity_id IN (SELECT id FROM entities WHERE agent_id = ?1 AND lower(name) = ?2)`).run(
+				input.agentId,
+				skill,
+				at,
+			);
+		}
+		add("skillInvocations", skills.length);
+		budget -= skills.length;
 		const detached = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
 		const purged = purgeHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
 		if (detached.removed + purged.removed > 0) add("hookUploadRows", detached.removed + purged.removed);

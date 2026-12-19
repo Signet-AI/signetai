@@ -83,6 +83,7 @@ export async function enqueueLivePromptCapture(params: {
 	const at = new Date().toISOString();
 	const intent = {
 		id: `tcj_${captureId.replaceAll("-", "")}`,
+		lifecycleToken: randomUUID(),
 		agentId: params.agentId,
 		harness: params.harness,
 		sessionKey: params.sessionKey,
