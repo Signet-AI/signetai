@@ -197,7 +197,9 @@ function drive(handle: CoreHandle, jobId: string, agentId: string): string {
 		if (result.op !== "execute") throw new Error("unexpected response");
 		if (result.result.status !== "running" && result.result.status !== "pending") return result.result.status;
 	}
-	throw new Error(`classification did not settle: ${JSON.stringify(mutate(handle, { op: "execute", principal, jobId }))}`);
+	throw new Error(
+		`classification did not settle: ${JSON.stringify(mutate(handle, { op: "execute", principal, jobId }))}`,
+	);
 }
 
 function labels(db: Db, table: string, id: string): readonly string[] {
