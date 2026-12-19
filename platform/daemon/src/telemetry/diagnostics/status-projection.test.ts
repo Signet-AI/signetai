@@ -427,10 +427,10 @@ describe("bounded status and diagnostics scale (#1670)", () => {
 		});
 		const plans = z.array(z.object({ detail: z.string() }));
 		const counts = z.object({ count: z.number() });
-		for (const agentId of ["scale-agent", null]) {
-			const statement = waitingCapturesStatement({ agentId, olderThan: "2026-08-20T00:00:00.000Z" });
-			for (const analyzed of [false, true]) {
-				if (analyzed) await accessor.withWriteTxAsync((db) => db.exec("ANALYZE"));
+		for (const analyzed of [false, true]) {
+			if (analyzed) await accessor.withWriteTxAsync((db) => db.exec("ANALYZE"));
+			for (const agentId of ["scale-agent", null]) {
+				const statement = waitingCapturesStatement({ agentId, olderThan: "2026-08-20T00:00:00.000Z" });
 				const result = await accessor.withReadDbAsync((db) => ({
 					plan: plans.parse(db.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.args)),
 					count: counts.parse(db.prepare(statement.sql).get(...statement.args)).count,

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createMigrationDb, migrationArtifacts, migrationAt } from "./fixture.ts";
+import { createMigrationDb, migrationArtifacts, migrationAt } from "./fixture";
 
 const up = migrationAt(204);
 const now = "2026-12-19T00:00:00.000Z";
@@ -28,5 +28,37 @@ test("204 covers the waiting capture count and preserves jobs across upgrade and
 		}
 	} finally {
 		db.close();
+	}
+});
+
+test("204 gives the new index planner statistics only when the table already has them", () => {
+	const fresh = createMigrationDb();
+	const upgraded = createMigrationDb();
+	try {
+		const stats = (db: typeof fresh) =>
+			db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1'").get() === null
+				? []
+				: db
+						.prepare("SELECT idx, stat FROM sqlite_stat1 WHERE idx = 'idx_transcript_capture_jobs_waiting'")
+						.all<{ idx: string; stat: string }>();
+		fresh.migrate({ targetVersion: 203, now });
+		up(fresh);
+		expect(stats(fresh)).toEqual([]);
+
+		upgraded.migrate({ targetVersion: 203, now });
+		const insert = upgraded.prepare(
+			"INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_id,transcript,captured_at,status,attempts,max_attempts,created_at,updated_at) VALUES(?,'agent-a','pi',?,'payload',?,'pending',0,5,?,?)",
+		);
+		for (let index = 0; index < 20; index++) insert.run(`job-${index}`, `s${index}`, now, now, now);
+		upgraded.exec("ANALYZE");
+		up(upgraded);
+		expect(stats(upgraded)).toEqual([
+			{ idx: "idx_transcript_capture_jobs_waiting", stat: expect.stringMatching(/^20 /) },
+		]);
+		up(upgraded);
+		expect(stats(upgraded)).toHaveLength(1);
+	} finally {
+		fresh.close();
+		upgraded.close();
 	}
 });
