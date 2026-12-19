@@ -1,1 +1,681 @@
+use crate::executor::Tx;
+use crate::isolation_contract::{
+    ClassificationImportRequest, ClassificationMutateRequest, IsolationCredential,
+    IsolationCredentialKind, IsolationErrorCode, IsolationPermission, IsolationPrincipal,
+    IsolationRequest, IsolationRole,
+};
+use crate::{Error, Params, Result, Rows, Value};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorityKind {
+    Local,
+    HostOperator,
+    Legacy,
+    User,
+    SystemJob,
+}
+
+#[derive(Debug)]
+pub struct Authority {
+    kind: AuthorityKind,
+    user_id: Option<String>,
+    credential: String,
+    role: IsolationRole,
+    permissions: Vec<IsolationPermission>,
+    compliance: bool,
+    group_ids: Vec<String>,
+    bound_agent_id: Option<String>,
+    allowed_projects: Option<Vec<String>>,
+    organization_agent_id: Option<String>,
+    job_id: Option<String>,
+}
+
+impl Authority {
+    pub fn kind(&self) -> AuthorityKind {
+        self.kind
+    }
+
+    pub fn local(&self) -> bool {
+        self.kind == AuthorityKind::Local
+    }
+
+    pub fn user_id(&self) -> Option<&str> {
+        self.user_id.as_deref()
+    }
+
+    pub fn credential(&self) -> &str {
+        &self.credential
+    }
+
+    pub fn role(&self) -> IsolationRole {
+        self.role
+    }
+
+    pub fn has(&self, permission: IsolationPermission) -> bool {
+        self.permissions.contains(&permission)
+    }
+
+    pub fn compliance(&self) -> bool {
+        self.compliance && self.has(IsolationPermission::Classify)
+    }
+
+    pub fn group_ids(&self) -> &[String] {
+        &self.group_ids
+    }
+
+    pub fn bound_agent_id(&self) -> Option<&str> {
+        self.bound_agent_id.as_deref()
+    }
+
+    pub fn allowed_projects(&self) -> Option<&[String]> {
+        self.allowed_projects.as_deref()
+    }
+
+    pub fn organization_mode(&self) -> bool {
+        self.organization_agent_id.is_some()
+    }
+
+    pub fn organization_agent_id(&self) -> Option<&str> {
+        self.organization_agent_id.as_deref()
+    }
+
+    pub fn job_id(&self) -> Option<&str> {
+        self.job_id.as_deref()
+    }
+
+    pub fn audience_user(&self) -> Option<Option<&str>> {
+        match self.kind {
+            AuthorityKind::Local | AuthorityKind::SystemJob => None,
+            AuthorityKind::User => Some(self.user_id()),
+            AuthorityKind::HostOperator | AuthorityKind::Legacy => Some(None),
+        }
+    }
+}
+
+pub(crate) fn denied(code: IsolationErrorCode) -> Error {
+    Error::Isolation(code)
+}
+
+pub fn role_permissions(role: IsolationRole, compliance: bool) -> Vec<IsolationPermission> {
+    use IsolationPermission::*;
+    let granted: &[IsolationPermission] = match role {
+        IsolationRole::Admin => &[
+            Remember,
+            Recall,
+            Modify,
+            Forget,
+            Recover,
+            Admin,
+            Documents,
+            Connectors,
+            Diagnostics,
+            Analytics,
+            Audit,
+        ],
+        IsolationRole::Operator => &[
+            Remember,
+            Recall,
+            Modify,
+            Forget,
+            Recover,
+            Documents,
+            Connectors,
+            Diagnostics,
+            Analytics,
+        ],
+        IsolationRole::Member | IsolationRole::Agent => {
+            &[Remember, Recall, Modify, Forget, Recover, Documents]
+        }
+        IsolationRole::Readonly => &[Recall],
+    };
+    let mut set = granted.to_vec();
+    if compliance {
+        set.extend(
+            [Classify, Audit]
+                .into_iter()
+                .filter(|p| !granted.contains(p)),
+        );
+    }
+    set
+}
+
+pub(crate) fn rows(tx: &mut Tx<'_>, sql: &str, args: &[Value]) -> Result<Rows> {
+    tx.query(sql, Params::Positional(args))
+}
+
+pub(crate) fn text(rows: &Rows, column: &str) -> Option<String> {
+    rows.first(column)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+pub(crate) fn texts(rows: &Rows, column: &str) -> Vec<String> {
+    (0..rows.len())
+        .filter_map(|i| rows.value(i, column).and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+pub(crate) fn table_exists(tx: &mut Tx<'_>, name: &str) -> Result<bool> {
+    Ok(!rows(
+        tx,
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
+        &[name.into()],
+    )?
+    .is_empty())
+}
+
+fn has_column(tx: &mut Tx<'_>, table: &str, column: &str) -> Result<bool> {
+    Ok(!rows(
+        tx,
+        "SELECT 1 FROM pragma_table_info(?) WHERE name=?",
+        &[table.into(), column.into()],
+    )?
+    .is_empty())
+}
+
+pub fn organization_agent_in_tx(tx: &mut Tx<'_>) -> Result<Option<String>> {
+    if !table_exists(tx, "organization")? {
+        return Ok(None);
+    }
+    let agent = if has_column(tx, "organization", "organization_agent_id")? {
+        "organization_agent_id"
+    } else {
+        "'default' AS organization_agent_id"
+    };
+    let row = rows(
+        tx,
+        &format!("SELECT {agent} FROM organization WHERE id=1 AND claimed_at IS NOT NULL"),
+        &[],
+    )?;
+    Ok(text(&row, "organization_agent_id"))
+}
+
+fn unauthorized() -> Error {
+    denied(IsolationErrorCode::Unauthorized)
+}
+
+fn expired(at: Option<String>, now: Option<&str>) -> Result<bool> {
+    let (Some(at), Some(now)) = (at, now) else {
+        return Ok(false);
+    };
+    let now = chrono::DateTime::parse_from_rfc3339(now)
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+    Ok(chrono::DateTime::parse_from_rfc3339(&at).map_or(true, |at| at <= now))
+}
+
+pub(crate) fn identifier(value: &str) -> Result<&str> {
+    if value.is_empty() || value.trim() != value || value.contains('\0') {
+        return Err(denied(IsolationErrorCode::PrincipalRequired));
+    }
+    Ok(value)
+}
+
+fn api_key(tx: &mut Tx<'_>, id: &str, now: Option<&str>) -> Result<Rows> {
+    if !table_exists(tx, "api_keys")? {
+        return Err(unauthorized());
+    }
+    let legacy = if has_column(tx, "api_keys", "legacy")? {
+        "legacy"
+    } else {
+        "1 AS legacy"
+    };
+    let user = if has_column(tx, "api_keys", "user_id")? {
+        "user_id"
+    } else {
+        "NULL AS user_id"
+    };
+    let key = rows(
+        tx,
+        &format!("SELECT revoked_at,expires_at,agent_id,{legacy},{user} FROM api_keys WHERE id=?"),
+        &[id.into()],
+    )?;
+    if key.is_empty()
+        || key.first("revoked_at").is_some_and(|v| *v != Value::Null)
+        || expired(text(&key, "expires_at"), now)?
+    {
+        return Err(unauthorized());
+    }
+    Ok(key)
+}
+
+fn credential_text(credential: &IsolationCredential, id: &str) -> String {
+    let kind = match credential.kind {
+        IsolationCredentialKind::Session => "session",
+        IsolationCredentialKind::ApiKey => "api_key",
+        IsolationCredentialKind::Token => "token",
+    };
+    format!("{kind}:{id}")
+}
+
+fn legacy_authority(
+    tx: &mut Tx<'_>,
+    credential: &IsolationCredential,
+    role: IsolationRole,
+    permissions: &[IsolationPermission],
+    bound_agent_id: Option<&str>,
+    allowed_projects: Option<&[String]>,
+    now: Option<&str>,
+) -> Result<Authority> {
+    let id = identifier(&credential.id)?;
+    let organization_agent_id = organization_agent_in_tx(tx)?;
+    match credential.kind {
+        IsolationCredentialKind::ApiKey => {
+            let key = api_key(tx, id, now)?;
+            if key.first("user_id").is_some_and(|v| *v != Value::Null) {
+                return Err(unauthorized());
+            }
+            if let Some(agent) = text(&key, "agent_id")
+                && bound_agent_id != Some(agent.as_str())
+            {
+                return Err(unauthorized());
+            }
+            if organization_agent_id.is_some() {
+                if key.first("legacy").and_then(Value::as_i64) != Some(1) {
+                    return Err(unauthorized());
+                }
+                let deadline = rows(
+                    tx,
+                    "SELECT legacy_key_deadline FROM organization WHERE id=1",
+                    &[],
+                )?;
+                if expired(text(&deadline, "legacy_key_deadline"), now)? {
+                    return Err(unauthorized());
+                }
+            }
+        }
+        IsolationCredentialKind::Token => {}
+        IsolationCredentialKind::Session => return Err(unauthorized()),
+    }
+    let granted = role_permissions(role, false);
+    Ok(Authority {
+        kind: AuthorityKind::Legacy,
+        user_id: None,
+        credential: credential_text(credential, id),
+        role,
+        permissions: permissions
+            .iter()
+            .copied()
+            .filter(|p| granted.contains(p))
+            .collect(),
+        compliance: false,
+        group_ids: Vec::new(),
+        bound_agent_id: bound_agent_id.map(str::to_owned),
+        allowed_projects: allowed_projects.map(<[String]>::to_vec),
+        organization_agent_id,
+        job_id: None,
+    })
+}
+
+struct UserClaims<'a> {
+    user_id: &'a str,
+    credential: &'a IsolationCredential,
+    role: IsolationRole,
+    permissions: &'a [IsolationPermission],
+    compliance: bool,
+    source_key_id: Option<&'a str>,
+    bound_agent_id: Option<&'a str>,
+    allowed_projects: Option<&'a [String]>,
+}
+
+fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) -> Result<Authority> {
+    let user_id = identifier(claims.user_id)?;
+    let credential_id = identifier(&claims.credential.id)?;
+    let Some(organization_agent_id) = organization_agent_in_tx(tx)? else {
+        return Err(unauthorized());
+    };
+    let user = rows(
+        tx,
+        "SELECT role,compliance FROM users WHERE id=? AND status='active'",
+        &[user_id.into()],
+    )?;
+    let current_role = match text(&user, "role").as_deref() {
+        Some("admin") => IsolationRole::Admin,
+        Some("operator") => IsolationRole::Operator,
+        Some("member") => IsolationRole::Member,
+        Some("readonly") => IsolationRole::Readonly,
+        _ => return Err(unauthorized()),
+    };
+    let current_compliance = user.first("compliance").and_then(Value::as_i64) == Some(1);
+    match claims.credential.kind {
+        IsolationCredentialKind::Session => {
+            let session = rows(
+                tx,
+                "SELECT access_expires_at FROM auth_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL",
+                &[credential_id.into(), user_id.into()],
+            )?;
+            if session.is_empty() || expired(text(&session, "access_expires_at"), now)? {
+                return Err(unauthorized());
+            }
+        }
+        IsolationCredentialKind::ApiKey => {
+            if text(&api_key(tx, credential_id, now)?, "user_id").as_deref() != Some(user_id) {
+                return Err(unauthorized());
+            }
+        }
+        IsolationCredentialKind::Token => return Err(unauthorized()),
+    }
+    if let Some(source) = claims.source_key_id
+        && text(&api_key(tx, identifier(source)?, now)?, "user_id").as_deref() != Some(user_id)
+    {
+        return Err(unauthorized());
+    }
+    let current = role_permissions(current_role, current_compliance);
+    let groups = rows(
+        tx,
+        "SELECT group_id FROM group_members WHERE user_id=? ORDER BY group_id",
+        &[user_id.into()],
+    )?;
+    Ok(Authority {
+        kind: AuthorityKind::User,
+        user_id: Some(user_id.into()),
+        credential: credential_text(claims.credential, credential_id),
+        role: claims.role,
+        permissions: claims
+            .permissions
+            .iter()
+            .copied()
+            .filter(|p| current.contains(p))
+            .collect(),
+        compliance: claims.compliance && current_compliance,
+        group_ids: texts(&groups, "group_id"),
+        bound_agent_id: claims.bound_agent_id.map(str::to_owned),
+        allowed_projects: claims.allowed_projects.map(<[String]>::to_vec),
+        organization_agent_id: Some(organization_agent_id),
+        job_id: None,
+    })
+}
+
+fn job_authority(tx: &mut Tx<'_>, job_id: &str, agent_id: &str) -> Result<Authority> {
+    let job_id = identifier(job_id)?;
+    if agent_id.is_empty() {
+        return Err(denied(IsolationErrorCode::AgentRequired));
+    }
+    if !table_exists(tx, "org_jobs")? {
+        return Err(unauthorized());
+    }
+    let job = rows(
+        tx,
+        "SELECT COALESCE(json_extract(params_json,'$.target.agentId'),json_extract(params_json,'$.agentId')) AS agent_id FROM org_jobs WHERE id=? AND status IN ('pending','running') AND json_valid(params_json)",
+        &[job_id.into()],
+    )?;
+    if job.is_empty() {
+        return Err(unauthorized());
+    }
+    if text(&job, "agent_id").as_deref() != Some(agent_id) {
+        return Err(denied(IsolationErrorCode::AgentBindingConflict));
+    }
+    Ok(Authority {
+        kind: AuthorityKind::SystemJob,
+        user_id: None,
+        credential: format!("job:{job_id}"),
+        role: IsolationRole::Agent,
+        permissions: Vec::new(),
+        compliance: false,
+        group_ids: Vec::new(),
+        bound_agent_id: Some(agent_id.into()),
+        allowed_projects: None,
+        organization_agent_id: organization_agent_in_tx(tx)?,
+        job_id: Some(job_id.into()),
+    })
+}
+
+fn host_authority(
+    tx: &mut Tx<'_>,
+    kind: AuthorityKind,
+    credential: String,
+    compliance: bool,
+) -> Result<Authority> {
+    Ok(Authority {
+        kind,
+        user_id: None,
+        credential,
+        role: IsolationRole::Admin,
+        permissions: role_permissions(IsolationRole::Admin, compliance),
+        compliance: false,
+        group_ids: Vec::new(),
+        bound_agent_id: None,
+        allowed_projects: None,
+        organization_agent_id: organization_agent_in_tx(tx)?,
+        job_id: None,
+    })
+}
+
+pub fn require_principal_in_tx(
+    tx: &mut Tx<'_>,
+    principal: &IsolationPrincipal,
+    now: Option<&str>,
+) -> Result<Authority> {
+    match principal {
+        IsolationPrincipal::Local => {
+            host_authority(tx, AuthorityKind::Local, "local:local".into(), true)
+        }
+        IsolationPrincipal::HostOperator { uid, username } => host_authority(
+            tx,
+            AuthorityKind::HostOperator,
+            format!("local:{uid}:{}", identifier(username)?),
+            false,
+        ),
+        IsolationPrincipal::Legacy {
+            credential,
+            role,
+            permissions,
+            bound_agent_id,
+            allowed_projects,
+        } => legacy_authority(
+            tx,
+            credential,
+            *role,
+            permissions,
+            bound_agent_id.as_deref(),
+            allowed_projects.as_deref(),
+            now,
+        ),
+        IsolationPrincipal::User {
+            user_id,
+            credential,
+            role,
+            permissions,
+            compliance,
+            source_key_id,
+            bound_agent_id,
+            allowed_projects,
+            ..
+        } => user_authority(
+            tx,
+            UserClaims {
+                user_id,
+                credential,
+                role: *role,
+                permissions,
+                compliance: *compliance,
+                source_key_id: source_key_id.as_deref(),
+                bound_agent_id: bound_agent_id.as_deref(),
+                allowed_projects: allowed_projects.as_deref(),
+            },
+            now,
+        ),
+        IsolationPrincipal::SystemJob { job_id, agent_id } => job_authority(tx, job_id, agent_id),
+    }
+}
+
+pub fn require_agent_in_tx(tx: &mut Tx<'_>, authority: &Authority, agent_id: &str) -> Result<()> {
+    if agent_id.is_empty() {
+        return Err(denied(IsolationErrorCode::AgentRequired));
+    }
+    if authority
+        .bound_agent_id()
+        .is_some_and(|bound| bound != agent_id)
+    {
+        return Err(denied(IsolationErrorCode::AgentBindingConflict));
+    }
+    let Some(organization_agent) = authority.organization_agent_id() else {
+        return Ok(());
+    };
+    let agent = rows(
+        tx,
+        "SELECT kind,owner_user_id,owner_group_id,archived_at FROM agents WHERE id=?",
+        &[agent_id.into()],
+    )?;
+    if agent.is_empty() {
+        return Err(denied(IsolationErrorCode::NotFound));
+    }
+    let kind = text(&agent, "kind").unwrap_or_default();
+    let api_key = authority.credential.starts_with("api_key:");
+    let bound = authority.bound_agent_id() == Some(agent_id);
+    let allowed = text(&agent, "archived_at").is_none()
+        && match authority.kind {
+            AuthorityKind::Local | AuthorityKind::HostOperator => true,
+            AuthorityKind::SystemJob => bound,
+            _ if kind == "organization" && agent_id != organization_agent => {
+                authority.kind == AuthorityKind::User && authority.role == IsolationRole::Admin
+            }
+            AuthorityKind::Legacy if api_key && bound => true,
+            _ if kind == "legacy" => authority.role == IsolationRole::Admin || (api_key && bound),
+            AuthorityKind::Legacy => kind == "organization" && api_key,
+            AuthorityKind::User => match kind.as_str() {
+                "organization" => true,
+                "personal" => text(&agent, "owner_user_id").as_deref() == authority.user_id(),
+                _ => text(&agent, "owner_group_id")
+                    .is_some_and(|group| authority.group_ids.contains(&group)),
+            },
+        };
+    if allowed {
+        Ok(())
+    } else {
+        Err(denied(IsolationErrorCode::Permission))
+    }
+}
+
+pub fn require_project(authority: &Authority, project: Option<&str>) -> Result<()> {
+    match (project, authority.allowed_projects()) {
+        (Some(project), Some(allowed)) if !allowed.iter().any(|p| p == project) => {
+            Err(denied(IsolationErrorCode::ProjectNotPermitted))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub fn require_permission(authority: &Authority, permission: IsolationPermission) -> Result<()> {
+    if authority.has(permission) {
+        Ok(())
+    } else {
+        Err(denied(IsolationErrorCode::Permission))
+    }
+}
+
+fn require_kind(authority: &Authority, kinds: &[AuthorityKind]) -> Result<()> {
+    if kinds.contains(&authority.kind) {
+        Ok(())
+    } else {
+        Err(denied(IsolationErrorCode::Permission))
+    }
+}
+
+fn require_job(authority: &Authority, job_id: &str) -> Result<()> {
+    if authority.local() || authority.job_id() == Some(job_id) {
+        Ok(())
+    } else {
+        Err(denied(IsolationErrorCode::Permission))
+    }
+}
+
+fn require_compliance(authority: &Authority) -> Result<()> {
+    if authority.local() || authority.compliance() {
+        Ok(())
+    } else {
+        Err(denied(IsolationErrorCode::Permission))
+    }
+}
+
+fn principal_of(request: &IsolationRequest) -> Option<&IsolationPrincipal> {
+    use ClassificationImportRequest as I;
+    use ClassificationMutateRequest as M;
+    match request {
+        IsolationRequest::ClassificationMutate(
+            M::Create { principal, .. }
+            | M::Update { principal, .. }
+            | M::Audience { principal, .. }
+            | M::Appliers { principal, .. }
+            | M::Enqueue { principal, .. }
+            | M::Execute { principal, .. }
+            | M::Cancel { principal, .. }
+            | M::RecordError { principal, .. }
+            | M::Rebuild { principal, .. }
+            | M::Recover { principal, .. },
+        )
+        | IsolationRequest::ClassificationImport(
+            I::ImportIdentity { principal, .. }
+            | I::ImportCreate { principal, .. }
+            | I::ImportBind { principal, .. }
+            | I::ImportDocument { principal, .. },
+        ) => Some(principal),
+        IsolationRequest::ClassificationReconcileSupersede(request) => Some(&request.principal),
+        IsolationRequest::IndexProject(request) => Some(&request.principal),
+        IsolationRequest::FtsPartition(request) => Some(&request.principal),
+        _ => None,
+    }
+}
+
+pub fn authorize_request_in_tx(tx: &mut Tx<'_>, request: &IsolationRequest) -> Result<Authority> {
+    use ClassificationImportRequest as I;
+    use ClassificationMutateRequest as M;
+    let (Some(principal), Some((_, now))) = (principal_of(request), request.mutation()) else {
+        return Err(Error::Invalid(
+            "authorization applies to mutating isolation requests".into(),
+        ));
+    };
+    let authority = require_principal_in_tx(tx, principal, Some(now))?;
+    match request {
+        IsolationRequest::ClassificationMutate(
+            M::Create { .. }
+            | M::Update { .. }
+            | M::Audience { .. }
+            | M::Appliers { .. }
+            | M::Recover { .. },
+        ) => require_compliance(&authority)?,
+        IsolationRequest::ClassificationMutate(M::Rebuild { agent_id, .. }) => {
+            require_compliance(&authority)?;
+            if let Some(agent) = agent_id {
+                require_agent_in_tx(tx, &authority, agent)?;
+            }
+        }
+        IsolationRequest::ClassificationMutate(M::Enqueue { target, .. }) => {
+            require_kind(&authority, &[AuthorityKind::Local, AuthorityKind::User])?;
+            require_agent_in_tx(tx, &authority, &target.agent_id)?;
+        }
+        IsolationRequest::ClassificationMutate(M::Cancel { .. }) => {
+            require_kind(&authority, &[AuthorityKind::Local, AuthorityKind::User])?
+        }
+        IsolationRequest::ClassificationMutate(
+            M::Execute { job_id, .. } | M::RecordError { job_id, .. },
+        ) => require_job(&authority, job_id)?,
+        IsolationRequest::ClassificationImport(
+            I::ImportIdentity { agent_id, .. }
+            | I::ImportCreate { agent_id, .. }
+            | I::ImportBind { agent_id, .. }
+            | I::ImportDocument { agent_id, .. },
+        ) => {
+            match authority.kind {
+                AuthorityKind::Local | AuthorityKind::HostOperator => {}
+                AuthorityKind::Legacy | AuthorityKind::User => {
+                    require_permission(&authority, IsolationPermission::Remember)?
+                }
+                AuthorityKind::SystemJob => return Err(denied(IsolationErrorCode::Permission)),
+            }
+            require_agent_in_tx(tx, &authority, agent_id)?;
+        }
+        IsolationRequest::ClassificationReconcileSupersede(_) => match authority.kind {
+            AuthorityKind::Local | AuthorityKind::SystemJob => {}
+            _ => require_permission(&authority, IsolationPermission::Modify)?,
+        },
+        IsolationRequest::IndexProject(_) | IsolationRequest::FtsPartition(_) => {
+            match authority.kind {
+                AuthorityKind::Local | AuthorityKind::HostOperator | AuthorityKind::SystemJob => {}
+                _ => require_permission(&authority, IsolationPermission::Admin)?,
+            }
+        }
+        _ => {}
+    }
+    Ok(authority)
+}
