@@ -1354,6 +1354,7 @@ pub struct ProjectionInputRow {
     pub source_type: Option<String>,
     pub source_id: Option<String>,
     pub created_at: String,
+    pub version: String,
     pub dimensions: u32,
     pub vector_hex: String,
 }
@@ -1362,6 +1363,7 @@ pub struct ProjectionInputRow {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectionRowsResponse {
+    pub scope_fingerprint: ScopeFingerprint,
     pub rows: Vec<ProjectionInputRow>,
     pub total: u64,
     pub offset: u32,

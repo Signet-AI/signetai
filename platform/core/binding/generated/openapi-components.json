@@ -9780,6 +9780,9 @@
         "vectorHex": {
           "type": "string"
         },
+        "version": {
+          "type": "string"
+        },
         "who": {
           "type": [
             "string",
@@ -9791,6 +9794,7 @@
         "id",
         "content",
         "createdAt",
+        "version",
         "dimensions",
         "vectorHex"
       ],
@@ -9892,6 +9896,9 @@
           },
           "type": "array"
         },
+        "scopeFingerprint": {
+          "$ref": "#/components/schemas/ScopeFingerprint"
+        },
         "total": {
           "format": "uint64",
           "minimum": 0,
@@ -9899,6 +9906,7 @@
         }
       },
       "required": [
+        "scopeFingerprint",
         "rows",
         "total",
         "offset",
