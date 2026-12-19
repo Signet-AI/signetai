@@ -1,3 +1,4 @@
+import { sessionKeyForms } from "../../sessions/end-state";
 import { attempt } from "@signet/core";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
@@ -10,7 +11,6 @@ import {
 	replaceContainedTranscriptFile,
 } from "../import/safe-fs";
 import { withTranscriptFileLock, chainTranscriptRecord, TRANSCRIPT_PREFIX_SEED } from "./jsonl";
-import { normalizeSessionKey } from "../../sessions/end-state";
 
 export interface TranscriptFileCheckpoint {
 	readonly inode: number;
@@ -166,7 +166,7 @@ function feed(scan: Scan, bytes: Uint8Array, start: number, end: number): void {
 function owns(scan: Scan, agentId: string, sessionKey: string): boolean {
 	if (scan.root !== 1 || scan.kinds[0] !== TEXT || scan.texts[0] !== agentId) return false;
 	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return scan.kinds[index] === TEXT && normalizeSessionKey(scan.texts[index] ?? "") === sessionKey;
+	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
 }
 
 function decodeLine(value: string): LineState | null {
@@ -309,7 +309,7 @@ export async function redactTranscriptFileBatch(input: {
 						!("agent_id" in metadata) ||
 						metadata.agent_id !== input.agentId ||
 						typeof claimed !== "string" ||
-						normalizeSessionKey(claimed) !== input.sessionKey
+						!sessionKeyForms(input.sessionKey).includes(claimed)
 					)
 						throw new Error("Transcript artifact ownership changed");
 					await removeContainedTranscriptPath(input.basePath, path, { force: true });

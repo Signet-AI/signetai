@@ -32,6 +32,11 @@ export function normalizeSessionKey(sessionKey: string): string {
 	return trimmed;
 }
 
+export function sessionKeyForms(sessionKey: string): readonly [string, string] {
+	const key = normalizeSessionKey(sessionKey);
+	return [key, `session:${key}`];
+}
+
 function sessionEndDedupeKey(identity: SessionEndIdentity): string | null {
 	const sessionKey = identity.sessionKey ?? identity.sessionId;
 	if (!sessionKey) return null;

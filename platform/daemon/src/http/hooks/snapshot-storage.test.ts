@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { readHookUploadTranscript } from "../../transcripts/capture/hook-uploads";
 import {
+	detachHookUploadSessionBatchInTx,
 	purgeHookUploadSessionBatchInTx,
 	transitionTranscriptCaptureInTx,
 	enqueueTranscriptCaptureInTx,
@@ -150,7 +151,9 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 		});
 		await accessor.withWriteTxAsync((db) => {
 			for (let batch = 0; batch < 16; batch++) {
-				if (purgeHookUploadSessionBatchInTx(db, "agent-a", "pending-session") === 0) return;
+				const detached = detachHookUploadSessionBatchInTx(db, "agent-a", "pending-session");
+				const purged = purgeHookUploadSessionBatchInTx(db, "agent-a", "pending-session");
+				if (!detached.pending && !purged.pending) return;
 			}
 			throw new Error("Explicit hook purge did not settle");
 		});
