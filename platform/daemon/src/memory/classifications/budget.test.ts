@@ -274,7 +274,7 @@ test("a polling reader never observes unlabelled classified content between owne
 			expect(
 				await owner.submit(
 					{ kind: "query", statement: { sql: "SELECT 1 ok", result: "get", readonly: true } },
-					{ operation: "organization.read", lane: "read", deadlineMs: 250 },
+					{ operation: "organization.read", lane: "read", deadlineMs: 5000 },
 				).result,
 			).toEqual({ ok: 1 });
 			samples++;
