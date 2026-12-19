@@ -116,6 +116,8 @@ pub enum IsolationErrorCode {
     StaleImportBinding,
     JobNotPending,
     InvalidCursor,
+    AgentNotPermitted,
+    OrgPolicy,
 }
 
 impl IsolationErrorCode {
@@ -135,6 +137,8 @@ impl IsolationErrorCode {
             Self::StaleImportBinding => "stale_import_binding",
             Self::JobNotPending => "job_not_pending",
             Self::InvalidCursor => "invalid_cursor",
+            Self::AgentNotPermitted => "agent_not_permitted",
+            Self::OrgPolicy => "org_policy",
         }
     }
 }
@@ -201,7 +205,7 @@ pub struct IsolationCredential {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum IsolationPrincipal {
-    Local,
+    Local {},
     #[serde(rename_all = "camelCase")]
     HostOperator {
         uid: u32,

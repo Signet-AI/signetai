@@ -236,13 +236,18 @@ fn require_reach(tx: &mut Tx<'_>, authority: &Authority, reach: &RequestedReach)
         return Err(denied(IsolationErrorCode::NotFound));
     }
     let policy = text(&agent, "read_policy");
+    if authority.organization_mode()
+        && matches!(
+            reach,
+            RequestedReach::Shared { .. } | RequestedReach::Group { .. }
+        )
+    {
+        return Err(denied(IsolationErrorCode::OrgPolicy));
+    }
     let admitted = match reach {
-        RequestedReach::Shared { .. } => {
-            !authority.organization_mode() && policy.as_deref() == Some("shared")
-        }
+        RequestedReach::Shared { .. } => policy.as_deref() == Some("shared"),
         RequestedReach::Group { group, .. } => {
-            !authority.organization_mode()
-                && !group.is_empty()
+            !group.is_empty()
                 && policy.as_deref() == Some("group")
                 && text(&agent, "policy_group").as_deref() == Some(group.as_str())
         }

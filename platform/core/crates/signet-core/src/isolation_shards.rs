@@ -52,7 +52,7 @@ fn count(value: usize) -> Result<u64> {
 
 pub fn authorize(principal: &IsolationPrincipal) -> Result<()> {
     match principal {
-        IsolationPrincipal::Local | IsolationPrincipal::HostOperator { .. } => Ok(()),
+        IsolationPrincipal::Local {} | IsolationPrincipal::HostOperator { .. } => Ok(()),
         _ => Err(Error::Isolation(IsolationErrorCode::Unauthorized)),
     }
 }

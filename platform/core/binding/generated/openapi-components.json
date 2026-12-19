@@ -7020,7 +7020,9 @@
         "archived_classification",
         "stale_import_binding",
         "job_not_pending",
-        "invalid_cursor"
+        "invalid_cursor",
+        "agent_not_permitted",
+        "org_policy"
       ],
       "title": "IsolationErrorCode",
       "type": "string"

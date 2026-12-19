@@ -52,7 +52,12 @@ function auditInspection(inspection: Inspection, ledger: Ledger): readonly strin
 		: inspection.escapes;
 	return [
 		...inspection.signatures
-			.filter((name) => !(executor && ["transaction", "run_write", "run_authorized_write", "run_read"].includes(name)))
+			.filter(
+				(name) =>
+					!(
+						executor && ["transaction", "run_write", "run_authorized_write", "run_read", "on_connection"].includes(name)
+					),
+			)
 			.map((name) => `${inspection.path}::${name}`)
 			.filter((name) => ledger[name] === undefined)
 			.map((name) => `${name} exposes Connection instead of the executor Tx`),

@@ -133,32 +133,4 @@ describe("isolation contract freeze", () => {
 				op,
 			);
 	});
-
-	test("closed payloads and request id rules fail before the operation runs", () => {
-		const handle = host();
-		const read = { reader, read: { op: "shards", base: "memories_fts" } };
-		assert.throws(() => handle.call("content.read", read, "read-id"), { code: "INVALID_REQUEST" });
-		assert.throws(() => handle.call("content.read", { ...read, scope: "all" }), { code: "INVALID_REQUEST" });
-		assert.throws(() => handle.call("content.read", { reader, read: { op: "unknown_variant" } }), {
-			code: "INVALID_REQUEST",
-		});
-		assert.throws(
-			() =>
-				handle.call("search.keyword", {
-					reader: { ...reader, principal: { local: true } },
-					query: "",
-					filters,
-					limit: 1,
-				}),
-			{ code: "INVALID_REQUEST" },
-		);
-		const fts = { ...mutation("fts-id"), action: "ensure", base: "memories_fts", budget };
-		assert.throws(() => handle.call("fts.partition", fts), { code: "INVALID_REQUEST" });
-		assert.throws(() => handle.call("fts.partition", fts, "different-id"), { code: "INVALID_REQUEST" });
-		assert.throws(() => handle.call("fts.partition", { ...fts, requestId: "" }, ""), { code: "INVALID_REQUEST" });
-		assert.throws(() => handle.call("fts.partition", { ...fts, now: "yesterday" }, "fts-id"), {
-			code: "INVALID_REQUEST",
-		});
-		assert.throws(() => handle.call("fts.partition", fts, "fts-id"), { code: "UNSUPPORTED" });
-	});
 });

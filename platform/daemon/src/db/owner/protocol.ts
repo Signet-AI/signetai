@@ -430,6 +430,7 @@ export type DbOwnerMaintenanceRequest =
 
 export interface DbOwnerIsolationKinds {
 	readonly classification:
+		| "scope.resolveWrite"
 		| "classification.read"
 		| "classification.mutate"
 		| "classification.import"

@@ -447,7 +447,7 @@ pub fn require_principal_in_tx(
     now: Option<&str>,
 ) -> Result<Authority> {
     match principal {
-        IsolationPrincipal::Local => {
+        IsolationPrincipal::Local {} => {
             host_authority(tx, AuthorityKind::Local, "local:local".into(), true)
         }
         IsolationPrincipal::HostOperator { uid, username } => host_authority(
@@ -543,7 +543,7 @@ pub fn require_agent_in_tx(tx: &mut Tx<'_>, authority: &Authority, agent_id: &st
     if allowed {
         Ok(())
     } else {
-        Err(denied(IsolationErrorCode::Permission))
+        Err(denied(IsolationErrorCode::AgentNotPermitted))
     }
 }
 

@@ -355,6 +355,16 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
     })
 }
 
+pub fn on_connection<R>(
+    conn: &mut dyn Connection,
+    f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
+) -> Result<R> {
+    if conn.is_autocommit() {
+        return run_read(conn, f);
+    }
+    f(&mut Tx { conn })
+}
+
 struct ReadPolicy<'c> {
     conn: &'c mut dyn Connection,
     restore: bool,
