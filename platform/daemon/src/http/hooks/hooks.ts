@@ -6,6 +6,8 @@ import {
 	hookUploadResult,
 	hookUploadWorkSignal,
 	type HookUploadRow,
+	type HookUploadEndState,
+	HookUploadMissing,
 } from "../../transcripts/capture/hook-uploads";
 import { UploadGenerationChanged } from "../../transcripts/import/staged-upload-owner";
 import { requestMemoryHead } from "../../dreaming/head/head";
@@ -324,16 +326,18 @@ export interface SessionStartResponse {
 }
 
 export interface PreCompactionRequest {
+	project?: string;
 	author: import("../../auth/audit-owner").WriteAuthor;
 	harness: string;
 	sessionContext?: string;
 	messageCount?: number;
 	sessionKey?: string;
 	agentId?: string;
+	transcriptUpload?: { uploadId: string };
 	runtimePath?: "plugin" | "legacy";
 }
 
-export interface PreCompactionResponse {
+export interface PreCompactionResponse extends HookTranscriptCapture {
 	summaryPrompt: string;
 	guidelines: string;
 }
@@ -347,8 +351,6 @@ export interface UserPromptSubmitRequest {
 	userPrompt?: string;
 	lastAssistantMessage?: string;
 	sessionKey?: string;
-	transcriptPath?: string;
-	transcript?: string;
 	runtimePath?: "plugin" | "legacy";
 	memory_feedback?: unknown;
 	context?: unknown;
@@ -455,10 +457,11 @@ export interface CheckpointExtractRequest {
 	project?: string;
 	transcript?: string;
 	transcriptPath?: string;
+	transcriptUpload?: { uploadId: string };
 	runtimePath?: "plugin" | "legacy";
 }
 
-export interface CheckpointExtractResponse {
+export interface CheckpointExtractResponse extends HookTranscriptCapture {
 	queued?: boolean;
 	jobId?: string;
 	skipped?: boolean;
@@ -1347,12 +1350,61 @@ export async function handleSessionStart(
 	});
 }
 
+interface HookTranscriptCapture {
+	readonly queued?: boolean;
+	readonly captureFailed?: boolean;
+	readonly transcriptCaptureJobId?: string;
+}
+
+async function captureHookEvidence(
+	hook: string,
+	req: PreCompactionRequest | CheckpointExtractRequest,
+	workspaces: readonly string[],
+	upload: HookUploadEndState | undefined,
+): Promise<HookTranscriptCapture> {
+	if (!upload) return {};
+	if (upload.boundary !== "turn") throw new HookUploadMissing();
+	try {
+		const result =
+			upload.kind === "receipt"
+				? hookUploadResult(upload)
+				: await handleSessionEnd(
+						{
+							harness: req.harness,
+							agentId: req.agentId,
+							sessionKey: req.sessionKey,
+							cwd: req.project,
+							author: req.author,
+						},
+						workspaces,
+						upload,
+					);
+		if (result?.captureFailed) return { queued: false, captureFailed: true };
+		if (!result?.queued || !result.transcriptCaptureJobId)
+			throw new Error("Transcript upload capture was not admitted");
+		return { transcriptCaptureJobId: result.transcriptCaptureJobId };
+	} catch (error) {
+		logger.warn("hooks", "Hook transcript delivery failed", {
+			route: `/api/hooks/${hook}`,
+			agentId: req.agentId,
+			sessionKey: req.sessionKey,
+			byteSize: upload.kind === "upload" ? upload.upload_size : null,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		throw error;
+	}
+}
+
 export async function handlePreCompaction(
 	req: PreCompactionRequest,
 	readScope: ReadScope,
+	workspaces: readonly string[],
+	upload?: HookUploadEndState,
 ): Promise<PreCompactionResponse> {
 	const scope = requireReadScope(readScope);
 	requireWriteAuthor(req.author);
+	const capture = await captureHookEvidence("pre-compaction", req, workspaces, upload);
+	if (capture.captureFailed) return { summaryPrompt: "", guidelines: "", ...capture };
 	const config = loadHooksConfig().preCompaction || {};
 
 	logger.info("hooks", "Pre-compaction hook", {
@@ -1424,6 +1476,7 @@ ${guidelines}
 	return {
 		summaryPrompt,
 		guidelines,
+		...capture,
 	};
 }
 
@@ -2421,50 +2474,52 @@ async function deferSessionEndWork(params: {
 export async function handleCheckpointExtract(
 	req: CheckpointExtractRequest,
 	workspaces: readonly string[],
+	upload?: HookUploadEndState,
 ): Promise<CheckpointExtractResponse> {
 	requireWriteAuthor(req.author);
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey: req.sessionKey });
 	await ensureAgentRegistered(agentId);
+	const capture = await captureHookEvidence("session-checkpoint-extract", req, workspaces, upload);
+	if (capture.captureFailed) return { skipped: true, ...capture };
 	const memoryCfg = loadMemoryConfig(getAgentsDir());
 	if (!memoryCfg.pipelineV2.enabled && !memoryCfg.pipelineV2.shadowMode) {
 		logger.info("hooks", "Checkpoint extract skipped — pipeline disabled");
-		return { skipped: true };
+		return { skipped: true, ...capture };
 	}
-	let transcript = "";
-	let rawTranscript = req.transcript;
-	let fromStore = false;
-	if (req.transcript) {
-		transcript = normalizeSessionTranscript(req.harness, req.transcript);
-	} else if (req.transcriptPath) {
-		try {
-			rawTranscript = (
-				await readClientTranscriptFile(req.transcriptPath, {
-					agentsDir: workspaces,
-					maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
-				})
-			).content;
-			transcript = normalizeSessionTranscript(req.harness, rawTranscript);
-		} catch (err) {
-			logger.warn("hooks", "Could not read checkpoint transcript", {
-				path: req.transcriptPath,
-				error: err instanceof Error ? err.message : String(err),
-			});
+	if (!upload) {
+		let transcript = "";
+		let rawTranscript = req.transcript;
+		let fromStore = false;
+		if (req.transcript) {
+			transcript = normalizeSessionTranscript(req.harness, req.transcript);
+		} else if (req.transcriptPath) {
+			try {
+				rawTranscript = (
+					await readClientTranscriptFile(req.transcriptPath, {
+						agentsDir: workspaces,
+						maxBytes: CLIENT_TRANSCRIPT_MAX_BYTES,
+					})
+				).content;
+				transcript = normalizeSessionTranscript(req.harness, rawTranscript);
+			} catch (err) {
+				logger.warn("hooks", "Could not read checkpoint transcript", {
+					path: req.transcriptPath,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
 		}
-	}
-	if (!transcript) {
-		transcript = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content ?? "";
-		fromStore = true;
-	}
+		if (!transcript) {
+			transcript = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content ?? "";
+			fromStore = true;
+		}
 
-	if (!transcript) {
-		logger.info("hooks", "Checkpoint extract skipped — no transcript available", {
-			sessionKey: req.sessionKey,
-		});
-		return { skipped: true };
-	}
-	if (!fromStore) {
-		const prev = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content;
-		if (!prev || transcript.length >= prev.length) {
+		if (!transcript) {
+			logger.info("hooks", "Checkpoint extract skipped — no transcript available", {
+				sessionKey: req.sessionKey,
+			});
+			return { skipped: true, ...capture };
+		}
+		if (!fromStore) {
 			try {
 				await upsertSessionTranscriptAsync(
 					req.sessionKey,
@@ -2474,7 +2529,7 @@ export async function handleCheckpointExtract(
 					agentId,
 					new Date().toISOString(),
 					getDbAccessor(),
-					{ rawTranscript },
+					{ rawTranscript, preserveLongerContent: true },
 				);
 			} catch (e) {
 				logger.warn("hooks", "Checkpoint transcript upsert failed (non-fatal)", {
@@ -2483,6 +2538,7 @@ export async function handleCheckpointExtract(
 			}
 		}
 	}
+
 	try {
 		const snap = consumeState(req.sessionKey);
 		if (snap && snap.totalPromptCount > 0) {
@@ -2520,7 +2576,7 @@ export async function handleCheckpointExtract(
 		initContinuity(req.sessionKey, req.harness, req.project);
 	} catch {}
 
-	return { skipped: true };
+	return { skipped: true, ...capture };
 }
 
 export function normalizeSessionTranscript(harness: string, raw: string): string {

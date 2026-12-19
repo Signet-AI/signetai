@@ -77,7 +77,7 @@ async function handleSessionStart(req: Parameters<typeof scopedHandleSessionStar
 	return await scopedHandleSessionStart(req, await internalHookReadScope(resolveAgentId(req)));
 }
 async function handlePreCompaction(req: Parameters<typeof scopedHandlePreCompaction>[0]) {
-	return await scopedHandlePreCompaction(req, await internalHookReadScope(resolveAgentId(req)));
+	return await scopedHandlePreCompaction(req, await internalHookReadScope(resolveAgentId(req)), []);
 }
 async function handleUserPromptSubmit(
 	req: PromptSubmitArgs[0],

@@ -284,7 +284,7 @@ async function discardHookUpload(row: HookUploadRow, checksumFailure: boolean): 
 			...(checksumFailure
 				? [
 						{
-							sql: `INSERT INTO hook_transcript_receipts (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,result_json) SELECT id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_offset,json_object('memoriesSaved',0,'queued',json('false'),'captureFailed',json('true'),'reason','upload_checksum_mismatch') FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'purging'`,
+							sql: `INSERT INTO hook_transcript_receipts (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,boundary,result_json) SELECT id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_offset,boundary,json_object('memoriesSaved',0,'queued',json('false'),'captureFailed',json('true'),'reason','upload_checksum_mismatch') FROM hook_transcript_uploads WHERE ${filter.sql} AND storage_state = 'purging'`,
 							params: filter.params,
 							result: "run" as const,
 						},
@@ -665,6 +665,7 @@ export type HookUploadEndState =
 	| (HookUploadRow & { readonly kind: "upload" })
 	| {
 			readonly kind: "receipt";
+			readonly boundary: "turn" | "final";
 			readonly id: string;
 			readonly agent_id: string;
 			readonly harness: string;
@@ -679,7 +680,7 @@ export async function getHookUploadForSessionEnd(principal: Principal, id: strin
  COALESCE(r.id,u.id) AS id,COALESCE(r.agent_id,u.agent_id) AS agent_id,COALESCE(r.principal_id,u.principal_id) AS principal_id,
  COALESCE(r.credential_kind,u.credential_kind) AS credential_kind,COALESCE(r.credential_id,u.credential_id) AS credential_id,
  COALESCE(r.harness,u.harness) AS harness,COALESCE(r.session_key,u.session_key) AS session_key,COALESCE(r.sha256,u.sha256) AS sha256,
- COALESCE(r.result_json,u.result_json) AS result_json,u.upload_generation,u.upload_offset,u.upload_size,u.upload_digest,u.storage_state,u.content_hash,u.updated_at,u.boundary,u.base_offset,u.base_sha256,u.snapshot_generation,u.snapshot_size,u.snapshot_sha256,
+ COALESCE(r.result_json,u.result_json) AS result_json,u.upload_generation,u.upload_offset,u.upload_size,u.upload_digest,u.storage_state,u.content_hash,u.updated_at,COALESCE(r.boundary,u.boundary) AS boundary,u.base_offset,u.base_sha256,u.snapshot_generation,u.snapshot_size,u.snapshot_sha256,
  CASE WHEN r.id IS NOT NULL THEN r.consumed_at <= datetime('now','-7 days') ELSE (u.updated_at <= datetime('now','-24 hours') OR (u.storage_state = 'uploading' AND u.updated_at <= datetime('now','-${UNSEALED_IDLE_SECONDS} seconds'))) END AS expired
  FROM (SELECT ? AS id) target LEFT JOIN hook_transcript_receipts r ON r.id = target.id LEFT JOIN hook_transcript_uploads u ON u.id = target.id
  WHERE (r.id IS NOT NULL OR u.id IS NOT NULL) AND COALESCE(r.principal_id,u.principal_id) = ? AND COALESCE(r.credential_kind,u.credential_kind) = ? AND COALESCE(r.credential_id,u.credential_id) = ?`,

@@ -1818,6 +1818,7 @@ class SignetMemoryProvider(MemoryProvider):
 
         session_key = self._session_key
         project = self._project
+        agent_id = self._agent_id
 
         def _run():
             try:
@@ -1833,7 +1834,11 @@ class SignetMemoryProvider(MemoryProvider):
                         result.get("jobId", ""),
                     )
             except Exception as e:
-                logger.debug("Signet checkpoint failed: %s", e)
+                logger.warning(
+                    "Signet checkpoint delivery failed route=%s agent=%s session=%s bytes=%s: %s",
+                    "/api/hooks/session-checkpoint-extract", agent_id, session_key,
+                    len(transcript.encode("utf-8")), e,
+                )
 
         t = threading.Thread(target=_run, daemon=True, name="signet-checkpoint")
         t.start()

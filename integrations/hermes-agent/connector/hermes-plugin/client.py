@@ -404,7 +404,7 @@ class SignetClient:
         Extracts only the delta since last extraction. Does not
         release the session claim.
         """
-        return self._post(
+        result = self._post(
             "/api/hooks/session-checkpoint-extract",
             {
                 "harness": self._harness,
@@ -415,6 +415,13 @@ class SignetClient:
             },
             timeout=_LONG_TIMEOUT_SECS,
         )
+
+        if result is None:
+            logger.warning(
+                "Signet hook transcript delivery failed route=%s agent=%s session=%s bytes=%s",
+                "/api/hooks/session-checkpoint-extract", self._agent_id, session_key, len(transcript.encode("utf-8")),
+            )
+        return result
 
     def remember(
         self,

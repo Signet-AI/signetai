@@ -156,7 +156,7 @@ const cases: readonly ProbeCase[] = [
 	{
 		name: "handlePreCompaction",
 		omitted: "void handlePreCompaction(preCompaction);",
-		provided: "void handlePreCompaction(preCompaction, scope);",
+		provided: "void handlePreCompaction(preCompaction, scope, []);",
 	},
 	{
 		name: "handleUserPromptSubmit",
