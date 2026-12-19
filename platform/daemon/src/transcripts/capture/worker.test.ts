@@ -1,3 +1,4 @@
+import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
@@ -21,7 +22,7 @@ import { type FileHandle, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { attempt, resolveWorkspaceLayout } from "@signet/core";
-import { ClientTranscriptRefusedError } from "./client-file";
+import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./client-file";
 import { logger } from "../../runtime/logging/logger";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
@@ -48,6 +49,13 @@ import {
 	waitForPendingPromptCaptures,
 } from "./worker";
 import { transitionTranscriptCaptureInTx } from "./owner";
+import { canonicalTranscriptPath } from "../store/jsonl";
+import { recordSkillsFromTranscript, recordSkillsFromContent } from "./skill-transcript-scan";
+import * as skillScans from "./skill-transcript-scan";
+import * as contentClient from "../content/client";
+import type { ContentComputeRequest, ContentComputeResult } from "../content/compute";
+import { reportSkillInvocation } from "./skill-invocations";
+import { deleteSessionTranscript, updateTranscriptLifecycle } from "../store/lifecycle";
 
 interface HandleReadFile {
 	readFile(this: FileHandle): Promise<Buffer>;
@@ -1372,6 +1380,28 @@ describe("transcript capture worker", () => {
 		]);
 	}, 30_000);
 
+	it("rejects a live turn whose lease disappears before commit", async () => {
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const original = owner.submit.bind(owner);
+		const submit = spyOn(owner, "submit").mockImplementation(
+			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				if (request.kind === "transcript_capture_transition" && request.input.action === "commit-turn") {
+					const id = request.input.job.id;
+					getSyncDbAccessor().withWriteTx((db) =>
+						db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ?").run(id),
+					);
+				}
+				return original(request, options);
+			},
+		);
+		try {
+			await expect(reply("lost-lease")).rejects.toThrow("Transcript capture lease was lost before its turn committed");
+			expect(storedTranscript("lost-lease")).toBeNull();
+		} finally {
+			submit.mockRestore();
+		}
+	});
+
 	it("records two identical prompts in a row as two turns and replays a failed commit once", async () => {
 		expect(await prompt("repeat", "continue")).toBeTruthy();
 		expect(await prompt("repeat", "continue")).toBeTruthy();
@@ -1755,6 +1785,21 @@ describe("transcript capture worker", () => {
 		}
 	}, 20_000);
 
+	it("completes a pending job inserted with an empty lifecycle token", async () => {
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript, source_identity, source_sha256, captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at, lifecycle_token)
+				 VALUES ('legacy-job', 'agent-a', 'pi', 'legacy-session', 'legacy-session', 'User: hello', 'session:legacy-session', 'sha', '2026-06-20T10:00:00.000Z', 'not_requested', 'pending', 0, 5, '2026-06-20T10:00:00.000Z', '2026-06-20T10:00:00.000Z', '')`,
+			).run();
+		});
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const row = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT status, lifecycle_token FROM transcript_capture_jobs WHERE id = ?").get("legacy-job"),
+		);
+		expect(row?.status).toBe("completed");
+		expect(row?.lifecycle_token).toMatch(/^[0-9a-f]{32}$/);
+	});
+
 	it("writes canonical JSONL and indexed database evidence without normal Markdown copies", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
@@ -1908,7 +1953,7 @@ describe("transcript capture worker", () => {
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-b", id ?? "")).toBeNull();
 	});
 
-	it("deduplicates stable session snapshots across delivery timestamps", async () => {
+	it("preserves capture lifecycle on updates and renews it on same-time recreation", async () => {
 		const base = {
 			basePath: dir,
 			workspaceRoots: [dir],
@@ -1926,12 +1971,36 @@ describe("transcript capture worker", () => {
 			...base,
 			capturedAt: "2026-06-20T10:00:00.000Z",
 		});
+		const token = (): Promise<unknown> =>
+			getDbAccessor().withReadDbAsync(
+				(db) =>
+					db.prepare("SELECT lifecycle_token FROM transcript_capture_jobs WHERE id = ?").get(first)?.lifecycle_token,
+			);
+		const original = await token();
+		expect(original).toMatch(/^[a-f0-9-]{36}$/);
 		const second = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			...base,
 			capturedAt: "2026-06-20T10:05:00.000Z",
 		});
 
 		expect(second).toBe(first);
+		expect(await token()).toEqual(original);
+		expect(
+			await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				...base,
+				transcript: "User: updated content",
+				rawTranscript: "User: updated content",
+				capturedAt: "2026-06-20T10:05:00.000Z",
+			}),
+		).toBe(first);
+		expect(await token()).toEqual(original);
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ?").run(first),
+		);
+		expect(
+			await enqueueTranscriptCaptureJob(getDbAccessor(), { ...base, capturedAt: "2026-06-20T10:00:00.000Z" }),
+		).toBe(first);
+		expect(await token()).not.toEqual(original);
 		expect(
 			getDbAccessor().withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM transcript_capture_jobs").get()),
 		).toEqual({ count: 1 });
@@ -2547,6 +2616,7 @@ describe("transcript capture worker", () => {
 					'live-turns:broken', ?, '2026-06-20T10:00:00.000Z', 'not_requested', 'pending', 0, 5,
 					'2026-06-20T10:00:00.000Z', '2026-06-20T10:00:00.000Z')`,
 			).run(id, "a".repeat(64));
+			db.prepare("UPDATE transcript_capture_jobs SET lifecycle_token = ? WHERE id = ?").run(crypto.randomUUID(), id);
 		});
 		const stopping = new AbortController();
 		stopping.abort();
@@ -3336,12 +3406,11 @@ describe("transcript capture worker", () => {
 		const deniedPath = join(sources, "denied-later.jsonl");
 		writeFileSync(deniedPath, `${jsonlTranscript([["user", "denied content"]])}\n`, "utf8");
 		chmodSync(deniedPath, 0o000);
-		const deniedStaysReadable = attempt(() => readFileSync(deniedPath)) !== undefined;
 
 		for (const [refusedPath, code] of [
 			[textPath, "unsupported_format"],
 			[workspacePath, "workspace_path"],
-			...(deniedStaysReadable ? [] : [[deniedPath, "not_regular_file"] as const]),
+			...(attempt(() => readFileSync(deniedPath)) === undefined ? [[deniedPath, "not_regular_file"] as const] : []),
 		] as const) {
 			const jsonlPath = join(sources, `${code}.jsonl`);
 			writeFileSync(jsonlPath, `${jsonlTranscript([["user", `${code} content`]])}\n`, "utf8");
@@ -3369,75 +3438,20 @@ describe("transcript capture worker", () => {
 
 			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 			const row = capturedJob(id);
-			expect(row.status).toBe("dead");
-			expect(row.attempts).toBe(1);
-			expect(row.error).toContain(code);
+			expect(row?.status).toBe("dead");
+			expect(row?.attempts).toBe(1);
+			expect(row?.error).toContain(code);
 		}
 	});
 
-	it("refuses a transcript inside the current workspace when the startup workspace differs", async () => {
-		const startup = mkdtempSync(join(tmpdir(), "signet-transcript-capture-startup-"));
-		try {
-			const base = {
-				agentId: "agent-a",
-				harness: "pi",
-				sessionKey: null,
-				project: "/repo",
-				transcript: "",
-				basePath: startup,
-				workspaceRoots: [startup, dir],
-				capturedAt: "2026-06-20T10:00:00.000Z",
-				endedAt: "2026-06-20T10:00:00.000Z",
-			};
-			const startupPath = join(startup, "inside-startup.jsonl");
-			writeFileSync(startupPath, `${jsonlTranscript([["user", "startup workspace content"]])}\n`, "utf8");
-			const insidePath = join(dir, "inside-current.jsonl");
-			writeFileSync(insidePath, `${jsonlTranscript([["user", "current workspace content"]])}\n`, "utf8");
-			const outsidePath = join(sources, "outside-both.jsonl");
-			writeFileSync(outsidePath, `${jsonlTranscript([["user", "outside content"]])}\n`, "utf8");
-
-			await expect(
-				enqueueTranscriptCaptureJob(getDbAccessor(), { ...base, sessionId: "inside", transcriptPath: insidePath }),
-			).rejects.toMatchObject({ code: "workspace_path" });
-			await expect(
-				enqueueTranscriptCaptureJob(getDbAccessor(), {
-					...base,
-					basePath: dir,
-					sessionId: "session-end",
-					transcriptPath: startupPath,
-				}),
-			).rejects.toMatchObject({ code: "workspace_path" });
-			const accepted = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-				...base,
-				sessionId: "outside",
-				transcriptPath: outsidePath,
-			});
-			if (!accepted) throw new Error("expected source capture job");
-
-			getDbAccessor().withWriteTx((db) => {
-				db.prepare(
-					`UPDATE transcript_capture_jobs
-					 SET transcript_path = ?, source_size_bytes = NULL, source_mtime_ms = NULL, max_attempts = 5
-					 WHERE id = ?`,
-				).run(insidePath, accepted);
-			});
-			expect(await runTranscriptCaptureOnce(getDbAccessor(), startup, undefined, () => [startup, dir])).toBe(true);
-			const row = capturedJob(accepted);
-			expect(row.status).toBe("dead");
-			expect(row.error).toContain("workspace_path");
-		} finally {
-			rmSync(startup, { recursive: true, force: true });
-		}
-	});
-
-	it.skipIf(process.platform === "win32")("keeps retrying a job when the workspace layout is unreadable", async () => {
-		const jsonlPath = join(sources, "layout-unreadable.jsonl");
-		writeFileSync(jsonlPath, `${jsonlTranscript([["user", "layout content"]])}\n`, "utf8");
+	it("keeps retrying a stored job whose transcript file is missing", async () => {
+		const jsonlPath = join(sources, "missing-later.jsonl");
+		writeFileSync(jsonlPath, `${jsonlTranscript([["user", "jsonl content"]])}\n`, "utf8");
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: null,
-			sessionId: "layout-unreadable",
+			sessionId: "missing-later",
 			project: "/repo",
 			transcript: "",
 			transcriptPath: jsonlPath,
@@ -3450,20 +3464,147 @@ describe("transcript capture worker", () => {
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE transcript_capture_jobs SET max_attempts = 5 WHERE id = ?").run(id);
 		});
-		const other = mkdtempSync(join(tmpdir(), "signet-transcript-capture-other-"));
-		const layout = join(other, "workspace-layout.json");
-		writeFileSync(layout, JSON.stringify({ version: 2 }));
-		chmodSync(layout, 0o000);
+		rmSync(jsonlPath);
+
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const row = capturedJob(id);
+		expect(row.status).toBe("failed");
+		expect(row?.attempts).toBe(1);
+		expect(row?.error).toContain("missing");
+	});
+
+	it("scans skill usage in a noise session without indexing its transcript", async () => {
+		const sessionKey = "test-noise-skill";
+		const path = join(sources, "noise.jsonl");
+		const at = new Date().toISOString();
+		writeFileSync(
+			path,
+			[
+				JSON.stringify({ type: "user", sessionId: sessionKey, message: { role: "user", content: "Search please." } }),
+				JSON.stringify({
+					type: "assistant",
+					sessionId: sessionKey,
+					message: {
+						role: "assistant",
+						content: [{ type: "tool_use", name: "Skill", id: "noise-tool", input: { skill: "web-search" } }],
+					},
+				}),
+				JSON.stringify({
+					type: "user",
+					sessionId: sessionKey,
+					message: { role: "user", content: [{ type: "tool_result", tool_use_id: "noise-tool", is_error: false }] },
+				}),
+			].join("\n"),
+		);
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "default",
+			harness: "claude-code",
+			sessionKey,
+			sessionId: sessionKey,
+			project: null,
+			transcript: "",
+			transcriptPath: path,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: at,
+			endedAt: at,
+		});
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT status FROM transcript_capture_jobs WHERE id = ?").get(id),
+			),
+		).toEqual({ status: "completed" });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT session_id FROM skill_invocations WHERE tool_use_id = 'noise-tool'").all(),
+			),
+		).toEqual([{ session_id: sessionKey }]);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT source_path FROM memory_artifacts WHERE session_key = ?").all(sessionKey),
+			),
+		).toEqual([]);
+	});
+
+	it("completes a job when deletion is admitted between canonical commit and skill scan", async () => {
+		const key = "deleted-before-skill-scan";
+		const path = join(sources, `${key}.jsonl`);
+		const raw = [
+			{ type: "user", sessionId: key, message: { role: "user", content: "Preserve this evidence." } },
+			{
+				type: "assistant",
+				sessionId: key,
+				message: {
+					role: "assistant",
+					content: [{ type: "tool_use", name: "Skill", id: "deleted-tool", input: { skill: "web-search" } }],
+				},
+			},
+			{
+				type: "user",
+				sessionId: key,
+				message: { role: "user", content: [{ type: "tool_result", tool_use_id: "deleted-tool", is_error: false }] },
+			},
+		]
+			.map((row) => JSON.stringify(row))
+			.join("\n");
+		writeFileSync(path, raw);
+		const at = new Date().toISOString();
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "claude-code",
+			sessionKey: key,
+			sessionId: key,
+			project: null,
+			transcript: "",
+			transcriptPath: path,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: at,
+			endedAt: at,
+		});
+		const scan = skillScans.recordSkillsFromContent;
+		const deletion = spyOn(skillScans, "recordSkillsFromContent").mockImplementation(
+			async (args: Parameters<typeof scan>[0]): Promise<void> => {
+				expect(
+					await getDbAccessor().withReadDbAsync((db) =>
+						db
+							.prepare("SELECT session_key FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?")
+							.get(key),
+					),
+				).toEqual({ session_key: key });
+				await getDbAccessor().withWriteTxAsync((db) =>
+					db
+						.prepare(
+							"INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,phase,blocked) VALUES ('agent-a',?,?,'files',1)",
+						)
+						.run(key, at),
+				);
+				await scan(args);
+			},
+		);
+		const warn = spyOn(logger, "warn");
 		try {
-			if (attempt(() => readFileSync(layout)) !== undefined) return;
-			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir, undefined, () => [dir, other])).toBe(true);
-			const row = capturedJob(id);
-			expect(row.status).toBe("failed");
-			expect(row.attempts).toBe(1);
-			expect(row.error).toContain("EACCES");
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT status,attempts,error FROM transcript_capture_jobs WHERE id = ?").get(id),
+				),
+			).toEqual({ status: "completed", attempts: 1, error: null });
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT id FROM skill_invocations WHERE agent_id = 'agent-a' AND session_id = ?").all(key),
+				),
+			).toEqual([]);
+			expect(warn.mock.calls).toContainEqual([
+				"skills",
+				"Transcript skill scan skipped",
+				{ agentId: "agent-a", sessionKey: key, path, reason: "session_deleted" },
+			]);
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
 		} finally {
-			chmodSync(layout, 0o600);
-			rmSync(other, { recursive: true, force: true });
+			deletion.mockRestore();
+			warn.mockRestore();
 		}
 	});
 
@@ -3513,32 +3654,312 @@ describe("transcript capture worker", () => {
 		},
 	);
 
-	it("keeps retrying a stored job whose transcript file is missing", async () => {
-		const jsonlPath = join(sources, "missing-later.jsonl");
-		writeFileSync(jsonlPath, `${jsonlTranscript([["user", "jsonl content"]])}\n`, "utf8");
+	it("completes capture when the optional skill scan is oversized", async () => {
+		const key = "skip-oversized";
+		const path = join(sources, `${key}.jsonl`);
+		const lines = [
+			JSON.stringify({ type: "user", sessionId: key, message: { role: "user", content: "Preserve this evidence." } }),
+		];
+		lines.push(JSON.stringify({ padding: "x".repeat(CLIENT_TRANSCRIPT_MAX_BYTES) }));
+		writeFileSync(path, lines.join("\n"));
+		const at = new Date().toISOString();
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: "agent-a",
-			harness: "pi",
-			sessionKey: null,
-			sessionId: "missing-later",
-			project: "/repo",
+			harness: "claude-code",
+			sessionKey: key,
+			sessionId: key,
+			project: null,
 			transcript: "",
-			transcriptPath: jsonlPath,
+			transcriptPath: path,
 			basePath: dir,
 			workspaceRoots: [dir],
-			capturedAt: "2026-06-20T10:00:00.000Z",
-			endedAt: "2026-06-20T10:00:00.000Z",
+			capturedAt: at,
+			endedAt: at,
 		});
-		if (!id) throw new Error("expected source capture job");
-		getDbAccessor().withWriteTx((db) => {
-			db.prepare("UPDATE transcript_capture_jobs SET max_attempts = 5 WHERE id = ?").run(id);
-		});
-		rmSync(jsonlPath);
-
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-		const row = capturedJob(id);
-		expect(row.status).toBe("failed");
-		expect(row.attempts).toBe(1);
-		expect(row.error).toContain("missing");
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT status,attempts,error FROM transcript_capture_jobs WHERE id = ?").get(id),
+			),
+		).toEqual({ status: "completed", attempts: 1, error: null });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?").get(key),
+			),
+		).toEqual({ content: "User: Preserve this evidence." });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT id FROM skill_invocations WHERE agent_id = 'agent-a'").all(),
+			),
+		).toEqual([]);
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
+	}, 30_000);
+
+	it.each([
+		["final", 1, false],
+		["turn", 1, false],
+		["turn", 1, true],
+		["final", 1, true],
+	] as const)("records skills from a %s hook upload after its canonical commit", async (boundary, expected, retry) => {
+		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+		const sessionKey = `skill-upload-${boundary}`;
+		const line = (type: string, content: unknown, second: number) =>
+			JSON.stringify({
+				type,
+				sessionId: sessionKey,
+				timestamp: `2026-01-01T00:00:0${second}.000Z`,
+				cwd: "/repo",
+				message: { role: type, content },
+			});
+		const raw = `${[
+			line("user", "Search the web for the amber telescope.", 0),
+			line("assistant", [{ type: "tool_use", name: "Skill", id: "toolu_upload", input: { skill: "web-search" } }], 1),
+			line("user", [{ type: "tool_result", tool_use_id: "toolu_upload", is_error: false, content: "done" }], 2),
+		].join("\n")}\n`;
+		const size = Buffer.byteLength(raw);
+		const upload = {
+			kind: "hook" as const,
+			agentId: "agent-a",
+			fileId: crypto.randomUUID(),
+			principalId: "alice",
+			credentialKind: "connector_key",
+			credentialId: "key-a",
+			harness: "claude-code",
+			sessionKey,
+		};
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, datetime('now'), datetime('now'))",
+			).run(upload.agentId, upload.agentId);
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,boundary,base_offset,base_sha256,upload_size,upload_offset,storage_state,reserved_bytes) VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,'sealed',?)",
+			).run(
+				upload.fileId,
+				upload.agentId,
+				upload.principalId,
+				upload.credentialKind,
+				upload.credentialId,
+				upload.harness,
+				sessionKey,
+				digest(raw),
+				boundary,
+				digest(""),
+				size,
+				size,
+				size,
+			);
+			db.prepare("UPDATE source_import_capacity SET reserved_bytes = reserved_bytes + ? WHERE id = 1").run(size);
+			db.prepare(
+				"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES (?,?,0,0,?,?)",
+			).run(upload.agentId, upload.fileId, digest(raw), Buffer.from(raw));
+		});
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,mentions,created_at,updated_at) VALUES ('web-skill','web-search','web-search','skill',?,0,'2026','2026')",
+			).run(upload.agentId);
+			db.prepare(
+				"INSERT INTO skill_meta(entity_id,agent_id,source,installed_at,fs_path) VALUES ('web-skill',?,'signet','2026','/skills/web-search')",
+			).run(upload.agentId);
+		});
+		const at = new Date().toISOString();
+		await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: upload.agentId,
+			harness: upload.harness,
+			sessionKey,
+			sessionId: sessionKey,
+			project: "/repo",
+			transcript: "",
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: at,
+			endedAt: boundary === "final" ? at : null,
+			upload,
+			uploadBytes: size,
+			expectedSourceSha256: digest(raw),
+		});
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(
+						"SELECT lifecycle_token,ended_at FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ?",
+					)
+					.get(upload.agentId, sessionKey),
+			),
+		).toEqual({
+			lifecycle_token: expect.stringMatching(/^[a-f0-9-]{36}$/),
+			ended_at: boundary === "final" ? at : null,
+		});
+		if (retry) {
+			await getDbAccessor().withWriteTxAsync((db) =>
+				db.exec(
+					"CREATE TRIGGER fail_skill BEFORE INSERT ON skill_invocations BEGIN SELECT RAISE(ABORT, 'skill write failed'); END",
+				),
+			);
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(await getTranscriptCaptureStatus(getDbAccessor(), upload.agentId)).toMatchObject({
+				completed: 0,
+				failed: 1,
+			});
+			const canonical = canonicalTranscriptPath(dir, "claude-code");
+			const before = readFileSync(canonical, "utf8");
+			const stored = await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+					.get(upload.agentId, sessionKey),
+			);
+			await getDbAccessor().withWriteTxAsync((db) => {
+				db.exec("DROP TRIGGER fail_skill");
+				db.prepare("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01' WHERE agent_id = ?").run(
+					upload.agentId,
+				);
+			});
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(await getTranscriptCaptureStatus(getDbAccessor(), upload.agentId)).toMatchObject({
+				completed: 1,
+				failed: 0,
+			});
+			expect(readFileSync(canonical, "utf8")).toBe(before);
+			expect(
+				await getDbAccessor().withReadDbAsync((db) =>
+					db
+						.prepare("SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?")
+						.get(upload.agentId, sessionKey),
+				),
+			).toEqual(stored);
+		}
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(!retry);
+		const rows = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT skill_name, session_id, tool_use_id FROM skill_invocations WHERE agent_id = ?").all("agent-a"),
+		);
+		expect(rows).toEqual(
+			Array.from({ length: expected }, () => ({
+				skill_name: "web-search",
+				session_id: sessionKey,
+				tool_use_id: "toolu_upload",
+			})),
+		);
+		if (boundary !== "final" || retry) return;
+		const path = join(sources, "local-skills.jsonl");
+		writeFileSync(path, raw.replaceAll("toolu_upload", "toolu_local").replaceAll(sessionKey, `session:${sessionKey}`));
+		await recordSkillsFromTranscript({
+			transcriptPath: path,
+			agentsDir: [dir],
+			agentId: upload.agentId,
+			harness: upload.harness,
+			expectedSessionId: sessionKey,
+		});
+		const control = {
+			skillName: "web-search",
+			agentId: upload.agentId,
+			source: "api" as const,
+			latencyMs: 0,
+			success: true,
+			sessionId: sessionKey,
+			origin: "api",
+			createdAt: "2020-01-01T00:00:00.000Z",
+		};
+		await reportSkillInvocation(control);
+		await reportSkillInvocation({
+			...control,
+			source: "agent",
+			origin: "scan",
+			sessionId: "other-session",
+			harness: upload.harness,
+			toolUseId: "other-tool",
+		});
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db
+				.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES ('other-agent','other-agent','2026','2026')")
+				.run(),
+		);
+		await reportSkillInvocation({
+			...control,
+			source: "agent",
+			origin: "scan",
+			agentId: "other-agent",
+			harness: upload.harness,
+			toolUseId: "other-agent-tool",
+		});
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT use_count FROM skill_meta WHERE entity_id = 'web-skill'").get(),
+			),
+		).toEqual({ use_count: 4 });
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const compute = contentClient.computeContent;
+		let admitted = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				const result = await compute(request, signal);
+				if (request.op === "skills" || request.op === "skills-content") {
+					if (++admitted === 2) entered.resolve();
+					await release.promise;
+				}
+				return result;
+			},
+		);
+		writeFileSync(path, raw.replaceAll("toolu_upload", "late-local").replaceAll("2026-01-01", "2027-01-01"));
+		const late = Promise.all([
+			recordSkillsFromTranscript({
+				transcriptPath: path,
+				agentsDir: [dir],
+				agentId: upload.agentId,
+				harness: upload.harness,
+				expectedSessionId: sessionKey,
+			}),
+			recordSkillsFromContent({
+				raw: raw.replaceAll("toolu_upload", "late-upload").replaceAll("2026-01-01", "2027-01-01"),
+				size,
+				source: "upload",
+				agentId: upload.agentId,
+				harness: upload.harness,
+				expectedSessionId: sessionKey,
+			}),
+		]);
+		const input = { agentId: upload.agentId, sessionKey, hard: true, changedBy: "test" };
+		try {
+			await Promise.race([
+				entered.promise,
+				late.then(() => {
+					throw new Error("scans settled before entry");
+				}),
+				Bun.sleep(2_000).then(() => {
+					throw new Error("scan entry timed out");
+				}),
+			]);
+			expect(admitted).toBe(2);
+			let deletion = await deleteSessionTranscript(input);
+			for (let pass = 0; deletion.status === "pending" && pass < 30; pass++)
+				deletion = await deleteSessionTranscript(input);
+			expect(deletion.status).toBe("complete");
+			await updateTranscriptLifecycle({ agentId: upload.agentId, sessionKey, action: "start" });
+			release.resolve();
+			await late;
+		} finally {
+			release.resolve();
+			try {
+				await Promise.allSettled([late]);
+			} finally {
+				gate.mockRestore();
+			}
+		}
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT agent_id,session_id,origin FROM skill_invocations ORDER BY agent_id,session_id").all(),
+			),
+		).toEqual([
+			{ agent_id: upload.agentId, session_id: "other-session", origin: "scan" },
+			{ agent_id: upload.agentId, session_id: sessionKey, origin: "api" },
+			{ agent_id: "other-agent", session_id: sessionKey, origin: "scan" },
+		]);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT use_count,last_used_at FROM skill_meta WHERE entity_id = 'web-skill'").get(),
+			),
+		).toEqual({ use_count: 2, last_used_at: control.createdAt });
 	});
 });

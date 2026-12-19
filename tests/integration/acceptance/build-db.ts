@@ -1,5 +1,6 @@
 import { createMigrationDb } from "../../../platform/core/binding/test/migrations/fixture.ts";
 
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { runMigrations } from "../../../platform/core/binding/test/migrations/fixture.ts";
@@ -200,8 +201,8 @@ export function buildProductionDb(dbPath: string, options: ProductionDbOptions =
 				id, agent_id, harness, session_key, session_id, project,
 				transcript, raw_transcript, transcript_path, captured_at, ended_at,
 				summary_status, status, attempts, max_attempts,
-				created_at, updated_at, completed_at, error
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				created_at, updated_at, completed_at, error, lifecycle_token
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`);
 		const harnesses = ["codex", "claude-code", "hermes-agent", "opencode"] as const;
 		for (let base = 0; base < transcriptJobs; base += batchSize) {
@@ -241,6 +242,7 @@ export function buildProductionDb(dbPath: string, options: ProductionDbOptions =
 					capturedAt,
 					terminal ? capturedAt : null,
 					status === "failed" ? "simulated capture failure for harness shaping" : null,
+					randomUUID(),
 				);
 			}
 			db.exec("COMMIT");

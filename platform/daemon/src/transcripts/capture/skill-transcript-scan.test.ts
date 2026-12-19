@@ -9,7 +9,9 @@ import { join } from "node:path";
 import { closeDbAccessor } from "../../db/owner/accessor";
 import { logger } from "../../runtime/logging/logger.js";
 import { CLIENT_TRANSCRIPT_MAX_BYTES } from "./client-file";
-import { recordSkillsFromTranscript } from "./skill-transcript-scan";
+import { recordSkillsFromTranscript, scheduleTranscriptSkillScan } from "./skill-transcript-scan";
+import * as contentClient from "../content/client";
+import type { ContentComputeRequest, ContentComputeResult } from "../content/compute";
 const FIXTURE_JSONL = [
 	JSON.stringify({
 		sessionId: "sess-scan-1",
@@ -73,12 +75,320 @@ describe("recordSkillsFromTranscript", () => {
 		rmSync(agentsDir, { recursive: true, force: true });
 	});
 
+	it("coalesces background requests into one running scan and one refresh", async () => {
+		const first = Promise.withResolvers<void>();
+		const second = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		let active = 0;
+		let peak = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op !== "skills") return compute(request, signal);
+				calls++;
+				active++;
+				peak = Math.max(peak, active);
+				first.resolve();
+				await release.promise;
+				try {
+					return await compute(request, signal);
+				} finally {
+					active--;
+					if (calls >= 2) second.resolve();
+				}
+			},
+		);
+		const args = {
+			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
+			harness: "claude-code",
+			agentId: "default",
+			expectedSessionId: "sess-scan-1",
+		};
+		try {
+			scheduleTranscriptSkillScan(args);
+			await first.promise;
+			for (let i = 0; i < 40; i++) scheduleTranscriptSkillScan(args);
+			await Bun.sleep(100);
+			expect(calls).toBe(1);
+			release.resolve();
+			await second.promise;
+			await Bun.sleep(100);
+			expect(peak).toBe(1);
+			expect(calls).toBe(2);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
+		} finally {
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+		}
+	});
+
+	it("keeps sessionless background scans of different transcripts apart", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const compute = contentClient.computeContent;
+		const paths: string[] = [];
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op !== "skills") return compute(request, signal);
+				paths.push(request.path);
+				entered.resolve();
+				await release.promise;
+				return compute(request, signal);
+			},
+		);
+		const others = [1, 2].map((n) => {
+			const path = join(tmpdir(), `transcript-fixture-${crypto.randomUUID()}-${n}.jsonl`);
+			writeFileSync(path, FIXTURE_JSONL);
+			return path;
+		});
+		const scan = (transcriptPath: string): void =>
+			scheduleTranscriptSkillScan({
+				transcriptPath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+			});
+		try {
+			scan(fixturePath);
+			await entered.promise;
+			for (const path of others) scan(path);
+			release.resolve();
+			for (let i = 0; i < 50 && paths.length < 3; i++) await Bun.sleep(20);
+			expect([...paths].sort()).toEqual([fixturePath, ...others].sort());
+		} finally {
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+			for (const path of others) rmSync(path, { force: true });
+		}
+	});
+
+	it("bounds distinct background keys and warns on rejected refreshes", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const stop = new AbortController();
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op === "skills") {
+					calls++;
+					entered.resolve();
+					await release.promise;
+					signal?.throwIfAborted();
+				}
+				return compute(request, signal);
+			},
+		);
+		const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
+		const args = {
+			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
+			harness: "claude-code",
+			agentId: "default",
+			signal: stop.signal,
+		};
+		try {
+			for (let i = 0; i < 80; i++) scheduleTranscriptSkillScan({ ...args, expectedSessionId: `burst-${i}` });
+			await entered.promise;
+			await Bun.sleep(100);
+			expect(calls).toBe(1);
+			expect(warn.mock.calls.filter((call) => call[1] === "Background transcript skill scan rejected")).toHaveLength(
+				48,
+			);
+			scheduleTranscriptSkillScan({ ...args, expectedSessionId: "burst-0" });
+			expect(warn.mock.calls.filter((call) => call[1] === "Background transcript skill scan rejected")).toHaveLength(
+				48,
+			);
+			stop.abort();
+			release.resolve();
+			await Bun.sleep(300);
+			scheduleTranscriptSkillScan({ ...args, signal: undefined, expectedSessionId: "sess-scan-1" });
+			await Bun.sleep(500);
+			expect(calls).toBe(2);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
+		} finally {
+			stop.abort();
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+			warn.mockRestore();
+		}
+	});
+
+	it("fences a pending refresh at scheduling before deletion and reopening", async () => {
+		writeFileSync(fixturePath, FIXTURE_JSONL.replaceAll(/"timestamp":"[^"]+",/g, ""));
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op === "skills") {
+					calls++;
+					entered.resolve();
+					await release.promise;
+				}
+				return compute(request, signal);
+			},
+		);
+		const args = {
+			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
+			harness: "claude-code",
+			agentId: "default",
+			expectedSessionId: "sess-scan-1",
+		};
+		try {
+			scheduleTranscriptSkillScan(args);
+			await entered.promise;
+			scheduleTranscriptSkillScan(args);
+			await Bun.sleep(10);
+			const at = new Date().toISOString();
+			db.prepare(
+				"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark,blocked,ended,opened_at,phase) VALUES ('default','sess-scan-1',2,?,0,0,?,'complete')",
+			).run(at, at);
+			release.resolve();
+			await Bun.sleep(500);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+			expect(calls).toBe(1);
+			await Bun.sleep(5);
+			scheduleTranscriptSkillScan(args);
+			await Bun.sleep(500);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
+		} finally {
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+		}
+	});
+
+	it("aborts a background scan and its pending refresh on shutdown", async () => {
+		const entered = Promise.withResolvers<void>();
+		const cancelled = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const shutdown = new AbortController();
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op !== "skills") return compute(request, signal);
+				calls++;
+				entered.resolve();
+				signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+				await Promise.race([cancelled.promise, release.promise]);
+				signal?.throwIfAborted();
+				return compute(request, signal);
+			},
+		);
+		const args = {
+			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
+			harness: "claude-code",
+			agentId: "default",
+			expectedSessionId: "sess-scan-1",
+			signal: shutdown.signal,
+		};
+		try {
+			scheduleTranscriptSkillScan(args);
+			await entered.promise;
+			scheduleTranscriptSkillScan(args);
+			shutdown.abort(new Error("daemon shutdown"));
+			expect(await Promise.race([cancelled.promise.then(() => true), Bun.sleep(250).then(() => false)])).toBe(true);
+			await Bun.sleep(100);
+			expect(calls).toBe(1);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+			scheduleTranscriptSkillScan(args);
+			await Bun.sleep(100);
+			expect(calls).toBe(1);
+		} finally {
+			release.resolve();
+			await Bun.sleep(300);
+			gate.mockRestore();
+		}
+	});
+
+	it.each([undefined, "prefixed", "mixed"])(
+		"does not restore undated %s records after deletion and reopen during parsing",
+		async (form) => {
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const compute = contentClient.computeContent;
+			const gate = spyOn(contentClient, "computeContent").mockImplementation(
+				async <Request extends ContentComputeRequest>(
+					request: Request,
+					signal?: AbortSignal,
+				): Promise<ContentComputeResult<Request>> => {
+					if (request.op === "skills") {
+						entered.resolve();
+						await release.promise;
+					}
+					return compute(request, signal);
+				},
+			);
+			const raw = FIXTURE_JSONL.replaceAll(/"timestamp":"[^"]+",/g, "");
+			writeFileSync(fixturePath, form === "prefixed" ? raw.replaceAll("sess-scan-1", "session:sess-scan-1") : raw);
+			const scan = recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: form ? "session:sess-scan-1" : undefined,
+			});
+			try {
+				await Promise.race([
+					entered.promise,
+					scan.then(() => {
+						throw new Error("scan settled before entry");
+					}),
+					Bun.sleep(2_000).then(() => {
+						throw new Error("scan entry timed out");
+					}),
+				]);
+				await Bun.sleep(5);
+				const at = new Date().toISOString();
+				db.prepare(
+					"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark,blocked,ended,opened_at,phase) VALUES ('default','sess-scan-1',2,?,0,0,?,'complete')",
+				).run(at, at);
+				release.resolve();
+				await scan;
+				expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+			} finally {
+				release.resolve();
+				try {
+					await Promise.allSettled([scan]);
+				} finally {
+					gate.mockRestore();
+				}
+			}
+		},
+	);
+
 	it("inserts exactly 2 resolved invocations and skips the unresolved one", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
 			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
+			expectedSessionId: "sess-scan-1",
 			origin: "scan",
 		});
 
@@ -99,6 +409,37 @@ describe("recordSkillsFromTranscript", () => {
 		expect(ids).toContain("toolu_AAA");
 		expect(ids).toContain("toolu_BBB");
 		expect(ids).not.toContain("toolu_CCC");
+	});
+
+	it("rejects failed persistence and completes every invocation on retry", async () => {
+		db.exec(
+			"CREATE TRIGGER fail_first_invocation BEFORE INSERT ON skill_invocations WHEN NEW.tool_use_id = 'toolu_AAA' BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
+		);
+		const scan = (): Promise<void> =>
+			recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+				origin: "scan",
+			});
+		await expect(scan()).rejects.toThrow("database is locked");
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+		db.exec("DROP TRIGGER fail_first_invocation");
+		await scan();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
+	});
+
+	it("matches equivalent prefixed session keys", async () => {
+		await recordSkillsFromTranscript({
+			transcriptPath: fixturePath,
+			agentsDir: [agentsDir],
+			harness: "claude-code",
+			agentId: "default",
+			expectedSessionId: "session:sess-scan-1",
+		});
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
 	});
 
 	it("skips records from transcripts that do not match the expected session", async () => {
@@ -160,6 +501,7 @@ describe("recordSkillsFromTranscript", () => {
 				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
+				expectedSessionId: "sess-scan-1",
 				origin: "scan",
 			});
 			const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
@@ -169,7 +511,7 @@ describe("recordSkillsFromTranscript", () => {
 		}
 	});
 
-	it("skips oversized transcript files", async () => {
+	it("completes an oversized capture-job scan without retrying", async () => {
 		const oversizedPath = join(tmpdir(), `transcript-oversized-${crypto.randomUUID()}.jsonl`);
 		try {
 			writeFileSync(oversizedPath, "");
@@ -179,8 +521,16 @@ describe("recordSkillsFromTranscript", () => {
 				await recordSkillsFromTranscript({
 					transcriptPath: oversizedPath,
 					agentsDir: [agentsDir],
+					captureJob: {
+						id: "oversized-job",
+						lifecycleToken: crypto.randomUUID(),
+						sourceSha256: "sha",
+						sourceSizeBytes: null,
+						sourceMtimeMs: null,
+					},
 					harness: "claude-code",
 					agentId: "default",
+					expectedSessionId: "sess-scan-1",
 					origin: "scan",
 				});
 				expect(warn).toHaveBeenCalledWith(
@@ -196,6 +546,23 @@ describe("recordSkillsFromTranscript", () => {
 		} finally {
 			rmSync(oversizedPath, { force: true });
 		}
+	});
+
+	it("skips a missing file and writes skills when the file is restored", async () => {
+		const scan = (): Promise<void> =>
+			recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+			});
+		rmSync(fixturePath);
+		await expect(scan()).resolves.toBeUndefined();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+		writeFileSync(fixturePath, FIXTURE_JSONL);
+		await expect(scan()).resolves.toBeUndefined();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
 	});
 
 	it("scans a large transcript without blocking the event loop", async () => {
@@ -214,6 +581,7 @@ describe("recordSkillsFromTranscript", () => {
 				agentsDir: [agentsDir],
 				harness: "claude-code",
 				agentId: "default",
+				expectedSessionId: "sess-scan-1",
 				origin: "scan",
 			});
 			await Bun.sleep(20);
@@ -228,12 +596,50 @@ describe("recordSkillsFromTranscript", () => {
 		expect(n).toBe(2);
 	});
 
+	it("retries a failed later batch without losing or double-counting records", async () => {
+		const raw = Array.from({ length: 70 }, (_, index) => FIXTURE_JSONL.replaceAll("toolu_", `tool-${index}-`)).join(
+			"\n",
+		);
+		writeFileSync(fixturePath, raw);
+		db.exec(
+			"CREATE TRIGGER fail_later BEFORE INSERT ON skill_invocations WHEN NEW.tool_use_id = 'tool-40-AAA' BEGIN SELECT RAISE(ABORT, 'later batch failed'); END",
+		);
+		const scan = (): Promise<void> =>
+			recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+			});
+		await expect(scan()).rejects.toThrow("later batch failed");
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 64 });
+		db.exec("DROP TRIGGER fail_later");
+		await scan();
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 140 });
+	});
+	it("rejects an already cancelled scan without writing", async () => {
+		const stop = new AbortController();
+		stop.abort(new Error("capture cancelled"));
+		await expect(
+			recordSkillsFromTranscript({
+				transcriptPath: fixturePath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+				signal: stop.signal,
+			}),
+		).rejects.toThrow("capture cancelled");
+		expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+	});
 	it("deduplicates on second scan: row count stays 2", async () => {
 		await recordSkillsFromTranscript({
 			transcriptPath: fixturePath,
 			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
+			expectedSessionId: "sess-scan-1",
 			origin: "scan",
 		});
 		await recordSkillsFromTranscript({
@@ -241,6 +647,7 @@ describe("recordSkillsFromTranscript", () => {
 			agentsDir: [agentsDir],
 			harness: "claude-code",
 			agentId: "default",
+			expectedSessionId: "sess-scan-1",
 			origin: "scan",
 		});
 
@@ -264,6 +671,41 @@ describe("recordSkillsFromTranscript", () => {
 			const { n } = db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get() as { n: number };
 			expect(n).toBe(0);
 		} finally {
+			rmSync(txtPath, { force: true });
+		}
+	});
+
+	it("ends a background scan of a refused file without a failure warning or retry", async () => {
+		const txtPath = join(tmpdir(), `transcript-fixture-${crypto.randomUUID()}.txt`);
+		writeFileSync(txtPath, FIXTURE_JSONL);
+		const compute = contentClient.computeContent;
+		let calls = 0;
+		const gate = spyOn(contentClient, "computeContent").mockImplementation(
+			async <Request extends ContentComputeRequest>(
+				request: Request,
+				signal?: AbortSignal,
+			): Promise<ContentComputeResult<Request>> => {
+				if (request.op === "skills") calls++;
+				return compute(request, signal);
+			},
+		);
+		const warn = spyOn(logger, "warn");
+		try {
+			scheduleTranscriptSkillScan({
+				transcriptPath: txtPath,
+				agentsDir: [agentsDir],
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+			});
+			for (let i = 0; i < 100 && calls === 0; i++) await Bun.sleep(10);
+			await Bun.sleep(200);
+			expect(calls).toBe(1);
+			expect(warn).not.toHaveBeenCalled();
+			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 0 });
+		} finally {
+			warn.mockRestore();
+			gate.mockRestore();
 			rmSync(txtPath, { force: true });
 		}
 	});

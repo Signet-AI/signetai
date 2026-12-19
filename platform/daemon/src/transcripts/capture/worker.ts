@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
-import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
+import type { DbAccessor } from "../../db/owner/accessor";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { runWriteTxAsync } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
@@ -13,6 +13,7 @@ import {
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-uploads";
+import { recordSkillsFromContent } from "./skill-transcript-scan";
 export { TranscriptCaptureBacklogFullError } from "./owner";
 import {
 	type CaptureAuthor,
@@ -89,6 +90,7 @@ interface TranscriptCaptureJobRow {
 	readonly attempts: number;
 	readonly maxAttempts: number;
 	readonly previouslyCompleted: boolean;
+	readonly lifecycleToken: string;
 }
 
 interface ResolvedTranscript {
@@ -159,10 +161,6 @@ const SESSION_BARRIER_FINAL_CHECK_MS = 250;
 export const LIVE_INDEX_IDLE_MS = 2_000;
 export const LIVE_INDEX_UNANSWERED_MS = 30_000;
 export const LIVE_INDEX_MAX_WAIT_MS = 60_000;
-const SOURCE_GENERATION_MATCH = `
-	   AND (source_sha256 = ? OR (source_sha256 IS NULL AND ? IS NULL))
-	   AND (source_size_bytes = ? OR (source_size_bytes IS NULL AND ? IS NULL))
-	   AND (source_mtime_ms = ? OR (source_mtime_ms IS NULL AND ? IS NULL))`;
 
 function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setImmediate(resolve));
@@ -187,19 +185,6 @@ function normalizeMaxAttempts(value: number | undefined): number {
 
 function sha256(value: string | Uint8Array): string {
 	return createHash("sha256").update(value).digest("hex");
-}
-
-function sourceGenerationParams(
-	job: TranscriptCaptureJobRow,
-): readonly [string | null, string | null, number | null, number | null, number | null, number | null] {
-	return [
-		job.sourceSha256,
-		job.sourceSha256,
-		job.sourceSizeBytes,
-		job.sourceSizeBytes,
-		job.sourceMtimeMs,
-		job.sourceMtimeMs,
-	];
 }
 
 function sourceLockPath(basePath: string, agentId: string, sourceIdentity: string): string {
@@ -406,12 +391,16 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 		}
 		const id = scalarString(row.id);
 		if (!id) return;
-		db.prepare(
-			`UPDATE transcript_capture_jobs
+		const claim = db
+			.prepare(
+				`UPDATE transcript_capture_jobs
 			 SET status = 'processing', attempts = attempts + 1, updated_at = ?,
+			     lifecycle_token = CASE WHEN lifecycle_token = '' THEN lower(hex(randomblob(16))) ELSE lifecycle_token END,
 			     error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END
-			 WHERE id = ? AND status IN ('pending', 'failed')`,
-		).run(nowIso(), id);
+			 WHERE id = ? AND status IN ('pending', 'failed') RETURNING lifecycle_token`,
+			)
+			.get(nowIso(), id);
+		if (!claim) return;
 		leased = {
 			id,
 			agentId: scalarString(row.agent_id) ?? "default",
@@ -431,6 +420,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 			attempts: scalarNumber(row.attempts) + 1,
 			maxAttempts: scalarNumber(row.max_attempts),
 			previouslyCompleted: scalarString(row.completed_at) !== null,
+			lifecycleToken: scalarString(claim.lifecycle_token) ?? "",
 		};
 	});
 	return leased;
@@ -441,9 +431,9 @@ async function currentJobMatches(dbAccessor: DbAccessor, job: TranscriptCaptureJ
 		async (db) => {
 			const row = db
 				.prepare(
-					"SELECT status, source_sha256, source_size_bytes, source_mtime_ms FROM transcript_capture_jobs WHERE id = ?",
+					"SELECT status, source_sha256, source_size_bytes, source_mtime_ms FROM transcript_capture_jobs WHERE id = ? AND lifecycle_token = ?",
 				)
-				.get(job.id) as
+				.get(job.id, job.lifecycleToken) as
 				| { status?: unknown; source_sha256?: unknown; source_size_bytes?: unknown; source_mtime_ms?: unknown }
 				| undefined;
 			if (row?.status !== "processing") return false;
@@ -613,6 +603,32 @@ async function writeCaptureAudit(
 	return audit?.latestPath ?? null;
 }
 
+async function scanCaptureSkills(
+	job: TranscriptCaptureJobRow,
+	resolved: ResolvedTranscript,
+	signal?: AbortSignal,
+): Promise<void> {
+	if (job.transcriptPath)
+		await recordSkillsFromContent({
+			raw: resolved.raw,
+			size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw),
+			source: job.transcriptPath,
+			harness: job.harness,
+			agentId: job.agentId,
+			origin: "scan",
+			expectedSessionId: job.sessionKey ?? (job.sessionId.startsWith("session-end:") ? undefined : job.sessionId),
+			captureJob: {
+				id: job.id,
+				lifecycleToken: job.lifecycleToken,
+				sourceSha256: job.sourceSha256,
+				sourceSizeBytes: job.sourceSizeBytes,
+				sourceMtimeMs: job.sourceMtimeMs,
+			},
+			signal,
+			deadlineMs: 30_000,
+		});
+}
+
 async function processTranscriptCaptureJob(
 	dbAccessor: DbAccessor,
 	basePath: string,
@@ -661,7 +677,9 @@ async function processTranscriptCaptureJob(
 			harness: job.harness,
 			sessionKey: job.sessionKey,
 		});
-		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
+		const auditPath = await writeCaptureAudit(basePath, job, resolved);
+		await scanCaptureSkills(job, resolved, signal);
+		return captureResult(auditPath, resolved);
 	}
 	const sourceBacked = Boolean(job.transcriptPath);
 	const uploadedSnapshot = job.transcriptPath?.startsWith("signet-upload:") ?? false;
@@ -709,9 +727,12 @@ async function processTranscriptCaptureJob(
 			harness: job.harness,
 		})
 	) {
-		return captureResult(await writeCaptureAudit(basePath, job, resolved), resolved);
+		const auditPath = await writeCaptureAudit(basePath, job, resolved);
+		await scanCaptureSkills(job, resolved, signal);
+		return captureResult(auditPath, resolved);
 	}
 	const auditPath = await writeCaptureAudit(basePath, job, resolved);
+	await scanCaptureSkills(job, resolved, signal);
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,
 		harness: job.harness,
@@ -725,6 +746,7 @@ async function processTranscriptCaptureJob(
 function captureGeneration(job: TranscriptCaptureJobRow) {
 	return {
 		id: job.id,
+		lifecycleToken: job.lifecycleToken,
 		agentId: job.agentId,
 		sourceSha256: job.sourceSha256,
 		sourceSizeBytes: job.sourceSizeBytes,

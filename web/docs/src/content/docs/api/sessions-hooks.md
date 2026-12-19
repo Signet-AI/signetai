@@ -374,9 +374,34 @@ without capturing the supplied `transcript` or `transcriptPath`.
 `clear` resets the session's startup dedupe, recall epoch, and continuity state
 and returns `{ "memoriesSaved": 0 }` without capturing the transcript; the
 capture behavior below applies to the other recognized reasons.
+Neither case creates a capture job. With a local `transcriptPath`, these calls
+refresh skill usage in the background after the hook response. When no session key is supplied, invocation
+provenance uses each record's session identity from the transcript, as on the
+existing scan path; the resolved agent never changes. The scan uses bounded
+DB-owner batches, a 30-second deadline, and the session deletion fence. Scans
+coalesce by agent, session, and transcript path: at most one runs, with one
+pending refresh for
+requests received while it runs. Across all keys, one background scan runs and
+at most 32 keys are admitted, including the active key. Excess keys are rejected
+with a capacity warning; hooks still return normally. Pending refreshes keep
+their request time for the deletion fence. Daemon shutdown aborts running work
+and drops pending refreshes.
+Failures log a warning with the agent, session, and reason, without retrying;
+later hooks and final captures backed by a local file or staged upload rescan
+idempotently. Inline-only final captures do not scan skills. Queued final captures
+keep their durable job retries. A capturing boundary still ends the session
+and removes presence if ordinary enqueue failure returns `queued: false`; that
+response reports failed capture admission, not a non-ending boundary. A readable
+local transcript still receives a background skill scan when no capture job was
+admitted. Final captures without a session key use the transcript records' own
+session identities for skill usage, not the synthetic capture identity. A bypassed
+session-end performs the existing lifecycle end check, end marking, and presence
+removal without capturing. The final capture behavior below applies to the
+other recognized reasons.
 `lastAssistantMessage` is an optional string (other types return `400`). The
 daemon appends it to the live transcript only when the request has neither
-`transcriptPath` nor `transcript`, as with Muse Code. `signet hook session-end`
+`transcriptPath` nor `transcript`, as with Muse Code. Non-ending calls such as
+`session.idle` append it too. `signet hook session-end`
 fills it from the hook payload's `last_assistant_message`.
 `cwd` is optional. With a project-scoped credential it must pass the
 credential's project scope check, and an omitted `cwd` uses the credential's
@@ -699,6 +724,22 @@ transition period. `message` is the canonical formatted recall brief used by
 thin harness hooks so connectors do not reimplement ranking or presentation
 rules.
 
+### POST /api/hooks/skill-invocation
+
+Report a resolved skill invocation with `harness`, `skillName` (or `skill`),
+and optional session identity, `toolUseId`, timing, and outcome fields. A
+successful write or an already recorded invocation returns `200` with
+`{ "recorded": true }`; deduplication does not change that acknowledgment.
+A missing or archived agent returns `409` with code `AGENT_UNAVAILABLE`,
+without recording usage. Start or register the agent before retrying; this route
+does not register or reactivate it. A real database failure returns `500`, so
+callers can retry. Retries are deduplicated by agent, harness, session identity,
+and `toolUseId` only when both session identity and `toolUseId` are present.
+`S` and `session:S` are the same session, including previously recorded rows.
+Omitting either identifier records another invocation and increments usage on
+each retry. `origin: "scan"`
+is reserved for transcript-derived rows and returns `400` for this route.
+
 ### POST /api/hooks/pre-compaction
 
 Called before context window compaction. Returns summary instructions for
@@ -716,10 +757,17 @@ This endpoint does not advance the recall context epoch; only
 }
 ```
 
-`harness` is required. `sessionContext` and `messageCount` are optional.
-`transcriptPath` (or `transcript_path`) is optional. The daemon only scans it
-for skill invocations, with the same file rules as `session-end`, and skips
-files larger than 50 MiB. A refused file does not change the response.
+`harness` is required. `sessionContext` and `messageCount` are optional. This
+call does not end the session. With `transcriptUpload`, it captures the uploaded
+turn-boundary snapshot; its capture job also refreshes skill usage, retrying
+transient scan failures even though the snapshot has no end timestamp. Without
+an upload, a local `transcriptPath` only refreshes skill usage in the background
+after the response. Local pre-compaction hooks register a new resolved agent
+before scheduling the scan, without reactivating an archived one. Scans use
+the same file rules, bounds, and deletion fence as
+non-ending session-end. A refused file is skipped without a retry and does not
+change the response. Other background scan failures warn without retrying and do
+not delay or fail the hook response.
 
 For remote file transcripts and inline-only transcripts, the Node SDK measures
 UTF-8 bytes. At most 4 MiB stays inline. Larger transcripts use the existing
@@ -1084,8 +1132,10 @@ Soft deletion uses the forget rate limit; hard purge uses the admin rate limit.
 
 Counts are cumulative for this deletion generation. Omitted categories are zero.
 Other categories include `artifacts`, `summaries`, `captureJobs`, `sourceEdges`,
-`embeddings`, and `uploadedBytes`. `filePathsCleaned` counts recorded targets
+`embeddings`, `skillInvocations`, and `uploadedBytes`. `filePathsCleaned` counts recorded targets
 that have been cleaned or are already absent, not files removed in full.
+
+Scan-derived skill invocations for this agent and session are deleted with the transcript. Their usage counts and last-used timestamps are reconciled. Independently reported invocations and other sessions' or agents' rows remain. A scan started before deletion cannot restore its rows, even after the session reopens.
 
 A memory is deleted only when all its evidence sources belong to this session.
 For memories with other sources, only the removed session's source edges are
