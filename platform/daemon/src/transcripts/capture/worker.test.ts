@@ -13,7 +13,6 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
-	truncateSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -22,7 +21,7 @@ import { type FileHandle, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { attempt, resolveWorkspaceLayout } from "@signet/core";
-import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./client-file";
+import { ClientTranscriptRefusedError } from "./client-file";
 import { logger } from "../../runtime/logging/logger";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
@@ -49,16 +48,6 @@ import {
 	waitForPendingPromptCaptures,
 } from "./worker";
 import { transitionTranscriptCaptureInTx } from "./owner";
-
-interface HandleRead {
-	read(
-		this: FileHandle,
-		buffer: Buffer,
-		offset: number,
-		length: number,
-		position: number,
-	): Promise<{ bytesRead: number; buffer: Buffer }>;
-}
 
 interface HandleReadFile {
 	readFile(this: FileHandle): Promise<Buffer>;
@@ -1020,19 +1009,13 @@ describe("transcript capture worker", () => {
 		if (!id) throw new Error("expected growing source capture job");
 
 		const probe = await open(sourcePath, "r");
-		const proto: HandleRead = Object.getPrototypeOf(probe);
+		const proto: HandleReadFile = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.read;
-		const readFile = spyOn(proto, "read").mockImplementation(async function (
-			this: FileHandle,
-			buffer,
-			offset,
-			length,
-			position,
-		) {
-			const result = await original.call(this, buffer, offset, length, position);
-			if (result.bytesRead === 0) appendFileSync(sourcePath, `${jsonlTranscript([["assistant", "late"]])}\n`, "utf8");
-			return result;
+		const original = proto.readFile;
+		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
+			const bytes = await original.call(this);
+			appendFileSync(sourcePath, `${jsonlTranscript([["assistant", "late"]])}\n`, "utf8");
+			return bytes;
 		});
 		try {
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
@@ -1065,18 +1048,11 @@ describe("transcript capture worker", () => {
 		if (!id) throw new Error("expected short source capture job");
 
 		const probe = await open(sourcePath, "r");
-		const proto: HandleRead = Object.getPrototypeOf(probe);
+		const proto: HandleReadFile = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.read;
-		const readFile = spyOn(proto, "read").mockImplementation(async function (
-			this: FileHandle,
-			buffer,
-			offset,
-			length,
-			position,
-		) {
-			if (position >= firstLine.length + 1) return { bytesRead: 0, buffer };
-			return original.call(this, buffer, offset, Math.min(length, firstLine.length + 1), position);
+		const original = proto.readFile;
+		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
+			return (await original.call(this)).subarray(0, firstLine.length + 1);
 		});
 		try {
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
@@ -2094,7 +2070,7 @@ describe("transcript capture worker", () => {
 
 	it("stops promptly during a large source capture and returns the attempt to pending unconsumed", async () => {
 		const sourcePath = join(sources, "large-source.jsonl");
-		writeFileSync(sourcePath, `${SESSION_META_LINE}${"{x}\n".repeat(12 * 1024 * 1024)}User: tail\n`);
+		writeFileSync(sourcePath, `${SESSION_META_LINE}${"{x}\n".repeat(16 * 1024 * 1024)}User: tail\n`);
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			agentId: "agent-a",
 			harness: "codex",
@@ -3311,50 +3287,6 @@ describe("transcript capture worker", () => {
 			'"content":"aliased answer"',
 		);
 	});
-
-	for (const timing of ["before enqueue", "after enqueue"]) {
-		it(`falls back to stored content when a file exceeds 50 MiB ${timing}`, async () => {
-			const path = join(sources, "oversized.jsonl");
-			writeFileSync(path, `${jsonlTranscript([["user", "external content"]])}\n`);
-			await upsertSessionTranscriptAsync(
-				"size-fallback",
-				"User: stored question\nAssistant: stored answer",
-				"pi",
-				"/repo",
-				"agent-a",
-				"2026-06-20T10:00:00.000Z",
-				getDbAccessor(),
-			);
-			if (timing === "before enqueue") truncateSync(path, CLIENT_TRANSCRIPT_MAX_BYTES + 1);
-			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
-				agentId: "agent-a",
-				harness: "pi",
-				sessionKey: "size-fallback",
-				sessionId: "size-fallback",
-				project: "/repo",
-				transcript: "",
-				transcriptPath: path,
-				basePath: dir,
-				workspaceRoots: [dir],
-				capturedAt: "2026-06-20T10:01:00.000Z",
-				endedAt: "2026-06-20T10:01:00.000Z",
-			});
-			if (!id) throw new Error("expected fallback job");
-			expect(
-				await getDbAccessor().withReadDbAsync(async (db) =>
-					db.prepare("SELECT transcript_path FROM transcript_capture_jobs WHERE id = ?").get(id),
-				),
-			).toEqual({ transcript_path: timing === "before enqueue" ? null : path });
-			if (timing === "after enqueue") truncateSync(path, CLIENT_TRANSCRIPT_MAX_BYTES + 1);
-			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
-			expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
-				status: "completed",
-			});
-			const canonical = readFileSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"), "utf8");
-			expect(canonical).toContain("stored answer");
-			expect(canonical).not.toContain("external content");
-		});
-	}
 
 	it("falls back to the stored transcript for a refused path with a session key", async () => {
 		const sourcePath = join(sources, "session.txt");
