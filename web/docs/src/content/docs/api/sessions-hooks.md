@@ -388,7 +388,11 @@ than `clear`, such as `session_shutdown`.
 
 `transcriptPath` is an absolute path to a regular `.jsonl` file whose first
 non-empty line is a JSON object that ends within the first 50 MiB (leading
-blank lines may only contain spaces, tabs, and carriage returns), outside the
+blank lines may only contain spaces, tabs, and carriage returns). A file that
+is empty or holds only blank lines is accepted up to 50 MiB; a longer one has
+no first line within the first 50 MiB and is refused. A first line that ends at
+the end of the file without a newline is accepted when it is a complete JSON
+object. The file must lie outside the
 Signet workspace and every workspace layout directory, including data, cache,
 files, imports, skills, secrets, runtime, and transcript directories moved
 outside the workspace. The daemon
@@ -398,7 +402,8 @@ or open, such as one with a NUL byte or a symlink loop, or one it lacks
 permission to read, is refused at open rather than retried. A Signet workspace
 directory the daemon cannot resolve also refuses the file, because the daemon
 cannot show the file is outside it. A transient error while checking, such as
-a permission or I/O failure on a workspace directory, is not a refusal: the
+a permission or I/O failure on a workspace directory or a file that changes
+while it is checked, is not a refusal: the
 daemon queues nothing, logs the failure, and answers with `queued: false`. Only
 a file that is missing or permanently refused falls back to the stored
 transcript for the session. Session-end capture sets no overall file size
@@ -1035,6 +1040,22 @@ Pinned memories keep their content, freshness, and recall visibility in both
 modes. Only their links to removed evidence are detached; they are reported in
 `retainedPinned` and are not queued for re-evaluation by this operation.
 
+The upload head and remaining upload bindings are removed in the transaction
+that deletes the session transcript rows. `x` and `session:x` name the same
+session: the delete route normalizes both to `x`. Deletion removes capture jobs,
+artifacts, summaries, memories, cold evidence, uploads, and canonical transcript
+records stored under either form. Non-null projects on the stored forms must
+agree; a null-project row can be deleted with a project-scoped alias when no
+explicit project restriction applies. Every row must satisfy any explicit
+project restriction and fall within the caller's resolved scope; otherwise
+deletion returns `not_found` without changing either row. Other sessions and
+agents are preserved.
+Chunk bytes are purged in bounded batches. A daemon restart preserves cleanup
+progress; cleanup continues when the caller retries the same `DELETE` with its
+`generation`, as described below. Disconnecting
+a transcript source applies the same cleanup only to session rows still owned
+by that source, preserving sessions transferred to another source.
+
 The database owner records a generation and deletion watermark before cleanup.
 Capture retries, recovery, canonical backfills, snapshots, and imports cannot
 restore the deleted generation. A live session remains bypassed until it ends,
@@ -1095,8 +1116,8 @@ also removes other pending deletion temps registered in the database for that pa
 scanning unrelated directory entries, so they restart from
 the redacted canonical file. Shared JSONL files are rewritten under the
 canonical transcript lock, preserving other sessions' records and concurrent
-appends. Only the session's recorded targets and its harness's canonical file
-are visited. The harness's original files and user backups remain after either
+appends. Only the session's recorded targets and each stored harness's canonical
+file are visited. The harnesses' original files and user backups remain after either
 mode. Hard purge does not securely erase SQLite free pages or storage media.
 
 Admitted artifact writers hold a session lease until their writes finish.

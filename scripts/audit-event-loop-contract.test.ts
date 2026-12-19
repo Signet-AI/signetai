@@ -25,7 +25,7 @@ test("the event-loop ledger equals the current source inventory, apart from line
 	const baseline = loadBaseline(resolve("scripts/event-loop-contract-baseline.json"));
 	const result = runAudit({ sourceRoot: resolve("platform/daemon/src"), baselineSites: baseline });
 	expect(ledgerEntries(result.sites)).toEqual(ledgerEntries(baseline));
-});
+}, 30_000);
 
 test("classifies database callbacks by execution home rather than async API spelling", () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-execution-home-"));

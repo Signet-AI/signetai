@@ -1,8 +1,10 @@
 import { constants } from "node:fs";
 import { type FileHandle, lstat, open, readlink, realpath } from "node:fs/promises";
 import { extname, isAbsolute, posix, win32 } from "node:path";
-import { attempt, attemptAsync } from "@signet/core";
+import { setImmediate } from "node:timers/promises";
+import { attemptAsync } from "@signet/core";
 import { isWorkspacePath } from "../../workspace/private-paths";
+import { JsonObjectScan } from "./json-object-scan";
 
 export type ClientTranscriptRefusal =
 	| "not_absolute"
@@ -80,15 +82,10 @@ interface CheckedFile {
 	readonly links: number;
 }
 
-interface FirstLine {
-	readonly line: string;
-	readonly terminated: boolean;
-}
-
 const TRANSCRIPT_EXTENSION = ".jsonl";
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
-const FIRST_LINE_CHUNK_BYTES = 1024 * 1024;
+const FIRST_LINE_CHUNK_BYTES = 256 * 1024;
 const NOT_REGULAR_FILE_CODES: ReadonlySet<unknown> = new Set([
 	"ENOTDIR",
 	"EISDIR",
@@ -100,17 +97,6 @@ const NOT_REGULAR_FILE_CODES: ReadonlySet<unknown> = new Set([
 	"EINVAL",
 	"ERR_INVALID_ARG_VALUE",
 ]);
-
-function isJsonObjectLine(line: string): boolean {
-	const value = attempt((): unknown => JSON.parse(line));
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function acceptsFirstLine(first: FirstLine | undefined, complete: boolean): boolean {
-	if (!first) return complete;
-	if (first.terminated || complete) return isJsonObjectLine(first.line);
-	return false;
-}
 
 export function isNetworkTranscriptPath(path: string, platform: NodeJS.Platform): boolean {
 	if (platform === "win32") return /^[\\/]{2}/.test(path);
@@ -202,6 +188,10 @@ async function openedLocationRefusal(
 	return mapFileErrors(() => walkedPathRefusal(realPath, opened, process.platform, lstat));
 }
 
+function checkSize(sizeBytes: number, maxBytes: number | undefined): void {
+	if (maxBytes !== undefined && sizeBytes > maxBytes) throw new ClientTranscriptRefusedError("too_large");
+}
+
 async function withCheckedFile<T>(
 	path: string,
 	options: ClientTranscriptReadOptions,
@@ -222,25 +212,11 @@ async function withCheckedFile<T>(
 		if (!stats.isFile()) throw new ClientTranscriptRefusedError("not_regular_file");
 		const moved = await openedLocationRefusal(handle, realPath, stats, options.agentsDir);
 		if (moved) throw new ClientTranscriptRefusedError(moved);
-		if (options.maxBytes !== undefined && stats.size > options.maxBytes) {
-			throw new ClientTranscriptRefusedError("too_large");
-		}
+		checkSize(stats.size, options.maxBytes);
 		return await read({ realPath, handle, sizeBytes: stats.size, mtimeMs: stats.mtimeMs, links: stats.nlink });
 	} finally {
 		await handle.close();
 	}
-}
-
-function firstNonEmptyLine(text: string): FirstLine | undefined {
-	let start = 0;
-	while (start < text.length) {
-		const end = text.indexOf("\n", start);
-		const stop = end === -1 ? text.length : end;
-		const line = text.slice(start, stop);
-		if (!JSON_BLANK_LINE.test(line)) return { line, terminated: end !== -1 };
-		start = stop + 1;
-	}
-	return undefined;
 }
 
 async function readBounded(handle: FileHandle, sizeBytes: number, maxBytes: number): Promise<Buffer> {
@@ -260,7 +236,6 @@ async function readBounded(handle: FileHandle, sizeBytes: number, maxBytes: numb
 }
 
 const NEWLINE = 0x0a;
-const JSON_BLANK_LINE = /^[ \t\r]*$/;
 
 function isAsciiBlank(byte: number): boolean {
 	return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
@@ -272,37 +247,60 @@ function firstContentOffset(chunk: Buffer): number {
 	return index;
 }
 
-async function checkFirstLine(handle: FileHandle, sizeBytes: number): Promise<void> {
+class ClientTranscriptChangedError extends Error {
+	constructor() {
+		super("transcript file changed while it was being checked");
+		this.name = "ClientTranscriptChangedError";
+	}
+}
+
+async function scanFirstLine(source: FileHandle | Buffer, sizeBytes: number): Promise<void> {
 	const limit = Math.min(sizeBytes, CLIENT_TRANSCRIPT_MAX_BYTES);
-	const line: Buffer[] = [];
+	const scan = new JsonObjectScan();
+	const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(FIRST_LINE_CHUNK_BYTES, limit)));
 	let total = 0;
-	let terminated = false;
 	let started = false;
-	while (total < limit && !terminated) {
-		const buffer = Buffer.allocUnsafe(Math.min(FIRST_LINE_CHUNK_BYTES, limit - total));
-		const { bytesRead } = await handle.read(buffer, 0, buffer.length, total);
+	while (total < limit) {
+		const length = Math.min(buffer.length, limit - total);
+		if (Buffer.isBuffer(source)) await setImmediate();
+		const bytesRead = Buffer.isBuffer(source)
+			? source.copy(buffer, 0, total, total + length)
+			: (await source.read(buffer, 0, length, total)).bytesRead;
 		if (bytesRead === 0) break;
 		total += bytesRead;
 		let chunk = buffer.subarray(0, bytesRead);
-		while (chunk.length > 0 && !terminated) {
-			if (!started) {
-				chunk = chunk.subarray(firstContentOffset(chunk));
-				started = chunk.length > 0;
-				continue;
-			}
-			const end = chunk.indexOf(NEWLINE);
-			line.push(Buffer.from(end === -1 ? chunk : chunk.subarray(0, end)));
-			if (end === -1) break;
-			const text = Buffer.concat(line).toString("utf8");
-			terminated = true;
-			if (!isJsonObjectLine(text)) throw new ClientTranscriptRefusedError("not_transcript");
+		if (!started) {
+			chunk = chunk.subarray(firstContentOffset(chunk));
+			started = chunk.length > 0;
+			if (!started) continue;
 		}
+		const end = chunk.indexOf(NEWLINE);
+		if (!scan.push(end === -1 ? chunk : chunk.subarray(0, end)))
+			throw new ClientTranscriptRefusedError("not_transcript");
+		if (end === -1) continue;
+		if (!scan.complete) throw new ClientTranscriptRefusedError("not_transcript");
+		return;
 	}
-	if (terminated) return;
-	const complete = total >= sizeBytes || total < limit;
-	const text = Buffer.concat(line).toString("utf8");
-	const first = started ? { line: text, terminated: false } : undefined;
-	if (!acceptsFirstLine(first, complete)) throw new ClientTranscriptRefusedError("not_transcript");
+	if (total < sizeBytes && total < limit) throw new ClientTranscriptChangedError();
+	if (total < sizeBytes) throw new ClientTranscriptRefusedError("not_transcript");
+	if (started && !scan.complete) throw new ClientTranscriptRefusedError("not_transcript");
+}
+
+async function checkFirstLine(
+	handle: FileHandle,
+	stamp: ClientTranscriptStamp,
+	maxBytes: number | undefined,
+): Promise<void> {
+	let failure: unknown = null;
+	try {
+		await scanFirstLine(handle, stamp.sizeBytes);
+	} catch (error) {
+		failure = error;
+	}
+	const after = await handle.stat();
+	checkSize(after.size, maxBytes);
+	if (after.size !== stamp.sizeBytes || after.mtimeMs !== stamp.mtimeMs) throw new ClientTranscriptChangedError();
+	if (failure !== null) throw failure;
 }
 
 export async function readClientTranscriptFile(
@@ -310,16 +308,16 @@ export async function readClientTranscriptFile(
 	options: ClientTranscriptReadOptions,
 ): Promise<ClientTranscriptFile> {
 	return withCheckedFile(path, options, async ({ realPath, handle, sizeBytes, mtimeMs, links }) => {
-		await checkFirstLine(handle, sizeBytes);
+		await checkFirstLine(handle, { sizeBytes, mtimeMs }, options.maxBytes);
 		const bytes =
 			options.maxBytes === undefined ? await handle.readFile() : await readBounded(handle, sizeBytes, options.maxBytes);
 		const after = await handle.stat();
-		const content = bytes.toString("utf8");
-		if (!acceptsFirstLine(firstNonEmptyLine(content), true)) throw new ClientTranscriptRefusedError("not_transcript");
+		checkSize(after.size, options.maxBytes);
+		await scanFirstLine(bytes, bytes.length);
 		return {
 			realPath,
 			bytes,
-			content,
+			content: bytes.toString("utf8"),
 			sizeBytes,
 			mtimeMs,
 			links,
@@ -334,7 +332,7 @@ export async function statClientTranscriptFile(
 	options: ClientTranscriptReadOptions,
 ): Promise<ClientTranscriptFileInfo> {
 	return withCheckedFile(path, options, async ({ realPath, handle, sizeBytes, mtimeMs, links }) => {
-		await checkFirstLine(handle, sizeBytes);
+		await checkFirstLine(handle, { sizeBytes, mtimeMs }, options.maxBytes);
 		return { realPath, sizeBytes, mtimeMs, links };
 	});
 }

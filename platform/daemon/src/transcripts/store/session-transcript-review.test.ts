@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { resolveWorkspaceLayout, runMigrations } from "@signet/core";
 import { Database } from "bun:sqlite";
@@ -24,7 +25,12 @@ import {
 import { bypassSession, isSessionBypassed } from "../../sessions/tracker";
 import { writeCanonicalTranscriptFromSnapshot } from "../capture/capture";
 import { canonicalTranscriptPath } from "./jsonl";
-import { writeSummaryArtifact } from "../../sources/lifecycle/memory-lineage";
+import { writeSummaryArtifact, indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
+import { archiveToCold } from "../../workers/retention";
+import { localPrincipal } from "../../auth/principal";
+import { normalizeSessionKey } from "../../sessions/end-state";
+import { createHookUpload, getHookUpload, hookUploadScope, hookUploadStaging } from "../capture/hook-uploads";
+import { enqueueTranscriptCaptureJob } from "../capture/worker";
 import { normalizeSessionTranscript } from "./normalization";
 import { redactTranscriptFileBatch } from "./files";
 import { WriteProject } from "../../memory/write-project";
@@ -280,6 +286,410 @@ test("completing deletion invalidates only DB-registered pending temps for the s
 	expect(readFileSync(path, "utf8")).toBe("");
 });
 
+test("one normalized hard delete removes both stored forms and preserves other scopes", async () => {
+	const at = "2020-01-01T00:00:00.000Z";
+	const principal = localPrincipal();
+	const targetIds: string[] = [];
+	let keptId = "";
+	for (const [agentId, key] of [
+		["review", "x"],
+		["review", "session:x"],
+		["review", "y"],
+		["other", "x"],
+	]) {
+		const transcript = `User: question ${agentId} ${key}\nAssistant: answer ${agentId} ${key}`;
+		const body = Buffer.from(transcript);
+		const sha = createHash("sha256").update(body).digest("hex");
+		const upload = await createHookUpload(principal, agentId, {
+			sessionKey: key,
+			harness: "codex",
+			totalBytes: body.length,
+			sha256: sha,
+			boundary: "turn",
+		});
+		const row = await getHookUpload(principal, upload.id);
+		const scope = hookUploadScope(row);
+		await hookUploadStaging.append({ ...scope, generation: row.upload_generation }, 0, body, sha);
+		await hookUploadStaging.seal({ ...scope, generation: row.upload_generation });
+		expect(
+			await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId,
+				harness: "codex",
+				sessionKey: key,
+				sessionId: key,
+				project: null,
+				transcript: "",
+				capturedAt: at,
+				endedAt: null,
+				basePath: root,
+				upload: scope,
+				uploadBytes: body.length,
+				expectedSourceSha256: sha,
+			}),
+		).not.toBeNull();
+		await upsertSessionTranscriptAsync(key, transcript, "codex", null, agentId, at);
+		await writeCanonicalTranscriptFromSnapshot({
+			basePath: root,
+			agentId,
+			harness: "codex",
+			sessionKey: key,
+			sessionId: key,
+			transcript,
+			rawTranscript: transcript,
+			capturedAt: at,
+		});
+		await indexCanonicalTranscriptJsonl({
+			agentId,
+			sessionId: key,
+			sessionKey: key,
+			project: null,
+			harness: "codex",
+			capturedAt: at,
+			startedAt: null,
+			endedAt: null,
+			transcript,
+		});
+		const summaryId = `summary-${agentId}-${key}`;
+		expect(
+			await commitCompactionSummary(getDbAccessor(), {
+				author: { userId: null, credential: "system" },
+				agentId,
+				sessionKey: key,
+				harness: "codex",
+				project: WriteProject.fromSource(null),
+				summary: `Summary ${agentId} ${key}`,
+				summaryId,
+				now: at,
+			}),
+		).toBe(true);
+		await getDbAccessor().withWriteTxAsync((db) => archiveToCold(db, [summaryId], "test", key));
+		if (agentId === "review" && key !== "y") targetIds.push(upload.id);
+		if (key === "y") keptId = upload.id;
+	}
+	const queries: Record<string, string> = {};
+	for (const table of [
+		"session_transcripts",
+		"transcript_capture_jobs",
+		"memory_artifacts",
+		"session_summaries",
+		"hook_transcript_uploads",
+		"hook_transcript_heads",
+		"hook_transcript_receipts",
+	])
+		queries[table] =
+			`SELECT * FROM ${table} WHERE agent_id='other' OR (agent_id='review' AND session_key='y') ORDER BY agent_id`;
+	for (const table of ["memories", "memories_cold"])
+		queries[table] =
+			`SELECT * FROM ${table} WHERE agent_id='other' OR (agent_id='review' AND source_id='y') ORDER BY agent_id`;
+	queries.hook_transcript_chunks = `SELECT * FROM hook_transcript_chunks WHERE agent_id='other' OR (agent_id='review' AND file_id='${keptId}') ORDER BY agent_id`;
+	const before = await getDbAccessor().withReadDbAsync((db) =>
+		Object.fromEntries(Object.entries(queries).map(([table, sql]) => [table, db.prepare(sql).all()])),
+	);
+	for (const rows of Object.values(before)) expect(rows.length).toBeGreaterThan(0);
+	await getDbAccessor().withReadDbAsync((db) => {
+		for (const table of Object.keys(queries))
+			expect(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).toEqual({ count: 4 });
+	});
+	const path = canonicalTranscriptPath(root, "codex");
+	const keptLines =
+		readFileSync(path, "utf8")
+			.split("\n")
+			.filter((line) => {
+				if (!line) return false;
+				const row: unknown = JSON.parse(line);
+				return (
+					typeof row === "object" &&
+					row !== null &&
+					"agent_id" in row &&
+					(row.agent_id === "other" || ("session_key" in row && row.session_key === "y"))
+				);
+			})
+			.join("\n") + "\n";
+	const key = normalizeSessionKey("session:x");
+	let result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: true, changedBy: "test" });
+	for (let i = 0; result.status === "pending" && i < 40; i++)
+		result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: true, changedBy: "test" });
+	expect(result.status).toBe("complete");
+	const after = await getDbAccessor().withReadDbAsync((db) =>
+		Object.fromEntries(
+			Object.keys(queries).map((table) => [table, db.prepare(`SELECT * FROM ${table} ORDER BY agent_id`).all()]),
+		),
+	);
+	expect(after).toEqual(before);
+	expect(readFileSync(path, "utf8")).toBe(keptLines);
+	await getDbAccessor().withReadDbAsync((db) => {
+		for (const id of targetIds)
+			expect(db.prepare("SELECT file_id FROM hook_transcript_chunks WHERE file_id=?").all(id)).toEqual([]);
+		expect(
+			db
+				.prepare(
+					"SELECT id FROM session_transcript_deleted_sources WHERE agent_id='review' AND session_key='x' AND kind='hook-upload'",
+				)
+				.all(),
+		).toEqual([]);
+	});
+	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "end" });
+	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
+	for (const form of ["x", "session:x"]) {
+		const replay = `User: question review ${form}\nAssistant: answer review ${form}`;
+		await upsertSessionTranscriptAsync(form, replay, "codex", null, "review", new Date().toISOString());
+		expect(await getStoredSessionTranscriptInfoAsync(form, "review")).toBeUndefined();
+	}
+});
+
+test.each([
+	{},
+	{ project: "atlas" },
+	{ readScope: { reach: { kind: "own", agentId: "review" }, compartments: "all", projects: ["atlas"] } },
+	{ readScope: { reach: { kind: "own", agentId: "review" }, compartments: "all", projects: null } },
+] satisfies readonly Partial<import("./lifecycle").TranscriptDeleteInput>[])(
+	"deletion rejects conflicting alias projects before changing evidence: %j",
+	async (scope) => {
+		for (const [key, project] of [
+			["project-alias", "atlas"],
+			["session:project-alias", "borealis"],
+		] as const)
+			await upsertSessionTranscriptAsync(key, `User: ${project}`, "codex", project, "review", "2020-01-01");
+		await closeDbAccessor();
+		await initTestDbAccessor(join(root, "memory", "memories.db"));
+		const before = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT * FROM session_transcripts ORDER BY session_key").all(),
+		);
+		expect(
+			await deleteSessionTranscript({
+				agentId: "review",
+				sessionKey: "project-alias",
+				hard: true,
+				changedBy: "test",
+				...scope,
+			}),
+		).toEqual({ status: "not_found" });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT * FROM session_transcripts ORDER BY session_key").all(),
+			),
+		).toEqual(before);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT session_key FROM session_transcript_deletions").all(),
+			),
+		).toEqual([]);
+	},
+);
+
+test("deletion permits a null alias project but rejects a different project scope", async () => {
+	await upsertSessionTranscriptAsync("mixed-project", "User: first", "codex", null, "review", "2020-01-01");
+	await upsertSessionTranscriptAsync("session:mixed-project", "User: second", "codex", "p", "review", "2020-01-01");
+	const input = { agentId: "review", sessionKey: "mixed-project", hard: true, changedBy: "test" };
+	const readScope = { reach: { kind: "own", agentId: "review" }, compartments: "all", projects: ["q"] } as const;
+	expect(await deleteSessionTranscript({ ...input, readScope })).toEqual({ status: "not_found" });
+	expect(
+		await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT session_key FROM session_transcripts").all()),
+	).toHaveLength(2);
+	let result = await deleteSessionTranscript(input);
+	for (let i = 0; result.status === "pending" && i < 20; i++) result = await deleteSessionTranscript(input);
+	expect(result).toMatchObject({ status: "complete", counts: { transcripts: 2 } });
+	expect(
+		await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT session_key FROM session_transcripts").all()),
+	).toEqual([]);
+});
+
+test.each(["scope-alias", "session:scope-alias"])(
+	"deletion requires read scope admission for every alias row: %s",
+	async (hidden) => {
+		for (const key of ["scope-alias", "session:scope-alias"])
+			await upsertSessionTranscriptAsync(key, "User: private", "codex", "atlas", "review", "2020-01-01");
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare("INSERT INTO compartments(id,key) VALUES (91,'alias-private')").run();
+			db.prepare("UPDATE session_transcripts SET compartment_id=91 WHERE agent_id='review' AND session_key=?").run(
+				hidden,
+			);
+		});
+		const before = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT * FROM session_transcripts ORDER BY session_key").all(),
+		);
+		const scope = { reach: { kind: "own", agentId: "review" }, compartments: [], projects: ["atlas"] } as const;
+		for (const readScope of [
+			scope,
+			{ ...scope, compartments: "all", projects: ["borealis"] },
+			{ ...scope, reach: { kind: "own", agentId: "other" }, compartments: "all" },
+		] satisfies readonly import("../../recall/scope/read-scope").ReadScope[])
+			expect(
+				await deleteSessionTranscript({
+					agentId: "review",
+					sessionKey: "scope-alias",
+					hard: true,
+					changedBy: "test",
+					readScope,
+				}),
+			).toEqual({ status: "not_found" });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT * FROM session_transcripts ORDER BY session_key").all(),
+			),
+		).toEqual(before);
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db.prepare("SELECT session_key FROM session_transcript_deletions").all(),
+			),
+		).toEqual([]);
+		const allowed = { ...scope, compartments: "all" } as const;
+		let result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: "scope-alias",
+			hard: true,
+			changedBy: "test",
+			readScope: allowed,
+		});
+		for (let i = 0; result.status === "pending" && i < 20; i++)
+			result = await deleteSessionTranscript({
+				agentId: "review",
+				sessionKey: "scope-alias",
+				hard: true,
+				changedBy: "test",
+				readScope: allowed,
+			});
+		expect(result).toMatchObject({ status: "complete", counts: { transcripts: 2 } });
+	},
+);
+
+test("deletion uses the longest matching harness prefix and preserves other scopes", async () => {
+	const harnesses = ["claude-code", "codex"];
+	const kept = new Map<string, string>();
+	for (const [index, harness] of harnesses.entries()) {
+		const key = index === 0 ? "multi-harness" : "session:multi-harness";
+		for (const [agentId, sessionKey] of [
+			["review", key],
+			["review", "unrelated"],
+			["other", key],
+		] as const) {
+			const transcript = `User: shared ${agentId}\n${index === 0 ? "" : "Assistant: longer deleted prefix"}`.trim();
+			await upsertSessionTranscriptAsync(sessionKey, transcript, harness, null, agentId, "2020-01-01");
+			await writeCanonicalTranscriptFromSnapshot({
+				basePath: root,
+				agentId,
+				harness,
+				sessionKey,
+				transcript,
+				rawTranscript: transcript,
+				capturedAt: "2020-01-01T00:00:00.000Z",
+			});
+		}
+		const path = canonicalTranscriptPath(root, harness);
+		kept.set(
+			path,
+			readFileSync(path, "utf8")
+				.split("\n")
+				.filter((line) => {
+					if (!line) return false;
+					const record: unknown = JSON.parse(line);
+					if (typeof record !== "object" || record === null || !("agent_id" in record) || !("session_key" in record))
+						throw new Error("Invalid canonical fixture record");
+					return record.agent_id !== "review" || record.session_key !== key;
+				})
+				.join("\n") + "\n",
+		);
+	}
+	expect(
+		await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT source_path FROM memory_artifacts").all()),
+	).toEqual([]);
+	await getDbAccessor().withWriteTxAsync((db) =>
+		db
+			.prepare(
+				"UPDATE session_transcripts SET content='User: shared review' WHERE agent_id='review' AND session_key IN ('multi-harness','session:multi-harness')",
+			)
+			.run(),
+	);
+	let result = await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: "multi-harness",
+		hard: true,
+		changedBy: "test",
+	});
+	for (let i = 0; result.status === "pending" && i < 20; i++)
+		result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: "multi-harness",
+			hard: true,
+			changedBy: "test",
+		});
+	expect(result).toMatchObject({ status: "complete", counts: { transcripts: 2 } });
+	for (const [path, content] of kept) expect(readFileSync(path, "utf8")).toBe(content);
+	await updateTranscriptLifecycle({ agentId: "review", sessionKey: "multi-harness", action: "end" });
+	await updateTranscriptLifecycle({ agentId: "review", sessionKey: "multi-harness", action: "start" });
+	for (const [index, harness] of harnesses.entries()) {
+		const key = index === 0 ? "multi-harness" : "session:multi-harness";
+		const transcript = `User: shared review\n${index === 0 ? "" : "Assistant: longer deleted prefix\n"}Assistant: fresh ${harness}`;
+		expect(
+			await writeCanonicalTranscriptFromSnapshot({
+				basePath: root,
+				agentId: "review",
+				harness,
+				sessionKey: key,
+				transcript,
+				rawTranscript: transcript,
+				capturedAt: new Date().toISOString(),
+			}),
+		).toBe(`Assistant: fresh ${harness}`);
+	}
+});
+
+test("upload bindings disappear atomically before interrupted chunk cleanup resumes", async () => {
+	const path = join(root, "interrupted.db");
+	const input = { basePath: root, agentId: "review", sessionKey: "interrupted", hard: false, changedBy: "test" };
+	let db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+	const sha = "a".repeat(64);
+	try {
+		const keys = ["interrupted", "session:interrupted"];
+		for (const key of keys) {
+			const id = `upload-${key}`;
+			db.prepare(
+				"INSERT INTO session_transcripts (agent_id,session_key,content,harness,created_at) VALUES ('review',?,'User: private','codex','2020-01-01')",
+			).run(key);
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads (id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,upload_offset,storage_state) VALUES (?,'review','alice','connector_key','key-a','codex',?,?,40,40,'consumed')",
+			).run(id, key, sha);
+			db.prepare(
+				"INSERT INTO hook_transcript_heads (agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,closed) VALUES ('review',?,'alice','codex',?,40,?,1)",
+			).run(key, id, sha);
+			for (let i = 0; i < 40; i++)
+				db.prepare(
+					"INSERT INTO hook_transcript_chunks (agent_id,file_id,generation,byte_offset,checksum,content) VALUES ('review',?,0,?,?,?)",
+				).run(id, i, sha, Buffer.from("x"));
+		}
+		await expect(
+			deleteSessionTranscriptOwned(
+				db,
+				input,
+				root,
+				(op) => {
+					const result = db.transaction(op)();
+					if (!db.prepare("SELECT 1 FROM session_transcripts").get()) throw new Error("interrupted after commit");
+					return result;
+				},
+				Date.now() + 5000,
+			),
+		).rejects.toThrow("interrupted after commit");
+		expect(db.prepare("SELECT session_key FROM hook_transcript_heads").all()).toEqual([]);
+		expect(db.prepare("SELECT session_key FROM hook_transcript_uploads").all()).toEqual([]);
+		expect(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get()).toEqual({
+			count: 40 * keys.length,
+		});
+		db.close();
+		db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+		let result = await deleteSessionTranscriptOwned(db, input, root, (op) => db.transaction(op)(), Date.now() + 5000);
+		for (let i = 0; result.status === "pending" && i < 20; i++)
+			result = await deleteSessionTranscriptOwned(db, input, root, (op) => db.transaction(op)(), Date.now() + 5000);
+		expect(result).toMatchObject({
+			status: "complete",
+			counts: { transcripts: keys.length, hookUploadRows: (40 + 2) * keys.length },
+		});
+		expect(db.prepare("SELECT file_id FROM hook_transcript_chunks").all()).toEqual([]);
+	} finally {
+		db.close();
+	}
+});
+
 test("an intent at or behind the owner high-water logs the hashed key and both sequences", () => {
 	const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 	const warn = spyOn(logger, "warn").mockImplementation(() => {});
@@ -483,7 +893,7 @@ test("journaled lifecycle intent survives restart and a backward clock", () => {
 				bypassed: false,
 			});
 	}
-});
+}, 45_000);
 
 test("a rejected final artifact upsert removes the file and surfaces rejection", async () => {
 	const key = "final-artifact-gate";

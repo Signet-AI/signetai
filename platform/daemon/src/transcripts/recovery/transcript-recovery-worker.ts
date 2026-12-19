@@ -10,7 +10,7 @@ import { handleRecoveryStoreRequest, isRecoveryStoreRequest, RECOVERY_STORE_FRAM
 import { logger } from "../../runtime/logging/logger";
 import { hasNativeRuntimeAssets } from "../../runtime/update/native-runtime-assets";
 import { deriveSessionEndFallbackId } from "./session-end";
-import { enqueueTranscriptCaptureJob } from "../capture/worker";
+import { enqueueTranscriptCaptureJob, type WorkspaceRoots } from "../capture/worker";
 
 export const TRANSCRIPT_RECOVERY_INTERVAL_MS = 5 * 60_000;
 export const TRANSCRIPT_RECOVERY_SETTLE_MS = 60_000;
@@ -88,7 +88,11 @@ export interface TranscriptRecoveryWorkerHandle {
 	readonly childPid: number | null;
 }
 
-type TranscriptRecoveryWorkerOptions = TranscriptRecoveryScanOptions & {
+type TranscriptRecoveryRunOptions = TranscriptRecoveryScanOptions & {
+	readonly workspaceRoots?: WorkspaceRoots;
+};
+
+type TranscriptRecoveryWorkerOptions = TranscriptRecoveryRunOptions & {
 	readonly intervalMs?: number;
 	readonly execution?: "child" | "in-process";
 	readonly childPath?: string;
@@ -388,6 +392,7 @@ export function createTranscriptRecoveryStore(
 	basePath: string,
 	agentId: string,
 	signal?: AbortSignal,
+	workspaceRoots: WorkspaceRoots = () => [basePath],
 ): TranscriptRecoveryStore {
 	return {
 		loadFrontiers: () => loadFrontiers(dbAccessor, agentId, signal),
@@ -447,7 +452,7 @@ export function createTranscriptRecoveryStore(
 					transcript: "",
 					transcriptPath: candidate.path,
 					basePath,
-					workspaceRoots: [basePath],
+					workspaceRoots: workspaceRoots(),
 					capturedAt: metadata.capturedAt,
 					endedAt: metadata.capturedAt,
 				},
@@ -460,10 +465,10 @@ export async function runTranscriptRecoveryScan(
 	dbAccessor: DbAccessor,
 	basePath: string,
 	agentId: string,
-	options: TranscriptRecoveryScanOptions = {},
+	options: TranscriptRecoveryRunOptions = {},
 ): Promise<TranscriptRecoveryScanResult> {
 	return await runTranscriptRecoveryScanWithStore(
-		createTranscriptRecoveryStore(dbAccessor, basePath, agentId, options.signal),
+		createTranscriptRecoveryStore(dbAccessor, basePath, agentId, options.signal, options.workspaceRoots),
 		options,
 	);
 }
@@ -637,6 +642,7 @@ export function startTranscriptRecoveryWorker(
 		const {
 			intervalMs: _intervalMs,
 			signal: _signal,
+			workspaceRoots: _workspaceRoots,
 			execution: _execution,
 			childPath: _childPath,
 			supervisorPath: _supervisorPath,
@@ -656,7 +662,13 @@ export function startTranscriptRecoveryWorker(
 		const abort = (): void => childCancellation.abort();
 		cancellation.signal.addEventListener("abort", abort, { once: true });
 		if (cancellation.signal.aborted) abort();
-		const store = createTranscriptRecoveryStore(dbAccessor, basePath, agentId, childCancellation.signal);
+		const store = createTranscriptRecoveryStore(
+			dbAccessor,
+			basePath,
+			agentId,
+			childCancellation.signal,
+			options.workspaceRoots,
+		);
 		try {
 			return await new Promise<TranscriptRecoveryScanResult>((resolve, reject) => {
 				let pendingStore: Promise<void> | null = null;
