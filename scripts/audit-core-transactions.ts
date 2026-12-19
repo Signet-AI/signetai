@@ -4,10 +4,13 @@ import { z } from "zod";
 import {
 	allowedLedgerEntries,
 	checkLedger,
+	checkRelocations,
 	command,
 	finish,
+	historicalContent,
 	ledgerSchema,
 	readLedger,
+	relocationSchema,
 	root,
 	type Ledger,
 } from "./core-guardrails.ts";
@@ -59,7 +62,10 @@ function auditInspection(inspection: Inspection, ledger: Ledger): readonly strin
 
 if (import.meta.main) {
 	const prefix = "platform/core/crates/signet-core/src";
-	const ledger = readLedger("core-connection-ledger.json");
+	const relocations = relocationSchema.parse(
+		JSON.parse(readFileSync(resolve(root, "scripts/core-connection-relocations.json"), "utf8")),
+	);
+	const ledger = readLedger("core-connection-ledger.json", relocations);
 	const frozen = allowedLedgerEntries(
 		"core-connection-ledger.json",
 		() =>
@@ -88,7 +94,8 @@ if (import.meta.main) {
 		inspections.flatMap((inspection) => inspection.signatures.map((name) => `${inspection.path}::${name}`)),
 	);
 	finish([
-		...checkLedger(ledger, frozen),
+		...checkLedger(ledger, frozen, relocations),
+		...checkRelocations(relocations, frozen, historicalContent, (path) => readFileSync(resolve(root, path), "utf8")),
 		...Object.keys(ledger)
 			.filter((name) => !currentNames.has(name))
 			.map((name) => `Stale connection exception: ${name}`),

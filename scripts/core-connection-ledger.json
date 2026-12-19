@@ -35,6 +35,5 @@
 	"platform/core/crates/signet-core/src/fts.rs::recreate_memories_fts": "2.2",
 	"platform/core/crates/signet-core/src/fts.rs::recreate_memories_fts_schema": "2.2",
 	"platform/core/crates/signet-core/src/fts.rs::refresh_memories_fts_state": "2.2",
-	"platform/core/crates/signet-core/src/isolation_admission.rs::assignments": "2.2",
 	"platform/core/crates/signet-core/src/isolation_admission.rs::classifications_for_write": "2.2"
 }

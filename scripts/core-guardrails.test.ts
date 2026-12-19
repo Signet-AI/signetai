@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { auditRustDatabaseOwnership } from "./audit-database-ownership.ts";
-import { checkLedger, metadataSchema } from "./core-guardrails.ts";
+import { checkLedger, checkRelocations, metadataSchema } from "./core-guardrails.ts";
 
 beforeAll(async () => {
 	const { inspectConnections } = await import("./audit-core-transactions.ts");
@@ -83,16 +83,69 @@ test("exception ledgers allow removal but reject new exemptions", () => {
 	expect(checkLedger({ "new.ts": "2.1" }, frozen)).toEqual(["Exception ledger grew: new.ts"]);
 });
 
-test("connection ledger accepts a symbol moved between files only once", () => {
+test("connection ledger accepts only a listed relocation, once", () => {
 	const frozen = new Set(["a.rs::moved", "a.rs::kept"]);
-	expect(checkLedger({ "b.rs::moved": "2.2", "a.rs::kept": "2.2" }, frozen)).toEqual([]);
-	expect(checkLedger({ "a.rs::moved": "2.2", "b.rs::moved": "2.2", "a.rs::kept": "2.2" }, frozen)).toEqual([
+	const relocations = { "b.rs::moved": "a.rs::moved" };
+	expect(checkLedger({ "b.rs::moved": "2.2", "a.rs::kept": "2.2" }, frozen)).toEqual([
 		"Exception ledger grew: b.rs::moved",
 	]);
-	expect(checkLedger({ "b.rs::moved": "2.2", "c.rs::moved": "2.2" }, frozen)).toEqual([
-		"Exception ledger grew: c.rs::moved",
+	expect(checkLedger({ "b.rs::moved": "2.2", "a.rs::kept": "2.2" }, frozen, relocations)).toEqual([]);
+	expect(checkLedger({ "a.rs::moved": "2.2", "b.rs::moved": "2.2", "a.rs::kept": "2.2" }, frozen, relocations)).toEqual(
+		["Exception ledger grew: b.rs::moved"],
+	);
+	expect(
+		checkLedger({ "b.rs::moved": "2.2", "c.rs::moved": "2.2" }, frozen, {
+			...relocations,
+			"c.rs::moved": "a.rs::moved",
+		}),
+	).toEqual(["Exception ledger grew: c.rs::moved"]);
+	expect(checkLedger({ "b.rs::other": "2.2" }, frozen, relocations)).toEqual(["Exception ledger grew: b.rs::other"]);
+});
+
+test("a vanished frozen symbol does not license a new exemption elsewhere", () => {
+	const origin = "platform/core/crates/signet-core/src/compartments.rs::assignments";
+	const frozen = new Set([origin]);
+	const current = { "platform/core/crates/signet-core/src/new_domain.rs::assignments": "2.2" } as const;
+	expect(checkLedger(current, frozen)).toEqual([
+		"Exception ledger grew: platform/core/crates/signet-core/src/new_domain.rs::assignments",
 	]);
-	expect(checkLedger({ "b.rs::other": "2.2" }, frozen)).toEqual(["Exception ledger grew: b.rs::other"]);
+	expect(
+		checkLedger(current, frozen, {
+			"platform/core/crates/signet-core/src/isolation_admission.rs::assignments": origin,
+		}),
+	).toEqual(["Exception ledger grew: platform/core/crates/signet-core/src/new_domain.rs::assignments"]);
+});
+
+test("a relocation must carry the frozen signature to its new path", () => {
+	const frozen = new Set(["a.rs::moved"]);
+	const relocations = { "b.rs::moved": "a.rs::moved" };
+	const original = "pub fn moved(\n    conn: &mut dyn Connection,\n) -> Result<Vec<String>> {\n    body()\n}\n";
+	const sources = (files: Readonly<Record<string, string>>) => (path: string) => files[path];
+	expect(
+		checkRelocations(
+			relocations,
+			frozen,
+			sources({ "a.rs": original }),
+			sources({ "b.rs": "fn helper() {}\npub fn moved(conn: &mut dyn Connection) -> Result<Vec<String>> { other() }" }),
+		),
+	).toEqual([]);
+	expect(
+		checkRelocations(
+			relocations,
+			frozen,
+			sources({ "a.rs": original }),
+			sources({ "b.rs": "pub fn moved(conn: &mut dyn Connection, extra: u8) -> Result<Vec<String>> {}" }),
+		),
+	).toEqual(["Relocation does not preserve the signature: a.rs::moved -> b.rs::moved"]);
+	expect(checkRelocations(relocations, frozen, sources({ "a.rs": original }), sources({}))).toEqual([
+		"Relocation does not preserve the signature: a.rs::moved -> b.rs::moved",
+	]);
+	expect(checkRelocations(relocations, new Set(["a.rs::moved", "b.rs::moved"]), sources({}), sources({}))).toEqual([
+		"Stale relocation: a.rs::moved -> b.rs::moved",
+	]);
+	expect(checkRelocations(relocations, new Set(), sources({}), sources({}))).toEqual([
+		"Stale relocation: a.rs::moved -> b.rs::moved",
+	]);
 });
 
 test("core language guard rejects new TS and JS outside the binding", async () => {
