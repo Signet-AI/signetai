@@ -679,3 +679,164 @@ pub fn authorize_request_in_tx(tx: &mut Tx<'_>, request: &IsolationRequest) -> R
     }
     Ok(authority)
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMode {
+    Local,
+    Hybrid,
+    Team,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TokenScope<'a> {
+    pub project: Option<&'a str>,
+    pub agent: Option<&'a str>,
+    pub user: Option<&'a str>,
+}
+
+impl TokenScope<'_> {
+    fn is_empty(&self) -> bool {
+        [self.project, self.agent, self.user]
+            .iter()
+            .all(|field| field.is_none_or(str::is_empty))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TokenClaims<'a> {
+    pub role: IsolationRole,
+    pub permissions: Option<&'a [IsolationPermission]>,
+    pub scope: TokenScope<'a>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyDecision {
+    Allowed,
+    EmptyScope,
+    Denied(String),
+}
+
+fn wire_name<T: serde::Serialize>(value: T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+pub fn check_permission(
+    claims: Option<&TokenClaims<'_>>,
+    permission: IsolationPermission,
+    mode: AuthMode,
+) -> PolicyDecision {
+    if mode == AuthMode::Local {
+        return PolicyDecision::Allowed;
+    }
+    let Some(claims) = claims else {
+        return PolicyDecision::Denied("authentication required".into());
+    };
+    if !role_permissions(claims.role, false).contains(&permission) {
+        return PolicyDecision::Denied(format!(
+            "role '{}' lacks '{}' permission",
+            wire_name(claims.role),
+            wire_name(permission)
+        ));
+    }
+    if claims
+        .permissions
+        .is_some_and(|granted| !granted.contains(&permission))
+    {
+        return PolicyDecision::Denied(format!(
+            "credential lacks '{}' permission",
+            wire_name(permission)
+        ));
+    }
+    PolicyDecision::Allowed
+}
+
+pub fn check_scope(
+    claims: Option<&TokenClaims<'_>>,
+    target: &TokenScope<'_>,
+    mode: AuthMode,
+) -> PolicyDecision {
+    if mode == AuthMode::Local {
+        return PolicyDecision::Allowed;
+    }
+    let Some(claims) = claims else {
+        return PolicyDecision::Denied("authentication required".into());
+    };
+    if claims.role == IsolationRole::Admin {
+        return PolicyDecision::Allowed;
+    }
+    let scope = claims.scope;
+    if scope.is_empty() {
+        return PolicyDecision::EmptyScope;
+    }
+    for (name, held, wanted) in [
+        ("project", scope.project, target.project),
+        ("agent", scope.agent, target.agent),
+        ("user", scope.user, target.user),
+    ] {
+        if let (Some(held), Some(wanted)) = (
+            held.filter(|v| !v.is_empty()),
+            wanted.filter(|v| !v.is_empty()),
+        ) && held != wanted
+        {
+            return PolicyDecision::Denied(format!("scope restricted to {name} '{held}'"));
+        }
+    }
+    PolicyDecision::Allowed
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ApiKeyFacts {
+    pub legacy: bool,
+    pub user_bound: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CredentialContext<'a> {
+    pub mode: AuthMode,
+    pub organization_claimed: bool,
+    pub legacy_key_deadline: Option<&'a str>,
+    pub loopback: bool,
+    pub now: &'a str,
+}
+
+pub fn admit_credential(
+    context: &CredentialContext<'_>,
+    claims: Option<&TokenClaims<'_>>,
+    key: Option<ApiKeyFacts>,
+) -> Result<PolicyDecision> {
+    let empty =
+        |claims: &TokenClaims<'_>| claims.role != IsolationRole::Admin && claims.scope.is_empty();
+    Ok(match (context.mode, claims) {
+        (AuthMode::Local, _) => PolicyDecision::Allowed,
+        (AuthMode::Hybrid, None) if context.loopback => PolicyDecision::Allowed,
+        (_, None) => PolicyDecision::Denied("authentication required".into()),
+        (AuthMode::Hybrid, Some(claims)) if empty(claims) => PolicyDecision::EmptyScope,
+        (AuthMode::Hybrid, Some(_)) => PolicyDecision::Allowed,
+        (AuthMode::Team, Some(claims)) if !context.organization_claimed => {
+            if empty(claims) && !key.is_some_and(|key| key.legacy) {
+                PolicyDecision::Denied("empty_scope".into())
+            } else {
+                PolicyDecision::Allowed
+            }
+        }
+        (AuthMode::Team, Some(_)) => match key {
+            None => PolicyDecision::Denied("legacy_token".into()),
+            Some(key)
+                if key.legacy
+                    && expired(
+                        context.legacy_key_deadline.map(str::to_owned),
+                        Some(context.now),
+                    )? =>
+            {
+                PolicyDecision::Denied("legacy_key_expired".into())
+            }
+            Some(key) if !key.user_bound && !key.legacy => {
+                PolicyDecision::Denied("empty_scope".into())
+            }
+            Some(_) => PolicyDecision::Allowed,
+        },
+    })
+}
