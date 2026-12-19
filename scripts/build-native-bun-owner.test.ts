@@ -25,20 +25,18 @@ const result=addon.scanAdmittedVectors(new Float32Array([1,0,0]),[{vectors:Buffe
 ${
 	mode === "inline"
 		? `
-const {openConnection}=await import(${JSON.stringify(join(root, "platform/core/binding/index.ts"))});
-const core=await import(${JSON.stringify(join(root, "platform/core/src/index.ts"))});
+const {open,isolationCall}=await import(${JSON.stringify(join(root, "platform/core/binding/index.ts"))});
 const workspace=${JSON.stringify(directory)};
 process.env.SIGNET_PATH=workspace;process.env.SIGNET_WORKSPACE=workspace;
 process.env.SIGNET_DB_OWNER_WORKER="1";
-const dbPath=workspace+"/signet.db", db=openConnection(dbPath,{networkFilesystem:false,now:new Date().toISOString()});
+const dbPath=workspace+"/signet.db", handle=open(dbPath,{networkFilesystem:false,now:new Date().toISOString()}), db=handle.connection();
 db.exec("DROP TABLE vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[768] distance_metric=cosine)");
 const vector=new Float32Array(768);vector[0]=1;
 db.exec("INSERT INTO memories(id,content,created_at,updated_at,agent_id) VALUES('inline-memory','fixture','2020','2020','default')");
 db.query("INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('inline-vector','hash','memory','inline-memory',?,768,'2020','default','')").run(vector);
 db.query("INSERT INTO vec_embeddings(id,embedding) VALUES('inline-vector',?)").run(vector);
-core.beginVectorAdmissionRepairInTx(db,"vec_embeddings","embeddings");
-for(let n=0;n<10;n++){const step=core.stepVectorAdmissionRepairInTx(db,"vec_embeddings");if(step.phase==="prepared"){core.publishVectorAdmissionRepairInTx(db,"vec_embeddings");break;}}
-db.close();
+for(let n=0;n<10;n++){const step=isolationCall(handle,"index.project",{requestId:crypto.randomUUID(),now:new Date().toISOString(),principal:{kind:"local"},mode:{kind:"repair",ftsBase:null},store:"embeddings",projection:"vec_embeddings"});if(step.complete)break;}
+handle.close();
 const accessor=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/accessor.ts"))});
 accessor.initDbAccessor(dbPath,{agentsDir:workspace});
 const runtime=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/runtime.ts"))});

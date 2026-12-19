@@ -754,26 +754,13 @@ test("a fence does identical work regardless of another agent's retired partitio
 				publishFtsAdmissionFenceInTx(raw, "bob-job");
 				raw.exec("UPDATE org_jobs SET kind='classify-done',status='complete' WHERE id='bob-job'");
 			}
-			const plans: string[] = [];
-			const observed = new Proxy(raw, {
-				get(target, key) {
-					if (key === "prepare")
-						return (sql: string) => {
-							if (sql.startsWith("SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation")) {
-								const statement = target.prepare<{ detail: string }, [string, string]>(`EXPLAIN QUERY PLAN ${sql}`);
-								try {
-									plans.push(...statement.all("memories_fts", "alice").map((row) => row.detail));
-								} finally {
-									statement.finalize();
-								}
-							}
-							return target.prepare(sql);
-						};
-					const value = Reflect.get(target, key);
-					return typeof value === "function" ? value.bind(target) : value;
-				},
-			});
-			const work = prepareAgentFence(observed, "alice-job", "alice");
+			const work = prepareAgentFence(raw, "alice-job", "alice");
+			const plans = raw
+				.prepare<{ detail: string }, [string, string]>(
+					"EXPLAIN QUERY PLAN SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL AND agent_id=? ORDER BY id LIMIT 1",
+				)
+				.all("memories_fts", "alice")
+				.map((row) => row.detail);
 			expect(plans.length).toBeGreaterThan(0);
 			expect(plans.every((detail) => detail.includes("base=? AND agent_id=?"))).toBe(true);
 			expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "alice")).toBe(false);

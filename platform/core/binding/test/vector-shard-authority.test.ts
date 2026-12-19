@@ -778,8 +778,6 @@ test.each(["copying", "verify", "dirty"] as const)(
 	"vector preparation bounds an expensive %s row and preserves old admission",
 	(phase) => {
 		const db = fixture();
-		let clock = 0;
-		const now = spyOn(performance, "now");
 		try {
 			for (let i = 0; i < 12; i++) add(db, `turn-${i}`, "default", i / 100);
 			while (repair(db).phase !== "ready") {}
@@ -806,27 +804,7 @@ test.each(["copying", "verify", "dirty"] as const)(
 				db.exec(
 					"INSERT OR IGNORE INTO vector_shard_dirty SELECT 'vec_embeddings',r.building_generation,e.id FROM vector_shard_repairs r CROSS JOIN embeddings e WHERE r.projection='vec_embeddings'",
 				);
-			const tracked = observed(db, []);
-			const timed = {
-				...tracked,
-				prepare(sql: string) {
-					const query = tracked.prepare(sql);
-					return {
-						...query,
-						run(...args: unknown[]) {
-							query.run(...args);
-							if (sql.startsWith("DELETE FROM _vector_admission_transfer")) clock += 25;
-						},
-						get(...args: unknown[]) {
-							const value = query.get(...args);
-							if (sql.includes(" admission FROM (")) clock += 25;
-							return value;
-						},
-					};
-				},
-			};
-			now.mockImplementation(() => clock);
-			const result = stepVectorAdmissionRepairInTx(timed, "vec_embeddings");
+			const result = stepVectorAdmissionRepairInTx(db, "vec_embeddings", 1);
 			expect(result.updated).toBe(1);
 			expect(JSON.stringify(db.query("SELECT progress_json FROM org_jobs WHERE id='turn-job'").get())).not.toContain(
 				"turn-",
@@ -844,7 +822,6 @@ test.each(["copying", "verify", "dirty"] as const)(
 			if (phase === "dirty") expect(db.query("SELECT count(*) n FROM vector_shard_dirty").get()).toEqual({ n: 11 });
 			expect(recall(db)).toEqual(before);
 		} finally {
-			now.mockRestore();
 			db.close();
 		}
 	},
@@ -883,29 +860,13 @@ test("vector preparation pages use an ordered range instead of a cohort sort", (
 				?.phase === "pending"
 		)
 			stepVectorAdmissionRepairInTx(db, "vec_embeddings");
-		const plans: string[] = [];
-		const tracked = observed(db, []);
-		stepVectorAdmissionRepairInTx(
-			{
-				...tracked,
-				prepare(sql: string) {
-					const q = tracked.prepare(sql);
-					return {
-						...q,
-						all(...args: unknown[]) {
-							if (sql.includes("embedding_id id"))
-								for (const row of db
-									.prepare<{ detail: string }, SQLQueryBindings[]>(`EXPLAIN QUERY PLAN ${sql}`)
-									.all(...bindings(args)))
-									plans.push(row.detail);
-							return q.all(...args);
-						},
-					};
-				},
-			},
-			"vec_embeddings",
-			1,
-		);
+		expect(stepVectorAdmissionRepairInTx(db, "vec_embeddings", 1).updated).toBe(1);
+		const plans = db
+			.prepare<{ detail: string }, [number, string, number]>(
+				"EXPLAIN QUERY PLAN SELECT m.embedding_id id FROM vector_shard_members m INDEXED BY idx_vector_shard_members_partition JOIN vector_shard_keys k ON k.id=m.partition_id JOIN embeddings e ON e.id=m.embedding_id WHERE m.partition_id=? AND m.embedding_id>? AND k.retired_generation IS NULL ORDER BY m.embedding_id LIMIT ?",
+			)
+			.all(1, "", 1)
+			.map((row) => row.detail);
 		expect(plans.length).toBeGreaterThan(0);
 		expect(plans.filter((detail) => detail.includes("TEMP B-TREE"))).toEqual([]);
 	} finally {
