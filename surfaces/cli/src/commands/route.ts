@@ -287,6 +287,7 @@ export function registerRouteCommands(program: Command, deps: RouteDeps): void {
 			};
 			if ((options as { json?: boolean }).json) {
 				console.log(JSON.stringify(summary, null, 2));
+				if (issues.length > 0) process.exitCode = 1;
 				return;
 			}
 			console.log(chalk.bold("\n  Route doctor\n"));
