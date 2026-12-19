@@ -8,7 +8,9 @@ import {
 	listAgentPresence,
 	touchAgentPresence,
 } from "../../agents/cross-agent/messages.js";
+import type { TranscriptRow } from "@signet/core-binding";
 import { contentRead } from "../../recall/scope/content-read";
+import { scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
 import { getDbAccessor } from "../../db/owner/accessor.js";
 import { jsonBody } from "../server/request-body";
@@ -94,6 +96,30 @@ export interface SessionRoutesDeps {
 	gitSync: () => Promise<Record<string, unknown>>;
 }
 
+async function transcriptList(scope: ReadScope, signal: AbortSignal): Promise<readonly TranscriptRow[]> {
+	const { result } = await contentRead(
+		scopeReader(scope),
+		{ op: "transcripts", mode: "list", sessionKey: null, query: null, excludeSessionKey: null, limit: 500 },
+		signal,
+	);
+	if (result.mode !== "list") throw new Error("transcripts answered the wrong mode");
+	return result.transcripts;
+}
+
+async function transcriptDetail(
+	scope: ReadScope,
+	sessionKey: string,
+	signal: AbortSignal,
+): Promise<TranscriptRow | null> {
+	const { result } = await contentRead(
+		scopeReader(scope),
+		{ op: "transcripts", mode: "detail", sessionKey, query: null, excludeSessionKey: null, limit: 1 },
+		signal,
+	);
+	if (result.mode !== "detail") throw new Error("transcripts answered the wrong mode");
+	return result.transcript;
+}
+
 export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void {
 	app.use("*", readPointerMiddleware);
 	const { gitConfig: gc, stopGitSyncTimer, startGitSyncTimer, getGitStatus, gitPull, gitPush, gitSync } = deps;
@@ -134,10 +160,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 			const sessions = listLiveSessions(resolved.agentId);
 			return c.json({ sessions, count: sessions.length });
 		}
-		const rows = await contentRead<Array<Record<string, unknown>>>(
-			{ op: "transcripts", mode: "list", scope: resolved.scope, limit: 500 },
-			c.req.raw.signal,
-		);
+		const rows = await transcriptList(resolved.scope, c.req.raw.signal);
 		const sessions = rows.map(({ content: _content, ...row }) => ({
 			...row,
 			key: row.sessionKey,
@@ -152,8 +175,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (resolved instanceof Response) return resolved;
 		const raw = Number.parseInt(c.req.query("limit") ?? "50", 10);
 		const limit = Number.isFinite(raw) ? Math.max(1, Math.min(100, raw)) : 50;
-		const sessions = await contentRead<unknown[]>(
-			{ op: "blackbox_list", scope: resolved.scope, agentId: resolved.agentId, project: c.req.query("project"), limit },
+		const { result: sessions } = await contentRead(
+			scopeReader(resolved.scope),
+			{ op: "blackbox_list", agentId: resolved.agentId, project: c.req.query("project") ?? null, limit },
 			c.req.raw.signal,
 		);
 		return c.json({ agentId: resolved.agentId, project: c.req.query("project"), sessions, count: sessions.length });
@@ -171,17 +195,20 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (resolved instanceof Response) return resolved;
 		const raw = typeof body.limit === "number" ? body.limit : Number(c.req.query("limit") ?? 10);
 		const limit = Number.isFinite(raw) ? Math.max(1, Math.min(20, Math.trunc(raw))) : 10;
-		const hits = await contentRead<Array<Record<string, unknown>>>(
+		const { result } = await contentRead(
+			scopeReader(resolved.scope),
 			{
 				op: "transcripts",
 				mode: "search",
 				query,
-				scope: resolved.scope,
-				sessionKey: parseOptionalString(body.sessionKey) ?? parseOptionalString(body.session_key),
+				sessionKey: parseOptionalString(body.sessionKey) ?? parseOptionalString(body.session_key) ?? null,
+				excludeSessionKey: null,
 				limit,
 			},
 			c.req.raw.signal,
 		);
+		if (result.mode !== "search") throw new Error("transcripts answered the wrong mode");
+		const hits = result.hits.map(({ transcript, excerpt, rank }) => ({ ...transcript, excerpt, rank }));
 		reportReadResult(c, resolved.agentId, hits.length);
 		return c.json({ query, hits, count: hits.length });
 	});
@@ -242,10 +269,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		const key = normalizeSessionKey(c.req.param("key"));
 		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
 		if (resolved instanceof Response) return resolved;
-		const row = await contentRead<Record<string, unknown> | null>(
-			{ op: "transcripts", mode: "detail", scope: resolved.scope, sessionKey: key, limit: 1 },
-			c.req.raw.signal,
-		);
+		const row = await transcriptDetail(resolved.scope, key, c.req.raw.signal);
 		if (!row) return c.json({ error: "Transcript not found" }, 404);
 		return c.json(row);
 	});
@@ -257,15 +281,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (at && Number.isNaN(Date.parse(at))) return c.json({ error: "at must be an ISO timestamp" }, 400);
 		const raw = Number.parseInt(c.req.query("limit") ?? "500", 10);
 		const limit = Number.isFinite(raw) ? Math.max(1, Math.min(500, raw)) : 500;
-		const result = await contentRead<import("../../telemetry/diagnostics/black-box").BlackBoxSession>(
+		const { result } = await contentRead(
+			scopeReader(resolved.scope),
 			{
 				op: "blackbox",
-				scope: resolved.scope,
 				agentId: resolved.agentId,
 				sessionKey: normalizeSessionKey(c.req.param("key")),
-				project: c.req.query("project"),
-				at,
+				project: c.req.query("project") ?? null,
+				at: at ?? null,
 				limit,
+				now: new Date().toISOString(),
 			},
 			c.req.raw.signal,
 		);
@@ -276,10 +301,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		const key = normalizeSessionKey(c.req.param("key"));
 		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
 		if (resolved instanceof Response) return resolved;
-		const stored = await contentRead<Record<string, unknown> | null>(
-			{ op: "transcripts", mode: "detail", scope: resolved.scope, sessionKey: key, limit: 1 },
-			c.req.raw.signal,
-		);
+		const stored = await transcriptDetail(resolved.scope, key, c.req.raw.signal);
 		if (!c.get("organization") && (resolved.scope.projects === null || stored)) {
 			const live = listLiveSessions(resolved.agentId).find((row) => row.key === key);
 			if (live) return c.json(live);
@@ -362,18 +384,37 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 			return c.json({ error: "depth must be a non-negative integer" }, 400);
 		const limit = Math.max(0, Math.min(200, Number.parseInt(c.req.query("limit") ?? "50", 10) || 0));
 		const offset = Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0);
-		const result = await contentRead<{ summaries: Array<Record<string, unknown>>; total: number }>(
+		const { result } = await contentRead(
+			scopeReader(resolved.scope),
 			{
 				op: "summaries",
-				scope: resolved.scope,
-				depth,
-				sessionKey: c.req.query("session_key") ?? c.req.query("sessionKey"),
+				depth: depth ?? null,
+				sessionKey: c.req.query("session_key") ?? c.req.query("sessionKey") ?? null,
 				limit,
 				offset,
 			},
 			c.req.raw.signal,
 		);
-		return c.json(result);
+		return c.json({
+			summaries: result.summaries.map((row) => ({
+				id: row.id,
+				agent_id: row.agentId,
+				project: row.project,
+				depth: row.depth,
+				kind: row.kind,
+				token_count: row.tokenCount,
+				earliest_at: row.earliestAt,
+				latest_at: row.latestAt,
+				session_key: row.sessionKey,
+				harness: row.harness,
+				source_type: row.sourceType,
+				source_ref: row.sourceRef,
+				meta_json: row.metaJson,
+				created_at: row.createdAt,
+				childCount: row.childCount,
+			})),
+			total: result.total,
+		});
 	});
 
 	app.post("/api/sessions/summaries/expand", async (c) => {
@@ -393,14 +434,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 			project: parseOptionalString(body.project),
 		});
 		if (resolved instanceof Response) return resolved;
-		const result = await contentRead<Record<string, unknown> | null>(
+		const { result } = await contentRead(
+			scopeReader(resolved.scope),
 			{
 				op: "summary_expand",
 				id,
 				agentId: resolved.agentId,
-				scope: resolved.scope,
 				includeTranscript,
-				transcriptCharLimit,
+				transcriptCharLimit: transcriptCharLimit ?? null,
 			},
 			c.req.raw.signal,
 		);

@@ -224,6 +224,7 @@ export interface DbOwnerSourceEvidenceEligibility {
 	readonly agentId: string;
 	readonly sourceEntryId: string;
 	readonly legacyObsidianRoot?: string;
+	readonly scope?: import("../../recall/scope/read-scope").ReadScope;
 }
 
 import type { EpisodicSourceKind } from "../../dreaming/evidence/episodic-sources";
@@ -459,7 +460,10 @@ export type DbOwnerWiredIsolationOperation =
 	| "classification.read"
 	| "classification.mutate"
 	| "classification.import"
-	| "classification.reconcileSupersede";
+	| "classification.reconcileSupersede"
+	| "content.read"
+	| "content.publicResponse"
+	| "content.redactPointers";
 
 export type DbOwnerRequest =
 	| DbOwnerMaintenanceRequest
@@ -482,7 +486,6 @@ export type DbOwnerRequest =
 			readonly maxPerSession: number;
 	  }
 	| { readonly kind: "session_finalizer_author"; readonly agentId: string; readonly sessionKey: string }
-	| { readonly kind: "content_read"; readonly request: import("../../recall/scope/content-read").ContentReadRequest }
 	| { readonly kind: "transcript_capture_enqueue"; readonly input: CaptureEnqueueInput }
 	| {
 			readonly kind: "transcript_capture_transition";
@@ -518,11 +521,6 @@ export type DbOwnerRequest =
 			readonly kind: "reflection_list";
 			readonly scope: import("../../recall/scope/read-scope").ReadScope;
 			readonly input: import("../../workers/reflection-owner").ReflectionListInput;
-	  }
-	| {
-			readonly kind: "dreaming_reviewed_read";
-			readonly agentId: string;
-			readonly scope?: import("../../recall/scope/read-scope").ReadScope;
 	  }
 	| {
 			readonly kind: "reflection_get";

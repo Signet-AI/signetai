@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { encodeExportRecord, runProjectionWorker, stopProjectionWorkers } from "./projection-worker-client";
-import type { ProjectionInputRow } from "./umap-projection";
+import type { ProjectionInputRow } from "@signet/core-binding";
 const rows: ProjectionInputRow[] = Array.from({ length: 5000 }, (_, i) => ({
 	id: `w-${i}`,
 	content: "worker",
@@ -8,11 +8,12 @@ const rows: ProjectionInputRow[] = Array.from({ length: 5000 }, (_, i) => ({
 	importance: 0.5,
 	type: "fact",
 	tags: null,
-	pinned: 0,
-	source_type: "memory",
-	source_id: `w-${i}`,
-	created_at: "2026-11-25",
-	author_user_id: null,
+	pinned: false,
+	sourceType: "memory",
+	sourceId: `w-${i}`,
+	createdAt: "2026-11-25",
+	authorUserId: null,
+	version: `v-${i}`,
 	dimensions: 64,
 	vectorHex: Buffer.from(Float32Array.from({ length: 64 }, (_, n) => Math.sin(i + n)).buffer).toString("hex"),
 }));

@@ -524,9 +524,6 @@ export function resolveMutationActor(c: Context, fallback?: string): MutationAct
 	};
 }
 
-export { buildForgetCandidatesWhere } from "../../recall/scope/forget-read";
-export type { ForgetCandidate, ForgetCandidatesRequest } from "../../recall/scope/forget-read";
-
 export function buildForgetConfirmToken(memoryIds: readonly string[]): string {
 	const canonical = [...new Set(memoryIds)].sort().join("|");
 	return createHash("sha256").update(canonical).digest("hex").slice(0, 32);

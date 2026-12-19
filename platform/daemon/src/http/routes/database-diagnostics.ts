@@ -1,4 +1,4 @@
-import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
+import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import type { Hono } from "hono";
 import { requirePermission } from "../../auth";
 import type { DbAccessor } from "../../db/owner/accessor";

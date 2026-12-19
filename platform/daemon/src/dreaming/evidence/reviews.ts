@@ -1,7 +1,5 @@
-import { dreamingPassPartition } from "@signet/core-binding";
-import { dreamingReadScope } from "../../recall/scope/read-scope";
-import type { DreamingReviewedEvidence } from "../../recall/scope/content-read-owner";
-import type { ReadScope } from "../../recall/scope/read-scope";
+import { dreamingPassPartition, type DreamingReviewedEvidence } from "@signet/core-binding";
+import { dreamingReadScope, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { runWriteTxAsync } from "../../db/owner/accessor";
 import { type EpisodicSourceKind, readEpisodicSource } from "./episodic-sources";
@@ -179,13 +177,10 @@ export function recordDreamingReviewedExcludedEvidenceInTx(
 	return recorded;
 }
 
-export async function getDreamingReviewedEvidence(
-	accessor: DbAccessor,
-	agentId: string,
-	readScope?: ReadScope,
-): Promise<readonly DreamingReviewedEvidence[]> {
-	const { dbOwnerReviewedEvidence } = await import("../../db/owner/runtime");
-	return dbOwnerReviewedEvidence(accessor, agentId, readScope);
+export async function getDreamingReviewedEvidence(readScope: ReadScope): Promise<readonly DreamingReviewedEvidence[]> {
+	const { contentRead } = await import("../../recall/scope/content-read");
+	const { result } = await contentRead(scopeReader(readScope), { op: "dreaming_reviewed" });
+	return result;
 }
 export async function requestDreamingReviewedEvidenceRequeue(
 	accessor: DbAccessor,

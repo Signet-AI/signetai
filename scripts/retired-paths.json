@@ -1,5 +1,20 @@
 [
 	{
+		"path": "platform/daemon/src/recall/scope/content-read-owner.ts",
+		"reason": "Scoped content reads are the native content.read, content.redactPointers and content.publicResponse operations in signet-core isolation_content; the daemon client is recall/scope/content-read.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/recall/scope/named-content-reads.ts",
+		"reason": "Named source, import and projection reads are typed content.read variants; positional parameters are gone.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/recall/scope/forget-read.ts",
+		"reason": "Forget candidates are the native content.read forget_candidates variant.",
+		"retiredIn": "2026-12-19"
+	},
+	{
 		"path": "platform/daemon/src/memory/classifications/owner.ts",
 		"reason": "Classification transitions and the Dreaming classification helpers are native: classification.* operations and the classifications.* bridge in signet-core isolation_classifications.",
 		"retiredIn": "2026-12-19"

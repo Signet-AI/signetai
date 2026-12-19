@@ -31,7 +31,7 @@ import { EPISODIC_CAPTURED_AT_FLOOR, timestampMillis } from "../../dreaming/evid
 import { logger } from "../../runtime/logging/logger";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { MEMORY_HEAD_MAX_TOKENS } from "../../dreaming/head/head";
-import type { ReadScope } from "../../recall/scope/read-scope";
+import { scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import { contentRead } from "../../recall/scope/content-read";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../providers/native-memory/constants";
 import { countTokens } from "../../recall/text/tokenizer";
@@ -1764,22 +1764,28 @@ async function readThreadHeads(
 	scope: ReadScope,
 ): Promise<
 	ReadonlyArray<{
-		readonly label: string;
-		readonly source_type: string;
-		readonly latest_at: string;
-		readonly sample: string;
-		readonly node_id: string;
+		readonly label: string | null;
+		readonly source_type: string | null;
+		readonly latest_at: string | null;
+		readonly sample: string | null;
+		readonly node_id: string | null;
 		readonly project: string | null;
 		readonly session_key: string | null;
 		readonly harness: string | null;
 	}>
 > {
 	try {
-		const rows = await contentRead<Awaited<ReturnType<typeof readThreadHeads>>>({
-			op: "memory.projection.threads",
-			scope,
-			parameters: [agentId],
-		});
+		const { result } = await contentRead(scopeReader(scope), { op: "memory.projection.threads", agentId });
+		const rows = result.map((row) => ({
+			label: row.label,
+			source_type: row.sourceType,
+			latest_at: row.latestAt,
+			sample: row.sample,
+			node_id: row.nodeId,
+			project: row.project,
+			session_key: row.sessionKey,
+			harness: row.harness,
+		}));
 		return rows.filter(
 			(row) =>
 				!isNoiseSession({
@@ -1797,17 +1803,13 @@ async function readThreadHeads(
 async function readTopMemories(scope: ReadScope): Promise<
 	ReadonlyArray<{
 		readonly content: string;
-		readonly type: string;
-		readonly importance: number;
+		readonly type: string | null;
+		readonly importance: number | null;
 		readonly project: string | null;
 	}>
 > {
 	try {
-		const rows = await contentRead<Awaited<ReturnType<typeof readTopMemories>>>({
-			op: "memory.projection.top",
-			scope,
-			parameters: [],
-		});
+		const { result: rows } = await contentRead(scopeReader(scope), { op: "memory.projection.top" });
 		return rows.filter((row) => !isNoiseSession({ project: row.project })).slice(0, 8);
 	} catch {
 		return [];
@@ -1831,11 +1833,18 @@ async function readTemporalNodes(
 	}>
 > {
 	try {
-		const rows = await contentRead<Awaited<ReturnType<typeof readTemporalNodes>>>({
-			op: "memory.projection.temporal",
-			scope,
-			parameters: [agentId],
-		});
+		const { result } = await contentRead(scopeReader(scope), { op: "memory.projection.temporal", agentId });
+		const rows = result.map((row) => ({
+			id: row.id,
+			kind: row.kind,
+			source_type: row.sourceType,
+			depth: row.depth,
+			latest_at: row.latestAt,
+			project: row.project,
+			session_key: row.sessionKey,
+			source_ref: row.sourceRef,
+			content: row.content,
+		}));
 		return rows.filter(
 			(row) =>
 				!isNoiseSession({
@@ -1891,11 +1900,29 @@ async function buildLedger(agentId: string, scope: ReadScope): Promise<ReadonlyA
 	const floor = now - 30 * 24 * 60 * 60 * 1000;
 	let rows: ArtifactRow[] = [];
 	try {
-		rows = await contentRead<ArtifactRow[]>({
+		const { result } = await contentRead(scopeReader(scope), {
 			op: "memory.projection.ledger",
-			scope,
-			parameters: [agentId, new Date(floor).toISOString()],
+			agentId,
+			since: new Date(floor).toISOString(),
 		});
+		rows = result.map((row) => ({
+			agent_id: row.agentId,
+			source_path: row.sourcePath,
+			source_sha256: row.sourceSha256,
+			source_kind: row.sourceKind,
+			session_id: row.sessionId,
+			session_key: row.sessionKey,
+			session_token: row.sessionToken,
+			project: row.project,
+			harness: row.harness,
+			captured_at: row.capturedAt,
+			started_at: row.startedAt,
+			ended_at: row.endedAt,
+			source_node_id: row.sourceNodeId,
+			memory_sentence: row.memorySentence,
+			memory_sentence_quality: row.memorySentenceQuality,
+			content: row.content,
+		}));
 	} catch {
 		rows = [];
 	}
@@ -2075,7 +2102,19 @@ export async function renderMemoryProjection(
 			: policy.readPolicy === "group" && policy.policyGroup
 				? { kind: "group" as const, agentId, group: policy.policyGroup }
 				: { kind: "own" as const, agentId };
-	const scope: ReadScope = requestedScope ?? { reach, projects: null, compartments: [] };
+	const scope: ReadScope = requestedScope ?? {
+		reach,
+		projects: null,
+		compartments: [],
+		source: {
+			reader: {
+				principal: { kind: "local" },
+				requestedReach: reach,
+				projects: null,
+				restrictions: { compartments: [] },
+			},
+		},
+	};
 	const memories = await readTopMemories(scope);
 	const threadHeads = await readThreadHeads(agentId, scope);
 	const nodes = await readTemporalNodes(agentId, scope);

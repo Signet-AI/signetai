@@ -170,6 +170,7 @@ it("does not authorize pass tools by a hidden bare pass id", async () => {
 		const member: Principal = {
 			...local,
 			kind: "legacy",
+			credential: { kind: "token", id: "member" },
 			role: "operator",
 			permissions: new Set(["modify", "recall"]),
 			boundAgentId: "alice",
@@ -194,6 +195,7 @@ it("requires a running readable owned pass or explicit admin target for operatio
 	const member: Principal = {
 		...local,
 		kind: "legacy",
+		credential: { kind: "token", id: "member" },
 		role: "operator",
 		permissions: new Set(["modify", "recall"]),
 		boundAgentId: "alice",

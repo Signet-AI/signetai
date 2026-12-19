@@ -4,7 +4,7 @@ import { getAgentScope, resolveDaemonAgentId } from "../../agents/identity/agent
 import { principalAccess, reconcileAgentSources, resolveReadAgent } from "../../auth/agent-access";
 import { requirePermission } from "../../auth";
 import { isolationPrincipal, localPrincipal } from "../../auth/principal";
-import { resolveReadScope, type ReadScope } from "../../recall/scope/read-scope";
+import { resolveReadScope, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import { authConfig } from "./state";
 import { parseOptionalString, resolveScopedAgentId, resolveScopedProject } from "./utils";
 
@@ -69,7 +69,7 @@ export async function resolveRouteReadScope(
 			organizationMode: true,
 		};
 		c.set("readAuditAgent", agentId);
-		c.set("readResponseScope", scope);
+		c.set("readResponseReader", scopeReader(scope));
 		return { agentId, scope };
 	}
 	const policy = await getAgentScope(agentId);
@@ -98,7 +98,7 @@ export async function resolveRouteReadScope(
 			: await resolveReadScope({ reach, projects }, principal ?? localPrincipal())),
 		organizationMode: false,
 	};
-	c.set("readResponseScope", scope);
+	c.set("readResponseReader", scopeReader(scope));
 	return { agentId, scope };
 }
 

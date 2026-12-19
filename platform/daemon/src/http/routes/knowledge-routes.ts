@@ -1,4 +1,4 @@
-import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
+import { publicResponseValue, registerPublicReadResponse } from "../../recall/scope/public-response";
 import { reconcileAgentSources } from "../../auth/agent-access";
 import { resolveKnowledgeReadScope } from "./read-scope";
 import { knowledgeReadOwner, getKnowledgeCommunities, expandKnowledgeSessions } from "../../ontology/graph/hygiene";
@@ -447,7 +447,8 @@ export function registerKnowledgeRoutes(app: Hono): void {
 				: undefined;
 		return c.body(
 			JSON.stringify(
-				publicReadValue(
+				await publicResponseValue(
+					c,
 					await getKnowledgeGraphForConstellation(
 						accessor,
 						agentId,
@@ -467,7 +468,6 @@ export function registerKnowledgeRoutes(app: Hono): void {
 						},
 						readScope,
 					),
-					Boolean(c.get("organization")),
 				),
 			),
 			200,

@@ -2973,29 +2973,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "legacyRoot": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "op": {
-              "const": "source_eligibility",
-              "type": "string"
-            },
-            "sourceId": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "op",
-            "sourceId"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
             "agentId": {
               "type": "string"
             },
@@ -4255,22 +4232,6 @@
             },
             "result": {
               "$ref": "#/components/schemas/SourceSnapshotResponse"
-            }
-          },
-          "required": [
-            "op",
-            "result"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "op": {
-              "const": "source_eligibility",
-              "type": "string"
-            },
-            "result": {
-              "type": "boolean"
             }
           },
           "required": [
@@ -7538,10 +7499,7 @@
           ]
         },
         "sessionId": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "sessionKey": {
           "type": [
@@ -7550,10 +7508,7 @@
           ]
         },
         "sessionToken": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "sourceKind": {
           "type": "string"
@@ -7568,10 +7523,7 @@
           "type": "string"
         },
         "sourceSha256": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "startedAt": {
           "type": [
@@ -7583,7 +7535,10 @@
       "required": [
         "agentId",
         "sourcePath",
+        "sourceSha256",
         "sourceKind",
+        "sessionId",
+        "sessionToken",
         "capturedAt",
         "content"
       ],

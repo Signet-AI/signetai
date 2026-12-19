@@ -1,7 +1,12 @@
-import { namedReadOperation, type NamedReadOperation } from "../../recall/scope/named-content-reads";
+import type { SourceChunkHealthRow } from "@signet/core-binding";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
-import { contentRead } from "../../recall/scope/content-read";
-import { type ReadScope, audienceSubjectFromPrincipal } from "../../recall/scope/read-scope";
+import {
+	contentRead,
+	type ContentReadAnswer,
+	type ContentReadOf,
+	type ContentReadOp,
+} from "../../recall/scope/content-read";
+import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -33,7 +38,6 @@ import type { Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { type Permission, requirePermission } from "../../auth";
 import { getPeerAddress } from "../../auth/middleware";
-import type { DbOwnerParameter } from "../../db/owner/protocol";
 import { type dbOwnerQuery, dbOwnerSourceEvidenceEligibility } from "../../db/owner/runtime";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import { type ImportExtractionOutcome, readImportedSourceOutcome } from "../../sources/lifecycle/imported-outcome";
@@ -231,14 +235,8 @@ export async function stopSourceIndexJobs(): Promise<void> {
 	routeSourceJobs.clear();
 }
 
-async function sourceReadable(
-	c: Context,
-	source: SignetSourceEntry,
-	agentId: string,
-	scope: ReadScope,
-): Promise<boolean> {
-	const principal = c.get("principal");
-	return contentRead<boolean>({
+async function sourceReadable(source: SignetSourceEntry, agentId: string, scope: ReadScope): Promise<boolean> {
+	const { result } = await contentRead(scopeReader(scope), {
 		op: "source_access",
 		sourceId: source.id,
 		agentId: source.writeIdentity?.agentId
@@ -246,21 +244,32 @@ async function sourceReadable(
 			: source.kind === "import" && typeof source.providerSettings?.agentId === "string"
 				? source.providerSettings.agentId
 				: agentId,
-		scope,
-		subject: principal ? audienceSubjectFromPrincipal(principal) : { local: true, userId: null, groupIds: [] },
 	});
+	return result;
 }
 
-async function sourceReadQuery<T>(
+async function sourceRead<K extends ContentReadOp>(
 	scope: ReadScope | undefined,
-	operation: string,
-	parameters: readonly DbOwnerParameter[],
-	options: { readonly deadlineMs?: number },
-): Promise<T> {
+	read: ContentReadOf<K>,
+	deadlineMs: number,
+): Promise<ContentReadAnswer<K>> {
 	if (!scope) throw new Error("Source read scope missing");
-	return contentRead<T>({ op: namedReadOperation(operation), scope, parameters }, undefined, {
-		deadlineMs: options?.deadlineMs,
-	});
+	return contentRead(scopeReader(scope), read, undefined, { deadlineMs });
+}
+
+function obsidianPaths(source: SignetSourceEntry): { readonly start: string; readonly end: string } | null {
+	if (source.kind !== "obsidian") return null;
+	const rootPrefix = `${source.root.replace(/\\/g, "/").replace(/\/$/, "")}/`;
+	return { start: rootPrefix, end: `${rootPrefix}\uffff` };
+}
+
+function sourceChunks(source: SignetSourceEntry): { sourceTypes: string[]; start: string; end: string } {
+	const chunkPrefix = `${source.id}:`;
+	return {
+		sourceTypes: [SOURCE_CHUNK_SOURCE_TYPE, LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE],
+		start: chunkPrefix,
+		end: `${chunkPrefix}\uffff`,
+	};
 }
 
 export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps = {}): void {
@@ -302,7 +311,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 						!isSourceGenerationTombstoned(source, tombstonedSourceGenerations),
 				)
 				.map(async (source) => {
-					if (!(await sourceReadable(c, source, agentId, resolved.scope))) return null;
+					if (!(await sourceReadable(source, agentId, resolved.scope))) return null;
 					const stats = await sourceStats(source, agentId, resolved.scope);
 					const health = await sourceHealth(source, agentId, stats, resolved.scope);
 					return {
@@ -516,21 +525,21 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		if (
 			!source ||
 			legacySourceMutationDenied(c, source) ||
-			!(await sourceReadable(c, source, resolved.agentId, resolved.scope))
+			!(await sourceReadable(source, resolved.agentId, resolved.scope))
 		)
 			return c.json({ error: "Source not found" }, 404);
-		return c.json(
-			await contentRead<import("../../sources/lifecycle/snapshots").SourceSnapshot>(
-				{
-					op: "source_snapshot",
-					source,
-					agentId: resolved.agentId,
-					scope: resolved.scope,
-					includeLocalDiscord: c.req.query("includeLocalDiscord") === "true",
-				},
-				c.req.raw.signal,
-			),
+		const snapshot = await contentRead(
+			scopeReader(resolved.scope),
+			{
+				op: "source_snapshot",
+				source: { id: source.id, kind: source.kind, name: source.name, root: source.root },
+				agentId: resolved.agentId,
+				includeLocalDiscord: c.req.query("includeLocalDiscord") === "true",
+				now: new Date().toISOString(),
+			},
+			c.req.raw.signal,
 		);
+		return c.json(snapshot.result);
 	});
 
 	app.get("/api/sources/:sourceId/health", async (c) => {
@@ -552,7 +561,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		if (
 			!source ||
 			legacySourceMutationDenied(c, source) ||
-			!(await sourceReadable(c, source, resolved.agentId, resolved.scope))
+			!(await sourceReadable(source, resolved.agentId, resolved.scope))
 		)
 			return c.json({ error: "Source not found" }, 404);
 		const stats = await sourceStats(source, resolved.agentId, resolved.scope);
@@ -1480,37 +1489,26 @@ interface SourceHealth {
 }
 
 async function sourceStats(source: SignetSourceEntry, agentId: string, scope?: ReadScope): Promise<SourceStats> {
-	const rootPrefix = `${source.root.replace(/\\/g, "/").replace(/\/$/, "")}/`;
-	const chunkPrefix = `${source.id}:`;
 	try {
-		const artifactParams =
-			source.kind === "obsidian" ? [agentId, source.id, rootPrefix, `${rootPrefix}\uffff`] : [agentId, source.id];
 		const [artifactRow, chunkRow, hasEligibleUnconsumedEvidence] = await Promise.all([
-			sourceReadQuery<{ n: number }>(scope, "sources.stats_artifacts", artifactParams, { deadlineMs: 3_000 }),
-			sourceReadQuery<{ n: number }>(
+			sourceRead(
 				scope,
-				"sources.stats_chunks",
-				[agentId, SOURCE_CHUNK_SOURCE_TYPE, LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE, chunkPrefix, `${chunkPrefix}\uffff`],
-				{ deadlineMs: 3_000 },
+				{ op: "sources.stats_artifacts", agentId, sourceId: source.id, obsidianPaths: obsidianPaths(source) },
+				3_000,
 			),
-			scope
-				? contentRead<boolean>({
-						op: "source_eligibility",
-						scope,
-						sourceId: source.id,
-						legacyRoot: source.kind === "obsidian" ? source.root : undefined,
-					})
-				: dbOwnerSourceEvidenceEligibility(
-						{
-							agentId,
-							sourceEntryId: source.id,
-							legacyObsidianRoot: source.kind === "obsidian" ? source.root : undefined,
-						},
-						{ operation: "sources.stats_evidence", deadlineMs: 3_000 },
-					),
+			sourceRead(scope, { op: "sources.stats_chunks", agentId, chunks: sourceChunks(source) }, 3_000),
+			dbOwnerSourceEvidenceEligibility(
+				{
+					agentId,
+					sourceEntryId: source.id,
+					legacyObsidianRoot: source.kind === "obsidian" ? source.root : undefined,
+					...(scope ? { scope } : {}),
+				},
+				{ operation: "sources.stats_evidence", deadlineMs: 3_000 },
+			),
 		]);
-		const artifacts = Number(artifactRow?.n ?? 0);
-		const chunks = Number(chunkRow?.n ?? 0);
+		const artifacts = artifactRow.result.count;
+		const chunks = chunkRow.result.count;
 		return { artifacts, chunks, indexed: artifacts, hasEligibleUnconsumedEvidence };
 	} catch {
 		return { artifacts: 0, chunks: 0, indexed: 0, hasEligibleUnconsumedEvidence: false };
@@ -1601,16 +1599,12 @@ async function sourceHealth(
 const SOURCE_HEALTH_PAGE_ROWS = 500;
 
 async function pagedSourceHealthRows<Row extends { readonly rowid: number }>(
-	params: readonly DbOwnerParameter[],
-	operation: NamedReadOperation,
+	read: (afterRowid: number, limit: number) => Promise<readonly Row[]>,
 	visit: (rows: readonly Row[]) => void,
-	scope?: ReadScope,
 ): Promise<void> {
 	let cursor = 0;
 	for (let page = 0; page < 20; page++) {
-		const rows = await sourceReadQuery<Row[]>(scope, operation, [...params, cursor, SOURCE_HEALTH_PAGE_ROWS], {
-			deadlineMs: 5_000,
-		});
+		const rows = await read(cursor, SOURCE_HEALTH_PAGE_ROWS);
 		visit(rows);
 		const last = rows.at(-1);
 		if (!last || rows.length < SOURCE_HEALTH_PAGE_ROWS) return;
@@ -1620,16 +1614,20 @@ async function pagedSourceHealthRows<Row extends { readonly rowid: number }>(
 }
 
 async function sourceOrphanChunks(source: SignetSourceEntry, agentId: string, scope?: ReadScope): Promise<number> {
-	const chunkPrefix = `${source.id}:`;
 	const livePaths = await liveSourceArtifactPaths(source, agentId, scope);
 	let orphans = 0;
-	await pagedSourceHealthRows<SourceChunkHealthRow>(
-		[agentId, SOURCE_CHUNK_SOURCE_TYPE, LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE, chunkPrefix, `${chunkPrefix}\uffff`],
-		"sources.health_orphan_chunks",
+	await pagedSourceHealthRows(
+		async (afterRowid, limit) =>
+			(
+				await sourceRead(
+					scope,
+					{ op: "sources.health_orphan_chunks", agentId, chunks: sourceChunks(source), afterRowid, limit },
+					5_000,
+				)
+			).result,
 		(rows) => {
 			for (const chunk of rows) if (!sourceChunkMatchesLiveArtifact(source, chunk, livePaths)) orphans++;
 		},
-		scope,
 	);
 	return orphans;
 }
@@ -1640,32 +1638,27 @@ async function liveSourceArtifactPaths(
 	scope?: ReadScope,
 ): Promise<ReadonlySet<string>> {
 	const paths = new Set<string>();
-	const collect = (rows: readonly SourcePathHealthRow[]): void => {
-		for (const row of rows) paths.add(normalizeSourcePath(row.source_path));
-	};
-	if (source.kind === "obsidian") {
-		const rootPrefix = `${source.root.replace(/\\/g, "/").replace(/\/$/, "")}/`;
-		await pagedSourceHealthRows<SourcePathHealthRow>(
-			[agentId, source.id, rootPrefix, `${rootPrefix}\uffff`],
-			"sources.health_live_paths",
-			collect,
-			scope,
-		);
-		return paths;
-	}
-	await pagedSourceHealthRows<SourcePathHealthRow>([agentId, source.id], "sources.health_live_paths", collect, scope);
+	await pagedSourceHealthRows(
+		async (afterRowid, limit) =>
+			(
+				await sourceRead(
+					scope,
+					{
+						op: "sources.health_live_paths",
+						agentId,
+						sourceId: source.id,
+						obsidianPaths: obsidianPaths(source),
+						afterRowid,
+						limit,
+					},
+					5_000,
+				)
+			).result,
+		(rows) => {
+			for (const row of rows) paths.add(normalizeSourcePath(row.sourcePath));
+		},
+	);
 	return paths;
-}
-
-interface SourceChunkHealthRow {
-	readonly rowid: number;
-	readonly source_id: string;
-	readonly chunk_text: string | null;
-}
-
-interface SourcePathHealthRow {
-	readonly rowid: number;
-	readonly source_path: string;
 }
 
 function sourceChunkMatchesLiveArtifact(
@@ -1673,9 +1666,9 @@ function sourceChunkMatchesLiveArtifact(
 	chunk: SourceChunkHealthRow,
 	livePaths: ReadonlySet<string>,
 ): boolean {
-	const explicitPath = sourcePathFromChunkText(chunk.chunk_text);
+	const explicitPath = sourcePathFromChunkText(chunk.chunkText);
 	if (explicitPath && livePaths.has(normalizeSourcePath(explicitPath))) return true;
-	const localPath = sourceLocalPathFromChunkId(source.id, chunk.source_id);
+	const localPath = sourceLocalPathFromChunkId(source.id, chunk.sourceId);
 	if (!localPath) return false;
 	return sourcePathCandidates(source, localPath).some((candidate) => livePaths.has(candidate));
 }
@@ -1719,16 +1712,17 @@ async function artifactHealthSummary(
 		readonly recoverable: number;
 	};
 }> {
-	const rootPrefix = `${source.root.replace(/\\/g, "/").replace(/\/$/, "")}/`;
-	const params =
-		source.kind === "obsidian" ? [agentId, source.id, rootPrefix, `${rootPrefix}\uffff`] : [agentId, source.id];
 	const [row, failures] = await Promise.all([
-		sourceReadQuery<HealthAggregateRow | undefined>(scope, "sources.health_artifacts", params, { deadlineMs: 3_000 }),
+		sourceRead(
+			scope,
+			{ op: "sources.health_artifacts", agentId, sourceId: source.id, obsidianPaths: obsidianPaths(source) },
+			3_000,
+		),
 		sourceFailureHealthFromDb(source, agentId, scope),
 	]);
 	return {
-		latestArtifactAt: stringOrNull(row?.latestArtifactAt),
-		deletedArtifacts: numberOrZero(row?.deletedArtifacts),
+		latestArtifactAt: stringOrNull(row.result.latestArtifactAt),
+		deletedArtifacts: row.result.deletedArtifacts ?? 0,
 		failures,
 	};
 }
@@ -1738,14 +1732,13 @@ async function sourceFailureHealthFromDb(
 	agentId: string,
 	scope?: ReadScope,
 ): Promise<{ readonly total: number; readonly recoverable: number }> {
-	const rows = await sourceReadQuery<Array<{ readonly source_meta_json: string | null }>>(
+	const { result: rows } = await sourceRead(
 		scope,
-		"sources.health_failures",
-		[agentId, source.id, `source_${source.kind}_failure`],
-		{ deadlineMs: 3_000 },
+		{ op: "sources.health_failures", agentId, sourceId: source.id, sourceKind: `source_${source.kind}_failure` },
+		3_000,
 	);
 	let recoverable = 0;
-	for (const row of rows) if (parseJsonObject(row.source_meta_json)?.recoverable === true) recoverable++;
+	for (const row of rows) if (parseJsonObject(row.sourceMetaJson)?.recoverable === true) recoverable++;
 	return { total: rows.length, recoverable };
 }
 
@@ -1774,9 +1767,11 @@ async function discordHealthSummary(
 			checkpoints: { total: 0, partial: 0, stale: 0 },
 		};
 	}
-	const rows = await sourceReadQuery<DiscordHealthRow[]>(scope, "sources.health_discord", [agentId, source.id], {
-		deadlineMs: 5_000,
-	});
+	const { result: rows } = await sourceRead(
+		scope,
+		{ op: "sources.health_discord", agentId, sourceId: source.id },
+		5_000,
+	);
 	let failures = 0;
 	let recoverable = 0;
 	let checkpoints = 0;
@@ -1784,16 +1779,16 @@ async function discordHealthSummary(
 	let stale = 0;
 	let latestCheckpointAt: string | null = null;
 	for (const row of rows) {
-		const meta = parseJsonObject(row.source_meta_json);
-		if (row.source_kind === "source_discord_failure") {
+		const meta = parseJsonObject(row.sourceMetaJson);
+		if (row.sourceKind === "source_discord_failure") {
 			failures++;
 			if (meta?.recoverable === true) recoverable++;
 			continue;
 		}
 		checkpoints++;
 		if (meta?.status === "partial") partial++;
-		if (isStaleCheckpoint(row.updated_at, source.lastIndexedAt)) stale++;
-		latestCheckpointAt = maxIsoTimestamp(latestCheckpointAt, stringOrNull(row.updated_at));
+		if (isStaleCheckpoint(row.updatedAt, source.lastIndexedAt)) stale++;
+		latestCheckpointAt = maxIsoTimestamp(latestCheckpointAt, stringOrNull(row.updatedAt));
 	}
 	return {
 		latestCheckpointAt,
@@ -1808,20 +1803,18 @@ async function semanticHealthSummary(
 	scope?: ReadScope,
 ): Promise<SourceHealth["semantic"]> {
 	const [entityRow, documentEntity, aspectsRow, attributesRow, dependenciesRow, communitiesRow] = await Promise.all([
-		sourceReadQuery<{ n: number }>(scope, "sources.health_entities", [agentId, source.id], { deadlineMs: 3_000 }),
-		sourceReadQuery<{ id: string } | undefined>(scope, "sources.health_document_entity", [agentId, source.id], {
-			deadlineMs: 3_000,
-		}),
-		sourceReadQuery<{ n: number }>(scope, "sources.health_aspects", [agentId, source.id], { deadlineMs: 3_000 }),
-		sourceReadQuery<{ n: number }>(scope, "sources.health_attributes", [agentId, source.id], { deadlineMs: 3_000 }),
-		sourceReadQuery<{ n: number }>(scope, "sources.health_dependencies", [agentId, source.id], { deadlineMs: 3_000 }),
-		sourceReadQuery<{ n: number }>(scope, "sources.health_communities", [agentId, source.id], { deadlineMs: 3_000 }),
+		sourceRead(scope, { op: "sources.health_entities", agentId, sourceId: source.id }, 3_000),
+		sourceRead(scope, { op: "sources.health_document_entity", agentId, sourceId: source.id }, 3_000),
+		sourceRead(scope, { op: "sources.health_aspects", agentId, sourceId: source.id }, 3_000),
+		sourceRead(scope, { op: "sources.health_attributes", agentId, sourceId: source.id }, 3_000),
+		sourceRead(scope, { op: "sources.health_dependencies", agentId, sourceId: source.id }, 3_000),
+		sourceRead(scope, { op: "sources.health_communities", agentId, sourceId: source.id }, 3_000),
 	]);
-	const entities = Number(entityRow?.n ?? 0);
-	const aspects = Number(aspectsRow?.n ?? 0);
-	const attributes = Number(attributesRow?.n ?? 0);
-	const dependencies = Number(dependenciesRow?.n ?? 0);
-	const communities = Number(communitiesRow?.n ?? 0);
+	const entities = entityRow.result.count;
+	const aspects = aspectsRow.result.count;
+	const attributes = attributesRow.result.count;
+	const dependencies = dependenciesRow.result.count;
+	const communities = communitiesRow.result.count;
 	return {
 		entities,
 		aspects,
@@ -1829,19 +1822,8 @@ async function semanticHealthSummary(
 		dependencies,
 		communities,
 		total: entities + aspects + attributes + dependencies + communities,
-		documentEntityId: documentEntity?.id ?? null,
+		documentEntityId: documentEntity.result?.id ?? null,
 	};
-}
-
-interface HealthAggregateRow {
-	readonly latestArtifactAt?: unknown;
-	readonly deletedArtifacts?: unknown;
-}
-
-interface DiscordHealthRow {
-	readonly source_kind: string;
-	readonly source_meta_json: string | null;
-	readonly updated_at: string | null;
 }
 
 function parseJsonObject(value: string | null): Readonly<Record<string, unknown>> | null {
@@ -1872,10 +1854,6 @@ function maxIsoTimestamp(left: string | null, right: string | null): string | nu
 
 function stringOrNull(value: unknown): string | null {
 	return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-function numberOrZero(value: unknown): number {
-	return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 async function pickFiles(

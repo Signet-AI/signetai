@@ -5,6 +5,7 @@ import {
 	inFlightClassificationSql,
 } from "@signet/core-binding";
 import { indexProjectMode } from "../../embeddings/vectors/projection";
+import { registerInlineIsolationCommand } from "./runtime";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
@@ -77,7 +78,10 @@ import {
 	purgeObsidianSourceFileStructureInTx,
 } from "../../sources/providers/obsidian/graph";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
-import { sourceHasEligibleUnconsumedEvidence } from "../../dreaming/evidence/consumption";
+import {
+	readableSourceHasEligibleEvidence,
+	sourceHasEligibleUnconsumedEvidence,
+} from "../../dreaming/evidence/consumption";
 import { DREAMING_SURPRISAL_SELECTOR_VERSION, selectDreamingSurprisalInDb } from "../../dreaming/passes/surprisal";
 import type { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
 import {
@@ -256,6 +260,7 @@ export function runDbOwnerWorker(): void {
 		});
 		coreConnection = coreHandle.connection();
 		db = coreConnection;
+		registerInlineIsolationCommand((command) => isolationCommand(coreHandle, command));
 	} catch (error) {
 		send({ type: "fatal", error: serializeError(error) });
 		closeAndExit(1);
@@ -844,6 +849,13 @@ export function runDbOwnerWorker(): void {
 	function executeSourceEvidenceEligibility(
 		request: Extract<DbOwnerJob["request"], { readonly kind: "source_evidence_eligibility" }>,
 	): boolean {
+		if (request.input.scope)
+			return readableSourceHasEligibleEvidence(
+				db as unknown as ReadDb,
+				requireReadScope(request.input.scope),
+				request.input.sourceEntryId,
+				request.input.legacyObsidianRoot,
+			);
 		return sourceHasEligibleUnconsumedEvidence(
 			db as unknown as ReadDb,
 			request.input.agentId,
@@ -1513,14 +1525,6 @@ export function runDbOwnerWorker(): void {
 			if (mutating) context.committed = true;
 			return result;
 		}
-		if (job.request.kind === "content_read") {
-			const { executeContentRead } = await import("../../recall/scope/content-read-owner");
-			return executeContentRead(db, job.request.request, () => {
-				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
-				if (job.lane === "read" && Date.now() >= job.deadlineAt)
-					throw Object.assign(new Error("DB owner content read exceeded its deadline"), { code: "DB_OWNER_DEADLINE" });
-			});
-		}
 		if (job.request.kind === "operator_job") {
 			const { executeOperatorJob } = await import("../../runtime/operator/jobs-owner");
 			const result = executeOperatorJob(db, job.request.request);
@@ -1834,12 +1838,6 @@ export function runDbOwnerWorker(): void {
 				fresh: true,
 			});
 
-		if (job.request.kind === "dreaming_reviewed_read")
-			return (await import("../../recall/scope/content-read-owner")).readDreamingReviewedEvidenceInOwner(
-				db,
-				job.request.agentId,
-				job.request.scope,
-			);
 		if (job.request.kind === "reflection_list") {
 			const { readReflectionsInOwner } = await import("../../workers/reflection-owner");
 			return readReflectionsInOwner(db, job.request.scope, job.request.input);

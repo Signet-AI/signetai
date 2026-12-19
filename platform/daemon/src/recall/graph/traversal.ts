@@ -3,7 +3,8 @@ import { yieldEvery } from "../../runtime/concurrency/async-yield";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerReadAll } from "../../db/owner/sql";
 import { cachedRecallShardNames } from "../search/shard-catalogue";
-import { type ReadScope, readScopeSql } from "../scope/read-scope";
+import { type ReadScope, readScopeSql, scopeReader } from "../scope/read-scope";
+import { ownerContentRead } from "../scope/content-read";
 export interface TraversalReadDb {
 	prepare(sql: string): { all(...args: unknown[]): unknown[] };
 }
@@ -641,14 +642,17 @@ export async function resolveFocalEntitiesViaOwner(
 					const fts = tokens.join(" OR ");
 					const queryRows: unknown[] = [];
 					const tables = usesAdmissionShards(scope)
-						? await owner.submit<string[]>(
-								{ kind: "content_read", request: { op: "shards", base: "entities_fts", scope } },
-								{
-									operation: "session-start.graph-focal.fts-admission",
-									lane: "read",
-									deadlineMs: Math.max(1, (signals.deadlineAt ?? Date.now() + 5000) - Date.now()),
-									estimatedWorkUnits: 1,
-								},
+						? (
+								await ownerContentRead(
+									owner,
+									scopeReader(scope),
+									{ op: "shards", base: "entities_fts" },
+									{
+										operation: "session-start.graph-focal.fts-admission",
+										lane: "read",
+										deadlineMs: Math.max(1, (signals.deadlineAt ?? Date.now() + 5000) - Date.now()),
+									},
+								)
 							).result
 						: entityFtsTablesFromNames([...tableNames], scope);
 					for (const table of tables) {

@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { readScopeSql, readVisibilitySchema, resolveReadScope } from "./read-scope";
 import { buildAgentScopeClause } from "../search/memory-access-scope";
+import { localPrincipal } from "../../auth/principal";
 
 test("read scope preserves all three local policies and restricts compartments and projects before limits", () => {
 	const db = new Database(":memory:");
@@ -77,7 +78,7 @@ test("A14b derived reads without visibility stay within their own agent under sh
 		{ kind: "group", agentId: "a", group: "g" },
 		{ kind: "all" },
 	] as const) {
-		const scope = await resolveReadScope({ reach, projects: null }, { local: true, userId: null, groupIds: [] });
+		const scope = await resolveReadScope({ reach, projects: null }, localPrincipal());
 		const access = readScopeSql("r", scope, { visibility: null });
 		expect(db.prepare(`SELECT id FROM summaries r WHERE 1=1${access.sql} ORDER BY id`).all(...access.args)).toEqual(
 			reach.kind === "all" ? [{ id: "own" }, { id: "peer" }] : [{ id: "own" }],

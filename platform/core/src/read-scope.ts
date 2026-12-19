@@ -68,7 +68,12 @@ export function usesAdmissionShards(scope: ReadScope): boolean {
 }
 export function localAllReadScope(reach: AgentReach): ReadScope {
 	if (!validReach(reach)) throw new Error("read scope required");
-	return { reach, compartments: "all", projects: null };
+	return {
+		reach,
+		compartments: "all",
+		projects: null,
+		source: { reader: { principal: { kind: "local" }, requestedReach: reach, projects: null } },
+	};
 }
 
 export const CLASSIFICATION_JOB_TARGET_INDEX = "idx_org_jobs_classification_target";

@@ -1,5 +1,6 @@
 import { ownerVectorStep } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { localReaderScope } from "../../../test-support/reader-scope";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,11 @@ import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { buildSourceChunkVectorHits } from "../../recall/search/memory-search";
 
-const OWN: ReadScope = { reach: { kind: "own", agentId: "default" }, compartments: [], projects: null };
+const OWN: ReadScope = localReaderScope({
+	reach: { kind: "own", agentId: "default" },
+	compartments: [],
+	projects: null,
+});
 
 interface SeedRow {
 	readonly id: string;

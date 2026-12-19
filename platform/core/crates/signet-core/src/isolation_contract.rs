@@ -713,11 +713,6 @@ pub enum ContentRead {
         include_local_discord: bool,
         now: String,
     },
-    #[serde(rename = "source_eligibility", rename_all = "camelCase")]
-    SourceEligibility {
-        source_id: String,
-        legacy_root: Option<String>,
-    },
     #[serde(rename = "source_access", rename_all = "camelCase")]
     SourceAccess { source_id: String, agent_id: String },
     #[serde(rename = "projection_rows", rename_all = "camelCase")]
@@ -1912,11 +1907,11 @@ pub struct ProjectionSummaryRow {
 pub struct LedgerArtifactRow {
     pub agent_id: String,
     pub source_path: String,
-    pub source_sha256: Option<String>,
+    pub source_sha256: String,
     pub source_kind: String,
-    pub session_id: Option<String>,
+    pub session_id: String,
     pub session_key: Option<String>,
-    pub session_token: Option<String>,
+    pub session_token: String,
     pub project: Option<String>,
     pub harness: Option<String>,
     pub captured_at: String,
@@ -1964,8 +1959,6 @@ pub enum ContentReadResponse {
     ImportBytes(String),
     #[serde(rename = "source_snapshot")]
     SourceSnapshot(SourceSnapshotResponse),
-    #[serde(rename = "source_eligibility")]
-    SourceEligibility(bool),
     #[serde(rename = "source_access")]
     SourceAccess(bool),
     #[serde(rename = "projection_rows")]

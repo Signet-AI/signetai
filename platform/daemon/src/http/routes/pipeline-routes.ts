@@ -12,7 +12,7 @@ import { IdentityError } from "../../auth/organization-store";
 import type { Context, Hono } from "hono";
 import { isAgentRegistered, resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id.js";
 import { requirePermission, requirePermissionWithRateLimit } from "../../auth";
-import type { Principal } from "../../auth/principal";
+import { isolationPrincipal, type Principal } from "../../auth/principal";
 import { principalAccess, reconcileAgentSources, resolveReadAgent } from "../../auth/agent-access";
 import { hybridProxyDetected } from "../../auth/middleware";
 import { auditRuntimeStatus } from "../../auth/organization-runtime";
@@ -303,7 +303,23 @@ async function resolveScopedDreamRead(
 	const reach = { kind: "own" as const, agentId };
 	if (principal.kind === "legacy" && !access && !principal.boundAgentId && !c.get("auth")?.claims)
 		return { error: "unauthorized", status: 401 };
-	if (principal.kind === "legacy") return { agentId, local: false, readScope: { reach, compartments: [], projects } };
+	if (principal.kind === "legacy")
+		return {
+			agentId,
+			local: false,
+			readScope: {
+				reach,
+				compartments: [],
+				projects,
+				source: {
+					reader: {
+						principal: isolationPrincipal(principal),
+						requestedReach: reach,
+						projects: projects === null ? null : [...projects],
+					},
+				},
+			},
+		};
 	if (principal.kind === "user" && !principal.userId) return { error: "unauthorized", status: 401 };
 	const readScope = await resolveReadScope({ reach, projects }, principal);
 	return { agentId, readScope, local: principal.kind === "local" && !principal.osIdentity };
@@ -832,7 +848,7 @@ export function registerPipelineRoutes(app: Hono): void {
 					: null;
 		const passes = await getDreamingPasses(accessor, agentId, 10, scopedAgent.readScope);
 		const exclusions = await getDreamingEvidenceExclusions(accessor, agentId, scopedAgent.readScope);
-		const reviewedEvidence = await getDreamingReviewedEvidence(accessor, agentId, scopedAgent.readScope);
+		const reviewedEvidence = await getDreamingReviewedEvidence(scopedAgent.readScope);
 		const attention = await getDreamingAttentionScoped(accessor, agentId, {
 			limit: 20,
 			readScope: scopedAgent.readScope,

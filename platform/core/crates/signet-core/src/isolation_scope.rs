@@ -456,12 +456,6 @@ pub fn reader_scope_fingerprint_in_tx(
     ))
 }
 
-pub fn reader_fingerprint_in_tx(tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<ScopeFingerprint> {
-    let authority = require_principal_in_tx(tx, &reader.principal, None)?;
-    let scope = resolve_scope_in_tx(tx, &authority, reader)?;
-    reader_scope_fingerprint_in_tx(tx, &authority, &scope)
-}
-
 pub fn scope_fingerprint_in_tx(
     tx: &mut Tx<'_>,
     scope: &MaintenanceScope,
