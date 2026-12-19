@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openConnection, runMigrations, type ReaderInput } from "@signet/core-binding";
-import { expandScopeSlots, scopeSlotSql } from "./statement-scope";
+import {
+	expandScopeSlots,
+	nativeScopePredicate,
+	type ScopePredicateSource,
+	scopeSlotSql,
+	withRequestScopePredicates,
+} from "./statement-scope";
 
 const now = "2026-12-19T12:00:00.000Z";
 
@@ -25,12 +34,13 @@ function own(agentId: string): ReaderInput {
 	return { principal: { kind: "local" }, requestedReach: { kind: "own", agentId }, projects: null };
 }
 
-function read(db: ReturnType<typeof fixture>, reader: ReaderInput): readonly unknown[] {
+function read(db: ReturnType<typeof fixture>, reader: ReaderInput, resolve?: ScopePredicateSource): readonly unknown[] {
 	const slot = scopeSlotSql({ reader, alias: "m", kind: "memory" });
 	const statement = expandScopeSlots(
 		db,
 		`SELECT m.id FROM memories m WHERE m.content LIKE '%?%' AND m.type = ?${slot} AND m.created_at = ? ORDER BY m.id`,
 		["fact", now],
+		resolve,
 	);
 	return db
 		.prepare(statement.sql)
@@ -87,6 +97,48 @@ describe("statement scope slots", () => {
 			).toThrow("agent_binding_conflict");
 		} finally {
 			db.close();
+		}
+	});
+
+	test("one owner request resolves each exact slot once per connection snapshot", () => {
+		const dir = mkdtempSync(join(tmpdir(), "scope-request-"));
+		const path = join(dir, "signet.db");
+		const db = openConnection(path, { networkFilesystem: false, now, requireWorkspaceLock: false });
+		let writer: ReturnType<typeof openConnection> | undefined;
+		try {
+			runMigrations(db);
+			db.prepare(
+				"INSERT INTO agents(id, name, created_at, updated_at) VALUES ('agent-a','a',?,?),('agent-b','b',?,?)",
+			).run(now, now, now, now);
+			db.prepare(
+				"INSERT INTO memories(id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES ('a-1','alpha ? one','fact','agent-a','private',?,?,'test')",
+			).run(now, now);
+			let resolved = 0;
+			const counted: ScopePredicateSource = (connection, slot) => {
+				resolved++;
+				return nativeScopePredicate(connection, slot);
+			};
+			read(db, own("agent-a"), counted);
+			read(db, own("agent-a"), counted);
+			expect(resolved).toBe(2);
+			resolved = 0;
+			withRequestScopePredicates(() => {
+				expect(read(db, own("agent-a"), counted)).toEqual(["a-1"]);
+				expect(read(db, own("agent-a"), counted)).toEqual(["a-1"]);
+				expect(resolved).toBe(1);
+				expect(read(db, own("agent-b"), counted)).toEqual([]);
+				expect(resolved).toBe(2);
+				writer = openConnection(path, { networkFilesystem: false, now, lock: "external" });
+				writer.prepare("UPDATE agents SET name='moved' WHERE id='agent-a'").run();
+				expect(read(db, own("agent-a"), counted)).toEqual(["a-1"]);
+				expect(resolved).toBe(3);
+			});
+			withRequestScopePredicates(() => read(db, own("agent-a"), counted));
+			expect(resolved).toBe(4);
+		} finally {
+			writer?.close();
+			db.close();
+			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 

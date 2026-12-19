@@ -6,7 +6,7 @@ import {
 } from "@signet/core-binding";
 import { indexProjectMode } from "../../embeddings/vectors/projection";
 import { registerInlineIsolationCommand } from "./runtime";
-import { expandScopeSlots, hasScopeSlots } from "./statement-scope";
+import { expandScopeSlots, hasScopeSlots, withRequestScopePredicates } from "./statement-scope";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
@@ -1279,13 +1279,11 @@ export function runDbOwnerWorker(): void {
 							}),
 						);
 		queryEmbedding.catch(() => undefined);
-		const recall = await hybridRecall(
-			payload.params as Parameters<typeof hybridRecall>[0],
-			{ ...config, embedding },
-			async () => {
+		const recall = await withRequestScopePredicates(() =>
+			hybridRecall(payload.params as Parameters<typeof hybridRecall>[0], { ...config, embedding }, async () => {
 				const vector = await queryEmbedding;
 				return vector === null ? null : [...vector];
-			},
+			}),
 		);
 		if (payload.redactPointers === undefined) return recall;
 		const { publicRecallResponse } = await import("../../recall/search/public-response");
