@@ -166,7 +166,8 @@ describe("index.project", () => {
 				{ code: "INVALID_REQUEST" },
 			);
 		assert.throws(
-			() => isolationCall(handle, "index.project", project("lease", { kind: "sync", ids: [] }, { leaseGeneration: 1 })),
+			() =>
+				handle.call("index.project", { ...project("lease", { kind: "sync", ids: [] }), leaseGeneration: 1 }, "lease"),
 			{ code: "INVALID_REQUEST" },
 		);
 		assert.deepEqual(db.prepare(`SELECT id FROM vec_embeddings__c${c}`).all(), [{ id: "hidden-b" }]);

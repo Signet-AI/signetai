@@ -257,6 +257,14 @@ pub const OPERATIONS: &[Operation] = &[
         name: "scope.resolveWrite",
         mutating: false,
     },
+    Operation {
+        name: "index.project",
+        mutating: true,
+    },
+    Operation {
+        name: "fts.partition",
+        mutating: true,
+    },
 ];
 
 fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> {

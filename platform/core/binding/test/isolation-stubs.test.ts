@@ -23,7 +23,6 @@ const reader: ReaderInput = {
 	projects: null,
 };
 const filters: MemorySearchFilters = {};
-const budget = { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 1000, deadlineMs: 1000 };
 const root = mkdtempSync(join(tmpdir(), "isolation-stubs-"));
 const handles: CoreHandle[] = [];
 let sequence = 0;
@@ -46,7 +45,7 @@ function mutation(requestId: string) {
 	return { requestId, now, principal };
 }
 
-type Unwired = Exclude<IsolationOperation, "scope.resolveWrite">;
+type Unwired = Exclude<IsolationOperation, "scope.resolveWrite" | "index.project" | "fts.partition">;
 const cases: { readonly [K in Unwired]: readonly IsolationRequests[K][] } = {
 	"content.read": [
 		{ reader, read: { op: "shards", base: "memories_fts" } },
@@ -80,15 +79,6 @@ const cases: { readonly [K in Unwired]: readonly IsolationRequests[K][] } = {
 	"classification.reconcileSupersede": [
 		{ ...mutation("classification-supersede"), memoryId: "memory-a", cause: "fixture" },
 	],
-	"index.project": [
-		{
-			...mutation("index-project"),
-			mode: { kind: "sync", ids: ["embedding-a"] },
-			store: "embeddings",
-			projection: "vec_embeddings",
-		},
-	],
-	"fts.partition": [{ ...mutation("fts-partition"), action: "ensure", base: "memories_fts", budget }],
 	"search.keyword": [{ reader, query: "alpha", filters, limit: 10 }],
 	"search.vector": [{ reader, queryEmbedding: [0.5, 0.5], filters, currentOnly: true, limit: 10, maxScanRows: 100 }],
 	"search.hybrid": [{ reader, query: "alpha", filters, alpha: 0.5, minScore: 0, topK: 10, limit: 10 }],
@@ -101,8 +91,6 @@ const operations: readonly Unwired[] = [
 	"classification.mutate",
 	"classification.import",
 	"classification.reconcileSupersede",
-	"index.project",
-	"fts.partition",
 	"search.keyword",
 	"search.vector",
 	"search.hybrid",

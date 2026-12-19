@@ -2581,9 +2581,6 @@ pub struct IndexProjectRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub expected_generation: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub lease_generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3053,8 +3050,12 @@ pub fn execute(tx: &mut Tx<'_>, request: &IsolationRequest) -> Result<serde_json
         IsolationRequest::ClassificationReconcileSupersede(request) => {
             encode(stubs::classification_reconcile_supersede(tx, request)?)
         }
-        IsolationRequest::IndexProject(request) => encode(stubs::index_project(tx, request)?),
-        IsolationRequest::FtsPartition(request) => encode(stubs::fts_partition(tx, request)?),
+        IsolationRequest::IndexProject(request) => {
+            encode(crate::isolation_shards::index_project(tx, request)?)
+        }
+        IsolationRequest::FtsPartition(request) => {
+            encode(crate::isolation_shards::fts_partition(tx, request)?)
+        }
         IsolationRequest::SearchKeyword(request) => encode(stubs::search_keyword(tx, request)?),
         IsolationRequest::SearchVector(request) => encode(stubs::search_vector(tx, request)?),
         IsolationRequest::SearchHybrid(request) => encode(stubs::search_hybrid(tx, request)?),

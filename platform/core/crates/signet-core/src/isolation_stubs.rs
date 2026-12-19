@@ -4,8 +4,7 @@ use crate::isolation_contract::{
     ClassificationMutateResponse, ClassificationReadRequest, ClassificationReadResponse,
     ClassificationReconcileSupersedeRequest, ClassificationReconcileSupersedeResponse,
     ContentPublicResponseRequest, ContentReadRequest, ContentReadResponse,
-    ContentRedactPointersRequest, FtsPartitionRequest, FtsPartitionResponse, IndexProjectRequest,
-    IndexProjectResponse, IsolationOperation, ProjectedValue, SearchHybridRequest,
+    ContentRedactPointersRequest, IsolationOperation, ProjectedValue, SearchHybridRequest,
     SearchHybridResponse, SearchKeywordRequest, SearchKeywordResponse, SearchVectorRequest,
     SearchVectorResponse,
 };
@@ -59,20 +58,6 @@ pub(crate) fn classification_reconcile_supersede(
     _: &ClassificationReconcileSupersedeRequest,
 ) -> Result<ClassificationReconcileSupersedeResponse> {
     unsupported(IsolationOperation::ClassificationReconcileSupersede)
-}
-
-pub(crate) fn index_project(
-    _: &mut Tx<'_>,
-    _: &IndexProjectRequest,
-) -> Result<IndexProjectResponse> {
-    unsupported(IsolationOperation::IndexProject)
-}
-
-pub(crate) fn fts_partition(
-    _: &mut Tx<'_>,
-    _: &FtsPartitionRequest,
-) -> Result<FtsPartitionResponse> {
-    unsupported(IsolationOperation::FtsPartition)
 }
 
 pub(crate) fn search_keyword(

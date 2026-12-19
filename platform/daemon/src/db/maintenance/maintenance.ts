@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { activeVectorProjectionTable, missingCompartmentVectorPredicate } from "@signet/core";
+import type { FtsPartitionResponse } from "@signet/core-binding";
 import {
 	DbOwnerAdmissionError,
 	DbOwnerDeadlineError,
@@ -579,11 +580,42 @@ function memoryPartition(client: DbOwnerClient): Promise<string> {
 	partitionConditions.set(client, condition);
 	return condition;
 }
-async function ensureFtsSchema(client: DbOwnerClient, deadlineMs: number): Promise<void> {
-	await client.submit(
-		{ kind: "fts_partition", action: "ensure" },
-		{ operation: "maintenance.fts.schema.ensure", lane: "maintenance", deadlineMs, estimatedWorkUnits: 8 },
+const FTS_PARTITION_PROGRESS: ReadonlySet<FtsPartitionResponse["phase"]> = new Set([
+	"pending",
+	"copying",
+	"verify",
+	"prepared",
+]);
+
+function ftsPartition(
+	client: DbOwnerClient,
+	action: "ensure" | "rebuild",
+	cursor: string | null,
+	operation: string,
+	deadlineMs: number,
+): Promise<FtsPartitionResponse> {
+	return client.submit<FtsPartitionResponse>(
+		{
+			kind: "fts_partition",
+			command: {
+				op: "fts.partition",
+				payload: {
+					requestId: randomUUID(),
+					now: new Date().toISOString(),
+					principal: { kind: "local" },
+					action,
+					base: "memories_fts",
+					budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+					cursor,
+				},
+			},
+		},
+		{ operation, lane: "maintenance", deadlineMs, estimatedWorkUnits: 100 },
 	).result;
+}
+
+async function ensureFtsSchema(client: DbOwnerClient, deadlineMs: number): Promise<void> {
+	await ftsPartition(client, "ensure", null, "maintenance.fts.schema.ensure", deadlineMs);
 }
 
 async function ensureCheckpoint(client: DbOwnerClient, key: string, deadlineMs: number): Promise<void> {
@@ -1119,10 +1151,17 @@ export function createDbOwnerMaintenance(options: CreateDbOwnerMaintenanceOption
 		const key = checkpointKey(rebuildOptions.checkpointKey);
 		setFtsIndexIncomplete(true);
 		await ensureCheckpoint(owner, key, deadlineMs);
-		await owner.submit(
-			{ kind: "fts_partition", action: "rebuild" },
-			{ operation: "maintenance.fts.rebuild.schema", lane: "maintenance", deadlineMs, estimatedWorkUnits: 9 },
-		).result;
+		let partition = await ftsPartition(owner, "rebuild", null, "maintenance.fts.rebuild.schema", deadlineMs);
+		for (let page = 0; !partition.complete && FTS_PARTITION_PROGRESS.has(partition.phase); page++) {
+			if (page >= 10_000) throw new Error("fts_partition_rebuild_page_limit");
+			partition = await ftsPartition(
+				owner,
+				"rebuild",
+				partition.cursor ?? null,
+				"maintenance.fts.rebuild.partition",
+				deadlineMs,
+			);
+		}
 		await submit(
 			owner,
 			{

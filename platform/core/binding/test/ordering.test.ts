@@ -455,6 +455,18 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		}),
 		"compartments.prepare_fts_admission_writer": () => ({}),
 		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
+		"index.project": () => ({
+			principal: { kind: "local" },
+			mode: { kind: "sync", ids: [] },
+			store: "embeddings",
+			projection: "vec_embeddings",
+		}),
+		"fts.partition": () => ({
+			principal: { kind: "local" },
+			action: "ensure",
+			base: "memories_fts",
+			budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+		}),
 	};
 	for (const operation of operations) {
 		assert.equal(coreOperationMutates(operation.name), operation.mutating, operation.name);

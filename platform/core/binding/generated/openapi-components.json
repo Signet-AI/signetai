@@ -6440,14 +6440,6 @@
             "null"
           ]
         },
-        "leaseGeneration": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "mode": {
           "$ref": "#/components/schemas/IndexProjectMode"
         },

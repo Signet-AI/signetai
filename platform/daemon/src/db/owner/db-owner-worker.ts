@@ -4,13 +4,14 @@ import {
 	syncEmbeddingCompartment,
 	inFlightClassificationSql,
 } from "@signet/core-binding";
-import { executeEmbeddingProjectionInTx } from "../../embeddings/vectors/projection-owner";
+import { indexProjectMode } from "../../embeddings/vectors/projection";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import {
+	coreCall,
 	coreOperationMutates,
 	isolationCommand,
 	open,
@@ -517,7 +518,14 @@ export function runDbOwnerWorker(): void {
 				}
 				results.push(result);
 			}
-			if (embeddingProjection) executeEmbeddingProjectionInTx(db, embeddingProjection);
+			if (embeddingProjection)
+				coreCall(db, "shards.project", {
+					principal: { kind: "local" },
+					now: new Date().toISOString(),
+					mode: indexProjectMode(embeddingProjection),
+					store: embeddingProjection.store,
+					projection: embeddingProjection.projection,
+				});
 			commit(context);
 			return enforceResultLimit({ sql: "db-owner-batch", result: "all" }, results) as readonly unknown[];
 		} catch (error) {
@@ -1514,26 +1522,6 @@ export function runDbOwnerWorker(): void {
 				if (job.lane === "read" && Date.now() >= job.deadlineAt)
 					throw Object.assign(new Error("DB owner content read exceeded its deadline"), { code: "DB_OWNER_DEADLINE" });
 			});
-		}
-		if (job.request.kind === "embedding_projection") {
-			const { executeEmbeddingProjection } = await import("../../embeddings/vectors/projection-owner");
-			const result = executeEmbeddingProjection(coreHandle, job.request.request);
-			context.committed = true;
-			return result;
-		}
-		if (job.request.kind === "fts_partition") {
-			const { createMemoriesFts, recreateMemoriesFtsSchema } = await import("@signet/core");
-			db.exec("BEGIN IMMEDIATE");
-			try {
-				if (job.request.action === "rebuild") recreateMemoriesFtsSchema(db);
-				else createMemoriesFts(db);
-				db.exec("COMMIT");
-				context.committed = true;
-				return { ok: true };
-			} catch (error) {
-				db.exec("ROLLBACK");
-				throw error;
-			}
 		}
 		if (job.request.kind === "operator_job") {
 			const { executeOperatorJob } = await import("../../runtime/operator/jobs-owner");

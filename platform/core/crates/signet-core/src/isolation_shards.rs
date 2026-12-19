@@ -122,11 +122,6 @@ pub fn index_project(
     request: &IndexProjectRequest,
 ) -> Result<IndexProjectResponse> {
     authorize(&request.principal)?;
-    if request.lease_generation.is_some() {
-        return Err(Error::Invalid(
-            "leaseGeneration does not name a projection lease".into(),
-        ));
-    }
     tx.with_maintenance_budget(&PROJECT_BUDGET, |tx| {
         project_in_tx(
             tx,

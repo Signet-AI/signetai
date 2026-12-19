@@ -451,7 +451,7 @@ export type DbOwnerIsolationRequest = {
 	}[DbOwnerIsolationKinds[K]];
 }[keyof DbOwnerIsolationKinds];
 
-export type DbOwnerWiredIsolationOperation = "scope.resolveWrite";
+export type DbOwnerWiredIsolationOperation = "scope.resolveWrite" | "index.project" | "fts.partition";
 
 export type DbOwnerRequest =
 	| DbOwnerMaintenanceRequest
@@ -479,11 +479,6 @@ export type DbOwnerRequest =
 	| {
 			readonly kind: "transcript_capture_transition";
 			readonly input: import("../../transcripts/capture/owner").CaptureTransitionInput;
-	  }
-	| { readonly kind: "fts_partition"; readonly action: "ensure" | "rebuild" }
-	| {
-			readonly kind: "embedding_projection";
-			readonly request: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
 	  }
 	| { readonly kind: "operator_job"; readonly request: import("../../runtime/operator/job-contract").OperatorRequest }
 	| {
