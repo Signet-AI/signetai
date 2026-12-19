@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { waitingCapturesStatement } from "../../transcripts/capture/owner";
 import { createProviderTracker, getDiagnostics, getDuplicateHealth } from "./diagnostics";
 import {
+	countWaitingTranscriptCaptures,
 	enqueueTranscriptCaptureJob,
 	getTranscriptCaptureStatus,
 	runTranscriptCaptureOnce,
@@ -389,6 +392,66 @@ describe("bounded status and diagnostics scale (#1670)", () => {
 		expect(diagnostics.duplicate.exactDuplicates).toBe(0);
 		expect(diagnostics.duplicate.exactClusters).toBe(0);
 		expect(Math.max(...diagnosticsLatencies)).toBeLessThan(50);
+	});
+
+	it("counts waiting captures from a covering index without reading payload rows", async () => {
+		const accessor = getDbAccessor();
+		const payload = "transcript payload ".repeat(512);
+		await accessor.withWriteTxAsync((db) => {
+			const insert = db.prepare(
+				`INSERT INTO transcript_capture_jobs
+					(id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
+					 captured_at, summary_status, status, attempts, max_attempts, created_at, updated_at, source_identity)
+				 VALUES (?, ?, 'pi', ?, ?, '/scale', ?, ?, ?, 'not_requested', ?, ?, 5, ?, ?, ?)`,
+			);
+			const statuses = ["pending", "failed", "processing", "deferred", "completed", "dead"] as const;
+			for (let index = 0; index < 120; index += 1) {
+				const timestamp = `2026-08-19T00:${String(index % 60).padStart(2, "0")}:00.000Z`;
+				const source =
+					index % 3 === 0 ? `live-index:session-${index}` : index % 3 === 1 ? `live-turns:session-${index}` : null;
+				insert.run(
+					`waiting-job-${index}`,
+					index < 60 ? "scale-agent" : "other-agent",
+					`waiting-session-${index}`,
+					`waiting-snapshot-${index}`,
+					payload,
+					payload,
+					timestamp,
+					statuses[index % statuses.length],
+					index % 7,
+					timestamp,
+					timestamp,
+					source,
+				);
+			}
+		});
+		const plans = z.array(z.object({ detail: z.string() }));
+		const counts = z.object({ count: z.number() });
+		for (const agentId of ["scale-agent", null]) {
+			const statement = waitingCapturesStatement({ agentId, olderThan: "2026-08-20T00:00:00.000Z" });
+			for (const analyzed of [false, true]) {
+				if (analyzed) await accessor.withWriteTxAsync((db) => db.exec("ANALYZE"));
+				const result = await accessor.withReadDbAsync((db) => ({
+					plan: plans.parse(db.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.args)),
+					count: counts.parse(db.prepare(statement.sql).get(...statement.args)).count,
+					scanned: counts.parse(
+						db
+							.prepare(
+								statement.sql.replace("FROM transcript_capture_jobs", "FROM transcript_capture_jobs NOT INDEXED"),
+							)
+							.get(...statement.args),
+					).count,
+				}));
+				const reads = result.plan.filter((row) => row.detail.includes("transcript_capture_jobs"));
+				expect(reads.length).toBeGreaterThan(0);
+				expect(
+					reads.filter((row) => !row.detail.includes("USING COVERING INDEX idx_transcript_capture_jobs_waiting")),
+				).toEqual([]);
+				expect(result.count).toBeGreaterThan(0);
+				expect(result.count).toBe(result.scanned);
+				expect(await countWaitingTranscriptCaptures(accessor, agentId)).toBe(result.count);
+			}
+		}
 	});
 });
 

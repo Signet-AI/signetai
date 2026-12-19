@@ -50,4 +50,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(super::v203_projection_cursor_generation::ARTIFACTS),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 204,
+        name: "Transcript capture waiting index",
+        up: super::v204_capture_waiting_index::up,
+        artifacts: Some(super::v204_capture_waiting_index::ARTIFACTS),
+        foreign_keys_off: false,
+    },
 ];
