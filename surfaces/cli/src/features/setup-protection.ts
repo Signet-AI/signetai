@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { confirm, input, select } from "@inquirer/prompts";
+import { confirm, input, select } from "../lib/prompts.js";
 import chalk from "chalk";
 import {
 	createWorkspaceSnapshot,
@@ -43,12 +43,15 @@ export function printSetupProtectionSummary(result: SetupProtectionResult): void
 	console.log(chalk.dim("    Configure a git origin or create an out-of-workspace backup immediately."));
 }
 
-export function refreshSnapshotProtection(basePath: string, result: SetupProtectionResult): SetupProtectionResult {
+export async function refreshSnapshotProtection(
+	basePath: string,
+	result: SetupProtectionResult,
+): Promise<SetupProtectionResult> {
 	if (result.state !== "snapshot") {
 		return result;
 	}
 	const root = result.snapshotPath ? dirname(result.snapshotPath) : undefined;
-	const snap = root ? createWorkspaceSnapshot(basePath, root) : createWorkspaceSnapshot(basePath);
+	const snap = await createWorkspaceSnapshot(basePath, root);
 	saveSnapshotProtection(basePath, snap.path);
 	return {
 		...result,
@@ -96,7 +99,7 @@ export async function enforceSetupProtection(opts: SetupProtectionOptions): Prom
 
 	if (opts.nonInteractive) {
 		if (opts.createLocalBackup) {
-			const snap = createWorkspaceSnapshot(opts.basePath);
+			const snap = await createWorkspaceSnapshot(opts.basePath);
 			saveSnapshotProtection(opts.basePath, snap.path);
 			return {
 				state: "snapshot",
@@ -156,7 +159,7 @@ export async function enforceSetupProtection(opts: SetupProtectionOptions): Prom
 		}
 
 		if (action === "snapshot") {
-			const snap = createWorkspaceSnapshot(opts.basePath);
+			const snap = await createWorkspaceSnapshot(opts.basePath);
 			saveSnapshotProtection(opts.basePath, snap.path);
 			console.log(chalk.green(`  ✓ Snapshot created at ${snap.path}`));
 			return {

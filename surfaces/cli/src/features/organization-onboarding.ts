@@ -17,7 +17,10 @@ export async function onboardOrganizationHarnesses(context: LoginOnboardingConte
 	);
 	if (identity.mode === "local") return { state: "local" };
 	const entries = await new ConnectorRegistry(context.options).read();
-	const detected = supportedHarnesses.filter((harness) => connectorFor(harness).isDetected());
+	const detected: string[] = [];
+	for (const harness of supportedHarnesses) {
+		if ((await connectorFor(harness)).isDetected()) detected.push(harness);
+	}
 	const results: { harness: string; state: string; previousTarget: string | null }[] = [];
 	if (!context.json) {
 		ui.print(visibility);

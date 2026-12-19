@@ -15,15 +15,16 @@ try {
 
 const TRAILING_PUNCTUATION = /[.,!?;:]+$/;
 const CRLF = /\r\n?/g;
-const COLLAPSE_WHITESPACE = /\s+/g;
+const COLLAPSE_WHITESPACE = /\p{White_Space}+/gu;
+const TRIM_WHITESPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
 function tsNormalizeContentForStorage(content: string): string {
-	return content.replace(CRLF, "\n").trim();
+	return content.replace(CRLF, "\n").replace(TRIM_WHITESPACE, "");
 }
 
 function tsDeriveNormalizedContent(storageContent: string): string {
 	const lowered = storageContent.toLowerCase();
-	return lowered.replace(COLLAPSE_WHITESPACE, " ").replace(TRAILING_PUNCTUATION, "").trim();
+	return lowered.replace(COLLAPSE_WHITESPACE, " ").replace(TRAILING_PUNCTUATION, "").replace(TRIM_WHITESPACE, "");
 }
 
 function tsNormalizeAndHashContent(content: string): NormalizedMemoryContent {

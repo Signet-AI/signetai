@@ -48,9 +48,10 @@ const memoryInsertSites: Readonly<Record<string, { readonly count: number; reado
 		count: 1,
 		reason: "Rust owner of the retired offline Database.addMemory transition",
 	},
-	"platform/core/src/export.ts": {
-		count: 1,
-		reason: "offline importBundle, refused while a daemon runs; restores bundle rows as exported",
+	"platform/core/crates/signet-core/src/offline_portable.rs": {
+		count: 2,
+		reason:
+			"atomic operator-admitted bundle restore preserves project; log chunk ingestion creates agent-level evidence",
 	},
 
 	"platform/core/src/compartment-shards.ts": {

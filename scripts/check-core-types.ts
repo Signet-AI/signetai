@@ -5,7 +5,19 @@ import ts from "typescript";
 import { z } from "zod";
 import { command, finish, root } from "./core-guardrails.ts";
 
-const readOperations = new Set(["queue.next_runnable"]);
+const readOperations = new Set([
+	"queue.next_runnable",
+	"OfflineInspectRequest",
+	"OfflineVectorInspectRequest",
+	"OfflineExportPageRequest",
+	"OfflineExportOpenRequest",
+	"OfflineExportCloseRequest",
+	"OfflineImportOpenRequest",
+	"OfflineImportAbortRequest",
+	"IntegrityCheckRequest",
+	"IntegrityCheckpointGetRequest",
+	"StorageSnapshotRequest",
+]);
 
 export function auditRequestIds(source: string): readonly string[] {
 	const parsed = ts.createSourceFile("generated.ts", source, ts.ScriptTarget.Latest, true);

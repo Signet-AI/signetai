@@ -1,14 +1,10 @@
+import { ownerVectorStep } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	deleteCompartmentVectors,
-	repairVectorAdmissionStepInTx,
-	resetVectorAdmissionProjection,
-	type ReadScope,
-} from "@signet/core";
+import { deleteCompartmentVectors, resetVectorAdmissionProjection, type ReadScope } from "@signet/core";
 import { type WriteDb, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { loadMemoryConfig } from "../../config/memory-config";
@@ -32,7 +28,7 @@ function vectorAt(degrees: number): Float32Array {
 	return vector;
 }
 
-function seed(db: WriteDb, rows: readonly SeedRow[]): void {
+function insertRows(db: WriteDb, rows: readonly SeedRow[]): void {
 	const embedding = db.prepare(
 		`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
 		 VALUES (?, ?, ?, 768, ?, ?, ?, '2026-11-01T00:00:00.000Z', ?)`,
@@ -52,8 +48,12 @@ function seed(db: WriteDb, rows: readonly SeedRow[]): void {
 		projection.run(row.id, vector);
 	}
 	resetVectorAdmissionProjection(db, "vec_embeddings");
+}
+
+async function seed(rows: readonly SeedRow[]): Promise<void> {
+	await getDbAccessor().withWriteTxAsync((db) => insertRows(db, rows));
 	for (let step = 0; step < 100; step++) {
-		if (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase === "ready") return;
+		if ((await ownerVectorStep()).phase === "ready") return;
 	}
 	throw new Error("source fixture admission repair did not finish");
 }
@@ -135,7 +135,7 @@ describe("source chunk exact KNN oversampling", () => {
 	}
 
 	it("starts at four times k over materialized hits and doubles until k eligible rows are exact", async () => {
-		await getDbAccessor().withWriteTxAsync((db) => seed(db, denseFixture()));
+		await seed(denseFixture());
 		const outcome = await search(4);
 		expect(outcome.hits.map((hit) => hit.embeddingId)).toEqual([
 			"eligible-00",
@@ -153,7 +153,7 @@ describe("source chunk exact KNN oversampling", () => {
 	});
 
 	it("switches to one exact prefiltered scan when the first window holds under half of k", async () => {
-		await getDbAccessor().withWriteTxAsync((db) => seed(db, denseFixture()));
+		await seed(denseFixture());
 		const outcome = await search(2);
 		expect(outcome.hits.map((hit) => hit.embeddingId)).toEqual(["eligible-00", "eligible-01"]);
 		expect(outcome.completeness).toBe("complete");
@@ -166,7 +166,7 @@ describe("source chunk exact KNN oversampling", () => {
 	});
 
 	it("caps oversampling at shard size and reports exhaustion as complete", async () => {
-		await getDbAccessor().withWriteTxAsync((db) => seed(db, denseFixture()));
+		await seed(denseFixture());
 		const outcome = await search(40);
 		expect(outcome.hits.map((hit) => hit.embeddingId)).toEqual(
 			Array.from({ length: 30 }, (_, index) => `eligible-${String(index).padStart(2, "0")}`),
@@ -176,26 +176,23 @@ describe("source chunk exact KNN oversampling", () => {
 	});
 
 	it("excludes already returned sources inside SQL before the eligible limit", async () => {
-		await getDbAccessor().withWriteTxAsync((db) => seed(db, denseFixture()));
+		await seed(denseFixture());
 		const outcome = await search(2, new Set(["obsidian:vault:eligible-00.md#chunk:0"]));
 		expect(outcome.hits.map((hit) => hit.embeddingId)).toEqual(["eligible-01", "eligible-02"]);
 		expect(outcome.diagnostics).toMatchObject({ indexedQueries: 2, workUnits: 8 + 2, candidateRows: 2 });
 	});
 
 	it("returns without a KNN scan when the scope has no source chunks", async () => {
-		await getDbAccessor().withWriteTxAsync((db) =>
-			seed(
-				db,
-				Array.from({ length: 20 }, (_, index) => ({
-					id: `memory-only-${index}`,
-					degrees: index,
-					sourceType: "memory",
-					agentId: "default",
-					chunkText: "memory",
-				})).concat([
-					{ id: "intruder-only", degrees: 1, sourceType: "source_chunk", agentId: "intruder", chunkText: chunk("x") },
-				]),
-			),
+		await seed(
+			Array.from({ length: 20 }, (_, index) => ({
+				id: `memory-only-${index}`,
+				degrees: index,
+				sourceType: "memory",
+				agentId: "default",
+				chunkText: "memory",
+			})).concat([
+				{ id: "intruder-only", degrees: 1, sourceType: "source_chunk", agentId: "intruder", chunkText: chunk("x") },
+			]),
 		);
 		const outcome = await search(5);
 		expect(outcome.hits).toEqual([]);
@@ -204,11 +201,11 @@ describe("source chunk exact KNN oversampling", () => {
 	});
 
 	it("keeps projected sparse hits when eligible metadata contains an unprojected id", async () => {
+		await seed([
+			{ id: "absent-first", degrees: 0, sourceType: "source_chunk", agentId: "default", chunkText: chunk("absent") },
+			...denseFixture(),
+		]);
 		await getDbAccessor().withWriteTxAsync((db) => {
-			seed(db, [
-				{ id: "absent-first", degrees: 0, sourceType: "source_chunk", agentId: "default", chunkText: chunk("absent") },
-				...denseFixture(),
-			]);
 			deleteCompartmentVectors(db, ["absent-first"]);
 		});
 		const outcome = await search(2);
@@ -217,20 +214,17 @@ describe("source chunk exact KNN oversampling", () => {
 	});
 
 	it("keeps sparse eligible chunks exact behind nearer ineligible rows", async () => {
-		await getDbAccessor().withWriteTxAsync((db) =>
-			seed(
-				db,
-				Array.from({ length: 48 }, (_, index) => ({
-					id: `near-ineligible-${index}`,
-					degrees: index * 0.5,
-					sourceType: "source_chunk",
-					agentId: "default",
-					chunkText: "x".repeat(70 * 1024),
-				})).concat([
-					{ id: "sparse-a", degrees: 60, sourceType: "source_chunk", agentId: "default", chunkText: chunk("a") },
-					{ id: "sparse-b", degrees: 70, sourceType: "source_chunk", agentId: "default", chunkText: chunk("b") },
-				]),
-			),
+		await seed(
+			Array.from({ length: 48 }, (_, index) => ({
+				id: `near-ineligible-${index}`,
+				degrees: index * 0.5,
+				sourceType: "source_chunk",
+				agentId: "default",
+				chunkText: "x".repeat(70 * 1024),
+			})).concat([
+				{ id: "sparse-a", degrees: 60, sourceType: "source_chunk", agentId: "default", chunkText: chunk("a") },
+				{ id: "sparse-b", degrees: 70, sourceType: "source_chunk", agentId: "default", chunkText: chunk("b") },
+			]),
 		);
 		const outcome = await search(2);
 		expect(outcome.hits.map((hit) => hit.embeddingId)).toEqual(["sparse-a", "sparse-b"]);

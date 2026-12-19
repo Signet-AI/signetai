@@ -1,4 +1,9 @@
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
+import { openConnection } from "@signet/core-binding";
+import { createDbOwnerClient } from "../owner/client";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -1081,15 +1086,28 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 describe("releaseStaleLeases", () => {
 	let db: Database;
 	let accessor: DbAccessor;
+	let owner: ReturnType<typeof createDbOwnerClient>;
+	let directory: string;
 
-	beforeEach(() => {
-		db = createMigrationDb(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+	beforeEach(async () => {
+		directory = mkdtempSync(join(tmpdir(), "lease-repair-owner-"));
+		const path = join(directory, "memory.db");
+		const initial = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+		initial.close();
+		owner = createDbOwnerClient({ dbPath: path });
+		await owner.initialize(directory);
+		db = openConnection(path, {
+			networkFilesystem: false,
+			lock: "external",
+			joinEpoch: owner.health().coreEpoch,
+			now: new Date().toISOString(),
+		});
 		accessor = asAccessor(db);
 	});
-
-	afterEach(() => {
+	afterEach(async () => {
 		db.close();
+		await owner.close();
+		rmSync(directory, { recursive: true, force: true });
 	});
 
 	it("releases stale leased jobs back to pending", async () => {
@@ -1101,7 +1119,7 @@ describe("releaseStaleLeases", () => {
 
 		const cfg = { ...TEST_CFG, worker: { ...TEST_CFG.worker, leaseTimeoutMs: 5 * 60 * 1000 } };
 		const limiter = createRateLimiter();
-		const result = await releaseStaleLeases(accessor, cfg, CTX_OPERATOR, limiter);
+		const result = await releaseStaleLeases(accessor, cfg, CTX_OPERATOR, limiter, owner);
 
 		expect(result.success).toBe(true);
 		expect(result.affected).toBe(1);
@@ -1125,7 +1143,7 @@ describe("releaseStaleLeases", () => {
 
 		const cfg = { ...TEST_CFG, worker: { ...TEST_CFG.worker, leaseTimeoutMs: 5 * 60 * 1000 } };
 		const limiter = createRateLimiter();
-		const result = await releaseStaleLeases(accessor, cfg, CTX_OPERATOR, limiter);
+		const result = await releaseStaleLeases(accessor, cfg, CTX_OPERATOR, limiter, owner);
 
 		expect(result.success).toBe(true);
 		expect(result.affected).toBe(1);

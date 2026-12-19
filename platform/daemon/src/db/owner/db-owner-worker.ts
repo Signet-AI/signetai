@@ -10,7 +10,7 @@ import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { open, openConnection, type Connection } from "@signet/core-binding";
+import { open, openConnection, type Connection, type CoreHandle, maintenanceCall } from "@signet/core-binding";
 import { ownerAdmittedScan } from "./native";
 
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
@@ -155,6 +155,7 @@ export function runDbOwnerWorker(): void {
 	let db = undefined as unknown as SqliteDatabase;
 	let readDb: SqliteDatabase | undefined;
 	let coreConnection: Connection;
+	let coreHandle: CoreHandle;
 	const scopedHeads = new ScopedHeadCache((key) => {
 		db.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
 		db.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
@@ -241,11 +242,12 @@ export function runDbOwnerWorker(): void {
 	}
 
 	try {
-		coreConnection = open(dbPath, {
+		coreHandle = open(dbPath, {
 			networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
 			now: new Date().toISOString(),
 			deferMigrations: true,
-		}).connection();
+		});
+		coreConnection = coreHandle.connection();
 		db = coreConnection;
 	} catch (error) {
 		send({ type: "fatal", error: serializeError(error) });
@@ -491,6 +493,8 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 		embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest,
 	): readonly unknown[] {
+		if (embeddingProjection?.repair && embeddingProjection.ftsBase === undefined)
+			throw new Error("Vector admission repair requires a standalone owner operation");
 		if (statements.length === 0) throw new Error("DB owner batch must contain at least one statement");
 		db.exec("BEGIN IMMEDIATE");
 		try {
@@ -1399,6 +1403,27 @@ export function runDbOwnerWorker(): void {
 				code: "DB_OWNER_NOT_INITIALIZED",
 			});
 		}
+		if (
+			job.request.kind === "offline" ||
+			job.request.kind === "integrity" ||
+			job.request.kind === "startup_recovery" ||
+			job.request.kind === "cli_telemetry" ||
+			job.request.kind === "storage_snapshot"
+		) {
+			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+			if (Date.now() >= context.deadlineAt)
+				throw Object.assign(new Error("Core operation deadline exceeded"), { code: "DB_OWNER_DEADLINE" });
+			const { op, payload } = job.request.command;
+			if (
+				"requestId" in payload &&
+				(job.lane === "read" ||
+					(job.lane === "verify" && (job.request.kind !== "integrity" || coreConnection.epoch <= 0)))
+			)
+				throw new Error("Mutating core operation requires a writable owner lane");
+			const result = maintenanceCall(coreHandle, op, payload);
+			if ("requestId" in payload) context.committed = true;
+			return result;
+		}
 		if (job.request.kind === "session_start_candidates") {
 			if (job.lane !== "read") throw new Error("Candidate pools require the read lane");
 			const scope = requireReadScope(job.request.scope);
@@ -1476,7 +1501,7 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "embedding_projection") {
 			const { executeEmbeddingProjection } = await import("../../embeddings/vectors/projection-owner");
-			const result = executeEmbeddingProjection(db, job.request.request);
+			const result = executeEmbeddingProjection(coreHandle, job.request.request);
 			context.committed = true;
 			return result;
 		}

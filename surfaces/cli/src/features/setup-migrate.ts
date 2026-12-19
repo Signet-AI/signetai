@@ -1,23 +1,20 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "../lib/prompts.js";
 import {
-	MemoryStore as CoreDatabase,
-	resolveSqliteJournalConfig,
 	type IdentityMode,
-	type ImportResult,
 	type SkillsResult,
 	createFreshWorkspaceV2,
 	disableGraphiqState,
 	formatYaml,
 	hasExistingWorkspaceState,
-	importMemoryLogs,
 	resolvePrimaryPackageManager,
 	resolveWorkspaceLayout,
 	unifySkills,
 } from "@signet/core";
-import { initializeDatabaseSchema } from "@signet/core-binding";
+import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
+import type { ImportResult } from "../lib/import-log.js";
 import { readNetworkMode } from "@signet/core";
 import chalk from "chalk";
 import ora from "ora";
@@ -26,7 +23,7 @@ import { createDaemonClient } from "../lib/daemon.js";
 import type { SetupDetection } from "../lib/setup-detection.js";
 import { openDashboardWithDesktopFallback, openUrlWithFallback } from "../lib/open-url.js";
 import { isDesktopWorkspacePath } from "../lib/workspace.js";
-import { createCoreDatabase as Database } from "../sqlite.js";
+
 import { installGraphiqPlugin } from "./graphiq.js";
 import {
 	applySetupInferenceRoute,
@@ -440,16 +437,28 @@ export async function runExistingSetupWizard(
 		spinner.text = "Initializing database...";
 		const dbPath = resolveWorkspaceLayout(basePath).database;
 		mkdirSync(dirname(dbPath), { recursive: true });
-		const db = Database(dbPath);
+		const hostOptions = offlineCoreOptions(basePath, "write", "refuse");
+		const host = await openOfflineCoreHost(hostOptions);
+		let importResult: ImportResult | null = null;
 		try {
-			const migrationResult = db.transaction(() => initializeDatabaseSchema(db))();
-			if (migrationResult.migrated) {
-				spinner.text = `Migrated ${migrationResult.memoriesMigrated} memories from ${migrationResult.fromSchema} schema...`;
+			const migration = await host.initialize(new Date().toISOString());
+			spinner.text = `Database schema initialized (${migration.fromVersion} → ${migration.toVersion})`;
+			if (detection.hasMemoryDir && detection.memoryLogCount > 0) {
+				spinner.text = `Importing ${detection.memoryLogCount} memory logs...`;
+				try {
+					const { importMemoryLogs } = await import("../lib/import-log.js");
+					importResult = await importMemoryLogs(basePath, host, {
+						agentId: "default",
+						authorUserId: null,
+						principal: hostOptions.principal,
+					});
+				} catch (error) {
+					console.warn(`\n  ⚠ Schema initialization committed; memory import warning: ${readErr(error)}`);
+				}
 			}
 		} finally {
-			db.close();
+			await host.close();
 		}
-
 		let protection = await withSetupPrompt(spinner, () =>
 			enforceSetupProtection({
 				basePath,
@@ -458,23 +467,6 @@ export async function runExistingSetupWizard(
 				createLocalBackup: options?.createLocalBackup === true,
 			}),
 		);
-
-		let importResult: ImportResult | null = null;
-		if (detection.hasMemoryDir && detection.memoryLogCount > 0) {
-			spinner.text = `Importing ${detection.memoryLogCount} memory logs...`;
-			let coreDb: CoreDatabase | null = null;
-			try {
-				coreDb = new CoreDatabase(dbPath, {
-					networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
-				});
-				await coreDb.init();
-				importResult = importMemoryLogs(basePath, coreDb, { agentId: "default", authorUserId: null });
-			} catch (err) {
-				console.warn(`\n  ⚠ Memory import warning: ${readErr(err)}`);
-			} finally {
-				coreDb?.close();
-			}
-		}
 
 		let skillsResult: SkillsResult | null = null;
 		spinner.text = "Unifying skills...";
@@ -519,7 +511,7 @@ export async function runExistingSetupWizard(
 
 		if (protection.state === "snapshot") {
 			spinner.text = "Refreshing workspace snapshot...";
-			protection = refreshSnapshotProtection(basePath, protection);
+			protection = await refreshSnapshotProtection(basePath, protection);
 		}
 
 		let committed = false;

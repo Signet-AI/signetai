@@ -1,8 +1,12 @@
-import { openConnection } from "@signet/core-binding";
-import { repairVectorAdmissionStepInTx } from "@signet/core";
+import {
+	fixtureCore as classificationFixtureCore,
+	fixtureVectorStep,
+	openVectorFixtureConnection,
+} from "../../../embeddings/vectors/test-support/vector-fixture.test";
+export { classificationFixtureCore };
 
 export function classificationFixture(path = ":memory:") {
-	const db = openConnection(path, {
+	const db = openVectorFixtureConnection(path, {
 		networkFilesystem: false,
 		repair: true,
 		lock: "file",
@@ -28,7 +32,7 @@ export function currentClassificationFixture(db = classificationFixture()) {
 	] as const) {
 		let phase = "pending";
 		for (let turn = 0; turn < 10 && phase !== "ready" && phase !== "unavailable"; turn++)
-			phase = db.transaction(() => repairVectorAdmissionStepInTx(db, base, store))().phase;
+			phase = fixtureVectorStep(db, base, store).phase;
 		if (phase !== "ready" && phase !== "unavailable")
 			throw new Error("classification fixture vector projection not ready");
 	}

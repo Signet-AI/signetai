@@ -10,16 +10,6 @@
 		"count": 2
 	},
 	{
-		"path": "platform/daemon/src/db/integrity/integrity.ts",
-		"call": "accessor.withWriteTxAsync",
-		"count": 1
-	},
-	{
-		"path": "platform/daemon/src/db/integrity/startup-recovery.ts",
-		"call": "accessor.withWriteTxAsync",
-		"count": 1
-	},
-	{
 		"path": "platform/daemon/src/db/maintenance/repair-actions.ts",
 		"call": "accessor.withWriteTxAsync",
 		"count": 1

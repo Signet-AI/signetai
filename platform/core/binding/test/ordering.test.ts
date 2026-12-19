@@ -1,9 +1,10 @@
 import { after, afterEach, before, describe, test } from "node:test";
+import { verifyImportReplay } from "./import-replay-fixture.ts";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { open } from "@signet/core-binding";
+import { open, coreOperationMutates } from "@signet/core-binding";
 
 const directories: string[] = [];
 const handles: ReturnType<typeof open>[] = [];
@@ -63,6 +64,31 @@ afterEach(() => {
 });
 
 describe("workspace ordering through the native binding", () => {
+	test("read operations reuse query-only snapshots but reject open writable transactions", () => {
+		const handle = owner(workspace());
+		const db = handle.connection();
+		const payload = {
+			scope: {
+				kind: "workspaceBackup",
+				principal: { kind: "workspaceMaintenance", operatorId: "nested-read", local: true },
+			},
+			includeMemoryCount: true,
+		};
+		db.exec("PRAGMA query_only=ON; BEGIN");
+		try {
+			assert.equal(handle.call<{ memoryCount: number }>("offline.inspect", payload).memoryCount, 0);
+			assert.equal(db.inTransaction, true);
+		} finally {
+			db.exec("ROLLBACK; PRAGMA query_only=OFF");
+		}
+		db.exec("BEGIN");
+		try {
+			assert.throws(() => handle.call("offline.inspect", payload), /nested core transaction/);
+			assert.equal(db.inTransaction, true);
+		} finally {
+			db.exec("ROLLBACK");
+		}
+	});
 	test("handoff fences old writes and replay but preserves fresh reads", () => {
 		const path = workspace();
 		const first = owner(path);
@@ -341,15 +367,108 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			deadlines: { softDeadlineAt: 61000, hardDeadlineAt: 62000 },
 		}),
 		"queue.begin_drain": () => ({ now: 1003 }),
+		"integrity.step": () => {
+			db.exec(
+				"CREATE TABLE IF NOT EXISTS db_integrity_checkpoints(checkpoint_key TEXT PRIMARY KEY,cursor TEXT NOT NULL DEFAULT '',checked_tables INTEGER NOT NULL DEFAULT 0,failed_tables INTEGER NOT NULL DEFAULT 0,pages_checked INTEGER NOT NULL DEFAULT 0,bytes_checked INTEGER NOT NULL DEFAULT 0,attempt_count INTEGER NOT NULL DEFAULT 0,skipped_objects INTEGER NOT NULL DEFAULT 0,scanned_objects INTEGER NOT NULL DEFAULT 0,object_cursor TEXT NOT NULL DEFAULT '',object_rowid INTEGER,schema_version INTEGER NOT NULL DEFAULT -1,status TEXT NOT NULL DEFAULT 'running',updated_at TEXT NOT NULL)",
+			);
+			const principal = { kind: "workspaceMaintenance", operatorId: "ordering.test", local: true };
+			return {
+				principal,
+				checkpointKey: "ordering.scan",
+				scope: { kind: "workspaceBackup", principal },
+				limits: { maxRows: 100_000, maxBytes: 1024 * 1024 * 1024, maxWorkUnits: 100_000, deadlineMs: 30_000 },
+			};
+		},
+		"integrity.checkpointAttempt": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "ordering.test", local: true },
+			checkpointKey: "ordering.verify",
+			expectedStatus: "running",
+		}),
+		"integrity.checkpointTerminal": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "ordering.test", local: true },
+			checkpointKey: "ordering.verify",
+			expectedStatus: "running",
+			status: "complete",
+		}),
+		"integrity.telemetryRepair": () => {
+			db.exec(
+				"INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) VALUES('ordering-mismatch','event','timestamp','{}','fixed'); CREATE INDEX ordering_telemetry_mismatch ON telemetry_events(event); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX ordering_telemetry_mismatch ON telemetry_events(timestamp)' WHERE name='ordering_telemetry_mismatch'; PRAGMA writable_schema=RESET",
+			);
+			const principal = { kind: "workspaceMaintenance", operatorId: "ordering.test", local: true };
+			return {
+				principal,
+				actor: "ordering.test",
+				reason: "Repair telemetry fixture",
+				expectedSchemaVersion: db.query("PRAGMA schema_version").get<{ schema_version: number }>()?.schema_version,
+				expectedCheck: handle.call("integrity.check", {
+					principal,
+					mode: "table",
+					table: "telemetry_events",
+					budget: { maxRows: 100_000, maxBytes: 1024 * 1024 * 1024, maxWorkUnits: 100_000, deadlineMs: 30_000 },
+				}),
+			};
+		},
+		"recovery.startupStep": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "replay-fixture", local: true },
+			recoveryEpoch: handle.epoch,
+			phase: "jobs",
+			limit: 1000,
+		}),
+		"telemetry.cliEnqueue": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "replay", local: true },
+			installCandidateId: "replay-install",
+			event: { id: "replay-cli", event: "command.invoked", timestamp: seedTime, properties: { command: "status" } },
+			maxPending: 5000,
+		}),
+		"telemetry.cliClaim": () => ({
+			installCandidateId: "replay-install",
+			principal: { kind: "workspaceMaintenance", operatorId: "replay", local: true },
+			token: "replay-claim",
+			staleBefore: "2026-12-08T00:00:00.000Z",
+			limit: 500,
+		}),
+		"telemetry.cliFinish": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "replay", local: true },
+			token: "replay-claim",
+			outcome: "sent",
+		}),
+		"offline.importChunk": () => ({}),
+		"offline.importCommit": () => ({}),
+		"offline.importLogChunk": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "ordering", local: true },
+			agentId: "fixture",
+			authorUserId: "ordering",
+			file: "2026-12-08.md",
+			date: "2026-12-08",
+			text: "durable log replay",
+			sourceHash: "a".repeat(64),
+			chunkOrdinal: 0,
+		}),
+		"index.admissionRepairStep": () => ({
+			scope: {
+				kind: "workspaceBackup",
+				principal: { kind: "workspaceMaintenance", operatorId: "ordering-vector", local: true },
+			},
+			projection: "vec_embeddings",
+			store: "embeddings",
+			budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+		}),
 		"compartments.prepare_fts_admission_writer": () => ({}),
 		"compartments.repair_fts_admission_step_in_tx": () => ({ base: "memories_fts" }),
 	};
+	for (const operation of operations) {
+		assert.equal(coreOperationMutates(operation.name), operation.mutating, operation.name);
+	}
 	const mutations = operations.filter((operation) => operation.mutating);
 	assert.ok(mutations.length > 0);
 	for (const [index, operation] of mutations.entries()) {
 		const fixture = fixtures[operation.name];
 		assert.equal(typeof fixture, "function", `A replay fixture is required for ${operation.name}`);
 		if (fixture === undefined) throw new Error(operation.name);
+		if (operation.name === "offline.importChunk" || operation.name === "offline.importCommit") {
+			verifyImportReplay(operation.name, index);
+			continue;
+		}
 		const requestId = `enumerated-${index}`;
 		const payload = operation.name.startsWith("queue.")
 			? { op: operation.name, requestId, ...fixture() }

@@ -41,7 +41,13 @@ impl From<Error> for WireError {
             Error::WorkspaceLock(_) => "WORKSPACE_LOCK",
             Error::TargetVersion => "TARGET_VERSION_UNSUPPORTED",
             Error::ClassifiedDestination => "classified_destination",
+            Error::Conflict(_) => "CONFLICT",
             Error::Invalid(_) => "INVALID_REQUEST",
+            Error::Unsupported(_) => "UNSUPPORTED",
+            Error::Deadline => "DEADLINE",
+            Error::SnapshotExpired => "SNAPSHOT_EXPIRED",
+            Error::RestartRequired => "RESTART_REQUIRED",
+            Error::LimitExceeded(_) => "LIMIT_EXCEEDED",
         }
         .to_owned();
         let message = match error {
@@ -74,7 +80,7 @@ pub fn encode<T: Serialize>(result: Result<T>) -> Vec<u8> {
 }
 
 fn open_request(request: &[u8]) -> Result<OpenRequest> {
-    if request.len() > 16 * 1024 * 1024 {
+    if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
         return Err(Error::Invalid("Core request exceeds byte limit".into()));
     }
     rmp_serde::from_slice(request).map_err(|error| Error::Invalid(error.to_string()))
@@ -101,6 +107,98 @@ pub struct Operation {
 }
 
 pub const OPERATIONS: &[Operation] = &[
+    Operation {
+        name: "offline.inspect",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.vectorInspect",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.importOpen",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.importChunk",
+        mutating: true,
+    },
+    Operation {
+        name: "offline.importCommit",
+        mutating: true,
+    },
+    Operation {
+        name: "offline.importAbort",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.importLogChunk",
+        mutating: true,
+    },
+    Operation {
+        name: "offline.exportPage",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.exportOpen",
+        mutating: false,
+    },
+    Operation {
+        name: "offline.exportClose",
+        mutating: false,
+    },
+    Operation {
+        name: "index.admissionRepairStep",
+        mutating: true,
+    },
+    Operation {
+        name: "integrity.check",
+        mutating: false,
+    },
+    Operation {
+        name: "integrity.step",
+        mutating: true,
+    },
+    Operation {
+        name: "integrity.checkpointGet",
+        mutating: false,
+    },
+    Operation {
+        name: "integrity.checkpointAttempt",
+        mutating: true,
+    },
+    Operation {
+        name: "integrity.checkpointTerminal",
+        mutating: true,
+    },
+    Operation {
+        name: "integrity.telemetryRepair",
+        mutating: true,
+    },
+    Operation {
+        name: "recovery.startupStep",
+        mutating: true,
+    },
+    Operation {
+        name: "telemetry.cliEnqueue",
+        mutating: true,
+    },
+    Operation {
+        name: "telemetry.cliClaim",
+        mutating: true,
+    },
+    Operation {
+        name: "telemetry.cliFinish",
+        mutating: true,
+    },
+    Operation {
+        name: "storage.snapshot",
+        mutating: false,
+    },
+    Operation {
+        name: "schema.integrity_check",
+        mutating: false,
+    },
     Operation {
         name: "status",
         mutating: false,
@@ -168,13 +266,25 @@ fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> 
     Ok(format!("{:x}", hash.finalize()))
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum CallOutput {
+    Value(rmpv::Value),
+    ExportPage(signet_core::maintenance_contract::OfflineExportPageResponse),
+}
+
 pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
-    let result = (|| -> Result<rmpv::Value> {
-        if request.len() > 16 * 1024 * 1024 {
+    let mut abort_on_error = true;
+    let result = (|| -> Result<CallOutput> {
+        if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
         }
         let envelope: Envelope =
             rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
+        if let Err(error) = instance.admit_import_call(&envelope.op) {
+            abort_on_error = false;
+            return Err(error);
+        }
         if !OPERATIONS.iter().any(|op| op.name == envelope.op)
             && !signet_core::shard_ops::MUTATING.contains(&envelope.op.as_str())
             && envelope.op != "compartments.vector_admission_state"
@@ -183,12 +293,35 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                 .strip_prefix("offline_store.")
                 .is_none_or(|op| signet_core::offline_store::mutates(op).is_none())
         {
-            return instance.core(&envelope.op, envelope.payload);
+            return instance
+                .core(&envelope.op, envelope.payload)
+                .map(CallOutput::Value);
         }
 
         let payload = rmpv::ext::from_value::<serde_json::Value>(envelope.payload)
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let result = match envelope.op.as_str() {
+            "offline.exportPage" => {
+                if envelope.request_id.is_some() {
+                    return Err(Error::Invalid(
+                        "Read/resource operation must not carry a request id".into(),
+                    ));
+                }
+                let request =
+                    serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
+                return instance.export_page(&request).map(CallOutput::ExportPage);
+            }
+            "schema.integrity_check" => {
+                if envelope.request_id.is_some() {
+                    return Err(Error::Invalid(
+                        "Read operation must not carry request id".into(),
+                    ));
+                }
+                let request: signet_core::maintenance_contract::IntegrityCheckRequest =
+                    serde_json::from_value(payload).map_err(|e| Error::Invalid(e.to_string()))?;
+                request.principal.require_workspace()?;
+                instance.native_integrity_check(&request)
+            }
             "status" => {
                 serde_json::to_value(instance.status()?).map_err(|e| Error::Invalid(e.to_string()))
             }
@@ -223,6 +356,34 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| Error::Invalid("Projection required".into()))?,
             ),
+            op if matches!(
+                op,
+                "offline.inspect"
+                    | "offline.vectorInspect"
+                    | "offline.importOpen"
+                    | "offline.importChunk"
+                    | "offline.importCommit"
+                    | "offline.importAbort"
+                    | "offline.importLogChunk"
+                    | "offline.exportOpen"
+                    | "offline.exportClose"
+                    | "index.admissionRepairStep"
+                    | "integrity.check"
+                    | "integrity.step"
+                    | "integrity.checkpointGet"
+                    | "integrity.checkpointAttempt"
+                    | "integrity.checkpointTerminal"
+                    | "integrity.telemetryRepair"
+                    | "recovery.startupStep"
+                    | "telemetry.cliEnqueue"
+                    | "telemetry.cliClaim"
+                    | "telemetry.cliFinish"
+                    | "storage.snapshot"
+            ) =>
+            {
+                let fingerprint = request_fingerprint(op, &payload)?;
+                instance.maintenance_call(op, payload, envelope.request_id.as_deref(), &fingerprint)
+            }
             op if op.starts_with("offline_store.") => {
                 let fingerprint = request_fingerprint(op, &payload)?;
                 let request: signet_core::offline_store::OfflineStoreRequest =
@@ -267,13 +428,24 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     .map_err(|e| Error::Invalid(e.to_string()))
             }
         };
-        crate::helpers::value(result?)
+        crate::helpers::value(result?).map(CallOutput::Value)
     })();
+    let result = match result {
+        Err(cause) if !abort_on_error => Err(cause),
+        Err(cause) => match instance.abort_import() {
+            Ok(()) => Err(cause),
+            Err(rollback) => Err(Error::Rollback {
+                cause: Box::new(cause),
+                rollback: Box::new(rollback),
+            }),
+        },
+        success => success,
+    };
     encode(result)
 }
 pub fn pure(request: &[u8]) -> Vec<u8> {
     encode((|| {
-        if request.len() > 16 * 1024 * 1024 {
+        if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
         }
         let envelope: Envelope =
@@ -284,7 +456,7 @@ pub fn pure(request: &[u8]) -> Vec<u8> {
 
 pub fn core(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
     encode((|| {
-        if request.len() > 16 * 1024 * 1024 {
+        if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
             return Err(Error::Invalid("Core request exceeds byte limit".into()));
         }
         let envelope: Envelope =

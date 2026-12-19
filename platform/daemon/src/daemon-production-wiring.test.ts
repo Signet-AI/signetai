@@ -1,4 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createMigrationDb } from "../../core/binding/test/migrations/fixture.ts";
+import { createDbOwnerClient } from "./db/owner/client";
 import {
 	readRetainedMigrationVerifyStatus,
 	runProductionMigrationVerificationWiring,
@@ -18,12 +23,29 @@ function ownerThatFails(error: Error): Parameters<typeof readRetainedMigrationVe
 
 describe("daemon production migration wiring", () => {
 	it("treats only the named missing checkpoint table as absent", async () => {
-		const missingTable = await readRetainedMigrationVerifyStatus(
-			ownerThatFails(new Error("SQLiteError: no such table: db_integrity_checkpoints")),
-			"database.migration-verify:backup",
-			"/tmp/daemon-production-wiring-missing-backup",
-		);
-		expect(missingTable).toBeNull();
+		const directory = mkdtempSync(join(tmpdir(), "signet-migration-wiring-"));
+		const dbPath = join(directory, "memory.db");
+		createMigrationDb(dbPath).close();
+		const owner = createDbOwnerClient({ dbPath });
+		try {
+			await owner.initialize(directory);
+			await owner.submit(
+				{
+					kind: "transaction",
+					transaction: { statements: [{ sql: "DROP TABLE db_integrity_checkpoints", result: "run" }] },
+				},
+				{ operation: "test.migration.remove-checkpoint-table", lane: "write", deadlineMs: 5_000 },
+			).result;
+			const missingTable = await readRetainedMigrationVerifyStatus(
+				owner,
+				"database.migration-verify:backup",
+				join(directory, "missing-backup"),
+			);
+			expect(missingTable).toBeNull();
+		} finally {
+			await owner.close();
+			rmSync(directory, { recursive: true, force: true });
+		}
 	});
 
 	it("fails closed when checkpoint reads hit I/O or owner timeout errors", async () => {

@@ -11,6 +11,80 @@ pub struct Tx<'c> {
 }
 
 impl Tx<'_> {
+    pub fn integrity_check(
+        &mut self,
+        mode: &crate::maintenance_contract::IntegrityCheckMode,
+        table: Option<&str>,
+        budget: &crate::maintenance_contract::MaintenanceBudget,
+    ) -> Result<crate::maintenance_contract::IntegrityCheckResponse> {
+        budget.validate_check(mode)?;
+        self.conn.integrity_check(mode, table, budget)
+    }
+
+    pub fn with_maintenance_budget<R>(
+        &mut self,
+        budget: &crate::maintenance_contract::MaintenanceBudget,
+        f: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        self.conn.begin_maintenance_budget(budget)?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        let cleanup = self.conn.end_maintenance_budget();
+        match result {
+            Ok(result) => {
+                cleanup?;
+                result
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    pub fn database_metrics(&mut self) -> Result<(u64, u64)> {
+        let mut metric = |name: &str| -> Result<u64> {
+            self.conn
+                .query(&format!("PRAGMA {name}"), Params::None)?
+                .first(name)
+                .and_then(Value::as_i64)
+                .and_then(|v| u64::try_from(v).ok())
+                .ok_or_else(|| Error::Invalid("Invalid database metric".into()))
+        };
+        let pages = metric("page_count")?;
+        let bytes = pages
+            .checked_mul(metric("page_size")?)
+            .ok_or_else(|| Error::Invalid("Database metric overflow".into()))?;
+        Ok((pages, bytes))
+    }
+
+    pub fn schema_version(&mut self) -> Result<i64> {
+        self.conn
+            .query("PRAGMA schema_version", Params::None)?
+            .first("schema_version")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::Invalid("Missing schema version".into()))
+    }
+
+    pub fn user_version(&mut self) -> Result<i64> {
+        self.conn
+            .query("PRAGMA user_version", Params::None)?
+            .first("user_version")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::Invalid("Missing user version".into()))
+    }
+
+    pub fn table_columns(&mut self, table: &str) -> Result<Rows> {
+        let rows = self.conn.query(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name=?",
+            Params::Positional(&[Value::from(table)]),
+        )?;
+        let name = rows
+            .first("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Invalid("Table is not in the core catalog".into()))?;
+        self.conn.query(
+            &format!("PRAGMA table_xinfo(\"{}\")", name.replace('"', "\"\"")),
+            Params::None,
+        )
+    }
+
     pub fn offline_store(
         &mut self,
         op: &str,
@@ -48,6 +122,25 @@ impl Tx<'_> {
     }
     pub fn vector_state(&mut self, projection: &str) -> Result<serde_json::Value> {
         crate::shard_ops::vector_state(self, projection)
+    }
+
+    pub(crate) fn portable_compartment(
+        &mut self,
+        scope: &crate::compartments::CompartmentWriteScope<'_>,
+        now: &str,
+    ) -> Result<Option<i64>> {
+        crate::compartments::compartment_for_write(self.conn, scope, now)
+    }
+
+    pub(crate) fn sync_portable_embedding(
+        &mut self,
+        input: &crate::compartments::EmbeddingProjection<'_>,
+    ) -> Result<u64> {
+        crate::compartments::sync_embedding_compartment(self.conn, input)
+    }
+
+    pub(crate) fn prepare_vector_writer(&mut self, base: &str, store: &str) -> Result<bool> {
+        crate::compartments::prepare_vector_admission_writer(self.conn, base, store, true)
     }
 
     pub(crate) fn prepare_fts_writer(&mut self) -> Result<()> {
@@ -107,21 +200,43 @@ impl Drop for Transaction<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum TransactionMode {
+    Read,
+    Write,
+    ImportOpen,
+    ImportChunk,
+    ImportCommit,
+}
+
 pub(crate) fn transaction<R>(
     conn: &mut dyn Connection,
-    begin: &str,
+    mode: TransactionMode,
     f: impl FnOnce(&mut dyn Connection) -> Result<R>,
 ) -> Result<R> {
-    if !conn.is_autocommit() {
-        return Err(Error::Invalid("nested core transaction".into()));
+    let continuation = matches!(
+        mode,
+        TransactionMode::ImportChunk | TransactionMode::ImportCommit
+    );
+    if conn.is_autocommit() == continuation {
+        return Err(Error::Invalid("invalid core transaction state".into()));
     }
-    conn.execute_batch(begin)?;
+    if !continuation {
+        conn.execute_batch(if mode == TransactionMode::Read {
+            "BEGIN"
+        } else {
+            "BEGIN IMMEDIATE"
+        })?;
+    }
     let mut tx = Transaction {
         conn,
         finished: false,
     };
     let result = f(tx.conn).and_then(|value| {
-        tx.conn.execute_batch("COMMIT")?;
+        match mode {
+            TransactionMode::ImportOpen | TransactionMode::ImportChunk => {}
+            _ => tx.conn.execute_batch("COMMIT")?,
+        }
         Ok(value)
     });
     match result {
@@ -168,7 +283,13 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
     let now = timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let cutoff = (timestamp - chrono::Duration::hours(1))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    transaction(conn, "BEGIN IMMEDIATE", |conn| {
+    let mode = match op {
+        "offline.importOpen" => TransactionMode::ImportOpen,
+        "offline.importChunk" if !conn.is_autocommit() => TransactionMode::ImportChunk,
+        "offline.importCommit" if !conn.is_autocommit() => TransactionMode::ImportCommit,
+        _ => TransactionMode::Write,
+    };
+    transaction(conn, mode, |conn| {
         crate::ordering::check_epoch(conn, epoch)?;
         conn.execute(
             "DELETE FROM core_request_results WHERE request_id IN (SELECT request_id FROM core_request_results WHERE committed_at <= ? ORDER BY committed_at LIMIT 256)",
@@ -237,7 +358,15 @@ pub fn run_read<R>(
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
     if !conn.is_autocommit() {
-        return Err(Error::Invalid("nested core transaction".into()));
+        if conn
+            .query("PRAGMA query_only", Params::None)?
+            .first("query_only")
+            .and_then(Value::as_i64)
+            != Some(1)
+        {
+            return Err(Error::Invalid("nested core transaction".into()));
+        }
+        return f(&mut Tx { conn });
     }
     let policy = conn.query("PRAGMA query_only", Params::None)?;
     let restore = match policy.first("query_only").and_then(Value::as_i64) {
@@ -247,7 +376,9 @@ pub fn run_read<R>(
     };
     conn.execute_batch("PRAGMA query_only = ON")?;
     let mut policy = ReadPolicy { conn, restore };
-    let result = transaction(policy.conn, "BEGIN", |conn| f(&mut Tx { conn }));
+    let result = transaction(policy.conn, TransactionMode::Read, |conn| {
+        f(&mut Tx { conn })
+    });
     if policy.restore {
         policy.conn.execute_batch("PRAGMA query_only = OFF")?;
         policy.restore = false;

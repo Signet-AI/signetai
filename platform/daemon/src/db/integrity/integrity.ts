@@ -2,10 +2,12 @@ import { spawnHidden as spawn, type ChildProcess } from "@signet/core";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DbAccessor, ReadDb, WriteDb } from "../owner/accessor";
-import { DbOwnerDeadlineError, type DbOwnerClient, type DbOwnerHealth } from "../owner/client";
-import { ownerQueryAll, ownerRunStatement, ownerTransaction } from "../maintenance/maintenance";
-import type { DbOwnerStatement } from "../owner/protocol";
+import type { IntegrityCheckResponse, IntegrityTelemetryRepairResponse } from "@signet/core-binding";
+import { randomUUID } from "node:crypto";
+import { INTEGRITY_PRINCIPAL, integrityBudget } from "./incremental";
+import { maintenanceOwnerRequest } from "../maintenance/core-operation";
+import { DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient, type DbOwnerHealth } from "../owner/client";
+import { runOwnerJob } from "../maintenance/maintenance";
 import { logger } from "../../runtime/logging/logger";
 import { resolveEmbeddedWorkerPath } from "../../runtime/update/native-runtime-assets";
 
@@ -157,28 +159,6 @@ export function resetGlobalIntegrityLatch(): void {
 	globalIntegrityMessage = null;
 }
 
-function check(db: ReadDb, pragma: "quick_check" | "integrity_check", table?: string): IntegrityCheckStatus {
-	const sql = table === undefined ? `PRAGMA ${pragma}` : `PRAGMA ${pragma}(${table})`;
-	const key = pragma === "quick_check" ? "quick_check" : "integrity_check";
-	const rows = db.prepare(sql).all() as ReadonlyArray<Record<string, unknown>>;
-	const messages = rows.map((row) => String(row[key] ?? ""));
-	if (messages.length === 1 && messages[0] === "ok") return { ok: true, messages: [] };
-	return { ok: false, messages };
-}
-
-function listTelemetryIndexes(db: ReadDb): readonly string[] {
-	const rows = db
-		.prepare(
-			"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'telemetry_events' AND sql IS NOT NULL ORDER BY name",
-		)
-		.all() as ReadonlyArray<{ name?: unknown }>;
-	return rows.flatMap((row) => (typeof row.name === "string" ? [row.name] : []));
-}
-
-function escapedIdentifier(name: string): string {
-	return `"${name.replaceAll('"', '""')}"`;
-}
-
 function statusWith(
 	state: DatabaseIntegrityState,
 	quickCheck: IntegrityCheckStatus,
@@ -324,14 +304,9 @@ export function getDatabaseIntegrityStatus(ownerHealth?: DbOwnerHealth | null): 
 	};
 }
 
-export type TelemetryIndexRepairAudit = (
-	db: WriteDb,
-	indexes: readonly string[],
-	detectionMessages: readonly string[],
-) => void;
-
 export interface DatabaseIntegrityWorkerResult {
 	readonly quickCheck: IntegrityCheckStatus;
+	readonly telemetryCheck?: IntegrityCheckStatus;
 }
 
 export interface DatabaseIntegrityWorkerMessage {
@@ -339,23 +314,12 @@ export interface DatabaseIntegrityWorkerMessage {
 	readonly result: DatabaseIntegrityWorkerResult;
 }
 
-function ownerCheck(rows: readonly Record<string, unknown>[], key: string): IntegrityCheckStatus {
-	const messages = rows.map((row) => String(row[key] ?? ""));
-	if (messages.length === 1 && messages[0] === "ok") return { ok: true, messages: [] };
-	return { ok: false, messages };
-}
-
 export interface DeferredIntegrityCheckOptions {
 	readonly workerPath?: string;
 	readonly timeoutMs?: number;
 	readonly ownerTimeoutMs?: number;
-	readonly audit?: TelemetryIndexRepairAudit;
 	readonly onWorkerStarted?: () => void;
 	readonly owner?: DbOwnerClient;
-	readonly ownerAudit?: (
-		indexes: readonly string[],
-		detectionMessages: readonly string[],
-	) => readonly DbOwnerStatement[];
 }
 
 const DEFAULT_INTEGRITY_TIMEOUT_MS = 30_000;
@@ -510,26 +474,41 @@ function workerPathFromModule(): string {
 	return join(moduleDir, "database-integrity-worker.ts");
 }
 
-async function runOwnerIntegrityCheck(
+async function runOwnerTypedIntegrityCheck(
 	owner: DbOwnerClient,
+	mode: "quick" | "full" | "table",
 	deadlineMs: number,
-): Promise<DatabaseIntegrityWorkerResult> {
-	const rows = await ownerQueryAll<Record<string, unknown>>(owner, "integrity.quick-check", "PRAGMA quick_check", [], {
-		deadlineMs,
-	});
-	return { quickCheck: ownerCheck(rows, "quick_check") };
+	table?: string,
+): Promise<IntegrityCheckResponse> {
+	return await runOwnerJob<IntegrityCheckResponse>(
+		owner,
+		maintenanceOwnerRequest({
+			op: "integrity.check",
+			payload: {
+				principal: INTEGRITY_PRINCIPAL,
+				mode,
+				...(table === undefined ? {} : { table }),
+				budget: integrityBudget(deadlineMs),
+			},
+		}),
+		"integrity.check",
+		"maintenance",
+		{ deadlineMs, waitForOwnerCompletionOnDeadline: true },
+	);
+}
+function checkStatus(result: IntegrityCheckResponse): IntegrityCheckStatus {
+	return {
+		ok: result.ok && result.phase === "complete",
+		messages: result.ok && result.phase === "complete" ? [] : result.messages,
+	};
 }
 
-async function writeAsync<Result>(accessor: DbAccessor, processBatch: (db: WriteDb) => Result): Promise<Result> {
-	return accessor.withWriteTxAsync(processBatch, { siteToken: "db:database.integrity.write" });
-}
 export function runDeferredIntegrityCheck(
-	accessor: DbAccessor,
 	dbPath: string,
 	options: Partial<DeferredIntegrityCheckOptions> = {},
 ): Promise<DatabaseIntegrityStatus> {
 	if (deferredIntegrityRun !== null) return deferredIntegrityRun;
-	const run = runDeferredIntegrityCheckInternal(accessor, dbPath, options);
+	const run = runDeferredIntegrityCheckInternal(dbPath, options);
 	deferredIntegrityRun = run;
 	const clear = (): void => {
 		if (deferredIntegrityRun === run) deferredIntegrityRun = null;
@@ -539,7 +518,6 @@ export function runDeferredIntegrityCheck(
 }
 
 async function runOwnerDeferredIntegrityCheck(
-	accessor: DbAccessor,
 	options: Partial<DeferredIntegrityCheckOptions>,
 ): Promise<DatabaseIntegrityStatus> {
 	const owner = options.owner;
@@ -562,12 +540,9 @@ async function runOwnerDeferredIntegrityCheck(
 		});
 	}, 1_000);
 	try {
-		const result = await runOwnerIntegrityCheck(owner, ownerTimeoutMs);
-		const status = await repairTelemetryIndexes(accessor, options.audit, {
-			quickCheck: result.quickCheck,
+		const status = await repairTelemetryIndexes({
 			repairTimeoutMs: ownerTimeoutMs,
 			owner,
-			ownerAudit: options.ownerAudit,
 		});
 		latestStatus = { ...status, durationMs: Date.now() - startedAt };
 		logger.info("startup-recovery", "Deferred database integrity check complete through the DB owner", {
@@ -603,21 +578,26 @@ async function runOwnerDeferredIntegrityCheck(
 }
 
 async function runDeferredIntegrityCheckInternal(
-	accessor: DbAccessor,
 	dbPath: string,
 	options: Partial<DeferredIntegrityCheckOptions>,
 ): Promise<DatabaseIntegrityStatus> {
-	if (options.owner !== undefined) return await runOwnerDeferredIntegrityCheck(accessor, options);
+	if (options.owner !== undefined) return await runOwnerDeferredIntegrityCheck(options);
 	const timeoutMs = options.timeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS;
 	const startedAt = Date.now();
 	latestStatus = statusWith("unknown", UNKNOWN_CHECK, UNKNOWN_CHECK, [], "running", 0);
 	logger.info("startup-recovery", "Deferred database integrity check started", { timeoutMs });
 	try {
 		const result = await runIntegrityWorkerCheck(dbPath, timeoutMs, options);
-		const databaseIntegrity = await repairTelemetryIndexes(accessor, options.audit, {
-			quickCheck: result.quickCheck,
-			repairTimeoutMs: timeoutMs,
-		});
+		const databaseIntegrity = statusWith(
+			!result.quickCheck.ok ? "corrupt" : result.telemetryCheck?.ok ? "healthy" : "degraded",
+			result.quickCheck,
+			result.telemetryCheck ?? UNKNOWN_CHECK,
+			[],
+			"complete",
+			0,
+			!result.quickCheck.ok ? REPAIR_GUIDANCE : null,
+		);
+
 		latestStatus = { ...databaseIntegrity, durationMs: Date.now() - startedAt };
 		logger.info("startup-recovery", "Deferred database integrity check complete", {
 			state: latestStatus.state,
@@ -642,178 +622,94 @@ async function runDeferredIntegrityCheckInternal(
 	}
 }
 export interface IntegrityRepairOptions {
-	readonly quickCheck?: IntegrityCheckStatus;
 	readonly repairTimeoutMs?: number;
 	readonly owner?: DbOwnerClient;
-	readonly ownerAudit?: (
-		indexes: readonly string[],
-		detectionMessages: readonly string[],
-	) => readonly DbOwnerStatement[];
+	readonly actor?: string;
+	readonly reason?: string;
+	readonly expectedSchemaVersion?: number;
 }
-
-async function readIntegrityChecks(
-	accessor: DbAccessor,
-	options: IntegrityRepairOptions | undefined,
-): Promise<{
-	readonly quick: IntegrityCheckStatus;
-	readonly telemetry: IntegrityCheckStatus;
-	readonly indexes: readonly string[];
-}> {
-	if (options?.owner === undefined) {
-		return await accessor.withReadDbAsync(
-			async (db) => ({
-				quick: options?.quickCheck ?? check(db, "quick_check"),
-				telemetry: check(db, "integrity_check", "telemetry_events"),
-				indexes: listTelemetryIndexes(db),
-			}),
-			{ siteToken: "db:database.integrity.read-checks" },
-		);
-	}
-	const deadlineMs = options.repairTimeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS;
-	const quick =
-		options.quickCheck ??
-		ownerCheck(
-			await ownerQueryAll<Record<string, unknown>>(options.owner, "integrity.quick-check", "PRAGMA quick_check", [], {
-				deadlineMs,
-			}),
-			"quick_check",
-		);
-	const telemetry = ownerCheck(
-		await ownerQueryAll<Record<string, unknown>>(
-			options.owner,
-			"integrity.telemetry-check",
-			"PRAGMA integrity_check(telemetry_events)",
-			[],
-			{ deadlineMs },
-		),
-		"integrity_check",
-	);
-	const indexes = (
-		await ownerQueryAll<{ name?: unknown }>(
-			options.owner,
-			"integrity.telemetry-indexes",
-			"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'telemetry_events' AND sql IS NOT NULL ORDER BY name",
-			[],
-			{ deadlineMs },
-		)
-	).flatMap((row) => (typeof row.name === "string" ? [row.name] : []));
-	return { quick, telemetry, indexes };
-}
-
-export async function repairTelemetryIndexes(
-	accessor: DbAccessor,
-	audit?: TelemetryIndexRepairAudit,
-	options?: IntegrityRepairOptions,
-): Promise<DatabaseIntegrityStatus> {
+export async function repairTelemetryIndexes(options?: IntegrityRepairOptions): Promise<DatabaseIntegrityStatus> {
 	if (options && ("dbPath" in options || "repairWorkerPath" in options || "repairRuntimePath" in options))
 		throw new TypeError("Repair children are retired; use the DB owner");
-	let quickCheck: IntegrityCheckStatus;
-	let telemetryCheck: IntegrityCheckStatus;
-	let telemetryIndexes: readonly string[];
-	try {
-		const checks = await readIntegrityChecks(accessor, options);
-		quickCheck = checks.quick;
-		telemetryCheck = checks.telemetry;
-		telemetryIndexes = checks.indexes;
-	} catch (error) {
+	const owner = options?.owner;
+	if (options === undefined || owner === undefined) {
 		latestStatus = statusWith(
 			"unavailable",
-			{ ok: false, messages: [error instanceof Error ? error.message : String(error)] },
+			UNKNOWN_CHECK,
 			UNKNOWN_CHECK,
 			[],
 			"complete",
 			0,
-			REPAIR_GUIDANCE,
-			options?.owner,
+			"Integrity repair requires the DB owner",
 		);
 		return latestStatus;
 	}
-
-	if (quickCheck.ok && telemetryCheck.ok) {
-		latestStatus = statusWith("healthy", quickCheck, telemetryCheck, [], "complete", 0, null, options?.owner);
-		return latestStatus;
-	}
-	if (!quickCheck.ok) {
+	const deadlineMs = options.repairTimeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS;
+	let quick: IntegrityCheckStatus = UNKNOWN_CHECK;
+	let telemetry: IntegrityCheckStatus = UNKNOWN_CHECK;
+	let rebuiltIndexes: readonly string[] = [];
+	try {
+		quick = checkStatus(await runOwnerTypedIntegrityCheck(owner, "quick", deadlineMs));
+		if (!quick.ok) {
+			latestStatus = statusWith("corrupt", quick, telemetry, [], "complete", 0, REPAIR_GUIDANCE, owner);
+			return latestStatus;
+		}
+		const detected = await runOwnerTypedIntegrityCheck(owner, "table", deadlineMs, "telemetry_events");
+		telemetry = checkStatus(detected);
+		if (telemetry.ok) {
+			latestStatus = statusWith("healthy", quick, telemetry, [], "complete", 0, null, owner);
+			return latestStatus;
+		}
+		const repair = await runOwnerJob<IntegrityTelemetryRepairResponse>(
+			owner,
+			maintenanceOwnerRequest({
+				op: "integrity.telemetryRepair",
+				payload: {
+					requestId: randomUUID(),
+					now: new Date().toISOString(),
+					principal: INTEGRITY_PRINCIPAL,
+					actor: options.actor ?? "daemon.integrity",
+					reason: options.reason ?? "Targeted telemetry integrity check failed",
+					expectedCheck: detected,
+					expectedSchemaVersion: options.expectedSchemaVersion ?? detected.schemaVersion,
+				},
+			}),
+			"integrity.telemetryRepair",
+			"maintenance",
+			{ deadlineMs, waitForOwnerCompletionOnDeadline: true },
+		);
+		rebuiltIndexes = repair.reindexed;
+		telemetry = checkStatus(await runOwnerTypedIntegrityCheck(owner, "table", deadlineMs, "telemetry_events"));
+		quick = checkStatus(await runOwnerTypedIntegrityCheck(owner, "quick", deadlineMs));
 		latestStatus = statusWith(
-			"corrupt",
-			quickCheck,
-			telemetryCheck,
-			[],
+			quick.ok && telemetry.ok ? (repair.repairCommitted ? "repaired" : "healthy") : "corrupt",
+			quick,
+			telemetry,
+			rebuiltIndexes,
 			"complete",
 			0,
-			REPAIR_GUIDANCE,
-			options?.owner,
+			quick.ok && telemetry.ok ? null : REPAIR_GUIDANCE,
+			owner,
 		);
-		return latestStatus;
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		const timedOut = error instanceof DbOwnerDeadlineError || /deadline/i.test(message);
+		const corrupt =
+			error instanceof DbOwnerError &&
+			typeof error.sqliteCode === "number" &&
+			[11, 26].includes(error.sqliteCode & 255);
+		if (corrupt) quick = { ok: false, messages: [message] };
+		telemetry = { ok: false, messages: [...telemetry.messages, message] };
+		latestStatus = statusWith(
+			timedOut ? "unavailable" : corrupt || (quick.ok && !telemetry.ok) ? "corrupt" : "unavailable",
+			quick,
+			telemetry,
+			rebuiltIndexes,
+			timedOut ? "timed_out" : "complete",
+			0,
+			REPAIR_GUIDANCE,
+			owner,
+		);
 	}
-
-	if (!telemetryCheck.ok) {
-		try {
-			if (options?.owner !== undefined) {
-				const statements = [
-					...(options.ownerAudit?.(telemetryIndexes, telemetryCheck.messages) ?? []),
-					...telemetryIndexes.map((index) => ownerRunStatement(`REINDEX ${escapedIdentifier(index)}`)),
-				];
-				if (statements.length === 0) throw new Error("telemetry repair has no owner statements");
-				await ownerTransaction(options.owner, "integrity.repair", statements, {
-					deadlineMs: options.repairTimeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS,
-					estimatedWorkUnits: Math.max(1, statements.length),
-				});
-			} else {
-				await writeAsync(accessor, (db) => {
-					for (const index of telemetryIndexes) db.exec(`REINDEX ${escapedIdentifier(index)}`);
-					audit?.(db, telemetryIndexes, telemetryCheck.messages);
-				});
-			}
-
-			const verifiedTelemetry =
-				options?.owner === undefined
-					? await accessor.withReadDbAsync(async (db) => check(db, "integrity_check", "telemetry_events"), {
-							siteToken: "db:database.integrity.verify",
-						})
-					: ownerCheck(
-							await ownerQueryAll<Record<string, unknown>>(
-								options.owner,
-								"integrity.telemetry-verify",
-								"PRAGMA integrity_check(telemetry_events)",
-								[],
-								{ deadlineMs: options.repairTimeoutMs ?? DEFAULT_INTEGRITY_TIMEOUT_MS },
-							),
-							"integrity_check",
-						);
-			if (verifiedTelemetry.ok) {
-				latestStatus = statusWith(
-					"repaired",
-					quickCheck,
-					verifiedTelemetry,
-					[...telemetryIndexes],
-					"complete",
-					0,
-					null,
-					options?.owner,
-				);
-				return latestStatus;
-			}
-			telemetryCheck = verifiedTelemetry;
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			telemetryCheck = { ok: false, messages: [...telemetryCheck.messages, message] };
-			if (error instanceof DbOwnerDeadlineError) {
-				latestStatus = statusWith(
-					"unavailable",
-					quickCheck,
-					telemetryCheck,
-					[],
-					"timed_out",
-					0,
-					REPAIR_GUIDANCE,
-					options?.owner,
-				);
-				return latestStatus;
-			}
-		}
-	}
-
-	latestStatus = statusWith("corrupt", quickCheck, telemetryCheck, [], "complete", 0, REPAIR_GUIDANCE, options?.owner);
 	return latestStatus;
 }

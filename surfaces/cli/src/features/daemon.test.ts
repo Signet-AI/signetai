@@ -1,6 +1,9 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { open, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
 import { Command } from "commander";
 import { withRuntime } from "../commands/shared.js";
 import * as runtime from "../lib/runtime.js";
@@ -9,6 +12,7 @@ import {
 	doStart,
 	doStop,
 	launchDashboard,
+	migrateSchema,
 	requestPipelinePauseApi,
 	showLogs,
 	summarizePipelineToggle,
@@ -858,4 +862,79 @@ describe("launchDashboard", () => {
 		expect(exitSpy).toHaveBeenCalledWith(1);
 		expect(lines.join("\n")).toContain("Failed to start daemon");
 	});
+});
+
+describe("migrate schema typed owner routing", () => {
+	for (const state of ["current", "behind", "unavailable"] as const) {
+		it(`reports ${state} from the live owner without stopping or restarting it`, async () => {
+			const root = mkdtempSync(join(tmpdir(), "migrate-online-"));
+			mkdirSync(join(root, "memory"));
+			const now = new Date().toISOString();
+			const owner = open(join(root, "memory", "memories.db"), { now, networkFilesystem: false });
+			if (state === "behind")
+				owner.connection().exec(`DELETE FROM schema_migrations WHERE version=${LATEST_SCHEMA_VERSION}`);
+			const epoch = owner.epoch;
+			let inspections = 0;
+			const server = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				async fetch(request) {
+					if (new URL(request.url).pathname === "/health") return Response.json({ agentsDir: root, epoch });
+					if (state === "unavailable") return new Response("unavailable", { status: 503 });
+					const body: unknown = await request.json();
+					if (
+						typeof body !== "object" ||
+						body === null ||
+						!("op" in body) ||
+						body.op !== "offline.inspect" ||
+						!("payload" in body)
+					)
+						return new Response("invalid", { status: 400 });
+					inspections++;
+					return Response.json(owner.call("offline.inspect", body.payload));
+				},
+			});
+			const original = process.env.SIGNET_DAEMON_URL;
+			process.env.SIGNET_DAEMON_URL = `http://127.0.0.1:${server.port}`;
+			const previousExit = process.exitCode;
+			process.exitCode = 0;
+			const lifecycle: string[] = [];
+			const output: string[] = [];
+			const log = spyOn(console, "log").mockImplementation((value) => output.push(String(value)));
+			try {
+				await migrateSchema(
+					{},
+					makeDeps({
+						agentsDir: root,
+						isDaemonRunning: async () => true,
+						stopDaemon: async () => {
+							lifecycle.push("stop");
+							return true;
+						},
+						startDaemon: async () => {
+							lifecycle.push("start");
+							return true;
+						},
+						sleep: async () => {
+							lifecycle.push("sleep");
+						},
+					}),
+				);
+				expect(process.exitCode).toBe(state === "current" ? 0 : 1);
+				expect(lifecycle).toEqual([]);
+				expect(owner.epoch).toBe(epoch);
+				expect(inspections).toBe(state === "unavailable" ? 0 : 1);
+				if (state === "behind") expect(output.join("\n")).toContain("Stop the daemon explicitly");
+				if (state === "unavailable") expect(output.join("\n")).toContain("unavailable");
+			} finally {
+				process.exitCode = previousExit;
+				log.mockRestore();
+				if (original === undefined) delete process.env.SIGNET_DAEMON_URL;
+				else process.env.SIGNET_DAEMON_URL = original;
+				await server.stop(true);
+				owner.close();
+				rmSync(root, { recursive: true, force: true });
+			}
+		});
+	}
 });

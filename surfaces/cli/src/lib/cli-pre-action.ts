@@ -5,7 +5,7 @@ import { cliTarget } from "./organization-target.js";
 export interface CliPreActionDeps {
 	readonly agentsDir: string;
 	readonly version: string;
-	readonly recordCommandInvoked: (agentsDir: string, commandName: string) => void;
+	readonly recordCommandInvoked: (agentsDir: string, commandName: string) => void | Promise<void>;
 	readonly flushCliTelemetry: (agentsDir: string, version: string) => Promise<void>;
 	readonly ensureOpenClawPluginPackage: (
 		agentsDir: string,
@@ -31,7 +31,7 @@ export function registerCliPreAction(program: Command, deps: CliPreActionDeps): 
 		if (["hook", "setup", "migration"].includes(topLevelCommand)) return;
 		if (!existsSync(deps.agentsDir)) return;
 
-		deps.recordCommandInvoked(deps.agentsDir, topLevelCommand);
+		await deps.recordCommandInvoked(deps.agentsDir, topLevelCommand);
 		void deps.flushCliTelemetry(deps.agentsDir, deps.version);
 
 		if (topLevelCommand === "status" || topLevelCommand === "dashboard") return;

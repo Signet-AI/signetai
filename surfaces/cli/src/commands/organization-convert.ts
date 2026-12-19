@@ -1,7 +1,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
-import { input, password as passwordPrompt } from "@inquirer/prompts";
+import { input, password as passwordPrompt } from "../lib/prompts.js";
 import {
 	DISPLAY_NAME_HELP,
 	USERNAME_HELP,

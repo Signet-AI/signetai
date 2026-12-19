@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198] as const;
+const addedVersions = [197, 198, 199] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -30,7 +30,7 @@ const artifacts = addedVersions.flatMap((version) => {
 	return [...migration.tables, ...migration.indexes];
 });
 inspector.close();
-const owned = new Set(artifacts);
+const owned = new Set([...artifacts, "idx_recovery_embeddings_duplicate"]);
 const addedVersionValues = new Set<string>(addedVersions.map(String));
 export function referenceCatalog(actual: Catalog): Catalog {
 	const data =

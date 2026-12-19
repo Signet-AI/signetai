@@ -6,13 +6,21 @@ import {
 	DEFAULT_TELEMETRY_POSTHOG_API_KEY,
 	DEFAULT_TELEMETRY_POSTHOG_HOST,
 	resolveWorkspaceLayout,
+	resolveSqliteJournalConfig,
 	TELEMETRY_DEPLOYMENT_ROLES,
 	TELEMETRY_INSTALL_CHANNELS,
 	type TelemetryDeploymentRole,
 	type TelemetryInstallChannel,
 	parseSimpleYaml,
 } from "@signet/core";
-import { createDatabase } from "../sqlite.js";
+import type {
+	MaintenanceOperation,
+	MaintenanceRequests,
+	MaintenanceResponses,
+	MaintenancePrincipal,
+	CliTelemetryEvent,
+	OpenOfflineCoreHost,
+} from "@signet/core-binding";
 
 export const TELEMETRY_EVENT = "command.invoked";
 const TELEMETRY_FLUSH_TIMEOUT_MS = 2_000;
@@ -28,29 +36,6 @@ interface CliTelemetrySettings {
 	readonly flushBatchSize: number;
 	readonly deploymentRole: TelemetryDeploymentRole;
 	readonly installChannel: TelemetryInstallChannel;
-}
-
-interface QueuedEvent {
-	readonly id: string;
-	readonly event: string;
-	readonly timestamp: string;
-	readonly properties: Record<string, string | number | boolean | null>;
-}
-
-interface ClaimedEvents {
-	readonly token: string;
-	readonly rows: readonly {
-		readonly id: string;
-		readonly event: string;
-		readonly timestamp: string;
-		readonly properties: string;
-	}[];
-}
-
-function createTelemetryDatabase(dbPath: string): ReturnType<typeof createDatabase> {
-	const db = createDatabase(dbPath);
-	db.exec("PRAGMA busy_timeout = 5000");
-	return db;
 }
 
 export type CliTelemetryDeployment = "dev";
@@ -135,112 +120,75 @@ export function cliTelemetryEnabled(agentsDir: string, env: NodeJS.ProcessEnv = 
 	return readTelemetrySettings(agentsDir, env)?.enabled === true;
 }
 
-function getOrCreateInstallId(db: ReturnType<typeof createDatabase>): string | null {
-	try {
-		const existing = db.prepare("SELECT id FROM telemetry_install ORDER BY created_at ASC LIMIT 1").get() as
-			| { readonly id?: unknown }
-			| null
-			| undefined;
-		if (typeof existing?.id === "string" && existing.id.length > 0) return existing.id;
+const telemetryPrincipal: MaintenancePrincipal = {
+	kind: "workspaceMaintenance",
+	operatorId: "signet-cli-telemetry",
+	local: true,
+};
 
-		const id = randomUUID();
-		db.prepare("INSERT OR IGNORE INTO telemetry_install (id, created_at) VALUES (?, ?)").run(
-			id,
-			new Date().toISOString(),
-		);
-		const stored = db.prepare("SELECT id FROM telemetry_install ORDER BY created_at ASC LIMIT 1").get() as
-			| { readonly id?: unknown }
-			| null
-			| undefined;
-		return typeof stored?.id === "string" && stored.id.length > 0 ? stored.id : id;
-	} catch {
-		return null;
-	}
-}
-
-function queueCommandEvent(agentsDir: string, event: QueuedEvent): void {
+async function telemetryCall<K extends MaintenanceOperation>(
+	agentsDir: string,
+	op: K,
+	payload: MaintenanceRequests[K],
+): Promise<MaintenanceResponses[K]> {
+	const openHost: OpenOfflineCoreHost = (await import("../lib/offline-core.js")).openOfflineCoreHost;
 	const dbPath = resolveWorkspaceLayout(agentsDir).database;
-	if (!existsSync(dbPath)) return;
-
-	let db: ReturnType<typeof createDatabase> | null = null;
+	const host = await openHost({
+		workspace: agentsDir,
+		principal: telemetryPrincipal,
+		access: "currentWrite",
+		online: "prefer",
+		now: new Date().toISOString(),
+		networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
+	});
 	try {
-		db = createTelemetryDatabase(dbPath);
-		if (!getOrCreateInstallId(db)) return;
-		db.prepare(
-			`INSERT OR IGNORE INTO telemetry_events
-			 (id, event, timestamp, properties, sent_to_posthog, created_at, source)
-				VALUES (?, ?, ?, ?, 0, ?, 'cli')`,
-		).run(event.id, event.event, event.timestamp, JSON.stringify(event.properties), new Date().toISOString());
-		db.prepare(
-			`DELETE FROM telemetry_events
-			 WHERE source = 'cli' AND sent_to_posthog = 0 AND claim_token IS NULL
-			   AND id NOT IN (
-				   SELECT id FROM telemetry_events
-				   WHERE source = 'cli' AND sent_to_posthog = 0 AND claim_token IS NULL
-				   ORDER BY timestamp DESC LIMIT ?
-			   )`,
-		).run(MAX_CLI_PENDING_EVENTS);
-	} catch {
+		return await host.call(op, payload);
 	} finally {
-		db?.close();
+		await host.close();
 	}
 }
 
-function claimEvents(db: ReturnType<typeof createDatabase>, limit: number): ClaimedEvents | null {
-	const token = randomUUID();
-	const now = new Date();
-	const staleBefore = new Date(now.getTime() - TELEMETRY_CLAIM_TIMEOUT_MS).toISOString();
-	const claimedAt = now.toISOString();
-	try {
-		db.prepare(
-			`UPDATE telemetry_events
-			 SET claim_token = ?, claimed_at = ?
-			 WHERE id IN (
-				 SELECT id FROM telemetry_events
-				 WHERE event = ? AND source = 'cli' AND sent_to_posthog = 0
-					 AND (claim_token IS NULL OR claimed_at < ?)
-				 ORDER BY timestamp ASC
-				 LIMIT ?
-			 )`,
-		).run(token, claimedAt, TELEMETRY_EVENT, staleBefore, limit);
-		const rows = db
-			.prepare(
-				`SELECT id, event, timestamp, properties
-				 FROM telemetry_events
-				 WHERE claim_token = ?
-				 ORDER BY timestamp ASC`,
-			)
-			.all(token) as unknown as ClaimedEvents["rows"];
-		return rows.length > 0 ? { token, rows } : null;
-	} catch {
-		return null;
-	}
+async function queueCommandEvent(agentsDir: string, event: CliTelemetryEvent): Promise<void> {
+	if (!existsSync(resolveWorkspaceLayout(agentsDir).database)) return;
+	await telemetryCall(agentsDir, "telemetry.cliEnqueue", {
+		requestId: randomUUID(),
+		now: new Date().toISOString(),
+		principal: telemetryPrincipal,
+		installCandidateId: randomUUID(),
+		event,
+		maxPending: MAX_CLI_PENDING_EVENTS,
+	});
 }
 
-function releaseClaim(db: ReturnType<typeof createDatabase>, token: string): void {
-	try {
-		db.prepare("UPDATE telemetry_events SET claim_token = NULL, claimed_at = NULL WHERE claim_token = ?").run(token);
-	} catch {}
+async function finishClaim(agentsDir: string, token: string, outcome: "sent" | "release"): Promise<void> {
+	await telemetryCall(agentsDir, "telemetry.cliFinish", {
+		requestId: randomUUID(),
+		now: new Date().toISOString(),
+		principal: telemetryPrincipal,
+		token,
+		outcome,
+	});
 }
 
-function markClaimedSent(db: ReturnType<typeof createDatabase>, token: string): void {
-	try {
-		db.prepare(
-			"UPDATE telemetry_events SET sent_to_posthog = 1, claim_token = NULL, claimed_at = NULL WHERE claim_token = ?",
-		).run(token);
-	} catch {}
+let telemetryFailureReported = false;
+function reportTelemetryFailure(): void {
+	if (telemetryFailureReported) return;
+	telemetryFailureReported = true;
+	console.warn("Signet CLI telemetry unavailable; command continues.");
 }
-export function recordCommandInvoked(
+
+export async function recordCommandInvoked(
 	agentsDir: string,
 	commandName: string,
 	env: NodeJS.ProcessEnv = process.env,
-): void {
+): Promise<void> {
+	telemetryFailureReported = false;
 	const settings = readTelemetrySettings(agentsDir, env);
 	if (!settings) return;
 
 	try {
 		const deployment = cliTelemetryDeployment(env);
-		const event: QueuedEvent = {
+		const event: CliTelemetryEvent = {
 			id: randomUUID(),
 			event: TELEMETRY_EVENT,
 			timestamp: new Date().toISOString(),
@@ -255,9 +203,11 @@ export function recordCommandInvoked(
 		mkdirSync(dirname(logPath), { recursive: true });
 		appendFileSync(logPath, `${JSON.stringify(event)}\n`, "utf-8");
 		if (settings.posthogHost.length > 0 && settings.posthogApiKey.length > 0) {
-			queueCommandEvent(agentsDir, event);
+			await queueCommandEvent(agentsDir, event);
 		}
-	} catch {}
+	} catch {
+		reportTelemetryFailure();
+	}
 }
 export async function flushCliTelemetry(
 	agentsDir: string,
@@ -270,43 +220,60 @@ export async function flushCliTelemetry(
 	const dbPath = resolveWorkspaceLayout(agentsDir).database;
 	if (!existsSync(dbPath)) return;
 
-	let db: ReturnType<typeof createDatabase> | null = null;
 	let claimToken: string | null = null;
 	try {
-		db = createTelemetryDatabase(dbPath);
-		const installId = getOrCreateInstallId(db);
-		if (!installId) return;
-		const claimed = claimEvents(db, settings.flushBatchSize);
-		if (!claimed) return;
+		const now = new Date();
+		const claimed = await telemetryCall(agentsDir, "telemetry.cliClaim", {
+			installCandidateId: randomUUID(),
+			requestId: randomUUID(),
+			now: now.toISOString(),
+			principal: telemetryPrincipal,
+			token: randomUUID(),
+			staleBefore: new Date(now.getTime() - TELEMETRY_CLAIM_TIMEOUT_MS).toISOString(),
+			limit: settings.flushBatchSize,
+		});
+		if (claimed.events.length === 0) return;
 		claimToken = claimed.token;
+		const consent = readTelemetrySettings(agentsDir, env);
+		if (!consent || consent.posthogHost.length === 0 || consent.posthogApiKey.length === 0) {
+			await finishClaim(agentsDir, claimToken, "release");
+			claimToken = null;
+			return;
+		}
 
-		const batch = claimed.rows.map((row) => ({
+		const batch = claimed.events.map((row) => ({
 			event: row.event,
-			distinct_id: installId,
+			distinct_id: claimed.installId,
 			timestamp: row.timestamp,
 			properties: {
-				...(JSON.parse(row.properties) as Record<string, string | number | boolean | null>),
+				...row.properties,
 				$insert_id: row.id,
 				$lib: "signet-cli",
 				$lib_version: cliVersion,
 			},
 		}));
-		const response = await fetch(`${settings.posthogHost}/batch/`, {
+		const response = await fetch(`${consent.posthogHost}/batch/`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ api_key: settings.posthogApiKey, batch }),
+			body: JSON.stringify({ api_key: consent.posthogApiKey, batch }),
 			signal: AbortSignal.timeout(TELEMETRY_FLUSH_TIMEOUT_MS),
 		});
 		if (!response.ok) {
-			releaseClaim(db, claimToken);
+			await finishClaim(agentsDir, claimToken, "release");
+			claimToken = null;
 			return;
 		}
 
-		markClaimedSent(db, claimToken);
+		await finishClaim(agentsDir, claimToken, "sent");
 		claimToken = null;
 	} catch {
-		if (db && claimToken) releaseClaim(db, claimToken);
-	} finally {
-		db?.close();
+		reportTelemetryFailure();
+		if (claimToken) {
+			try {
+				await finishClaim(agentsDir, claimToken, "release");
+			} catch {
+				reportTelemetryFailure();
+			}
+		}
 	}
 }

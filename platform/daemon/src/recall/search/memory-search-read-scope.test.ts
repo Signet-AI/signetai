@@ -1,10 +1,15 @@
+import {
+	ownerVectorStep,
+	fixtureVectorStep,
+	openVectorFixtureConnection,
+} from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compartmentFor, ensureCompartmentShards, repairVectorAdmissionStepInTx, type ReadScope } from "@signet/core";
+import { bindVectorAdmissionWriters, compartmentFor, ensureCompartmentShards, type ReadScope } from "@signet/core";
 import { normalizeAndHashContent } from "../text/content-normalization";
 import { closeDbAccessor, getDbAccessor, type WriteDb } from "../../db/owner/accessor";
 import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/projection";
@@ -83,13 +88,14 @@ describe("hybridRecall read scope", () => {
 
 	async function knownProfile(): Promise<void> {
 		const embedding = loadMemoryConfig(dir).embedding;
-		await getDbAccessor().withWriteTxAsync((db) => {
-			ensureEmbeddingIndexState(db, embedding);
-			for (let step = 0; step < 100; step++) {
-				if (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase === "ready") return;
+		await getDbAccessor().withWriteTxAsync((db) => ensureEmbeddingIndexState(db, embedding));
+		for (let step = 0; step < 100; step++) {
+			if ((await ownerVectorStep()).phase === "ready") {
+				await getDbAccessor().withWriteTxAsync((db) => bindVectorAdmissionWriters(db));
+				return;
 			}
-			throw new Error("scope fixture admission repair did not finish");
-		});
+		}
+		throw new Error("scope fixture admission repair did not finish");
 	}
 
 	function memory(
@@ -321,7 +327,6 @@ describe("hybridRecall read scope", () => {
 						"DELETE FROM embedding_index_state;DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 					);
 					ensureEmbeddingIndexState(db, prepared.embedding);
-					repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
 					for (const row of db
 						.prepare(
 							"SELECT name FROM temp.sqlite_master WHERE type='trigger' AND name GLOB 'vec_embeddings_admission_*'",
@@ -345,9 +350,16 @@ describe("hybridRecall read scope", () => {
 						`INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id)
 						SELECT id,id,?,3,'memory',id,'','2020','default' FROM memories WHERE id GLOB 'cap-*' ORDER BY rowid`,
 					).run(blob([1, 0, 0]));
+				});
+				await closeDbAccessor();
+				const db = openVectorFixtureConnection(join(dir, "memory", "memories.db"), {
+					networkFilesystem: false,
+					now: new Date().toISOString(),
+				});
+				try {
 					let repaired = false;
 					for (let page = 0; page < 100; page++) {
-						const r = repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings");
+						const r = fixtureVectorStep(db);
 						if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings__admission_1_chunks'").get())
 							db.exec(
 								"CREATE INDEX IF NOT EXISTS fixture_partition_lookup ON vec_embeddings__admission_1_chunks(partition00)",
@@ -358,7 +370,9 @@ describe("hybridRecall read scope", () => {
 						}
 					}
 					if (!repaired) throw Error("fixture_repair_incomplete");
-				});
+				} finally {
+					db.close();
+				}
 			} finally {
 				await closeDbAccessor();
 				dir = previousDir;

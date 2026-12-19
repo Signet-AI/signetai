@@ -1,5 +1,5 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { openConnection, type Connection as CoreConnection } from "@signet/core-binding";
+import { open, maintenanceCall, openConnection, type Connection as CoreConnection } from "@signet/core-binding";
 import classificationOracle from "../../../../core/binding/test/fixtures/classification-write-oracle.json";
 
 class FixtureDatabase extends Database {
@@ -957,6 +957,47 @@ describe("DbAccessor", () => {
 			(db) => (db.prepare("SELECT COUNT(*) AS n FROM async_write_test").get() as { n: number }).n,
 		);
 		expect(count).toBe(4);
+	});
+
+	test("checkpoint reports a pinned export reader without stalling the writer queue", async () => {
+		const dbPath = tmpDbPath();
+		cleanupDirs.push(join(dbPath, ".."));
+		initDbAccessor(dbPath);
+		const acc = getDbAccessor();
+		const reader = open(dbPath, { readonly: true, networkFilesystem: false, now: new Date().toISOString() });
+		const scope = {
+			kind: "workspaceBackup",
+			principal: { kind: "workspaceMaintenance", operatorId: "checkpoint-test", local: true },
+		} as const;
+		const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			const resource = maintenanceCall(reader, "offline.exportOpen", {
+				scope,
+				now: new Date().toISOString(),
+				budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+			});
+			await acc.withWriteTxAsync((db) =>
+				db.exec(
+					"CREATE TABLE checkpoint_export_test(id INTEGER PRIMARY KEY); INSERT INTO checkpoint_export_test VALUES(1)",
+				),
+			);
+			await acc.checkpointWalAsync?.();
+			expect(warn).toHaveBeenCalledWith(
+				expect.stringContaining("WAL checkpoint deferred"),
+				expect.objectContaining({ busy: 0 }),
+			);
+			await acc.withWriteTxAsync((db) => db.exec("INSERT INTO checkpoint_export_test VALUES(2)"));
+			maintenanceCall(reader, "offline.exportClose", { scope, snapshotId: resource.snapshotId });
+			warn.mockClear();
+			await acc.checkpointWalAsync?.();
+			expect(warn).not.toHaveBeenCalled();
+			expect(
+				await acc.withReadDbAsync((db) => db.prepare("SELECT count(*) n FROM checkpoint_export_test").get()),
+			).toMatchObject({ n: 2 });
+		} finally {
+			warn.mockRestore();
+			reader.close();
+		}
 	});
 
 	test("async maintenance writes use the bounded writer queue", async () => {

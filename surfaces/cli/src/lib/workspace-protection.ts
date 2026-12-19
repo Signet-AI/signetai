@@ -1,9 +1,21 @@
 import { resolveWorkspaceLayout, spawnSyncHidden as spawnSync } from "@signet/core";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	realpathSync,
+	statfsSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { cp } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { OpenClawConnector } from "@signet/connector-openclaw";
-import Database from "../sqlite.js";
+import { offlineCoreOptions, openOfflineCoreHost } from "./offline-core.js";
 
 export interface GitRemoteState {
 	readonly isRepo: boolean;
@@ -84,17 +96,29 @@ function isFresh(createdAt: string): boolean {
 	return age <= SNAPSHOT_MAX_AGE_MS;
 }
 
-function escapeSqlPath(value: string): string {
-	return value.replace(/'/g, "''");
-}
-
-function backupSqlite(sourceDb: string, targetDb: string): void {
-	const escaped = escapeSqlPath(resolve(targetDb));
-	const db = Database(resolve(sourceDb));
+async function backupSqlite(workspace: string, targetDb: string): Promise<void> {
+	const options = offlineCoreOptions(workspace, "read");
+	const host = await openOfflineCoreHost(options);
 	try {
-		db.exec(`VACUUM INTO '${escaped}'`);
+		const disk = statfsSync(dirname(resolve(targetDb)));
+		const result = await host.call("storage.snapshot", {
+			freeBytes: disk.bavail * disk.bsize,
+			principal: options.principal,
+			destination: resolve(targetDb),
+			now: options.now,
+			budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+		});
+		if (host.mode === "online" && result.complete) {
+			const admittedRoot = realpathSync(join(workspace, "backups", "core"));
+			const artifact = realpathSync(result.snapshotPath);
+			if (!artifact.startsWith(`${admittedRoot}${sep}`))
+				throw new Error("Snapshot artifact escaped the admitted backup root");
+			await cp(artifact, targetDb, { errorOnExist: true, force: false });
+		}
+		if (!result.complete || (host.mode === "offline" && realpathSync(result.snapshotPath) !== realpathSync(targetDb)))
+			throw new Error("Snapshot artifact was not verified at the requested destination");
 	} finally {
-		db.close();
+		await host.close();
 	}
 }
 
@@ -153,43 +177,57 @@ function legacySnapshotStatePath(basePath: string): string {
 	return join(resolve(basePath), ".signet-workspace-protection.json");
 }
 
-export function createWorkspaceSnapshot(basePath: string, backupRoot?: string): SnapshotResult {
-	const root = resolve(backupRoot ?? defaultBackupRoot(basePath));
-	const source = resolve(basePath);
-	if (isWithin(source, root)) {
-		throw new Error(`Backup root must be outside workspace: ${root}`);
-	}
-	mkdirSync(root, { recursive: true });
+export async function createWorkspaceSnapshot(basePath: string, backupRoot?: string): Promise<SnapshotResult> {
+	const requestedRoot = resolve(backupRoot ?? defaultBackupRoot(basePath));
+	const source = realpathSync(resolve(basePath));
+	if (isWithin(source, requestedRoot)) throw new Error(`Backup root must be outside workspace: ${requestedRoot}`);
+	mkdirSync(requestedRoot, { recursive: true });
+	const root = realpathSync(requestedRoot);
+	if (isWithin(source, root)) throw new Error(`Backup root must be outside workspace: ${root}`);
 
 	const stamp = new Date().toISOString().replace(/[-:.]/g, "");
 	const dir = sanitize(basename(source));
-	let target = join(root, `${dir}-${stamp}`);
-	for (let attempt = 1; existsSync(target); attempt += 1) target = join(root, `${dir}-${stamp}-${attempt}`);
+	const target = mkdtempSync(join(root, `${dir}-${stamp}-`));
 
-	cpSync(source, target, {
-		recursive: true,
-		errorOnExist: true,
-		force: false,
-	});
+	try {
+		for (const entry of readdirSync(source))
+			cpSync(join(source, entry), join(target, entry), {
+				recursive: true,
+				errorOnExist: true,
+				force: false,
+				filter: (path) => {
+					const database = resolveWorkspaceLayout(source).database;
+					return (
+						!isWithin(join(source, "backups", "core"), path) &&
+						![database, `${database}-wal`, `${database}-shm`, `${database}.core.lock`].includes(resolve(path))
+					);
+				},
+			});
 
-	const sourceDb = resolveWorkspaceLayout(source).database;
-	if (existsSync(sourceDb)) {
-		if (!isWithin(source, sourceDb)) {
-			throw new Error(`Workspace database is externally managed and cannot be included in this snapshot: ${sourceDb}`);
+		const sourceDb = resolveWorkspaceLayout(source).database;
+		if (existsSync(sourceDb)) {
+			if (!isWithin(source, sourceDb)) {
+				throw new Error(
+					`Workspace database is externally managed and cannot be included in this snapshot: ${sourceDb}`,
+				);
+			}
+			const targetDb = resolveWorkspaceLayout(target).database;
+			if (!isWithin(target, targetDb)) {
+				throw new Error(`Snapshot database path escapes the snapshot workspace: ${targetDb}`);
+			}
+			mkdirSync(dirname(targetDb), { recursive: true });
+			rmSync(targetDb, { force: true });
+			rmSync(`${targetDb}-wal`, { force: true });
+			rmSync(`${targetDb}-shm`, { force: true });
+			await backupSqlite(source, targetDb);
 		}
-		const targetDb = resolveWorkspaceLayout(target).database;
-		if (!isWithin(target, targetDb)) {
-			throw new Error(`Snapshot database path escapes the snapshot workspace: ${targetDb}`);
-		}
-		mkdirSync(dirname(targetDb), { recursive: true });
-		rmSync(targetDb, { force: true });
-		rmSync(`${targetDb}-wal`, { force: true });
-		rmSync(`${targetDb}-shm`, { force: true });
-		backupSqlite(sourceDb, targetDb);
-	}
 
-	if (!existsSync(target)) {
-		throw new Error(`Snapshot copy failed: ${target}`);
+		if (!existsSync(target)) {
+			throw new Error(`Snapshot copy failed: ${target}`);
+		}
+	} catch (error) {
+		rmSync(target, { recursive: true, force: true });
+		throw error;
 	}
 
 	return { path: target, root };

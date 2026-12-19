@@ -1,17 +1,19 @@
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "../lib/prompts.js";
+import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-	activeVectorSearchTables,
-	repairVectorAdmissionStepInTx,
-	resolveWorkspaceLayout,
-	type MigrationDb,
-} from "@signet/core";
-import { type Connection, runMigrations } from "@signet/core-binding";
+import { resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
+import type {
+	MaintenancePrincipal,
+	MaintenanceScope,
+	OfflineCoreHost,
+	OfflineCoreHostOptions,
+	OfflineVectorInspectResponse,
+} from "@signet/core-binding";
 import chalk from "chalk";
 import type { Command } from "commander";
-import { createCoreDatabase as Database } from "../sqlite.js";
+import { openOfflineCoreHost } from "../lib/offline-core.js";
 import { cliTarget } from "../lib/organization-target.js";
 
 interface VectorDeps {
@@ -20,45 +22,59 @@ interface VectorDeps {
 	readonly daemonOwnsWorkspace: (agentsDir: string) => Promise<boolean>;
 }
 
-function inspect(db: MigrationDb): { partitioned: boolean; count: number } {
-	const partitioned = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name='vector_shard_repairs'").get());
-	const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE name='embeddings'").get();
-	const count = exists ? db.prepare("SELECT COUNT(*) n FROM embeddings").get()?.n : 0;
-	if (typeof count !== "number") throw new Error("Embedding count unavailable");
-	return { partitioned, count };
+const principal: MaintenancePrincipal = {
+	kind: "workspaceMaintenance",
+	operatorId: "cli:migrate-vectors",
+	local: true,
+};
+const scope: MaintenanceScope = { kind: "workspaceBackup", principal };
+
+async function openVectorHost(options: OfflineCoreHostOptions): Promise<OfflineCoreHost> {
+	try {
+		return await openOfflineCoreHost(options);
+	} catch (error) {
+		if (
+			error instanceof Error &&
+			(("code" in error && error.code === "WORKSPACE_LOCK") || error.message.startsWith("WORKSPACE_LOCK:"))
+		)
+			throw new Error("The workspace lock is owned or unavailable; vector migration refused", { cause: error });
+		throw error;
+	}
 }
 
-async function migrateOffline(db: Connection): Promise<void> {
-	runMigrations(db);
-	const active = activeVectorSearchTables(db);
-	const dimensions = db.prepare(`SELECT dimensions FROM ${active.embeddings} LIMIT 1`).get()?.dimensions;
-	if (typeof dimensions !== "number" || !Number.isSafeInteger(dimensions) || dimensions < 1 || dimensions > 65536)
-		throw new Error("Embedding dimensions unavailable or invalid");
-	db.exec(
-		`CREATE VIRTUAL TABLE IF NOT EXISTS ${active.projection} USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[${dimensions}] distance_metric=cosine)`,
-	);
+async function migrateOffline(host: OfflineCoreHost): Promise<void> {
+	await host.initialize(new Date().toISOString());
+	const state = await host.call("offline.vectorInspect", { scope });
 	const deadline = performance.now() + 300000;
+	let generation: number | undefined;
 	for (;;) {
 		if (performance.now() >= deadline)
 			throw new Error("Vector repair paused at its checkpoint; rerun migrate-vectors to resume");
-		db.exec("BEGIN IMMEDIATE");
-		try {
-			const result = repairVectorAdmissionStepInTx(db, active.projection, active.embeddings);
-			if (result.phase === "busy" || result.phase === "unavailable") throw new Error(`Vector repair ${result.phase}`);
-			db.exec("COMMIT");
-			if (result.phase === "ready") break;
-		} catch (error) {
-			db.exec("ROLLBACK");
-			throw error;
+		const result = await host.call("index.admissionRepairStep", {
+			requestId: randomUUID(),
+			now: new Date().toISOString(),
+			scope,
+			projection: state.projection,
+			store: state.store,
+			budget: {
+				maxRows: 100,
+				maxBytes: 1048576,
+				maxWorkUnits: 100000,
+				deadlineMs: Math.max(1, Math.min(1000, Math.floor(deadline - performance.now()))),
+			},
+			...(generation === undefined ? {} : { expectedGeneration: generation }),
+		});
+		generation = result.generation;
+		if (result.phase === "busy" || result.phase === "unavailable" || result.phase === "degraded")
+			throw new Error(`Vector repair ${result.phase}`);
+		if (result.phase === "ready") {
+			if (!result.complete || result.unresolved !== 0)
+				throw new Error("Vector repair is partial: source ownership unresolved; BLOB payloads retained");
+			return;
 		}
+		if (result.complete) throw new Error("Vector repair returned an inconsistent completion result");
 		await delay(0);
 	}
-	const unresolved = db
-		.prepare(
-			"SELECT 1 FROM vector_shard_unresolved u CROSS JOIN vector_shard_repairs r ON r.projection=u.projection WHERE u.projection=? AND u.generation=r.active_generation LIMIT 1",
-		)
-		.get(active.projection);
-	if (unresolved) throw new Error("Vector repair is partial: source ownership unresolved; BLOB payloads retained");
 }
 
 export function registerVectorCommands(program: Command, deps: VectorDeps): void {
@@ -85,12 +101,22 @@ export function registerVectorCommands(program: Command, deps: VectorDeps): void
 				if (!existsSync(layout.database)) throw new Error("No workspace database found");
 				if (!opts.dryRun && (await deps.daemonOwnsWorkspace(deps.AGENTS_DIR)))
 					throw new Error("The daemon owns this workspace; stop it before offline vector migration");
-				const preview = Database(layout.database, { readonly: true });
-				let state: ReturnType<typeof inspect>;
+				const options = {
+					workspace: deps.AGENTS_DIR,
+					principal,
+					now: new Date().toISOString(),
+					networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(layout.database) }).networkFilesystem,
+				};
+				const preview = await openVectorHost({
+					...options,
+					access: "read",
+					online: opts.dryRun ? "prefer" : "refuse",
+				});
+				let state: OfflineVectorInspectResponse;
 				try {
-					state = inspect(preview);
+					state = await preview.call("offline.vectorInspect", { scope });
 				} finally {
-					preview.close();
+					await preview.close();
 				}
 				console.log(
 					state.partitioned
@@ -103,27 +129,21 @@ export function registerVectorCommands(program: Command, deps: VectorDeps): void
 					!(await confirm({ message: "Rebuild vector partitions in this offline workspace?", default: false }))
 				)
 					return;
-				const { acquireSingleInstanceLock, releaseSingleInstanceLock } = await import(
-					"../../../../platform/daemon/src/runtime/service/single-instance-lock"
-				);
-				const lock = acquireSingleInstanceLock(join(layout.runtime, "daemon.lock"));
-				if (!lock) throw new Error("The workspace lock is owned or unavailable; vector migration refused");
+				const host = await openVectorHost({
+					...options,
+					access: "write",
+					online: "refuse",
+					now: new Date().toISOString(),
+				});
 				try {
-					const db = Database(layout.database);
-					try {
-						await migrateOffline(db);
-						if (opts.removeZvec) {
-							const zvec = join(layout.data, "vectors.zvec");
-							if (existsSync(zvec)) rmSync(zvec);
-						}
-						console.log(
-							chalk.green("  Vector admission partitions verified. Agent and compartment metadata preserved."),
-						);
-					} finally {
-						db.close();
+					await migrateOffline(host);
+					if (opts.removeZvec) {
+						const zvec = join(layout.data, "vectors.zvec");
+						if (existsSync(zvec)) rmSync(zvec);
 					}
+					console.log(chalk.green("  Vector admission partitions verified. Agent and compartment metadata preserved."));
 				} finally {
-					releaseSingleInstanceLock(lock);
+					await host.close();
 				}
 			},
 		);

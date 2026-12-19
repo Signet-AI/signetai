@@ -1,4 +1,6 @@
-import { detectSchemaType, type SchemaType } from "@signet/core";
+import type { SchemaType } from "@signet/core";
+import type { OfflineInspectResponse } from "@signet/core-binding";
+import { coreOperation } from "../../db/maintenance/core-operation";
 import type { DbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { withRegisteredDbOwnerMaintenance } from "../../db/maintenance/maintenance";
@@ -39,6 +41,7 @@ async function readWorkspaceSnapshot(
 	readonly memoryCount: number;
 	readonly capturedSessionCount: number | null;
 	readonly schema: SchemaType;
+	readonly needsMigration: boolean;
 	readonly ontology: KnowledgeStats;
 }> {
 	const queryOptions = { deadlineMs: 5_000, estimatedWorkUnits: 1 } as const;
@@ -54,66 +57,62 @@ async function readWorkspaceSnapshot(
 			: `(SELECT COUNT(DISTINCT session_key)
    FROM session_transcripts
    WHERE COALESCE(NULLIF(agent_id, ''), 'default') = ?)`;
-	const memoryColumnsRow = await ownerReadOne<{ readonly columns: string | null }>(
+	const inspection = await coreOperation(
 		owner,
-		"SELECT GROUP_CONCAT(name, ',') AS columns FROM pragma_table_info('memories')",
-		[],
-		{ operation: "db:status.workspace-summary.memory-columns", ...queryOptions },
+		{
+			op: "offline.inspect",
+			payload: {
+				scope: {
+					kind: "workspaceBackup",
+					principal: { kind: "workspaceMaintenance", operatorId: "workspace-status", local: true },
+				},
+				includeMemoryCount: true,
+				diagnosticAgentId: agentId,
+			},
+		},
+		{ deadlineMs: 5000, lane: "read" },
 	);
-	const memoryColumnNames =
-		typeof memoryColumnsRow?.columns === "string" && memoryColumnsRow.columns.length > 0
-			? memoryColumnsRow.columns.split(",")
-			: [];
-	const memoryPlan = buildMemoryCountPlan(memoryColumnNames);
+	const summary = workspaceInspectionSummary(inspection);
 	const sql = `WITH knowledge AS (
 ${KNOWLEDGE_STATS_SQL}
 )
 SELECT
-  ${memoryPlan.memoryCountSql},
   ${sessionCountSql} AS capturedSessionCount,
   knowledge.*
 FROM knowledge`;
-	const params = [
-		...Array(12).fill(agentId),
-		...(memoryPlan.scopedByAgent ? [agentId] : []),
-		...(sessionTable === null ? [] : [agentId]),
-	];
+	const params = [...Array(12).fill(agentId), ...(sessionTable === null ? [] : [agentId])];
 	const row = await ownerReadOne<Record<string, unknown>>(owner, sql, params, {
 		operation: "db:status.workspace-summary.snapshot",
 		...queryOptions,
 		estimatedWorkUnits: 16,
 	});
 	if (!isRecord(row)) throw new Error("Workspace status snapshot is unavailable");
-	const memoryCount = readCount(row, "memoryCount");
+	const memoryCount = summary.memoryCount;
 	const capturedSessionCount = row.capturedSessionCount === null ? null : readCount(row, "capturedSessionCount");
 	return {
 		memoryCount,
 		capturedSessionCount,
-		schema: memoryPlan.schema,
+		schema: summary.schema,
+		needsMigration: !inspection.current,
 		ontology: normalizeKnowledgeStatsRow(row),
 	};
 }
 
-export function buildMemoryCountPlan(memoryColumns: readonly string[]): {
+export function workspaceInspectionSummary(inspection: OfflineInspectResponse): {
 	readonly schema: SchemaType;
-	readonly scopedByAgent: boolean;
-	readonly memoryCountSql: string;
+	readonly memoryCount: number;
 } {
-	const schema = detectSchemaType(memoryColumns);
-	if (schema === "unknown" && memoryColumns.length === 0) {
+	if (inspection.schemaKind === "empty" || inspection.memoryCount === undefined || inspection.memoryCount === null)
 		throw new Error("Workspace status is unavailable: memories table not found");
-	}
-	const hasAgentScope = memoryColumns.includes("agent_id");
-	const hasSoftDelete = memoryColumns.includes("is_deleted");
-	if (schema === "core" && hasAgentScope) {
-		const softDeleteClause = hasSoftDelete ? "\n     AND (is_deleted = 0 OR is_deleted IS NULL)" : "";
-		return {
-			schema,
-			scopedByAgent: true,
-			memoryCountSql: `(SELECT COUNT(*) FROM memories\n   WHERE COALESCE(NULLIF(agent_id, ''), 'default') = ?${softDeleteClause}) AS memoryCount`,
-		};
-	}
-	return { schema, scopedByAgent: false, memoryCountSql: "(SELECT COUNT(*) FROM memories) AS memoryCount" };
+	const schema: SchemaType =
+		inspection.schemaKind === "unified"
+			? "core"
+			: inspection.schemaKind === "python"
+				? "python"
+				: inspection.schemaKind === "cli_v1"
+					? "cli-v1"
+					: "unknown";
+	return { schema, memoryCount: inspection.memoryCount };
 }
 
 export async function getWorkspaceStatusSummary(
@@ -131,7 +130,7 @@ export async function getWorkspaceStatusSummary(
 		memoryCount: result.memoryCount,
 		capturedSessionCount: result.capturedSessionCount,
 		schema: result.schema,
-		needsMigration: result.schema !== "core" && result.schema !== "unknown",
+		needsMigration: result.needsMigration,
 		ontology: result.ontology,
 	};
 }

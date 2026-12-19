@@ -5,6 +5,47 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConnectorRegistry, readKeyFile } from "../../../../libs/sdk/src/node.js";
 
+test("connector help defers harness loading until selection", async () => {
+	const script = `
+		Bun.plugin({name: "unavailable-forge", setup(builder) {
+			builder.onLoad({filter: /integrations\\/forge\\/connector\\/dist\\/index\\.js$/}, () => {
+				throw new Error("selected-forge-load");
+			});
+		}});
+		const { Command } = await import("commander");
+		const { registerConnectorCommands, connectorFor } = await import(${JSON.stringify(new URL("./connector.ts", import.meta.url).pathname)});
+		const program = new Command().exitOverride();
+		registerConnectorCommands(program, { agentsDir: process.env.HOME });
+		try {
+			await program.parseAsync(["connector", "--help"], { from: "user" });
+		} catch (error) {
+			if (error.code !== "commander.helpDisplayed") throw error;
+		}
+		try {
+			await connectorFor("forge");
+			throw new Error("selected dependency was not loaded");
+		} catch (error) {
+			if (!String(error).includes("selected-forge-load")) throw error;
+			console.log("selected dependency deferred");
+		}
+	`;
+	const child = Bun.spawn([process.execPath, "-e", script], {
+		cwd: new URL("../../", import.meta.url).pathname,
+		env: process.env,
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	const [code, stdout, stderr] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
+	expect(stderr).not.toContain("selected-forge-load");
+	expect(code).toBe(0);
+	expect(stdout).toContain("Usage:");
+	expect(stdout).toContain("selected dependency deferred");
+});
+
 test.each(["connector", "personal", "wrong-harness", "session", "unbound", "invalid"])(
 	"connect stdin validates the server credential binding: %s",
 	async (kind) => {

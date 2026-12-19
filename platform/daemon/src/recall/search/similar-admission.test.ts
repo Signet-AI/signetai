@@ -1,6 +1,6 @@
+import { ownerVectorStep } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { expect, test } from "bun:test";
-import { repairVectorAdmissionStepInTx } from "@signet/core";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,10 +24,12 @@ test("similar reads the admission projection even when the legacy projection is 
 				"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES('visible','visible',?,3,'memory','visible','visible','2026','default')",
 			).run(new Float32Array([1, 0, 0]));
 			db.prepare("INSERT INTO vec_embeddings(id,embedding) VALUES('visible',?)").run(new Float32Array([1, 0, 0]));
-			for (let step = 0; step < 100; step++) {
-				if (repairVectorAdmissionStepInTx(db, "vec_embeddings", "embeddings").phase === "ready") break;
-				if (step === 99) throw new Error("repair did not finish");
-			}
+		});
+		for (let step = 0; step < 100; step++) {
+			if ((await ownerVectorStep()).phase === "ready") break;
+			if (step === 99) throw new Error("repair did not finish");
+		}
+		getSyncDbAccessor().withWriteTx((db) => {
 			db.exec("DELETE FROM vec_embeddings");
 			const response = executeContentRead(db, {
 				op: "similar",

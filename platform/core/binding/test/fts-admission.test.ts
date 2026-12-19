@@ -5,7 +5,6 @@ import {
 	type Connection as Database,
 } from "@signet/core-binding";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { Database as SqliteDatabase } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -829,7 +828,6 @@ test("a keyword fence leaves another agent's deferred backlog to the repair work
 test("rows written on an unwrapped connection stay pending for their partition until repair", () => {
 	const dir = mkdtempSync(join(tmpdir(), "fts-offline-"));
 	const { raw, db } = fixture(join(dir, "index.db"));
-	const offline = new SqliteDatabase(join(dir, "index.db"));
 	try {
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('B1','alpha bob','bob','private','2026-12-09','2026-12-09'),('V1','beta alice','alice','global','2026-12-09','2026-12-09')",
@@ -837,11 +835,16 @@ test("rows written on an unwrapped connection stay pending for their partition u
 		const bob = { ...scope, reach: { kind: "own" as const, agentId: "bob" } };
 		const bobBefore = keywordSearch(raw, "alpha", 20, bob);
 		expect(bobBefore.map((row) => row.id)).toEqual(["B1"]);
-		const insert = offline.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,?,'alice','global','2026-12-09','2026-12-09')",
+		externalExec(
+			join(dir, "index.db"),
+			`
+            INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES
+            ('offline-0','alpha offline 0','alice','global','2026-12-09','2026-12-09'),
+            ('offline-1','alpha offline 1','alice','global','2026-12-09','2026-12-09'),
+            ('offline-2','alpha offline 2','alice','global','2026-12-09','2026-12-09');
+            UPDATE memories SET content='alpha beta alice' WHERE id='V1';
+        `,
 		);
-		for (let i = 0; i < 3; i++) insert.run(`offline-${i}`, `alpha offline ${i}`);
-		offline.prepare("UPDATE memories SET content='alpha beta alice' WHERE id='V1'").run();
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 4 });
 		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(raw, base))).toEqual(["memories_fts"]);
 		expect(() => keywordSearch(raw, "alpha", 20, scope)).toThrow("fts_shard_repair_pending");
@@ -858,7 +861,6 @@ test("rows written on an unwrapped connection stay pending for their partition u
 		expect(keywordSearch(raw, "alpha", 20, bob)).toEqual(bobBefore);
 		expect(raw.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
 	} finally {
-		offline.close();
 		raw.close();
 		rmSync(dir, { recursive: true, force: true });
 	}

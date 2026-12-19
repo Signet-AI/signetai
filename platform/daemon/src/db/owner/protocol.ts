@@ -373,7 +373,63 @@ export interface AuthObservation {
 	readonly at: string;
 }
 
+export type DbOwnerMaintenanceRequest =
+	| {
+			readonly kind: "offline";
+			readonly command: Extract<
+				import("@signet/core-binding").MaintenanceCommand,
+				{
+					readonly op:
+						| "offline.inspect"
+						| "offline.vectorInspect"
+						| "offline.importOpen"
+						| "offline.importChunk"
+						| "offline.importCommit"
+						| "offline.importAbort"
+						| "offline.importLogChunk"
+						| "offline.exportPage"
+						| "offline.exportOpen"
+						| "offline.exportClose"
+						| "index.admissionRepairStep";
+				}
+			>;
+	  }
+	| {
+			readonly kind: "integrity";
+			readonly command: Extract<
+				import("@signet/core-binding").MaintenanceCommand,
+				{
+					readonly op:
+						| "integrity.check"
+						| "integrity.step"
+						| "integrity.checkpointGet"
+						| "integrity.checkpointAttempt"
+						| "integrity.checkpointTerminal"
+						| "integrity.telemetryRepair";
+				}
+			>;
+	  }
+	| {
+			readonly kind: "startup_recovery";
+			readonly command: Extract<
+				import("@signet/core-binding").MaintenanceCommand,
+				{ readonly op: "recovery.startupStep" }
+			>;
+	  }
+	| {
+			readonly kind: "cli_telemetry";
+			readonly command: Extract<
+				import("@signet/core-binding").MaintenanceCommand,
+				{ readonly op: "telemetry.cliEnqueue" | "telemetry.cliClaim" | "telemetry.cliFinish" }
+			>;
+	  }
+	| {
+			readonly kind: "storage_snapshot";
+			readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "storage.snapshot" }>;
+	  };
+
 export type DbOwnerRequest =
+	| DbOwnerMaintenanceRequest
 	| {
 			readonly kind: "session_start_candidates";
 			readonly scope: import("../../recall/scope/read-scope").ReadScope;
@@ -842,7 +898,11 @@ function serializedErrorField(error: unknown, key: "code" | "sqliteCode"): strin
 export function serializeError(error: unknown): DbOwnerSerializedError {
 	const causeFamily = serializedCauseFamily(error);
 	const code = serializedErrorField(error, "code");
-	const sqliteCode = serializedErrorField(error, "sqliteCode");
+	const nativeSqliteCode =
+		error instanceof Error && error.name === "SQLiteError" && "errno" in error && typeof error.errno === "number"
+			? error.errno
+			: undefined;
+	const sqliteCode = nativeSqliteCode ?? serializedErrorField(error, "sqliteCode");
 	return {
 		name: error instanceof Error ? error.name : "Error",
 		message: error instanceof Error ? error.message : String(error),

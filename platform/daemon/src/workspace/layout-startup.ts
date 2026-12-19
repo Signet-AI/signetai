@@ -36,15 +36,16 @@ function lockDirectories(root: string): string[] {
 
 function acquireAll(directories: readonly string[]): ReturnType<typeof acquireSingleInstanceLock>[] | null {
 	const held: NonNullable<ReturnType<typeof acquireSingleInstanceLock>>[] = [];
-	for (const directory of directories) {
-		const lock = acquireSingleInstanceLock(join(directory, "daemon.lock"));
-		if (lock === null) {
-			for (const release of held) releaseSingleInstanceLock(release);
-			return null;
+	try {
+		for (const directory of directories) {
+			const lock = acquireSingleInstanceLock(join(directory, "daemon.lock"));
+			if (lock === null) return null;
+			held.push(lock);
 		}
-		held.push(lock);
+		return held;
+	} finally {
+		if (held.length !== directories.length) for (const lock of held) releaseSingleInstanceLock(lock);
 	}
-	return held;
 }
 
 const LOCK_WAIT_MS = 10_000;

@@ -117,7 +117,23 @@ pub fn mutates(op: &str) -> bool {
 
 pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Value> {
     match op {
-        "core.mutates" => value(mutates(text(p, "op")?)),
+        "core.mutates" => {
+            let op = text(p, "op")?;
+            value(
+                crate::dispatch::OPERATIONS
+                    .iter()
+                    .find(|entry| entry.name == op)
+                    .map(|entry| entry.mutating)
+                    .or_else(|| {
+                        op.strip_prefix("offline_store.")
+                            .and_then(signet_core::offline_store::mutates)
+                    })
+                    .unwrap_or_else(|| {
+                        signet_core::shard_ops::MUTATING.contains(&op) || mutates(op)
+                    }),
+            )
+        }
+        "maintenance.caps" => value(signet_core::maintenance_contract::caps()),
         "schema.constants" => value(signet_core::migrations::schema_constants()),
         "compartments.compartment_for" => {
             let ids = field(p, "ids")

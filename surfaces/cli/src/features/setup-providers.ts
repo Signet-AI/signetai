@@ -1,6 +1,6 @@
 import { spawnHidden as spawn, spawnSyncHidden as spawnSync } from "@signet/core";
 import { platform } from "node:os";
-import { confirm, select } from "@inquirer/prompts";
+import { confirm, select } from "../lib/prompts.js";
 import { LOOPBACK_HOST } from "@signet/core";
 import chalk from "chalk";
 import ora from "ora";

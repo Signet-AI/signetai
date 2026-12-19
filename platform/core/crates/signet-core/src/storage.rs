@@ -119,5 +119,29 @@ pub trait Connection {
         visit: &mut RowVisitor<'_>,
     ) -> Result<()>;
 
+    fn integrity_check(
+        &mut self,
+        _mode: &crate::maintenance_contract::IntegrityCheckMode,
+        _table: Option<&str>,
+        _budget: &crate::maintenance_contract::MaintenanceBudget,
+    ) -> Result<crate::maintenance_contract::IntegrityCheckResponse> {
+        Err(crate::Error::Unsupported("native integrity checks".into()))
+    }
+
+    fn begin_maintenance_budget(
+        &mut self,
+        _budget: &crate::maintenance_contract::MaintenanceBudget,
+    ) -> Result<()> {
+        Err(crate::Error::Unsupported(
+            "native maintenance budget".into(),
+        ))
+    }
+
+    fn end_maintenance_budget(&mut self) -> Result<()> {
+        Err(crate::Error::Unsupported(
+            "native maintenance budget".into(),
+        ))
+    }
+
     fn is_autocommit(&self) -> bool;
 }

@@ -77,10 +77,31 @@ pub fn value(value: ValueRef<'_>) -> Result<Value> {
     })
 }
 
+struct MaintenanceScope {
+    started: std::time::Instant,
+    budget: signet_core::maintenance_contract::MaintenanceBudget,
+    work: std::sync::atomic::AtomicU64,
+}
+
+impl MaintenanceScope {
+    fn check(&self) -> Result<()> {
+        if self.started.elapsed().as_millis() >= u128::from(self.budget.deadline_ms) {
+            return Err(Error::Deadline);
+        }
+        if self.work.load(std::sync::atomic::Ordering::Relaxed) > self.budget.max_work_units {
+            return Err(Error::LimitExceeded(
+                "Maintenance work budget exceeded".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub struct Sqlite {
     cursors: HashMap<u64, Cursor>,
     retained: HashMap<u64, Statement<'static>>,
     next_statement: u64,
+    budgets: Vec<std::sync::Arc<MaintenanceScope>>,
     pub(crate) db: Box<rusqlite::Connection>,
     _lock: Option<File>,
 }
@@ -88,7 +109,30 @@ pub struct Sqlite {
 unsafe impl Send for Sqlite {}
 
 impl Sqlite {
-    pub fn open(path: &str, readonly: bool, external_lock: bool, create: bool) -> Result<Self> {
+    pub(crate) fn with_maintenance_budget<R>(
+        &mut self,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+        f: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        self.begin_maintenance_budget(budget)?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        let cleanup = self.end_maintenance_budget();
+        match result {
+            Ok(result) => {
+                cleanup?;
+                result
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    pub fn open(
+        path: &str,
+        readonly: bool,
+        external_lock: bool,
+        create: bool,
+        require_workspace_lock: bool,
+    ) -> Result<Self> {
         static VEC: OnceLock<i32> = OnceLock::new();
         let rc = *VEC.get_or_init(|| unsafe {
             rusqlite::ffi::sqlite3_auto_extension(Some(std::mem::transmute::<
@@ -166,7 +210,7 @@ impl Sqlite {
             &resolved
         };
         #[cfg(unix)]
-        if !readonly && !external_lock {
+        if (!readonly || require_workspace_lock) && !external_lock {
             use std::os::unix::fs::MetadataExt;
             if std::fs::metadata(path).is_ok_and(|metadata| metadata.nlink() > 1) {
                 return Err(Error::WorkspaceLock(
@@ -174,18 +218,46 @@ impl Sqlite {
                 ));
             }
         }
-        let lock = if readonly || external_lock || path == ":memory:" {
+        let lock = if (readonly && !require_workspace_lock) || external_lock || path == ":memory:" {
             None
         } else {
             let mut lock_path = Path::new(path).as_os_str().to_os_string();
             lock_path.push(".core.lock");
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(lock_path)
-                .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
+            let open_lock = |create| {
+                let mut options = OpenOptions::new();
+                options
+                    .read(true)
+                    .write(!readonly || create)
+                    .create(create)
+                    .truncate(false);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                options.open(&lock_path)
+            };
+            let file = match open_lock(!readonly) {
+                Err(error) if readonly && error.kind() == std::io::ErrorKind::NotFound => {
+                    open_lock(true)
+                }
+                result => result,
+            }
+            .map_err(|error| {
+                if readonly
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                    )
+                {
+                    Error::WorkspaceLock(format!(
+                        "workspace is read-only: cannot take the workspace lock: {error}"
+                    ))
+                } else {
+                    Error::WorkspaceLock(error.to_string())
+                }
+            })?;
             file.try_lock()
                 .map_err(|error| Error::WorkspaceLock(error.to_string()))?;
             Some(file)
@@ -206,6 +278,7 @@ impl Sqlite {
             cursors: HashMap::new(),
             retained: HashMap::new(),
             next_statement: 0,
+            budgets: Vec::new(),
             db: Box::new(db),
             _lock: lock,
         })
@@ -433,14 +506,181 @@ impl Connection for Sqlite {
             .collect();
         let mut rows = statement.raw_query();
         while let Some(row) = rows.next().map_err(sqlite_error)? {
+            let mut row_bytes = 0_u64;
             let values = (0..columns.len())
-                .map(|i| value(row.get_ref(i).map_err(sqlite_error)?))
+                .map(|i| {
+                    let cell = row.get_ref(i).map_err(sqlite_error)?;
+                    row_bytes = row_bytes.saturating_add(match cell {
+                        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => bytes.len() as u64,
+                        _ => 0,
+                    });
+                    if self
+                        .budgets
+                        .iter()
+                        .any(|scope| row_bytes > scope.budget.max_bytes)
+                    {
+                        return Err(Error::LimitExceeded(
+                            "Query row exceeds maintenance byte budget".into(),
+                        ));
+                    }
+                    value(cell)
+                })
                 .collect::<Result<Vec<_>>>()?;
             if !visit(&columns, &values)? {
                 break;
             }
         }
         Ok(())
+    }
+
+    fn integrity_check(
+        &mut self,
+        mode: &signet_core::maintenance_contract::IntegrityCheckMode,
+        table: Option<&str>,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+    ) -> Result<signet_core::maintenance_contract::IntegrityCheckResponse> {
+        use signet_core::maintenance_contract::{
+            IntegrityCheckMode, IntegrityCheckResponse, IntegrityPhase,
+        };
+        budget.validate_check(mode)?;
+        self.begin_maintenance_budget(budget)?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let schema_version = self
+                .query("PRAGMA schema_version", Params::None)?
+                .first("schema_version")
+                .and_then(Value::as_i64)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| Error::Invalid("Invalid schema cookie".into()))?;
+            let sql = match (mode, table) {
+                (IntegrityCheckMode::Quick, None) => "PRAGMA quick_check".to_owned(),
+                (IntegrityCheckMode::Full, None) => "PRAGMA integrity_check".to_owned(),
+                (IntegrityCheckMode::Table, Some(table)) => {
+                    let rows = self.query(
+                        "SELECT name FROM sqlite_schema WHERE type='table' AND name=?",
+                        Params::Positional(&[Value::from(table)]),
+                    )?;
+                    let name = rows
+                        .first("name")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| Error::Invalid("Table is not in the core catalog".into()))?;
+                    format!("PRAGMA integrity_check('{}')", name.replace('\'', "''"))
+                }
+                _ => {
+                    return Err(Error::Invalid(
+                        "Table is required only for a table check".into(),
+                    ));
+                }
+            };
+            {
+                let mut catalog = self
+                    .db
+                    .prepare_cached("SELECT s.name FROM sqlite_schema s JOIN pragma_table_list p ON p.schema='main' AND p.name=s.name WHERE p.type='virtual' AND instr(lower(s.sql),'fts5')>0 AND (?1 IS NULL OR s.name=?1)")
+                    .map_err(sqlite_error)?;
+                let mut tables = catalog.query([table]).map_err(sqlite_error)?;
+                while let Some(row) = tables.next().map_err(sqlite_error)? {
+                    let name: String = row.get(0).map_err(sqlite_error)?;
+                    let _refresh = self
+                        .db
+                        .prepare_cached(&format!(
+                            "SELECT rowid FROM \"{}\" LIMIT 1",
+                            name.replace('"', "\"\"")
+                        ))
+                        .and_then(|mut statement| statement.exists([]));
+                }
+            }
+            let mut messages = Vec::new();
+            let mut bytes = 0u64;
+            self.query_each(&sql, Params::None, &mut |_, row| {
+                let message = row
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::Invalid("Invalid integrity check result".into()))?;
+                bytes = bytes.saturating_add(message.len() as u64);
+                if messages.len() >= budget.max_rows as usize || bytes > budget.max_bytes {
+                    return Err(Error::Invalid(
+                        "Integrity result exceeds native budget".into(),
+                    ));
+                }
+                messages.push(message.to_owned());
+                Ok(true)
+            })?;
+            Ok(IntegrityCheckResponse {
+                ok: messages.len() == 1 && messages[0] == "ok",
+                checked: messages.len() as u64,
+                messages,
+                phase: IntegrityPhase::Complete,
+                schema_version,
+            })
+        }));
+        let cleanup = self.end_maintenance_budget();
+        match result {
+            Ok(result) => {
+                cleanup?;
+                result
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    fn begin_maintenance_budget(
+        &mut self,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+    ) -> Result<()> {
+        budget.validate_check(&signet_core::maintenance_contract::IntegrityCheckMode::Full)?;
+        let scope = std::sync::Arc::new(MaintenanceScope {
+            started: std::time::Instant::now(),
+            budget: budget.clone(),
+            work: std::sync::atomic::AtomicU64::new(0),
+        });
+        let mut scopes = self.budgets.clone();
+        scopes.push(scope.clone());
+        self.db
+            .progress_handler(
+                100,
+                Some(move || {
+                    let mut interrupted = false;
+                    for scope in &scopes {
+                        scope
+                            .work
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        interrupted |= scope.check().is_err();
+                    }
+                    interrupted
+                }),
+            )
+            .map_err(sqlite_error)?;
+        self.budgets.push(scope);
+        Ok(())
+    }
+
+    fn end_maintenance_budget(&mut self) -> Result<()> {
+        let scope = self
+            .budgets
+            .pop()
+            .ok_or_else(|| Error::Invalid("No maintenance budget to restore".into()))?;
+        if self.budgets.is_empty() {
+            self.db
+                .progress_handler(0, None::<fn() -> bool>)
+                .map_err(sqlite_error)?;
+        } else {
+            let scopes = self.budgets.clone();
+            self.db
+                .progress_handler(
+                    100,
+                    Some(move || {
+                        let mut interrupted = false;
+                        for scope in &scopes {
+                            scope
+                                .work
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            interrupted |= scope.check().is_err();
+                        }
+                        interrupted
+                    }),
+                )
+                .map_err(sqlite_error)?;
+        }
+        scope.check()
     }
 
     fn is_autocommit(&self) -> bool {

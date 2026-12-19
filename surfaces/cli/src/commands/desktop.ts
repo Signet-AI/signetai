@@ -1,4 +1,4 @@
-import { confirm } from "@inquirer/prompts";
+import { confirm } from "../lib/prompts.js";
 import chalk from "chalk";
 import type { Command } from "commander";
 import { DESKTOP_MINIMUM_BUN_VERSION, prepareDesktopBun } from "../features/desktop-bun.js";

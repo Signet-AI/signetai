@@ -1,24 +1,30 @@
 import { importOrganizationEvidence, type OrganizationImportOptions } from "./organization-import.js";
 import { cliTarget } from "../lib/organization-target.js";
 import { exportOrganizationData } from "./organization-export.js";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { openPortableInput, writePortableExport, type PortableInputFiles } from "../lib/portable-streams.js";
+import { dirname } from "node:path";
 import {
-	collectExportData,
 	createFreshWorkspaceV2,
 	hasExistingWorkspaceState,
-	importBundle,
 	resolveWorkspaceLayout,
-	serializeExportData,
+	resolveSqliteJournalConfig,
 } from "@signet/core";
-import { runMigrations } from "@signet/core-binding";
+import type { OfflineCoreHost, OpenOfflineCoreHost } from "@signet/core-binding";
+import {
+	importBundle,
+	embeddingProfileFromManifest,
+	portablePrincipal,
+	isPortableIdentityFile,
+	resolveImportPath,
+} from "../lib/portable-files.js";
 import chalk from "chalk";
 import { Command } from "commander";
 import ora from "ora";
-import { createCoreDatabase as Database } from "../sqlite.js";
 import { registerExportTranscriptsCommand, type ExportTranscriptsDeps } from "./export-transcripts.js";
 
 interface PortableDeps extends ExportTranscriptsDeps {
+	readonly openOfflineCoreHost: OpenOfflineCoreHost;
 	readonly daemonOwnsWorkspace: (agentsDir: string) => Promise<boolean>;
 }
 
@@ -49,42 +55,25 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 			}
 
 			const spinner = ora("Collecting export data...").start();
-			let db: ReturnType<typeof Database> | null = null;
+			let host: OfflineCoreHost | null = null;
 			try {
-				db = Database(dbPath, { readonly: true });
+				host = await openHost(deps, "read", "prefer");
 
-				const data = collectExportData(agentsDir, db, {
+				const today = new Date().toISOString().slice(0, 10);
+				const output = options.output || `signet-export-${today}${options.json ? ".json" : ""}`;
+				const manifest = await writePortableExport(agentsDir, host, output, options.json === true, {
 					includeEmbeddings: options.includeEmbeddings,
 					includeSkills: true,
 				});
-
-				const fileMap = serializeExportData(data);
-				const today = new Date().toISOString().slice(0, 10);
-				const defaultName = `signet-export-${today}`;
-
-				if (options.json) {
-					const outPath = options.output || `${defaultName}.json`;
-					writeFileSync(outPath, JSON.stringify(Object.fromEntries(fileMap), null, 2));
-					spinner.succeed(`Exported to ${chalk.cyan(outPath)}`);
-				} else {
-					const outDir = options.output || defaultName;
-					mkdirSync(outDir, { recursive: true });
-					for (const [path, content] of fileMap) {
-						const fullPath = join(outDir, path);
-						mkdirSync(dirname(fullPath), { recursive: true });
-						writeFileSync(fullPath, content);
-					}
-					spinner.succeed(`Exported to ${chalk.cyan(`${outDir}/`)}`);
-				}
-
-				console.log(chalk.dim(`  ${data.manifest.stats.memories} memories`));
-				console.log(chalk.dim(`  ${data.manifest.stats.entities} entities`));
-				console.log(chalk.dim(`  ${data.manifest.stats.relations} relations`));
-				console.log(chalk.dim(`  ${data.manifest.stats.skills} skills`));
+				spinner.succeed(`Exported to ${chalk.cyan(output)}`);
+				console.log(chalk.dim(`  ${manifest.stats.memories} memories`));
+				console.log(chalk.dim(`  ${manifest.stats.entities} entities`));
+				console.log(chalk.dim(`  ${manifest.stats.relations} relations`));
+				console.log(chalk.dim(`  ${manifest.stats.skills} skills`));
 				console.log();
 			} finally {
-				if (db) {
-					db.close();
+				if (host) {
+					await host.close();
 				}
 			}
 		});
@@ -124,106 +113,118 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 			const dbPath = layout.database;
 
 			const spinner = ora("Importing agent data...").start();
-			const fileMap = options.json || importPath.endsWith(".json") ? loadJsonMap(importPath) : loadDirMap(importPath);
+			let fileMap: ReadonlyMap<string, string>;
+			let source: PortableInputFiles | undefined;
+			let embeddingProfile: ReturnType<typeof embeddingProfileFromManifest>;
+			try {
+				source = await openPortableInput(importPath, options.json === true || importPath.endsWith(".json"));
+				fileMap = source.metadata();
+				embeddingProfile = embeddingProfileFromManifest(fileMap.get("manifest.json"));
+			} catch (error) {
+				source?.close();
+				spinner.fail("Import input rejected; no database was opened");
+				console.error(chalk.red(`  ${error instanceof Error ? error.message : String(error)}`));
+				process.exitCode = 1;
+				return;
+			}
 
 			mkdirSync(dirname(dbPath), { recursive: true });
-			let db: ReturnType<typeof Database> | null = null;
-			let result: ReturnType<typeof importBundle>;
+			let host: OfflineCoreHost | null = null;
+			let result: Awaited<ReturnType<typeof importBundle>>;
+			let upgraded = false;
 			try {
-				db = Database(dbPath);
-				runMigrations(db);
-				result = importBundle(
-					db,
-					{
-						memories: fileMap.get("memories.jsonl"),
-						entities: fileMap.get("entities.jsonl"),
-						relations: fileMap.get("relations.jsonl"),
-					},
-					{ agentId: options.agent },
-				);
+				host = await openHost(deps, "write", "refuse");
+				const migration = await host.initialize(new Date().toISOString());
+				upgraded = migration.applied.length > 0;
+				result = await importBundle(host, source.input, {
+					agentId: options.agent,
+					embeddingProfile,
+				});
 			} catch (error) {
-				spinner.fail("Import failed; nothing was written");
+				spinner.fail(
+					upgraded
+						? "Bundle import was not acknowledged; the database schema upgrade committed"
+						: "Bundle import was not acknowledged; verify database state before retrying",
+				);
 				console.error(chalk.red(`  ${error instanceof Error ? error.message : String(error)}`));
 				process.exitCode = 1;
 				return;
 			} finally {
-				if (db) {
-					db.close();
+				source.close();
+				if (host) {
+					await host.close();
 				}
 			}
 
-			let identityCount = 0;
-			for (const [path, content] of fileMap) {
-				if (!path.startsWith("identity/")) continue;
-				const name = path.replace("identity/", "");
-				const destPath = resolveImportPath(agentsDir, name);
-				if (!destPath) continue;
-				writeFileSync(destPath, content);
-				identityCount++;
-			}
+			try {
+				let identityCount = 0;
+				for (const [path, content] of fileMap) {
+					if (!path.startsWith("identity/")) continue;
+					const name = path.replace("identity/", "");
+					if (!isPortableIdentityFile(name)) continue;
+					const destPath = resolveImportPath(agentsDir, name);
+					if (!destPath) continue;
+					writeFileSync(destPath, content);
+					identityCount++;
+				}
 
-			const agentYaml = fileMap.get("agent.yaml");
-			if (typeof agentYaml === "string") {
-				writeFileSync(join(agentsDir, "agent.yaml"), agentYaml);
-			}
+				const agentYaml = fileMap.get("agent.yaml");
+				if (typeof agentYaml === "string") {
+					const destination = resolveImportPath(agentsDir, "agent.yaml");
+					if (!destination) throw new Error("Unsafe agent.yaml destination");
+					writeFileSync(destination, agentYaml);
+				}
 
-			let skillCount = 0;
-			for (const [path, content] of fileMap) {
-				if (!path.startsWith("skills/")) continue;
-				const destPath = resolveImportPath(agentsDir, path);
-				if (!destPath) continue;
-				mkdirSync(dirname(destPath), { recursive: true });
-				writeFileSync(destPath, content);
-				skillCount++;
-			}
+				let skillCount = 0;
+				for (const [path, content] of fileMap) {
+					if (!path.startsWith("skills/")) continue;
+					const destPath = resolveImportPath(agentsDir, path);
+					if (!destPath) continue;
+					mkdirSync(dirname(destPath), { recursive: true });
+					writeFileSync(destPath, content);
+					skillCount++;
+				}
 
-			spinner.succeed("Import complete");
-			console.log(chalk.dim(`  ${result.memoriesImported} memories imported`));
-			if (result.memoriesSkipped > 0) {
-				console.log(chalk.dim(`  ${result.memoriesSkipped} memories skipped (id already exists)`));
+				spinner.succeed("Import complete");
+				console.log(chalk.dim(`  ${result.memoriesImported} memories imported`));
+				if (result.memoriesSkipped > 0) {
+					console.log(chalk.dim(`  ${result.memoriesSkipped} memories skipped (id already exists)`));
+				}
+				console.log(chalk.dim(`  ${result.entitiesImported} entities imported`));
+				console.log(chalk.dim(`  ${result.relationsImported} relations imported`));
+				console.log(chalk.dim(`  ${result.embeddingsRestored} embeddings restored`));
+				if (result.embeddingsSkipped > 0)
+					console.log(
+						chalk.dim(
+							`  ${result.embeddingsSkipped} embeddings skipped (profile mismatch, unavailable profile, or existing memory)`,
+						),
+					);
+				console.log(chalk.dim(`  ${identityCount} identity files written`));
+				if (skillCount > 0) {
+					console.log(chalk.dim(`  ${skillCount} skill files written`));
+				}
+				console.log();
+			} catch (error) {
+				spinner.fail("Import partial: database committed; identity or skill file write failed");
+				console.error(chalk.red(`  ${error instanceof Error ? error.message : String(error)}`));
+				process.exitCode = 1;
 			}
-			console.log(chalk.dim(`  ${result.entitiesImported} entities imported`));
-			console.log(chalk.dim(`  ${result.relationsImported} relations imported`));
-			console.log(chalk.dim(`  ${identityCount} identity files written`));
-			if (skillCount > 0) {
-				console.log(chalk.dim(`  ${skillCount} skill files written`));
-			}
-			console.log();
 		});
 }
 
-function loadJsonMap(path: string): Map<string, string> {
-	const raw = readFileSync(path, "utf-8");
-	const obj = JSON.parse(raw) as Record<string, string>;
-	return new Map(Object.entries(obj));
-}
-
-function loadDirMap(dir: string): Map<string, string> {
-	const out = new Map<string, string>();
-	loadDirRecursive(dir, "", out);
-	return out;
-}
-
-function loadDirRecursive(dir: string, prefix: string, out: Map<string, string>): void {
-	const entries = readdirSync(dir, { withFileTypes: true });
-	for (const entry of entries) {
-		const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-		const fullPath = join(dir, entry.name);
-		if (entry.isDirectory()) {
-			loadDirRecursive(fullPath, relPath, out);
-			continue;
-		}
-		try {
-			out.set(relPath, readFileSync(fullPath, "utf-8"));
-		} catch {}
-	}
-}
-
-function resolveImportPath(root: string, rel: string): string | null {
-	const base = resolve(root);
-	const path = resolve(root, rel);
-	if (path === base || path.startsWith(`${base}${sep}`)) {
-		return path;
-	}
-	return null;
+async function openHost(
+	deps: PortableDeps,
+	access: "read" | "write",
+	online: "prefer" | "refuse",
+): Promise<OfflineCoreHost> {
+	return deps.openOfflineCoreHost({
+		workspace: deps.AGENTS_DIR,
+		principal: portablePrincipal,
+		access,
+		online,
+		now: new Date().toISOString(),
+		networkFilesystem: resolveSqliteJournalConfig({
+			directory: dirname(resolveWorkspaceLayout(deps.AGENTS_DIR).database),
+		}).networkFilesystem,
+	});
 }

@@ -88,14 +88,6 @@ export function vecShardTables(
 	return physicalShardTables(db, base, compartments);
 }
 
-export function assertLocalBundleRestore(db: Pick<MigrationDb, "prepare">): void {
-	if (
-		db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='organization'").get() &&
-		db.prepare("SELECT 1 FROM organization WHERE id=1 AND claimed_at IS NOT NULL").get()
-	)
-		throw new Error("org_policy");
-}
-
 interface ShardSchema {
 	version: unknown;
 	tables: Map<string, string>;
@@ -743,29 +735,6 @@ export function vectorAdmissionProjectionReady(
 	const dimensions = schema.tables.get(base)?.match(/embedding\s+FLOAT\[(\d+)\]/i)?.[1];
 	const admission = schema.tables.get(`${base}__admission_${state.active_slot === 1 ? 1 : 0}`);
 	return dimensions !== undefined && admission?.match(/embedding\s+FLOAT\[(\d+)\]/i)?.[1] === dimensions;
-}
-
-export function repairVectorAdmissionStepInTx(
-	db: MigrationDb,
-	base: VectorProjectionBase,
-	store: "embeddings" | "embeddings_staging",
-): { phase: string; updated: number } {
-	if (!shardSchema(db).tables.has("vector_shard_repairs") || !shardSchema(db).tables.has(base))
-		return { phase: "unavailable", updated: 0 };
-	prepareVectorAdmissionWriter(db, base, store);
-	const state = db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection=?").get(base);
-	if (!state) throw new Error("vector_repair_marker_missing");
-	if (state.job_id !== null) return { phase: "busy", updated: 0 };
-	if (state.phase === "ready") return { phase: "ready", updated: 0 };
-	if (state.phase === "pending") {
-		beginVectorAdmissionRepairInTx(db, base, store);
-		return { phase: "copying", updated: 0 };
-	}
-	if (state.phase === "prepared") {
-		publishVectorAdmissionRepairInTx(db, base);
-		return { phase: "ready", updated: 0 };
-	}
-	return stepVectorAdmissionRepairInTx(db, base);
 }
 
 const FTS_STATEMENT_CACHE = 128;

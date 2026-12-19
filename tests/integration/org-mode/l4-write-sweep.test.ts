@@ -10,6 +10,7 @@ const agentLabels = ["cls_l4_agent"];
 const sessionLabels = [...agentLabels, "cls_l4_session"];
 
 test("A16 actual HTTP writes reject classified destinations without persisted side effects", async () => {
+	const deadline = Date.now() + 180_000;
 	const sweep = await WriteSweep.create();
 	try {
 		await sweep.seed();
@@ -81,6 +82,22 @@ test("A16 actual HTTP writes reject classified destinations without persisted si
 				}),
 			"embedding index owner settled on the configured startup profile",
 			60_000,
+		);
+		await until(
+			async () => {
+				const health = await request(sweep.daemon.origin, "/health", sweep.credential);
+				const integrity = record(record(health.body).databaseIntegrity);
+				const progress = integrity.incrementalProgress;
+				return (
+					typeof progress === "object" &&
+					progress !== null &&
+					record(progress).phase === "complete" &&
+					integrity.phase === "complete" &&
+					(integrity.state === "healthy" || integrity.state === "repaired")
+				);
+			},
+			"startup integrity sweep durably complete",
+			Math.max(0, deadline - Date.now() - 5_000),
 		);
 		const auditsBefore = sweep.read((db) =>
 			db.query<Record<string, unknown>, []>("SELECT * FROM audit_events ORDER BY id").all(),

@@ -385,7 +385,23 @@ test("the production TypeScript project cannot import the compatibility module",
 });
 
 test("the generated report describes the type boundary and transitional counts", () => {
-	const baseline = loadBaseline(resolve("scripts/event-loop-contract-baseline.json"));
+	const baseline = Array.from({ length: 226 }, (_, index): AuditSite => {
+		const api = index < 49 ? "withWriteTx" : index < 105 ? "withReadDb" : "withReadDbAsync";
+		const siteToken =
+			index === 105
+				? "db:recall.embedding.config.read"
+				: index === 106
+					? "db:recall.vector.search.read"
+					: `db:fixture.item${index}.read`;
+		return {
+			path: index < 224 ? "daemon.ts" : "db/owner/db-owner-worker.ts",
+			line: index + 1,
+			api,
+			source: `getDbAccessor().${api}(() => undefined)`,
+			category: "hot-path",
+			siteToken,
+		};
+	});
 	const report = renderReport(baseline, { total: 152, withWriteTx: 59, withReadDb: 93 });
 	expect(report).toContain(`Exact ledger inventory: ${baseline.length} sites`);
 	expect(report).toContain("49 synchronous writes, 56 synchronous reads, and 121 async-named DB sites");

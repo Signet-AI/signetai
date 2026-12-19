@@ -1,9 +1,14 @@
 import "../../../../tests/support/connector-safety.js";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDatabase } from "../sqlite";
+import { spawnSync } from "node:child_process";
+import { migrate, openConnection } from "@signet/core-binding";
+
+function createDatabase(path: string, options?: { readonly readonly?: boolean }) {
+	return openConnection(path, { networkFilesystem: false, now: new Date().toISOString(), ...options });
+}
 import {
 	cliTelemetryDeployment,
 	cliTelemetryDeploymentRole,
@@ -42,6 +47,7 @@ const originalEnv = { ...process.env };
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "signet-cli-telemetry-"));
 	process.env.HOME = dir;
+	process.env.SIGNET_DAEMON_URL = "http://127.0.0.1:1";
 	process.env.HERMES_HOME = join(dir, "hermes");
 });
 
@@ -53,10 +59,50 @@ afterEach(() => {
 });
 
 describe("cli telemetry (issue #1280)", () => {
+	it("does not migrate a v150 database when recording a command", async () => {
+		writeAgentYaml(true);
+		delete process.env.SIGNET_TELEMETRY_OPTOUT;
+		const memoryDir = join(dir, "memory");
+		mkdirSync(memoryDir, { recursive: true });
+		const path = join(memoryDir, "memories.db");
+		migrate(path, { networkFilesystem: false, now: new Date().toISOString(), targetVersion: 150 });
+		const { openOfflineCoreHost, offlineCoreOptions } = await import("../lib/offline-core.js");
+		const probe = await openOfflineCoreHost(offlineCoreOptions(dir, "read"));
+		await probe.close();
+		const warning = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await recordCommandInvoked(dir, "status");
+			await flushCliTelemetry(dir, "test");
+			expect(warning).toHaveBeenCalledTimes(1);
+			await recordCommandInvoked(dir, "doctor");
+			await flushCliTelemetry(dir, "test");
+			expect(warning).toHaveBeenCalledTimes(2);
+		} finally {
+			warning.mockRestore();
+		}
+		const help = spawnSync(
+			process.execPath,
+			[new URL("../cli.ts", import.meta.url).pathname, "--local", "migrate-schema", "--help"],
+			{
+				env: { ...process.env, SIGNET_PATH: dir, SIGNET_WORKSPACE: dir },
+				encoding: "utf8",
+				timeout: 15000,
+			},
+		);
+		expect(help.status).toBe(0);
+		expect(help.stdout).toContain("migrate-schema");
+		const db = createDatabase(path, { readonly: true });
+		try {
+			expect(db.query("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 150 });
+		} finally {
+			db.close();
+		}
+	});
+
 	it("records and sends nothing until agent.yaml explicitly enables telemetry", async () => {
 		writeAgentYaml();
 		expect(cliTelemetryEnabled(dir)).toBe(false);
-		recordCommandInvoked(dir, "remember");
+		await recordCommandInvoked(dir, "remember");
 		let requests = 0;
 		globalThis.fetch = Object.assign(
 			async () => {
@@ -90,9 +136,9 @@ describe("cli telemetry (issue #1280)", () => {
 		expect(cliTelemetryEnabled(dir)).toBe(false);
 	});
 
-	it("records command.invoked to the shared log when enabled", () => {
+	it("records command.invoked to the shared log when enabled", async () => {
 		writeAgentYaml(true);
-		recordCommandInvoked(dir, "remember");
+		await recordCommandInvoked(dir, "remember");
 		const logPath = cliTelemetryLogPath(dir);
 		expect(existsSync(logPath)).toBe(true);
 		const line = JSON.parse(readFileSync(logPath, "utf-8").trim()) as {
@@ -103,11 +149,11 @@ describe("cli telemetry (issue #1280)", () => {
 		expect(line.properties.command).toBe("remember");
 	});
 
-	it("tags development command events", () => {
+	it("tags development command events", async () => {
 		writeAgentYaml(true);
 		expect(cliTelemetryDeployment({})).toBeUndefined();
 		expect(cliTelemetryDeployment({ SIGNET_TELEMETRY_ENV: "DEV" })).toBe("dev");
-		recordCommandInvoked(dir, "remember", { SIGNET_TELEMETRY_ENV: "dev" });
+		await recordCommandInvoked(dir, "remember", { SIGNET_TELEMETRY_ENV: "dev" });
 		const line = JSON.parse(readFileSync(cliTelemetryLogPath(dir), "utf-8").trim()) as {
 			properties: { deployment: string; deploymentRole: string; installChannel: string };
 		};
@@ -125,16 +171,16 @@ describe("cli telemetry (issue #1280)", () => {
 		expect(cliTelemetryInstallChannel("bad", {})).toBe("unknown");
 	});
 
-	it("honors the runtime telemetry opt-out", () => {
+	it("honors the runtime telemetry opt-out", async () => {
 		writeAgentYaml(true);
 		expect(cliTelemetryEnabled(dir, { SIGNET_TELEMETRY_OPTOUT: "1" })).toBe(false);
-		recordCommandInvoked(dir, "remember", { SIGNET_TELEMETRY_OPTOUT: "true" });
+		await recordCommandInvoked(dir, "remember", { SIGNET_TELEMETRY_OPTOUT: "true" });
 		expect(existsSync(cliTelemetryLogPath(dir))).toBe(false);
 	});
 
-	it("does not write anything when telemetry is disabled", () => {
+	it("does not write anything when telemetry is disabled", async () => {
 		writeAgentYaml(false);
-		recordCommandInvoked(dir, "remember");
+		await recordCommandInvoked(dir, "remember");
 		expect(existsSync(cliTelemetryLogPath(dir))).toBe(false);
 	});
 
@@ -148,9 +194,9 @@ describe("cli telemetry (issue #1280)", () => {
 			calls++;
 			return new Response("unexpected", { status: 500 });
 		};
-		globalThis.fetch = fetchMock as typeof fetch;
+		globalThis.fetch = Object.assign(fetchMock, { preconnect: originalFetch.preconnect });
 		createTelemetryQueue();
-		recordCommandInvoked(dir, "remember");
+		await recordCommandInvoked(dir, "remember");
 		await flushCliTelemetry(dir, "0.176.8");
 		expect(existsSync(cliTelemetryLogPath(dir))).toBe(true);
 		expect(calls).toBe(0);
@@ -168,7 +214,7 @@ describe("cli telemetry (issue #1280)", () => {
 			request.current = { batch: body.batch ?? [] };
 			return new Response("1", { status: 200 });
 		}) as typeof fetch;
-		recordCommandInvoked(dir, "remember");
+		await recordCommandInvoked(dir, "remember");
 		await flushCliTelemetry(dir, "0.176.8");
 		expect(request.current?.batch).toHaveLength(1);
 	});
@@ -177,7 +223,7 @@ describe("cli telemetry (issue #1280)", () => {
 		writeAgentYaml(true);
 		const memoryDir = createTelemetryQueue();
 
-		recordCommandInvoked(dir, "remember");
+		await recordCommandInvoked(dir, "remember");
 		const request: {
 			current: {
 				api_key: string;
@@ -233,7 +279,7 @@ describe("cli telemetry (issue #1280)", () => {
 			return new Response("1", { status: 200 });
 		}) as unknown as typeof fetch;
 
-		recordCommandInvoked(dir, "remember");
+		await recordCommandInvoked(dir, "remember");
 		await flushCliTelemetry(dir, "0.176.8");
 
 		expect(calls).toBe(0);
@@ -246,7 +292,7 @@ describe("cli telemetry (issue #1280)", () => {
 		writeAgentYaml(true);
 		const memoryDir = createTelemetryQueue();
 
-		recordCommandInvoked(dir, "remember");
+		await recordCommandInvoked(dir, "remember");
 		let calls = 0;
 		globalThis.fetch = (async () => {
 			calls++;
@@ -268,7 +314,7 @@ describe("cli telemetry (issue #1280)", () => {
 		writeAgentYaml(true);
 		const memoryDir = createTelemetryQueue();
 
-		recordCommandInvoked(dir, "status");
+		await recordCommandInvoked(dir, "status");
 		let calls = 0;
 		let enteredResolve = (): void => {};
 		const entered = new Promise<void>((resolve) => {
@@ -300,6 +346,66 @@ describe("cli telemetry (issue #1280)", () => {
 		expect(row.sent_to_posthog).toBe(1);
 		expect(row.claim_token).toBeNull();
 		check.close();
+	});
+
+	it.each(["HTTP rejection", "network failure"])("releases and retries the same event after %s", async (failure) => {
+		writeAgentYaml(true);
+		const memoryDir = createTelemetryQueue();
+		await recordCommandInvoked(dir, "status");
+		const insertIds: string[] = [];
+		const warning = spyOn(console, "warn").mockImplementation(() => {});
+		globalThis.fetch = Object.assign(
+			async (_input: string | URL | Request, init?: RequestInit) => {
+				const body: { batch: { properties: { $insert_id: string } }[] } = JSON.parse(String(init?.body));
+				for (const row of body.batch) insertIds.push(row.properties.$insert_id);
+				if (insertIds.length === 1) {
+					if (failure === "network failure") throw new Error("offline");
+					return new Response("failed", { status: 500 });
+				}
+				return new Response("sent", { status: 200 });
+			},
+			{ preconnect: originalFetch.preconnect },
+		);
+		try {
+			await flushCliTelemetry(dir, "test");
+			const pending = createDatabase(join(memoryDir, "memories.db"), { readonly: true });
+			try {
+				expect(pending.query("SELECT sent_to_posthog, claim_token FROM telemetry_events").get()).toEqual({
+					sent_to_posthog: 0,
+					claim_token: null,
+				});
+			} finally {
+				pending.close();
+			}
+			await flushCliTelemetry(dir, "test");
+			expect(insertIds).toHaveLength(2);
+			expect(insertIds[0]).toBe(insertIds[1]);
+			const sent = createDatabase(join(memoryDir, "memories.db"), { readonly: true });
+			try {
+				expect(sent.query("SELECT sent_to_posthog FROM telemetry_events").get()).toEqual({ sent_to_posthog: 1 });
+			} finally {
+				sent.close();
+			}
+		} finally {
+			warning.mockRestore();
+		}
+	});
+
+	it("keeps the local event and command successful when the owner holds the native lock", async () => {
+		writeAgentYaml(true);
+		const memoryDir = createTelemetryQueue();
+		const owner = createDatabase(join(memoryDir, "memories.db"));
+		const warning = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await expect(recordCommandInvoked(dir, "status")).resolves.toBeUndefined();
+			await expect(flushCliTelemetry(dir, "test")).resolves.toBeUndefined();
+			expect(existsSync(cliTelemetryLogPath(dir))).toBe(true);
+			expect(owner.query("SELECT count(*) AS count FROM telemetry_events").get()).toEqual({ count: 0 });
+			expect(warning).toHaveBeenCalledWith("Signet CLI telemetry unavailable; command continues.");
+		} finally {
+			owner.close();
+			warning.mockRestore();
+		}
 	});
 
 	it("never throws when the agents dir is missing", () => {

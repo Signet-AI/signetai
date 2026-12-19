@@ -14,6 +14,7 @@ import {
 } from "./native.ts";
 export { MemoryStore } from "./offline-store.ts";
 export * from "./constants.ts";
+export * from "./maintenance.ts";
 export interface MigrationDb {
 	exec(sql: string): void;
 	prepare(sql: string): {
@@ -37,6 +38,8 @@ export interface OpenOptions {
 	readonly networkFilesystem: boolean;
 	readonly readonly?: boolean;
 	readonly repair?: boolean;
+	readonly repairWrite?: boolean;
+	readonly requireWorkspaceLock?: boolean;
 	readonly deferMigrations?: boolean;
 	readonly targetVersion?: number;
 	readonly now: string;
@@ -74,6 +77,7 @@ export function detectSchemaType(columns: readonly string[]): import("./schema.t
 	return decode(native.detectSchemaType(columns));
 }
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
+export const MAINTENANCE_CAPS: import("./generated/index.ts").MaintenanceCaps = pure("maintenance.caps", {});
 export const MIGRATIONS: readonly Migration[] = decode(native.migrationCatalog());
 export function runMigrations(connection: Connection, progress?: (event: MigrationProgress) => void): void {
 	connection.migrate({ now: new Date().toISOString() }, progress);
@@ -83,6 +87,8 @@ export function hasPendingMigrations(connection: Connection): boolean {
 }
 
 function wirePayload(value: unknown): unknown {
+	if (typeof value === "number" && Number.isSafeInteger(value) && (value > 0xffff_ffff || value < -0x8000_0000))
+		return BigInt(value);
 	if (Array.isArray(value)) return value.map(wirePayload);
 	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
 		return value;
@@ -114,7 +120,9 @@ export function coreCall<T>(db: object, op: string, payload: unknown): T {
 
 function normalizeWireNumbers(value: object): void {
 	if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return;
-	for (const [key, entry] of Object.entries(value)) {
+	for (const key in value) {
+		if (!Object.hasOwn(value, key)) continue;
+		const entry: unknown = Reflect.get(value, key);
 		if (typeof entry === "bigint" && entry >= -9007199254740991n && entry <= 9007199254740991n) {
 			Reflect.set(value, key, Number(entry));
 		} else if (typeof entry === "object" && entry !== null) {
