@@ -389,7 +389,8 @@ than `clear`, such as `session_shutdown`.
 `transcriptPath` is an absolute path to a regular `.jsonl` file whose first
 non-empty line is a JSON object that ends within the first 50 MiB (leading
 blank lines may only contain spaces, tabs, and carriage returns). A file that
-is empty or holds only blank lines is accepted, and a first line that ends at
+is empty or holds only blank lines is accepted up to 50 MiB; a longer one has
+no first line within the first 50 MiB and is refused. A first line that ends at
 the end of the file without a newline is accepted when it is a complete JSON
 object. The file must lie outside the
 Signet workspace and every workspace layout directory, including data, cache,
