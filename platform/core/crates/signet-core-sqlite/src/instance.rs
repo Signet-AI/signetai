@@ -169,13 +169,17 @@ impl Instance {
             signet_core::isolation_contract::execute(tx, request)
         };
         match request.mutation() {
-            Some((request_id, now)) => signet_core::executor::run_write(
+            Some((request_id, now)) => signet_core::executor::run_authorized_write(
                 &mut self.conn,
                 self.epoch,
                 Some(request_id),
                 request.operation().name(),
                 fingerprint,
                 now,
+                |tx| {
+                    signet_core::isolation_authorization::authorize_request_in_tx(tx, request)
+                        .map(drop)
+                },
                 execute,
             ),
             None => signet_core::executor::run_read(&mut self.conn, execute),

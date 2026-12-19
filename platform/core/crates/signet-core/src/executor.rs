@@ -272,6 +272,20 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
     now: &str,
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
+    run_authorized_write(conn, epoch, request_id, op, fingerprint, now, |_| Ok(()), f)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
+    conn: &mut dyn Connection,
+    epoch: u64,
+    request_id: Option<&str>,
+    op: &str,
+    fingerprint: &str,
+    now: &str,
+    authorize: impl FnOnce(&mut Tx<'_>) -> Result<()>,
+    f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
+) -> Result<R> {
     if op.is_empty() || request_id.is_some_and(str::is_empty) {
         return Err(Error::Invalid(
             "operation and request id must not be empty".into(),
@@ -291,6 +305,7 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
     };
     transaction(conn, mode, |conn| {
         crate::ordering::check_epoch(conn, epoch)?;
+        authorize(&mut Tx { conn })?;
         conn.execute(
             "DELETE FROM core_request_results WHERE request_id IN (SELECT request_id FROM core_request_results WHERE committed_at <= ? ORDER BY committed_at LIMIT 256)",
             Params::Positional(&[Value::from(cutoff.as_str())]),

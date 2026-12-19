@@ -509,6 +509,49 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		assert.deepEqual(db.query("SELECT total_changes() n").get(), changes);
 	}
 });
+test("mutating isolation operations authorize before their stored receipt", () => {
+	const handle = owner(workspace());
+	const db = handle.connection();
+	const at = "2026-12-09T00:00:00.000Z";
+	db.exec(
+		`UPDATE organization SET claimed_at='${at}',organization_agent_id='org-agent' WHERE id=1;
+		INSERT INTO users(id,username,display_name,role,compliance,status) VALUES('u1','u1','u1','member',0,'active'),('boss','boss','boss','admin',1,'active');
+		INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at,revoked_at) VALUES('s1','u1','browser','h','2027-01-01T00:00:00.000Z',NULL),('s-revoked','u1','browser','h','2027-01-01T00:00:00.000Z','${at}'),('s-boss','boss','browser','h','2027-01-01T00:00:00.000Z',NULL)`,
+	);
+	db.prepare(
+		"INSERT INTO core_request_results(request_id,op,fingerprint,result,epoch,committed_at) VALUES('stored','classification.mutate','stale',x'80',1,?)",
+	).run(at);
+	const create = (userId: string, session: string, compliance: boolean) =>
+		handle.call(
+			"classification.mutate",
+			{
+				op: "create",
+				requestId: "stored",
+				now: at,
+				principal: {
+					kind: "user",
+					userId,
+					credential: { kind: "session", id: session },
+					role: userId === "boss" ? "admin" : "member",
+					permissions: compliance ? ["classify", "admin"] : ["remember"],
+					compliance,
+					sessionId: session,
+					sourceKeyId: null,
+					boundAgentId: null,
+					allowedProjects: null,
+				},
+				name: "L3",
+				color: null,
+				description: null,
+				audience: [],
+				appliers: [],
+			},
+			"stored",
+		);
+	assert.throws(() => create("u1", "s-revoked", false), { code: "unauthorized" });
+	assert.throws(() => create("u1", "s1", false), { code: "permission" });
+	assert.throws(() => create("boss", "s-boss", true), { code: "REQUEST_ID_CONFLICT" });
+});
 test("replay receipts expire after one hour in bounded transactional batches", () => {
 	const handle = owner(workspace());
 	const db = handle.connection();
