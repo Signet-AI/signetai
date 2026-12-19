@@ -1201,4 +1201,21 @@ impl Tx<'_> {
             crate::fts::create_memories_fts(&mut *self.conn)
         }
     }
+
+    pub(crate) fn fts_has_pending(&mut self, base: &str, agent: Option<&str>) -> Result<bool> {
+        has_pending(self, base, agent)
+    }
+
+    pub(crate) fn missing_vector_predicate(&mut self, base: &str, alias: &str) -> Result<String> {
+        c::missing_vector_predicate(&mut *self.conn, base, alias)
+    }
+
+    pub(crate) fn prepare_vector_writer_with(
+        &mut self,
+        base: &str,
+        store: &str,
+        initialize: bool,
+    ) -> Result<bool> {
+        c::prepare_vector_admission_writer(&mut *self.conn, base, store, initialize)
+    }
 }
