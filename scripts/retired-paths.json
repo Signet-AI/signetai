@@ -1,5 +1,15 @@
 [
 	{
+		"path": "platform/daemon/src/memory/classifications/owner.ts",
+		"reason": "Classification transitions and the Dreaming classification helpers are native: classification.* operations and the classifications.* bridge in signet-core isolation_classifications.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/memory/classifications/access.ts",
+		"reason": "Readable classifications for another user are the native classification.read readableBy query; the daemon wrapper is readableClassificationsFor in classifications.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
 		"path": "platform/daemon/src/auth/policy.ts",
 		"reason": "Credential permission, scope and role policy is the native isolation.policy operation; middleware only adapts its decisions.",
 		"retiredIn": "2026-12-19"

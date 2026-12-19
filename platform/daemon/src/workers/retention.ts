@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { classificationRequest } from "../memory/classifications/classifications";
+import { classificationCall, continuation, mutation } from "../memory/classifications/classifications";
 import { pruneSessionRecallEventsInTx } from "../db/owner/helpers";
 import { withWritePrincipal } from "@signet/core";
 import type { DbAccessor, WriteDb } from "../db/owner/accessor";
@@ -321,13 +321,19 @@ async function executeRetentionSweep(
 	if (ownerMaintenance && !(await ownerMaintenance.queueIsHealthy())) return EMPTY_RETENTION_RESULT;
 	const normalizedCfg = normalizeRetentionConfig(cfg);
 	if (ownerMaintenance) {
-		const pending = await classificationRequest<{ jobs: string[] }>({ op: "recover" }, ownerMaintenance.owner);
-		for (const jobId of pending.jobs.slice(0, 4)) {
+		const owner = ownerMaintenance.owner;
+		const pending = await classificationCall(
+			mutation({ op: "recover", principal: { kind: "local" }, cursor: null }),
+			owner,
+		);
+		if (pending.op !== "recover") throw new Error("classification_response_mismatch");
+		for (const { jobId, agentId } of pending.result.jobs.slice(0, 4)) {
+			const principal = continuation(jobId, agentId);
 			try {
-				await classificationRequest({ op: "execute", jobId }, ownerMaintenance.owner);
+				await classificationCall(mutation({ op: "execute", principal, jobId }), owner);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				await classificationRequest({ op: "record-error", jobId, error: message }, ownerMaintenance.owner);
+				await classificationCall(mutation({ op: "record-error", principal, jobId, error: message }), owner);
 				logger.warn("retention", "Recompute batch failed; continuing retention", { jobId, error: message });
 			}
 		}

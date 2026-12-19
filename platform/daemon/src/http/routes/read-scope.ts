@@ -3,7 +3,8 @@ import { HTTPException } from "hono/http-exception";
 import { getAgentScope, resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { principalAccess, reconcileAgentSources, resolveReadAgent } from "../../auth/agent-access";
 import { requirePermission } from "../../auth";
-import { audienceSubjectFromPrincipal, resolveReadScope, type ReadScope } from "../../recall/scope/read-scope";
+import { isolationPrincipal, localPrincipal } from "../../auth/principal";
+import { resolveReadScope, type ReadScope } from "../../recall/scope/read-scope";
 import { authConfig } from "./state";
 import { parseOptionalString, resolveScopedAgentId, resolveScopedProject } from "./utils";
 
@@ -64,7 +65,7 @@ export async function resolveRouteReadScope(
 				? { kind: "all" as const }
 				: { kind: "own" as const, agentId };
 		const scope = {
-			...(await resolveReadScope({ reach, projects }, audienceSubjectFromPrincipal(principal))),
+			...(await resolveReadScope({ reach, projects }, principal)),
 			organizationMode: true,
 		};
 		c.set("readAuditAgent", agentId);
@@ -81,13 +82,20 @@ export async function resolveRouteReadScope(
 					? { kind: "group" as const, agentId, group: policy.policyGroup }
 					: { kind: "own" as const, agentId };
 	const scope = {
-		...(await resolveReadScope(
-			{ reach, projects },
-			principal && principal.kind !== "legacy"
-				? audienceSubjectFromPrincipal(principal)
-				: { local: true, userId: null, groupIds: [] },
-		)),
-		...(principal?.kind === "legacy" ? { compartments: [] } : {}),
+		...(principal?.kind === "legacy"
+			? {
+					reach,
+					projects,
+					compartments: [],
+					source: {
+						reader: {
+							principal: isolationPrincipal(principal),
+							requestedReach: reach,
+							projects: projects === null ? null : [...projects],
+						},
+					},
+				}
+			: await resolveReadScope({ reach, projects }, principal ?? localPrincipal())),
 		organizationMode: false,
 	};
 	c.set("readResponseScope", scope);

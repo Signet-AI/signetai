@@ -1,4 +1,5 @@
-import { dreamingEvidenceRecordInDb, dreamingReadScopeInDb } from "../../memory/classifications/owner";
+import { dreamingEvidenceRecord } from "@signet/core-binding";
+import { dreamingReadScope } from "../scope/read-scope";
 import { readScopeSql } from "../scope/read-scope";
 import { prepareTypedStatement, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import { countChanges } from "../../db/owner/helpers";
@@ -205,7 +206,7 @@ export function extractCandidateNames(text: string): string[] {
 }
 
 function findKnownEntityId(db: ReadDb, name: string, agentId: string, compartmentId: number | null): string {
-	const scope = readScopeSql("entities", dreamingReadScopeInDb(db, agentId, compartmentId), { visibility: null });
+	const scope = readScopeSql("entities", dreamingReadScope(db, agentId, compartmentId), { visibility: null });
 	const canonical = name.trim().toLowerCase().replace(/\s+/g, " ");
 	if (canonical.length < 3) return "";
 
@@ -242,9 +243,9 @@ export interface LinkResult {
 	readonly attributes: number;
 }
 export function previewMemoryEntityLinks(db: ReadDb, memoryId: string, content: string, agentId: string): LinkResult {
-	const memory = dreamingEvidenceRecordInDb(db, agentId, { kind: "memory", id: memoryId });
+	const memory = dreamingEvidenceRecord(db, agentId, { kind: "memory", id: memoryId });
 	if (!memory) throw new Error("memory_scope_missing");
-	const compartmentId = memory.compartment_id;
+	const compartmentId = memory.compartmentId;
 	const names = extractCandidateNames(content);
 	if (names.length === 0) return { linked: 0, entityIds: [], aspects: 0, attributes: 0 };
 
@@ -265,9 +266,9 @@ export function previewMemoryEntityLinks(db: ReadDb, memoryId: string, content: 
 	return { linked, entityIds, aspects: 0, attributes: 0 };
 }
 export function linkMemoryToEntities(db: WriteDb, memoryId: string, content: string, agentId: string): LinkResult {
-	const memory = dreamingEvidenceRecordInDb(db, agentId, { kind: "memory", id: memoryId });
+	const memory = dreamingEvidenceRecord(db, agentId, { kind: "memory", id: memoryId });
 	if (!memory) throw new Error("memory_scope_missing");
-	const compartmentId = memory.compartment_id;
+	const compartmentId = memory.compartmentId;
 	const names = extractCandidateNames(content);
 	if (names.length === 0) return { linked: 0, entityIds: [], aspects: 0, attributes: 0 };
 

@@ -66,7 +66,7 @@ Owner: `platform/core/crates/signet-core/src/migrations/v050_related_to_audit.rs
 
 ## Supersede links never narrow their audience
 
-Owner: `platform/daemon/src/memory/classifications/owner.ts`; covering relation:
+Owner: `platform/core/crates/signet-core/src/isolation_classifications.rs`; covering relation:
 `readAudienceCoversSql` in `platform/core/src/read-scope.ts`.
 
 A memory may point at a successor only when every reader of the memory can read

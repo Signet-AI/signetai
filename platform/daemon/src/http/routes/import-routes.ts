@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { IdentityError } from "../../auth/organization-store";
-import { importActor } from "../../memory/classifications/classifications";
+import { importPrincipal } from "../../memory/classifications/classifications";
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import type { Context, Hono } from "hono";
@@ -85,7 +85,8 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 		)
 			return c.json({ error: "invalid classificationId" }, 400);
 		const classificationId = classificationValue ?? undefined;
-		const actor = importActor(c.get("principal"));
+		const caller = c.get("principal");
+		const principal = importPrincipal(caller);
 		const duplicateModeValue = form.get("duplicateMode");
 		const duplicateMode =
 			duplicateModeValue === "replace" || duplicateModeValue === "reimport" ? duplicateModeValue : "skip";
@@ -141,10 +142,10 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 			try {
 				const result = await importDocument({
 					classificationId,
-					actor,
+					principal,
 					admitOriginal: async () => {
 						const scopedKey =
-							actor && !actor.local
+							caller && !(caller.kind === "local" && !caller.osIdentity)
 								? createHash("sha256")
 										.update(
 											JSON.stringify([

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { Principal } from "../../auth/principal";
+import { dreamingCompartments, type ReaderInput, type ScopeSource } from "@signet/core-binding";
+import { isolationPrincipal, type Principal } from "../../auth/principal";
 export const readVisibilitySchema = z.object({
 	organizationMode: z.boolean().optional(),
 	compartments: z.union([z.literal("all"), z.array(z.number().int().positive())]),
@@ -26,20 +27,46 @@ export function audienceSubjectFromPrincipal(
 export { inFlightClassificationSql, localAllReadScope, readScopeSql, requireReadScope } from "@signet/core";
 export type { AgentReach, ReadScope } from "@signet/core";
 import type { AgentReach, ReadScope } from "@signet/core";
-export async function readableCompartments(subject: AudienceSubject): Promise<"all" | readonly number[]> {
-	if (subject.local) return "all";
-	const { classificationRequest } = await import("../../memory/classifications/classifications");
-	return classificationRequest<readonly number[]>({ op: "readable", subject });
+
+function localReader(principal: Principal): boolean {
+	return principal.kind === "local" && !principal.osIdentity;
+}
+export async function readableCompartments(principal: Principal): Promise<"all" | readonly number[]> {
+	if (localReader(principal)) return "all";
+	const { classificationCall, classificationRead } = await import("../../memory/classifications/classifications");
+	const response = await classificationCall(classificationRead(isolationPrincipal(principal), { op: "readable" }));
+	if (response.op !== "readable") throw new Error("classification_response_mismatch");
+	return response.result;
 }
 export async function resolveReadScope(
 	input: { readonly reach: AgentReach; readonly projects: readonly string[] | null },
-	subject: AudienceSubject,
-	resolveVisibility: (subject: AudienceSubject) => Promise<ReadVisibility> = async (subject) => {
-		if (subject.local) return { compartments: "all" };
-		const { classificationRequest } = await import("../../memory/classifications/classifications");
-		return readVisibilitySchema.parse(await classificationRequest({ op: "visibility", subject }));
-	},
+	principal: Principal,
 ): Promise<ReadScope> {
-	if (!subject.local && !subject.userId && !subject.hostOperator) throw new Error("unauthorized");
-	return { reach: input.reach, projects: input.projects, ...(await resolveVisibility(subject)) };
+	if (!localReader(principal) && !principal.userId && !principal.osIdentity) throw new Error("unauthorized");
+	const reader: ReaderInput = {
+		principal: isolationPrincipal(principal),
+		requestedReach: input.reach,
+		projects: input.projects === null ? null : [...input.projects],
+	};
+	const scope = { reach: input.reach, projects: input.projects, source: { reader } };
+	if (localReader(principal)) return { ...scope, compartments: "all" };
+	const { classificationCall } = await import("../../memory/classifications/classifications");
+	const response = await classificationCall({
+		op: "classification.read",
+		payload: { reader, read: { op: "visibility" } },
+	});
+	if (response.op !== "visibility") throw new Error("classification_response_mismatch");
+	return { ...scope, ...readVisibilitySchema.parse(response.result) };
+}
+export function dreamingReadScope(db: object, agentId: string, compartmentId: number | null): ReadScope {
+	return {
+		reach: { kind: "own", agentId },
+		compartments: dreamingCompartments(db, agentId, compartmentId),
+		projects: null,
+		source: { dreaming: { agentId, compartmentId } },
+	};
+}
+export function scopeSource(scope: ReadScope): ScopeSource {
+	if (!scope.source) throw new Error("principal_required");
+	return scope.source;
 }

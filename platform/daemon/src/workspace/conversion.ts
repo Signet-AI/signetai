@@ -392,7 +392,8 @@ async function runLabeling(jobId: string, classificationId: string): Promise<voi
 	labelingRuns.add(classificationId);
 	try {
 		const ran = await attemptAsync(async () => {
-			for (const labelJob of await labelingJobIds(classificationId, false)) await executeClassificationJob(labelJob);
+			for (const labelJob of await labelingJobIds(classificationId, false))
+				await executeClassificationJob(labelJob, null);
 			return true;
 		});
 		if (!ran) logger.warn("auth", "Conversion labeling paused; signet org convert retries it", { jobId });
@@ -685,7 +686,7 @@ async function runRevert(agentsDir: string, jobId: string, remote: RemoteAccessC
 	if (!classification) throw new IdentityError(409, "conversion_phase");
 	const switched = await revertAuthoritySwitched(jobId);
 	if (!switched) {
-		for (const unlabel of await labelingJobIds(classification, true)) await executeClassificationJob(unlabel);
+		for (const unlabel of await labelingJobIds(classification, true)) await executeClassificationJob(unlabel, null);
 		const remaining = await unlabelingState(classification);
 		if (remaining.pending > 0 || remaining.failed > 0) {
 			await recordConversionError(jobId, "unlabeling_incomplete");

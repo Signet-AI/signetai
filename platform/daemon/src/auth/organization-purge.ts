@@ -1,9 +1,4 @@
-import {
-	audienceSubjectFromPrincipal,
-	readScopeSql,
-	resolveReadScope,
-	type ReadScope,
-} from "../recall/scope/read-scope";
+import { readScopeSql, resolveReadScope, type ReadScope } from "../recall/scope/read-scope";
 import { prepareTypedStatement, type WriteDb } from "../db/owner/accessor";
 import { dbOwnerOrganizationPurge, dbOwnerTranscriptOperation, getDbOwner } from "../db/owner/runtime";
 import type { TranscriptDeleteResult } from "../transcripts/store/lifecycle";
@@ -427,7 +422,7 @@ export async function runOffboardPurge(
 	const author = { userId: p.userId, credential: `${p.credential.kind}:${p.credential.id}` };
 	const scope = await resolveReadScope(
 		{ reach: p.boundAgentId ? { kind: "own", agentId: p.boundAgentId } : { kind: "all" }, projects: p.allowedProjects },
-		audienceSubjectFromPrincipal(p),
+		p,
 	);
 	const removed: Record<string, number> = {
 		memories: 0,

@@ -2,7 +2,7 @@
 
 Owner: `platform/core/src/compartment-shards.ts`; schema installation:
 `platform/core/crates/signet-core/src/migrations/v177_classifications.rs`; atomic transitions:
-`platform/daemon/src/memory/classifications/owner.ts`; vector rebuilds:
+`platform/core/crates/signet-core/src/isolation_classifications.rs`; vector rebuilds:
 `platform/daemon/src/embeddings/vectors/projection-owner.ts`.
 
 A SQL visibility condition on a shared FTS index does not isolate BM25 scores:

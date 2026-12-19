@@ -14,7 +14,7 @@ import {
 	resolveReadAgent,
 	reconcileAgentSources,
 } from "../../auth/agent-access";
-import { audienceSubjectFromPrincipal, resolveReadScope } from "../../recall/scope/read-scope";
+import { resolveReadScope } from "../../recall/scope/read-scope";
 import { loadMemoryConfigFromText, type EmbeddingConfig } from "../../config/memory-config";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import type { UnembeddedRow } from "../../embeddings/index/coverage";
@@ -138,7 +138,7 @@ async function startAdmittedOperatorJob(p: Principal, raw: unknown, headerAgent?
 	if (!agent || !canActAs(p, agent, settings.organizationAgentId)) throw new IdentityError(403, "agent_not_permitted");
 	const scope = await resolveReadScope(
 		{ reach: { kind: "own", agentId: selected.value }, projects: p.allowedProjects },
-		audienceSubjectFromPrincipal(p),
+		p,
 	);
 	const { file: configPath, text } = await readRuntimeConfigFile(resolveSqliteAgentsDir());
 	const cfg = loadMemoryConfigFromText(resolveSqliteAgentsDir(), text, configPath);

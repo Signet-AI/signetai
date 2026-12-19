@@ -1,3 +1,4 @@
+import { executeClassification } from "../../memory/classifications/test-support/native-classification.test";
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { isolationCall, type CoreHandle } from "@signet/core-binding";
@@ -9,7 +10,6 @@ import {
 } from "../../memory/classifications/test-support/classification-fixture.test";
 import { indexProjectMode, type EmbeddingProjectionRequest } from "./projection";
 import { embeddingProfileFingerprint } from "../index/profile";
-import { executeClassification } from "../../memory/classifications/owner";
 import type { ClassificationActor } from "../../memory/classifications/classifications";
 
 function project(core: CoreHandle, request: EmbeddingProjectionRequest) {

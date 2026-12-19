@@ -1,22 +1,12 @@
+import { dreamingPassPartition, type DreamingPartition } from "@signet/core-binding";
+import { dreamingReadScope } from "../../recall/scope/read-scope";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import {
-	localAllReadScope,
-	requireReadScope,
-	attempt,
-	type ReadScope,
-	readScopeSql,
-	redactCredentials,
-} from "@signet/core";
+import { requireReadScope, attempt, type ReadScope, readScopeSql, redactCredentials } from "@signet/core";
 import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
 import { MEMORY_HEAD_MAX_TOKENS, type MemoryHeadCommitInput, type MemoryHeadRequest } from "./head";
 import { readEpisodicSource, sourceIdCandidates, type EpisodicSourceRecord } from "../evidence/episodic-sources";
-import {
-	dreamingPassPartitionInDb,
-	dreamingReadScopeInDb,
-	type DreamingPartition,
-} from "../../memory/classifications/owner";
 
 import { renderDreamingEvidence } from "../evidence/evidence";
 import { countTokens } from "../../recall/text/tokenizer";
@@ -59,7 +49,7 @@ function currentSource(
 	from: string,
 	callerScope?: ReadScope,
 ): EpisodicSourceRecord | null {
-	const scope = callerScope ?? dreamingReadScopeInDb(db, partition.agentId, partition.compartmentId);
+	const scope = callerScope ?? dreamingReadScope(db, partition.agentId, partition.compartmentId);
 	const source = readEpisodicSource(db, { agentId: partition.agentId, from, readScope: scope });
 	if (source?.completed !== true) return null;
 	if (
@@ -104,7 +94,7 @@ type ReadableHeadEntry = {
 };
 
 function readableHeadEntries(db: WriteDb, partition: DreamingPartition): readonly ReadableHeadEntry[] {
-	const clause = readScopeSql("e", dreamingReadScopeInDb(db, partition.agentId, partition.compartmentId), {
+	const clause = readScopeSql("e", dreamingReadScope(db, partition.agentId, partition.compartmentId), {
 		visibility: null,
 	});
 	return prepareTypedStatement<ReadableHeadEntry>(
@@ -272,7 +262,7 @@ function authoredHeadReadable(db: WriteDb, agentId: string, scope: ReadScope): b
 
 export function withContentPassWrites<T>(db: WriteDb, passId: string | undefined, write: () => T): T {
 	if (passId === undefined) return write();
-	const partition = dreamingPassPartitionInDb(db, passId);
+	const partition = dreamingPassPartition(db, passId);
 	const pass = prepareTypedStatement<{ mode: string; head_base_revision: number | null }>(
 		db,
 		"SELECT mode, head_base_revision FROM dreaming_passes WHERE id=?",
@@ -287,7 +277,7 @@ export function withContentPassWrites<T>(db: WriteDb, passId: string | undefined
 
 export function commitCuratedMemoryHeadInDb(db: WriteDb, input: MemoryHeadCommitInput): Record<string, unknown> {
 	const agentId = requireMemoryHeadAgentId(input.agentId);
-	const partition = dreamingPassPartitionInDb(db, input.passId, agentId);
+	const partition = dreamingPassPartition(db, input.passId, agentId);
 	const pass = prepareTypedStatement<{ mode: string; head_base_revision: number | null }>(
 		db,
 		"SELECT mode, head_base_revision FROM dreaming_passes WHERE id=?",
@@ -376,7 +366,7 @@ export function executeMemoryHead(
 	const passId =
 		request.action === "commit" ? request.input.passId : request.action === "read" ? request.passId : undefined;
 	const partition =
-		passId === undefined ? { agentId, compartmentId: null } : dreamingPassPartitionInDb(db, passId, agentId);
+		passId === undefined ? { agentId, compartmentId: null } : dreamingPassPartition(db, passId, agentId);
 	if (request.action === "commit") {
 		const result = commitCuratedMemoryHeadInDb(db, request.input);
 		if (result.ok === true && result.code === "COMMITTED" && partition.compartmentId === null) {

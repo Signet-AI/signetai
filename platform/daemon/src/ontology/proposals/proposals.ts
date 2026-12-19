@@ -1,3 +1,18 @@
+import {
+	assertDreamingAgent,
+	assertDreamingMutationLabel,
+	dreamingEvidenceRecord,
+	dreamingPassPartition,
+	evidenceCitation,
+	ontologyTargetLabels,
+	recordSemanticCitations,
+	semanticWritePartition,
+	type DreamingMutationTable,
+	type DreamingPartition,
+	type SemanticCitationKind,
+	type SemanticEvidenceCitation,
+} from "@signet/core-binding";
+import { dreamingReadScope, scopeSource } from "../../recall/scope/read-scope";
 import { knowledgeReadDb } from "../graph/hygiene";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import {
@@ -21,21 +36,6 @@ import {
 	linkDerivedMemorySourcesInTx,
 	markDerivedMemoriesStaleForSourceInTx,
 } from "../../memory/derived-memory-provenance";
-import {
-	assertDreamingAgentInDb,
-	semanticWritePartitionInDb,
-	ontologyTargetLabelsInDb,
-	type SemanticCitationKind,
-	type SemanticEvidenceCitation,
-	recordSemanticCitationsInTx,
-	dreamingEvidenceRecordInDb,
-	evidenceCitationInDb,
-	assertDreamingMutationLabelInDb,
-	dreamingPassPartitionInDb,
-	dreamingReadScopeInDb,
-	type DreamingPartition,
-	type DreamingMutationTable,
-} from "../../memory/classifications/owner";
 import { renderDreamingEvidence } from "../../dreaming/evidence/evidence";
 import { classifyEntityQuality } from "../graph/entity-quality";
 import { readEpisodicSource, resolveStrictEpisodicSourceRef } from "../../dreaming/evidence/episodic-sources";
@@ -685,7 +685,7 @@ function requireStrictEpisodicSourceRefInTx(
 	const resolved = resolveStrictEpisodicSourceRef(db, {
 		agentId,
 		sourceRef,
-		readScope: readScope ?? (partition ? dreamingReadScopeInDb(db, agentId, partition.compartmentId) : undefined),
+		readScope: readScope ?? (partition ? dreamingReadScope(db, agentId, partition.compartmentId) : undefined),
 	});
 	if (resolved.status === "resolved") return resolved.source;
 	if (resolved.status === "invalid") {
@@ -736,12 +736,12 @@ function insertProposalInTx(db: WriteDb, input: CreateOntologyProposalInput, ts:
 	const partition =
 		input.passId !== undefined || input.readScope === undefined
 			? ontologyPartitionInDb(db, agentId, input.passId)
-			: semanticWritePartitionInDb(
+			: semanticWritePartition(
 					db,
 					agentId,
-					input.readScope,
+					scopeSource(input.readScope),
 					sourceCitations,
-					ontologyTargetLabelsInDb(db, agentId, input.readScope, input.payload),
+					ontologyTargetLabels(db, agentId, scopeSource(input.readScope), input.payload),
 				);
 	const targets = assertOntologyOperationPartitionInTx(db, {
 		...input,
@@ -752,7 +752,7 @@ function insertProposalInTx(db: WriteDb, input: CreateOntologyProposalInput, ts:
 		...proposalCitationsInDb(db, agentId, evidence, partition),
 		...proposalTargetCitationsInDb(db, targets, partition),
 	];
-	const authors = citations.map((citation) => evidenceCitationInDb(db, partition, citation).authorUserId);
+	const authors = citations.map((citation) => evidenceCitation(db, partition, citation).authorUserId);
 	const authorUserId =
 		authors.length > 0 && authors.every((author) => author !== null && author === authors[0]) ? authors[0] : null;
 	db.prepare(
@@ -781,7 +781,7 @@ function insertProposalInTx(db: WriteDb, input: CreateOntologyProposalInput, ts:
 		partition.compartmentId,
 		input.passId ?? null,
 	);
-	recordSemanticCitationsInTx(db, { kind: "proposal", id, partition, evidence: citations });
+	recordSemanticCitations(db, { kind: "proposal", id, partition, evidence: citations });
 	auditAuthoredWriteInTx(db, input.author, "ontology.proposed", "proposal", id, agentId);
 	return readBackInTx(db, id, agentId);
 }
@@ -875,7 +875,7 @@ function resolveOntologyRow(
 	includeArchived = false,
 ): OntologyResolvedRow | undefined {
 	const partition = ontologyPartitionInDb(db, agentId, passId);
-	const scope = readScopeSql("item", dreamingReadScopeInDb(db, agentId, partition.compartmentId), { visibility: null });
+	const scope = readScopeSql("item", dreamingReadScope(db, agentId, partition.compartmentId), { visibility: null });
 	const key = canonical(selector);
 	const rows = prepareTypedStatement<OntologyResolvedRow>(
 		db,
@@ -1187,7 +1187,7 @@ function materializeAttributeMemoryInTx(
 	}
 	labelProposalRowInTx(db, "entity_attributes", "attribute", input.attributeId, input.proposal);
 	labelProposalRowInTx(db, "memories", "memory", input.attributeId, input.proposal);
-	recordSemanticCitationsInTx(db, {
+	recordSemanticCitations(db, {
 		kind: "memory",
 		id: input.attributeId,
 		partition: ontologyPartitionInDb(db, input.agentId, input.proposal.dreaming_pass_id ?? input.proposal),
@@ -1240,7 +1240,7 @@ function materializeAttributeMemoryInTx(
 		"SELECT id FROM temporal_edges WHERE subject_type = 'memory' AND subject_id = ? AND agent_id = ?",
 	).all(input.attributeId, input.agentId)) {
 		labelProposalRowInTx(db, "temporal_edges", "temporal_edge", edge.id, input.proposal);
-		recordSemanticCitationsInTx(db, {
+		recordSemanticCitations(db, {
 			kind: "temporal_edge",
 			id: edge.id,
 			partition: ontologyPartitionInDb(db, input.agentId, input.proposal.dreaming_pass_id ?? input.proposal),
@@ -1941,7 +1941,7 @@ function enforceAspectCapForNewAspect(
 	if (writeCaps === undefined) return;
 	const scope = readScopeSql(
 		"",
-		dreamingReadScopeInDb(
+		dreamingReadScope(
 			db,
 			agentId,
 			ontologyPartitionInDb(db, agentId, proposal.dreaming_pass_id ?? proposal).compartmentId,
@@ -2225,8 +2225,8 @@ function mergeSemanticEvidenceInTx(
 		proposal.agent_id,
 		proposal.dreaming_pass_id ?? proposal,
 	);
-	assertDreamingMutationLabelInDb(db, table, sourceId, partition);
-	assertDreamingMutationLabelInDb(db, table, targetId, partition);
+	assertDreamingMutationLabel(db, table, sourceId, partition);
+	assertDreamingMutationLabel(db, table, targetId, partition);
 	const citations = prepareTypedStatement<{
 		evidence_kind: "memory" | "transcript" | "artifact" | "summary" | "attribute";
 		evidence_id: string;
@@ -2236,7 +2236,7 @@ function mergeSemanticEvidenceInTx(
 	)
 		.all(kind, sourceId, proposal.agent_id)
 		.map((row) => ({ kind: row.evidence_kind, id: row.evidence_id }));
-	recordSemanticCitationsInTx(db, { kind, id: targetId, partition, evidence: citations });
+	recordSemanticCitations(db, { kind, id: targetId, partition, evidence: citations });
 	const evidence = prepareTypedStatement<{ proposal_evidence: string }>(
 		db,
 		`SELECT proposal_evidence FROM ${table} WHERE id IN (?, ?) AND agent_id = ?`,
@@ -2307,7 +2307,7 @@ function mergeEntityEdges(
 	proposal: ProposalRow,
 ): number {
 	const partition = ontologyPartitionInDb(db, agentId, proposal.dreaming_pass_id ?? proposal);
-	const scope = dreamingReadScopeInDb(db, agentId, partition.compartmentId);
+	const scope = dreamingReadScope(db, agentId, partition.compartmentId);
 	for (const [table, where, args] of [
 		["relations", "child.source_entity_id = ? OR child.target_entity_id = ?", [sourceId, sourceId]],
 		["memory_entity_mentions", "child.entity_id = ?", [sourceId]],
@@ -2953,8 +2953,8 @@ function applyArchiveEntityAlias(
 }
 
 function ontologyPartitionInDb(db: ReadDb, agentId: string, passId?: OntologyPartitionRef): DreamingPartition {
-	if (typeof passId === "string") return dreamingPassPartitionInDb(db, passId, agentId);
-	assertDreamingAgentInDb(db, agentId);
+	if (typeof passId === "string") return dreamingPassPartition(db, passId, agentId);
+	assertDreamingAgent(db, agentId);
 	if (passId !== undefined) return { agentId, compartmentId: passId.compartment_id };
 	return { agentId, compartmentId: null };
 }
@@ -2978,7 +2978,7 @@ export function proposalCitationsInDb(
 				db,
 				agentId,
 				value,
-				readScope ?? (partition ? dreamingReadScopeInDb(db, agentId, partition.compartmentId) : undefined),
+				readScope ?? (partition ? dreamingReadScope(db, agentId, partition.compartmentId) : undefined),
 			)
 		)
 			continue;
@@ -3039,7 +3039,7 @@ export function proposalTargetCitationsInDb(
 				"SELECT evidence_kind, evidence_id FROM evidence_citations WHERE derived_kind = ? AND derived_id = ? AND agent_id = ?",
 			).all(kind, target.id, partition.agentId)) {
 				const citation = { kind: row.evidence_kind, id: row.evidence_id };
-				if (!dreamingEvidenceRecordInDb(db, partition.agentId, citation)) {
+				if (!dreamingEvidenceRecord(db, partition.agentId, citation)) {
 					const table = {
 						memory: "memories",
 						transcript: "session_transcripts",
@@ -3089,7 +3089,7 @@ function labelProposalRowInTx(
 		partition.agentId,
 	);
 
-	recordSemanticCitationsInTx(db, {
+	recordSemanticCitations(db, {
 		kind,
 		id,
 		partition,
@@ -3116,18 +3116,18 @@ export function assertOntologyOperationPartitionInTx(
 ): readonly OntologyMutationTarget[] {
 	const inherited =
 		input.passId === undefined && input.readScope !== undefined
-			? semanticWritePartitionInDb(
+			? semanticWritePartition(
 					db,
 					input.agentId,
-					input.readScope,
+					scopeSource(input.readScope),
 					proposalCitationsInDb(db, input.agentId, input.evidence ?? [], undefined, input.readScope),
-					ontologyTargetLabelsInDb(db, input.agentId, input.readScope, input.payload),
+					ontologyTargetLabels(db, input.agentId, scopeSource(input.readScope), input.payload),
 				).compartmentId
 			: null;
 	const passRef = input.passId ?? { compartment_id: input.compartmentId ?? inherited };
 	const partition: DreamingPartition = ontologyPartitionInDb(db, input.agentId, passRef);
 	for (const evidence of proposalCitationsInDb(db, input.agentId, input.evidence ?? [], partition)) {
-		const author = evidenceCitationInDb(db, partition, evidence).authorUserId;
+		const author = evidenceCitation(db, partition, evidence).authorUserId;
 		if (
 			author !== null &&
 			prepareTypedStatement<{ id: string }>(db, "SELECT id FROM users WHERE id = ?").get(author) &&
@@ -3140,7 +3140,7 @@ export function assertOntologyOperationPartitionInTx(
 	}
 	const targets = new Map<string, OntologyMutationTarget>();
 	const add = (table: DreamingMutationTable, id: string): void => {
-		assertDreamingMutationLabelInDb(db, table, id, partition);
+		assertDreamingMutationLabel(db, table, id, partition);
 		targets.set(`${table}:${id}`, { table, id });
 	};
 	const select = (table: DreamingMutationTable, where: string, args: readonly unknown[]): string[] => {
@@ -3364,7 +3364,7 @@ export function assertOntologyOperationPartitionInTx(
 				affected("ontology_contradictions", "entity_id = ? AND status = 'active'", [target.id]);
 	const resolvedTargets = [...targets.values()];
 	for (const evidence of proposalTargetCitationsInDb(db, resolvedTargets, partition))
-		evidenceCitationInDb(db, partition, evidence);
+		evidenceCitation(db, partition, evidence);
 	return resolvedTargets;
 }
 
@@ -3380,7 +3380,7 @@ function applyOperation(
 		proposal.agent_id,
 		proposal.dreaming_pass_id ?? proposal,
 	);
-	assertDreamingMutationLabelInDb(db, "ontology_proposals", proposal.id, partition);
+	assertDreamingMutationLabel(db, "ontology_proposals", proposal.id, partition);
 	const targets = [
 		...assertOntologyOperationPartitionInTx(db, {
 			agentId: proposal.agent_id,
@@ -3425,7 +3425,7 @@ function applyOperation(
 			db,
 			"SELECT id FROM ontology_contradictions WHERE agent_id = ? AND (left_attribute_id = ? OR right_attribute_id = ?)",
 		).all(proposal.agent_id, target.id, target.id)) {
-			assertDreamingMutationLabelInDb(db, "ontology_contradictions", row.id, partition);
+			assertDreamingMutationLabel(db, "ontology_contradictions", row.id, partition);
 			contradictions.add(row.id);
 		}
 	}
@@ -3514,7 +3514,7 @@ async function markFailed(
 	await runWriteTxAsync(accessor, (db) => {
 		const proposal = getProposalInTx(db, id, agentId);
 		if (proposal === null) throw new OntologyProposalError("Proposal not found", 404);
-		assertDreamingMutationLabelInDb(
+		assertDreamingMutationLabel(
 			db,
 			"ontology_proposals",
 			id,
@@ -3538,7 +3538,7 @@ async function markRejected(
 	await runWriteTxAsync(accessor, (db) => {
 		const proposal = getProposalInTx(db, id, agentId);
 		if (proposal === null) throw new OntologyProposalError("Proposal not found", 404);
-		assertDreamingMutationLabelInDb(
+		assertDreamingMutationLabel(
 			db,
 			"ontology_proposals",
 			id,
@@ -3832,7 +3832,7 @@ function getEntityRefById(
 	passId?: OntologyPartitionRef,
 ): DuplicateEntityRef | null {
 	const partition = ontologyPartitionInDb(db, agentId, passId);
-	const scope = readScopeSql("", dreamingReadScopeInDb(db, agentId, partition.compartmentId), { visibility: null });
+	const scope = readScopeSql("", dreamingReadScope(db, agentId, partition.compartmentId), { visibility: null });
 	const row = prepareTypedStatement<DuplicateEntityRow>(
 		db,
 		`SELECT id, name, canonical_name, entity_type, COALESCE(mentions, 0) AS mentions, COALESCE(pinned, 0) AS pinned, updated_at FROM entities WHERE agent_id = ? AND id = ? AND COALESCE(status, 'active') = 'active' ${scope.sql} LIMIT 1`,
@@ -3952,7 +3952,7 @@ function entityMergeImpact(
 		return { sourceMentions: 0, memoryMentions: 0, aspects: 0, attributes: 0, dependencies: 0, relations: 0 };
 	const placeholders = ids.map(() => "?").join(", ");
 	const partition = ontologyPartitionInDb(db, agentId, passId);
-	const scope = dreamingReadScopeInDb(db, agentId, partition.compartmentId);
+	const scope = dreamingReadScope(db, agentId, partition.compartmentId);
 	const aspectScope = readScopeSql("asp", scope, { visibility: null });
 	const attributeScope = readScopeSql("attr", scope, { visibility: null });
 	const dependencyScope = readScopeSql("dep", scope, { visibility: null });
@@ -4302,7 +4302,7 @@ export async function applyOntologyProposal(
 
 			if (params.passId !== undefined) {
 				const partition: DreamingPartition = ontologyPartitionInDb(db, params.agentId, params.passId);
-				assertDreamingMutationLabelInDb(db, "ontology_proposals", proposal.id, partition);
+				assertDreamingMutationLabel(db, "ontology_proposals", proposal.id, partition);
 				proposal = { ...proposal, dreaming_pass_id: params.passId };
 			}
 			const result = applyOperation(db, proposal, params.actor, params.author, params.writeCaps);
@@ -4537,7 +4537,7 @@ export async function rejectOntologyProposal(
 			params.agentId,
 			params.passId ?? proposal.dreaming_pass_id ?? proposal,
 		);
-		assertDreamingMutationLabelInDb(db, "ontology_proposals", proposal.id, partition);
+		assertDreamingMutationLabel(db, "ontology_proposals", proposal.id, partition);
 		const ts = now();
 		db.prepare(
 			`UPDATE ontology_proposals

@@ -236,10 +236,21 @@ describe("classification transitions", () => {
 	test("A: a principal cannot classify another agent's rows and leaves no job behind", () => {
 		const { handle, db } = workspace();
 		const id = create(handle);
-		expect(code(() => enqueue(handle, bob, id, memory("m-a", "agent-a")))).toBe("permission");
+		expect(code(() => enqueue(handle, bob, id, memory("m-a", "agent-a")))).toBe("agent_not_permitted");
 		const bound = user("alice", "s-alice", { boundAgentId: "agent-a" });
 		expect(code(() => enqueue(handle, bound, id, memory("m-b", "agent-b")))).toBe("agent_binding_conflict");
 		expect(count(db, "SELECT count(*) n FROM org_jobs WHERE kind LIKE 'classify%'")).toBe(0);
+	});
+
+	test("a compliance officer may classify and rebuild another user's personal agent", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		const jobId = enqueue(handle, carol, id, memory("m-a", "agent-a"));
+		expect(drive(handle, jobId, "agent-a")).toBe("complete");
+		expect(labels(db, "memories", "m-a")).toEqual([id]);
+		const rebuilt = mutate(handle, { op: "rebuild", principal: carol, agentId: "agent-b", cursor: null });
+		expect(rebuilt.op).toBe("rebuild");
+		expect(code(() => enqueue(handle, bob, id, memory("m-a", "agent-a")))).toBe("agent_not_permitted");
 	});
 
 	test("C: hidden definitions and unreadable targets look the same to apply, preview and items", () => {
@@ -470,7 +481,7 @@ describe("classification transitions", () => {
 					cause: "test",
 				}),
 			),
-		).toBe("permission");
+		).toBe("agent_not_permitted");
 		const unclassify = enqueue(handle, carol, id, memory("m-a2", "agent-a"), true);
 		drive(handle, unclassify, "agent-a");
 		const result = isolationCall(handle, "classification.reconcileSupersede", {
@@ -500,6 +511,8 @@ describe("classification transitions", () => {
 		}
 		expect(count(db, "SELECT count(*) n FROM memories WHERE id='m-a'")).toBe(0);
 		const recovered = mutate(handle, { op: "recover", principal: carol, cursor: null });
-		expect(recovered.op === "recover" && recovered.result.jobs).toEqual(["job_supersede_audience_repair"]);
+		expect(recovered.op === "recover" && recovered.result.jobs).toEqual([
+			{ jobId: "job_supersede_audience_repair", agentId: null },
+		]);
 	});
 });

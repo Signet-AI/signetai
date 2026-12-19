@@ -1,6 +1,7 @@
 import { resolveImportSourceIdentity } from "./source-identity";
 import { randomUUID } from "node:crypto";
-import { importClassificationRequest, type ClassificationActor } from "../../memory/classifications/classifications";
+import type { IsolationPrincipal } from "@signet/core-binding";
+import { importClassification } from "../../memory/classifications/classifications";
 import { addImportedSource, markSourceIndexed, removeSourceIfGeneration } from "@signet/core";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
@@ -47,7 +48,7 @@ export interface DocumentImportInput {
 	readonly agentId?: string;
 	readonly workspaceRoot?: string;
 	readonly classificationId?: string;
-	readonly actor?: ClassificationActor;
+	readonly principal: IsolationPrincipal;
 	readonly admitOriginal?: () => Promise<void>;
 }
 
@@ -105,17 +106,14 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 	const duplicateSource = identity.duplicate;
 	const replacedSource = duplicateMode === "replace" ? duplicateSource : undefined;
 	const sourceId = identity.sourceId;
-	await importClassificationRequest({
+	await importClassification({
 		op: "import-document",
-		input: {
-			author: input.author,
-			jobId: randomUUID(),
-			agentId,
-			sourceId,
-			duplicateSourceId: duplicateSource?.id,
-			classificationId: input.classificationId,
-			actor: input.actor,
-		},
+		principal: input.principal,
+		jobId: randomUUID(),
+		agentId,
+		sourceId,
+		duplicateSourceId: duplicateSource?.id ?? null,
+		classificationId: input.classificationId ?? null,
 	});
 	await input.admitOriginal?.();
 	const added = addImportedSource(
@@ -138,16 +136,14 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 	if (added.ok === false)
 		return { status: { fileName: input.fileName, status: "failed", error: added.error }, persistedBytes };
 	if (added.source.id !== sourceId)
-		await importClassificationRequest({
+		await importClassification({
 			op: "import-document",
-			input: {
-				author: input.author,
-				jobId: randomUUID(),
-				agentId,
-				sourceId: added.source.id,
-				classificationId: input.classificationId,
-				actor: input.actor,
-			},
+			principal: input.principal,
+			jobId: randomUUID(),
+			agentId,
+			sourceId: added.source.id,
+			duplicateSourceId: null,
+			classificationId: input.classificationId ?? null,
 		});
 	const existingOutcome =
 		added.duplicate && duplicateMode === "skip" && added.source.lastIndexedAt !== undefined

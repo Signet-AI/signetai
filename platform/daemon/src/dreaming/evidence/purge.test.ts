@@ -121,7 +121,9 @@ test("message sender agent and session classification guard is enforced", () => 
 });
 
 test("purge recompute relabels surviving derivatives", async () => {
-	const { executeClassification } = await import("../../memory/classifications/owner");
+	const { executeClassification } = await import(
+		"../../memory/classifications/test-support/native-classification.test"
+	);
 	const { compartmentFor } = await import("@signet/core");
 	const db = currentClassificationFixture();
 	db.exec("INSERT INTO classifications(id,name) VALUES('cls_secret','Secret')");

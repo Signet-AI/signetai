@@ -1,3 +1,4 @@
+import { executeClassification } from "./test-support/native-classification.test";
 import { fixtureVectorStep } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { expect, test, spyOn } from "bun:test";
 import { syncEmbeddingCompartment } from "@signet/core";
@@ -8,19 +9,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient } from "../../db/owner/client";
 import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
-import { executeClassificationJob, type ClassificationRequest } from "./classifications";
+import { classificationCall, executeClassificationJob, type ClassificationCall } from "./classifications";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
-import { executeClassification } from "./owner";
 import { readScopeSql } from "../../recall/scope/read-scope";
 
-test("classification yields after its time budget before starting another closure", () => {
+test("a classification turn stops at its row limit after the first row and the job advances", () => {
 	const db = currentClassificationFixture();
 	try {
 		db.exec(
-			"INSERT INTO classifications(id,name) VALUES('cls_hr','HR'); INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('second','secret','default','now','now')",
-		);
-		db.exec(
-			"CREATE TRIGGER slow_move AFTER UPDATE OF compartment_id ON memories BEGIN SELECT sum(x) FROM (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<600000) SELECT x FROM n); END",
+			"INSERT INTO classifications(id,name) VALUES('cls_hr','HR'); WITH RECURSIVE n(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<600) INSERT INTO memories(id,content,agent_id,created_at,updated_at) SELECT 'row-'||printf('%04d',x),'secret','default','now','now' FROM n",
 		);
 		const value = executeClassification(db, {
 			op: "enqueue",
@@ -31,15 +28,21 @@ test("classification yields after its time budget before starting another closur
 		});
 		if (typeof value !== "object" || value === null || !("jobId" in value) || typeof value.jobId !== "string")
 			throw new Error("missing job");
+		const labelled = () =>
+			db.prepare("SELECT count(*) n FROM memories WHERE compartment_id IS NOT NULL").get<{ n: number }>()?.n ?? 0;
 		executeClassification(db, { op: "execute", jobId: value.jobId });
-		expect(db.prepare("SELECT count(*) n FROM memories WHERE compartment_id IS NOT NULL").get()).toEqual({ n: 1 });
+		const first = labelled();
+		expect(first).toBeGreaterThanOrEqual(1);
+		expect(first).toBeLessThan(601);
 		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(value.jobId)).toEqual({ status: "running" });
+		executeClassification(db, { op: "execute", jobId: value.jobId });
+		expect(labelled()).toBeGreaterThan(first);
 	} finally {
 		db.close();
 	}
 });
 
-test("one classification preparation turn shares a single elapsed budget across pages", () => {
+test("one classification preparation turn prepares a bounded page of its fence and the job advances", () => {
 	const db = currentClassificationFixture();
 	const extension = findSqliteVecExtension();
 	if (!extension) throw new Error("sqlite-vec required");
@@ -47,7 +50,7 @@ test("one classification preparation turn shares a single elapsed budget across 
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
 	fixtureVectorStep(db, "vec_embeddings", "embeddings");
-	for (let i = 0; i < 12; i++) {
+	for (let i = 0; i < 150; i++) {
 		const id = `prepare-${i}`;
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,source_id,source_type,agent_id,vector,dimensions,chunk_text,created_at) VALUES(?,?,'m','memory','default',?,3,'','now')",
@@ -65,38 +68,29 @@ test("one classification preparation turn shares a single elapsed budget across 
 	});
 	if (typeof value !== "object" || value === null || !("jobId" in value) || typeof value.jobId !== "string")
 		throw new Error("missing job");
-	let clock = 0;
-	const prepare = db.prepare.bind(db);
-	const observed = spyOn(db, "prepare").mockImplementation((sql: string) => {
-		const statement = prepare(sql);
-		if (!sql.startsWith("INSERT INTO vec_embeddings__admission_")) return statement;
-		return new Proxy(statement, {
-			get(target, property) {
-				const value = Reflect.get(target, property);
-				if (property !== "run" || typeof value !== "function") return value;
-				return (...args: unknown[]) => {
-					clock += 25;
-					return Reflect.apply(value, target, args);
-				};
-			},
-		});
-	});
-	const now = spyOn(performance, "now").mockImplementation(() => clock);
+	const building = () =>
+		db
+			.query(
+				"SELECT count(*) n FROM vector_shard_members WHERE generation=(SELECT building_generation FROM vector_shard_repairs WHERE projection='vec_embeddings')",
+			)
+			.get<{ n: number }>()?.n ?? 0;
 	try {
-		executeClassification(db, { op: "execute", jobId: value.jobId });
-		expect(
-			db
-				.query(
-					"SELECT count(*) n FROM vector_shard_members WHERE generation=(SELECT building_generation FROM vector_shard_repairs WHERE projection='vec_embeddings')",
-				)
-				.get(),
-		).toEqual({ n: 1 });
+		let first = 0;
+		for (let turn = 0; turn < 20 && first === 0; turn++) {
+			executeClassification(db, { op: "execute", jobId: value.jobId });
+			first = building();
+		}
+		expect(first).toBeGreaterThanOrEqual(1);
+		expect(first).toBeLessThan(150);
 		expect(
 			db.query("SELECT active_generation FROM vector_shard_repairs WHERE projection='vec_embeddings'").get(),
 		).toEqual({ active_generation: 1 });
+		executeClassification(db, { op: "execute", jobId: value.jobId });
+		const active = db
+			.query("SELECT active_generation FROM vector_shard_repairs WHERE projection='vec_embeddings'")
+			.get<{ active_generation: number }>()?.active_generation;
+		expect(building() > first || active !== 1).toBe(true);
 	} finally {
-		now.mockRestore();
-		observed.mockRestore();
 		db.close();
 	}
 });
@@ -251,22 +245,13 @@ test("a polling reader never observes unlabelled classified content between owne
 	const reader = new Database(path, { readonly: true });
 	const scope = readScopeSql("m", { reach: { kind: "all" }, compartments: [], projects: null, inFlightUserId: "bob" });
 	const poll = reader.prepare(`SELECT count(*) n FROM memories m WHERE 1=1 ${scope.sql}`);
-	const request = (request: ClassificationRequest) =>
-		owner.submit(
-			{ kind: "classification", request },
-			{
-				operation: `classification.${request.op}`,
-				lane: "maintenance",
-				workloadClass: "maintenance",
-				deadlineMs: 5000,
-			},
-		).result;
+	const request: ClassificationCall = (command) => classificationCall(command, owner);
 	let completed = false;
 	let samples = 0;
 	try {
 		await owner.initialize(directory);
 		await repairVectorAdmissionThroughOwner(owner);
-		const job = executeClassificationJob(value.jobId, request).finally(() => {
+		const job = executeClassificationJob(value.jobId, "default", request).finally(() => {
 			completed = true;
 		});
 		while (!completed) {

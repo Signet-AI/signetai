@@ -1,12 +1,18 @@
-import { withWritePrincipal } from "@signet/core";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
+import { classificationPrincipal } from "./test-support/native-classification.test";
 import { createDbOwnerClient } from "../../db/owner/client";
 import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
-import { executeClassificationJob, type ClassificationRequest, type ClassificationActor } from "./classifications";
+import {
+	classificationCall,
+	classificationRead,
+	executeClassificationJob,
+	mutation,
+	type ClassificationCall,
+} from "./classifications";
 
 test("real DB owner commits classifications and exposes terminal durable job state through IPC", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "signet-classification-owner-"));
@@ -18,66 +24,38 @@ test("real DB owner commits classifications and exposes terminal durable job sta
 	db.prepare(
 		"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,agent_id,chunk_text,created_at) VALUES('v','v',?,3,'memory','m','default','secret','now')",
 	).run(new Uint8Array(12));
+	const principal = classificationPrincipal(db, { userId: "carol", compliance: true });
 	db.prepare("VACUUM INTO ?").run(dbPath);
 	db.close();
 	const owner = createDbOwnerClient({ dbPath });
-	const actor: ClassificationActor = {
-		local: false,
-		userId: "carol",
-		groupIds: [],
-		compliance: true,
-		boundAgentId: null,
-		allowedProjects: null,
-		credential: "session:test",
-	};
-	const request = (request: ClassificationRequest) =>
-		withWritePrincipal(
-			{ userId: "carol" },
-			() =>
-				owner.submit<unknown>(
-					{ kind: "classification", request },
-					{
-						operation: `classification.${request.op}`,
-						lane: "maintenance",
-						workloadClass: "maintenance",
-						deadlineMs: 120000,
-						estimatedWorkUnits: 10000,
-					},
-				).result,
-		);
-	const field = (value: unknown, name: string) => {
-		if (typeof value === "object" && value !== null) {
-			const result: unknown = Reflect.get(value, name);
-			if (typeof result === "string") return result;
-		}
-		throw new Error("invalid owner result");
-	};
+	const call: ClassificationCall = (command) => classificationCall(command, owner);
 	try {
 		await owner.initialize(directory);
 		await repairVectorAdmissionThroughOwner(owner);
-		const id = field(
-			await request({
+		const created = await call(
+			mutation({
 				op: "create",
-				actor,
+				principal,
 				name: "HR",
 				color: null,
 				description: null,
 				audience: [{ kind: "user", id: "alice" }],
 				appliers: [],
 			}),
-			"id",
 		);
-		const jobId = field(
-			await request({
+		if (created.op !== "create") throw new Error("invalid owner result");
+		const queued = await call(
+			mutation({
 				op: "enqueue",
-				actor,
-				id,
+				principal,
+				id: created.result.id,
 				target: { kind: "memory", id: "m", agentId: "default" },
 				remove: false,
 			}),
-			"jobId",
 		);
-		await executeClassificationJob(jobId, request);
+		if (queued.op !== "enqueue") throw new Error("invalid owner result");
+		const jobId = queued.result.jobId;
+		await executeClassificationJob(jobId, "default", call);
 		const state = await owner.submit(
 			{
 				kind: "query",
@@ -91,7 +69,7 @@ test("real DB owner commits classifications and exposes terminal durable job sta
 			{ operation: "classification.verify", lane: "read", deadlineMs: 5000 },
 		).result;
 		expect(state).toMatchObject({ status: "complete", compartment_id: expect.any(Number) });
-		expect(await request({ op: "readable", subject: { local: false, userId: "carol", groupIds: [] } })).toEqual([]);
+		expect((await call(classificationRead(principal, { op: "readable" }))).result).toEqual([]);
 	} finally {
 		await owner.close();
 		rmSync(directory, { recursive: true, force: true });

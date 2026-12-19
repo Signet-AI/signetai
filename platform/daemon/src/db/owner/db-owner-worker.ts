@@ -28,13 +28,11 @@ import {
 	withWritePrincipal,
 	deleteCompartmentVectors,
 	activeVectorProjectionTable,
-	activeVectorSearchTables,
 	resolveSqliteJournalConfig,
 	requireReadScope,
 	readScopeSql,
 	resolveWorkspaceLayout,
 	vectorSearchWithMetadata,
-	bindVectorAdmissionWriters,
 	withFtsAdmissionWrites,
 	FTS_BASES,
 	hasPendingFtsAdmissionRepair,
@@ -1532,16 +1530,6 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "database_probe") {
 			if (job.lane !== "read") throw new Error("Database probes require the read lane");
 			return db.prepare("SELECT 1").get();
-		}
-		if (job.request.kind === "classification") {
-			const { executeClassification } = await import("../../memory/classifications/owner");
-			const request = job.request.request;
-			const result =
-				request.op === "execute" || request.op === "rebuild"
-					? withWritePrincipal(undefined, () => executeClassification(db, request))
-					: executeClassification(db, request);
-			context.committed = true;
-			return result;
 		}
 		if (job.request.kind === "memory_head") {
 			const { executeMemoryHead, requireMemoryHeadAgentId } = await import("../../dreaming/head/owner");

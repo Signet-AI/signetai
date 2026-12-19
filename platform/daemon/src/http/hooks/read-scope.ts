@@ -4,13 +4,7 @@ import { getAgentScope } from "../../agents/identity/agent-id";
 import { principalAccess, resolveReadAgent } from "../../auth/agent-access";
 import { IdentityError } from "../../auth/organization-store";
 import type { Principal } from "../../auth/principal";
-import {
-	type AgentReach,
-	type ReadScope,
-	audienceSubjectFromPrincipal,
-	localAllReadScope,
-	resolveReadScope,
-} from "../../recall/scope/read-scope";
+import { type AgentReach, type ReadScope, localAllReadScope, resolveReadScope } from "../../recall/scope/read-scope";
 
 export function reachForPolicy(
 	agentId: string,
@@ -54,7 +48,7 @@ export async function resolvePrincipalReadScope(c: Context, reach: AgentReach): 
 	const principal = c.get("principal");
 	const projects = principal?.allowedProjects ?? null;
 	if (principal && (principal.kind === "local" || principal.userId))
-		return await resolveReadScope({ reach, projects }, audienceSubjectFromPrincipal(principal));
+		return await resolveReadScope({ reach, projects }, principal);
 	const reader = principal ? `${principal.credential.kind}:${principal.credential.id}` : "anonymous";
 	return { reach, projects, compartments: [], inFlightUserId: `unauthenticated:${reader}` };
 }

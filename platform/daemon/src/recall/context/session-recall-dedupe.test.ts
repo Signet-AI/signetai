@@ -1,3 +1,4 @@
+import { executeClassification } from "../../memory/classifications/test-support/native-classification.test";
 import {
 	fixtureVectorStep,
 	openVectorFixtureConnection,
@@ -11,7 +12,6 @@ import { compartmentFor } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import type { ReadScope } from "../scope/read-scope";
 import type { RecallDedupeItem } from "./session-recall-dedupe";
-import { executeClassification } from "../../memory/classifications/owner";
 import * as dbAccessor from "../../db/owner/accessor";
 
 let dir = "";

@@ -1,8 +1,7 @@
+import { admitImportSource, userVisibility } from "@signet/core-binding";
 import { compartmentForWrite } from "@signet/core-binding";
 import { readScopeSql, readVisibilitySchema } from "../../recall/scope/read-scope";
-import { assertImportSourceLabelsInTx, executeClassification } from "../../memory/classifications/owner";
 import { createHash } from "node:crypto";
-import { getDbOwner } from "../../db/owner/runtime";
 import { dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
 import { z } from "zod";
 
@@ -86,13 +85,12 @@ export function commitTranscriptImportBatchInTx(
 		);
 		if (user?.status !== "active") throw new Error("Transcript import author is inactive");
 	}
-	assertImportSourceLabelsInTx(
-		db,
-		input.agentId,
-		input.sourceId,
-		z.string().nullable().parse(lease.labels_json),
-		author,
-	);
+	admitImportSource(db, {
+		agentId: input.agentId,
+		sourceId: input.sourceId,
+		labels: z.string().nullable().parse(lease.labels_json),
+		authorUserId: author.userId,
+	});
 	const inventory = input.inventory;
 	if (inventory) {
 		const file = db
@@ -452,10 +450,7 @@ export function commitCompletedTranscriptBatchInTx(
 						reach: { kind: "own", agentId: input.agentId },
 						projects: null,
 						...readVisibilitySchema.parse(
-							executeClassification(db, {
-								op: "visibility",
-								subject: { userId: input.author.userId, groupIds: [], local: input.author.userId === null },
-							}),
+							input.author.userId === null ? { compartments: "all" } : userVisibility(db, input.author.userId),
 						),
 					},
 					{ visibility: null, memory: null, session: "canonical_key", source: "owner_source_id" },

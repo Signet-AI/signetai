@@ -1,251 +1,166 @@
-import type { WriteAuthor } from "../../auth/audit-owner";
-import type { Principal } from "../../auth/principal";
+import type {
+	ClassificationJobProgress,
+	ClassificationRecoveryPage,
+	ClassificationTarget,
+	IsolationCommand,
+	IsolationPrincipal,
+	IsolationResponses,
+} from "@signet/core-binding";
+import { attemptAsync } from "@signet/core";
 import { IdentityError } from "../../auth/organization-store";
-import { z } from "zod";
-import { attemptAsync, type CompartmentWriteScope } from "@signet/core";
+import { isolationPrincipal, type Principal } from "../../auth/principal";
 import { logger } from "../../runtime/logging/logger";
 import { isDbOwnerUnavailable, type DbOwnerClient } from "../../db/owner/client";
-import type { AudienceSubject, ReadScope } from "../../recall/scope/read-scope";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 
-export interface ClassificationActor extends AudienceSubject {
-	readonly legacy?: true;
-	readonly compliance: boolean;
-	readonly boundAgentId: string | null;
-	readonly allowedProjects: readonly string[] | null;
-	readonly credential: string;
+type ClassificationOp =
+	| "classification.read"
+	| "classification.mutate"
+	| "classification.import"
+	| "classification.reconcileSupersede";
+export type ClassificationCommand = Extract<IsolationCommand, { readonly op: ClassificationOp }>;
+type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type Mutation = Extract<ClassificationCommand, { readonly op: "classification.mutate" }>["payload"];
+type Import = Extract<ClassificationCommand, { readonly op: "classification.import" }>["payload"];
+export type ClassificationMutation = Without<Mutation, "requestId" | "now">;
+export type ClassificationImport = Without<Import, "requestId" | "now">;
+export type ClassificationCall = <C extends ClassificationCommand>(command: C) => Promise<IsolationResponses[C["op"]]>;
+
+function lane(command: ClassificationCommand) {
+	if (command.op === "classification.read")
+		return { lane: "read", workloadClass: "foreground", deadlineMs: 5000, estimatedWorkUnits: 1 } as const;
+	if (command.op === "classification.import")
+		return { lane: "write", workloadClass: "foreground", deadlineMs: 15_000, estimatedWorkUnits: 100 } as const;
+	return {
+		lane: "maintenance",
+		workloadClass: "maintenance",
+		deadlineMs: 15 * 60_000,
+		estimatedWorkUnits: 10000,
+	} as const;
 }
-export interface ClassificationTarget {
-	readonly kind: "memory" | "session" | "source" | "agent";
-	readonly id: string;
-	readonly agentId: string;
+
+export async function classificationCall<C extends ClassificationCommand>(
+	command: C,
+	suppliedOwner?: DbOwnerClient,
+): Promise<IsolationResponses[C["op"]]> {
+	const owner = suppliedOwner ?? (await getDbOwnerForAccessor(getDbAccessor()));
+	return owner.submit<IsolationResponses[C["op"]]>(
+		{ kind: "classification", command },
+		{ operation: command.op, ...lane(command) },
+	).result;
 }
-export interface ClassificationPrincipal {
-	readonly kind: "user" | "group";
-	readonly id: string;
+
+function stamp() {
+	return { requestId: `cls_${crypto.randomUUID()}`, now: new Date().toISOString() };
 }
-export function importActor(principal: Principal | undefined): ClassificationActor | undefined {
-	return principal
-		? {
-				userId: principal.userId,
-				groupIds: principal.groupIds,
-				local: principal.kind === "local" && !principal.osIdentity,
-				hostOperator: principal.osIdentity !== undefined,
-				...(principal.kind === "legacy" ? { legacy: true as const } : {}),
-				compliance: principal.compliance && principal.permissions.has("classify"),
-				boundAgentId: principal.boundAgentId,
-				allowedProjects: principal.allowedProjects,
-				credential:
-					principal.kind === "legacy" && principal.credential.kind === "api_key"
-						? `token:api-key:${principal.credential.id}`
-						: `${principal.credential.kind}:${principal.credential.id}`,
-			}
-		: undefined;
+
+export function mutation(
+	payload: ClassificationMutation,
+): Extract<ClassificationCommand, { readonly op: "classification.mutate" }> {
+	return { op: "classification.mutate", payload: { ...payload, ...stamp() } };
 }
-export interface ImportJobCreation {
-	readonly author: WriteAuthor;
-	readonly jobId: string;
-	readonly agentId: string;
-	readonly schemaId?: string;
-	readonly duplicateMode?: "skip" | "replace" | "reimport";
-	readonly files?: readonly { readonly id: string; readonly name: string }[];
-	readonly classificationId?: string;
-	readonly actor?: ClassificationActor;
+
+export function classificationRead(
+	principal: IsolationPrincipal,
+	read: Extract<ClassificationCommand, { readonly op: "classification.read" }>["payload"]["read"],
+): Extract<ClassificationCommand, { readonly op: "classification.read" }> {
+	return {
+		op: "classification.read",
+		payload: { reader: { principal, requestedReach: { kind: "all" }, projects: null }, read },
+	};
 }
-export type ImportClassificationRequest =
-	| {
-			readonly op: "import-identity";
-			readonly agentId: string;
-			readonly author: WriteAuthor;
-			readonly actor?: ClassificationActor;
-			readonly classificationId?: string;
-			readonly jobId?: string;
-			readonly contentHash: string;
-			readonly newGeneration?: boolean;
-			readonly legacySources: readonly {
-				readonly id: string;
-				readonly authorUserId: string | null;
-				readonly authorCredential: string;
-				readonly createdAt: string;
-			}[];
-	  }
-	| { readonly op: "import-create"; readonly input: ImportJobCreation }
-	| {
-			readonly op: "import-bind";
-			readonly scope: {
-				readonly agentId: string;
-				readonly jobId: string;
-				readonly fileId: string;
-				readonly generation: number;
-			};
-			readonly sourceId: string;
-			readonly duplicateSourceId?: string;
-	  }
-	| {
-			readonly op: "import-document";
-			readonly input: {
-				readonly author: WriteAuthor;
-				readonly jobId: string;
-				readonly agentId: string;
-				readonly sourceId: string;
-				readonly duplicateSourceId?: string;
-				readonly classificationId?: string;
-				readonly actor?: ClassificationActor;
-			};
-	  };
-export async function importClassificationRequest<T>(request: ImportClassificationRequest): Promise<T> {
+
+const FORBIDDEN_IMPORT = new Set([
+	"permission",
+	"not_owner",
+	"agent_binding_conflict",
+	"project_not_permitted",
+	"classified_destination",
+]);
+const CONFLICTING_IMPORT = new Set([
+	"import_classification_conflict",
+	"archived_classification",
+	"stale_import_binding",
+]);
+
+export async function importClassification(
+	payload: ClassificationImport,
+): Promise<IsolationResponses["classification.import"]> {
 	try {
-		return await classificationRequest<T>(request);
+		return await classificationCall({ op: "classification.import", payload: { ...payload, ...stamp() } });
 	} catch (error) {
-		if (
-			error instanceof Error &&
-			["permission", "not_owner", "agent_binding_conflict", "project_not_permitted", "classified_destination"].includes(
-				error.message,
-			)
-		)
-			throw new IdentityError(403, error.message);
-		if (
-			error instanceof Error &&
-			["import_classification_conflict", "archived_classification", "stale_import_binding"].includes(error.message)
-		)
-			throw new IdentityError(409, error.message);
+		if (error instanceof Error && FORBIDDEN_IMPORT.has(error.message)) throw new IdentityError(403, error.message);
+		if (error instanceof Error && CONFLICTING_IMPORT.has(error.message)) throw new IdentityError(409, error.message);
 		throw error;
 	}
 }
-export type ClassificationRequest =
-	| ImportClassificationRequest
-	| { readonly op: "admit-write"; readonly scopes: readonly CompartmentWriteScope[] }
-	| { readonly op: "record-error"; readonly jobId: string; readonly error: string }
-	| { readonly op: "readable" | "visibility"; readonly subject: AudienceSubject }
-	| {
-			readonly op: "list" | "get";
-			readonly actor: ClassificationActor;
-			readonly id?: string;
-			readonly includePrincipals?: boolean;
-	  }
-	| {
-			readonly op: "create";
-			readonly actor: ClassificationActor;
-			readonly name: string;
-			readonly color: string | null;
-			readonly description: string | null;
-			readonly audience: readonly ClassificationPrincipal[];
-			readonly appliers: readonly ClassificationPrincipal[];
-	  }
-	| {
-			readonly op: "update";
-			readonly actor: ClassificationActor;
-			readonly id: string;
-			readonly name?: string;
-			readonly color?: string | null;
-			readonly description?: string | null;
-			readonly archived?: boolean;
-	  }
-	| {
-			readonly op: "audience" | "appliers";
-			readonly actor: ClassificationActor;
-			readonly id: string;
-			readonly principals: readonly ClassificationPrincipal[];
-	  }
-	| {
-			readonly op: "preview";
-			readonly actor: ClassificationActor;
-			readonly id: string;
-			readonly target: ClassificationTarget;
-			readonly scope: ReadScope;
-	  }
-	| {
-			readonly op: "enqueue";
-			readonly actor: ClassificationActor;
-			readonly id: string;
-			readonly target: ClassificationTarget;
-			readonly remove: boolean;
-	  }
-	| { readonly op: "execute"; readonly jobId: string }
-	| { readonly op: "cancel"; readonly actor: ClassificationActor; readonly jobId: string }
-	| {
-			readonly op: "items";
-			readonly actor: ClassificationActor;
-			readonly id: string;
-			readonly cursor: string | null;
-			readonly scope: ReadScope;
-	  }
-	| {
-			readonly op: "rebuild";
-			readonly agentId?: string;
-			readonly cursor?: { table: number; rowid: number; updated: number };
-	  }
-	| { readonly op: "recover"; readonly cursor?: string };
-export async function classificationRequest<Result>(
-	request: ClassificationRequest,
-	suppliedOwner?: DbOwnerClient,
-): Promise<Result> {
-	const owner = suppliedOwner ?? (await getDbOwnerForAccessor(getDbAccessor()));
-	const readonly = request.op === "readable" || request.op === "visibility" || request.op === "admit-write";
-	const importing =
-		request.op === "import-identity" ||
-		request.op === "import-create" ||
-		request.op === "import-bind" ||
-		request.op === "import-document";
-	return owner.submit<Result>(
-		{ kind: "classification", request },
-		{
-			operation: `classification.${request.op}`,
-			lane: readonly ? "read" : importing ? "write" : "maintenance",
-			workloadClass: readonly || importing ? "foreground" : "maintenance",
-			deadlineMs: readonly ? 5000 : importing ? 15_000 : 15 * 60_000,
-			estimatedWorkUnits: readonly ? 1 : importing ? 100 : 10000,
-		},
-	).result;
+
+export function importPrincipal(principal: Principal | undefined): IsolationPrincipal {
+	return principal ? isolationPrincipal(principal) : { kind: "local" };
 }
-export async function rebuildCompartments(agentId?: string): Promise<{ updated: number }> {
-	let cursor: { table: number; rowid: number; updated: number } | undefined;
+
+export async function readableClassificationsFor(
+	inspector: Principal,
+	userId: string,
+): Promise<readonly { id: string; name: string; why: string }[]> {
+	const response = await classificationCall(
+		classificationRead(isolationPrincipal(inspector), { op: "readableBy", userId }),
+	);
+	if (response.op !== "readableBy") throw new Error("classification_response_mismatch");
+	return response.result.map(({ id, name }) => ({ id, name, why: "Audience member directly or through a group" }));
+}
+
+export function continuation(jobId: string, agentId: string | null): IsolationPrincipal {
+	return agentId === null ? { kind: "local" } : { kind: "systemJob", jobId, agentId };
+}
+
+export async function rebuildCompartments(
+	principal: IsolationPrincipal,
+	agentId: string | null,
+): Promise<{ updated: number }> {
+	let cursor: { table: number; rowid: number; updated: number } | null = null;
 	for (;;) {
-		const result = await classificationRequest<{ updated: number; cursor: typeof cursor | null }>({
-			op: "rebuild",
-			...(agentId === undefined ? {} : { agentId }),
-			...(cursor === undefined ? {} : { cursor }),
-		});
-		if (result.cursor === null) return { updated: result.updated };
-		cursor = result.cursor;
+		const response: IsolationResponses["classification.mutate"] = await classificationCall(
+			mutation({ op: "rebuild", principal, agentId, cursor }),
+		);
+		if (response.op !== "rebuild") throw new Error("classification_response_mismatch");
+		if (response.result.cursor === null) return { updated: response.result.updated };
+		cursor = response.result.cursor;
 		await new Promise<void>((resolve) => setTimeout(resolve, 0));
 	}
 }
+
 export async function classify(
+	principal: IsolationPrincipal,
 	target: ClassificationTarget,
-	classificationId: string,
-	actor: ClassificationActor,
+	id: string,
 	remove = false,
 ): Promise<{ jobId: string }> {
-	const job = await classificationRequest<{ jobId: string }>({
-		op: "enqueue",
-		id: classificationId,
-		actor,
-		target,
-		remove,
-	});
-	await executeClassificationJob(job.jobId);
-	return job;
+	const response = await classificationCall(mutation({ op: "enqueue", principal, id, target, remove }));
+	if (response.op !== "enqueue") throw new Error("classification_response_mismatch");
+	await executeClassificationJob(response.result.jobId, target.agentId);
+	return { jobId: response.result.jobId };
 }
-export function unclassify(
-	target: ClassificationTarget,
-	classificationId: string,
-	actor: ClassificationActor,
-): Promise<{ jobId: string }> {
-	return classify(target, classificationId, actor, true);
+
+function settled(progress: ClassificationJobProgress): boolean {
+	return progress.status === "complete" || progress.status === "cancelled";
 }
 
 export async function executeClassificationJob(
 	jobId: string,
-	request: (request: ClassificationRequest) => Promise<unknown> = classificationRequest,
+	agentId: string | null,
+	call: ClassificationCall = classificationCall,
 ): Promise<void> {
+	const principal = continuation(jobId, agentId);
 	let retries = 0;
 	let pendingPolls = 0;
 	for (;;) {
-		let value: unknown;
+		let progress: ClassificationJobProgress;
 		try {
-			value = await request({ op: "execute", jobId });
+			const response = await call(mutation({ op: "execute", principal, jobId }));
+			if (response.op !== "execute") throw new Error("classification_response_mismatch");
+			progress = response.result;
 			retries = 0;
 		} catch (error) {
 			if (isDbOwnerUnavailable(error) && retries < 5) {
@@ -254,69 +169,65 @@ export async function executeClassificationJob(
 				continue;
 			}
 			const failure = error instanceof Error ? error : new Error(String(error));
-			const recorded = errorResult.parse(await request({ op: "record-error", jobId, error: failure.message }));
-			if (recorded.status === "running" && recorded.failures < 5) {
+			const recorded = await call(mutation({ op: "record-error", principal, jobId, error: failure.message }));
+			if (recorded.op !== "record-error") throw new Error("classification_response_mismatch");
+			if (recorded.result.status === "running" && recorded.result.failures < 5) {
 				logger.warn("startup-recovery", "Classification batch failed; retrying its durable cursor", {
 					jobId,
-					failures: recorded.failures,
+					failures: recorded.result.failures,
 					error: failure.message,
 				});
-				await new Promise<void>((resolve) => setTimeout(resolve, 100 * 2 ** Math.min(recorded.failures - 1, 4)));
+				await new Promise<void>((resolve) => setTimeout(resolve, 100 * 2 ** Math.min(recorded.result.failures - 1, 4)));
 				continue;
 			}
-			logger.error("startup-recovery", `Classification job ${jobId} execution failed (${recorded.status})`, failure);
-			if (recorded.followUp && recorded.followUp !== jobId) {
-				const followUp = recorded.followUp;
-				await attemptAsync(() => executeClassificationJob(followUp, request));
-			}
+			logger.error(
+				"startup-recovery",
+				`Classification job ${jobId} execution failed (${recorded.result.status})`,
+				failure,
+			);
+			const followUp = recorded.result.followUp;
+			if (followUp && followUp !== jobId) await attemptAsync(() => executeClassificationJob(followUp, agentId, call));
 			throw error;
 		}
-		const result = jobResult.parse(value);
-		if (result.status === "complete" || result.status === "cancelled") return;
-		const waitingForProjection = result.status === "running" && result.phase === "waiting-vector-projection";
-		const waiting = result.status === "running" && result.phase === "preparing-shards";
-		if (result.status === "pending") {
+		if (settled(progress)) return;
+		if (progress.status === "pending") {
 			pendingPolls++;
 			if (pendingPolls >= 60) {
-				await request({ op: "record-error", jobId, error: "classification_pending_timeout" });
+				await call(mutation({ op: "record-error", principal, jobId, error: "classification_pending_timeout" }));
 				throw new Error("classification_pending_timeout");
 			}
 		} else pendingPolls = 0;
 		await new Promise<void>((resolve) =>
 			setTimeout(
 				resolve,
-				result.status === "pending"
+				progress.status === "pending"
 					? Math.min(100 * 2 ** Math.min(pendingPolls - 1, 6), 5000)
-					: waitingForProjection
+					: progress.phase === "waiting-vector-projection"
 						? 500
-						: waiting
+						: progress.phase === "preparing-shards"
 							? 50
 							: 0,
 			),
 		);
 	}
 }
-const errorResult = z.object({
-	status: z.enum(["pending", "running", "complete", "failed", "cancelled"]),
-	failures: z.number().int().nonnegative(),
-	followUp: z.string().nullable().optional(),
-});
-const jobResult = z.object({
-	status: z.enum(["pending", "running", "complete", "cancelled"]),
-	phase: z.string().optional(),
-});
-const recoveryResult = z.object({ jobs: z.array(z.string()), nextCursor: z.string().nullable() });
+
 export async function resumeClassificationJobs(
-	request: (request: ClassificationRequest) => Promise<unknown> = classificationRequest,
+	principal: IsolationPrincipal,
+	call: ClassificationCall = classificationCall,
 ): Promise<void> {
-	let cursor: string | undefined;
+	let cursor: string | null = null;
 	for (;;) {
-		const result = recoveryResult.parse(await request({ op: "recover", ...(cursor === undefined ? {} : { cursor }) }));
-		for (let start = 0; start < result.jobs.length; start += 4) {
-			const settled = await Promise.allSettled(
-				result.jobs.slice(start, start + 4).map((id) => executeClassificationJob(id, request)),
+		const response: IsolationResponses["classification.mutate"] = await call(
+			mutation({ op: "recover", principal, cursor }),
+		);
+		if (response.op !== "recover") throw new Error("classification_response_mismatch");
+		const page: ClassificationRecoveryPage = response.result;
+		for (let start = 0; start < page.jobs.length; start += 4) {
+			const settledJobs = await Promise.allSettled(
+				page.jobs.slice(start, start + 4).map((job) => executeClassificationJob(job.jobId, job.agentId, call)),
 			);
-			for (const outcome of settled)
+			for (const outcome of settledJobs)
 				if (outcome.status === "rejected")
 					logger.error(
 						"startup-recovery",
@@ -324,15 +235,15 @@ export async function resumeClassificationJobs(
 						outcome.reason instanceof Error ? outcome.reason : new Error(String(outcome.reason)),
 					);
 		}
-		if (result.nextCursor === null) return;
-		cursor = result.nextCursor;
+		if (page.nextCursor === null) return;
+		cursor = page.nextCursor;
 	}
 }
 
 export async function startClassificationRecovery(owner: DbOwnerClient): Promise<void> {
 	await attemptAsync(async () => {
 		try {
-			await resumeClassificationJobs((request) => classificationRequest(request, owner));
+			await resumeClassificationJobs({ kind: "local" }, (command) => classificationCall(command, owner));
 		} catch (error) {
 			logger.error(
 				"startup-recovery",

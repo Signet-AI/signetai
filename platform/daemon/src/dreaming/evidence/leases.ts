@@ -1,7 +1,7 @@
+import { dreamingPassPartition } from "@signet/core-binding";
 import { prepareTypedStatement, type DbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import { ownerChanges, ownerRunStatement, ownerTransaction } from "../../db/maintenance/maintenance";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
-import { dreamingPassPartitionInDb } from "../../memory/classifications/owner";
 
 const LIVE_LEASE = `julianday(l.expires_at) > julianday('now')
 	AND EXISTS (SELECT 1 FROM dreaming_passes p JOIN dreaming_pass_fences f ON f.pass_id = p.id
@@ -43,7 +43,7 @@ export function evidenceLeasedByOtherPasses(
 	passId: string | undefined,
 	compartmentId?: number | null,
 ): string[] {
-	const partition = passId === undefined ? null : dreamingPassPartitionInDb(db, passId, agentId);
+	const partition = passId === undefined ? null : dreamingPassPartition(db, passId, agentId);
 	const label = compartmentId === undefined ? (partition?.compartmentId ?? null) : compartmentId;
 	if (partition && partition.compartmentId !== label) throw new Error("compartment_mismatch");
 	return prepareTypedStatement<{ kind: string; id: string }>(
@@ -74,7 +74,7 @@ export function releaseDreamingEvidenceLeasesInTx(db: WriteDb, passId: string): 
 
 export function leaseDreamingEvidenceInTx(db: WriteDb, params: DreamingEvidenceLeaseInput): ReadonlySet<string> {
 	const refs = references(params);
-	const partition = dreamingPassPartitionInDb(db, params.passId, params.agentId);
+	const partition = dreamingPassPartition(db, params.passId, params.agentId);
 	if (params.compartmentId !== undefined && partition.compartmentId !== params.compartmentId)
 		throw new Error("compartment_mismatch");
 	const granted = new Set<string>();

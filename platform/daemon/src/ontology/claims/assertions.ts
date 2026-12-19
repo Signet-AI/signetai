@@ -1,11 +1,8 @@
+import { recordSemanticCitations, semanticWritePartition } from "@signet/core-binding";
+import { dreamingReadScope, scopeSource } from "../../recall/scope/read-scope";
 import { resolveNamedEntity } from "../graph/knowledge-graph";
 import { knowledgeReadDb, type KnowledgeReadDb } from "../graph/hygiene";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
-import {
-	dreamingReadScopeInDb,
-	recordSemanticCitationsInTx,
-	semanticWritePartitionInDb,
-} from "../../memory/classifications/owner";
 import { proposalCitationsInDb, proposalTargetCitationsInDb } from "../proposals/proposals";
 import type { EpistemicAssertion, EpistemicAssertionPredicate, EpistemicAssertionStatus } from "@signet/core";
 import type { WriteAuthor } from "../../auth/audit-owner";
@@ -168,7 +165,7 @@ function assertAssertionSubjectLabel(
 	label: number | null,
 	subjectLabel: number | null,
 ): void {
-	const scope = dreamingReadScopeInDb(db, agentId, label);
+	const scope = dreamingReadScope(db, agentId, label);
 	if (subjectLabel !== null && scope.compartments !== "all" && !scope.compartments.includes(subjectLabel))
 		throw new OntologyAssertionError("compartment_mismatch", 409);
 }
@@ -176,7 +173,14 @@ function assertAssertionSubjectLabel(
 function assertionReadScope(agentId: string, scope?: ReadScope): ReadScope {
 	if (scope?.projects !== undefined && scope.projects !== null)
 		throw new OntologyAssertionError("project_scope_unsupported", 403);
-	return scope ?? { reach: { kind: "own", agentId }, compartments: [], projects: null };
+	return (
+		scope ?? {
+			reach: { kind: "own", agentId },
+			compartments: [],
+			projects: null,
+			source: { dreaming: { agentId, compartmentId: null } },
+		}
+	);
 }
 
 function readEntityById(
@@ -338,7 +342,7 @@ function insertAssertion(db: WriteDb, input: CreateEpistemicAssertionInput): Epi
 	if (sourceKind === "ontology_claim" && sourceId !== null) citations.push({ kind: "attribute", id: sourceId });
 	if (scope.organizationMode && citations.length === 0)
 		throw new OntologyAssertionError("Evidence source was not found", 404);
-	const partition = semanticWritePartitionInDb(db, input.agentId, scope, citations, parents);
+	const partition = semanticWritePartition(db, input.agentId, scopeSource(scope), citations, parents);
 	const inheritedCitations = proposalTargetCitationsInDb(
 		db,
 		[
@@ -386,7 +390,7 @@ function insertAssertion(db: WriteDb, input: CreateEpistemicAssertionInput): Epi
 		now,
 		partition.compartmentId,
 	);
-	recordSemanticCitationsInTx(db, { kind: "assertion", id, partition, evidence: citations });
+	recordSemanticCitations(db, { kind: "assertion", id, partition, evidence: citations });
 
 	const row = db
 		.prepare(
@@ -531,14 +535,14 @@ export function linkEpistemicAssertionClaim(
 		if (!assertion) throw new OntologyAssertionError("assertion was not found", 404);
 		validateClaimAttribute(db, params.agentId, assertion.subject_entity_id, params.attributeId, params.readScope);
 		const citations = [{ kind: "attribute" as const, id: params.attributeId }];
-		const partition = semanticWritePartitionInDb(
+		const partition = semanticWritePartition(
 			db,
 			params.agentId,
-			assertionReadScope(params.agentId, params.readScope),
+			scopeSource(assertionReadScope(params.agentId, params.readScope)),
 			citations,
 			[assertion.compartment_id, assertion.subject_compartment_id].filter((value): value is number => value !== null),
 		);
-		recordSemanticCitationsInTx(db, { kind: "assertion", id: params.id, partition, evidence: citations });
+		recordSemanticCitations(db, { kind: "assertion", id: params.id, partition, evidence: citations });
 		db.prepare(
 			`UPDATE epistemic_assertions
 			 SET claim_attribute_id = ?, updated_at = ?, compartment_id = ?

@@ -1,5 +1,5 @@
 import { loadSourcesConfig, resolveDefaultBasePath } from "@signet/core";
-import { importClassificationRequest } from "../../memory/classifications/classifications";
+import { importClassification } from "../../memory/classifications/classifications";
 import { dbOwnerQuery, dbOwnerTransaction } from "../../db/owner/runtime";
 import {
 	createStagingOwner,
@@ -181,11 +181,15 @@ export async function bindTranscriptSource(
 	sourceId: string,
 	duplicateSourceId?: string,
 ): Promise<void> {
-	await importClassificationRequest({
+	await importClassification({
 		op: "import-bind",
-		scope: { agentId: scope.agentId, jobId: scope.jobId, fileId: scope.fileId, generation: scope.generation },
+		principal: { kind: "local" },
+		agentId: scope.agentId,
+		jobId: scope.jobId,
+		fileId: scope.fileId,
+		generation: scope.generation,
 		sourceId,
-		duplicateSourceId,
+		duplicateSourceId: duplicateSourceId ?? null,
 	});
 }
 export async function cleanupCancelledTranscriptImport(

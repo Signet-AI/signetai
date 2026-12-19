@@ -1,3 +1,4 @@
+import { executeClassification, fixtureCall } from "./test-support/native-classification.test";
 import {
 	fixtureVectorStep,
 	openVectorFixtureConnection,
@@ -25,9 +26,8 @@ import { executeClassificationJob, resumeClassificationJobs } from "./classifica
 import { currentClassificationFixture as classificationFixture } from "./test-support/classification-fixture.test";
 import { expect, test, describe, beforeAll, afterAll } from "bun:test";
 import { purgeMemoryInTx } from "../../sources/lifecycle/purge-tx";
-import { executeClassification } from "./owner";
 
-import type { ClassificationActor } from "./classifications";
+import type { ClassificationActor } from "./test-support/native-classification.test";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 
 const CLASSIFICATION_CRASH_CHILD = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};const e=process.env;const{bindVectorAdmissionWriters}=await import(e.CRASH_CORE);const{executeClassification}=await import(e.CRASH_OWNER);const statement=e.CRASH_STATEMENT;const raw=openConnection(e.CRASH_DB,{networkFilesystem:false,repair:true,lock:"file",now:new Date().toISOString()});raw.prepare("SELECT vec_version()").get();raw.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(raw);const db={core:(...a)=>raw.core(...a),exec:s=>raw.exec(s),prepare:s=>{const q=raw.prepare(s);return{run:(...a)=>{if(statement&&s.startsWith(statement))process.kill(process.pid,'SIGKILL');return q.run(...a)},get:(...a)=>q.get(...a),all:(...a)=>q.all(...a)}}};executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(statement)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
@@ -78,7 +78,7 @@ test("classification and rebuild never relabel structural person identities", as
 		});
 		if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
 			throw new Error("Job fixture failed");
-		await executeClassificationJob(queued.jobId, async (request) => executeClassification(db, request));
+		await executeClassificationJob(queued.jobId, null, fixtureCall(db));
 		executeClassification(db, { op: "rebuild", agentId: "default" });
 		expect(db.prepare("SELECT * FROM entities WHERE person_user_id IS NOT NULL ORDER BY id").all()).toEqual(before);
 		expect(db.prepare("SELECT compartment_id FROM memories WHERE id='m'").get()?.compartment_id).toBeNumber();
@@ -137,7 +137,7 @@ test("owners apply, only compliance removes, hidden definitions are absent and f
 		typeof enqueue === "object" && enqueue !== null && "jobId" in enqueue && typeof enqueue.jobId === "string"
 			? enqueue.jobId
 			: "";
-	await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+	await executeClassificationJob(jobId, null, fixtureCall(db));
 	const m = db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m");
 	expect(m?.compartment_id).toBeNumber();
 	expect(db.prepare("SELECT compartment_id FROM entities WHERE id=?").get("e")).toEqual(m);
@@ -152,7 +152,7 @@ test("owners apply, only compliance removes, hidden definitions are absent and f
 		typeof remove === "object" && remove !== null && "jobId" in remove && typeof remove.jobId === "string"
 			? remove.jobId
 			: "";
-	await executeClassificationJob(removeId, async (request) => executeClassification(db, request));
+	await executeClassificationJob(removeId, null, fixtureCall(db));
 	expect(db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m")).toEqual({ compartment_id: null });
 	expect(db.prepare("SELECT compartment_id FROM entities WHERE id=?").get("e")).toEqual({ compartment_id: null });
 	expect(
@@ -193,9 +193,7 @@ test("audit failure rolls back assignments, derived rows and FTS and leaves a fa
 	db.exec(
 		"CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events WHEN new.action='classification.apply' BEGIN SELECT RAISE(ABORT,'crash'); END",
 	);
-	await expect(executeClassificationJob(jobId, async (request) => executeClassification(db, request))).rejects.toThrow(
-		"crash",
-	);
+	await expect(executeClassificationJob(jobId, null, fixtureCall(db))).rejects.toThrow("crash");
 	expect(db.prepare("SELECT count(*) n FROM classification_assignments").get()).toEqual({ n: 0 });
 	expect(db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m")).toEqual({ compartment_id: null });
 	expect(db.prepare("SELECT compartment_id FROM entities WHERE id=?").get("e")).toEqual({ compartment_id: null });
@@ -219,7 +217,7 @@ test("audience intersection and group revocation are effective on the next owner
 		executeClassification(db, { op: "enqueue", actor: compliance, id: first, target, remove: false }),
 		"jobId",
 	);
-	await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+	await executeClassificationJob(jobId, null, fixtureCall(db));
 	expect(executeClassification(db, { op: "readable", subject: bob })).toHaveLength(1);
 	db.exec("DELETE FROM group_members WHERE group_id='hr' AND user_id='bob'");
 	expect(executeClassification(db, { op: "readable", subject: bob })).toEqual([]);
@@ -240,7 +238,7 @@ test("audience intersection and group revocation are effective on the next owner
 		executeClassification(db, { op: "enqueue", actor: compliance, id: second, target, remove: false }),
 		"jobId",
 	);
-	await executeClassificationJob(job2, async (request) => executeClassification(db, request));
+	await executeClassificationJob(job2, null, fixtureCall(db));
 	expect(executeClassification(db, { op: "readable", subject: bob })).toHaveLength(0);
 	const current = db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m");
 	expect(executeClassification(db, { op: "readable", subject: bob })).not.toContain(current?.compartment_id);
@@ -257,7 +255,7 @@ test("session and managed source fan out once and rebuild repairs tampered deriv
 		executeClassification(db, { op: "enqueue", actor: compliance, id, target: sourceTarget, remove: false }),
 		"jobId",
 	);
-	await executeClassificationJob(job, async (request) => executeClassification(db, request));
+	await executeClassificationJob(job, null, fixtureCall(db));
 	const c = db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m");
 	expect(c?.compartment_id).toBeNumber();
 	expect(db.prepare("SELECT compartment_id FROM entities WHERE id='second'").get()).toEqual(c);
@@ -284,7 +282,7 @@ test("direct attributes, their materialized memories, hints and vectors move wit
 		executeClassification(db, { op: "enqueue", actor: compliance, id, target, remove: false }),
 		"jobId",
 	);
-	await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+	await executeClassificationJob(jobId, null, fixtureCall(db));
 	const expected = db.prepare("SELECT compartment_id FROM memories WHERE id='m'").get();
 	for (const [table, key] of [
 		["entity_attributes", "attr"],
@@ -321,9 +319,10 @@ test("an execution admission failure preserves a pending job for startup resumpt
 		"jobId",
 	);
 	await expect(
-		executeClassificationJob(jobId, async (request) => {
-			if (request.op === "execute") throw new Error("owner_admission_failed");
-			return executeClassification(db, request);
+		executeClassificationJob(jobId, null, async (command) => {
+			if (command.op === "classification.mutate" && command.payload.op === "execute")
+				throw new Error("owner_admission_failed");
+			return fixtureCall(db)(command);
 		}),
 	).rejects.toThrow("owner_admission_failed");
 	expect(db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(jobId)).toEqual({
@@ -331,7 +330,7 @@ test("an execution admission failure preserves a pending job for startup resumpt
 		error: "owner_admission_failed",
 	});
 	expect(db.prepare("SELECT count(*) n FROM classification_assignments").get()).toEqual({ n: 0 });
-	await resumeClassificationJobs(async (request) => executeClassification(db, request));
+	await resumeClassificationJobs({ kind: "local" }, fixtureCall(db));
 	expect(db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(jobId)).toEqual({
 		status: "complete",
 		error: null,
@@ -367,7 +366,7 @@ test("classification authority never overrides credential agent or project bindi
 	);
 	const scoped = { ...compliance, boundAgentId: "default", allowedProjects: ["atlas"] };
 	const jobId = field(executeClassification(db, { op: "enqueue", actor: scoped, id, target, remove: false }), "jobId");
-	await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+	await executeClassificationJob(jobId, null, fixtureCall(db));
 	expect(
 		executeClassification(db, {
 			op: "items",
@@ -379,7 +378,7 @@ test("classification authority never overrides credential agent or project bindi
 	).toEqual({ items: [], nextCursor: null });
 	db.exec("UPDATE agents SET archived_at='now' WHERE id='default'");
 	const removal = field(executeClassification(db, { op: "enqueue", actor: scoped, id, target, remove: true }), "jobId");
-	await executeClassificationJob(removal, async (request) => executeClassification(db, request));
+	await executeClassificationJob(removal, null, fixtureCall(db));
 	expect(db.prepare("SELECT compartment_id FROM memories WHERE id='m'").get()).toEqual({ compartment_id: null });
 	db.close();
 });
@@ -457,7 +456,7 @@ test("child relabel closure retains independent pass provenance through classify
 			executeClassification(db, { op: "enqueue", actor: compliance, id: classification, target, remove: false }),
 			"jobId",
 		);
-		await executeClassificationJob(apply, async (request) => executeClassification(db, request));
+		await executeClassificationJob(apply, null, fixtureCall(db));
 		for (const table of tables)
 			expect(
 				db
@@ -472,7 +471,7 @@ test("child relabel closure retains independent pass provenance through classify
 			executeClassification(db, { op: "enqueue", actor: compliance, id: classification, target, remove: true }),
 			"jobId",
 		);
-		await executeClassificationJob(remove, async (request) => executeClassification(db, request));
+		await executeClassificationJob(remove, null, fixtureCall(db));
 		executeClassification(db, { op: "rebuild", agentId: "default" });
 		for (const table of tables)
 			expect(db.prepare(`SELECT compartment_id FROM ${table}`).all()).toEqual([{ compartment_id: 44 }]);
@@ -582,7 +581,7 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 				n: hidden,
 			});
 			const label = field(
-				executeClassification(db, {
+				executeClassification(raw, {
 					op: "create",
 					actor: compliance,
 					name: "Private",
@@ -594,11 +593,11 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 				"id",
 			);
 			const jobId = field(
-				executeClassification(db, { op: "enqueue", actor: alice, id: label, target, remove: false }),
+				executeClassification(raw, { op: "enqueue", actor: alice, id: label, target, remove: false }),
 				"jobId",
 			);
 			for (let ticks = 1; ticks <= 20; ticks++) {
-				executeClassification(db, { op: "execute", jobId });
+				executeClassification(raw, { op: "execute", jobId });
 				if (raw.prepare("SELECT kind FROM org_jobs WHERE id=?").get(jobId)?.kind === "classify") return ticks;
 			}
 			throw new Error("classification never published");
@@ -1134,7 +1133,7 @@ test("only the owner of an owner-private label may remove it from their own pers
 			});
 			if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
 				throw new Error("Job fixture failed");
-			return executeClassificationJob(queued.jobId, async (request) => executeClassification(db, request));
+			return executeClassificationJob(queued.jobId, null, fixtureCall(db));
 		};
 		const create = (name: string) => {
 			const created = executeClassification(db, {

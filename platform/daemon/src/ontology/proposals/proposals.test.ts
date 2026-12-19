@@ -1,3 +1,4 @@
+import { rebuildCompartments } from "../../memory/classifications/classifications";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
 const upgradeDreamingPartitions = migrationAt(179);
@@ -8,7 +9,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import { executeClassification } from "../../memory/classifications/owner";
 import { linkDerivedMemorySourcesInTx } from "../../memory/derived-memory-provenance";
 import { listEpistemicAssertions } from "../claims/assertions";
 import { getOntologyClaimEvidence } from "../claims/evidence";
@@ -216,7 +216,7 @@ describe("ontology proposals", () => {
 						.all(classified.result?.aliasId),
 				),
 			).toEqual([{ evidence_kind: "memory", evidence_id: "alias-source" }]);
-			await getDbAccessor().withWriteDbAsync((db) => executeClassification(db, { op: "rebuild", agentId: "ant" }));
+			await rebuildCompartments({ kind: "local" }, "ant");
 			expect(
 				getDbAccessor().withReadDb((db) =>
 					db.prepare("SELECT compartment_id FROM entity_aliases ORDER BY compartment_id").all(),
@@ -1120,8 +1120,8 @@ describe("ontology proposals", () => {
 				payload: { name: "Rebuild partition project" },
 				evidence: [{ source_ref: "memory:rebuild-source" }],
 			});
-			await getDbAccessor().withWriteDbAsync((db) => executeClassification(db, { op: "rebuild", agentId: "ant" }));
-			await getDbAccessor().withWriteDbAsync((db) => executeClassification(db, { op: "rebuild", agentId: "ant" }));
+			await rebuildCompartments({ kind: "local" }, "ant");
+			await rebuildCompartments({ kind: "local" }, "ant");
 			expect(
 				getDbAccessor().withReadDb((db) =>
 					db.prepare("SELECT compartment_id FROM entities WHERE name = 'Rebuild partition project'").get(),

@@ -1,13 +1,15 @@
+import { readVisibilitySchema } from "../recall/scope/read-scope";
+import {
+	assertDreamingMutationLabel,
+	detachNarrowingSupersede,
+	dreamingPassPartition,
+	supersedeAudienceCovers,
+	userVisibility,
+} from "@signet/core-binding";
 import { compartmentForWrite } from "@signet/core-binding";
 import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "../auth/audit-owner";
 import { prepareTypedStatement, type WriteDb } from "../db/owner/accessor";
-import { dreamingPassPartitionInDb, assertDreamingMutationLabelInDb } from "./classifications/owner";
 import { readScopeSql, type ReadScope } from "@signet/core";
-import {
-	classificationVisibilityInDb,
-	detachNarrowingSupersedeLinkInTx,
-	supersedeAudienceCoversInDb,
-} from "./classifications/owner";
 import {
 	evidenceCompartmentInTx,
 	memoryWriteDedupeSql,
@@ -239,12 +241,7 @@ export function insertHistoryEvent(
 	const sourceArgs = args.workspaceAudit ? [] : [args.memoryId, args.agentId ?? null, args.agentId ?? null];
 	if (args.passId !== undefined) {
 		if (!args.agentId) throw new Error("history_agent_required");
-		assertDreamingMutationLabelInDb(
-			db,
-			"memories",
-			args.memoryId,
-			dreamingPassPartitionInDb(db, args.passId, args.agentId),
-		);
+		assertDreamingMutationLabel(db, "memories", args.memoryId, dreamingPassPartition(db, args.passId, args.agentId));
 	}
 	const result = db
 		.prepare(
@@ -357,7 +354,7 @@ function mutationReadPredicate(db: WriteDb, readScope: ReadScope | "internal", a
 	const userId = author?.userId;
 	const scope =
 		readScope.organizationMode && userId
-			? { ...readScope, ...classificationVisibilityInDb(db, { userId, groupIds: [], local: false }) }
+			? { ...readScope, ...readVisibilitySchema.parse(userVisibility(db, userId)) }
 			: readScope;
 	return readScopeSql("memories", scope);
 }
@@ -767,7 +764,7 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		  }
 		| undefined;
 	if (!existing) return { status: "not_found", memoryId: input.memoryId };
-	const currentSupersededBy = detachNarrowingSupersedeLinkInTx(db, existing.id, "supersede");
+	const currentSupersededBy = detachNarrowingSupersede(db, existing.id, "supersede");
 	const selectTarget = () =>
 		db
 			.prepare(
@@ -827,7 +824,7 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 	) {
 		return { status: "scope_mismatch", memoryId: input.memoryId, supersededBy: input.supersededBy };
 	}
-	if (!supersedeAudienceCoversInDb(db, input.memoryId, input.supersededBy))
+	if (!supersedeAudienceCovers(db, input.memoryId, input.supersededBy))
 		return { status: "supersede_narrows_audience", memoryId: input.memoryId, supersededBy: input.supersededBy };
 
 	db.prepare(

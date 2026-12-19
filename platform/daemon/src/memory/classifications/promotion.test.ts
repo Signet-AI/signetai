@@ -9,6 +9,8 @@ import { createDbOwnerClient } from "../../db/owner/client";
 import { initDbAccessorLite, getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
 import { promoteStagingIndex } from "../../embeddings/index/migration";
 import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
+import { classificationCall, mutation } from "./classifications";
+import { classificationPrincipal } from "./test-support/native-classification.test";
 
 async function promotion(virtual: boolean, fault = false): Promise<void> {
 	const directory = mkdtempSync(join(tmpdir(), "classified-promotion-")),
@@ -61,6 +63,7 @@ async function promotion(virtual: boolean, fault = false): Promise<void> {
 	db.prepare(
 		"INSERT INTO embedding_index_state(id,active_profile_json,staging_profile_json,state,created_at,updated_at) VALUES(1,?,?,'building','now','now')",
 	).run(JSON.stringify(active), JSON.stringify(staged));
+	const carol = classificationPrincipal(db, { userId: "carol", compliance: true });
 	db.prepare("VACUUM INTO ?").run(path);
 	db.close();
 	const owner = createDbOwnerClient({ dbPath: path });
@@ -151,42 +154,26 @@ async function promotion(virtual: boolean, fault = false): Promise<void> {
 		expect(result).toEqual([{ id: "new" }]);
 		expect(state).toMatchObject({ dimensions: 4, state: "ready" });
 		if (virtual) await repairVectorAdmissionThroughOwner(owner);
-		const job = await owner.submit(
-			{
-				kind: "classification",
-				request: {
-					op: "enqueue",
-					id: "cls_hr",
-					actor: {
-						userId: "carol",
-						groupIds: [],
-						local: false,
-						compliance: true,
-						boundAgentId: null,
-						allowedProjects: null,
-						credential: "session:test",
-					},
-					target: { kind: "memory", id: "m", agentId: "default" },
-					remove: false,
-				},
-			},
-			{ operation: "test.reclassify-promoted", lane: "maintenance", deadlineMs: 10000 },
-		).result;
-		if (typeof job !== "object" || job === null || !("jobId" in job) || typeof job.jobId !== "string")
-			throw new Error("missing job");
+		const job = await classificationCall(
+			mutation({
+				op: "enqueue",
+				principal: carol,
+				id: "cls_hr",
+				target: { kind: "memory", id: "m", agentId: "default" },
+				remove: false,
+			}),
+			owner,
+		);
+		if (job.op !== "enqueue") throw new Error("missing job");
+		const jobId = job.result.jobId;
 		let classificationResult: unknown;
 		for (let turn = 0; turn < 100; turn++) {
-			classificationResult = await owner.submit(
-				{ kind: "classification", request: { op: "execute", jobId: job.jobId } },
-				{ operation: "test.move-both-generations", lane: "maintenance", deadlineMs: 10000 },
-			).result;
-			if (
-				typeof classificationResult === "object" &&
-				classificationResult !== null &&
-				"status" in classificationResult &&
-				classificationResult.status === "complete"
-			)
-				break;
+			const response = await classificationCall(
+				mutation({ op: "execute", principal: { kind: "systemJob", jobId, agentId: "default" }, jobId }),
+				owner,
+			);
+			classificationResult = response.result;
+			if (response.op === "execute" && response.result.status === "complete") break;
 		}
 		expect(classificationResult).toMatchObject({ status: "complete" });
 	} finally {

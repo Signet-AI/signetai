@@ -1,4 +1,5 @@
-import { importClassificationRequest, type ImportJobCreation } from "../../memory/classifications/classifications";
+import type { IsolationPrincipal } from "@signet/core-binding";
+import { importClassification } from "../../memory/classifications/classifications";
 import { parseWriteAuthor } from "../../auth/audit-owner";
 import type { DbOwnerTranscriptBulkCommit } from "../../db/owner/protocol";
 import { dbOwnerQuery, dbOwnerTransaction, dbOwnerTranscriptBulkCommit } from "../../db/owner/runtime";
@@ -234,9 +235,29 @@ export function createOwnerTranscriptImportStore(): ImportStore {
 		},
 	};
 }
-export function createJob(input: ImportJobCreation): Promise<readonly unknown[]> {
+export interface ImportJobCreation {
+	readonly principal: IsolationPrincipal;
+	readonly jobId: string;
+	readonly agentId: string;
+	readonly schemaId?: string;
+	readonly duplicateMode?: "skip" | "replace" | "reimport";
+	readonly files?: readonly { readonly id: string; readonly name: string }[];
+	readonly classificationId?: string;
+}
+export async function createJob(input: ImportJobCreation): Promise<readonly string[]> {
 	if (!input.agentId || (input.files?.length ?? 0) > 25) throw new Error("invalid import scope or file count");
-	return importClassificationRequest({ op: "import-create", input });
+	const response = await importClassification({
+		op: "import-create",
+		principal: input.principal,
+		jobId: input.jobId,
+		agentId: input.agentId,
+		schemaId: input.schemaId ?? null,
+		duplicateMode: input.duplicateMode ?? "skip",
+		files: input.files ? [...input.files] : [],
+		classificationId: input.classificationId ?? null,
+	});
+	if (response.op !== "import-create") throw new Error("classification_response_mismatch");
+	return response.result.classifications;
 }
 export async function controlImport(
 	store: ImportStore,

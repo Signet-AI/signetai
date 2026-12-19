@@ -1,3 +1,4 @@
+import { rebuildCompartments } from "../memory/classifications/classifications";
 import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { migrationAt } from "../../../core/binding/test/migrations/fixture.ts";
 const upgradeDreamingPartitions = migrationAt(179);
@@ -6,7 +7,6 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { executeClassification } from "../memory/classifications/owner";
 import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
 import { consolidateOntologyProposals } from "./proposals/consolidation";
 import { extractOntologyProposals } from "./extraction/source-extraction";
@@ -190,7 +190,7 @@ describe("manual ontology compartment boundaries", () => {
 				"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_by,applied_at) VALUES('memory','m-hr','team','cls_new','test','now')",
 			),
 		);
-		await getDbAccessor().withWriteDbAsync((db) => executeClassification(db, { op: "rebuild", agentId: "team" }));
+		await rebuildCompartments({ kind: "local" }, "team");
 		expect(
 			getDbAccessor().withReadDb((db) =>
 				db
@@ -437,8 +437,8 @@ describe("manual ontology compartment boundaries", () => {
 			db.exec(
 				"INSERT INTO classifications(id,name) VALUES('cls_new','New'); INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_by,applied_at) VALUES('memory','m-hr','team','cls_new','test','now')",
 			);
-			return executeClassification(db, { op: "rebuild", agentId: "team" });
 		});
+		await rebuildCompartments({ kind: "local" }, "team");
 		expect(
 			getDbAccessor().withReadDb((db) =>
 				db

@@ -1,7 +1,7 @@
 import { resolveImportSourceIdentity } from "../../sources/imports/source-identity";
 import { createHash, randomUUID } from "node:crypto";
 import { addImportedSource, resolveDefaultBasePath } from "@signet/core";
-import type { ClassificationActor } from "../../memory/classifications/classifications";
+import type { IsolationPrincipal } from "@signet/core-binding";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import {
 	appendTranscriptChunk,
@@ -22,7 +22,7 @@ export interface TranscriptImportAdmissionInput {
 	readonly duplicateMode?: "skip" | "replace" | "reimport";
 	readonly workspaceRoot?: string;
 	readonly classificationId?: string;
-	readonly actor?: ClassificationActor;
+	readonly principal: IsolationPrincipal;
 }
 
 export interface TranscriptImportAdmissionResult {
@@ -44,14 +44,13 @@ export async function stageTranscriptImport(
 		const fileId = randomUUID();
 		const scope: TranscriptUploadScope = { agentId: input.agentId, jobId, fileId, generation: 0 };
 		await createJob({
-			author: input.author,
 			jobId,
 			agentId: input.agentId,
 			schemaId: "signet-export",
 			duplicateMode: input.duplicateMode ?? "skip",
 			files: [{ id: fileId, name: input.fileName }],
 			classificationId: input.classificationId,
-			actor: input.actor,
+			principal: input.principal,
 		});
 		await beginTranscriptUpload(scope, input.bytes.byteLength);
 		for (let offset = 0; offset < input.bytes.byteLength; offset += TRANSCRIPT_UPLOAD_BYTES) {

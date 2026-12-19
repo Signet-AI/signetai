@@ -1,3 +1,4 @@
+import { dreamingPassPartition } from "@signet/core-binding";
 import { compartmentForWrite } from "@signet/core-binding";
 import { z } from "zod";
 import { attempt as attemptRunbookJson } from "@signet/core";
@@ -270,7 +271,6 @@ export async function readDreamingHistoryLinePage(
 
 import type { Database } from "bun:sqlite";
 import { readScopeSql } from "../../recall/scope/read-scope";
-import { dreamingPassPartitionInDb } from "../../memory/classifications/owner";
 import { evidenceLeasedByOtherPassesInScopes, releaseDreamingEvidenceLeasesInTx } from "../evidence/leases";
 import { createHash, randomUUID } from "node:crypto";
 import { withWritePrincipal } from "@signet/core";
@@ -2411,7 +2411,7 @@ function writeDreamingTranscriptManifestInTx(
 			})
 		)
 			continue;
-		const partition = dreamingPassPartitionInDb(db, params.passId, entry.scope);
+		const partition = dreamingPassPartition(db, params.passId, entry.scope);
 		const compartmentId = compartmentForWrite(db, {
 			agentId: entry.scope,
 			sessionKey: entry.source.id,
@@ -2470,8 +2470,8 @@ function writeDreamingTranscriptManifestInTx(
 	}
 }
 export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPassFinalize): void {
-	const partition = dreamingPassPartitionInDb(db, input.passId, input.agentId);
-	for (const scope of input.scopes) dreamingPassPartitionInDb(db, input.passId, scope);
+	const partition = dreamingPassPartition(db, input.passId, input.agentId);
+	for (const scope of input.scopes) dreamingPassPartition(db, input.passId, scope);
 	const peerHeldEvidence = evidenceLeasedByOtherPassesInScopes(db, input.passId, input.scopes);
 	let memoryHeadResult: Record<string, unknown> | null = null;
 	withContentPassWrites(db, input.passId, () =>

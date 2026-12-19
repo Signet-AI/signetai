@@ -5,8 +5,8 @@ import { oidcSchema, settingsSchema } from "./organization-settings-contract";
 import { operatorActor, operatorRequest } from "../runtime/operator/jobs";
 import { EVERYONE_GROUP_ID, attemptAsync } from "@signet/core";
 import { z } from "zod";
-import { readableClassificationsFor } from "../memory/classifications/access";
-import { audienceSubjectFromPrincipal, inFlightClassificationSql, resolveReadScope } from "../recall/scope/read-scope";
+import { readableClassificationsFor } from "../memory/classifications/classifications";
+import { resolveReadScope } from "../recall/scope/read-scope";
 import { dbOwnerOrganizationPurgePlan } from "../db/owner/runtime";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { logger } from "../runtime/logging/logger";
@@ -703,9 +703,9 @@ export async function effectiveAccess(p: Principal, userId: string) {
 	};
 }
 async function readableClassificationsForCaller(p: Principal, userId: string) {
-	const target = await readableClassificationsFor(userId);
+	const target = await readableClassificationsFor(p, userId);
 	if (p.kind === "local") return target;
-	const caller = new Set((p.userId ? await readableClassificationsFor(p.userId) : []).map((label) => label.id));
+	const caller = new Set((p.userId ? await readableClassificationsFor(p, p.userId) : []).map((label) => label.id));
 	return target.filter((label) => caller.has(label.id));
 }
 
@@ -965,7 +965,7 @@ export async function audit(p: Principal, filters: Record<string, string | undef
 		.parse(filters.limit ?? 100);
 	const predicates: string[] = [];
 	const params: (string | number)[] = [];
-	const compartments = await readableCompartments(audienceSubjectFromPrincipal(p));
+	const compartments = await readableCompartments(p);
 	predicates.push(
 		"(action<>'purge.hidden_material' OR (?=1 AND (?=1 OR json_extract(detail_json,'$.compartmentId') IN (SELECT value FROM json_each(?)))))",
 	);
@@ -1036,7 +1036,7 @@ export async function purgeClassificationAuthor(
 	basePath: string,
 ) {
 	if (!p.userId || !p.permissions.has("classify") || !p.compliance) throw new IdentityError(403, "permission");
-	if (!(await readableClassificationsFor(p.userId)).some((label) => label.id === classificationId))
+	if (!(await readableClassificationsFor(p, p.userId)).some((label) => label.id === classificationId))
 		throw new IdentityError(404, "not_found");
 	const data = z
 		.object({ userId: text, dryRun: z.boolean().default(true) })
@@ -1046,7 +1046,7 @@ export async function purgeClassificationAuthor(
 	if (departed?.status !== "deactivated") throw new IdentityError(400, "author_not_deactivated");
 	const scope = await resolveReadScope(
 		{ reach: p.boundAgentId ? { kind: "own", agentId: p.boundAgentId } : { kind: "all" }, projects: p.allowedProjects },
-		audienceSubjectFromPrincipal(p),
+		p,
 	);
 	const counts = await dbOwnerOrganizationPurgePlan(data.userId, scope, classificationId);
 	const plan = { userId: data.userId, classificationId, counts };
@@ -1092,7 +1092,7 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 	}
 	const scope = await resolveReadScope(
 		{ reach: p.boundAgentId ? { kind: "own", agentId: p.boundAgentId } : { kind: "all" }, projects: p.allowedProjects },
-		audienceSubjectFromPrincipal(p),
+		p,
 	);
 	let impact: Record<string, number>;
 	try {

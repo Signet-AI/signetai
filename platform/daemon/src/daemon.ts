@@ -6,7 +6,7 @@ import { stopContentCompute } from "./transcripts/content/client";
 import { abortHookUploadWork, purgeExpiredHookUploads } from "./transcripts/capture/hook-uploads";
 import type { Server } from "node:net";
 import { stopAuthObservations } from "./auth/observations";
-import { SYSTEM_AUTHOR } from "./auth/audit-owner";
+import { LOCAL_AUTHOR } from "./auth/audit-owner";
 import { startClassificationRecovery } from "./memory/classifications/classifications";
 import { requestMemoryHead } from "./dreaming/head/head";
 import { stopPiAgentWorkers } from "./inference/providers/pi-agent-client";
@@ -112,7 +112,6 @@ import {
 	closeDbOwner,
 	dbOwnerBatch,
 	dbOwnerQuery,
-	dbOwnerTransaction,
 	getDbOwnerForAccessor,
 	registerDbOwnerClient,
 	ownerStatement,
@@ -366,11 +365,7 @@ import {
 	sourceFailureClass,
 	trackSourceLifecycleWrite,
 } from "./telemetry/search/source-lifecycle";
-import {
-	getStartupRecoveryCompletion,
-	observeStartupRecoveryCompletion,
-	runStartupRecovery,
-} from "./db/integrity/startup-recovery";
+import { observeStartupRecoveryCompletion, runStartupRecovery } from "./db/integrity/startup-recovery";
 import { isReadyResponse } from "./workers/synthesis/protocol";
 import {
 	getPressureRecoveryOutcome,
@@ -3201,7 +3196,8 @@ async function main() {
 				dispatchDocument: async (row) => {
 					if (!row.bytes) throw new Error("managed import original is unavailable");
 					const result = await importDocument({
-						author: SYSTEM_AUTHOR,
+						author: LOCAL_AUTHOR,
+						principal: { kind: "local" },
 						fileName: row.fileName,
 						bytes: row.bytes,
 						agentId,
@@ -3213,7 +3209,8 @@ async function main() {
 				dispatchTranscript: async (row) => {
 					if (!row.bytes) throw new Error("managed transcript original is unavailable");
 					const staged = await stageTranscriptImport({
-						author: SYSTEM_AUTHOR,
+						author: LOCAL_AUTHOR,
+						principal: { kind: "local" },
 						agentId,
 						fileName: row.fileName,
 						bytes: row.bytes,

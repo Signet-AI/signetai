@@ -1,7 +1,7 @@
+import { dreamingPassPartition } from "@signet/core-binding";
+import { dreamingReadScope } from "../../recall/scope/read-scope";
 import type { DreamingReviewedEvidence } from "../../recall/scope/content-read-owner";
 import type { ReadScope } from "../../recall/scope/read-scope";
-import { dreamingReadPredicate } from "./read-scope";
-import { dreamingPassPartitionInDb, dreamingReadScopeInDb } from "../../memory/classifications/owner";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { runWriteTxAsync } from "../../db/owner/accessor";
 import { type EpisodicSourceKind, readEpisodicSource } from "./episodic-sources";
@@ -128,13 +128,13 @@ export function recordDreamingReviewedExcludedEvidenceInTx(
 	for (const entry of params.entries) {
 		const agentId = entry.agentId;
 		if (!params.scopeIds.has(agentId)) continue;
-		const partition = dreamingPassPartitionInDb(db, params.passId, agentId);
+		const partition = dreamingPassPartition(db, params.passId, agentId);
 		const parsed = sourceRef(entry.sourceRef);
 		if (!parsed) continue;
 		const source = readEpisodicSource(db, {
 			agentId,
 			from: entry.sourceRef,
-			readScope: dreamingReadScopeInDb(db, agentId, partition.compartmentId),
+			readScope: dreamingReadScope(db, agentId, partition.compartmentId),
 			preferredCompartment: partition.compartmentId,
 		});
 		if (source === null) continue;

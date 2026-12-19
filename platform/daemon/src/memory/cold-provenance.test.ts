@@ -1,7 +1,7 @@
+import { executeClassification } from "./classifications/test-support/native-classification.test";
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { currentClassificationFixture } from "./classifications/test-support/classification-fixture.test";
-import { executeClassification } from "./classifications/owner";
 import { archiveToCold } from "../workers/retention";
 import { purgeColdEvidenceInTx, purgeMemoryInTx } from "../sources/lifecycle/purge-tx";
 

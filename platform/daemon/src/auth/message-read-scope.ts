@@ -1,5 +1,5 @@
 import type { Principal } from "./principal";
-import { audienceSubjectFromPrincipal, resolveReadScope, type ReadScope } from "../recall/scope/read-scope";
+import { resolveReadScope, type ReadScope } from "../recall/scope/read-scope";
 
 export async function principalMessageReadScope(
 	principal: Principal | undefined,
@@ -15,5 +15,5 @@ export async function principalMessageReadScope(
 			projects: principal.allowedProjects,
 			compartments: organizationMode ? [] : "all",
 		};
-	return resolveReadScope({ reach, projects: principal.allowedProjects }, audienceSubjectFromPrincipal(principal));
+	return resolveReadScope({ reach, projects: principal.allowedProjects }, principal);
 }

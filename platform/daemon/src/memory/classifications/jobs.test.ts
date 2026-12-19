@@ -1,7 +1,7 @@
+import { executeClassification } from "./test-support/native-classification.test";
 import { expect, test } from "bun:test";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
-import { executeClassification } from "./owner";
-import type { ClassificationActor } from "./classifications";
+import type { ClassificationActor } from "./test-support/native-classification.test";
 const actor: ClassificationActor = {
 	userId: "carol",
 	local: false,

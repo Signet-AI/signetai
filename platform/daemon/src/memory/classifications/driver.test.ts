@@ -1,10 +1,10 @@
+import { executeClassification, fixtureCall } from "./test-support/native-classification.test";
 import * as recovery from "../../db/integrity/startup-recovery";
 import { readScopeSql, readVisibilitySchema } from "../../recall/scope/read-scope";
 import { expect, test, spyOn } from "bun:test";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
-import { executeClassification } from "./owner";
-import { resumeClassificationJobs, executeClassificationJob } from "./classifications";
-import type { ClassificationActor, ClassificationRequest } from "./classifications";
+import { resumeClassificationJobs, executeClassificationJob, type ClassificationCall } from "./classifications";
+import type { ClassificationActor } from "./test-support/native-classification.test";
 const actor: ClassificationActor = {
 	userId: "carol",
 	local: false,
@@ -38,11 +38,12 @@ test("five consecutive batch failures are terminal, audited, and release the age
 		"CREATE TRIGGER fail_batch BEFORE UPDATE OF compartment_id ON memories WHEN new.id=(SELECT id FROM memories WHERE compartment_id IS NULL ORDER BY rowid LIMIT 1) BEGIN SELECT RAISE(ABORT,'broken batch');END",
 	);
 	let failures = 0;
-	const request = async (request: ClassificationRequest) => {
-		if (request.op === "execute" && request.jobId === first) failures++;
-		return executeClassification(db, request);
+	const request: ClassificationCall = async (command) => {
+		if (command.op === "classification.mutate" && command.payload.op === "execute" && command.payload.jobId === first)
+			failures++;
+		return fixtureCall(db)(command);
 	};
-	await expect(executeClassificationJob(first, request)).rejects.toThrow("broken batch");
+	await expect(executeClassificationJob(first, null, request)).rejects.toThrow("broken batch");
 	expect(failures).toBe(5);
 	expect(db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(first)).toEqual({
 		status: "failed",
@@ -63,20 +64,30 @@ test("five consecutive batch failures are terminal, audited, and release the age
 	};
 	const hidden = readScopeSql("m", scope);
 	expect(db.prepare(`SELECT count(*) n FROM memories m WHERE 1=1 ${hidden.sql}`).get(...hidden.args)).toEqual({ n: 0 });
-	await executeClassificationJob(next, request);
+	await executeClassificationJob(next, null, request);
 	expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(next)).toEqual({ status: "complete" });
 	db.close();
 });
 test("recovery settles a failed job and continues the rest of its page", async () => {
 	const completed: string[] = [];
 	await expect(
-		resumeClassificationJobs(async (request) => {
-			if (request.op === "recover") return { jobs: ["broken", "two", "three", "four", "five"], nextCursor: null };
-			if (request.op === "record-error") return { status: "failed", failures: 5 };
+		resumeClassificationJobs({ kind: "local" }, async (command) => {
+			if (command.op !== "classification.mutate") throw new Error("unexpected operation");
+			const request = command.payload;
+			if (request.op === "recover")
+				return {
+					op: "recover",
+					result: {
+						jobs: ["broken", "two", "three", "four", "five"].map((jobId) => ({ jobId, agentId: null })),
+						nextCursor: null,
+					},
+				};
+			if (request.op === "record-error")
+				return { op: "record-error", result: { status: "failed", failures: 5, followUp: null } };
 			if (request.op === "execute") {
 				if (request.jobId === "broken") throw new Error("broken recovery");
 				completed.push(request.jobId);
-				return { status: "complete" };
+				return { op: "execute", result: { jobId: request.jobId, status: "complete" } };
 			}
 			throw new Error("unexpected operation");
 		}),
@@ -103,11 +114,12 @@ test("pending polling has a finite request budget", async () => {
 	let calls = 0;
 	try {
 		await expect(
-			executeClassificationJob("waiting", async (request) => {
-				if (request.op === "record-error") return { status: "pending", failures: 0 };
+			executeClassificationJob("waiting", null, async (command) => {
+				if (command.op === "classification.mutate" && command.payload.op === "record-error")
+					return { op: "record-error", result: { status: "pending", failures: 0, followUp: null } };
 				calls++;
 				if (calls > 60) throw new Error("poll budget not enforced");
-				return { status: "pending" };
+				return { op: "execute", result: { jobId: "waiting", status: "pending" } };
 			}),
 		).rejects.toThrow("classification_pending_timeout");
 		expect(calls).toBe(60);
@@ -119,9 +131,9 @@ test("pending polling has a finite request budget", async () => {
 });
 test("pending job polling backs off rather than spinning every fifty milliseconds", async () => {
 	const arrivals: number[] = [];
-	await executeClassificationJob("waiting", async () => {
+	await executeClassificationJob("waiting", null, async () => {
 		arrivals.push(performance.now());
-		return { status: arrivals.length < 4 ? "pending" : "complete" };
+		return { op: "execute", result: { jobId: "waiting", status: arrivals.length < 4 ? "pending" : "complete" } };
 	});
 	expect(arrivals[1] - arrivals[0]).toBeGreaterThanOrEqual(90);
 	expect(arrivals[2] - arrivals[1]).toBeGreaterThanOrEqual(180);
@@ -139,9 +151,7 @@ test("a caller executing a job another executor completed gets job_not_pending",
 	)
 		executeClassification(db, { op: "execute", jobId });
 	expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "complete" });
-	await expect(
-		executeClassificationJob(jobId, async (request: ClassificationRequest) => executeClassification(db, request)),
-	).rejects.toThrow("job_not_pending");
+	await expect(executeClassificationJob(jobId, null, fixtureCall(db))).rejects.toThrow("job_not_pending");
 	expect(db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(jobId)).toEqual({
 		status: "complete",
 		error: null,

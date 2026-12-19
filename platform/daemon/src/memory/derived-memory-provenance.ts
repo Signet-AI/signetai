@@ -1,15 +1,15 @@
+import {
+	assertDreamingMutationLabel,
+	dreamingEvidenceRecord,
+	dreamingPassPartition,
+	evidenceCitation,
+	type DreamingPartition,
+	type SemanticEvidenceCitation,
+} from "@signet/core-binding";
+import { dreamingReadScope } from "../recall/scope/read-scope";
 import { type WriteDb, prepareTypedStatement } from "../db/owner/accessor";
 import { completeDerivedMemoryCitationsInTx } from "../db/owner/helpers";
 import { readScopeSql } from "../recall/scope/read-scope";
-import {
-	assertDreamingMutationLabelInDb,
-	dreamingEvidenceRecordInDb,
-	evidenceCitationInDb,
-	type SemanticEvidenceCitation,
-	dreamingReadScopeInDb,
-	dreamingPassPartitionInDb,
-	type DreamingPartition,
-} from "./classifications/owner";
 
 const SEMANTIC_PREMISE_KIND = "ontology_claim";
 const EPISODIC_SOURCE_KINDS = new Set(["memory", "artifact", "transcript", "summary"]);
@@ -81,7 +81,7 @@ function validateSource(db: WriteDb, agentId: string, sourceKind: string, source
 	if (!EPISODIC_SOURCE_KINDS.has(sourceKind)) {
 		throw new Error(`Derived memory provenance source kind is not supported: ${sourceKind}`);
 	}
-	if (!dreamingEvidenceRecordInDb(db, agentId, derivedSourceCitation(sourceKind, sourceId)))
+	if (!dreamingEvidenceRecord(db, agentId, derivedSourceCitation(sourceKind, sourceId)))
 		throw new Error(`Derived memory provenance source is not in the authorized agent scope: ${sourceId}`);
 }
 function derivedSourceCitation(sourceKind: string, sourceId: string): SemanticEvidenceCitation {
@@ -97,9 +97,9 @@ export function validateDerivedMemorySourceInTx(
 ): void {
 	validateSource(db, input.agentId, input.sourceKind, input.sourceId);
 	if (input.passId !== undefined)
-		evidenceCitationInDb(
+		evidenceCitation(
 			db,
-			dreamingPassPartitionInDb(db, input.passId, input.agentId),
+			dreamingPassPartition(db, input.passId, input.agentId),
 			derivedSourceCitation(input.sourceKind, input.sourceId),
 		);
 }
@@ -132,17 +132,17 @@ export function linkDerivedMemorySourcesInTx(
 		sourceKind: required(source.sourceKind, "sourceKind"),
 		sourceId: required(source.sourceId, "sourceId"),
 	}));
-	const target = dreamingEvidenceRecordInDb(db, agentId, { kind: "memory", id: derivedMemoryId });
+	const target = dreamingEvidenceRecord(db, agentId, { kind: "memory", id: derivedMemoryId });
 	if (!target) throw new Error("Derived memory provenance target is not in the authorized agent scope");
 	const partition =
 		input.passId !== undefined
-			? dreamingPassPartitionInDb(db, input.passId, agentId)
-			: { agentId, compartmentId: target.compartment_id };
-	assertDreamingMutationLabelInDb(db, "memories", derivedMemoryId, partition);
+			? dreamingPassPartition(db, input.passId, agentId)
+			: { agentId, compartmentId: target.compartmentId };
+	assertDreamingMutationLabel(db, "memories", derivedMemoryId, partition);
 	for (const source of sources) {
 		validateDerivedMemorySourceInTx(db, { agentId, sourceKind: source.sourceKind, sourceId: source.sourceId });
 		const evidence = derivedSourceCitation(source.sourceKind, source.sourceId);
-		if (input.passId !== undefined) evidenceCitationInDb(db, partition, evidence);
+		if (input.passId !== undefined) evidenceCitation(db, partition, evidence);
 	}
 	const seen = new Set<string>();
 	const insert = db.prepare(
@@ -188,9 +188,9 @@ export function markDerivedMemoriesStaleForSourceInTx(
 	const sourceId = required(input.sourceId, "sourceId");
 	const agentId = required(input.agentId, "agentId");
 	const staleAt = required(input.staleAt, "staleAt");
-	const partition = input.passId !== undefined ? dreamingPassPartitionInDb(db, input.passId, agentId) : input.partition;
+	const partition = input.passId !== undefined ? dreamingPassPartition(db, input.passId, agentId) : input.partition;
 	const sourceScope = partition
-		? readScopeSql("dms", dreamingReadScopeInDb(db, agentId, partition.compartmentId), { visibility: null })
+		? readScopeSql("dms", dreamingReadScope(db, agentId, partition.compartmentId), { visibility: null })
 		: { sql: "", args: [] };
 	const ids = prepareTypedStatement<{ id: string }>(
 		db,
@@ -214,7 +214,7 @@ export function markDerivedMemoriesStaleForSourceInTx(
 		...(input.derivedMemoryId ? [input.derivedMemoryId] : []),
 	);
 	if (ids.length === 0) return [];
-	if (partition) for (const row of ids) assertDreamingMutationLabelInDb(db, "memories", row.id, partition);
+	if (partition) for (const row of ids) assertDreamingMutationLabel(db, "memories", row.id, partition);
 	db.prepare(
 		`UPDATE memories
 		 SET stale_at = ?

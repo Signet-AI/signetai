@@ -1,10 +1,9 @@
 import { listenNetworkMode, listenPlan } from "../server/listen-plan";
 import { operatorRestartCapabilities } from "../../runtime/operator/restart";
-import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
+import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { logger } from "../../runtime/logging/logger";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { resolveKnowledgeReadScope } from "./read-scope";
-import { listDreamingAttention } from "../../dreaming/operations/capabilities";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseSimpleYaml } from "@signet/core";
@@ -34,7 +33,7 @@ import { getInferenceRouterOrNull } from "../../inference/router/router.js";
 import { getLlmProvider } from "../../inference/router/llm.js";
 import { getMcpWorkloadDiagnostics } from "../mcp/route.js";
 import { graphWriteCaps, loadMemoryConfig } from "../../config/memory-config.js";
-import { audienceSubjectFromPrincipal, readableCompartments, resolveReadScope } from "../../recall/scope/read-scope";
+import { readableCompartments, resolveReadScope } from "../../recall/scope/read-scope";
 import {
 	getActiveDreamingPasses,
 	getDreamingEvidenceExclusions,
@@ -50,7 +49,7 @@ import {
 	getPipelineWorkerStatus,
 	requestDreamingEvidenceRequeue,
 } from "../../workers";
-import { getDreamingAttention, getDreamingAttentionScoped } from "../../dreaming/passes/attention";
+import { getDreamingAttentionScoped } from "../../dreaming/passes/attention";
 import { getFeedbackTelemetry } from "../../ontology/proposals/aspect-feedback.js";
 import { probeDreamingEpisodicBacklog } from "../../dreaming/passes/dreaming";
 import { getDreamingCapability, getDreamingCapabilityManifest } from "../../dreaming/operations/capabilities.js";
@@ -306,7 +305,7 @@ async function resolveScopedDreamRead(
 		return { error: "unauthorized", status: 401 };
 	if (principal.kind === "legacy") return { agentId, local: false, readScope: { reach, compartments: [], projects } };
 	if (principal.kind === "user" && !principal.userId) return { error: "unauthorized", status: 401 };
-	const readScope = await resolveReadScope({ reach, projects }, audienceSubjectFromPrincipal(principal));
+	const readScope = await resolveReadScope({ reach, projects }, principal);
 	return { agentId, readScope, local: principal.kind === "local" && !principal.osIdentity };
 }
 
@@ -1343,7 +1342,7 @@ export function registerPipelineRoutes(app: Hono): void {
 			const principal = c.get("principal");
 			if (!principal) return c.json({ error: "unauthorized" }, 403);
 			if (principal.allowedProjects !== null) return c.json({ error: "project_not_permitted" }, 403);
-			const readable = await readableCompartments(audienceSubjectFromPrincipal(principal));
+			const readable = await readableCompartments(principal);
 			if (readable !== "all" && !readable.includes(body.compartmentId))
 				return c.json({ error: "classification_not_permitted" }, 403);
 			compartmentId = body.compartmentId;

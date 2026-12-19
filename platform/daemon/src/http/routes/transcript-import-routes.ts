@@ -6,7 +6,7 @@ import { contentRead } from "../../recall/scope/content-read";
 import { type ReadScope, audienceSubjectFromPrincipal } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
 import { IdentityError } from "../../auth/organization-store";
-import { importActor } from "../../memory/classifications/classifications";
+import { importPrincipal } from "../../memory/classifications/classifications";
 import { randomUUID } from "node:crypto";
 import {
 	addImportedSource,
@@ -247,12 +247,11 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 		await createJob({
 			jobId,
 			agentId,
-			author: c.get("author"),
 			schemaId,
 			duplicateMode,
 			files: requestedFiles,
 			classificationId: body.classificationId,
-			actor: importActor(c.get("principal")),
+			principal: importPrincipal(c.get("principal")),
 		});
 		return c.json({ id: jobId, jobId, agentId, state: "staging", duplicateMode, files: requestedFiles }, 201);
 	});
@@ -407,7 +406,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 				agentId: upload.agentId,
 				jobId: upload.jobId,
 				author: { userId: file.author_user_id, credential: file.author_credential },
-				actor: importActor(c.get("principal")),
+				principal: importPrincipal(c.get("principal")),
 				contentHash: file.content_hash,
 				newGeneration: file.state !== "ready" && file.duplicate_mode === "reimport",
 				workspaceRoot: resolveDefaultBasePath(),

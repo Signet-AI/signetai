@@ -1,3 +1,11 @@
+import {
+	assertDreamingAgent,
+	assertDreamingAttentionSubject,
+	assertDreamingMutationLabel,
+	dreamingPassPartition,
+	type DreamingPartition,
+} from "@signet/core-binding";
+import { dreamingReadScope } from "../../recall/scope/read-scope";
 import { SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "@signet/core";
 import { SYSTEM_AUTHOR } from "../../auth/audit-owner";
 import { runWriteTxAsync, type DbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
@@ -12,14 +20,6 @@ import {
 } from "../../ontology/proposals/proposals";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import { runWriteBatches } from "../../db/maintenance/yielding-writes";
-import {
-	assertDreamingAgentInDb,
-	assertDreamingAttentionSubjectInDb,
-	assertDreamingMutationLabelInDb,
-	dreamingPassPartitionInDb,
-	dreamingReadScopeInDb,
-	type DreamingPartition,
-} from "../../memory/classifications/owner";
 import { findUnresolvedRelativeTime, findUntimedIsoDate } from "../passes/claim-relative-time";
 import { type DreamingAttention, enqueueDreamingAttentionInTx, getDreamingAttentionById } from "../passes/attention";
 import { createDreamingAgentEvidence, type DreamingAgentEvidence } from "../evidence/evidence";
@@ -517,7 +517,7 @@ function lookupScopedString(
 	sql: string,
 	...params: unknown[]
 ): string | null {
-	const scope = readScopeSql("", dreamingReadScopeInDb(db, agentId, compartmentId), { visibility: null });
+	const scope = readScopeSql("", dreamingReadScope(db, agentId, compartmentId), { visibility: null });
 	return lookupString(db, `${sql} ${scope.sql}`, ...params, ...scope.args);
 }
 
@@ -912,8 +912,8 @@ function validateRequestBeforeWrites(
 }
 
 function operationPartitionInDb(db: ReadDb, agentId: string, passId?: string): DreamingPartition {
-	if (passId !== undefined) return dreamingPassPartitionInDb(db, passId, agentId);
-	assertDreamingAgentInDb(db, agentId);
+	if (passId !== undefined) return dreamingPassPartition(db, passId, agentId);
+	assertDreamingAgent(db, agentId);
 	return { agentId, compartmentId: null };
 }
 
@@ -923,7 +923,7 @@ function preflightDreamingRequestInTx(db: WriteDb, params: ApplyDreamingOperatio
 	for (const [index, operation] of params.operations.entries()) {
 		if (operation.operation === FLAG_OP) {
 			const subject = stringField(operation.payload, "subjectRef");
-			assertDreamingAttentionSubjectInDb(db, partition, subject);
+			assertDreamingAttentionSubject(db, partition, subject);
 			continue;
 		}
 		const attentionId =
@@ -932,7 +932,7 @@ function preflightDreamingRequestInTx(db: WriteDb, params: ApplyDreamingOperatio
 				: operation.provenance?.startsWith("attention:") && !operation.provenance.startsWith("attention:$")
 					? operation.provenance.slice("attention:".length)
 					: null;
-		if (attentionId) assertDreamingMutationLabelInDb(db, "dreaming_attention", attentionId, partition);
+		if (attentionId) assertDreamingMutationLabel(db, "dreaming_attention", attentionId, partition);
 		if (operation.operation === DECLINE_ATTENTION_OP) continue;
 		const applicator = toApplicatorPayload(
 			params.accessor,
@@ -1140,8 +1140,7 @@ function applyValidatedOperationInTx(
 	db.exec(`SAVEPOINT ${savepoint}`);
 	try {
 		const partition = operationPartitionInDb(db, params.agentId, params.passId);
-		if (entry.attentionId !== null)
-			assertDreamingMutationLabelInDb(db, "dreaming_attention", entry.attentionId, partition);
+		if (entry.attentionId !== null) assertDreamingMutationLabel(db, "dreaming_attention", entry.attentionId, partition);
 		const result = applyValidatedOperationBody(db, entry, params);
 		db.exec(`RELEASE SAVEPOINT ${savepoint}`);
 		return result;
@@ -1188,7 +1187,7 @@ export async function applyDreamingOperations(
 		const resolved = await runWriteTxAsync(params.accessor, (db) => {
 			const partition = operationPartitionInDb(db, params.agentId, params.passId);
 			return {
-				scope: dreamingReadScopeInDb(db, partition.agentId, partition.compartmentId),
+				scope: dreamingReadScope(db, partition.agentId, partition.compartmentId),
 				compartmentId: partition.compartmentId,
 			};
 		});

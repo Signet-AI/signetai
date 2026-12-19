@@ -444,14 +444,22 @@ export interface DbOwnerIsolationKinds {
 
 export type DbOwnerIsolationRequest = {
 	[K in keyof DbOwnerIsolationKinds]: {
-		[O in DbOwnerIsolationKinds[K]]: {
-			readonly kind: K;
-			readonly command: Extract<import("@signet/core-binding").IsolationCommand, { readonly op: O }>;
-		};
-	}[DbOwnerIsolationKinds[K]];
+		readonly kind: K;
+		readonly command: Extract<
+			import("@signet/core-binding").IsolationCommand,
+			{ readonly op: DbOwnerIsolationKinds[K] }
+		>;
+	};
 }[keyof DbOwnerIsolationKinds];
 
-export type DbOwnerWiredIsolationOperation = "scope.resolveWrite" | "index.project" | "fts.partition";
+export type DbOwnerWiredIsolationOperation =
+	| "scope.resolveWrite"
+	| "index.project"
+	| "fts.partition"
+	| "classification.read"
+	| "classification.mutate"
+	| "classification.import"
+	| "classification.reconcileSupersede";
 
 export type DbOwnerRequest =
 	| DbOwnerMaintenanceRequest
@@ -481,10 +489,6 @@ export type DbOwnerRequest =
 			readonly input: import("../../transcripts/capture/owner").CaptureTransitionInput;
 	  }
 	| { readonly kind: "operator_job"; readonly request: import("../../runtime/operator/job-contract").OperatorRequest }
-	| {
-			readonly kind: "classification";
-			readonly request: import("../../memory/classifications/classifications").ClassificationRequest;
-	  }
 	| { readonly kind: "memory_head"; readonly request: MemoryHeadRequest }
 	| { readonly kind: "initialize"; readonly agentsDir?: string }
 	| { readonly kind: "query"; readonly statement: DbOwnerStatement }

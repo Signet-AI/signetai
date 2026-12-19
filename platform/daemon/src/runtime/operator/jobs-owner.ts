@@ -1,3 +1,4 @@
+import { userVisibility } from "@signet/core-binding";
 import { settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
 import {
 	publicUrlChangeSql,
@@ -23,7 +24,6 @@ import {
 } from "../../workspace/organization-upgrade-contract";
 import { z } from "zod";
 import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
-import { executeClassification } from "../../memory/classifications/owner";
 import { readVisibilitySchema, readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import { auditAuthoredWriteInTx } from "../../auth/audit-owner";
 import {
@@ -172,12 +172,7 @@ function actorScope(
 		)
 	)
 		deny("agent_not_permitted");
-	const visibility = readVisibilitySchema.parse(
-		executeClassification(
-			{ exec: (sql) => db.exec(sql), prepare: (sql) => prepareTypedStatement<Record<string, unknown>>(db, sql) },
-			{ op: "visibility", subject: { userId: actor.userId, groupIds: groups, local: false } },
-		),
-	);
+	const visibility = readVisibilitySchema.parse(userVisibility(db, actor.userId));
 	const visible = visibility.compartments;
 	const compartments =
 		visible === "all"
@@ -832,16 +827,11 @@ function operation(db: WriteDb, request: OperatorRequest): unknown {
 	}
 	if (request.op === "list") {
 		const actor = request.actor;
-		const groups = db
+		const _groups = db
 			.prepare("SELECT group_id FROM group_members WHERE user_id=?")
 			.all<{ group_id: string }>(actor.userId)
 			.map((g) => g.group_id);
-		const visible = readVisibilitySchema.parse(
-			executeClassification(
-				{ exec: (sql) => db.exec(sql), prepare: (sql) => prepareTypedStatement<Record<string, unknown>>(db, sql) },
-				{ op: "visibility", subject: { userId: actor.userId, groupIds: groups, local: false } },
-			),
-		).compartments;
+		const visible = readVisibilitySchema.parse(userVisibility(db, actor.userId)).compartments;
 		const where = [
 			"j.kind='operator'",
 			"EXISTS(SELECT 1 FROM agents a WHERE a.id=json_extract(j.params_json,'$.scope.reach.agentId') AND a.archived_at IS NULL AND (a.kind='organization' OR (a.kind='personal' AND a.owner_user_id=?) OR (a.kind='team' AND EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id=a.owner_group_id AND gm.user_id=?)) OR a.kind='legacy'))",

@@ -1,20 +1,16 @@
+import {
+	assertDreamingMutationLabel,
+	dreamingPassPartition,
+	evidenceCitation,
+	recordSemanticCitations,
+	type DreamingPartition,
+} from "@signet/core-binding";
+import { dreamingReadScope } from "../../recall/scope/read-scope";
 import { knowledgeReadDb, type KnowledgeReadDb } from "../graph/hygiene";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import type { OntologyContradiction, OntologyContradictionStatus } from "@signet/core";
 import { prepareTypedStatement, type DbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
-import {
-	type CitationEvidence,
-	evidenceCompartmentInTx,
-	recordEvidenceCitationsInTx,
-	tableExists,
-} from "../../db/owner/helpers";
-import { evidenceCitationInDb, recordSemanticCitationsInTx } from "../../memory/classifications/owner";
-import {
-	assertDreamingMutationLabelInDb,
-	dreamingPassPartitionInDb,
-	dreamingReadScopeInDb,
-	type DreamingPartition,
-} from "../../memory/classifications/owner";
+import { evidenceCompartmentInTx, tableExists } from "../../db/owner/helpers";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import { detectProspectiveContradictionRisk } from "./antonyms";
 
@@ -291,7 +287,7 @@ function claimReadScope(
 	partition?: DreamingPartition,
 ): { readonly sql: string; readonly args: readonly unknown[] } {
 	if (partition === undefined) return { sql: "", args: [] };
-	const scope = dreamingReadScopeInDb(db, partition.agentId, partition.compartmentId);
+	const scope = dreamingReadScope(db, partition.agentId, partition.compartmentId);
 	const predicates = ["attr", "asp", "e"].map((alias) => readScopeSql(alias, scope, { visibility: null }));
 	return {
 		sql: predicates.map((predicate) => predicate.sql).join(""),
@@ -360,7 +356,7 @@ function insertOrReactivateContradiction(
 	};
 	const compartment = partition.compartmentId;
 	if (existing != null) {
-		if (input.partition) assertDreamingMutationLabelInDb(db, "ontology_contradictions", existing.id, partition);
+		if (input.partition) assertDreamingMutationLabel(db, "ontology_contradictions", existing.id, partition);
 		db.prepare(
 			`UPDATE ontology_contradictions
 			 SET entity_id = ?, entity_name = ?, aspect_id = ?, aspect_name = ?,
@@ -469,7 +465,7 @@ function recordContradictionCitationsInTx(
 		id,
 		input.partition.agentId,
 	);
-	recordSemanticCitationsInTx(db, {
+	recordSemanticCitations(db, {
 		kind: "contradiction",
 		id,
 		partition: input.partition,
@@ -491,10 +487,10 @@ export function recordOntologyContradictionsForAttributeInTx(
 ): readonly string[] {
 	if (!tableExists(db, "ontology_contradictions")) return [];
 	const partition =
-		input.passId !== undefined ? dreamingPassPartitionInDb(db, input.passId, input.agentId) : input.partition;
+		input.passId !== undefined ? dreamingPassPartition(db, input.passId, input.agentId) : input.partition;
 	if (partition) {
 		if (partition.agentId !== input.agentId) throw new Error("compartment_mismatch");
-		evidenceCitationInDb(db, partition, { kind: "attribute", id: input.attributeId });
+		evidenceCitation(db, partition, { kind: "attribute", id: input.attributeId });
 	}
 	const predicate = claimReadScope(db, partition);
 	const candidate = readClaim(db, input.agentId, input.attributeId, partition);
@@ -581,7 +577,7 @@ export function reconcileOntologyContradictionsInTx(
 	if (!tableExists(db, "ontology_contradictions")) return 0;
 	const partition =
 		params.passId !== undefined
-			? dreamingPassPartitionInDb(db, params.passId, params.agentId)
+			? dreamingPassPartition(db, params.passId, params.agentId)
 			: (params.partition ?? { agentId: params.agentId, compartmentId: null });
 	if (partition.agentId !== params.agentId) throw new Error("compartment_mismatch");
 	const scope = contradictionScopeWhere(params);
@@ -603,7 +599,7 @@ export function reconcileOntologyContradictionsInTx(
 					).get(id, params.agentId) != null,
 			)
 			.map((id) => ({ kind: "attribute" as const, id }));
-		recordSemanticCitationsInTx(db, { kind: "contradiction", id: row.id, partition, evidence });
+		recordSemanticCitations(db, { kind: "contradiction", id: row.id, partition, evidence });
 		const left = readActiveClaim(db, params.agentId, row.left_attribute_id, partition);
 		const right = readActiveClaim(db, params.agentId, row.right_attribute_id, partition);
 		const stillContradictory =

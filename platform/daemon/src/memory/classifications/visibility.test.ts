@@ -1,8 +1,8 @@
+import { executeClassification } from "./test-support/native-classification.test";
 import { expect, test } from "bun:test";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
-import { executeClassification } from "./owner";
-import { readScopeSql, readVisibilitySchema, resolveReadScope, type ReadScope } from "../../recall/scope/read-scope";
-import type { ClassificationTarget } from "./classifications";
+import { readScopeSql, readVisibilitySchema, type ReadScope } from "../../recall/scope/read-scope";
+import type { ClassificationTarget } from "@signet/core-binding";
 
 for (const kind of ["agent", "memory", "session", "source"] as const) {
 	test(`in-flight ${kind} classification hides content before its first batch`, () => {
@@ -53,7 +53,7 @@ for (const kind of ["agent", "memory", "session", "source"] as const) {
 			"CREATE TRIGGER pause_batch BEFORE UPDATE OF compartment_id ON memories BEGIN SELECT RAISE(ABORT,'pause batch');END",
 		);
 		expect(() => executeClassification(db, { op: "execute", jobId })).toThrow("pause batch");
-		expect(db.prepare("SELECT status FROM org_jobs").get()).toEqual({ status: "running" });
+		expect(db.prepare("SELECT status FROM org_jobs").get()).toEqual({ status: "pending" });
 		expect(db.prepare("SELECT count(*) n FROM memories WHERE compartment_id IS NOT NULL").get()).toEqual({ n: 0 });
 		expect(query("bob")).toEqual(kind === "agent" ? [] : [{ id: "public" }]);
 		expect(query("alice")).toEqual([{ id: "m" }, { id: "public" }]);
@@ -67,11 +67,13 @@ test("an empty in-flight scope preserves SQL and EXPLAIN QUERY PLAN", async () =
 		sql: " AND m.agent_id IN (SELECT id FROM agents WHERE archived_at IS NULL) AND COALESCE(m.visibility,'global') != 'archived' AND m.compartment_id IS NULL",
 		args: [],
 	};
-	const resolved = await resolveReadScope(
-		{ reach: scope.reach, projects: null },
-		{ userId: "bob", local: false, groupIds: [] },
-		async (subject) => readVisibilitySchema.parse(executeClassification(db, { op: "visibility", subject })),
-	);
+	const resolved: ReadScope = {
+		reach: scope.reach,
+		projects: null,
+		...readVisibilitySchema.parse(
+			executeClassification(db, { op: "visibility", subject: { userId: "bob", local: false, groupIds: [] } }),
+		),
+	};
 	const after = readScopeSql("m", resolved);
 	expect(after).toEqual(before);
 	const explain = (predicate: typeof before) =>

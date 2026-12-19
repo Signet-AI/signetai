@@ -1,3 +1,5 @@
+import { dreamingPassPartition } from "@signet/core-binding";
+import { dreamingReadScope } from "../../recall/scope/read-scope";
 import { attempt, redactCredentialsDeep } from "@signet/core";
 import { prepareTypedStatement } from "../../db/owner/accessor";
 import { readScopeSql } from "../../recall/scope/read-scope";
@@ -17,7 +19,6 @@ import type {
 } from "../../db/owner/protocol";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import type { ReadScope } from "../../recall/scope/read-scope";
-import { dreamingPassPartitionInDb, dreamingReadScopeInDb } from "../../memory/classifications/owner";
 import { enrichDreamingSpeakersInTx } from "../evidence/speakers";
 import { evidenceLeasedByOtherPasses, leaseDreamingEvidenceInTx } from "../evidence/leases";
 
@@ -298,8 +299,8 @@ export function readDreamingScopeInDb(
 	const partition =
 		input.passId === undefined
 			? { agentId: input.agentId, compartmentId: null }
-			: dreamingPassPartitionInDb(db, input.passId, input.agentId);
-	return dreamingReadScopeInDb(db, partition.agentId, partition.compartmentId);
+			: dreamingPassPartition(db, input.passId, input.agentId);
+	return dreamingReadScope(db, partition.agentId, partition.compartmentId);
 }
 
 export async function readDreamingScope(accessor: DbAccessor, agentId: string, passId?: string): Promise<ReadScope> {
@@ -533,7 +534,7 @@ function interleaveWaiting(
 
 function drainDreamingEvidenceQueueInDb(db: ReadDb, input: DbOwnerDreamingEvidenceSearch): DreamingCapabilityOutput {
 	const scopeId = input.agentId;
-	const partition = input.passId ? dreamingPassPartitionInDb(db, input.passId, scopeId) : { compartmentId: null };
+	const partition = input.passId ? dreamingPassPartition(db, input.passId, scopeId) : { compartmentId: null };
 	const peerLeases = evidenceLeasedByOtherPasses(db, scopeId, input.passId, partition.compartmentId);
 	const limit = Math.max(1, Math.min(Math.floor(input.limit ?? 20), 50));
 	const servedInPass = input.passId ? passDeliveredRanges(db, input.passId, scopeId) : new Map();

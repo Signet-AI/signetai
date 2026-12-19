@@ -31,7 +31,7 @@ import { EPISODIC_CAPTURED_AT_FLOOR, timestampMillis } from "../../dreaming/evid
 import { logger } from "../../runtime/logging/logger";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { MEMORY_HEAD_MAX_TOKENS } from "../../dreaming/head/head";
-import { resolveReadScope, type ReadScope } from "../../recall/scope/read-scope";
+import type { ReadScope } from "../../recall/scope/read-scope";
 import { contentRead } from "../../recall/scope/content-read";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../providers/native-memory/constants";
 import { countTokens } from "../../recall/text/tokenizer";
@@ -2075,11 +2075,7 @@ export async function renderMemoryProjection(
 			: policy.readPolicy === "group" && policy.policyGroup
 				? { kind: "group" as const, agentId, group: policy.policyGroup }
 				: { kind: "own" as const, agentId };
-	const scope =
-		requestedScope ??
-		(await resolveReadScope({ reach, projects: null }, { local: true, userId: null, groupIds: [] }, async () => ({
-			compartments: [],
-		})));
+	const scope: ReadScope = requestedScope ?? { reach, projects: null, compartments: [] };
 	const memories = await readTopMemories(scope);
 	const threadHeads = await readThreadHeads(agentId, scope);
 	const nodes = await readTemporalNodes(agentId, scope);
