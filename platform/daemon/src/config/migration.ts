@@ -68,6 +68,7 @@ export function migrateConfig(agentsDir: string): void {
 		if (text !== before) mutations.push("trainingTelemetry: true → false");
 	}
 	const eol = text.includes("\r\n") ? "\r\n" : "\n";
+	text = text.replace(/^configVersion:.*(?:\r?\n|$)/gm, "");
 	if (/^---(?:\r?\n|[ \t])/.test(text)) {
 		const nl = text.indexOf("\n");
 		text = `${text.slice(0, nl + 1)}configVersion: 2${eol}${text.slice(nl + 1)}`;
