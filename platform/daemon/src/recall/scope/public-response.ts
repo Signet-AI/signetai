@@ -2,7 +2,7 @@ import type { JsonValue, ProjectedValue, ReaderInput } from "@signet/core-bindin
 import type { Context, Hono } from "hono";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
-import "./pointers";
+import { inOriginalOrder } from "./pointers";
 
 function json(value: unknown): JsonValue {
 	if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean")
@@ -18,14 +18,15 @@ export async function projectPublicResponse(
 	organizationMode: boolean,
 ): Promise<JsonValue> {
 	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	const input = json(value);
 	const projected = await owner.submit<ProjectedValue>(
 		{
 			kind: "content_read",
-			command: { op: "content.publicResponse", payload: { reader, value: json(value), organizationMode } },
+			command: { op: "content.publicResponse", payload: { reader, value: input, organizationMode } },
 		},
 		{ operation: "content.publicResponse", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 500 },
 	).result;
-	return projected.value;
+	return inOriginalOrder(input, projected.value);
 }
 
 export async function publicResponseValue(c: Context, value: unknown): Promise<JsonValue> {

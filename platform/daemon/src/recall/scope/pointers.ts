@@ -17,20 +17,40 @@ function json(value: unknown): JsonValue {
 	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, json(item)]));
 }
 
+export function inOriginalOrder(original: JsonValue, projected: JsonValue): JsonValue {
+	if (Array.isArray(original) && Array.isArray(projected))
+		return projected.map((item, index) => inOriginalOrder(original[index] ?? null, item));
+	if (
+		typeof original !== "object" ||
+		original === null ||
+		Array.isArray(original) ||
+		typeof projected !== "object" ||
+		projected === null ||
+		Array.isArray(projected)
+	)
+		return projected;
+	const ordered: Record<string, JsonValue> = {};
+	for (const key of Object.keys(original))
+		if (Object.hasOwn(projected, key)) ordered[key] = inOriginalOrder(original[key] ?? null, projected[key] ?? null);
+	for (const key of Object.keys(projected)) if (!Object.hasOwn(ordered, key)) ordered[key] = projected[key] ?? null;
+	return ordered;
+}
+
 export async function redactReadPointers(
 	value: unknown,
 	reader: ReaderInput,
 	organizationMode = true,
 ): Promise<JsonValue> {
 	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	const input = json(value);
 	const projected = await owner.submit<ProjectedValue>(
 		{
 			kind: "content_read",
-			command: { op: "content.redactPointers", payload: { reader, value: json(value), organizationMode } },
+			command: { op: "content.redactPointers", payload: { reader, value: input, organizationMode } },
 		},
 		{ operation: "content.redactPointers", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 500 },
 	).result;
-	return projected.value;
+	return inOriginalOrder(input, projected.value);
 }
 
 export const readPointerMiddleware: MiddlewareHandler = async (c, next) => {

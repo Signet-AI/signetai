@@ -647,7 +647,8 @@ function redactProjectionNodes(nodes: readonly ProjectionNode[]): ProjectionNode
 const RESULT_TOO_LARGE_ERROR = "Result is too large; request a smaller limit";
 
 function isOwnerResultTooLarge(error: unknown): boolean {
-	return (error as { readonly code?: unknown } | null)?.code === "DB_OWNER_RESULT_TOO_LARGE";
+	const code = error instanceof Error && "code" in error ? error.code : undefined;
+	return code === "DB_OWNER_RESULT_TOO_LARGE" || code === "LIMIT_EXCEEDED";
 }
 
 function isFtsQuerySyntaxError(error: unknown): boolean {

@@ -55,3 +55,15 @@ test("an organization response without a resolved reader fails closed", async ()
 	expect(response.status).toBe(500);
 	expect(JSON.stringify(await response.json())).not.toContain("local evidence");
 });
+
+test("organization projection keeps the route's field order", async () => {
+	const app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("organization", await readOrganization());
+		c.set("readResponseReader", { principal: { kind: "local" }, requestedReach: { kind: "all" }, projects: null });
+		await next();
+	});
+	registerPublicReadResponse(app, "/ordered");
+	app.get("/ordered", (c) => c.json({ zeta: 1, rowid: 2, alpha: { second: 1, first: 2 } }));
+	expect(await (await app.request("/ordered")).text()).toBe('{"zeta":1,"alpha":{"second":1,"first":2}}');
+});

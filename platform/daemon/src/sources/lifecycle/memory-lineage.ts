@@ -2102,7 +2102,19 @@ export async function renderMemoryProjection(
 			: policy.readPolicy === "group" && policy.policyGroup
 				? { kind: "group" as const, agentId, group: policy.policyGroup }
 				: { kind: "own" as const, agentId };
-	const scope: ReadScope = requestedScope ?? { reach, projects: null, compartments: [] };
+	const scope: ReadScope = requestedScope ?? {
+		reach,
+		projects: null,
+		compartments: [],
+		source: {
+			reader: {
+				principal: { kind: "local" },
+				requestedReach: reach,
+				projects: null,
+				restrictions: { compartments: [] },
+			},
+		},
+	};
 	const memories = await readTopMemories(scope);
 	const threadHeads = await readThreadHeads(agentId, scope);
 	const nodes = await readTemporalNodes(agentId, scope);
