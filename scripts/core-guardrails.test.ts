@@ -83,6 +83,18 @@ test("exception ledgers allow removal but reject new exemptions", () => {
 	expect(checkLedger({ "new.ts": "2.1" }, frozen)).toEqual(["Exception ledger grew: new.ts"]);
 });
 
+test("connection ledger accepts a symbol moved between files only once", () => {
+	const frozen = new Set(["a.rs::moved", "a.rs::kept"]);
+	expect(checkLedger({ "b.rs::moved": "2.2", "a.rs::kept": "2.2" }, frozen)).toEqual([]);
+	expect(checkLedger({ "a.rs::moved": "2.2", "b.rs::moved": "2.2", "a.rs::kept": "2.2" }, frozen)).toEqual([
+		"Exception ledger grew: b.rs::moved",
+	]);
+	expect(checkLedger({ "b.rs::moved": "2.2", "c.rs::moved": "2.2" }, frozen)).toEqual([
+		"Exception ledger grew: c.rs::moved",
+	]);
+	expect(checkLedger({ "b.rs::other": "2.2" }, frozen)).toEqual(["Exception ledger grew: b.rs::other"]);
+});
+
 test("core language guard rejects new TS and JS outside the binding", async () => {
 	const { auditCoreLanguages } = await import("./audit-core-languages.ts");
 	expect(

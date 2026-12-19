@@ -98,10 +98,22 @@ export function allowedLedgerEntries(name: string, seed: () => ReadonlySet<strin
 	return historical === undefined ? seed() : new Set(Object.keys(ledgerSchema.parse(JSON.parse(historical))));
 }
 
+function ledgerSymbol(entry: string): string | undefined {
+	const separator = entry.indexOf("::");
+	return separator < 0 ? undefined : entry.slice(separator);
+}
+
 export function checkLedger(current: Ledger, frozen: ReadonlySet<string>): readonly string[] {
+	const vacated = [...frozen].filter((entry) => current[entry] === undefined);
 	return Object.keys(current)
-		.filter((path) => !frozen.has(path))
-		.map((path) => `Exception ledger grew: ${path}`);
+		.filter((entry) => !frozen.has(entry))
+		.filter((entry) => {
+			const symbol = ledgerSymbol(entry);
+			const moved = symbol === undefined ? -1 : vacated.findIndex((origin) => ledgerSymbol(origin) === symbol);
+			if (moved >= 0) vacated.splice(moved, 1);
+			return moved < 0;
+		})
+		.map((entry) => `Exception ledger grew: ${entry}`);
 }
 
 export function frozenFiles(prefix: string): readonly string[] {

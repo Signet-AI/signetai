@@ -5,6 +5,7 @@ pub mod compartments;
 pub mod error;
 pub mod executor;
 pub mod fts;
+pub mod isolation_admission;
 pub mod memory_provenance;
 pub mod migrations;
 pub mod normalization;

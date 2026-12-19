@@ -1,6 +1,4 @@
 {
-	"platform/core/crates/signet-core/src/compartments.rs::assignments": "2.2",
-	"platform/core/crates/signet-core/src/compartments.rs::classifications_for_write": "2.2",
 	"platform/core/crates/signet-core/src/compartments.rs::columns": "2.2",
 	"platform/core/crates/signet-core/src/compartments.rs::compartment_for": "2.2",
 	"platform/core/crates/signet-core/src/compartments.rs::compartment_for_write": "2.2",
@@ -36,5 +34,7 @@
 	"platform/core/crates/signet-core/src/fts.rs::read_memories_fts_state": "2.2",
 	"platform/core/crates/signet-core/src/fts.rs::recreate_memories_fts": "2.2",
 	"platform/core/crates/signet-core/src/fts.rs::recreate_memories_fts_schema": "2.2",
-	"platform/core/crates/signet-core/src/fts.rs::refresh_memories_fts_state": "2.2"
+	"platform/core/crates/signet-core/src/fts.rs::refresh_memories_fts_state": "2.2",
+	"platform/core/crates/signet-core/src/isolation_admission.rs::assignments": "2.2",
+	"platform/core/crates/signet-core/src/isolation_admission.rs::classifications_for_write": "2.2"
 }
