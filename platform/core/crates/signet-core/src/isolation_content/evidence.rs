@@ -615,7 +615,15 @@ pub fn source_snapshot_in_tx(
     reader: &ReaderInput,
     request: &SnapshotQuery<'_>,
 ) -> Result<SourceSnapshotResponse> {
-    let reader = &Reader::resolve(tx, reader)?;
+    let reader = Reader::resolve(tx, reader)?;
+    source_snapshot(tx, &reader, request)
+}
+
+fn source_snapshot(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    request: &SnapshotQuery<'_>,
+) -> Result<SourceSnapshotResponse> {
     let rows = scoped(
         tx,
         reader,

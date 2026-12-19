@@ -528,7 +528,15 @@ pub fn blackbox_in_tx(
     reader: &ReaderInput,
     request: &BlackboxQuery<'_>,
 ) -> Result<BlackBoxSession> {
-    let reader = &Reader::resolve(tx, reader)?;
+    let reader = Reader::resolve(tx, reader)?;
+    blackbox(tx, &reader, request)
+}
+
+fn blackbox(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    request: &BlackboxQuery<'_>,
+) -> Result<BlackBoxSession> {
     let agent = reader_agent(reader, request.agent_id);
     let session = Session {
         agent,
@@ -758,7 +766,16 @@ pub fn timeline_in_tx(
     tz_offset_min: i32,
     now: &str,
 ) -> Result<MemoryTimelineResponse> {
-    let reader = &Reader::resolve(tx, reader)?;
+    let reader = Reader::resolve(tx, reader)?;
+    timeline(tx, &reader, tz_offset_min, now)
+}
+
+fn timeline(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    tz_offset_min: i32,
+    now: &str,
+) -> Result<MemoryTimelineResponse> {
     let now_ms = DateTime::parse_from_rfc3339(now)
         .map_err(|error| Error::Invalid(error.to_string()))?
         .timestamp_millis();
