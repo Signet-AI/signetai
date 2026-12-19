@@ -83,9 +83,20 @@ async function fixture(
 			[],
 			{ operation: "test.seed-agent", lane: "write" },
 		);
+		for (const sql of [
+			"UPDATE organization SET claimed_at='2026-01-01T00:00:00.000Z' WHERE id=1",
+			"INSERT INTO users(id,username,display_name,role) VALUES('alice','alice','Alice','admin'),('carol','carol','Carol','admin')",
+			"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) SELECT 'ses_'||id,id,'browser','h','2099-01-01T00:00:00.000Z' FROM users WHERE id IN ('alice','carol')",
+		])
+			await ownerRun(owner, sql, [], { operation: "test.seed-reader", lane: "write" });
 		app.use("*", async (c, next) => {
 			const userId = c.req.header("x-test-reader") ?? "alice";
-			const principal = { ...localPrincipal(), kind: "user" as const, userId };
+			const principal = {
+				...localPrincipal(),
+				kind: "user" as const,
+				userId,
+				credential: { kind: "session" as const, id: `ses_${userId}` },
+			};
 			bindPrincipalAccess(principal, {
 				agentModel: "single",
 				personalAgentsSelfService: false,

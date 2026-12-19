@@ -17,15 +17,12 @@ import { resolveFocalEntitiesViaOwner } from "../../recall/graph/traversal";
 import { resolveReadScope } from "../../recall/scope/read-scope";
 import { registerKnowledgeRoutes } from "./knowledge-routes";
 import { registerOntologyRoutes } from "./ontology-routes";
+import { seedUserSession } from "../../../test-support/reader-scope";
 
 const NOW = "2026-11-25T00:00:00.000Z";
 
-async function appFor(
-	userId = "reader",
-	agentId = "default",
-	projects: readonly string[] | null = null,
-): Promise<Hono> {
-	const principal: Principal = {
+function member(userId: string, projects: readonly string[] | null = null): Principal {
+	return {
 		...localPrincipal(),
 		kind: "user",
 		userId,
@@ -33,6 +30,14 @@ async function appFor(
 		credential: { kind: "session", id: userId },
 		allowedProjects: projects,
 	};
+}
+
+async function appFor(
+	userId = "reader",
+	agentId = "default",
+	projects: readonly string[] | null = null,
+): Promise<Hono> {
+	const principal = member(userId, projects);
 	bindPrincipalAccess(principal, {
 		agentModel: "personal",
 		personalAgentsSelfService: true,
@@ -211,6 +216,7 @@ describe("knowledge and ontology organization reads", () => {
 			db.prepare("INSERT INTO compartment_members VALUES (9,'cls_private')").run();
 			ensureCompartmentShards(db, 9, 384);
 		});
+		for (const user of ["reader", "audience", "group-reader"]) seedUserSession(user, user);
 		seed();
 		await repairFtsAdmissionThroughOwner(await getDbOwner(getDbAccessorPath()));
 	});
@@ -412,10 +418,7 @@ describe("knowledge and ontology organization reads", () => {
 			expect(await response.json()).toMatchObject({
 				items: expect.arrayContaining([expect.objectContaining({ entity: expect.objectContaining({ id: "hidden" }) })]),
 			});
-			const scope = await resolveReadScope(
-				{ reach: { kind: "all" }, projects: null },
-				{ userId: user, groupIds: [], local: false },
-			);
+			const scope = await resolveReadScope({ reach: { kind: "all" }, projects: null }, member(user));
 			const owner = await knowledgeReadOwner(await getDbOwner(getDbAccessorPath()), scope);
 			const fts = await ownerReadAll<{ readonly id: string }>(
 				owner,
@@ -500,10 +503,7 @@ describe("knowledge and ontology organization reads", () => {
 	test("FTS visibility follows reclassification and immediate group revocation", async () => {
 		seed(true);
 		const readIds = async (userId: string) => {
-			const scope = await resolveReadScope(
-				{ reach: { kind: "all" }, projects: null },
-				{ userId, groupIds: [], local: false },
-			);
+			const scope = await resolveReadScope({ reach: { kind: "all" }, projects: null }, member(userId));
 			const owner = await knowledgeReadOwner(await getDbOwner(getDbAccessorPath()), scope);
 			const rows = await ownerReadAll<{ readonly id: string }>(
 				owner,

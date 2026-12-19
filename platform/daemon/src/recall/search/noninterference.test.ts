@@ -6,10 +6,20 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	classificationRequest,
+	classificationCall,
 	classify,
+	continuation,
 	executeClassificationJob,
+	mutation,
 } from "../../memory/classifications/classifications";
+import { isolationPrincipal, rolePermissions } from "../../auth/principal";
+import {
+	localReaderScope,
+	memberPrincipal,
+	readerScope,
+	seedUserSession,
+	sessionPrincipal,
+} from "../../../test-support/reader-scope";
 import { closeDbAccessor } from "../../db/owner/accessor";
 import { repairFtsAdmissionThroughOwner, repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
@@ -61,6 +71,7 @@ async function keywordObservation(hidden = 0, organizationMode = false) {
 				feedback: { ...raw.pipelineV2.feedback, enabled: false },
 			},
 		};
+		const reader = organizationMode ? memberPrincipal("alice") : null;
 		getSyncDbAccessor().withWriteTx((db) => {
 			for (const agent of [agentId, "bob-agent"])
 				db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING").run(
@@ -69,6 +80,7 @@ async function keywordObservation(hidden = 0, organizationMode = false) {
 					timestamp,
 					timestamp,
 				);
+			if (reader) db.prepare("UPDATE agents SET kind='personal',owner_user_id='alice' WHERE id=?").run(agentId);
 			const insert = db.prepare(
 				"INSERT INTO memories(id,content,type,agent_id,created_at,updated_at,updated_by,importance) VALUES (?,?,'fact',?,?,?,'t',0.5)",
 			);
@@ -88,7 +100,9 @@ async function keywordObservation(hidden = 0, organizationMode = false) {
 				limit: 10,
 				agentId,
 				trackRecallAccess: false,
-				readScope: { organizationMode, reach: { kind: "own", agentId }, compartments: [], projects: null },
+				readScope: reader
+					? readerScope({ organizationMode, reach: { kind: "own", agentId }, compartments: [], projects: null }, reader)
+					: localReaderScope({ reach: { kind: "own", agentId }, compartments: [], projects: null }),
 			},
 			config,
 			async () => null,
@@ -249,9 +263,19 @@ async function openNoninterferenceWorkspace(maintained: boolean) {
 		await repairFtsAdmissionThroughOwner(await getDbOwner());
 		setFtsIndexIncomplete(false);
 		if (maintained) await repairVectorAdmissionThroughOwner(await getDbOwner());
+		seedUserSession("carol", "reader-carol", "admin");
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE users SET compliance=1 WHERE id='carol'").run();
+		});
+		const compliance = isolationPrincipal({
+			...sessionPrincipal("carol"),
+			role: "admin",
+			permissions: rolePermissions("admin", true),
+			compliance: true,
+		});
 		const outsider = await resolveReadScope(
 			{ reach: { kind: "own", agentId: "default" }, projects: null },
-			{ local: false, userId: "alice", groupIds: [] },
+			sessionPrincipal("alice"),
 		);
 		const keywordConfig = {
 			...config,
@@ -307,7 +331,7 @@ async function openNoninterferenceWorkspace(maintained: boolean) {
 				true,
 				outsider,
 			);
-		return { config, vector, seed, outsider, recall, prompt, constructed, close };
+		return { config, vector, seed, outsider, compliance, recall, prompt, constructed, close };
 	} catch (error) {
 		await close();
 		throw error;
@@ -317,7 +341,7 @@ async function openNoninterferenceWorkspace(maintained: boolean) {
 test("hybrid recall and prompt injection cannot observe hidden corpus mutations", async () => {
 	const workspace = await openNoninterferenceWorkspace(true);
 	try {
-		const { vector, seed, outsider, recall, prompt, constructed } = workspace;
+		const { vector, seed, outsider, compliance, recall, prompt, constructed } = workspace;
 		const before = {
 			recall: await recall(outsider),
 			keyword: await recall(outsider, true),
@@ -355,19 +379,11 @@ test("hybrid recall and prompt injection cannot observe hidden corpus mutations"
 			db.prepare("UPDATE embeddings SET vector=? WHERE id='hidden-embedding'").run(vector);
 		});
 		expect(JSON.stringify(await snapshot())).toBe(JSON.stringify(before));
-		await classify({ kind: "memory", id: "hidden-memory", agentId: "default" }, "cls_recall_legal", {
-			userId: "carol",
-			groupIds: [],
-			local: false,
-			compliance: true,
-			boundAgentId: null,
-			allowedProjects: null,
-			credential: "session:fixture",
-		});
+		await classify(compliance, { kind: "memory", id: "hidden-memory", agentId: "default" }, "cls_recall_legal");
 		expect(JSON.stringify(await snapshot())).toBe(JSON.stringify(before));
 		const audience = await resolveReadScope(
 			{ reach: { kind: "own", agentId: "default" }, projects: null },
-			{ local: false, userId: "carol", groupIds: [] },
+			sessionPrincipal("carol"),
 		);
 		const audienceResults = (await recall(audience)).results;
 		expect(audienceResults.map((r) => r.id)).toContain("hidden-memory");
@@ -383,7 +399,7 @@ test("a hidden classification cannot build a missing vector projection", async (
 	const observe = async (classified: boolean) => {
 		const workspace = await openNoninterferenceWorkspace(false);
 		try {
-			const { vector, seed, outsider, recall, prompt, constructed } = workspace;
+			const { vector, seed, outsider, compliance, recall, prompt, constructed } = workspace;
 			const compartment = getSyncDbAccessor().withWriteTx((db) => {
 				const id = compartmentFor(db, ["cls_recall_hr"]);
 				if (id === null) throw new Error("Missing fixture compartment");
@@ -417,31 +433,30 @@ test("a hidden classification cannot build a missing vector projection", async (
 			expect(initial.observed.recall.method).toBe("keyword");
 			let phases: string[] = [];
 			if (classified) {
-				const actor = {
-					userId: "carol",
-					groupIds: [],
-					local: false,
-					compliance: true,
-					boundAgentId: null,
-					allowedProjects: null,
-					credential: "session:fixture",
-				};
-				const { jobId } = await classificationRequest<{ jobId: string }>({
-					op: "enqueue",
-					id: "cls_recall_legal",
-					actor,
-					target: { kind: "memory", id: "hidden-memory", agentId: "default" },
-					remove: false,
-				});
+				const enqueued = await classificationCall(
+					mutation({
+						op: "enqueue",
+						principal: compliance,
+						id: "cls_recall_legal",
+						target: { kind: "memory", id: "hidden-memory", agentId: "default" },
+						remove: false,
+					}),
+				);
+				if (enqueued.op !== "enqueue") throw new Error("classification_response_mismatch");
+				const { jobId } = enqueued.result;
 				for (let turn = 0; turn < 20; turn++) {
-					const result = await classificationRequest<{ status: string; phase?: string }>({ op: "execute", jobId });
+					const executed = await classificationCall(
+						mutation({ op: "execute", principal: continuation(jobId, "default"), jobId }),
+					);
+					if (executed.op !== "execute") throw new Error("classification_response_mismatch");
+					const result = executed.result;
 					phases.push(`${result.status}/${result.phase ?? ""}`);
 					if (result.status === "complete") break;
 				}
 				const waiting = await snapshot();
 				await repairVectorAdmissionThroughOwner(await getDbOwner());
 				const maintained = await snapshot();
-				if (phases.at(-1) !== "complete/") await executeClassificationJob(jobId);
+				if (phases.at(-1) !== "complete/") await executeClassificationJob(jobId, "default");
 				const finished = await snapshot();
 				return { initial, waiting, maintained, finished, phases };
 			}

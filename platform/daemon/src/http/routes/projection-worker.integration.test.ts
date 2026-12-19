@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
 import { closeRegisteredDbOwnerMaintenance } from "../../db/maintenance/maintenance";
+import { sessionPrincipal } from "../../../test-support/reader-scope";
 const previousPath = process.env.SIGNET_PATH;
 const directory = mkdtempSync(join(tmpdir(), "projection-reads-")),
 	at = "2026-11-25T00:00:00.000Z";
@@ -45,10 +46,9 @@ test("B1 5000-point projection keeps maximum event-loop gap under 50ms", async (
 		}
 	});
 	const { projectVisibleMemories } = await import("../../embeddings/vectors/umap-projection");
-	const { resolveReadScope } = await import("../../recall/scope/read-scope");
-	const scope = await resolveReadScope(
-		{ reach: { kind: "all" }, projects: null },
-		{ local: false, userId: "bob", groupIds: [] },
+	const { resolveReadScope, scopeReader } = await import("../../recall/scope/read-scope");
+	const scope = scopeReader(
+		await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("bob")),
 	);
 	let maximum = 0,
 		last = performance.now();
@@ -69,10 +69,9 @@ test("B1 5000-point projection keeps maximum event-loop gap under 50ms", async (
 
 test("B4 cached geometry never caches readable population totals", async () => {
 	const { projectVisibleMemories } = await import("../../embeddings/vectors/umap-projection");
-	const { resolveReadScope } = await import("../../recall/scope/read-scope");
-	const scope = await resolveReadScope(
-		{ reach: { kind: "all" }, projects: null },
-		{ local: false, userId: "bob", groupIds: [] },
+	const { resolveReadScope, scopeReader } = await import("../../recall/scope/read-scope");
+	const scope = scopeReader(
+		await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("bob")),
 	);
 	const before = await projectVisibleMemories(scope, 2, { limit: 3 });
 	getDbAccessor().withWriteTx((db) => {

@@ -14,6 +14,7 @@ import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/project
 import { hybridRecallThroughDbOwner } from "../../db/owner/recall";
 import { buildSourceChunkVectorHits } from "../../recall/search/memory-search";
 import { resolveReadScope, type ReadScope } from "../../recall/scope/read-scope";
+import { sessionPrincipal } from "../../../test-support/reader-scope";
 
 async function withSourceFixture<Result>(
 	hidden: number,
@@ -31,8 +32,12 @@ async function withSourceFixture<Result>(
 		const dims = config.embedding.dimensions;
 		const query = new Float32Array(dims);
 		query[0] = 1;
+		const alice = sessionPrincipal("alice");
 		getSyncDbAccessor().withWriteTx((db) => {
 			ensureEmbeddingIndexState(db, config.embedding);
+			db.exec(
+				"INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES('alice-agent','Alice','personal','alice','now','now'),('bob-agent','Bob','personal',NULL,'now','now')",
+			);
 			db.exec("INSERT INTO classifications(id,name) VALUES('cls_private','Private')");
 			const compartment = compartmentFor(db, ["cls_private"]);
 			const insert = db.prepare(
@@ -63,10 +68,7 @@ async function withSourceFixture<Result>(
 			if (step === 999) throw new Error("repair did not finish");
 		}
 		await repairFtsAdmissionThroughOwner(await getDbOwner());
-		const scope = await resolveReadScope(
-			{ reach: { kind: "own", agentId: "alice-agent" }, projects: null },
-			{ local: false, userId: "alice", groupIds: [] },
-		);
+		const scope = await resolveReadScope({ reach: { kind: "own", agentId: "alice-agent" }, projects: null }, alice);
 		return await read(query, config, scope);
 	} finally {
 		await closeDbAccessor();

@@ -26,6 +26,7 @@ beforeAll(async () => {
 	for (const sql of [
 		"INSERT INTO users(id,username,display_name,role) VALUES('reader','reader','Reader','admin'),('audience','audience','Audience','admin')",
 		"UPDATE agents SET kind='organization' WHERE id='default'",
+		"UPDATE organization SET claimed_at='2026-01-01T00:00:00.000Z' WHERE id=1",
 		"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) SELECT id,id,'browser',lower(hex(randomblob(32))),'2090-01-01T00:00:00.000Z' FROM users WHERE id IN ('reader','audience')",
 		"INSERT INTO classifications(id,name) VALUES('cls_secret','Secret')",
 		"INSERT INTO classification_audience(classification_id,principal_kind,principal_id) VALUES('cls_secret','user','audience')",

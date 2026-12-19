@@ -32,7 +32,7 @@ test("HTTP recall resolves organization scope and ignores a forged readScope", a
 		reloadAuthState(directory);
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.exec(
-				"UPDATE agents SET kind='organization' WHERE id='default'; INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES ('peer','Peer','personal','now','now'); INSERT INTO classifications(id,name) VALUES ('cls_http_recall','HTTP recall secret')",
+				"UPDATE agents SET kind='organization' WHERE id='default'; UPDATE organization SET claimed_at='2026-01-01T00:00:00.000Z' WHERE id=1; INSERT INTO users(id,username,display_name,role) VALUES ('alice','alice','Alice','member'); INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES ('ses_recall','alice','browser','h','2099-01-01T00:00:00.000Z'); INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES ('peer','Peer','personal','now','now'); INSERT INTO classifications(id,name) VALUES ('cls_http_recall','HTTP recall secret')",
 			);
 			const c = compartmentFor(db, ["cls_http_recall"]);
 			const insert = db.prepare(

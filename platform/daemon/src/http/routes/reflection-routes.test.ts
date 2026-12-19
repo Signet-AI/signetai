@@ -8,7 +8,7 @@ import type { LlmProvider } from "@signet/core";
 import { Hono } from "hono";
 import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization } from "../../auth/organization-store";
-import { localPrincipal } from "../../auth/principal";
+import { sessionPrincipal } from "../../../test-support/reader-scope";
 import { closeDbAccessor, type DbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { closeInferenceProviderResolver, initInferenceProviderResolver } from "../../inference/router/llm";
 import { txIngestEnvelope } from "../../memory/transactions";
@@ -74,10 +74,10 @@ function seedReflection(
 
 function app(userId?: string): Hono {
 	const next = new Hono();
+	const principal = userId ? sessionPrincipal(userId) : null;
 	next.use("*", async (c, next) => {
 		c.set("author", { userId: null, credential: "local" });
-		if (userId) {
-			const principal = { ...localPrincipal(), kind: "user" as const, userId };
+		if (principal) {
 			bindPrincipalAccess(principal, {
 				agentModel: "single",
 				personalAgentsSelfService: false,
