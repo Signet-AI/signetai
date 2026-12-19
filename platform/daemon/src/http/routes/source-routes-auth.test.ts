@@ -147,9 +147,14 @@ describe("source route authorization in team mode", () => {
 		});
 		expect(agent.status).toBe(201);
 		expect(admitted).toEqual(["note.txt"]);
+		(await import("../../../legacy-sync/db-accessor-sync")).getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,legacy,agent_id) VALUES('source-auth-key','sa','source auth','h',?,1,'agent-a')",
+			).run(new Date().toISOString());
+		});
 		const legacyKey = await teamApp().request("http://localhost/api/sources/import", {
 			method: "POST",
-			headers: bearer("agent", "api-key:***"),
+			headers: bearer("agent", "api-key:source-auth-key"),
 			body: upload(),
 		});
 		expect(legacyKey.status).toBe(201);

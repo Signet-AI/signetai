@@ -84,14 +84,23 @@ const CONFLICTING_IMPORT = new Set([
 	"stale_import_binding",
 ]);
 
+function failureCode(error: unknown, codes: ReadonlySet<string>): string | null {
+	if (!(error instanceof Error)) return null;
+	const code = Reflect.get(error, "code");
+	if (typeof code === "string" && codes.has(code)) return code;
+	return codes.has(error.message) ? error.message : null;
+}
+
 export async function importClassification(
 	payload: ClassificationImport,
 ): Promise<IsolationResponses["classification.import"]> {
 	try {
 		return await classificationCall({ op: "classification.import", payload: { ...payload, ...stamp() } });
 	} catch (error) {
-		if (error instanceof Error && FORBIDDEN_IMPORT.has(error.message)) throw new IdentityError(403, error.message);
-		if (error instanceof Error && CONFLICTING_IMPORT.has(error.message)) throw new IdentityError(409, error.message);
+		const forbidden = failureCode(error, FORBIDDEN_IMPORT);
+		if (forbidden) throw new IdentityError(403, forbidden);
+		const conflicting = failureCode(error, CONFLICTING_IMPORT);
+		if (conflicting) throw new IdentityError(409, conflicting);
 		throw error;
 	}
 }
