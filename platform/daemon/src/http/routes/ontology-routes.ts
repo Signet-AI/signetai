@@ -1,4 +1,4 @@
-import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
+import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { resolveKnowledgeReadScope } from "./read-scope";
 import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";

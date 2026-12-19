@@ -1,4 +1,4 @@
-import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
+import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { randomUUID } from "node:crypto";
 import { attempt, resolveDefaultBasePath } from "@signet/core";
 import type { Hono } from "hono";

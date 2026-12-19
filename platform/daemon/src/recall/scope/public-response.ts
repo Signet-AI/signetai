@@ -1,36 +1,51 @@
-import type { Hono } from "hono";
+import type { JsonValue, ProjectedValue, ReaderInput } from "@signet/core-binding";
+import type { Context, Hono } from "hono";
+import { getDbAccessor } from "../../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import "./pointers";
 
-export type PublicReadJson = null | string | number | boolean | PublicReadJson[] | { [key: string]: PublicReadJson };
-const internalFields = new Set([
+function json(value: unknown): JsonValue {
+	if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean")
+		return value;
+	if (Array.isArray(value)) return value.map(json);
+	if (typeof value !== "object") throw new Error("Response is not JSON");
+	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, json(item)]));
+}
+
+export async function projectPublicResponse(
+	value: unknown,
+	reader: ReaderInput,
+	organizationMode: boolean,
+): Promise<JsonValue> {
+	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	const projected = await owner.submit<ProjectedValue>(
+		{
+			kind: "content_read",
+			command: { op: "content.publicResponse", payload: { reader, value: json(value), organizationMode } },
+		},
+		{ operation: "content.publicResponse", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 500 },
+	).result;
+	return projected.value;
+}
+
+export async function publicResponseValue(c: Context, value: unknown): Promise<JsonValue> {
+	if (!c.get("organization")) return json(value);
+	const reader = c.get("readResponseReader");
+	if (!reader) throw new Error("read_scope_unresolved");
+	return await projectPublicResponse(value, reader, true);
+}
+
+const internalColumns = new Set([
 	"compartment_id",
-	"compartmentId",
 	"content_hash",
-	"contentHash",
 	"normalized_content",
-	"normalizedContent",
 	"vector_clock",
-	"vectorClock",
 	"idempotency_key",
-	"idempotencyKey",
 	"rowid",
 ]);
 
-export function isPublicReadField(key: string): boolean {
-	return !internalFields.has(key);
-}
-
-export function publicReadValue(value: unknown, organizationMode = true): PublicReadJson {
-	if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean")
-		return value;
-	if (Array.isArray(value)) return value.map((item) => publicReadValue(item, organizationMode));
-	if (typeof value !== "object") return null;
-	return Object.fromEntries(
-		Object.entries(value)
-			.filter(
-				([key, item]) => !organizationMode || (isPublicReadField(key) && !(key === "id" && typeof item === "number")),
-			)
-			.map(([key, item]) => [key, publicReadValue(item, organizationMode)]),
-	);
+export function isPublicReadColumn(name: string): boolean {
+	return !internalColumns.has(name);
 }
 
 export function registerPublicReadResponse(app: Hono, path: string): void {
@@ -44,9 +59,18 @@ export function registerPublicReadResponse(app: Hono, path: string): void {
 			response.status === 304
 		)
 			return;
-		const body = publicReadValue(await response.clone().json());
 		const headers = new Headers(response.headers);
 		headers.delete("content-length");
+		const reader = c.get("readResponseReader");
+		if (!reader) {
+			if (!response.ok) return;
+			c.res = new Response(JSON.stringify({ error: "read scope unresolved", reason: "read_scope_unresolved" }), {
+				status: 500,
+				headers,
+			});
+			return;
+		}
+		const body = await projectPublicResponse(await response.clone().json(), reader, true);
 		c.res = new Response(JSON.stringify(body), { status: response.status, headers });
 	});
 }

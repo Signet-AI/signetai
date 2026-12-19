@@ -1,5 +1,5 @@
 import { readPointerMiddleware } from "../../recall/scope/pointers";
-import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
+import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { withRegisteredDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { resolveRouteReadScope, resolveKnowledgeReadScope } from "./read-scope";
 import { realpathSync } from "node:fs";
