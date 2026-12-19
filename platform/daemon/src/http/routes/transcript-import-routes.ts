@@ -1,16 +1,15 @@
 import { resolveImportSourceIdentity } from "../../sources/imports/source-identity";
 import { encodeTranscriptExport } from "../../embeddings/vectors/projection-worker-client";
-import { namedReadOperation } from "../../recall/scope/named-content-reads";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
-import { contentRead } from "../../recall/scope/content-read";
-import { type ReadScope, audienceSubjectFromPrincipal } from "../../recall/scope/read-scope";
+import type { ImportFileRow, ImportJobRow, ImportRecordRow } from "@signet/core-binding";
+import { contentRead, type ContentReadAnswer, type ContentReadOf, type ContentReadOp } from "../../recall/scope/content-read";
+import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
 import { IdentityError } from "../../auth/organization-store";
 import { importPrincipal } from "../../memory/classifications/classifications";
 import { randomUUID } from "node:crypto";
 import {
 	addImportedSource,
-	type buildExportTranscriptRecord,
 	loadSourcesConfig,
 	resolveDefaultBasePath,
 } from "@signet/core";
@@ -54,33 +53,73 @@ function isDuplicateMode(value: unknown): value is ImportDuplicateMode {
 	return typeof value === "string" && (IMPORT_DUPLICATE_MODES as readonly string[]).includes(value);
 }
 const importReadScopes = new WeakMap<Context, ReadScope>();
-async function readImportQuery<T>(
+async function readImport<K extends ContentReadOp>(
 	c: Context,
-	operation: string,
-	parameters: readonly import("../../db/owner/protocol").DbOwnerParameter[],
-): Promise<T> {
+	read: ContentReadOf<K>,
+): Promise<ContentReadAnswer<K>> {
 	const scope = importReadScopes.get(c);
 	if (!scope) throw new Error("Import read scope missing");
-	const principal = c.get("principal");
-	const harnesses = c.req.queries("harness")?.length ?? 0,
-		since = Boolean(c.req.query("since")),
-		until = Boolean(c.req.query("until"));
-	return contentRead<T>(
-		{
-			op: namedReadOperation(operation),
-			scope,
-			parameters,
-			subject: principal ? audienceSubjectFromPrincipal(principal) : { local: true, userId: null, groupIds: [] },
-			filters: {
-				offset: Number(c.req.query("offset") ?? 0),
-				harnesses,
-				since,
-				until,
-				cursor: parameters.length > 1 + harnesses + Number(since) + Number(until),
-			},
-		},
-		c.req.raw.signal,
-	);
+	return contentRead(scopeReader(scope), read, c.req.raw.signal);
+}
+
+function importJobRecord(row: ImportJobRow): Record<string, unknown> {
+	return {
+		id: row.id,
+		kind: row.kind,
+		agent_id: row.agentId,
+		schema_id: row.schemaId,
+		adapter_version: row.adapterVersion,
+		state: row.state,
+		control_request: row.controlRequest,
+		generation: row.generation,
+		...row.counts,
+		error: row.error,
+		created_at: row.createdAt,
+		updated_at: row.updatedAt,
+		started_at: row.startedAt,
+		completed_at: row.completedAt,
+		reconciled_at: row.reconciledAt,
+	};
+}
+
+function importFileRecord(row: ImportFileRow): Record<string, unknown> {
+	return {
+		id: row.id,
+		job_id: row.jobId,
+		source_id: row.sourceId,
+		agent_id: row.agentId,
+		ordinal: row.ordinal,
+		name: row.name,
+		size_bytes: row.sizeBytes,
+		state: row.state,
+		record_count: row.recordCount,
+		created_at: row.createdAt,
+		updated_at: row.updatedAt,
+		upload_generation: row.uploadGeneration,
+		upload_offset: row.uploadOffset,
+		upload_size: row.uploadSize,
+		upload_digest: row.uploadDigest,
+		storage_state: row.storageState,
+	};
+}
+
+function importRecordRecord(row: ImportRecordRow): Record<string, unknown> {
+	return {
+		id: row.id,
+		job_id: row.jobId,
+		file_id: row.fileId,
+		source_id: row.sourceId,
+		agent_id: row.agentId,
+		ordinal: row.ordinal,
+		line_number: row.lineNumber,
+		byte_length: row.byteLength,
+		status: row.status,
+		canonical_id: row.canonicalId,
+		canonical_key: row.canonicalKey,
+		rejection_code: row.rejectionCode,
+		created_at: row.createdAt,
+		updated_at: row.updatedAt,
+	};
 }
 
 export function resolveTranscriptImportAgent(
@@ -211,7 +250,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 			const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
 			if (resolved instanceof Response) return resolved;
 			importReadScopes.set(c, resolved.scope);
-			const visible = await readImportQuery(c, "sources.import.status", [jobId, agentId]);
+			const { result: visible } = await readImport(c, { op: "sources.import.status", jobId, agentId });
 			if (!visible) return c.json({ error: "import not found" }, 404);
 		}
 		await next();
@@ -258,8 +297,8 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 	app.get("/api/sources/imports", async (c) => {
 		const agentId = agent(c);
 		if (agentId === null) return c.json({ error: "agent scope denied" }, 403);
-		const rows = await readImportQuery(c, "sources.import.list", [agentId]);
-		return c.json({ imports: rows });
+		const { result: rows } = await readImport(c, { op: "sources.import.list", agentId });
+		return c.json({ imports: rows.map(importJobRecord) });
 	});
 
 	app.get("/api/sources/imports/export/transcripts", async (c) => {
@@ -278,21 +317,12 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 			harnesses.length > 25
 		)
 			return c.json({ error: "invalid export bounds" }, 400);
-		const since = c.req.query("since"),
-			until = c.req.query("until");
-		const params: Array<string | number> = [agentId];
-		if (harnesses.length) {
-			params.push(...harnesses);
-		}
-		if (since) {
-			params.push(since);
-		}
-		if (until) {
-			params.push(/^\d{4}-\d{2}-\d{2}$/.test(until) ? `${until}T23:59:59.999Z` : until);
-		}
+		const since = c.req.query("since");
+		const until = c.req.query("until");
+		const untilBound = until && /^\d{4}-\d{2}-\d{2}$/.test(until) ? `${until}T23:59:59.999Z` : (until ?? null);
 		const json = c.req.query("json") === "true",
 			messagesOnly = c.req.query("messagesOnly") === "true";
-		let cursor: [string, string, string] | undefined,
+		let cursor: { createdAt: string; sessionKey: string; agentId: string } | null = null,
 			emitted = 0,
 			opened = false;
 		const encoder = new TextEncoder();
@@ -311,30 +341,43 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 							controller.close();
 							return;
 						}
-						const row = await readImportQuery<
-							Omit<Parameters<typeof buildExportTranscriptRecord>[0], "content"> & {
-								bytes: number;
-								speaker_user_id: string | null;
-							}
-						>(c, "sources.import.export", [...params, ...(cursor ?? [])]);
-						if (!row) {
+						const { result: exported } = await readImport(c, {
+							op: "sources.import.export",
+							agentId,
+							harnesses,
+							since: since ?? null,
+							until: untilBound,
+							cursor,
+							offset: cursor ? 0 : skip,
+						});
+						if (!exported) {
 							if (json) controller.enqueue(encoder.encode("]\n"));
 							controller.close();
 							return;
 						}
-						cursor = [row.created_at, row.session_key, row.agent_id];
+						cursor = { createdAt: exported.createdAt, sessionKey: exported.sessionKey, agentId: exported.agentId };
+						const row = {
+							speaker_user_id: exported.speakerUserId,
+							session_key: exported.sessionKey,
+							bytes: exported.bytes,
+							harness: exported.harness,
+							project: exported.project,
+							agent_id: exported.agentId,
+							created_at: exported.createdAt,
+						};
 						const parts: Buffer[] = [];
 						for (let offset = 0; offset < row.bytes; offset += 1024 * 1024) {
 							c.req.raw.signal.throwIfAborted();
-							const part = await readImportQuery<{ content: string }>(c, "sources.import.export.content", [
-								offset + 1,
-								row.agent_id,
-								row.session_key,
-								row.created_at,
-								row.bytes,
-							]);
-							if (!part) throw new Error("Transcript changed during export; retry the export");
-							parts.push(Buffer.from(part.content, "hex"));
+							const { result: part } = await readImport(c, {
+								op: "sources.import.export.content",
+								agentId: row.agent_id,
+								sessionKey: row.session_key,
+								createdAt: row.created_at,
+								bytes: row.bytes,
+								offset: offset + 1,
+							});
+							if (part === null) throw new Error("Transcript changed during export; retry the export");
+							parts.push(Buffer.from(part, "hex"));
 						}
 						const encoded = await encodeTranscriptExport(row, parts, messagesOnly, c.req.raw.signal);
 						controller.enqueue(encoder.encode(`${json && emitted ? "," : ""}${encoded}${json ? "" : "\n"}`));
@@ -356,10 +399,10 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 		const agentId = agent(c);
 		if (agentId === null) return c.json({ error: "agent scope denied" }, 403);
 		const jobId = c.req.param("jobId");
-		const job = await readImportQuery(c, "sources.import.status", [jobId, agentId]);
+		const { result: job } = await readImport(c, { op: "sources.import.status", jobId, agentId });
 		if (job == null) return c.json({ error: "import not found" }, 404);
-		const files = await readImportQuery(c, "sources.import.files", [jobId, agentId]);
-		return c.json({ job, files });
+		const { result: files } = await readImport(c, { op: "sources.import.files", jobId, agentId });
+		return c.json({ job: importJobRecord(job), files: files.map(importFileRecord) });
 	});
 	const scope = (c: Context): TranscriptUploadScope => {
 		const agentId = agent(c);
@@ -504,19 +547,14 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 	app.get("/api/sources/imports/:jobId/files/:fileId/content", async (c) => {
 		if (c.get("organization")) {
 			const readScope = importReadScopes.get(c);
-			const principal = c.get("principal");
-			if (!readScope || !principal) return c.json({ error: "import not found" }, 404);
-			const subject = audienceSubjectFromPrincipal(principal);
+			if (!readScope || !c.get("principal")) return c.json({ error: "import not found" }, 404);
 			const jobId = c.req.param("jobId"),
 				fileId = c.req.param("fileId");
-			const file = await contentRead<{ storage_state: string } | null>(
-				{ op: "import_file", scope: readScope, subject, jobId, fileId },
-				c.req.raw.signal,
-			);
-			if (!file) return c.json({ error: "import not found" }, 404);
-			if (file.storage_state !== "sealed") return c.json({ error: "source is not sealed" }, 409);
+			const { result: file } = await readImport(c, { op: "import_file", jobId, fileId, cursor: null });
+			if (file.kind !== "file") return c.json({ error: "import not found" }, 404);
+			if (file.storageState !== "sealed") return c.json({ error: "source is not sealed" }, 409);
 			let cursor = -1;
-			let record: { id: string; ordinal: number; byte_offset: number; byte_length: number } | null = null;
+			let record: { id: string; ordinal: number; byteOffset: number; byteLength: number } | null = null;
 			let position = 0;
 			return new Response(
 				new ReadableStream<Uint8Array>({
@@ -524,33 +562,26 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 						try {
 							c.req.raw.signal.throwIfAborted();
 							if (!record) {
-								record = await contentRead(
-									{ op: "import_file", scope: readScope, subject, jobId, fileId, cursor },
-									c.req.raw.signal,
-								);
+								const { result: next } = await readImport(c, { op: "import_file", jobId, fileId, cursor });
 								position = 0;
-								if (!record) {
+								if (next.kind !== "record") {
 									controller.close();
 									return;
 								}
+								record = next;
 							}
-							const length = Math.min(65536, record.byte_length - position);
-							const hex = await contentRead<string>(
-								{
-									op: "import_bytes",
-									scope: readScope,
-									subject,
-									jobId,
-									fileId,
-									recordId: record.id,
-									offset: record.byte_offset + position,
-									length,
-								},
-								c.req.raw.signal,
-							);
+							const length = Math.min(65536, record.byteLength - position);
+							const { result: hex } = await readImport(c, {
+								op: "import_bytes",
+								jobId,
+								fileId,
+								recordId: record.id,
+								offset: record.byteOffset + position,
+								length,
+							});
 							controller.enqueue(Buffer.from(hex, "hex"));
 							position += length;
-							if (position >= record.byte_length) {
+							if (position >= record.byteLength) {
 								cursor = record.ordinal;
 								record = null;
 							}
@@ -607,20 +638,26 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 			const agentId = agent(c);
 			if (agentId === null) return c.json({ error: "agent scope denied" }, 403);
 			const jobId = c.req.param("jobId");
-			const rows = await readImportQuery<Array<Record<string, unknown>>>(c, `sources.import.${suffix}`, [
+			if (suffix === "reconciliation") {
+				const { result: counts } = await readImport(c, { op: "sources.import.reconciliation", jobId, agentId });
+				return c.json({
+					jobId,
+					reconciliation: Object.entries(counts ?? {})
+						.filter(([status]) => status !== "total")
+						.map(([status, count]) => ({ status, count })),
+					nextCursor: null,
+				});
+			}
+			const { result: rows } = await readImport(c, {
+				op: "sources.import.rejections",
 				jobId,
 				agentId,
-				...(suffix === "rejections" ? [c.req.query("cursor") ?? ""] : []),
-			]);
+				afterId: c.req.query("cursor") ?? "",
+			});
 			return c.json({
 				jobId,
-				[suffix]:
-					suffix === "reconciliation"
-						? Object.entries(rows[0] ?? {})
-								.filter(([status]) => status !== "total")
-								.map(([status, count]) => ({ status, count }))
-						: rows,
-				nextCursor: suffix === "rejections" && rows.length === 100 ? rows[99]?.id : null,
+				rejections: rows.map(importRecordRecord),
+				nextCursor: rows.length === 100 ? rows[99]?.id : null,
 			});
 		});
 	}

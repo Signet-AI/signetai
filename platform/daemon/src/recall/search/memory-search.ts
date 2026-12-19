@@ -23,7 +23,8 @@ import {
 import { normalizeAndHashContent } from "../text/content-normalization";
 import { getDbAccessor, getDbAccessorPath, runWriteTxAsync } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
-import type { SourceVectorCandidateOutcome } from "../scope/content-read";
+import { ownerContentRead, type ContentReadOf } from "../scope/content-read";
+import { scopeReader } from "../scope/read-scope";
 import { vectorSearchThroughDbOwner } from "../../db/owner/recall";
 import { cancellableOwner, ownerBytesFromHex, ownerReadAll, ownerReadOne } from "../../db/owner/sql";
 import { getDbOwner, getDbRecallOwner } from "../../db/owner/runtime";
@@ -188,15 +189,13 @@ export async function ownerFtsShardTables(
 	workloadClass: "foreground" | "maintenance" = "foreground",
 ): Promise<string[]> {
 	if (usesAdmissionShards(scope))
-		return await owner.submit<string[]>(
-			{ kind: "content_read", request: { op: "shards", base, scope } },
-			{
-				operation: "memory-search.fts-admission",
-				lane: "read",
-				workloadClass,
-				deadlineMs: 5000,
-				estimatedWorkUnits: 1,
-			},
+		return (
+			await ownerContentRead(
+				owner,
+				scopeReader(scope),
+				{ op: "shards", base },
+				{ operation: "memory-search.fts-admission", lane: "read", workloadClass, deadlineMs: 5000 },
+			)
 		).result;
 	if (scope.compartments !== "all" && scope.compartments.length === 0) return [base];
 	return selectShardTables(await readShardCatalogue(owner, workloadClass), scope.compartments).filter(
@@ -631,46 +630,30 @@ async function mergeShardRows<Row>(
 	return rows.sort(compare).slice(0, limit);
 }
 
-interface KeywordHintRow {
-	readonly id: string;
-	readonly hint: string;
-	readonly raw_score: number;
-}
-interface KeywordStageRows {
-	readonly memories: Array<{ id: string; raw_score: number }>;
-	readonly hints: KeywordHintRow[];
-	readonly hintsUnavailable: boolean;
-}
 function keywordRequest(
-	family: "memory" | "hint" | "combined",
-	scope: ReadScope,
+	family: "hint" | "combined",
 	match: string,
 	limit: number,
 	params: import("./filters").MemorySearchFilterFields,
 	includeHints = false,
-): Extract<import("../scope/content-read").ContentReadRequest, { op: "fts_candidates" }> {
+): ContentReadOf<"fts_candidates"> {
 	return {
 		op: "fts_candidates",
 		family,
-		scope,
 		match,
 		limit,
 		includeHints,
 		filters: {
-			scope: params.scope,
-			type: params.type,
-			tags: params.tags,
-			who: params.who,
-			pinned: params.pinned,
-			importance_min: params.importance_min,
-			since: params.since,
-			until: params.until,
-			project: params.project,
-			agentId: params.agentId,
-			readPolicy: params.readPolicy,
-			policyGroup: params.policyGroup,
-			aggregate: params.aggregate,
-			excludeAggregateRecallMemories: params.excludeAggregateRecallMemories,
+			scope: params.scope ?? null,
+			type: params.type ?? null,
+			tags: params.tags ?? null,
+			who: params.who ?? null,
+			pinned: params.pinned ?? null,
+			importanceMin: params.importance_min ?? null,
+			since: params.since ?? null,
+			until: params.until ?? null,
+			project: params.project ?? null,
+			excludeAggregateRecall: params.aggregate === true || params.excludeAggregateRecallMemories === true,
 		},
 	};
 }
@@ -681,17 +664,14 @@ async function readKeywordCandidates(
 	limit: number,
 	params: import("./filters").MemorySearchFilterFields,
 	includeHints: boolean,
-): Promise<KeywordStageRows> {
-	return owner.submit<KeywordStageRows>(
-		{ kind: "content_read", request: keywordRequest("combined", scope, match, limit, params, includeHints) },
-		{
-			operation: "memory-search.keyword-stage",
-			lane: "read",
-			workloadClass: "foreground",
-			estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, limit),
-			deadlineMs: 30000,
-		},
-	).result;
+): Promise<import("@signet/core-binding").FtsCandidatesResponse> {
+	const answer = await ownerContentRead(
+		owner,
+		scopeReader(scope),
+		keywordRequest("combined", match, limit, params, includeHints),
+		{ operation: "memory-search.keyword-stage", lane: "read", workloadClass: "foreground", deadlineMs: 30000 },
+	);
+	return answer.result;
 }
 
 async function readLexicalFallbackThroughOwner(
@@ -1338,29 +1318,22 @@ export async function buildSourceChunkVectorHits(
 	);
 	if (scopedChunks?.present !== 1) return outcome("complete", 0);
 
-	const admission = await owner.submit<SourceVectorCandidateOutcome | null>(
+	const { result: admission } = await ownerContentRead(
+		owner,
+		scopeReader(scope),
 		{
-			kind: "content_read",
-			request: {
-				op: "source_vector_candidates",
-				scope,
-				projection: vecTable,
-				vector: [...queryVec],
-				excludedSourceIds: [...existingSourceIds],
-				limit,
-				bodyByteLimit: MAX_SOURCE_CHUNK_BODY_BYTES,
-				workUnitLimit: SOURCE_CHUNK_MAX_WORK_UNITS,
-			},
+			op: "source_vector_candidates",
+			projection: vecTable,
+			vector: [...queryVec],
+			excludedSourceIds: [...existingSourceIds],
+			limit,
+			bodyByteLimit: MAX_SOURCE_CHUNK_BODY_BYTES,
+			workUnitLimit: SOURCE_CHUNK_MAX_WORK_UNITS,
 		},
-		{
-			operation: "memory-search.source-candidates",
-			lane: "read",
-			estimatedWorkUnits: SOURCE_CHUNK_MAX_WORK_UNITS,
-			deadlineMs: 30000,
-		},
-	).result;
-	if (admission && "unavailable" in admission) return outcome("unavailable");
-	const partitionedCandidates = admission && "rows" in admission ? admission : undefined;
+		{ operation: "memory-search.source-candidates", lane: "read", deadlineMs: 30000 },
+	);
+	if (admission.status === "unavailable") return outcome("unavailable");
+	const partitionedCandidates = admission.status === "candidates" ? admission : undefined;
 	if (!partitionedCandidates && scope.organizationMode) return outcome("unavailable");
 
 	const excludedSourceIds = [...existingSourceIds];
@@ -1434,7 +1407,13 @@ export async function buildSourceChunkVectorHits(
 
 	const vecTables = partitionedCandidates ? [] : await ownerVecShardTables(owner, scope.compartments, vecTable);
 	let indexedSearchAvailable = partitionedCandidates !== undefined || vecTables.length > 0;
-	const ranked: KnnRow[] = [...(partitionedCandidates?.rows ?? [])];
+	const ranked: KnnRow[] = (partitionedCandidates?.rows ?? []).map((row) => ({
+		id: row.id,
+		source_id: row.sourceId,
+		source_type: row.sourceType,
+		created_at: row.createdAt,
+		distance: row.distance,
+	}));
 	if (partitionedCandidates) {
 		stats.indexedQueries = partitionedCandidates.indexedQueries;
 		stats.workUnits = partitionedCandidates.workUnits;
@@ -2670,7 +2649,7 @@ async function scopedHybridRecall(
 		focalCache = { agentId, value };
 		return value;
 	};
-	let keywordHints: KeywordHintRow[] | null = null;
+	let keywordHints: readonly import("@signet/core-binding").FtsHintCandidate[] | null = null;
 	let keywordHintsUnavailable = false;
 	const bm25Map = new Map<string, number>();
 	const hintMap = new Map<string, number>();
@@ -2679,7 +2658,7 @@ async function scopedHybridRecall(
 	try {
 		await timings.timeAsync("memory_fts", async () => {
 			if (keywordQuery.length === 0) return;
-			let ftsRows: Array<{ id: string; raw_score: number }> = [];
+			let ftsRows: ReadonlyArray<{ readonly id: string; readonly rawScore: number }> = [];
 			let ftsFailed = false;
 			try {
 				const owner = await recallOwner(execution);
@@ -2701,12 +2680,12 @@ async function scopedHybridRecall(
 				});
 			}
 
-			const addFtsScores = (rows: ReadonlyArray<{ id: string; raw_score: number }>): void => {
-				const rawScores = rows.map((r) => Math.abs(r.raw_score));
+			const addFtsScores = (rows: ReadonlyArray<{ readonly id: string; readonly rawScore: number }>): void => {
+				const rawScores = rows.map((r) => Math.abs(r.rawScore));
 				const maxRaw = rawScores.length > 0 ? Math.max(...rawScores) : 1;
 				const normalizer = maxRaw > 0 ? maxRaw : 1;
 				for (const row of rows) {
-					const normalised = Math.abs(row.raw_score) / normalizer;
+					const normalised = Math.abs(row.rawScore) / normalizer;
 					bm25Map.set(row.id, normalised);
 				}
 			};
@@ -2748,27 +2727,25 @@ async function scopedHybridRecall(
 				if (keywordHintsUnavailable) throw new Error("Hint FTS search unavailable");
 				const rows =
 					keywordHints ??
-					(await (
-						await recallOwner(execution)
-					).submit<KeywordHintRow[]>(
-						{
-							kind: "content_read",
-							request: keywordRequest("hint", keywordReadScope, keywordQuery, cfg.search.top_k, params),
-						},
-						{
-							operation: "memory-search.hints-fts",
-							lane: "read",
-							workloadClass: "foreground",
-							estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, cfg.search.top_k),
-							deadlineMs: 30000,
-						},
-					).result);
+					(
+						await ownerContentRead(
+							await recallOwner(execution),
+							scopeReader(keywordReadScope),
+							keywordRequest("hint", keywordQuery, cfg.search.top_k, params),
+							{
+								operation: "memory-search.hints-fts",
+								lane: "read",
+								workloadClass: "foreground",
+								deadlineMs: 30000,
+							},
+						)
+					).result.hints;
 
-				const rawScores = rows.map((r) => Math.abs(r.raw_score));
+				const rawScores = rows.map((r) => Math.abs(r.rawScore));
 				const maxRaw = rawScores.length > 0 ? Math.max(...rawScores) : 1;
 				const normalizer = maxRaw > 0 ? maxRaw : 1;
 				for (const row of rows) {
-					const hint = (Math.abs(row.raw_score) / normalizer) * hintQueryCoverage(keywordQuery, row.hint);
+					const hint = (Math.abs(row.rawScore) / normalizer) * hintQueryCoverage(keywordQuery, row.hint);
 					if (hint <= 0) continue;
 					hintMap.set(row.id, Math.max(hintMap.get(row.id) ?? 0, hint));
 				}

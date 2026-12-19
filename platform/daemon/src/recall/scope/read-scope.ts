@@ -70,3 +70,12 @@ export function scopeSource(scope: ReadScope): ScopeSource {
 	if (!scope.source) throw new Error("principal_required");
 	return scope.source;
 }
+export function scopeReader(scope: ReadScope): ReaderInput {
+	const source = scopeSource(scope);
+	if (!("reader" in source)) throw new Error("principal_required");
+	return {
+		...source.reader,
+		requestedReach: scope.reach,
+		projects: scope.projects === null ? null : [...scope.projects],
+	};
+}

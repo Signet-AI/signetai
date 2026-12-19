@@ -1,5 +1,5 @@
 import { dreamingPassPartition } from "@signet/core-binding";
-import { dreamingReadScope } from "../../recall/scope/read-scope";
+import { dreamingReadScope, readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import { compartmentFor, compartmentForWrite } from "@signet/core-binding";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -1238,6 +1238,63 @@ export function sourceHasEligibleUnconsumedEvidence(
 			compartmentId,
 			maxRenders: Number.POSITIVE_INFINITY,
 		}).status !== "drained"
+	);
+}
+
+const READABLE_EVIDENCE_TABLES = ["memory_artifacts", "session_transcripts"] as const;
+const MAX_ELIGIBILITY_AGENTS = 1000;
+
+function readableEvidenceDb(db: ReadDb, scope: ReadScope): ReadDb {
+	return {
+		prepare(sql) {
+			if (sql.trimStart().toUpperCase().startsWith("PRAGMA ")) return db.prepare(sql);
+			const args: unknown[] = [];
+			const views = READABLE_EVIDENCE_TABLES.map((table) => {
+				const columns = new Set(
+					db
+						.prepare(`PRAGMA table_info(${table})`)
+						.all<Record<string, unknown>>()
+						.flatMap((column) => (typeof column.name === "string" ? [column.name] : [])),
+				);
+				const predicate = readScopeSql("_content", columns.has("project") ? scope : { ...scope, projects: null }, {
+					visibility: columns.has("visibility") ? "visibility" : null,
+					memory: null,
+					session: columns.has("session_key") ? "session_key" : null,
+					source: columns.has("source_id") ? "source_id" : null,
+				});
+				args.push(...predicate.args);
+				return `${table} AS (SELECT _content.*, _content.rowid AS rowid FROM main.${table} _content WHERE 1=1${predicate.sql}${!columns.has("project") && scope.projects !== null ? " AND 0" : ""})`;
+			});
+			const statement = db.prepare(`WITH ${views.join(",")} ${sql}`);
+			return {
+				get: (...params: unknown[]) => statement.get(...args, ...params),
+				all<Row>(...params: unknown[]) {
+					return statement.all<Row>(...args, ...params);
+				},
+				run() {
+					throw new Error("Source eligibility cannot mutate");
+				},
+			};
+		},
+	};
+}
+
+export function readableSourceHasEligibleEvidence(
+	db: ReadDb,
+	scope: ReadScope,
+	sourceEntryId: string,
+	legacyObsidianRoot?: string,
+): boolean {
+	const readable = readableEvidenceDb(db, scope);
+	const agents = readable
+		.prepare(
+			"SELECT DISTINCT agent_id FROM memory_artifacts WHERE source_id=? UNION SELECT DISTINCT agent_id FROM session_transcripts WHERE source_id=? LIMIT ?",
+		)
+		.all<{ agent_id: string }>(sourceEntryId, sourceEntryId, MAX_ELIGIBILITY_AGENTS + 1);
+	if (agents.length > MAX_ELIGIBILITY_AGENTS)
+		throw new Error(`Source eligibility exceeds the ${MAX_ELIGIBILITY_AGENTS}-agent admission limit`);
+	return agents.some((agent) =>
+		sourceHasEligibleUnconsumedEvidence(readable, agent.agent_id, sourceEntryId, legacyObsidianRoot),
 	);
 }
 

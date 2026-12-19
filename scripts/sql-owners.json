@@ -33,7 +33,6 @@
 	"platform/daemon/src/dreaming/passes/attention.ts",
 	"platform/daemon/src/dreaming/passes/surprisal.ts",
 	"platform/daemon/src/dreaming/evidence/consumption.ts",
-	"platform/daemon/src/recall/scope/content-read-owner.ts",
 	"platform/core/src/compartment-shards.ts",
 	"platform/daemon/src/runtime/operator/jobs-owner.ts",
 	"platform/daemon/src/workspace/conversion-owner.ts",

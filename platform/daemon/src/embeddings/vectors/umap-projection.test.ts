@@ -1,166 +1,114 @@
-import { Database } from "bun:sqlite";
-import { describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computeProjectionForQuery } from "./umap-projection";
+import { isolationCall, open, type CoreHandle, type ProjectionQuery, type ReaderInput } from "@signet/core-binding";
 
-const SCHEMA = `
-	CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT, author_user_id TEXT, who TEXT, importance REAL,
-		type TEXT, tags TEXT, pinned INTEGER, source_type TEXT, source_id TEXT,
-		created_at TEXT, updated_at TEXT);
-	CREATE TABLE embeddings (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		source_id TEXT NOT NULL REFERENCES memories(id),
-		source_type TEXT NOT NULL,
-		vector BLOB NOT NULL,
-		dimensions INTEGER NOT NULL,
-		created_at TEXT NOT NULL DEFAULT (datetime('now')));
-	CREATE INDEX idx_embeddings_source ON embeddings(source_id, source_type);
-`;
+const now = "2026-01-01T00:00:00.000Z";
+const root = mkdtempSync(join(tmpdir(), "signet-umap-test-"));
+const handles: CoreHandle[] = [];
+let sequence = 0;
+afterEach(() => {
+	for (const handle of handles.splice(0)) handle.close();
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-function setupDb(): { db: Database; dir: string } {
-	const dir = mkdtempSync(join(tmpdir(), "signet-umap-test-"));
-	const db = new Database(join(dir, "test.db"));
-	db.exec(SCHEMA);
-	return { db, dir };
+const reader: ReaderInput = {
+	principal: { kind: "local" },
+	requestedReach: { kind: "own", agentId: "default" },
+	projects: null,
+};
+
+function setupDb(): { readonly handle: CoreHandle; readonly db: ReturnType<CoreHandle["connection"]> } {
+	const handle = open(join(root, `case-${sequence++}.db`), {
+		networkFilesystem: false,
+		now,
+		requireWorkspaceLock: true,
+	});
+	handles.push(handle);
+	return { handle, db: handle.connection() };
+}
+
+function memory(
+	db: ReturnType<CoreHandle["connection"]>,
+	id: string,
+	fields: { readonly content: string; readonly type?: string; readonly tags?: string; readonly at?: string },
+	vector: Uint8Array | string = new Uint8Array(8),
+): void {
+	const at = fields.at ?? now;
+	db.prepare(
+		"INSERT INTO memories (id, content, type, tags, agent_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'default', ?, ?)",
+	).run(id, fields.content, fields.type ?? "fact", fields.tags ?? null, at, at);
+	db.prepare(
+		"INSERT INTO embeddings (id, content_hash, source_id, source_type, agent_id, vector, dimensions, chunk_text, created_at) VALUES (?, ?, ?, 'memory', 'default', ?, 2, '', ?)",
+	).run(`e-${id}`, `h-${id}`, id, vector, at);
+}
+
+function project(handle: CoreHandle, query: ProjectionQuery): { count: number; total: number; hasMore: boolean } {
+	const response = isolationCall(handle, "content.read", { reader, read: { op: "projection_rows", query } });
+	if (response.op !== "projection_rows") throw new Error(`unexpected ${response.op}`);
+	return { count: response.result.rows.length, total: response.result.total, hasMore: response.result.hasMore };
 }
 
 describe("hasMore pagination regression", () => {
 	it("returns hasMore=false when last page is not full (over-fetch by 1)", () => {
-		const { db, dir } = setupDb();
-		try {
-			const fakeBlob = new Uint8Array(8);
-			const now = new Date().toISOString();
-			for (let i = 0; i < 5; i++) {
-				db.prepare("INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, ?, ?)").run(
-					`mem-${i}`,
-					`memory ${i}`,
-					now,
-					now,
-				);
-				db.prepare(
-					"INSERT INTO embeddings (source_id, source_type, vector, dimensions, created_at) VALUES (?, 'memory', ?, 4, ?)",
-				).run(`mem-${i}`, fakeBlob, now);
-			}
+		const { handle, db } = setupDb();
+		for (let i = 0; i < 5; i++) memory(db, `mem-${i}`, { content: `memory ${i}` });
 
-			const result = computeProjectionForQuery(db, 2, { limit: 3, offset: 0 });
-			expect(result.count).toBe(3);
-			expect(result.hasMore).toBe(true);
+		const result = project(handle, { limit: 3, offset: 0 });
+		expect(result.count).toBe(3);
+		expect(result.hasMore).toBe(true);
 
-			const page2 = computeProjectionForQuery(db, 2, { limit: 3, offset: 3 });
-			expect(page2.count).toBe(2);
-			expect(page2.hasMore).toBe(false);
+		const page2 = project(handle, { limit: 3, offset: 3 });
+		expect(page2.count).toBe(2);
+		expect(page2.hasMore).toBe(false);
 
-			const allAtOnce = computeProjectionForQuery(db, 2, { limit: 5, offset: 0 });
-			expect(allAtOnce.count).toBe(5);
-			expect(allAtOnce.hasMore).toBe(false);
-		} finally {
-			db.close();
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const allAtOnce = project(handle, { limit: 5, offset: 0 });
+		expect(allAtOnce.count).toBe(5);
+		expect(allAtOnce.hasMore).toBe(false);
 	});
 
 	it("escapes LIKE metacharacters in projection query filter", () => {
-		const { db, dir } = setupDb();
-		try {
-			const fakeBlob = new Uint8Array(8);
-			const now = new Date().toISOString();
-			db.prepare("INSERT INTO memories (id, content, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
-				"mem-percent",
-				"contains percent sign",
-				"fact",
-				now,
-				now,
-			);
-			db.prepare(
-				"INSERT INTO embeddings (source_id, source_type, vector, dimensions, created_at) VALUES (?, 'memory', ?, ?, ?)",
-			).run("mem-percent", fakeBlob, 4, now);
+		const { handle, db } = setupDb();
+		memory(db, "mem-percent", { content: "contains percent sign" });
 
-			const result = computeProjectionForQuery(db, 2, {
-				limit: 10,
-				filters: { query: "%" },
-			});
-			expect(result.count).toBe(0);
-			expect(result.total).toBe(0);
-		} finally {
-			db.close();
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const result = project(handle, { limit: 10, filters: { query: "%" } });
+		expect(result.count).toBe(0);
+		expect(result.total).toBe(0);
 	});
 
 	it("escapes LIKE metacharacters in projection tag filters", () => {
-		const { db, dir } = setupDb();
-		try {
-			const fakeBlob = new Uint8Array(8);
-			const now = new Date().toISOString();
-			db.prepare("INSERT INTO memories (id, content, tags, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
-				"mem-tagged",
-				"tagged memory",
-				"work,urgent",
-				now,
-				now,
-			);
-			db.prepare(
-				"INSERT INTO embeddings (source_id, source_type, vector, dimensions, created_at) VALUES (?, 'memory', ?, ?, ?)",
-			).run("mem-tagged", fakeBlob, 4, now);
+		const { handle, db } = setupDb();
+		memory(db, "mem-tagged", { content: "tagged memory", tags: "work,urgent" });
 
-			const result = computeProjectionForQuery(db, 2, {
-				limit: 10,
-				filters: { tags: ["%"] },
-			});
-			expect(result.count).toBe(0);
-			expect(result.total).toBe(0);
-		} finally {
-			db.close();
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const result = project(handle, { limit: 10, filters: { tags: ["%"] } });
+		expect(result.count).toBe(0);
+		expect(result.total).toBe(0);
 	});
 
-	it("detects hasMore=true when toEmbeddingRow discards rows and more pages exist", () => {
-		const { db, dir } = setupDb();
-		try {
-			const fakeBlob = new Uint8Array(8);
-			const baseTime = new Date("2026-01-01T00:00:00Z");
+	it("detects hasMore=true when malformed vectors are discarded and more pages exist", () => {
+		const { handle, db } = setupDb();
+		const base = Date.parse(now);
+		for (let i = 0; i < 6; i++)
+			memory(
+				db,
+				`mem-${i}`,
+				{ content: `memory ${i}`, at: new Date(base + i * 1000).toISOString() },
+				i === 3 ? "not-a-blob" : new Uint8Array(8),
+			);
 
-			for (let i = 0; i < 6; i++) {
-				const t = new Date(baseTime.getTime() + i * 1000).toISOString();
-				db.prepare("INSERT INTO memories (id, content, created_at, updated_at) VALUES (?, ?, ?, ?)").run(
-					`mem-${i}`,
-					`memory ${i}`,
-					t,
-					t,
-				);
-			}
+		const page1 = project(handle, { limit: 2, offset: 0 });
+		expect(page1.total).toBe(5);
+		expect(page1.count).toBe(2);
+		expect(page1.hasMore).toBe(true);
 
-			for (let i = 0; i < 6; i++) {
-				if (i === 3) {
-					db.prepare(
-						"INSERT INTO embeddings (source_id, source_type, vector, dimensions, created_at) VALUES (?, 'memory', ?, ?, ?)",
-					).run("mem-3", "not-a-blob", 4, new Date(baseTime.getTime() + 3 * 1000).toISOString());
-				} else {
-					db.prepare(
-						"INSERT INTO embeddings (source_id, source_type, vector, dimensions, created_at) VALUES (?, 'memory', ?, ?, ?)",
-					).run(`mem-${i}`, fakeBlob, 4, new Date(baseTime.getTime() + i * 1000).toISOString());
-				}
-			}
+		const page2 = project(handle, { limit: 2, offset: 2 });
+		expect(page2.total).toBe(5);
+		expect(page2.count).toBe(2);
+		expect(page2.hasMore).toBe(true);
 
-			const page1 = computeProjectionForQuery(db, 2, { limit: 2, offset: 0 });
-			expect(page1.total).toBe(5);
-			expect(page1.count).toBe(2);
-			expect(page1.hasMore).toBe(true);
-
-			const page2 = computeProjectionForQuery(db, 2, { limit: 2, offset: 2 });
-			expect(page2.total).toBe(5);
-			expect(page2.count).toBe(2);
-			expect(page2.hasMore).toBe(true);
-
-			const allRows = computeProjectionForQuery(db, 2, { limit: 10, offset: 0 });
-			expect(allRows.count).toBe(5);
-			expect(allRows.hasMore).toBe(false);
-		} finally {
-			db.close();
-			rmSync(dir, { recursive: true, force: true });
-		}
+		const allRows = project(handle, { limit: 10, offset: 0 });
+		expect(allRows.count).toBe(5);
+		expect(allRows.hasMore).toBe(false);
 	});
 });

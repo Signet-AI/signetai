@@ -312,14 +312,6 @@ async function executeInlineOwnerRequest(
 			}),
 		);
 
-	if (request.kind === "dreaming_reviewed_read")
-		return invokeAccessorAsync(accessor, "withReadDbAsync", async (db) =>
-			(await import("../../recall/scope/content-read-owner")).readDreamingReviewedEvidenceInOwner(
-				db,
-				request.agentId,
-				request.scope,
-			),
-		);
 	if (request.kind === "reflection_list") {
 		const { readReflectionsInOwner } = await import("../../workers/reflection-owner");
 		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) =>
@@ -347,16 +339,6 @@ async function executeInlineOwnerRequest(
 		});
 	if (request.kind === "agent_remove")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => removeAgentInTx(db as never, request.input));
-	if (request.kind === "content_read") {
-		const { executeContentRead } = await import("../../recall/scope/content-read-owner");
-		if ("scope" in request.request) requireReadScope(request.request.scope);
-		return invokeAccessorAsync(accessor, "withReadDbAsync", (db) => {
-			if (!("exec" in db)) throw new Error("Content reads require an owner connection");
-			return executeContentRead(db, request.request, () => {
-				if (Date.now() >= deadlineAt) throw new Error("Content read deadline exceeded");
-			});
-		});
-	}
 	if (request.kind === "vector_search") {
 		return invokeAccessor(accessor, "withReadDb", (db) =>
 			vectorSearchWithMetadata(
@@ -379,6 +361,7 @@ async function executeInlineOwnerRequest(
 		case "organization_purge_plan":
 		case "operator_job":
 		case "classification":
+		case "content_read":
 		case "embedding_projection":
 		case "initialize":
 		case "recall":
@@ -962,17 +945,6 @@ export async function dbOwnerQueueDiagnostics(
 		accessor ? await getDbOwnerForAccessor(accessor) : await getDbOwner(),
 		{ kind: "queue_diagnostics_read", scope },
 		{ operation: "diagnostics.queue.read", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
-	);
-}
-export async function dbOwnerReviewedEvidence(
-	accessor: DbAccessor,
-	agentId: string,
-	scope?: import("../../recall/scope/read-scope").ReadScope,
-): Promise<readonly import("../../recall/scope/content-read-owner").DreamingReviewedEvidence[]> {
-	return submitWithAdmission(
-		await getDbOwnerForAccessor(accessor),
-		{ kind: "dreaming_reviewed_read", agentId, scope },
-		{ operation: "dreaming.reviewed.read", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
 	);
 }
 export async function dbOwnerReflectionList(

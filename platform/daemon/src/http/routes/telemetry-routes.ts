@@ -3,7 +3,7 @@ import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/
 import { withRegisteredDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { resolveRouteReadScope, resolveKnowledgeReadScope } from "./read-scope";
 import { realpathSync } from "node:fs";
-import type { AccountingSummaryProvenance } from "@signet/core";
+import { type AccountingSummaryProvenance, redactCredentials } from "@signet/core";
 import type { Hono } from "hono";
 import type { ErrorStage } from "../../telemetry/usage/analytics.js";
 import { requirePermission } from "../../auth";
@@ -15,8 +15,10 @@ import {
 	addResourceUtilizationSample,
 	emptyResourceUtilizationStats,
 } from "../../telemetry/pressure/resource-telemetry.js";
-import { type CheckpointRow, redactCheckpointRow } from "../../sessions/checkpoints.js";
+import { redactRecentRemembers } from "../../sessions/checkpoints.js";
+import type { CheckpointRow, ContinuityResponse } from "@signet/core-binding";
 import { contentRead } from "../../recall/scope/content-read";
+import { scopeReader } from "../../recall/scope/read-scope";
 import type { TelemetryEventType } from "../../telemetry/usage/telemetry.js";
 import { analyticsCollector, authConfig, providerTracker, telemetryRef } from "./state.js";
 import { resolveScopedProject } from "./utils.js";
@@ -150,6 +152,40 @@ function boundedTelemetryLimit(raw: string | undefined, fallback: number, maximu
 	return Number.isSafeInteger(parsed) ? Math.min(Math.max(parsed, 1), maximum) : fallback;
 }
 
+function continuityRecords(result: ContinuityResponse): ReadonlyArray<Record<string, unknown> & { readonly score: number }> {
+	if (result.kind === "latest")
+		return result.rows.map((row) => ({ project: row.project, score: row.score, created_at: row.createdAt }));
+	return result.rows.map((row) => ({
+		id: row.id,
+		session_key: row.sessionKey,
+		project: row.project,
+		harness: row.harness,
+		score: row.score,
+		memories_recalled: row.memoriesRecalled,
+		memories_used: row.memoriesUsed,
+		novel_context_count: row.novelContextCount,
+		reasoning: row.reasoning,
+		created_at: row.createdAt,
+	}));
+}
+
+function checkpointRecord(row: CheckpointRow): Record<string, unknown> {
+	return {
+		id: row.id,
+		agent_id: row.agentId,
+		session_key: row.sessionKey,
+		harness: row.harness,
+		project: row.project,
+		project_normalized: row.projectNormalized,
+		trigger: row.trigger,
+		digest: redactCredentials(row.digest),
+		prompt_count: row.promptCount,
+		memory_queries: row.memoryQueries,
+		recent_remembers: redactRecentRemembers(row.recentRemembers),
+		created_at: row.createdAt,
+	};
+}
+
 export function registerTelemetryRoutes(app: Hono): void {
 	app.use("*", readPointerMiddleware);
 	registerPublicReadResponse(app, "/api/telemetry/*");
@@ -236,12 +272,14 @@ export function registerTelemetryRoutes(app: Hono): void {
 
 		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
 		if (resolved instanceof Response) return resolved;
-		const scores = await contentRead<Array<Record<string, unknown>>>(
-			{ op: "continuity", scope: resolved.scope, latest: false, project, limit },
+		const { result } = await contentRead(
+			scopeReader(resolved.scope),
+			{ op: "continuity", latest: false, project: project ?? null, limit },
 			c.req.raw.signal,
 		);
+		const scores = continuityRecords(result);
 
-		const scoreValues = scores.map((s) => s.score as number).reverse();
+		const scoreValues = scores.map((s) => s.score).reverse();
 		const trend = scoreValues.length >= 2 ? scoreValues[scoreValues.length - 1] - scoreValues[0] : 0;
 		const avg = scoreValues.length > 0 ? scoreValues.reduce((a, b) => a + b, 0) / scoreValues.length : 0;
 
@@ -259,11 +297,12 @@ export function registerTelemetryRoutes(app: Hono): void {
 	app.get("/api/analytics/continuity/latest", async (c) => {
 		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
 		if (resolved instanceof Response) return resolved;
-		const scores = await contentRead<Array<Record<string, unknown>>>(
-			{ op: "continuity", scope: resolved.scope, latest: true, limit: 500 },
+		const { result } = await contentRead(
+			scopeReader(resolved.scope),
+			{ op: "continuity", latest: true, project: null, limit: 500 },
 			c.req.raw.signal,
 		);
-		return c.json({ scores });
+		return c.json({ scores: continuityRecords(result) });
 	});
 
 	app.get("/api/telemetry/events", async (c) => {
@@ -799,16 +838,17 @@ export function registerTelemetryRoutes(app: Hono): void {
 
 		const resolved = await resolveRouteReadScope(c);
 		if (resolved instanceof Response) return resolved;
-		const rows = await contentRead<CheckpointRow[]>(
+		const { result: rows } = await contentRead(
+			scopeReader(resolved.scope),
 			{
 				op: "checkpoints",
-				scope: resolved.scope,
+				sessionKey: null,
 				project: projectNormalized,
 				limit: boundedTelemetryLimit(c.req.query("limit"), 10, 100),
 			},
 			c.req.raw.signal,
 		);
-		const redacted = rows.map(redactCheckpointRow);
+		const redacted = rows.map(checkpointRecord);
 		return c.json({ checkpoints: redacted, count: redacted.length });
 	});
 
@@ -816,11 +856,12 @@ export function registerTelemetryRoutes(app: Hono): void {
 		const sessionKey = c.req.param("sessionKey");
 		const resolved = await resolveRouteReadScope(c);
 		if (resolved instanceof Response) return resolved;
-		const rows = await contentRead<CheckpointRow[]>(
-			{ op: "checkpoints", scope: resolved.scope, sessionKey, limit: 500 },
+		const { result: rows } = await contentRead(
+			scopeReader(resolved.scope),
+			{ op: "checkpoints", sessionKey, project: null, limit: 500 },
 			c.req.raw.signal,
 		);
-		const redacted = rows.map(redactCheckpointRow);
+		const redacted = rows.map(checkpointRecord);
 		return c.json({ checkpoints: redacted, count: redacted.length });
 	});
 }

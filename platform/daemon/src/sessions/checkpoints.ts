@@ -60,10 +60,12 @@ export function redactCheckpointRow(row: CheckpointReadRow): CheckpointReadRow {
 	return {
 		...row,
 		digest: redactCredentials(row.digest),
-		recent_remembers: row.recent_remembers
-			? JSON.stringify((JSON.parse(row.recent_remembers) as string[]).map((text) => redactCredentials(text)))
-			: null,
+		recent_remembers: redactRecentRemembers(row.recent_remembers),
 	};
+}
+
+export function redactRecentRemembers(value: string | null): string | null {
+	return value ? JSON.stringify((JSON.parse(value) as string[]).map((text) => redactCredentials(text))) : null;
 }
 
 export async function writeCheckpointAsync(
