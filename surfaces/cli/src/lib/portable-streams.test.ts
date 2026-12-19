@@ -235,7 +235,7 @@ test.each([true, false])(
 				.map((line) => JSON.parse(line).id)
 				.sort();
 			expect(ids).toEqual(["restart-a", "restart-b"]);
-			expect(warn).toHaveBeenCalledWith(expect.stringContaining("AUTHORITY_CHANGED"));
+			expect(warn).toHaveBeenCalledWith("export restarted: permissions changed during export (1/2)");
 		} finally {
 			warn.mockRestore();
 			handle.close();
@@ -260,8 +260,13 @@ test("an export that keeps losing authority stops after bounded restarts", async
 		};
 		await expect(writePortableExport(root, client, join(root, "bundle.json"), true, {})).rejects.toMatchObject({
 			code: "AUTHORITY_CHANGED",
+			message: "export failed: permissions changed three times; run the export again",
 		});
-		expect(opens).toBe(4);
+		expect(opens).toBe(3);
+		expect(warn.mock.calls).toEqual([
+			["export restarted: permissions changed during export (1/2)"],
+			["export restarted: permissions changed during export (2/2)"],
+		]);
 		expect(existsSync(join(root, "bundle.json"))).toBe(false);
 	} finally {
 		warn.mockRestore();

@@ -108,7 +108,7 @@ export function isPortableIdentityFile(name: string): boolean {
 	return IDENTITY_FILE_NAMES.some((allowed) => allowed === name);
 }
 
-export const MAX_EXPORT_AUTHORITY_RESTARTS = 3;
+export const MAX_EXPORT_AUTHORITY_RESTARTS = 2;
 
 function authorityChanged(error: unknown): boolean {
 	return error instanceof Error && "code" in error && error.code === "AUTHORITY_CHANGED";
@@ -179,13 +179,12 @@ export async function collectExportData(
 			if (!authorityChanged(error)) throw error;
 			if (restart >= MAX_EXPORT_AUTHORITY_RESTARTS || (writePage && !restartOutput))
 				throw Object.assign(
-					new Error(
-						`Export stopped: permissions changed while it was running and it restarted ${restart} times; run the export again`,
-						{ cause: error },
-					),
+					new Error("export failed: permissions changed three times; run the export again", { cause: error }),
 					{ code: "AUTHORITY_CHANGED" },
 				);
-			console.warn("AUTHORITY_CHANGED: permissions changed during the export; restarting it from the beginning");
+			console.warn(
+				`export restarted: permissions changed during export (${restart + 1}/${MAX_EXPORT_AUTHORITY_RESTARTS})`,
+			);
 			memories.length = 0;
 			entities.length = 0;
 			relations.length = 0;
