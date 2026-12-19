@@ -26,6 +26,7 @@ import {
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { dirname, resolve } from "node:path";
 import {
+	attempt,
 	withWritePrincipal,
 	deleteCompartmentVectors,
 	activeVectorProjectionTable,
@@ -420,27 +421,55 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 		writeTransaction = false,
 	): unknown {
-		const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
-		const params = scoped.params.map((value) => bindParameter(value, writeTransaction));
-		const prepared = db.prepare(scoped.sql);
-		if (statement.result === "all" && statement.readonly !== false)
-			return enforceResultLimit(statement, prepared.all(...params));
-		if (statement.result === "get" && statement.readonly !== false)
-			return enforceResultLimit(statement, prepared.get(...params));
+		const bound = () => {
+			const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
+			return {
+				prepared: db.prepare(scoped.sql),
+				params: scoped.params.map((value) => bindParameter(value, writeTransaction)),
+			};
+		};
+		if ((statement.result === "all" || statement.result === "get") && statement.readonly !== false) {
+			const read = () => {
+				const { prepared, params } = bound();
+				return enforceResultLimit(
+					statement,
+					statement.result === "all" ? prepared.all(...params) : prepared.get(...params),
+				);
+			};
+			return hasScopeSlots(statement.sql) && !coreConnection.inTransaction ? withReadTransaction(read) : read();
+		}
 		if (statement.result === "all" || statement.result === "get") {
-			return withBusyRetry(
-				() =>
-					enforceResultLimit(statement, statement.result === "all" ? prepared.all(...params) : prepared.get(...params)),
-				context,
-			);
+			return withBusyRetry(() => {
+				const { prepared, params } = bound();
+				return enforceResultLimit(
+					statement,
+					statement.result === "all" ? prepared.all(...params) : prepared.get(...params),
+				);
+			}, context);
 		}
 		if (statement.transactional === false) {
+			const { prepared, params } = bound();
 			const result = prepared.run(...params);
 			if (context !== undefined) context.committed = true;
 			return enforceResultLimit(statement, result);
 		}
 
-		return withBusyRetry(() => enforceResultLimit(statement, prepared.run(...params)), context);
+		return withBusyRetry(() => {
+			const { prepared, params } = bound();
+			return enforceResultLimit(statement, prepared.run(...params));
+		}, context);
+	}
+
+	function withReadTransaction<Result>(read: () => Result): Result {
+		db.exec("BEGIN");
+		try {
+			const result = read();
+			db.exec("COMMIT");
+			return result;
+		} catch (error) {
+			attempt(() => db.exec("ROLLBACK"));
+			throw error;
+		}
 	}
 
 	function executeReadOnlyStatement(statement: DbOwnerStatement): unknown {
