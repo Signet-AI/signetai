@@ -580,17 +580,9 @@ function memoryPartition(client: DbOwnerClient): Promise<string> {
 	partitionConditions.set(client, condition);
 	return condition;
 }
-const FTS_PARTITION_PROGRESS: ReadonlySet<FtsPartitionResponse["phase"]> = new Set([
-	"pending",
-	"copying",
-	"verify",
-	"prepared",
-]);
-
 function ftsPartition(
 	client: DbOwnerClient,
 	action: "ensure" | "rebuild",
-	cursor: string | null,
 	operation: string,
 	deadlineMs: number,
 ): Promise<FtsPartitionResponse> {
@@ -606,7 +598,6 @@ function ftsPartition(
 					action,
 					base: "memories_fts",
 					budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
-					cursor,
 				},
 			},
 		},
@@ -615,7 +606,7 @@ function ftsPartition(
 }
 
 async function ensureFtsSchema(client: DbOwnerClient, deadlineMs: number): Promise<void> {
-	await ftsPartition(client, "ensure", null, "maintenance.fts.schema.ensure", deadlineMs);
+	await ftsPartition(client, "ensure", "maintenance.fts.schema.ensure", deadlineMs);
 }
 
 async function ensureCheckpoint(client: DbOwnerClient, key: string, deadlineMs: number): Promise<void> {
@@ -1151,17 +1142,7 @@ export function createDbOwnerMaintenance(options: CreateDbOwnerMaintenanceOption
 		const key = checkpointKey(rebuildOptions.checkpointKey);
 		setFtsIndexIncomplete(true);
 		await ensureCheckpoint(owner, key, deadlineMs);
-		let partition = await ftsPartition(owner, "rebuild", null, "maintenance.fts.rebuild.schema", deadlineMs);
-		for (let page = 0; !partition.complete && FTS_PARTITION_PROGRESS.has(partition.phase); page++) {
-			if (page >= 10_000) throw new Error("fts_partition_rebuild_page_limit");
-			partition = await ftsPartition(
-				owner,
-				"rebuild",
-				partition.cursor ?? null,
-				"maintenance.fts.rebuild.partition",
-				deadlineMs,
-			);
-		}
+		await ftsPartition(owner, "rebuild", "maintenance.fts.rebuild.schema", deadlineMs);
 		await submit(
 			owner,
 			{
