@@ -1589,7 +1589,9 @@ pub enum TranscriptsResponse {
     #[serde(rename_all = "camelCase")]
     List { transcripts: Vec<TranscriptRow> },
     #[serde(rename_all = "camelCase")]
-    Detail { transcript: Option<Box<TranscriptRow>> },
+    Detail {
+        transcript: Option<Box<TranscriptRow>>,
+    },
     #[serde(rename_all = "camelCase")]
     Search { hits: Vec<TranscriptSearchHit> },
 }
