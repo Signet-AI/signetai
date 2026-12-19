@@ -1,4 +1,4 @@
-import type { CoreHandle } from "./index.ts";
+import { pure, type CoreHandle } from "./index.ts";
 import type * as Wire from "./generated/index.ts";
 
 export interface IsolationRequests {
@@ -49,4 +49,18 @@ export function isolationCall<K extends Wire.IsolationOperation>(
 export function isolationCommand(handle: CoreHandle, command: IsolationCommand): unknown {
 	const requestId = "requestId" in command.payload ? command.payload.requestId : undefined;
 	return handle.call<unknown>(command.op, command.payload, requestId);
+}
+
+export interface PolicyResults {
+	readonly checkPermission: Wire.PolicyDecisionResult;
+	readonly checkScope: Wire.PolicyDecisionResult;
+	readonly admitCredential: Wire.PolicyDecisionResult;
+	readonly rolePermissions: readonly Wire.IsolationPermission[];
+	readonly agentPolicy: Wire.AgentPolicyResult;
+}
+
+export function isolationPolicy<K extends Wire.PolicyQuery["op"]>(
+	query: Extract<Wire.PolicyQuery, { readonly op: K }>,
+): PolicyResults[K] {
+	return pure<PolicyResults[K]>("isolation.policy", query);
 }

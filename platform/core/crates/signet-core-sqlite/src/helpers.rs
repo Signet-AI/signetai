@@ -112,7 +112,161 @@ pub fn mutates(op: &str) -> bool {
             | "fts.recreate_memories_fts_schema"
             | "fts.recreate_memories_fts"
             | "fts.refresh_memories_fts_state"
-    )
+    ) || signet_core::isolation_shards::BRIDGE_MUTATING.contains(&op)
+}
+
+fn decode<T: serde::de::DeserializeOwned>(p: &Value, key: &str) -> Result<T> {
+    rmpv::ext::from_value(field(p, key).cloned().unwrap_or(Value::Nil))
+        .map_err(|e| invalid(e.to_string()))
+}
+
+fn scope_kind(p: &Value) -> Result<r::ScopeKind> {
+    match text(p, "kind")? {
+        "memory" => Ok(r::ScopeKind::Memory),
+        "evidence" => Ok(r::ScopeKind::Evidence),
+        "derived" => Ok(r::ScopeKind::Derived),
+        "dreaming" => Ok(r::ScopeKind::Dreaming),
+        _ => Err(invalid("Invalid scope kind")),
+    }
+}
+
+fn scope_columns(p: &Value) -> Result<r::ScopeColumns<'_>> {
+    let cols = field(p, "cols").unwrap_or(&Value::Nil);
+    Ok(r::ScopeColumns {
+        agent: optional_text(cols, "agent")?,
+        compartment: optional_text(cols, "compartment")?,
+        project: optional_text(cols, "project")?,
+        visibility: column(cols, "visibility")?,
+        checkpoint: boolean(cols, "checkpoint", false)?,
+        current: boolean(cols, "current", false)?,
+        memory: column(cols, "memory")?,
+        session: column(cols, "session")?,
+        source: column(cols, "source")?,
+        in_flight_jobs: optional_text(cols, "inFlightJobs")?,
+    })
+}
+
+fn policy(request: signet_core::isolation_contract::PolicyQuery) -> Result<Value> {
+    use signet_core::isolation_authorization as a;
+    use signet_core::isolation_contract::{
+        AgentPolicyResult, PolicyAuthMode, PolicyClaims, PolicyDecisionResult,
+        PolicyEffectiveScope, PolicyQuery, PolicyReadPolicy, PolicyScope,
+    };
+    fn mode(mode: PolicyAuthMode) -> a::AuthMode {
+        match mode {
+            PolicyAuthMode::Local => a::AuthMode::Local,
+            PolicyAuthMode::Hybrid => a::AuthMode::Hybrid,
+            PolicyAuthMode::Team => a::AuthMode::Team,
+        }
+    }
+    fn scope(scope: &PolicyScope) -> a::TokenScope<'_> {
+        a::TokenScope {
+            project: scope.project.as_deref(),
+            agent: scope.agent.as_deref(),
+            user: scope.user.as_deref(),
+        }
+    }
+    fn claims(claims: &PolicyClaims) -> a::TokenClaims<'_> {
+        a::TokenClaims {
+            role: claims.role,
+            permissions: claims.permissions.as_deref(),
+            scope: scope(&claims.scope),
+        }
+    }
+    fn decision(decision: a::PolicyDecision) -> Result<Value> {
+        value(match decision {
+            a::PolicyDecision::Allowed => PolicyDecisionResult {
+                allowed: true,
+                empty_scope: None,
+                reason: None,
+            },
+            a::PolicyDecision::EmptyScope => PolicyDecisionResult {
+                allowed: true,
+                empty_scope: Some(true),
+                reason: None,
+            },
+            a::PolicyDecision::Denied(reason) => PolicyDecisionResult {
+                allowed: false,
+                empty_scope: None,
+                reason: Some(reason),
+            },
+        })
+    }
+    match request {
+        PolicyQuery::CheckPermission {
+            claims: held,
+            permission,
+            mode: m,
+        } => decision(a::check_permission(
+            held.as_ref().map(claims).as_ref(),
+            permission,
+            mode(m),
+        )),
+        PolicyQuery::CheckScope {
+            claims: held,
+            target,
+            mode: m,
+        } => decision(a::check_scope(
+            held.as_ref().map(claims).as_ref(),
+            &scope(&target),
+            mode(m),
+        )),
+        PolicyQuery::AdmitCredential {
+            mode: m,
+            organization_claimed,
+            legacy_key_deadline,
+            loopback,
+            now,
+            claims: held,
+            key,
+        } => decision(a::admit_credential(
+            &a::CredentialContext {
+                mode: mode(m),
+                organization_claimed,
+                legacy_key_deadline: legacy_key_deadline.as_deref(),
+                loopback,
+                now: &now,
+            },
+            held.as_ref().map(claims).as_ref(),
+            key.map(|key| a::ApiKeyFacts {
+                legacy: key.legacy,
+                user_bound: key.user_bound,
+            }),
+        )?),
+        PolicyQuery::RolePermissions { role, compliance } => {
+            value(a::role_permissions(role, compliance))
+        }
+        PolicyQuery::AgentPolicy {
+            read_policy,
+            policy_group,
+            normalize,
+        } => {
+            use signet_core::isolation_scope as s;
+            let json = |v: Option<signet_core::isolation_contract::JsonValue>| {
+                serde_json::to_value(v).map_err(|e| invalid(e.to_string()))
+            };
+            let (read_policy, policy_group) = (json(read_policy)?, json(policy_group)?);
+            let resolved = if normalize {
+                s::normalize_read_policy(&read_policy, &policy_group)
+            } else {
+                s::resolve_agent_memory_policy(&read_policy, &policy_group)?
+            };
+            let (read_policy, effective_scope) = match resolved.read_policy {
+                s::AgentReadPolicy::Isolated => {
+                    (PolicyReadPolicy::Isolated, PolicyEffectiveScope::Agent)
+                }
+                s::AgentReadPolicy::Shared => {
+                    (PolicyReadPolicy::Shared, PolicyEffectiveScope::Global)
+                }
+                s::AgentReadPolicy::Group => (PolicyReadPolicy::Group, PolicyEffectiveScope::Group),
+            };
+            value(AgentPolicyResult {
+                read_policy,
+                effective_scope,
+                policy_group: resolved.policy_group,
+            })
+        }
+    }
 }
 
 pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Value> {
@@ -138,6 +292,9 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             )
         }
         "maintenance.caps" => value(signet_core::maintenance_contract::caps()),
+        "isolation.policy" => {
+            policy(rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?)
+        }
         "schema.constants" => value(signet_core::migrations::schema_constants()),
         "compartments.compartment_for" => {
             let ids = field(p, "ids")
@@ -323,6 +480,47 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         "fts.memories_fts_needs_tokenizer_repair" => value(
             fts::memories_fts_needs_tokenizer_repair(optional_text(p, "sql")?),
         ),
+        "read_scope.scope_predicate" => {
+            let reader = decode(p, "reader")?;
+            let (alias, kind, cols) = (text(p, "alias")?, scope_kind(p)?, scope_columns(p)?);
+            let predicate = signet_core::executor::on_connection(db(conn)?, false, |tx| {
+                r::scope_predicate(tx, &reader, alias, kind, &cols)
+            })?;
+            value(serde_json::json!({
+                "sql": predicate.sql,
+                "params": predicate.params.iter().map(|v| match v {
+                    signet_core::Value::Integer(i) => serde_json::json!(i),
+                    signet_core::Value::Text(s) => serde_json::json!(s),
+                    _ => serde_json::Value::Null,
+                }).collect::<Vec<_>>(),
+            }))
+        }
+        "isolation.admit_write" => {
+            let principal = decode(p, "principal")?;
+            let (destination, now) = (scope(p)?, text(p, "now")?);
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                false,
+                |tx| {
+                    signet_core::isolation_admission::admit_write_in_tx(
+                        tx,
+                        &principal,
+                        &destination,
+                        now,
+                    )
+                },
+            )?)
+        }
+        op if op.starts_with("shards.") => {
+            let payload: serde_json::Value =
+                rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(match conn {
+                Some(conn) => signet_core::executor::on_connection(conn, mutates(op), |tx| {
+                    signet_core::isolation_shards::bridge(tx, op, &payload)
+                })?,
+                None => signet_core::isolation_shards::pure_bridge(op, &payload)?,
+            })
+        }
         _ => Err(invalid(format!("Unknown core operation: {op}"))),
     }
 }

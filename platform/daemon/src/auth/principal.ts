@@ -1,5 +1,4 @@
-import type { IsolationPrincipal } from "@signet/core-binding";
-import { PERMISSION_MATRIX } from "./policy";
+import { isolationPolicy, type IsolationPrincipal } from "@signet/core-binding";
 import type { Permission, TokenClaims, TokenRole } from "./types";
 import { PERMISSIONS } from "./types";
 
@@ -22,7 +21,7 @@ export interface Principal {
 }
 
 export function rolePermissions(role: TokenRole, compliance = false): ReadonlySet<Permission> {
-	return new Set([...PERMISSION_MATRIX[role], ...(compliance ? (["classify", "audit"] as const) : [])]);
+	return new Set(isolationPolicy({ op: "rolePermissions", role, compliance }));
 }
 
 export function localPrincipal(): Principal {

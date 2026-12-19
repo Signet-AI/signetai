@@ -357,12 +357,14 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
 
 pub fn on_connection<R>(
     conn: &mut dyn Connection,
+    write: bool,
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
-    if conn.is_autocommit() {
-        return run_read(conn, f);
+    match (conn.is_autocommit(), write) {
+        (false, _) => f(&mut Tx { conn }),
+        (true, false) => run_read(conn, f),
+        (true, true) => transaction(conn, TransactionMode::Write, |conn| f(&mut Tx { conn })),
     }
-    f(&mut Tx { conn })
 }
 
 struct ReadPolicy<'c> {

@@ -1,5 +1,10 @@
 [
 	{
+		"path": "platform/daemon/src/auth/policy.ts",
+		"reason": "Credential permission, scope and role policy is the native isolation.policy operation; middleware only adapts its decisions.",
+		"retiredIn": "2026-12-19"
+	},
+	{
 		"path": "platform/core/src/export.ts",
 		"reason": "Portable data transitions are native core operations; runtime file serialization lives in surfaces/cli/src/lib/portable-files.ts.",
 		"retiredIn": "2026-12-12"

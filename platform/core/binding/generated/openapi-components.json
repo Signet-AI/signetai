@@ -42,6 +42,29 @@
       "title": "AdmissionState",
       "type": "string"
     },
+    "AgentPolicyResult": {
+      "additionalProperties": false,
+      "properties": {
+        "effectiveScope": {
+          "$ref": "#/components/schemas/PolicyEffectiveScope"
+        },
+        "policyGroup": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "readPolicy": {
+          "$ref": "#/components/schemas/PolicyReadPolicy"
+        }
+      },
+      "required": [
+        "readPolicy",
+        "effectiveScope"
+      ],
+      "title": "AgentPolicyResult",
+      "type": "object"
+    },
     "AllCompartments": {
       "enum": [
         "all"
@@ -8914,6 +8937,308 @@
         "id"
       ],
       "title": "PointerReference",
+      "type": "object"
+    },
+    "PolicyApiKey": {
+      "additionalProperties": false,
+      "properties": {
+        "legacy": {
+          "type": "boolean"
+        },
+        "userBound": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "legacy",
+        "userBound"
+      ],
+      "title": "PolicyApiKey",
+      "type": "object"
+    },
+    "PolicyAuthMode": {
+      "enum": [
+        "local",
+        "hybrid",
+        "team"
+      ],
+      "title": "PolicyAuthMode",
+      "type": "string"
+    },
+    "PolicyClaims": {
+      "additionalProperties": false,
+      "properties": {
+        "permissions": {
+          "items": {
+            "$ref": "#/components/schemas/IsolationPermission"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/components/schemas/IsolationRole"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/PolicyScope"
+        }
+      },
+      "required": [
+        "role",
+        "scope"
+      ],
+      "title": "PolicyClaims",
+      "type": "object"
+    },
+    "PolicyDecisionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "emptyScope": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "allowed"
+      ],
+      "title": "PolicyDecisionResult",
+      "type": "object"
+    },
+    "PolicyEffectiveScope": {
+      "enum": [
+        "agent",
+        "global",
+        "group"
+      ],
+      "title": "PolicyEffectiveScope",
+      "type": "string"
+    },
+    "PolicyQuery": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "claims": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PolicyClaims"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mode": {
+              "$ref": "#/components/schemas/PolicyAuthMode"
+            },
+            "op": {
+              "const": "checkPermission",
+              "type": "string"
+            },
+            "permission": {
+              "$ref": "#/components/schemas/IsolationPermission"
+            }
+          },
+          "required": [
+            "op",
+            "permission",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "claims": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PolicyClaims"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mode": {
+              "$ref": "#/components/schemas/PolicyAuthMode"
+            },
+            "op": {
+              "const": "checkScope",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/components/schemas/PolicyScope"
+            }
+          },
+          "required": [
+            "op",
+            "target",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "claims": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PolicyClaims"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "key": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/PolicyApiKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "legacyKeyDeadline": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "loopback": {
+              "type": "boolean"
+            },
+            "mode": {
+              "$ref": "#/components/schemas/PolicyAuthMode"
+            },
+            "now": {
+              "type": "string"
+            },
+            "op": {
+              "const": "admitCredential",
+              "type": "string"
+            },
+            "organizationClaimed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "op",
+            "mode",
+            "organizationClaimed",
+            "loopback",
+            "now"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "compliance": {
+              "type": "boolean"
+            },
+            "op": {
+              "const": "rolePermissions",
+              "type": "string"
+            },
+            "role": {
+              "$ref": "#/components/schemas/IsolationRole"
+            }
+          },
+          "required": [
+            "op",
+            "role",
+            "compliance"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "normalize": {
+              "type": "boolean"
+            },
+            "op": {
+              "const": "agentPolicy",
+              "type": "string"
+            },
+            "policyGroup": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "readPolicy": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "op",
+            "normalize"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "PolicyQuery"
+    },
+    "PolicyReadPolicy": {
+      "enum": [
+        "isolated",
+        "shared",
+        "group"
+      ],
+      "title": "PolicyReadPolicy",
+      "type": "string"
+    },
+    "PolicyScope": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "PolicyScope",
       "type": "object"
     },
     "PortableBundle": {

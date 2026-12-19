@@ -2898,6 +2898,132 @@ impl IsolationRequest {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum PolicyAuthMode {
+    Local,
+    Hybrid,
+    Team,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PolicyScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub user: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PolicyClaims {
+    pub role: IsolationRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub permissions: Option<Vec<IsolationPermission>>,
+    pub scope: PolicyScope,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PolicyApiKey {
+    pub legacy: bool,
+    pub user_bound: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+pub enum PolicyQuery {
+    #[serde(rename_all = "camelCase")]
+    CheckPermission {
+        claims: Option<PolicyClaims>,
+        permission: IsolationPermission,
+        mode: PolicyAuthMode,
+    },
+    #[serde(rename_all = "camelCase")]
+    CheckScope {
+        claims: Option<PolicyClaims>,
+        target: PolicyScope,
+        mode: PolicyAuthMode,
+    },
+    #[serde(rename_all = "camelCase")]
+    AdmitCredential {
+        mode: PolicyAuthMode,
+        organization_claimed: bool,
+        legacy_key_deadline: Option<String>,
+        loopback: bool,
+        now: String,
+        claims: Option<PolicyClaims>,
+        key: Option<PolicyApiKey>,
+    },
+    #[serde(rename_all = "camelCase")]
+    RolePermissions {
+        role: IsolationRole,
+        compliance: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    AgentPolicy {
+        #[serde(default)]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        read_policy: Option<JsonValue>,
+        #[serde(default)]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        policy_group: Option<JsonValue>,
+        normalize: bool,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PolicyDecisionResult {
+    pub allowed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub empty_scope: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentPolicyResult {
+    pub read_policy: PolicyReadPolicy,
+    pub policy_group: Option<String>,
+    pub effective_scope: PolicyEffectiveScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum PolicyReadPolicy {
+    Isolated,
+    Shared,
+    Group,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum PolicyEffectiveScope {
+    Agent,
+    Global,
+    Group,
+}
+
 fn encode<T: serde::Serialize>(response: T) -> Result<serde_json::Value> {
     serde_json::to_value(response).map_err(|error| Error::Invalid(error.to_string()))
 }

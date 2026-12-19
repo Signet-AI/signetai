@@ -5,10 +5,58 @@ export { getClientAddress, getPeerAddress } from "./request-network";
 import type { Context, MiddlewareHandler } from "hono";
 import { isSignetApiKey } from "./api-keys";
 import type { AuthConfig } from "./config";
-import { checkPermission, checkScope } from "./policy";
+import { isolationPolicy, type PolicyClaims, type PolicyDecisionResult } from "@signet/core-binding";
+import { logger } from "../runtime/logging/logger";
 import type { AuthRateLimiter } from "./rate-limiter";
 import { verifyToken } from "./tokens";
-import type { AuthResult, Permission, TokenScope } from "./types";
+import type { AuthMode, AuthResult, Permission, PolicyDecision, TokenClaims, TokenScope } from "./types";
+
+const warnedEmptyScope = new Set<string>();
+
+function policyScope(scope: TokenScope): TokenScope {
+	return {
+		...(scope.project === undefined ? {} : { project: scope.project }),
+		...(scope.agent === undefined ? {} : { agent: scope.agent }),
+		...(scope.user === undefined ? {} : { user: scope.user }),
+	};
+}
+
+function policyClaims(claims: TokenClaims | null): PolicyClaims | null {
+	if (claims === null) return null;
+	return {
+		role: claims.role,
+		...(claims.permissions === undefined ? {} : { permissions: [...claims.permissions] }),
+		scope: policyScope(claims.scope),
+	};
+}
+
+function policyDecision(decision: PolicyDecisionResult): PolicyDecision {
+	return decision.allowed
+		? { allowed: true }
+		: { allowed: false, ...(decision.reason ? { reason: decision.reason } : {}) };
+}
+
+export function checkPermission(claims: TokenClaims | null, permission: Permission, mode: AuthMode): PolicyDecision {
+	return policyDecision(isolationPolicy({ op: "checkPermission", claims: policyClaims(claims), permission, mode }));
+}
+
+export function checkScope(claims: TokenClaims | null, target: TokenScope, mode: AuthMode): PolicyDecision {
+	const decision = isolationPolicy({
+		op: "checkScope",
+		claims: policyClaims(claims),
+		target: policyScope(target),
+		mode,
+	});
+	if (decision.emptyScope && claims && !warnedEmptyScope.has(claims.sub)) {
+		warnedEmptyScope.add(claims.sub);
+		logger.warn(
+			"daemon",
+			"DEPRECATION: non-admin token has empty scope — will be denied in a future release. Issue tokens with explicit scope fields.",
+			{ sub: claims.sub, role: claims.role },
+		);
+	}
+	return policyDecision(decision);
+}
 
 declare module "hono" {
 	interface ContextVariableMap {

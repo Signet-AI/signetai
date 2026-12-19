@@ -8,7 +8,7 @@ import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
 import * as ownerRuntime from "../db/owner/runtime";
 import { dbOwnerBatch, dbOwnerQuery, ownerStatement } from "../db/owner/runtime";
 import { createApiKey, listApiKeys, revokeApiKey, verifyApiKey } from "./api-keys";
-import { checkPermission } from "./policy";
+import { checkPermission } from "./middleware";
 import { flushAuthObservations } from "./observations";
 import * as observations from "./observations";
 
