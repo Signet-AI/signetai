@@ -75,58 +75,62 @@ describe("recordSkillsFromTranscript", () => {
 		rmSync(agentsDir, { recursive: true, force: true });
 	});
 
-	it("coalesces background requests into one running scan and one refresh", async () => {
-		const first = Promise.withResolvers<void>();
-		const second = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		const compute = contentClient.computeContent;
-		let calls = 0;
-		let active = 0;
-		let peak = 0;
-		const gate = spyOn(contentClient, "computeContent").mockImplementation(
-			async <Request extends ContentComputeRequest>(
-				request: Request,
-				signal?: AbortSignal,
-			): Promise<ContentComputeResult<Request>> => {
-				if (request.op !== "skills") return compute(request, signal);
-				calls++;
-				active++;
-				peak = Math.max(peak, active);
-				first.resolve();
-				await release.promise;
-				try {
-					return await compute(request, signal);
-				} finally {
-					active--;
-					if (calls >= 2) second.resolve();
-				}
-			},
-		);
-		const args = {
-			transcriptPath: fixturePath,
-			agentsDir: [agentsDir],
-			harness: "claude-code",
-			agentId: "default",
-			expectedSessionId: "sess-scan-1",
-		};
-		try {
-			scheduleTranscriptSkillScan(args);
-			await first.promise;
-			for (let i = 0; i < 40; i++) scheduleTranscriptSkillScan(args);
-			await Bun.sleep(100);
-			expect(calls).toBe(1);
-			release.resolve();
-			await second.promise;
-			await Bun.sleep(100);
-			expect(peak).toBe(1);
-			expect(calls).toBe(2);
-			expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
-		} finally {
-			release.resolve();
-			await Bun.sleep(300);
-			gate.mockRestore();
-		}
-	});
+	it.each(["path", "content"])(
+		"coalesces background %s requests into one running scan and one refresh",
+		async (source) => {
+			const first = Promise.withResolvers<void>();
+			const second = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const compute = contentClient.computeContent;
+			let calls = 0;
+			let active = 0;
+			let peak = 0;
+			const gate = spyOn(contentClient, "computeContent").mockImplementation(
+				async <Request extends ContentComputeRequest>(
+					request: Request,
+					signal?: AbortSignal,
+				): Promise<ContentComputeResult<Request>> => {
+					if (request.op !== "skills" && request.op !== "skills-content") return compute(request, signal);
+					calls++;
+					active++;
+					peak = Math.max(peak, active);
+					first.resolve();
+					await release.promise;
+					try {
+						return await compute(request, signal);
+					} finally {
+						active--;
+						if (calls >= 2) second.resolve();
+					}
+				},
+			);
+			const args = {
+				...(source === "path"
+					? { transcriptPath: fixturePath, agentsDir: [agentsDir] }
+					: { raw: FIXTURE_JSONL, size: Buffer.byteLength(FIXTURE_JSONL), source: "inline:pre-compaction" }),
+				harness: "claude-code",
+				agentId: "default",
+				expectedSessionId: "sess-scan-1",
+			};
+			try {
+				scheduleTranscriptSkillScan(args);
+				await first.promise;
+				for (let i = 0; i < 40; i++) scheduleTranscriptSkillScan(args);
+				await Bun.sleep(100);
+				expect(calls).toBe(1);
+				release.resolve();
+				await second.promise;
+				await Bun.sleep(100);
+				expect(peak).toBe(1);
+				expect(calls).toBe(2);
+				expect(db.prepare("SELECT COUNT(*) AS n FROM skill_invocations").get()).toEqual({ n: 2 });
+			} finally {
+				release.resolve();
+				await Bun.sleep(300);
+				gate.mockRestore();
+			}
+		},
+	);
 
 	it("keeps sessionless background scans of different transcripts apart", async () => {
 		const entered = Promise.withResolvers<void>();

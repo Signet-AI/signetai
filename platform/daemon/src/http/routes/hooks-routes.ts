@@ -1544,19 +1544,22 @@ function registerPreCompaction(app: Hono): void {
 				return c.json({ instructions: "", bypassed: true });
 			}
 
-			if (authConfig.mode === "local" && !upload && transcriptPath) await ensureAgentRegistered(agentId);
+			const transcript = typeof rawBody.transcript === "string" ? rawBody.transcript : "";
+			if (authConfig.mode === "local" && !upload && (transcriptPath || transcript))
+				await ensureAgentRegistered(agentId);
 			const result = await handlePreCompaction(
 				{ ...body, author: c.get("author") },
 				await resolveHookReadScope(c, agentId, { useDefaultReadAgent: true }),
 				workspaceRoots(),
 				upload,
 			);
-			if (!upload && transcriptPath)
+			if (!upload && (transcriptPath || (transcript && body.sessionKey)))
 				scheduleTranscriptSkillScan({
-					transcriptPath,
+					...(transcriptPath
+						? { transcriptPath, agentsDir: workspaceRoots() }
+						: { raw: transcript, size: Buffer.byteLength(transcript), source: "inline:pre-compaction" }),
 					harness: body.harness,
 					agentId,
-					agentsDir: workspaceRoots(),
 					expectedSessionId: body.sessionKey,
 					signal: bindAbort.signal,
 				});

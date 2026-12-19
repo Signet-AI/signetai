@@ -1934,6 +1934,41 @@ memory:
 		}
 	});
 
+	it("scans inline pre-compaction transcripts only for the request session of a registered agent", async () => {
+		const sessionKey = "pre-compaction-inline-agent";
+		const toolUseId = `toolu_inline_${crypto.randomUUID()}`;
+		const schedule = spyOn(skillScans, "scheduleTranscriptSkillScan");
+		try {
+			const sessionless = await app.request("/api/hooks/pre-compaction", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					harness: "claude-code",
+					agentId: "inline-scan-agent",
+					transcript: skillTranscript("other-project-session", `${toolUseId}-other`, "web-search"),
+				}),
+			});
+			expect(sessionless.status).toBe(200);
+			expect(schedule).not.toHaveBeenCalled();
+
+			const resp = await app.request("/api/hooks/pre-compaction", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					harness: "claude-code",
+					sessionKey,
+					agentId: "inline-scan-agent",
+					transcript: skillTranscript(sessionKey, toolUseId, "web-search"),
+				}),
+			});
+			expect(resp.status).toBe(200);
+			expect((await waitForSkillInvocation(toolUseId))?.agent_id).toBe("inline-scan-agent");
+		} finally {
+			schedule.mockRestore();
+			releaseSession?.(sessionKey);
+		}
+	});
+
 	it("skips conflicting automatic lifecycle hooks without surfacing harness errors", async () => {
 		const sessionKey = "duplicate-lifecycle-hook";
 		try {
