@@ -1,4 +1,4 @@
-import { SYSTEM_AUTHOR } from "../../auth/audit-owner";
+import { LOCAL_AUTHOR, SYSTEM_AUTHOR } from "../../auth/audit-owner";
 import type {} from "../../auth/identity-middleware";
 import { closeDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import { constants, mkdtempSync } from "node:fs";
@@ -68,7 +68,7 @@ beforeEach(async () => {
 	);
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: path, owner }));
 	await createJob({
-		author: SYSTEM_AUTHOR,
+		principal: { kind: "local" },
 		jobId: scope.jobId,
 		agentId: scope.agentId,
 		files: [{ id: scope.fileId, name: "test.jsonl" }],
@@ -214,7 +214,7 @@ test("owner rolls back evidence when ledger write fails and preserves imported o
 		{ agentId: "a", sourceId: "s", sourceRecordId: "r" },
 	);
 	const input = {
-		author: SYSTEM_AUTHOR,
+		author: LOCAL_AUTHOR,
 		agentId: "a",
 		jobId: "job",
 		generation: 0,
@@ -678,7 +678,7 @@ test("replacement cannot register a Source while its deletion lease is active", 
 
 	try {
 		await createJob({
-			author: SYSTEM_AUTHOR,
+			principal: { kind: "local" },
 			jobId: "replace-job",
 			agentId: "a",
 			duplicateMode: "replace",

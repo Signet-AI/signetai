@@ -1,4 +1,3 @@
-import { SYSTEM_AUTHOR } from "../../auth/audit-owner";
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -29,8 +28,8 @@ test("replay keeps one configured source identity while allowing a second file s
 			() => owner.retireWrites(),
 		);
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: path, owner }));
-		await createJob({ author: SYSTEM_AUTHOR, jobId: "job-a", agentId: "agent-a" });
-		await createJob({ author: SYSTEM_AUTHOR, jobId: "job-b", agentId: "agent-a" });
+		await createJob({ principal: { kind: "local" }, jobId: "job-a", agentId: "agent-a" });
+		await createJob({ principal: { kind: "local" }, jobId: "job-b", agentId: "agent-a" });
 		await dbOwnerTransaction(
 			[
 				{ sql: "UPDATE source_import_jobs SET state='queued' WHERE id IN ('job-a','job-b')", result: "run" },
