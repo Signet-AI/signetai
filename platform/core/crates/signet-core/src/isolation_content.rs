@@ -214,6 +214,12 @@ pub fn content_public_response(
     pointers::public_value(&request.value, request.organization_mode)
 }
 
+pub fn content_redact_unreferenced(
+    request: &ContentRedactPointersRequest,
+) -> Result<Option<ProjectedValue>> {
+    pointers::redact_unreferenced(&request.value, request.organization_mode)
+}
+
 pub fn content_redact_pointers(
     tx: &mut Tx<'_>,
     request: &ContentRedactPointersRequest,

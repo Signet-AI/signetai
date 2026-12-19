@@ -168,6 +168,14 @@ impl Instance {
         let execute = |tx: &mut signet_core::executor::Tx<'_>| {
             signet_core::isolation_contract::execute(tx, request)
         };
+        if let signet_core::isolation_contract::IsolationRequest::ContentRedactPointers(redaction) =
+            request
+            && let Some(projected) =
+                signet_core::isolation_content::content_redact_unreferenced(redaction)?
+        {
+            return serde_json::to_value(projected)
+                .map_err(|e| signet_core::Error::Invalid(e.to_string()));
+        }
         match request.mutation() {
             Some((request_id, now)) => signet_core::executor::run_authorized_write(
                 &mut self.conn,
