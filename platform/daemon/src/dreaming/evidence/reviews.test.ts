@@ -1,24 +1,61 @@
-import { openConnection, type Connection as Database } from "@signet/core-binding";
+import {
+	isolationCall,
+	open,
+	type Connection as Database,
+	type CoreHandle,
+	type IsolationPrincipal,
+	type ReaderInput,
+} from "@signet/core-binding";
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import { runMigrations } from "@signet/core-binding";
 import type { DbAccessor } from "../../db/owner/accessor";
 import { registerDbOwnerIsolatedTestAccessor } from "../../db/owner/runtime";
 import { searchDreamingEvidenceInDb } from "../operations/capabilities";
 import {
-	getDreamingReviewedEvidence,
 	recordDreamingReviewedExcludedEvidenceInTx,
 	requestDreamingReviewedEvidenceRequeue,
 } from "./reviews";
 
+let handle: CoreHandle;
 let db: Database;
 let accessor: DbAccessor;
+
+function outsider(): IsolationPrincipal {
+	db.exec(
+		"UPDATE organization SET claimed_at=COALESCE(claimed_at,'2020-01-01T00:00:00.000Z') WHERE id=1; INSERT OR IGNORE INTO agents(id,name,created_at,updated_at) VALUES('alice','alice','2026-01-01','2026-01-01'); INSERT OR IGNORE INTO users(id,username,display_name,role,status) VALUES('outsider','outsider','Outsider','member','active'); INSERT OR IGNORE INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('s-outsider','outsider','browser','h','2099-01-01T00:00:00.000Z')",
+	);
+	return {
+		kind: "user",
+		userId: "outsider",
+		credential: { kind: "session", id: "s-outsider" },
+		role: "member",
+		permissions: ["recall"],
+		compliance: false,
+		sessionId: "s-outsider",
+		sourceKeyId: null,
+		boundAgentId: null,
+		allowedProjects: null,
+	};
+}
+
+function reviewed(reader: ReaderInput) {
+	return isolationCall(handle, "content.read", { reader, read: { op: "dreaming_reviewed" } });
+}
+
+function reviewedResult(reader: ReaderInput) {
+	const response = reviewed(reader);
+	if (response.op !== "dreaming_reviewed") throw new Error("dreaming_reviewed answered another op");
+	return response.result;
+}
+
 beforeEach(() => {
-	db = openConnection(":memory:", {
+	handle = open(":memory:", {
 		networkFilesystem: false,
 		repair: true,
 		lock: "file",
 		now: new Date().toISOString(),
 	});
+	db = handle.connection();
 	runMigrations(db);
 	accessor = {
 		withReadDbAsync: async (fn) => fn(db),
@@ -45,7 +82,7 @@ beforeEach(() => {
 		).run(`tool-${label}`, passId, JSON.stringify(input), JSON.stringify(output));
 	}
 });
-afterEach(() => db.close());
+afterEach(() => handle.close());
 
 it("records identical reviewed evidence separately for each running pass label", () => {
 	for (const label of [null, 1])
@@ -77,7 +114,11 @@ it("defaults review reads and requeues to public and validates the source before
 		db.query(
 			"INSERT INTO dreaming_evidence_reviews(agent_id,source_kind,source_id,source_captured_at,source_entry_id,source_revision,reason,pass_id,reviewed_at,compartment_id) VALUES('alice','transcript','same','2026-01-01','','2026-01-01',?,?,'2026-01-01',?)",
 		).run(label === null ? "public" : "private", `pass-${label}`, label);
-	expect((await getDreamingReviewedEvidence(accessor, "alice")).map((row) => row.reason)).toEqual(["public"]);
+	expect(
+		reviewedResult({ principal: outsider(), requestedReach: { kind: "own", agentId: "alice" }, projects: null }).map(
+			(row) => row.reason,
+		),
+	).toEqual(["public"]);
 	expect(await requestDreamingReviewedEvidenceRequeue(accessor, "alice", "transcript", "same")).toBe(true);
 	expect(db.query("SELECT reason FROM dreaming_evidence_reviews").all()).toEqual([{ reason: "private" }]);
 	db.exec("UPDATE session_transcripts SET compartment_id=1");
@@ -103,25 +144,17 @@ it("applies caller scope before the review page limit", async () => {
 	insert.run("public", "public", "2026-01-01", null);
 	for (let index = 0; index < 501; index++) insert.run(`secret-${index}`, "private", "2026-02-01", 1);
 	expect(
-		(
-			await getDreamingReviewedEvidence(accessor, "alice", {
-				reach: { kind: "own", agentId: "alice" },
-				compartments: [],
-				projects: null,
-			})
-		).map((row) => row.sourceId),
+		reviewedResult({ principal: outsider(), requestedReach: { kind: "own", agentId: "alice" }, projects: null }).map(
+			(row) => row.sourceId,
+		),
 	).toEqual(["public"]);
 	expect(
-		await getDreamingReviewedEvidence(accessor, "alice", {
-			reach: { kind: "own", agentId: "bob" },
-			compartments: "all",
-			projects: null,
-		}),
+		reviewedResult({ principal: { kind: "local" }, requestedReach: { kind: "own", agentId: "bob" }, projects: null }),
 	).toEqual([]);
 	expect(
-		await getDreamingReviewedEvidence(accessor, "alice", {
-			reach: { kind: "own", agentId: "alice" },
-			compartments: "all",
+		reviewedResult({
+			principal: { kind: "local" },
+			requestedReach: { kind: "own", agentId: "alice" },
 			projects: ["project"],
 		}),
 	).toEqual([]);

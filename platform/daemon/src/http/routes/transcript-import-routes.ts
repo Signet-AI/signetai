@@ -374,7 +374,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 								sessionKey: row.session_key,
 								createdAt: row.created_at,
 								bytes: row.bytes,
-								offset: offset + 1,
+								offset,
 							});
 							if (part === null) throw new Error("Transcript changed during export; retry the export");
 							parts.push(Buffer.from(part, "hex"));

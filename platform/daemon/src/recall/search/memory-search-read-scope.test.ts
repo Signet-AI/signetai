@@ -20,6 +20,7 @@ import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory
 import { type RecallParams, type RecallResponse, hybridRecall } from "./memory-search";
 import { buildMemorySearchFilterClause } from "./filters";
 import { localTestReadScope } from "../scope/test-support/local-read-scope";
+import { localReaderScope, memberPrincipal, readerScope } from "../../../test-support/reader-scope";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../../sources/providers/native-memory/constants";
 import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
 
@@ -42,12 +43,13 @@ function normalized(response: RecallResponse): unknown {
 	return JSON.parse(JSON.stringify({ ...response, meta }));
 }
 
-const outsider = (): ReadScope => ({ reach: { kind: "all" }, compartments: [], projects: null });
-const audience = (compartment: number): ReadScope => ({
-	reach: { kind: "all" },
-	compartments: [compartment],
-	projects: null,
-});
+const outsider = (): ReadScope => localReaderScope({ reach: { kind: "all" }, compartments: [], projects: null });
+const audience = (compartment: number): ReadScope =>
+	localReaderScope({
+		reach: { kind: "all" },
+		compartments: [compartment],
+		projects: null,
+	});
 
 describe("hybridRecall read scope", () => {
 	let dir = "";
@@ -402,7 +404,9 @@ describe("hybridRecall read scope", () => {
 					active,
 					async () => [1, 0, 0],
 				);
-			const below = await perform({ ...outsider(), projects: ["cap-0"] });
+			const below = await perform(
+				localReaderScope({ reach: { kind: "all" }, compartments: [], projects: ["cap-0"] }),
+			);
 			expect(below.meta.vectorCompleteness).toBe("complete");
 			expect(below.meta.degraded).toBeUndefined();
 			expect(below.results.map((r) => r.id)).toContain("cap-0");
@@ -595,17 +599,27 @@ describe("hybridRecall read scope", () => {
 			);
 		});
 		await repairFtsAdmissionThroughOwner(await getDbOwner());
-		const scope: ReadScope = { ...outsider(), inFlightUserId: "bob" };
+		const scope = readerScope(
+			{ organizationMode: true, reach: { kind: "all" }, compartments: [], projects: null, inFlightUserId: "bob" },
+			memberPrincipal("bob"),
+		);
 		const response = await recall(scope, false, {
 			query: "inflight secret sealed",
 			keywordQuery: "inflight secret sealed",
 		});
 		expect(JSON.stringify(response.results)).not.toContain("inflight");
 		expect(JSON.stringify(response.results)).not.toContain("sealed");
-		const allowed = await recall({ ...outsider(), inFlightUserId: "alice" }, false, {
-			query: "inflight secret sealed",
-			keywordQuery: "inflight secret sealed",
-		});
+		const allowed = await recall(
+			readerScope(
+				{ organizationMode: true, reach: { kind: "all" }, compartments: [], projects: null, inFlightUserId: "alice" },
+				memberPrincipal("alice"),
+			),
+			false,
+			{
+				query: "inflight secret sealed",
+				keywordQuery: "inflight secret sealed",
+			},
+		);
 		expect(allowed.results.map((row) => row.id)).toContain("transcript:inflight-session");
 	});
 });

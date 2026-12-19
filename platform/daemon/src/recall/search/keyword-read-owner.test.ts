@@ -4,7 +4,9 @@ import { test, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FTS_BASES, hasPendingFtsAdmissionRepair, type ReadScope } from "@signet/core";
+import { FTS_BASES, hasPendingFtsAdmissionRepair } from "@signet/core";
+import { legacyReader } from "../../../test-support/reader-scope";
+import { ownerContentRead } from "../scope/content-read";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { closeDbAccessor } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
@@ -49,46 +51,21 @@ test("one bounded owner request merges admitted keyword shards without hidden BM
 		);
 		let owner = await getDbOwner();
 		await repairFtsAdmissionThroughOwner(owner);
-		const scope: ReadScope = {
-			organizationMode: true,
-			reach: { kind: "own", agentId: "default" },
-			compartments: [],
-			projects: null,
+		const reader = legacyReader({ kind: "own", agentId: "default" });
+		const candidates = async (family: "memory" | "combined", limit: number) => {
+			const response = await ownerContentRead(
+				owner,
+				reader,
+				{ op: "fts_candidates", family, match: "alpha OR beta", limit, includeHints: family === "combined", filters: {} },
+				{ operation: `test.keyword-${family}`, lane: "read", deadlineMs: 5000 },
+			);
+			return response.result;
 		};
-		const read = (limit: number) =>
-			owner.submit<readonly { id: string; raw_score: number }[]>(
-				{
-					kind: "content_read",
-					request: {
-						op: "fts_candidates",
-						family: "memory",
-						scope,
-						match: "alpha OR beta",
-						limit,
-						filters: { agentId: "default" },
-					},
-				},
-				{ operation: "test.keyword-owner", lane: "read", deadlineMs: 5000, estimatedWorkUnits: limit },
-			).result;
-		const readCombined = () =>
-			owner.submit<{
-				memories: readonly { id: string; raw_score: number }[];
-				hints: readonly { id: string; hint: string; raw_score: number }[];
-			}>(
-				{
-					kind: "content_read",
-					request: {
-						op: "fts_candidates",
-						family: "combined",
-						includeHints: true,
-						scope,
-						match: "alpha OR beta",
-						limit: 20,
-						filters: { agentId: "default" },
-					},
-				},
-				{ operation: "test.keyword-stage", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 20 },
-			).result;
+		const read = async (limit: number) => (await candidates("memory", limit)).memories;
+		const readCombined = async () => {
+			const { memories, hints } = await candidates("combined", 20);
+			return { memories, hints };
+		};
 		const combinedBefore = await readCombined();
 		expect(combinedBefore.hints.map((row) => row.id)).toEqual(["V1"]);
 		const before = await read(20);
@@ -252,21 +229,15 @@ test("rows written without the daemon read as pending until the owner indexes th
 		external = undefined;
 		await initDbAccessor(path);
 		const owner = await getDbOwner();
-		const read = (agentId: string) =>
-			owner.submit<readonly { id: string }[]>(
-				{
-					kind: "content_read",
-					request: {
-						op: "fts_candidates",
-						family: "memory",
-						scope: { organizationMode: true, reach: { kind: "own", agentId }, compartments: [], projects: null },
-						match: "alpha",
-						limit: 20,
-						filters: { agentId },
-					},
-				},
-				{ operation: "test.offline-keyword", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 20 },
-			).result;
+		const read = async (agentId: string) =>
+			(
+				await ownerContentRead(
+					owner,
+					legacyReader({ kind: "own", agentId }),
+					{ op: "fts_candidates", family: "memory", match: "alpha", limit: 20, includeHints: false, filters: {} },
+					{ operation: "test.offline-keyword", lane: "read", deadlineMs: 5000 },
+				)
+			).result.memories;
 		await Bun.sleep(150);
 		await expect(read("default")).rejects.toThrow("fts_shard_repair_pending");
 		expect((await read("bob")).map((row) => row.id)).toEqual(["B1"]);

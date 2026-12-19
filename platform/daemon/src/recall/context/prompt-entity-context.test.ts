@@ -1,4 +1,5 @@
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { sessionPrincipal } from "../../../test-support/reader-scope";
 import { resolveReadScope } from "../scope/read-scope";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { type ReadScope, compartmentFor } from "@signet/core";
@@ -297,7 +298,7 @@ describe("matchPromptEntities", () => {
 		const scopeFor = (userId: string) =>
 			resolveReadScope(
 				{ reach: { kind: "own", agentId: "default" }, projects: null },
-				{ userId, groupIds: [], local: false },
+				sessionPrincipal(userId),
 			);
 		const reader = await scopeFor("prompt-reader");
 		const audience = await scopeFor("prompt-audience");

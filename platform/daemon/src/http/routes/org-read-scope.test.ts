@@ -1,5 +1,10 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { seedUserSession, sessionPrincipal } from "../../../test-support/reader-scope";
 import { contentRead } from "../../recall/scope/content-read";
+import { scopeReader } from "../../recall/scope/read-scope";
+import type { ReaderInput } from "@signet/core-binding";
+
+const localReader: ReaderInput = { principal: { kind: "local" }, requestedReach: { kind: "all" }, projects: null };
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -47,6 +52,7 @@ beforeAll(async () => {
 		db.prepare("INSERT INTO classification_audience VALUES ('cls_hr','user','carol')").run();
 		compartment = compartmentFor(db, ["cls_hr"]);
 	});
+	for (const user of ["alice", "bob", "carol"]) seedUserSession(user, `session:${user}`, "admin");
 	const org = await readOrganization();
 	app = new Hono();
 	app.use("*", async (c, next) => {
@@ -60,10 +66,12 @@ beforeAll(async () => {
 			c.req.path === "/api/embeddings/projection" || c.req.header("x-test-admin") === "1"
 				? ("admin" as const)
 				: ("operator" as const);
+		const userId = c.req.header("x-test-user") ?? "alice";
 		const principal = {
 			...localPrincipal(),
 			kind: "user" as const,
-			userId: c.req.header("x-test-user") ?? "alice",
+			userId,
+			credential: { kind: "session" as const, id: `session:${userId}` },
 			role,
 			permissions: new Set(
 				[...rolePermissions(role)].filter(
@@ -203,15 +211,7 @@ describe("organization session read routes", () => {
 			).run(at, at);
 			db.prepare("INSERT INTO classification_audience VALUES ('cls_session_extra','user','carol')").run();
 		});
-		await classify({ kind: "session", id: "private", agentId: "beta" }, "cls_session_extra", {
-			local: true,
-			userId: null,
-			groupIds: [],
-			compliance: true,
-			boundAgentId: null,
-			allowedProjects: null,
-			credential: "local",
-		});
+		await classify({ kind: "local" }, { kind: "session", id: "private", agentId: "beta" }, "cls_session_extra");
 		expect(await Promise.all(paths.map((path) => request(path)))).toEqual(before);
 		expect(await search()).toEqual(beforeSearch);
 		getDbAccessor().withWriteTx((db) =>
@@ -382,23 +382,29 @@ describe("organization transcript import reads", () => {
 });
 
 test("A14d prospective dedupe labels come from assignments without creating compartments", async () => {
-	expect(await contentRead({ op: "dedupe_compartment", writeScope: { agentId: "beta" } })).toEqual({
+	const dedupe = async (destination: { readonly agentId: string; readonly sourceId?: string }) =>
+		(await contentRead(localReader, { op: "dedupe_compartment", destination })).result;
+	expect(await dedupe({ agentId: "beta" })).toEqual({
 		exists: true,
 		id: null,
 		key: "",
 	});
-	expect(
-		await contentRead({ op: "dedupe_compartment", writeScope: { agentId: "beta", sourceId: "hr-import" } }),
-	).toEqual({ exists: true, id: compartment, key: "cls_hr" });
+	expect(await dedupe({ agentId: "beta", sourceId: "hr-import" })).toEqual({
+		exists: true,
+		id: compartment,
+		key: "cls_hr",
+	});
 	getDbAccessor().withWriteTx((db) => {
 		db.prepare("INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_new','New',?,?)").run(at, at);
 		db.prepare(
 			"INSERT INTO classification_assignments VALUES ('source','future-source','beta','cls_new','carol',?)",
 		).run(at);
 	});
-	expect(
-		await contentRead({ op: "dedupe_compartment", writeScope: { agentId: "beta", sourceId: "future-source" } }),
-	).toEqual({ exists: false, id: null, key: "cls_new" });
+	expect(await dedupe({ agentId: "beta", sourceId: "future-source" })).toEqual({
+		exists: false,
+		id: null,
+		key: "cls_new",
+	});
 });
 
 test("A14d document URL dedupe cannot reveal a hidden duplicate", async () => {
@@ -609,15 +615,7 @@ describe("organization memory read routes", () => {
 				.prepare("INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_payroll','Payroll',?,?)")
 				.run(at, at),
 		);
-		await classify({ kind: "memory", id: "hidden", agentId: "beta" }, "cls_payroll", {
-			local: true,
-			userId: null,
-			groupIds: [],
-			compliance: true,
-			boundAgentId: null,
-			allowedProjects: null,
-			credential: "local",
-		});
+		await classify({ kind: "local" }, { kind: "memory", id: "hidden", agentId: "beta" }, "cls_payroll");
 		expect(await Promise.all(paths.map((path) => request(path)))).toEqual(before);
 		for (const suffix of ["", "/history", "/lineage"]) {
 			const hidden = await request(`/api/memory/hidden${suffix}`);
@@ -728,15 +726,19 @@ test("A15 metadata lists do not transfer transcript bodies", async () => {
 	});
 	const scope = await (await import("../../recall/scope/read-scope")).resolveReadScope(
 		{ reach: { kind: "all" }, projects: null },
-		{ local: false, userId: "bob", groupIds: [] },
+		sessionPrincipal("bob"),
 	);
-	const rows = await contentRead<Array<Record<string, unknown>>>({
+	const { result } = await contentRead(scopeReader(scope), {
 		op: "transcripts",
 		mode: "list",
-		scope,
+		sessionKey: null,
+		query: null,
+		excludeSessionKey: null,
 		limit: 100,
 	});
-	expect(rows.every((row) => !("content" in row))).toBe(true);
+	if (result.mode !== "list") throw new Error("transcripts answered the wrong mode");
+	expect(result.transcripts.length).toBeGreaterThan(0);
+	expect(result.transcripts.every((row) => row.content === undefined || row.content === null)).toBe(true);
 	getDbAccessor().withWriteTx((db) =>
 		db.prepare("DELETE FROM session_transcripts WHERE session_key LIKE 'a15-list-%'").run(),
 	);
@@ -750,15 +752,17 @@ test("A15 byte pages bound transcript export replies independently of row count"
 	});
 	const scope = await (await import("../../recall/scope/read-scope")).resolveReadScope(
 		{ reach: { kind: "all" }, projects: null },
-		{ local: false, userId: "bob", groupIds: [] },
+		sessionPrincipal("bob"),
 	);
-	const rows = await contentRead<Array<Record<string, unknown>>>({
+	const {
+		result: { rows },
+	} = await contentRead(scopeReader(scope), {
 		op: "export",
 		table: "session_transcripts",
 		author: "bob",
-		scope,
 		cursor: 0,
 		limit: 200,
+		expectedScopeFingerprint: null,
 	});
 	expect(rows.length).toBeGreaterThan(0);
 	expect(Buffer.byteLength(JSON.stringify(rows))).toBeLessThanOrEqual(4 * 1024 * 1024);
@@ -794,19 +798,17 @@ test("A15 export failures after headers terminate with an error record", async (
 });
 
 test("A15 unlisted SQL cannot enter the content-read owner", async () => {
-	const { executeContentRead } = await import("../../recall/scope/content-read-owner");
-	getDbAccessor().withReadDb((db) => {
-		expect(() =>
-			Reflect.apply(executeContentRead, null, [
-				db,
-				{
-					op: "scoped_query",
-					scope: { reach: { kind: "all" }, compartments: [], projects: null },
-					statement: { sql: "SELECT 1 AS unrestricted", result: "get" },
-				},
-			]),
-		).toThrow();
-	});
+	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	const smuggled = { op: "scoped_query", statement: { sql: "SELECT 1 AS unrestricted", result: "get" } };
+	await expect(
+		owner.submit(
+			{
+				kind: "content_read",
+				command: { op: "content.read", payload: { reader: localReader, read: Reflect.get({ smuggled }, "smuggled") } },
+			},
+			{ operation: "test.unlisted-sql", lane: "read", deadlineMs: 5000 },
+		).result,
+	).rejects.toThrow("unknown variant");
 });
 
 test("A15 transcript export redacts content and terminates failed streams explicitly", async () => {
@@ -881,11 +883,8 @@ test("B2 own identities and foreign session links survive without transcripts in
 		}
 	}
 	const { redactReadPointers } = await import("../../recall/scope/pointers");
-	const { resolveReadScope } = await import("../../recall/scope/read-scope");
-	const scope = await resolveReadScope(
-		{ reach: { kind: "all" }, projects: null },
-		{ local: false, userId: "bob", groupIds: [] },
-	);
+	const { resolveReadScope, scopeReader } = await import("../../recall/scope/read-scope");
+	const scope = scopeReader(await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("bob")));
 	expect(
 		await redactReadPointers({ sessionId: "b2-claim", source_type: "session", source_id: "b2-nox" }, scope),
 	).toEqual({ sessionId: "b2-claim", source_type: "session", source_id: "b2-nox" });
@@ -1052,28 +1051,6 @@ test("B8 transcript export offset uses bounded owner work", async () => {
 	expect(response.body).toContain("message 900");
 	expect(performance.now() - started).toBeLessThan(500);
 });
-test("B8 scoped owner caches schema column inspection", async () => {
-	const { executeContentRead } = await import("../../recall/scope/content-read-owner");
-	const { resolveReadScope } = await import("../../recall/scope/read-scope");
-	const scope = await resolveReadScope(
-		{ reach: { kind: "all" }, projects: null },
-		{ local: true, userId: null, groupIds: [] },
-	);
-	getDbAccessor().withReadDb((db) => {
-		let inspections = 0;
-		const observed = {
-			prepare(sql: string) {
-				if (sql.startsWith("PRAGMA table_info")) inspections++;
-				return db.prepare(sql);
-			},
-		};
-		const input = { op: "sources.stats_artifacts", scope, parameters: ["beta", "b8-empty"] };
-		expect(Reflect.apply(executeContentRead, null, [observed, input])).toEqual({ n: 0 });
-		expect(Reflect.apply(executeContentRead, null, [observed, input])).toEqual({ n: 0 });
-		expect(inspections).toBe(1);
-	});
-});
-
 test("B7 byte streaming preserves multibyte characters at every chunk boundary", async () => {
 	const content = "🙂a".repeat(2 * 1024 * 1024);
 	getDbAccessor().withWriteTx((db) =>
