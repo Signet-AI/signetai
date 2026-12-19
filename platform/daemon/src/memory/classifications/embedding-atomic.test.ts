@@ -9,8 +9,12 @@ import { stageEmbeddingBatch } from "../../embeddings/index/migration";
 import { initDbAccessorLite, getDbAccessor, closeDbAccessor } from "../../db/owner/accessor";
 import { compartmentFor } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
-import { classificationFixture, classificationFixtureCore } from "./test-support/classification-fixture.test";
-import { executeEmbeddingProjection } from "../../embeddings/vectors/projection-owner";
+import {
+	classificationFixture,
+	classificationFixtureCore,
+	currentClassificationFixture,
+} from "./test-support/classification-fixture.test";
+import { isolationCall } from "@signet/core-binding";
 import { syncVecInsert } from "../../db/owner/helpers";
 import { createDbOwnerClient } from "../../db/owner/client";
 
@@ -24,7 +28,7 @@ function vectorFixture() {
 	return db;
 }
 test("id projection never touches equal hashes belonging to another parent", () => {
-	const db = vectorFixture();
+	const db = currentClassificationFixture(vectorFixture());
 	db.exec(
 		"DROP TABLE embeddings;CREATE TABLE embeddings(id TEXT PRIMARY KEY,content_hash TEXT,vector BLOB,dimensions INTEGER,source_type TEXT,source_id TEXT,chunk_text TEXT,created_at TEXT,agent_id TEXT,compartment_id INTEGER,projection_compartment_id INTEGER)",
 	);
@@ -32,10 +36,13 @@ test("id projection never touches equal hashes belonging to another parent", () 
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES(?,'same',?,3,'memory','m','x','now','default')",
 		).run(id, new Float32Array([1, 0, 0]));
-	executeEmbeddingProjection(classificationFixtureCore(db), {
+	isolationCall(classificationFixtureCore(db), "index.project", {
+		requestId: "embedding-atomic-a",
+		now: new Date().toISOString(),
+		principal: { kind: "local" },
+		mode: { kind: "sync", ids: ["a"] },
 		store: "embeddings",
 		projection: "vec_embeddings",
-		ids: ["a"],
 	});
 	expect(db.prepare("SELECT id FROM vec_embeddings ORDER BY id").all()).toEqual([{ id: "a" }]);
 	db.close();

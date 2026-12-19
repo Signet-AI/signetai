@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
 	isolationCall,
 	type ClassificationDefinition,
@@ -94,8 +95,6 @@ export type ClassificationRequest =
 	  }
 	| { readonly op: "recover"; readonly cursor?: string };
 
-let sequence = 0;
-
 export function classificationPrincipal(db: Connection, actor: ClassificationActor | undefined): IsolationPrincipal {
 	if (!actor || actor.local) return { kind: "local" };
 	if (actor.legacy)
@@ -143,7 +142,7 @@ export function classificationPrincipal(db: Connection, actor: ClassificationAct
 }
 
 function stamp() {
-	return { requestId: `fixture-${sequence++}`, now: new Date().toISOString() };
+	return { requestId: `fixture-${randomUUID()}`, now: new Date().toISOString() };
 }
 
 function mutate(db: Connection, payload: ClassificationMutateRequest) {

@@ -30,7 +30,7 @@ import { purgeMemoryInTx } from "../../sources/lifecycle/purge-tx";
 import type { ClassificationActor } from "./test-support/native-classification.test";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 
-const CLASSIFICATION_CRASH_CHILD = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};const e=process.env;const{bindVectorAdmissionWriters}=await import(e.CRASH_CORE);const{executeClassification}=await import(e.CRASH_OWNER);const statement=e.CRASH_STATEMENT;const raw=openConnection(e.CRASH_DB,{networkFilesystem:false,repair:true,lock:"file",now:new Date().toISOString()});raw.prepare("SELECT vec_version()").get();raw.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(raw);const db={core:(...a)=>raw.core(...a),exec:s=>raw.exec(s),prepare:s=>{const q=raw.prepare(s);return{run:(...a)=>{if(statement&&s.startsWith(statement))process.kill(process.pid,'SIGKILL');return q.run(...a)},get:(...a)=>q.get(...a),all:(...a)=>q.all(...a)}}};executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(statement)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
+const CLASSIFICATION_CRASH_CHILD = `const e=process.env;const{openVectorFixtureConnection}=await import(e.CRASH_FIXTURE);const{executeClassification}=await import(e.CRASH_OWNER);const db=openVectorFixtureConnection(e.CRASH_DB,{networkFilesystem:false,repair:true,repairWrite:true,lock:"file",now:new Date().toISOString()});db.prepare("SELECT vec_version()").get();db.exec('PRAGMA synchronous=FULL');const boundary=e.CRASH_BOUNDARY;if(boundary)db.exec('CREATE TEMP TABLE spin(x);WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO temp.spin SELECT i FROM n;CREATE TEMP TRIGGER crash_boundary BEFORE '+boundary+' BEGIN SELECT count(*) FROM temp.spin a,temp.spin b,temp.spin c,temp.spin d; END');process.stdout.write('ready\\n');executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(boundary)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
 
 const compliance: ClassificationActor = {
 	userId: "carol",
@@ -367,15 +367,17 @@ test("classification authority never overrides credential agent or project bindi
 	const scoped = { ...compliance, boundAgentId: "default", allowedProjects: ["atlas"] };
 	const jobId = field(executeClassification(db, { op: "enqueue", actor: scoped, id, target, remove: false }), "jobId");
 	await executeClassificationJob(jobId, null, fixtureCall(db));
-	expect(
+	const otherItems = () =>
 		executeClassification(db, {
 			op: "items",
 			id,
 			actor: { ...compliance, boundAgentId: "other" },
 			cursor: null,
 			scope: { reach: { kind: "own", agentId: "other" }, projects: null, compartments: [] },
-		}),
-	).toEqual({ items: [], nextCursor: null });
+		});
+	expect(otherItems).toThrow("not_found");
+	db.exec("INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES('other','Other','organization','now','now')");
+	expect(otherItems()).toEqual({ items: [], nextCursor: null });
 	db.exec("UPDATE agents SET archived_at='now' WHERE id='default'");
 	const removal = field(executeClassification(db, { op: "enqueue", actor: scoped, id, target, remove: true }), "jobId");
 	await executeClassificationJob(removal, null, fixtureCall(db));
@@ -670,21 +672,36 @@ describe("classification cancellation durability", () => {
 			db.prepare("SELECT vec_version()").get();
 			return db;
 		};
-		const crash = async (jobId: string, statement = "") => {
+		const crash = async (jobId: string, boundary = "") => {
 			const child = Bun.spawn([process.execPath, "-e", CLASSIFICATION_CRASH_CHILD], {
 				env: {
 					...process.env,
-					CRASH_CORE: import.meta.resolve("@signet/core"),
-					CRASH_OWNER: import.meta.resolve("./owner"),
+					CRASH_FIXTURE: import.meta.resolve("../../embeddings/vectors/test-support/vector-fixture.test"),
+					CRASH_OWNER: import.meta.resolve("./test-support/native-classification.test"),
 					CRASH_DB: path,
-					CRASH_EXTENSION: extension,
 					CRASH_JOB: jobId,
-					CRASH_STATEMENT: statement,
+					CRASH_BOUNDARY: boundary,
 				},
 				stdout: "pipe",
 				stderr: "pipe",
 			});
-			await child.exited;
+			try {
+				if (boundary) {
+					const reader = child.stdout.getReader();
+					let output = "";
+					while (!output.includes("ready\n")) {
+						const chunk = await reader.read();
+						if (chunk.done) break;
+						output += new TextDecoder().decode(chunk.value);
+					}
+					reader.releaseLock();
+					await Bun.sleep(2000);
+					child.kill("SIGKILL");
+				}
+				await child.exited;
+			} finally {
+				child.kill("SIGKILL");
+			}
 			expect({ signal: child.signalCode, error: await new Response(child.stderr).text() }).toEqual({
 				signal: "SIGKILL",
 				error: "",
@@ -771,7 +788,7 @@ describe("classification cancellation durability", () => {
 			executeClassification(initial, { op: "cancel", actor: compliance, jobId });
 			initial.close();
 			initialClosed = true;
-			await crash(jobId, "DELETE FROM vector_shard_members WHERE projection=? AND generation=? AND embedding_id=?");
+			await crash(jobId, "DELETE ON main.vector_shard_members");
 			let reader = open(true);
 			expect(membership(reader)).toEqual(before);
 			expect(read(reader)).toEqual(["m"]);
@@ -796,12 +813,15 @@ describe("classification cancellation durability", () => {
 				expect(
 					db.query(`SELECT COUNT(*) n FROM vec_embeddings__admission_${slot} WHERE json_extract(id,'$[1]')>1`).get(),
 				).toEqual({ n: 0 });
+				db.exec(
+					"WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<299) INSERT INTO session_transcripts(session_key,content,agent_id,created_at) SELECT printf('pause-%03d',i),'fixture','default','2020' FROM n",
+				);
 				const applied = field(
 					executeClassification(db, { op: "enqueue", actor: compliance, id: label, target: all, remove: false }),
 					"jobId",
 				);
 				db.exec(
-					"CREATE TEMP TRIGGER pause_materialization BEFORE UPDATE OF compartment_id ON memories WHEN new.compartment_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'pause_materialization');END",
+					"CREATE TEMP TRIGGER pause_materialization BEFORE UPDATE OF compartment_id ON session_transcripts WHEN new.session_key='pause-299' AND new.compartment_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'pause_materialization');END",
 				);
 				expect(() => finish(db, applied, "complete")).toThrow("pause_materialization");
 				db.exec("DROP TRIGGER pause_materialization");
@@ -811,7 +831,7 @@ describe("classification cancellation durability", () => {
 				expect(read(db)).toEqual([]);
 				expect(db.query("SELECT COUNT(*) n FROM classification_assignments").get()).toEqual({ n: 1 });
 				db.close();
-				await crash(applied, "UPDATE org_jobs SET params_json=");
+				await crash(applied, "UPDATE OF params_json ON main.org_jobs");
 				const recovered = open(true);
 				try {
 					expect(read(recovered)).toEqual([]);
@@ -837,7 +857,7 @@ describe("classification cancellation durability", () => {
 			if (!initialClosed) initial.close();
 			rmSync(directory, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 });
 
 test("classification owner prepares vector membership before publishing its read fence", () => {

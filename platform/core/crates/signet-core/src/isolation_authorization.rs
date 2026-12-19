@@ -632,18 +632,10 @@ pub fn authorize_request_in_tx(tx: &mut Tx<'_>, request: &IsolationRequest) -> R
             | M::Update { .. }
             | M::Audience { .. }
             | M::Appliers { .. }
-            | M::Recover { .. },
+            | M::Recover { .. }
+            | M::Rebuild { .. },
         ) => require_compliance(&authority)?,
-        IsolationRequest::ClassificationMutate(M::Rebuild { .. }) => {
-            require_compliance(&authority)?
-        }
-        IsolationRequest::ClassificationMutate(M::Enqueue { target, .. }) => {
-            require_kind(&authority, &[AuthorityKind::Local, AuthorityKind::User])?;
-            if !authority.compliance() {
-                require_agent_in_tx(tx, &authority, &target.agent_id)?;
-            }
-        }
-        IsolationRequest::ClassificationMutate(M::Cancel { .. }) => {
+        IsolationRequest::ClassificationMutate(M::Enqueue { .. } | M::Cancel { .. }) => {
             require_kind(&authority, &[AuthorityKind::Local, AuthorityKind::User])?
         }
         IsolationRequest::ClassificationMutate(

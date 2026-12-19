@@ -236,9 +236,11 @@ describe("classification transitions", () => {
 	test("A: a principal cannot classify another agent's rows and leaves no job behind", () => {
 		const { handle, db } = workspace();
 		const id = create(handle);
-		expect(code(() => enqueue(handle, bob, id, memory("m-a", "agent-a")))).toBe("agent_not_permitted");
+		expect(code(() => enqueue(handle, bob, id, memory("m-a", "agent-a")))).toBe("not_found");
+		expect(code(() => enqueue(handle, alice, id, memory("m-b", "agent-b")))).toBe("not_found");
+		expect(code(() => enqueue(handle, alice, id, memory("m-z", "agent-missing")))).toBe("not_found");
 		const bound = user("alice", "s-alice", { boundAgentId: "agent-a" });
-		expect(code(() => enqueue(handle, bound, id, memory("m-b", "agent-b")))).toBe("agent_binding_conflict");
+		expect(code(() => enqueue(handle, bound, id, memory("m-b", "agent-b")))).toBe("not_found");
 		expect(count(db, "SELECT count(*) n FROM org_jobs WHERE kind LIKE 'classify%'")).toBe(0);
 	});
 
@@ -250,7 +252,7 @@ describe("classification transitions", () => {
 		expect(labels(db, "memories", "m-a")).toEqual([id]);
 		const rebuilt = mutate(handle, { op: "rebuild", principal: carol, agentId: "agent-b", cursor: null });
 		expect(rebuilt.op).toBe("rebuild");
-		expect(code(() => enqueue(handle, bob, id, memory("m-a", "agent-a")))).toBe("agent_not_permitted");
+		expect(code(() => enqueue(handle, bob, id, memory("m-a", "agent-a")))).toBe("not_found");
 	});
 
 	test("C: hidden definitions and unreadable targets look the same to apply, preview and items", () => {
