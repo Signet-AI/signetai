@@ -46,9 +46,19 @@ function workspace(options: { readonly claimed: boolean }): Fixture {
 	handles.push(handle);
 	const db = handle.connection();
 	if (options.claimed)
-		run(db, "UPDATE organization SET claimed_at=?,organization_agent_id='org-agent',legacy_key_deadline=NULL WHERE id=1", now);
+		run(
+			db,
+			"UPDATE organization SET claimed_at=?,organization_agent_id='org-agent',legacy_key_deadline=NULL WHERE id=1",
+			now,
+		);
 	for (const id of ["u1", "u2"])
-		run(db, "INSERT INTO users(id,username,display_name,role,compliance,status) VALUES(?,?,?,'member',0,'active')", id, id, id);
+		run(
+			db,
+			"INSERT INTO users(id,username,display_name,role,compliance,status) VALUES(?,?,?,'member',0,'active')",
+			id,
+			id,
+			id,
+		);
 	run(db, "INSERT INTO groups(id,name) VALUES('g1','g1'),('g2','g2')");
 	run(db, "INSERT INTO group_members(group_id,user_id,role) VALUES('g1','u1','member'),('g2','u2','member')");
 	for (const [id, owner] of [
@@ -64,7 +74,12 @@ function workspace(options: { readonly claimed: boolean }): Fixture {
 			now,
 			owner,
 		);
-	run(db, "INSERT OR REPLACE INTO agents(id,name,read_policy,created_at,updated_at,kind) VALUES('org-agent','org','isolated',?,?,'organization')", now, now);
+	run(
+		db,
+		"INSERT OR REPLACE INTO agents(id,name,read_policy,created_at,updated_at,kind) VALUES('org-agent','org','isolated',?,?,'organization')",
+		now,
+		now,
+	);
 	for (const [id, user] of [
 		["s1", "u1"],
 		["s2", "u2"],
@@ -125,7 +140,11 @@ function memory(db: Db, id: string, agent: string, content: string, label: strin
 
 const local: IsolationPrincipal = { kind: "local" };
 
-function user(userId: string, session: string, extra: Partial<Extract<IsolationPrincipal, { kind: "user" }>> = {}): IsolationPrincipal {
+function user(
+	userId: string,
+	session: string,
+	extra: Partial<Extract<IsolationPrincipal, { kind: "user" }>> = {},
+): IsolationPrincipal {
 	return {
 		kind: "user",
 		userId,
@@ -170,7 +189,18 @@ function result<K extends ContentReadResponse["op"]>(response: ContentReadRespon
 }
 
 function memoryIds(handle: CoreHandle, reader: ReaderInput): string[] {
-	const list = result(read(handle, reader, { op: "memory_list", limit: 50, offset: 0, type: null, author: null, team: null, classification: null }), "memory_list");
+	const list = result(
+		read(handle, reader, {
+			op: "memory_list",
+			limit: 50,
+			offset: 0,
+			type: null,
+			author: null,
+			team: null,
+			classification: null,
+		}),
+		"memory_list",
+	);
 	return list.memories.map((m) => m.id).sort();
 }
 
@@ -178,17 +208,45 @@ const emptyFilters = {};
 
 const every: readonly ContentRead[] = [
 	{ op: "fts_candidates", family: "combined", includeHints: true, match: "alpha", limit: 10, filters: emptyFilters },
-	{ op: "source_vector_candidates", projection: "vec_embeddings", vector: [1, 0, 0], excludedSourceIds: [], limit: 5, bodyByteLimit: 1024, workUnitLimit: 100 },
+	{
+		op: "source_vector_candidates",
+		projection: "vec_embeddings",
+		vector: [1, 0, 0],
+		excludedSourceIds: [],
+		limit: 5,
+		bodyByteLimit: 1024,
+		workUnitLimit: 100,
+	},
 	{ op: "result_attribution", authors: ["u1"], agents: ["agent-a"], memories: ["m-a1"], artifactPaths: ["/x"] },
 	{ op: "dream_pass_review", ids: ["p1"] },
 	{ op: "memory_list", limit: 10, offset: 0, type: null, author: null, team: null, classification: null },
-	{ op: "readable_pointers", references: [{ kind: "memory", id: "m-a1" }, { kind: "session", id: "s-x" }, { kind: "memory_value", id: "zz" }, { kind: "summary", id: "x" }, { kind: "artifact", id: "x" }, { kind: "document", id: "x" }] },
+	{
+		op: "readable_pointers",
+		references: [
+			{ kind: "memory", id: "m-a1" },
+			{ kind: "session", id: "s-x" },
+			{ kind: "memory_value", id: "zz" },
+			{ kind: "summary", id: "x" },
+			{ kind: "artifact", id: "x" },
+			{ kind: "document", id: "x" },
+		],
+	},
 	{ op: "continuity", latest: true, project: null, limit: 5 },
 	{ op: "continuity", latest: false, project: "p", limit: 5 },
 	{
 		op: "forget_candidates",
 		legacy: true,
-		query: { query: "alpha", type: "", tags: "x", who: "", sourceType: "", since: "", until: "", scope: null, limit: 5 },
+		query: {
+			query: "alpha",
+			type: "",
+			tags: "x",
+			who: "",
+			sourceType: "",
+			since: "",
+			until: "",
+			scope: null,
+			limit: 5,
+		},
 		ids: null,
 		mutation: { agentId: "agent-a", project: null },
 	},
@@ -204,12 +262,46 @@ const every: readonly ContentRead[] = [
 	{ op: "import_file", jobId: "j", fileId: "f", cursor: 0 },
 	{ op: "source_eligibility", sourceId: "src", legacyRoot: "/vault/" },
 	{ op: "source_access", sourceId: "src", agentId: "agent-a" },
-	{ op: "projection_rows", query: { limit: 10, offset: 0, filters: { query: "al%", who: ["x"], tags: ["t"], pinned: false, importanceMin: 0 } } },
+	{
+		op: "projection_rows",
+		query: {
+			limit: 10,
+			offset: 0,
+			filters: { query: "al%", who: ["x"], tags: ["t"], pinned: false, importanceMin: 0 },
+		},
+	},
 	{ op: "similar", vector: [1, 1, 0], excludeId: "m-a1", limit: 5, type: null },
 	{ op: "embeddings", vectors: true, limit: 5, offset: 0 },
-	{ op: "documents", localGlobal: false, memoryReader: null, mode: "list", id: null, status: null, limit: 5, offset: 0 },
-	{ op: "documents", localGlobal: true, memoryReader: null, mode: "detail", id: "d", status: null, limit: 5, offset: 0 },
-	{ op: "documents", localGlobal: false, memoryReader: null, mode: "chunks", id: "d", status: null, limit: 5, offset: 0 },
+	{
+		op: "documents",
+		localGlobal: false,
+		memoryReader: null,
+		mode: "list",
+		id: null,
+		status: null,
+		limit: 5,
+		offset: 0,
+	},
+	{
+		op: "documents",
+		localGlobal: true,
+		memoryReader: null,
+		mode: "detail",
+		id: "d",
+		status: null,
+		limit: 5,
+		offset: 0,
+	},
+	{
+		op: "documents",
+		localGlobal: false,
+		memoryReader: null,
+		mode: "chunks",
+		id: "d",
+		status: null,
+		limit: 5,
+		offset: 0,
+	},
 	{ op: "summary_expand", id: "sum", agentId: "agent-a", includeTranscript: true, transcriptCharLimit: null },
 	{ op: "transcripts", mode: "list", sessionKey: null, query: null, excludeSessionKey: null, limit: 5 },
 	{ op: "transcripts", mode: "detail", sessionKey: "session:s-x", query: null, excludeSessionKey: null, limit: 5 },
@@ -220,10 +312,32 @@ const every: readonly ContentRead[] = [
 	{ op: "export", table: "memories", author: null, cursor: 0, limit: 5, expectedScopeFingerprint: null },
 	{ op: "export", table: "session_transcripts", author: "u1", cursor: 0, limit: 5, expectedScopeFingerprint: null },
 	{ op: "export", table: "memory_artifacts", author: null, cursor: 0, limit: 5, expectedScopeFingerprint: null },
-	{ op: "sources.stats_artifacts", agentId: "agent-a", sourceId: "src", obsidianPaths: { start: "/v/", end: "/v/\uffff" } },
-	{ op: "sources.stats_chunks", agentId: "agent-a", chunks: { sourceTypes: ["source_chunk", "source_obsidian_chunk"], start: "src:", end: "src:\uffff" } },
-	{ op: "sources.health_orphan_chunks", agentId: "agent-a", chunks: { sourceTypes: ["source_chunk"], start: "src:", end: "src:\uffff" }, afterRowid: 0, limit: 500 },
-	{ op: "sources.health_live_paths", agentId: "agent-a", sourceId: "src", obsidianPaths: null, afterRowid: 0, limit: 500 },
+	{
+		op: "sources.stats_artifacts",
+		agentId: "agent-a",
+		sourceId: "src",
+		obsidianPaths: { start: "/v/", end: "/v/\uffff" },
+	},
+	{
+		op: "sources.stats_chunks",
+		agentId: "agent-a",
+		chunks: { sourceTypes: ["source_chunk", "source_obsidian_chunk"], start: "src:", end: "src:\uffff" },
+	},
+	{
+		op: "sources.health_orphan_chunks",
+		agentId: "agent-a",
+		chunks: { sourceTypes: ["source_chunk"], start: "src:", end: "src:\uffff" },
+		afterRowid: 0,
+		limit: 500,
+	},
+	{
+		op: "sources.health_live_paths",
+		agentId: "agent-a",
+		sourceId: "src",
+		obsidianPaths: null,
+		afterRowid: 0,
+		limit: 500,
+	},
 	{ op: "sources.health_artifacts", agentId: "agent-a", sourceId: "src", obsidianPaths: null },
 	{ op: "sources.health_failures", agentId: "agent-a", sourceId: "src", sourceKind: "source_obsidian_failure" },
 	{ op: "sources.health_discord", agentId: "agent-a", sourceId: "src" },
@@ -234,7 +348,15 @@ const every: readonly ContentRead[] = [
 	{ op: "sources.health_dependencies", agentId: "agent-a", sourceId: "src" },
 	{ op: "sources.health_communities", agentId: "agent-a", sourceId: "src" },
 	{ op: "sources.import.list", agentId: "agent-a" },
-	{ op: "sources.import.export", agentId: "agent-a", harnesses: ["codex"], since: "2020", until: null, cursor: { createdAt: "2020", sessionKey: "s", agentId: "agent-a" }, offset: 0 },
+	{
+		op: "sources.import.export",
+		agentId: "agent-a",
+		harnesses: ["codex"],
+		since: "2020",
+		until: null,
+		cursor: { createdAt: "2020", sessionKey: "s", agentId: "agent-a" },
+		offset: 0,
+	},
 	{ op: "sources.import.export.content", agentId: "agent-a", sessionKey: "s", createdAt: "2020", bytes: 10, offset: 0 },
 	{ op: "sources.import.status", agentId: "agent-a", jobId: "j" },
 	{ op: "sources.import.files", agentId: "agent-a", jobId: "j" },
@@ -271,7 +393,12 @@ describe("content.read variants", () => {
 		for (const request of [
 			{ op: "timeline", tzOffsetMin: 0 },
 			{ op: "blackbox", agentId: "agent-a", project: null, sessionKey: "s", at: null, limit: 5 },
-			{ op: "source_snapshot", source: { id: "src", kind: "obsidian", name: "v", root: "/v" }, agentId: "agent-a", includeLocalDiscord: false },
+			{
+				op: "source_snapshot",
+				source: { id: "src", kind: "obsidian", name: "v", root: "/v" },
+				agentId: "agent-a",
+				includeLocalDiscord: false,
+			},
 			{ op: "dedupe_compartment", destination: { agentId: "agent-a" } },
 		] satisfies ContentRead[])
 			expect(code(() => read(handle, own(local), request))).toBe("UNSUPPORTED");
@@ -282,13 +409,53 @@ describe("matrix A: agent-only", () => {
 	test("a reader bound to agent A cannot target B and B's memory id yields no row or bytes", () => {
 		const { handle } = workspace({ claimed: true });
 		const bound = user("u1", "s1", { boundAgentId: "agent-a" });
-		expect(code(() => read(handle, own(bound, "agent-b"), { op: "memory_list", limit: 5, offset: 0, type: null, author: null, team: null, classification: null }))).toBe("agent_binding_conflict");
-		const pointers = result(read(handle, own(bound), { op: "readable_pointers", references: [{ kind: "memory", id: "m-b1" }, { kind: "memory", id: "m-a1" }] }), "readable_pointers");
+		expect(
+			code(() =>
+				read(handle, own(bound, "agent-b"), {
+					op: "memory_list",
+					limit: 5,
+					offset: 0,
+					type: null,
+					author: null,
+					team: null,
+					classification: null,
+				}),
+			),
+		).toBe("agent_binding_conflict");
+		const pointers = result(
+			read(handle, own(bound), {
+				op: "readable_pointers",
+				references: [
+					{ kind: "memory", id: "m-b1" },
+					{ kind: "memory", id: "m-a1" },
+				],
+			}),
+			"readable_pointers",
+		);
 		expect(pointers).toEqual(["memory:m-a1"]);
-		const attribution = result(read(handle, own(bound), { op: "result_attribution", authors: [], agents: ["agent-b"], memories: ["m-b1"], artifactPaths: [] }), "result_attribution");
+		const attribution = result(
+			read(handle, own(bound), {
+				op: "result_attribution",
+				authors: [],
+				agents: ["agent-b"],
+				memories: ["m-b1"],
+				artifactPaths: [],
+			}),
+			"result_attribution",
+		);
 		expect(attribution.memories).toEqual([]);
 		expect(attribution.agents).toEqual([]);
-		const exported = result(read(handle, own(bound), { op: "export", table: "memories", author: null, cursor: 0, limit: 50, expectedScopeFingerprint: null }), "export");
+		const exported = result(
+			read(handle, own(bound), {
+				op: "export",
+				table: "memories",
+				author: null,
+				cursor: 0,
+				limit: 50,
+				expectedScopeFingerprint: null,
+			}),
+			"export",
+		);
 		expect(exported.rows.map((row) => ("id" in row ? row.id : null))).not.toContain("m-b1");
 		const rowid = handle.connection().prepare("SELECT rowid AS r FROM memories WHERE id='m-b1'").get()?.r;
 		const bytes = result(
@@ -321,14 +488,23 @@ describe("matrix C and I: classified rows and in-flight intersection", () => {
 		const u1 = own(user("u1", "s1"));
 		expect(memoryIds(handle, u1)).toEqual(["m-a1", "m-a3"]);
 		expect(memoryIds(handle, own(local))).toEqual(["m-a1", "m-a2", "m-a3"]);
-		const embeddings = result(read(handle, u1, { op: "embeddings", vectors: false, limit: 50, offset: 0 }), "embeddings");
+		const embeddings = result(
+			read(handle, u1, { op: "embeddings", vectors: false, limit: 50, offset: 0 }),
+			"embeddings",
+		);
 		expect(embeddings.rows.map((row) => row.id).sort()).toEqual(["m-a1", "m-a3"]);
 		expect(embeddings.total).toBe(2);
 		const projection = result(read(handle, u1, { op: "projection_rows", query: { limit: 50 } }), "projection_rows");
 		expect(projection.rows.map((row) => row.id).sort()).toEqual(["m-a1", "m-a3"]);
-		const pointers = result(read(handle, u1, { op: "readable_pointers", references: [{ kind: "memory", id: "m-a2" }] }), "readable_pointers");
+		const pointers = result(
+			read(handle, u1, { op: "readable_pointers", references: [{ kind: "memory", id: "m-a2" }] }),
+			"readable_pointers",
+		);
 		expect(pointers).toEqual([]);
-		const similar = result(read(handle, u1, { op: "similar", vector: [4, 1, 0], excludeId: "none", limit: 10, type: null }), "similar");
+		const similar = result(
+			read(handle, u1, { op: "similar", vector: [4, 1, 0], excludeId: "none", limit: 10, type: null }),
+			"similar",
+		);
 		expect(similar.results.map((hit) => hit.id)).not.toContain("m-a2");
 	});
 
@@ -351,13 +527,44 @@ describe("matrix V: stale authority on paged reads", () => {
 	test("an export page with a fingerprint from before a group removal is AUTHORITY_CHANGED and an unrelated change keeps paging", () => {
 		const { handle, db } = workspace({ claimed: true });
 		const u1 = own(user("u1", "s1"));
-		const first = result(read(handle, u1, { op: "export", table: "memories", author: null, cursor: 0, limit: 1, expectedScopeFingerprint: null }), "export");
+		const first = result(
+			read(handle, u1, {
+				op: "export",
+				table: "memories",
+				author: null,
+				cursor: 0,
+				limit: 1,
+				expectedScopeFingerprint: null,
+			}),
+			"export",
+		);
 		expect(first.rows).toHaveLength(1);
 		run(db, "DELETE FROM group_members WHERE group_id='g2' AND user_id='u2'");
-		const same = result(read(handle, u1, { op: "export", table: "memories", author: null, cursor: 0, limit: 1, expectedScopeFingerprint: first.scopeFingerprint }), "export");
+		const same = result(
+			read(handle, u1, {
+				op: "export",
+				table: "memories",
+				author: null,
+				cursor: 0,
+				limit: 1,
+				expectedScopeFingerprint: first.scopeFingerprint,
+			}),
+			"export",
+		);
 		expect(same.scopeFingerprint).toBe(first.scopeFingerprint);
 		run(db, "DELETE FROM group_members WHERE group_id='g1' AND user_id='u1'");
-		expect(code(() => read(handle, u1, { op: "export", table: "memories", author: null, cursor: 0, limit: 1, expectedScopeFingerprint: first.scopeFingerprint }))).toBe("AUTHORITY_CHANGED");
+		expect(
+			code(() =>
+				read(handle, u1, {
+					op: "export",
+					table: "memories",
+					author: null,
+					cursor: 0,
+					limit: 1,
+					expectedScopeFingerprint: first.scopeFingerprint,
+				}),
+			),
+		).toBe("AUTHORITY_CHANGED");
 		expect(
 			code(() =>
 				read(handle, u1, {
@@ -410,11 +617,29 @@ describe("session-owner closure", () => {
 				now,
 				now,
 			);
-		run(db, "INSERT INTO session_transcripts(session_key,content,agent_id,created_at,updated_at) VALUES('s-own','mine','agent-a',?,?)", now, now);
+		run(
+			db,
+			"INSERT INTO session_transcripts(session_key,content,agent_id,created_at,updated_at) VALUES('s-own','mine','agent-a',?,?)",
+			now,
+			now,
+		);
 		const reader = own(local);
-		const transcripts = result(read(handle, reader, { op: "transcripts", mode: "list", sessionKey: null, query: null, excludeSessionKey: null, limit: 50 }), "transcripts");
+		const transcripts = result(
+			read(handle, reader, {
+				op: "transcripts",
+				mode: "list",
+				sessionKey: null,
+				query: null,
+				excludeSessionKey: null,
+				limit: 50,
+			}),
+			"transcripts",
+		);
 		if (transcripts.mode !== "list") throw new Error("list expected");
-		expect(transcripts.transcripts.map((t) => `${t.sessionKey}:${t.agentId}`).sort()).toEqual(["s-own:agent-a", "s-shared:agent-a"]);
+		expect(transcripts.transcripts.map((t) => `${t.sessionKey}:${t.agentId}`).sort()).toEqual([
+			"s-own:agent-a",
+			"s-shared:agent-a",
+		]);
 		const pointers = result(
 			read(handle, reader, {
 				op: "readable_pointers",
@@ -444,11 +669,19 @@ describe("import reads", () => {
 			now,
 			now,
 		);
-		const missing = result(read(handle, own(user("u1", "s1")), { op: "import_file", jobId: "job-b", fileId: "file-b", cursor: null }), "import_file");
+		const missing = result(
+			read(handle, own(user("u1", "s1")), { op: "import_file", jobId: "job-b", fileId: "file-b", cursor: null }),
+			"import_file",
+		);
 		expect(missing.kind).toBe("missing");
-		const mine = result(read(handle, own(local, "agent-b"), { op: "import_file", jobId: "job-b", fileId: "file-b", cursor: null }), "import_file");
+		const mine = result(
+			read(handle, own(local, "agent-b"), { op: "import_file", jobId: "job-b", fileId: "file-b", cursor: null }),
+			"import_file",
+		);
 		expect(mine.kind).toBe("file");
-		expect(result(read(handle, own(local), { op: "sources.import.list", agentId: "agent-a" }), "sources.import.list")).toEqual([]);
+		expect(
+			result(read(handle, own(local), { op: "sources.import.list", agentId: "agent-a" }), "sources.import.list"),
+		).toEqual([]);
 	});
 });
 
@@ -466,7 +699,11 @@ describe("content.redactPointers and content.publicResponse", () => {
 			compartment_id: 3,
 			author_user_id: "u2",
 		};
-		const redacted = isolationCall(handle, "content.redactPointers", { reader: own(user("u1", "s1")), value, organizationMode: true });
+		const redacted = isolationCall(handle, "content.redactPointers", {
+			reader: own(user("u1", "s1")),
+			value,
+			organizationMode: true,
+		});
 		expect(redacted.complete).toBe(false);
 		expect(redacted.value).toEqual({
 			id: "m-a1",
@@ -477,22 +714,34 @@ describe("content.redactPointers and content.publicResponse", () => {
 			metadata: { link: null, keep: "m-a1" },
 			memoryId: "m-a1",
 		});
-		const visible = isolationCall(handle, "content.redactPointers", { reader: own(user("u2", "s2"), "agent-a"), value, organizationMode: true });
+		const visible = isolationCall(handle, "content.redactPointers", {
+			reader: own(user("u2", "s2"), "agent-a"),
+			value,
+			organizationMode: true,
+		});
 		expect(visible.complete).toBe(true);
 	});
 
 	test("organization responses drop internal fields and numeric ids while local responses keep them", () => {
 		const { handle } = workspace({ claimed: false });
 		const value: JsonValue = { id: 7, rowid: 7, normalized_content: "x", nested: [{ id: "keep", content_hash: "h" }] };
-		expect(isolationCall(handle, "content.publicResponse", { reader: own(local), value, organizationMode: false }).value).toEqual(value);
-		expect(isolationCall(handle, "content.publicResponse", { reader: own(local), value, organizationMode: true }).value).toEqual({ nested: [{ id: "keep" }] });
+		expect(
+			isolationCall(handle, "content.publicResponse", { reader: own(local), value, organizationMode: false }).value,
+		).toEqual(value);
+		expect(
+			isolationCall(handle, "content.publicResponse", { reader: own(local), value, organizationMode: true }).value,
+		).toEqual({ nested: [{ id: "keep" }] });
 	});
 
 	test("pointer nesting beyond the bound is refused before any read", () => {
 		const { handle } = workspace({ claimed: false });
 		let value: JsonValue = "leaf";
 		for (let depth = 0; depth < 40; depth++) value = [value];
-		expect(code(() => isolationCall(handle, "content.redactPointers", { reader: own(local), value, organizationMode: false }))).toBe("LIMIT_EXCEEDED");
+		expect(
+			code(() =>
+				isolationCall(handle, "content.redactPointers", { reader: own(local), value, organizationMode: false }),
+			),
+		).toBe("LIMIT_EXCEEDED");
 	});
 });
 
@@ -529,9 +778,17 @@ describe("pinned export pages recheck live authority (7.1 item 7)", () => {
 	}
 	const cases: readonly [string, MaintenanceScope, string][] = [
 		["group G removed from user U", audience, "DELETE FROM group_members WHERE group_id='g1' AND user_id='u1'"],
-		["label L2 added to a page-2 row", audience, "UPDATE memories SET compartment_id=(SELECT id FROM compartments WHERE key='cls_l2') WHERE id='m-a3'"],
+		[
+			"label L2 added to a page-2 row",
+			audience,
+			"UPDATE memories SET compartment_id=(SELECT id FROM compartments WHERE key='cls_l2') WHERE id='m-a3'",
+		],
 		["a page-2 row deleted", audience, "UPDATE memories SET is_deleted=1 WHERE id='m-a3'"],
-		["group G removed from user U in an agent-scope export", agentScope, "DELETE FROM group_members WHERE group_id='g1' AND user_id='u1'"],
+		[
+			"group G removed from user U in an agent-scope export",
+			agentScope,
+			"DELETE FROM group_members WHERE group_id='g1' AND user_id='u1'",
+		],
 		["a page-2 row deleted in an agent-scope export", agentScope, "UPDATE memories SET is_deleted=1 WHERE id='m-a3'"],
 	];
 	for (const [name, scope, change] of cases)
@@ -549,7 +806,10 @@ describe("pinned export pages recheck live authority (7.1 item 7)", () => {
 		for (const scope of [audience, agentScope]) {
 			const export_ = pages(handle, scope);
 			expect(export_.next()).toEqual(["m-a1"]);
-			run(db, "UPDATE memories SET compartment_id=(SELECT id FROM compartments WHERE key='cls_l2'),content='changed' WHERE id='m-b1'");
+			run(
+				db,
+				"UPDATE memories SET compartment_id=(SELECT id FROM compartments WHERE key='cls_l2'),content='changed' WHERE id='m-b1'",
+			);
 			expect(export_.next()).toEqual(["m-a3"]);
 			run(db, "UPDATE memories SET compartment_id=NULL WHERE id='m-b1'");
 		}
