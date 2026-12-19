@@ -1,0 +1,1564 @@
+use super::credentials::redact_credentials;
+use super::memory::fts_tables;
+use super::named::scoped;
+use super::{Reader, count, decode, decode_one, limited, object, pending, predicate, query};
+use crate::executor::Tx;
+use crate::isolation_contract::{
+    AuthoredExportRow, AuthoredExportTable, CheckpointRow, ContentRead, ContentReadResponse,
+    DocumentChunk, DocumentRow, DocumentsMode, DocumentsResponse, ExportContentResponse,
+    ExportResponse, FtsBase, ImportFileResponse, MAX_EXPORT_RECHECK_BATCH, ReaderInput,
+    ScopeFingerprint, SnapshotSource, SourceSnapshotArtifact, SourceSnapshotResponse,
+    SourceSnapshotSkipped, SummariesResponse, SummaryExpandResponse, TemporalExpandMemory,
+    TemporalExpandNode, TemporalExpandTranscript, TranscriptRow, TranscriptSearchHit,
+    TranscriptsMode, TranscriptsResponse,
+};
+use crate::maintenance_contract::{
+    MaintenancePrincipal, MaintenanceScope, MaintenanceVisibility, PortableExportRow,
+};
+use crate::read_scope::{
+    ClassificationColumns, ScopeColumns, ScopeKind, in_flight_classification_labels_sql,
+    missing_classification_audience_sql, scope_kind_sql,
+};
+use crate::{Error, Result, Rows, Value};
+
+const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const EXPORT_PAGE_BYTES: usize = 4 * 1024 * 1024;
+const SOURCE_SNAPSHOT_VERSION: u32 = 1;
+
+pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<ContentReadResponse> {
+    use ContentRead as R;
+    use ContentReadResponse as O;
+    Ok(match read {
+        R::ExportContent {
+            table,
+            author,
+            row,
+            offset,
+            length,
+            expected_bytes,
+            expected_updated_at,
+            expected_scope_fingerprint,
+        } => {
+            let fingerprint = current_fingerprint(reader, Some(expected_scope_fingerprint))?;
+            O::ExportContent(ExportContentResponse {
+                content_hex: export_content(
+                    tx,
+                    reader,
+                    *table,
+                    author.as_deref(),
+                    &ByteRange {
+                        row: *row,
+                        offset: *offset,
+                        length: *length,
+                        expected_bytes: *expected_bytes,
+                        expected_updated_at: expected_updated_at.as_deref(),
+                    },
+                )?,
+                scope_fingerprint: fingerprint,
+            })
+        }
+        R::Export {
+            table,
+            author,
+            cursor,
+            limit,
+            expected_scope_fingerprint,
+        } => {
+            let fingerprint = current_fingerprint(reader, expected_scope_fingerprint.as_ref())?;
+            O::Export(ExportResponse {
+                rows: export(tx, reader, *table, author.as_deref(), *cursor, *limit)?,
+                scope_fingerprint: fingerprint,
+            })
+        }
+        R::ImportFile {
+            job_id,
+            file_id,
+            cursor,
+        } => O::ImportFile(import_file(tx, reader, job_id, file_id, *cursor)?),
+        R::ImportBytes {
+            job_id,
+            file_id,
+            record_id,
+            offset,
+            length,
+        } => O::ImportBytes(import_bytes(
+            tx, reader, job_id, file_id, record_id, *offset, *length,
+        )?),
+        R::SourceSnapshot { .. } => return Err(pending("content.read.source_snapshot", "P-C1")),
+        R::SourceEligibility {
+            source_id,
+            legacy_root,
+        } => O::SourceEligibility(source_eligibility(
+            tx,
+            reader,
+            source_id,
+            legacy_root.as_deref(),
+        )?),
+        R::SourceAccess {
+            source_id,
+            agent_id,
+        } => O::SourceAccess(source_access(tx, reader, source_id, agent_id)?),
+        R::Documents {
+            local_global,
+            memory_reader,
+            mode,
+            id,
+            status,
+            limit,
+            offset,
+        } => O::Documents(documents(
+            tx,
+            reader,
+            memory_reader.as_ref(),
+            &DocumentQuery {
+                local_global: *local_global,
+                mode: *mode,
+                id: id.as_deref(),
+                status: status.as_deref(),
+                limit: *limit,
+                offset: *offset,
+            },
+        )?),
+        R::SummaryExpand {
+            id,
+            include_transcript,
+            transcript_char_limit,
+            ..
+        } => O::SummaryExpand(summary_expand(
+            tx,
+            reader,
+            id,
+            *include_transcript,
+            *transcript_char_limit,
+        )?),
+        R::Transcripts {
+            mode,
+            session_key,
+            query: text,
+            exclude_session_key,
+            limit,
+        } => O::Transcripts(transcripts(
+            tx,
+            reader,
+            *mode,
+            session_key.as_deref(),
+            text.as_deref(),
+            exclude_session_key.as_deref(),
+            *limit,
+        )?),
+        R::Summaries {
+            depth,
+            session_key,
+            limit,
+            offset,
+        } => O::Summaries(summaries(
+            tx,
+            reader,
+            *depth,
+            session_key.as_deref(),
+            *limit,
+            *offset,
+        )?),
+        R::Checkpoints {
+            session_key,
+            project,
+            limit,
+        } => O::Checkpoints(checkpoints(
+            tx,
+            reader,
+            session_key.as_deref(),
+            project.as_deref(),
+            *limit,
+        )?),
+        _ => return Err(Error::Invalid("Unknown content read operation".into())),
+    })
+}
+
+fn current_fingerprint(
+    reader: &Reader,
+    expected: Option<&ScopeFingerprint>,
+) -> Result<ScopeFingerprint> {
+    let current = reader.fingerprint();
+    match expected {
+        Some(expected) if *expected != current => Err(Error::AuthorityChanged),
+        _ => Ok(current),
+    }
+}
+
+fn export_names(table: AuthoredExportTable) -> (&'static str, &'static str, bool, &'static str) {
+    match table {
+        AuthoredExportTable::Memories => ("memories", "author_user_id", true, "memories"),
+        AuthoredExportTable::SessionTranscripts => (
+            "session_transcripts",
+            "speaker_user_id",
+            false,
+            "session_transcripts",
+        ),
+        AuthoredExportTable::MemoryArtifacts => (
+            "memory_artifacts",
+            "author_user_id",
+            true,
+            "memory_artifacts",
+        ),
+    }
+}
+
+fn export_access(
+    reader: &Reader,
+    table: AuthoredExportTable,
+) -> Result<crate::read_scope::ScopePredicate> {
+    let memory = table == AuthoredExportTable::Memories;
+    predicate(
+        "r",
+        &reader.scope,
+        &ScopeColumns {
+            visibility: Some(memory.then_some("visibility")),
+            memory: Some(memory.then_some("id")),
+            session: Some(Some(if memory { "source_id" } else { "session_key" })),
+            source: Some(Some("source_id")),
+            ..ScopeColumns::default()
+        },
+    )
+}
+
+struct ByteRange<'a> {
+    row: i64,
+    offset: u64,
+    length: u32,
+    expected_bytes: u64,
+    expected_updated_at: Option<&'a str>,
+}
+
+fn export_content(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    table: AuthoredExportTable,
+    author: Option<&str>,
+    range: &ByteRange<'_>,
+) -> Result<Option<String>> {
+    if range.offset > SAFE_INTEGER || !(1..=1024 * 1024).contains(&range.length) {
+        return Err(Error::Invalid("Invalid export byte range".into()));
+    }
+    let (name, author_column, deletable, _) = export_names(table);
+    let access = export_access(reader, table)?;
+    let mut args: Vec<Value> = vec![
+        i64::try_from(range.offset + 1).unwrap_or(i64::MAX).into(),
+        i64::from(range.length).into(),
+        range.row.into(),
+        author.into(),
+        author.into(),
+        i64::try_from(range.expected_bytes)
+            .unwrap_or(i64::MAX)
+            .into(),
+        range.expected_updated_at.into(),
+    ];
+    args.extend(access.params);
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT hex(substr(CAST(r.content AS BLOB),?,?)) AS content FROM {name} r WHERE r.rowid=? AND (? IS NULL OR r.{author_column}=?) AND length(CAST(r.content AS BLOB))=? AND r.updated_at IS ?{}{}",
+            if deletable {
+                " AND COALESCE(r.is_deleted,0)=0"
+            } else {
+                ""
+            },
+            access.sql
+        ),
+        &args,
+    )?;
+    Ok(rows
+        .first("content")
+        .and_then(Value::as_str)
+        .map(str::to_owned))
+}
+
+fn export(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    table: AuthoredExportTable,
+    author: Option<&str>,
+    cursor: i64,
+    limit: u32,
+) -> Result<Vec<AuthoredExportRow>> {
+    let (name, author_column, deletable, tag) = export_names(table);
+    let access = export_access(reader, table)?;
+    let columns = match table {
+        AuthoredExportTable::Memories => {
+            "r.id,r.type,r.importance,r.tags,r.pinned,r.agent_id,r.project,r.created_at,r.updated_at"
+        }
+        AuthoredExportTable::SessionTranscripts => {
+            "r.session_key,r.agent_id,r.project,r.harness,r.created_at,r.updated_at"
+        }
+        AuthoredExportTable::MemoryArtifacts => {
+            "r.agent_id,r.source_kind,r.source_path,r.captured_at,r.updated_at"
+        }
+    };
+    let filter = format!(
+        "FROM {name} r WHERE (? IS NULL OR r.{author_column}=?) AND r.rowid>?{}{} ORDER BY r.rowid LIMIT 1",
+        if deletable {
+            " AND COALESCE(r.is_deleted,0)=0"
+        } else {
+            ""
+        },
+        access.sql
+    );
+    let decode_row = |rows: &Rows| -> Result<Option<AuthoredExportRow>> {
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let mut fields = object(rows, 0, &["pinned"]);
+        fields.insert("table".into(), serde_json::Value::from(tag));
+        serde_json::from_value(serde_json::Value::Object(fields))
+            .map(Some)
+            .map_err(|error| Error::Invalid(format!("invalid export row: {error}")))
+    };
+    let mut out = Vec::new();
+    let mut cursor = cursor;
+    let mut bytes = 0usize;
+    for _ in 0..limit.clamp(1, 200) {
+        let mut args: Vec<Value> = vec![author.into(), author.into(), cursor.into()];
+        args.extend(access.params.iter().cloned());
+        let meta = query(
+            tx,
+            &format!("SELECT length(CAST(r.content AS BLOB)) AS bytes {filter}"),
+            &args,
+        )?;
+        if count(&meta, "bytes") > EXPORT_PAGE_BYTES as u64 {
+            if !out.is_empty() {
+                break;
+            }
+            let large = query(
+                tx,
+                &format!(
+                    "SELECT {columns},r.rowid AS export_cursor,r.{author_column} AS author_user_id,length(CAST(r.content AS BLOB)) AS export_content_bytes {filter}"
+                ),
+                &args,
+            )?;
+            return Ok(decode_row(&large)?.into_iter().collect());
+        }
+        let row = query(
+            tx,
+            &format!(
+                "SELECT {columns},r.content,r.rowid AS export_cursor,r.{author_column} AS author_user_id {filter}"
+            ),
+            &args,
+        )?;
+        let Some(decoded) = decode_row(&row)? else {
+            break;
+        };
+        let size = serde_json::to_vec(&decoded).map_or(usize::MAX, |encoded| encoded.len());
+        if !out.is_empty() && bytes + size > EXPORT_PAGE_BYTES {
+            break;
+        }
+        cursor = row
+            .first("export_cursor")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::Invalid("Invalid export cursor".into()))?;
+        out.push(decoded);
+        bytes += size;
+        if bytes >= EXPORT_PAGE_BYTES {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+const IMPORT_TABLES: [&str; 3] = [
+    "source_import_records",
+    "source_import_files",
+    "source_import_jobs",
+];
+
+fn import_file(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    job: &str,
+    file: &str,
+    cursor: Option<i64>,
+) -> Result<ImportFileResponse> {
+    let rows = match cursor {
+        None => scoped(
+            tx,
+            reader,
+            &IMPORT_TABLES,
+            "SELECT 'file' AS kind,agent_id,upload_generation,storage_state FROM source_import_files WHERE id=? AND job_id=? LIMIT 1",
+            &[file.into(), job.into()],
+        )?,
+        Some(cursor) => scoped(
+            tx,
+            reader,
+            &IMPORT_TABLES,
+            "SELECT 'record' AS kind,id,ordinal,byte_offset,byte_length FROM source_import_records WHERE file_id=? AND job_id=? AND ordinal>? ORDER BY ordinal,id LIMIT 1",
+            &[file.into(), job.into(), cursor.into()],
+        )?,
+    };
+    Ok(decode_one(&rows, &[])?.unwrap_or(ImportFileResponse::Missing))
+}
+
+fn import_bytes(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    job: &str,
+    file: &str,
+    record: &str,
+    offset: u64,
+    length: u32,
+) -> Result<String> {
+    if offset > SAFE_INTEGER || !(1..=65536).contains(&length) {
+        return Err(Error::Invalid("Invalid import read range".into()));
+    }
+    let start =
+        i64::try_from(offset).map_err(|_| Error::Invalid("Invalid import read range".into()))?;
+    let end = start + i64::from(length);
+    let chunks = scoped(
+        tx,
+        reader,
+        &IMPORT_TABLES,
+        "SELECT c.byte_offset,c.content,c.checksum FROM source_import_chunks c JOIN source_import_files f ON f.id=c.file_id AND f.agent_id=c.agent_id JOIN source_import_records r ON r.file_id=f.id AND r.agent_id=f.agent_id WHERE r.id=? AND f.id=? AND f.job_id=? AND c.generation=f.upload_generation AND f.storage_state='sealed' AND r.byte_offset<=? AND r.byte_offset+r.byte_length>=? AND c.byte_offset<? AND c.byte_offset+length(c.content)>? ORDER BY c.byte_offset LIMIT 7",
+        &[
+            record.into(),
+            file.into(),
+            job.into(),
+            start.into(),
+            end.into(),
+            end.into(),
+            start.into(),
+        ],
+    )?;
+    let mut out: Vec<u8> = Vec::with_capacity(length as usize);
+    for index in 0..chunks.len() {
+        let (Some(Value::Integer(at)), Some(Value::Blob(content)), Some(Value::Text(checksum))) = (
+            chunks.value(index, "byte_offset"),
+            chunks.value(index, "content"),
+            chunks.value(index, "checksum"),
+        ) else {
+            return Err(Error::Invalid("source evidence unavailable".into()));
+        };
+        let digest: String = <sha2::Sha256 as sha2::Digest>::digest(content)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if digest != *checksum {
+            return Err(Error::Invalid("source evidence checksum mismatch".into()));
+        }
+        let from = usize::try_from((start - at).max(0))
+            .unwrap_or(0)
+            .min(content.len());
+        let to = usize::try_from((end - at).max(0))
+            .unwrap_or(0)
+            .min(content.len());
+        out.extend_from_slice(&content[from..to.max(from)]);
+    }
+    if out.len() != length as usize {
+        return Err(Error::Invalid("source evidence unavailable".into()));
+    }
+    Ok(super::hex(&out).to_ascii_lowercase())
+}
+
+fn source_access(tx: &mut Tx<'_>, reader: &Reader, source: &str, agent: &str) -> Result<bool> {
+    let access = predicate(
+        "s",
+        &reader.scope,
+        &ScopeColumns {
+            visibility: Some(None),
+            memory: Some(None),
+            session: Some(None),
+            source: Some(Some("source_id")),
+            ..ScopeColumns::default()
+        },
+    )?;
+    let mut args: Vec<Value> = vec![source.into(), agent.into()];
+    args.extend(access.params);
+    let blocked = match reader.audience() {
+        None => String::new(),
+        Some(user) => {
+            args.extend([user.into(), user.into()]);
+            " AND NOT EXISTS(SELECT 1 FROM classification_assignments ca WHERE ca.agent_id=s.agent_id AND (ca.target_kind='agent' OR (ca.target_kind='source' AND ca.target_id=s.source_id)) AND NOT EXISTS(SELECT 1 FROM classification_audience audience WHERE audience.classification_id=ca.classification_id AND ((audience.principal_kind='user' AND audience.principal_id=?) OR (audience.principal_kind='group' AND audience.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?)))))".into()
+        }
+    };
+    Ok(!query(
+        tx,
+        &format!(
+            "SELECT 1 FROM (SELECT ? AS source_id,? AS agent_id,NULL AS compartment_id,NULL AS project) s WHERE 1=1{}{blocked}",
+            access.sql
+        ),
+        &args,
+    )?
+    .is_empty())
+}
+
+fn has_column(tx: &mut Tx<'_>, table: &str, column: &str) -> Result<bool> {
+    if !super::table_exists(tx, table)? {
+        return Ok(false);
+    }
+    let rows = tx.table_columns(table)?;
+    Ok((0..rows.len()).any(|i| rows.value(i, "name").and_then(Value::as_str) == Some(column)))
+}
+
+fn source_eligibility(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    source: &str,
+    legacy_root: Option<&str>,
+) -> Result<bool> {
+    let tables = ["memory_artifacts", "session_transcripts"];
+    let agents = scoped(
+        tx,
+        reader,
+        &tables,
+        "SELECT DISTINCT agent_id FROM memory_artifacts WHERE source_id=? UNION SELECT DISTINCT agent_id FROM session_transcripts WHERE source_id=? LIMIT 1001",
+        &[source.into(), source.into()],
+    )?;
+    if agents.len() > 1000 {
+        return Err(limited(
+            "Source eligibility exceeds the 1000-agent admission limit",
+        ));
+    }
+    if agents.is_empty() {
+        return Ok(false);
+    }
+    if !super::table_exists(tx, "dreaming_evidence_consumption")? {
+        return Ok(true);
+    }
+    let reviewed = super::table_exists(tx, "dreaming_evidence_reviews")?;
+    let prefix = legacy_root.map(|root| {
+        let root = root.replace('\\', "/");
+        root.strip_suffix('/').unwrap_or(&root).to_owned()
+    });
+    let identity = |kind: &str,
+                    alias: &str,
+                    id: &str,
+                    captured: &str,
+                    entry: &str,
+                    revision: &str| {
+        format!(
+            "e.compartment_id IS {alias}.compartment_id AND e.agent_id = {alias}.agent_id AND e.source_kind = '{kind}' AND e.source_id = {id} AND e.source_captured_at = {captured} AND e.source_entry_id = {entry} AND e.source_revision = {revision}"
+        )
+    };
+    let mut branches: Vec<(String, String)> = vec![(
+        "SELECT ma.source_path AS id FROM memory_artifacts ma WHERE ma.agent_id = ? AND ma.compartment_id IS NULL AND COALESCE(ma.is_deleted, 0) = 0 AND length(ma.content) > 0 AND (ma.source_id = ? OR (? IS NOT NULL AND ma.harness = 'obsidian' AND ma.source_id IS NULL AND ma.source_path >= ? AND ma.source_path < ?))".into(),
+        identity("artifact", "ma", "ma.source_path", "ma.captured_at", "COALESCE(ma.source_id, '')", "CASE WHEN ma.source_sha256 IS NULL OR ma.source_sha256 = '' THEN ma.captured_at ELSE ma.source_sha256 END"),
+    )];
+    if has_column(tx, "session_transcripts", "source_id")?
+        && has_column(tx, "session_transcripts", "completed_at")?
+    {
+        let updated = if has_column(tx, "session_transcripts", "updated_at")? {
+            "st.updated_at"
+        } else {
+            "NULL"
+        };
+        let hash = if has_column(tx, "session_transcripts", "content_hash")? {
+            "st.content_hash"
+        } else {
+            "NULL"
+        };
+        let captured = format!("COALESCE(st.completed_at, {updated}, st.created_at)");
+        branches.push((
+            "SELECT st.session_key AS id FROM session_transcripts st WHERE st.agent_id = ? AND st.compartment_id IS NULL AND st.source_id = ? AND st.completed_at IS NOT NULL".into(),
+            identity("transcript", "st", "st.session_key", &captured, "COALESCE(st.source_id, '')", &format!("CASE WHEN st.source_id IS NULL OR st.source_id = '' THEN {captured} ELSE COALESCE({hash}, {captured}) END")),
+        ));
+    }
+    for index in 0..agents.len() {
+        let Some(agent) = agents.value(index, "agent_id").and_then(Value::as_str) else {
+            continue;
+        };
+        for (position, (select, identity)) in branches.iter().enumerate() {
+            let mut args: Vec<Value> = vec![agent.into(), source.into()];
+            if position == 0 {
+                args.extend([
+                    prefix.clone().into(),
+                    prefix.clone().unwrap_or_default().into(),
+                    format!("{}/\u{ffff}", prefix.clone().unwrap_or_default()).into(),
+                ]);
+            }
+            let not_reviewed = if reviewed {
+                format!(
+                    " AND NOT EXISTS (SELECT 1 FROM dreaming_evidence_reviews e WHERE {identity})"
+                )
+            } else {
+                String::new()
+            };
+            let undrained = format!(
+                "{select}{not_reviewed} AND (EXISTS (SELECT 1 FROM dreaming_evidence_consumption e WHERE {identity} AND e.delivered_offset < e.source_length) OR NOT EXISTS (SELECT 1 FROM dreaming_evidence_consumption e WHERE {identity})) LIMIT 1"
+            );
+            if !scoped(tx, reader, &tables, &undrained, &args)?.is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub struct SnapshotQuery<'a> {
+    pub source: &'a SnapshotSource,
+    pub agent_id: &'a str,
+    pub include_local_discord: bool,
+    pub now: &'a str,
+}
+
+fn local_discord(artifact: &SourceSnapshotArtifact) -> bool {
+    if artifact
+        .source_path
+        .starts_with("discord-cache://guild/@me/")
+    {
+        return true;
+    }
+    artifact
+        .source_meta_json
+        .as_deref()
+        .and_then(|meta| serde_json::from_str::<serde_json::Value>(meta).ok())
+        .is_some_and(|meta| meta.get("guildId").and_then(serde_json::Value::as_str) == Some("@me"))
+}
+
+pub fn source_snapshot_in_tx(
+    tx: &mut Tx<'_>,
+    reader: &ReaderInput,
+    request: &SnapshotQuery<'_>,
+) -> Result<SourceSnapshotResponse> {
+    let reader = Reader::resolve(tx, reader)?;
+    source_snapshot(tx, &reader, request)
+}
+
+fn source_snapshot(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    request: &SnapshotQuery<'_>,
+) -> Result<SourceSnapshotResponse> {
+    let rows = scoped(
+        tx,
+        reader,
+        &["memory_artifacts", "session_transcripts"],
+        "SELECT agent_id, author_user_id, source_path, source_sha256, source_kind, session_id, session_key, session_token, project, harness, captured_at, started_at, ended_at, manifest_path, source_node_id, memory_sentence, memory_sentence_quality, content, updated_at, source_mtime_ms, source_id, source_root, source_external_id, source_parent_path, source_meta_json FROM memory_artifacts WHERE ? IS NOT NULL AND source_id = ? AND COALESCE(is_deleted, 0) = 0 ORDER BY source_path ASC,agent_id LIMIT 1001",
+        &[request.agent_id.into(), request.source.id.as_str().into()],
+    )?;
+    if rows.len() > 1000 {
+        return Err(limited(
+            "Source snapshot exceeds the 1000-artifact admission limit",
+        ));
+    }
+    let mut skipped = 0u64;
+    let artifacts = decode::<SourceSnapshotArtifact>(&rows, &[])?
+        .into_iter()
+        .filter(|artifact| {
+            let skip = !request.include_local_discord && local_discord(artifact);
+            skipped += u64::from(skip);
+            !skip
+        })
+        .collect();
+    Ok(SourceSnapshotResponse {
+        version: SOURCE_SNAPSHOT_VERSION,
+        exported_at: request.now.into(),
+        source: request.source.clone(),
+        agent_id: request.agent_id.into(),
+        artifacts,
+        skipped: SourceSnapshotSkipped {
+            local_discord_artifacts: skipped,
+        },
+    })
+}
+
+struct DocumentQuery<'a> {
+    local_global: bool,
+    mode: DocumentsMode,
+    id: Option<&'a str>,
+    status: Option<&'a str>,
+    limit: u32,
+    offset: u32,
+}
+
+fn documents(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    memory_reader: Option<&ReaderInput>,
+    request: &DocumentQuery<'_>,
+) -> Result<DocumentsResponse> {
+    let memory_scope = match memory_reader {
+        Some(input) => {
+            let resolved = Reader::resolve(tx, input)?;
+            if resolved.authority.credential() != reader.authority.credential()
+                || resolved.authority.user_id() != reader.authority.user_id()
+            {
+                return Err(Error::Invalid(
+                    "memoryReader must use the reader principal".into(),
+                ));
+            }
+            resolved.scope
+        }
+        None => reader.scope.clone(),
+    };
+    let table = if request.local_global {
+        "(SELECT raw.*, 'global' AS read_visibility FROM documents raw)"
+    } else {
+        "documents"
+    };
+    let access = predicate(
+        "d",
+        &reader.scope,
+        &ScopeColumns {
+            visibility: Some(request.local_global.then_some("read_visibility")),
+            memory: Some(None),
+            session: Some(None),
+            source: Some(None),
+            ..ScopeColumns::default()
+        },
+    )?;
+    let memories = predicate("m", &memory_scope, &ScopeColumns::default())?;
+    let clause = format!(
+        "d.status!='deleted'{}{}{}",
+        access.sql,
+        if request.id.is_some() {
+            " AND d.id=?"
+        } else {
+            ""
+        },
+        if request.status.is_some() {
+            " AND d.status=?"
+        } else {
+            ""
+        }
+    );
+    let mut args = access.params;
+    args.extend(request.id.map(Value::from));
+    args.extend(request.status.map(Value::from));
+    if request.mode == DocumentsMode::Chunks {
+        if query(
+            tx,
+            &format!("SELECT d.id FROM {table} d WHERE {clause}"),
+            &args,
+        )?
+        .is_empty()
+        {
+            return Ok(DocumentsResponse::Chunks {
+                chunks: (!reader.scope.organization_mode()).then(Vec::new),
+            });
+        }
+        let mut chunk_args = args.clone();
+        chunk_args.extend(memories.params);
+        return Ok(DocumentsResponse::Chunks {
+            chunks: Some(decode::<DocumentChunk>(
+                &query(
+                    tx,
+                    &format!(
+                        "SELECT m.id,m.content,m.type,m.created_at,m.author_user_id,dm.chunk_index FROM document_memories dm JOIN {table} d ON d.id=dm.document_id JOIN memories m ON m.id=dm.memory_id WHERE {clause} AND COALESCE(m.is_deleted,0)=0{} ORDER BY dm.chunk_index,m.id LIMIT 1000",
+                        memories.sql
+                    ),
+                    &chunk_args,
+                )?,
+                &[],
+            )?),
+        });
+    }
+    let detail = request.mode == DocumentsMode::Detail;
+    let mut page = memories.params.clone();
+    page.extend(args.iter().cloned());
+    page.extend([
+        i64::from(if detail {
+            1
+        } else {
+            request.limit.clamp(1, 500)
+        })
+        .into(),
+        i64::from(request.offset).into(),
+    ]);
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT d.id,d.source_url,d.source_type,d.content_type,d.title,d.status,d.connector_id,d.chunk_count,d.memory_count,d.metadata_json,d.agent_id,d.project,d.created_at,d.updated_at,d.author_user_id{}, (SELECT COUNT(*) FROM document_memories dm JOIN memories m ON m.id=dm.memory_id WHERE dm.document_id=d.id AND COALESCE(m.is_deleted,0)=0{}) AS readable_memory_count FROM {table} d WHERE {clause} ORDER BY d.created_at DESC,d.id LIMIT ? OFFSET ?",
+            if detail { ",d.raw_content" } else { "" },
+            memories.sql
+        ),
+        &page,
+    )?;
+    let mut documents: Vec<DocumentRow> = Vec::with_capacity(rows.len());
+    for index in 0..rows.len() {
+        let mut fields = object(&rows, index, &[]);
+        let readable = fields
+            .remove("readableMemoryCount")
+            .unwrap_or(serde_json::Value::from(0));
+        if !request.local_global {
+            fields.insert("chunkCount".into(), readable.clone());
+            fields.insert("memoryCount".into(), readable);
+        }
+        for key in ["chunkCount", "memoryCount"] {
+            if fields.get(key).is_none_or(serde_json::Value::is_null) {
+                fields.insert(key.into(), serde_json::Value::from(0));
+            }
+        }
+        documents.push(
+            serde_json::from_value(serde_json::Value::Object(fields))
+                .map_err(|error| Error::Invalid(format!("invalid document row: {error}")))?,
+        );
+    }
+    if detail {
+        return Ok(DocumentsResponse::Detail {
+            document: documents.into_iter().next().map(Box::new),
+        });
+    }
+    let total = count(
+        &query(
+            tx,
+            &format!("SELECT COUNT(*) AS total FROM {table} d WHERE {clause}"),
+            &args,
+        )?,
+        "total",
+    );
+    Ok(DocumentsResponse::List { documents, total })
+}
+
+fn clean(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn excerpt(text: &str, anchor: &str) -> String {
+    const LIMIT: usize = 420;
+    let base: Vec<char> = clean(text).chars().collect();
+    if base.len() <= LIMIT {
+        return base.iter().collect();
+    }
+    let lower: Vec<char> = base.iter().flat_map(|c| c.to_lowercase()).collect();
+    let anchor = clean(anchor).to_lowercase();
+    let terms: Vec<&str> = anchor
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|term| term.encode_utf16().count() >= 4)
+        .take(6)
+        .collect();
+    for term in terms {
+        let needle: Vec<char> = term.chars().collect();
+        let Some(index) = lower
+            .windows(needle.len())
+            .position(|window| window == needle.as_slice())
+        else {
+            continue;
+        };
+        let start = index.saturating_sub(160);
+        let end = (index + 220).min(base.len());
+        let body: String = base[start..end].iter().collect();
+        return format!(
+            "{}{}{}",
+            if start > 0 { "..." } else { "" },
+            body.trim(),
+            if end < base.len() { "..." } else { "" }
+        );
+    }
+    let head: String = base[..LIMIT - 3].iter().collect();
+    format!("{}...", head.trim())
+}
+
+const NODE_COLUMNS: &str = "id, project, depth, kind, content, token_count, earliest_at, latest_at, session_key, harness, agent_id, source_type, source_ref, meta_json, created_at";
+
+fn nodes(rows: &Rows) -> Result<Vec<TemporalExpandNode>> {
+    decode::<TemporalExpandNode>(rows, &[])?
+        .into_iter()
+        .map(|mut node| {
+            node.content = redact_credentials(&node.content)?;
+            node.meta_json = node
+                .meta_json
+                .map(|meta| redact_credentials(&meta))
+                .transpose()?;
+            Ok(node)
+        })
+        .collect()
+}
+
+fn summary_expand(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    id: &str,
+    include_transcript: bool,
+    char_limit: Option<u32>,
+) -> Result<Option<SummaryExpandResponse>> {
+    let scope = &reader.scope;
+    let options = ScopeColumns {
+        visibility: Some(None),
+        memory: Some(None),
+        session: Some(Some("session_key")),
+        source: Some(None),
+        ..ScopeColumns::default()
+    };
+    if !super::table_exists(tx, "session_summaries")? {
+        return Ok(None);
+    }
+    let node_scope = predicate("", scope, &options)?;
+    let summary_scope = predicate("ss", scope, &options)?;
+    let memory_scope = predicate("m", scope, &ScopeColumns::default())?;
+    let transcript_scope = predicate(
+        "",
+        scope,
+        &ScopeColumns {
+            source: Some(Some("source_id")),
+            ..options
+        },
+    )?;
+    let mut args: Vec<Value> = vec![id.into()];
+    args.extend(node_scope.params);
+    let Some(node) = nodes(&query(
+        tx,
+        &format!(
+            "SELECT {NODE_COLUMNS} FROM session_summaries WHERE id = ?{}",
+            node_scope.sql
+        ),
+        &args,
+    )?)?
+    .into_iter()
+    .next() else {
+        return Ok(None);
+    };
+    let related = |direction: (&str, &str)| {
+        format!(
+            "SELECT ss.id, ss.project, ss.depth, ss.kind, ss.content, ss.token_count, ss.earliest_at, ss.latest_at, ss.session_key, ss.harness, ss.agent_id, ss.source_type, ss.source_ref, ss.meta_json, ss.created_at, rel.ordinal FROM session_summary_children rel JOIN session_summaries ss ON ss.id = rel.{} WHERE rel.{} = ?{} ORDER BY rel.ordinal ASC, ss.latest_at DESC",
+            direction.0, direction.1, summary_scope.sql
+        )
+    };
+    let mut args: Vec<Value> = vec![id.into()];
+    args.extend(summary_scope.params.iter().cloned());
+    let parents = nodes(&query(tx, &related(("parent_id", "child_id")), &args)?)?;
+    let children = nodes(&query(tx, &related(("child_id", "parent_id")), &args)?)?;
+    let mut memory_args = args.clone();
+    memory_args.extend(memory_scope.params);
+    let memories = query(
+        tx,
+        &format!(
+            "SELECT ssm.memory_id AS id, CASE WHEN m.id IS NULL OR COALESCE(m.is_deleted,0)=1 THEN '[deleted memory]' ELSE m.content END AS content, COALESCE(m.type, 'unknown') AS type, COALESCE(m.created_at, ss.created_at) AS created_at, CASE WHEN m.id IS NULL OR COALESCE(m.is_deleted, 0) = 1 THEN 1 ELSE 0 END AS deleted FROM session_summary_memories ssm JOIN session_summaries ss ON ss.id = ssm.summary_id LEFT JOIN memories m ON m.id = ssm.memory_id WHERE ssm.summary_id = ?{} AND (m.id IS NULL OR (1=1{})) ORDER BY created_at DESC LIMIT 25",
+            summary_scope.sql, memory_scope.sql
+        ),
+        &memory_args,
+    )?;
+    let linked_memories = decode::<TemporalExpandMemory>(&memories, &["deleted"])?
+        .into_iter()
+        .map(|mut memory| {
+            memory.content = redact_credentials(&memory.content)?;
+            Ok(memory)
+        })
+        .collect::<Result<_>>()?;
+    let key = node
+        .session_key
+        .clone()
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| match node.source_type.as_deref() {
+            Some("chunk" | "compaction" | "summary") => {
+                node.source_ref.clone().filter(|r| !r.trim().is_empty())
+            }
+            _ => None,
+        });
+    let mut transcript = None;
+    if include_transcript && let Some(key) = key {
+        let seen = if has_column(tx, "session_transcripts", "updated_at")? {
+            "COALESCE(updated_at, created_at)"
+        } else {
+            "created_at"
+        };
+        let mut args: Vec<Value> = vec![key.into()];
+        args.extend(transcript_scope.params);
+        let rows = query(
+            tx,
+            &format!(
+                "SELECT session_key, harness, project, content, {seen} AS seen_at FROM session_transcripts WHERE session_key = ?{}",
+                transcript_scope.sql
+            ),
+            &args,
+        )?;
+        if let Some(content) = rows.first("content").and_then(Value::as_str) {
+            let limit = char_limit.unwrap_or(2000).clamp(400, 12000) as usize;
+            let raw = clean(&redact_credentials(content)?);
+            let chars: Vec<char> = raw.chars().collect();
+            let body = if chars.len() <= limit {
+                raw.clone()
+            } else {
+                format!("{}...", chars[..limit - 3].iter().collect::<String>())
+            };
+            transcript = Some(TemporalExpandTranscript {
+                session_key: rows
+                    .first("session_key")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+                harness: rows
+                    .first("harness")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                project: rows
+                    .first("project")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                updated_at: rows
+                    .first("seen_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+                excerpt: excerpt(&raw, &node.content),
+                content: Some(body),
+            });
+        }
+    }
+    Ok(Some(SummaryExpandResponse {
+        node,
+        parents,
+        children,
+        linked_memories,
+        transcript,
+    }))
+}
+
+const TRANSCRIPT_COLUMNS: &str = "t.session_key AS id, t.session_key AS sessionKey, t.agent_id AS agentId, t.project, t.harness, t.created_at AS createdAt, t.updated_at AS updatedAt, t.completed_at AS completedAt, t.speaker_user_id AS authorUserId, t.speaker_user_id AS speakerUserId";
+
+#[derive(serde::Deserialize)]
+struct HitMeta {
+    excerpt: Option<String>,
+    rank: f64,
+}
+
+fn hits(rows: &Rows) -> Result<Vec<TranscriptSearchHit>> {
+    let rows_out: Vec<TranscriptRow> = decode(rows, &[])?;
+    let meta: Vec<HitMeta> = decode(rows, &[])?;
+    Ok(rows_out
+        .into_iter()
+        .zip(meta)
+        .map(|(transcript, meta)| TranscriptSearchHit {
+            transcript,
+            excerpt: meta.excerpt.unwrap_or_default(),
+            rank: meta.rank,
+        })
+        .collect())
+}
+
+fn session_keys(key: Option<&str>) -> Vec<Value> {
+    key.map(|key| {
+        vec![
+            key.into(),
+            key.strip_prefix("session:").unwrap_or(key).into(),
+        ]
+    })
+    .unwrap_or_default()
+}
+
+fn transcripts(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    mode: TranscriptsMode,
+    session_key: Option<&str>,
+    text: Option<&str>,
+    exclude: Option<&str>,
+    limit: u32,
+) -> Result<TranscriptsResponse> {
+    let access = predicate(
+        "t",
+        &reader.scope,
+        &ScopeColumns {
+            visibility: Some(None),
+            memory: Some(None),
+            session: Some(Some("session_key")),
+            source: Some(Some("source_id")),
+            ..ScopeColumns::default()
+        },
+    )?;
+    let session_key = session_key.filter(|k| !k.is_empty());
+    let exclude = exclude.filter(|k| !k.is_empty());
+    let key_sql = if session_key.is_some() {
+        " AND t.session_key IN (?,?)"
+    } else {
+        ""
+    };
+    let exclude_sql = if exclude.is_some() {
+        " AND t.session_key NOT IN (?,?)"
+    } else {
+        ""
+    };
+    let keys = session_keys(session_key);
+    let excludes = session_keys(exclude);
+    if mode == TranscriptsMode::Search {
+        let raw = text.unwrap_or_default().trim();
+        let mut args: Vec<Value> = vec![
+            raw.into(),
+            raw.strip_prefix("session:").unwrap_or(raw).into(),
+        ];
+        args.extend(access.params.iter().cloned());
+        args.extend(keys.iter().cloned());
+        args.extend(excludes.iter().cloned());
+        args.push(i64::from(limit.clamp(1, 20)).into());
+        let exact = query(
+            tx,
+            &format!(
+                "SELECT {TRANSCRIPT_COLUMNS},substr(t.content,1,1000) AS excerpt,0 AS rank FROM session_transcripts t WHERE t.session_key IN (?,?){}{key_sql}{exclude_sql} ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.rowid LIMIT ?",
+                access.sql
+            ),
+            &args,
+        )?;
+        if !exact.is_empty() {
+            return Ok(TranscriptsResponse::Search {
+                hits: hits(&exact)?,
+            });
+        }
+        let terms: Vec<String> = text
+            .unwrap_or_default()
+            .split_whitespace()
+            .take(32)
+            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+            .collect();
+        if terms.is_empty() {
+            return Ok(TranscriptsResponse::Search { hits: Vec::new() });
+        }
+        let fts = terms.join(" OR ");
+        let tables = fts_tables(tx, FtsBase::SessionTranscriptsFts, &reader.scope)?;
+        if tables.is_empty() {
+            return Ok(TranscriptsResponse::Search { hits: Vec::new() });
+        }
+        let mut args: Vec<Value> = Vec::new();
+        let branches: Vec<String> = tables
+            .iter()
+            .map(|table| {
+                args.push(fts.as_str().into());
+                args.extend(access.params.iter().cloned());
+                args.extend(keys.iter().cloned());
+                args.extend(excludes.iter().cloned());
+                format!(
+                    "SELECT {TRANSCRIPT_COLUMNS}, bm25({table}) AS rank, snippet({table},0,'','',' … ',18) AS excerpt FROM {table} JOIN session_transcripts t ON t.rowid={table}.rowid WHERE {table} MATCH ?{}{key_sql}{exclude_sql}",
+                    access.sql
+                )
+            })
+            .collect();
+        args.push(i64::from(limit.clamp(1, 20)).into());
+        return Ok(TranscriptsResponse::Search {
+            hits: hits(&query(
+                tx,
+                &format!(
+                    "SELECT * FROM ({}) ORDER BY rank, updatedAt DESC, id LIMIT ?",
+                    branches.join(" UNION ALL ")
+                ),
+                &args,
+            )?)?,
+        });
+    }
+    let detail = mode == TranscriptsMode::Detail;
+    let mut args = access.params;
+    args.extend(keys);
+    args.push(i64::from(if detail { 1 } else { limit.clamp(1, 500) }).into());
+    let rows: Vec<TranscriptRow> = decode(
+        &query(
+            tx,
+            &format!(
+                "SELECT {TRANSCRIPT_COLUMNS}{} FROM session_transcripts t WHERE 1=1{}{key_sql} ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.rowid LIMIT ?",
+                if detail { ",t.content" } else { "" },
+                access.sql
+            ),
+            &args,
+        )?,
+        &[],
+    )?;
+    Ok(if detail {
+        TranscriptsResponse::Detail {
+            transcript: rows.into_iter().next().map(Box::new),
+        }
+    } else {
+        TranscriptsResponse::List { transcripts: rows }
+    })
+}
+
+fn summaries(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    depth: Option<u32>,
+    session_key: Option<&str>,
+    limit: u32,
+    offset: u32,
+) -> Result<SummariesResponse> {
+    let columns = ScopeColumns {
+        visibility: Some(None),
+        memory: Some(None),
+        session: Some(Some("session_key")),
+        source: Some(None),
+        ..ScopeColumns::default()
+    };
+    let access = predicate("s", &reader.scope, &columns)?;
+    let child = predicate("child", &reader.scope, &columns)?;
+    let session_key = session_key.filter(|k| !k.is_empty());
+    let filters = format!(
+        "{}{}{}",
+        access.sql,
+        if depth.is_some() {
+            " AND s.depth=?"
+        } else {
+            ""
+        },
+        if session_key.is_some() {
+            " AND s.session_key=?"
+        } else {
+            ""
+        }
+    );
+    let mut args = access.params;
+    args.extend(depth.map(|d| Value::Integer(i64::from(d))));
+    args.extend(session_key.map(Value::from));
+    let total = count(
+        &query(
+            tx,
+            &format!("SELECT COUNT(*) AS total FROM session_summaries s WHERE 1=1{filters}"),
+            &args,
+        )?,
+        "total",
+    );
+    let mut page = child.params;
+    page.extend(args);
+    page.extend([i64::from(limit.min(200)).into(), i64::from(offset).into()]);
+    Ok(SummariesResponse {
+        summaries: decode(
+            &query(
+                tx,
+                &format!(
+                    "SELECT s.id,s.agent_id,s.project,s.depth,s.kind,s.token_count,s.earliest_at,s.latest_at,s.session_key,s.harness,s.source_type,s.source_ref,s.meta_json,s.created_at, (SELECT COUNT(*) FROM session_summary_children rel JOIN session_summaries child ON child.id=rel.child_id WHERE rel.parent_id=s.id{}) AS child_count FROM session_summaries s WHERE 1=1{filters} ORDER BY s.latest_at DESC,s.id LIMIT ? OFFSET ?",
+                    child.sql
+                ),
+                &page,
+            )?,
+            &[],
+        )?,
+        total,
+    })
+}
+
+fn checkpoints(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    session_key: Option<&str>,
+    project: Option<&str>,
+    limit: u32,
+) -> Result<Vec<CheckpointRow>> {
+    let access = predicate(
+        "c",
+        &reader.scope,
+        &ScopeColumns {
+            visibility: Some(None),
+            checkpoint: true,
+            project: Some("project_normalized"),
+            ..ScopeColumns::default()
+        },
+    )?;
+    let session = predicate(
+        "checkpoint_session",
+        &reader.scope,
+        &ScopeColumns {
+            visibility: Some(None),
+            memory: Some(None),
+            session: Some(Some("session_key")),
+            source: Some(Some("source_id")),
+            ..ScopeColumns::default()
+        },
+    )?;
+    let session_key = session_key.filter(|k| !k.is_empty());
+    let project = project.filter(|p| !p.is_empty());
+    let mut args = access.params;
+    args.extend(session.params);
+    args.extend(session_key.map(Value::from));
+    args.extend(project.map(Value::from));
+    args.push(i64::from(limit.clamp(1, 500)).into());
+    decode(
+        &query(
+            tx,
+            &format!(
+                "SELECT c.id,c.agent_id,c.session_key,c.harness,c.project,c.project_normalized,c.trigger,c.digest,c.prompt_count,c.memory_queries,c.recent_remembers,c.created_at FROM session_checkpoints c WHERE 1=1{} AND NOT EXISTS(SELECT 1 FROM session_transcripts checkpoint_session WHERE checkpoint_session.agent_id=c.agent_id AND checkpoint_session.session_key=c.session_key AND NOT(1=1{})){}{} ORDER BY c.created_at DESC,c.rowid DESC LIMIT ?",
+                access.sql,
+                session.sql,
+                if session_key.is_some() {
+                    " AND c.session_key=?"
+                } else {
+                    ""
+                },
+                if project.is_some() {
+                    " AND c.project_normalized=?"
+                } else {
+                    ""
+                }
+            ),
+            &args,
+        )?,
+        &[],
+    )
+}
+
+pub struct DreamingReviewedEvidence {
+    pub agent_id: String,
+    pub source_kind: String,
+    pub source_id: String,
+    pub source_captured_at: String,
+    pub source_entry_id: String,
+    pub source_revision: String,
+    pub reason: String,
+    pub pass_id: String,
+    pub reviewed_at: String,
+}
+
+pub fn dreaming_reviewed_in_tx(
+    tx: &mut Tx<'_>,
+    reader: &ReaderInput,
+) -> Result<Vec<DreamingReviewedEvidence>> {
+    let reader = Reader::resolve(tx, reader)?;
+    if !super::table_exists(tx, "dreaming_evidence_reviews")? {
+        return Ok(Vec::new());
+    }
+    let row = scope_kind_sql(
+        "",
+        &reader.scope,
+        ScopeKind::Dreaming,
+        &ScopeColumns::default(),
+    )?;
+    let pass = scope_kind_sql(
+        "p",
+        &reader.scope,
+        ScopeKind::Dreaming,
+        &ScopeColumns::default(),
+    )?;
+    let mut args = row.params;
+    args.extend(pass.params);
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT agent_id, source_kind, source_id, source_captured_at, source_entry_id, source_revision, reason, pass_id, reviewed_at FROM dreaming_evidence_reviews WHERE 1=1{} AND EXISTS (SELECT 1 FROM dreaming_passes p WHERE p.id = dreaming_evidence_reviews.pass_id AND p.agent_id = dreaming_evidence_reviews.agent_id{}) ORDER BY reviewed_at DESC, source_kind ASC, source_id ASC LIMIT 500",
+            row.sql, pass.sql
+        ),
+        &args,
+    )?;
+    (0..rows.len())
+        .map(|index| {
+            let text = |column: &str| {
+                rows.value(index, column)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| Error::Invalid(format!("invalid reviewed evidence {column}")))
+            };
+            let source_kind = text("source_kind")?;
+            if !matches!(
+                source_kind.as_str(),
+                "memory" | "artifact" | "transcript" | "summary"
+            ) {
+                return Err(Error::Invalid(
+                    "invalid reviewed evidence source_kind".into(),
+                ));
+            }
+            Ok(DreamingReviewedEvidence {
+                agent_id: text("agent_id")?,
+                source_kind,
+                source_id: text("source_id")?,
+                source_captured_at: text("source_captured_at")?,
+                source_entry_id: text("source_entry_id")?,
+                source_revision: text("source_revision")?,
+                reason: text("reason")?,
+                pass_id: text("pass_id")?,
+                reviewed_at: text("reviewed_at")?,
+            })
+        })
+        .collect()
+}
+
+fn live_access(alias: &str, user: &str) -> Result<(String, Vec<Value>)> {
+    let columns = if alias == "m" {
+        ClassificationColumns::default()
+    } else {
+        ClassificationColumns {
+            memory: Some(None),
+            session: Some(None),
+            source: Some(None),
+            ..ClassificationColumns::default()
+        }
+    };
+    let pending = in_flight_classification_labels_sql(alias, &columns, None)?;
+    Ok((
+        format!(
+            " AND NOT EXISTS(SELECT 1 FROM compartment_members label WHERE label.compartment_id={alias}.compartment_id AND {}) AND NOT EXISTS(SELECT 1 FROM json_each({pending}) label WHERE {})",
+            missing_classification_audience_sql("label.classification_id"),
+            missing_classification_audience_sql("label.value")
+        ),
+        vec![user.into(), user.into(), user.into(), user.into()],
+    ))
+}
+
+fn visibility_name(value: &MaintenanceVisibility) -> &'static str {
+    match value {
+        MaintenanceVisibility::Global => "global",
+        MaintenanceVisibility::Private => "private",
+        MaintenanceVisibility::Archived => "archived",
+    }
+}
+
+struct Live {
+    sql: String,
+    params: Vec<Value>,
+}
+
+fn live_filter(scope: &MaintenanceScope, alias: &str) -> Result<Live> {
+    match scope {
+        MaintenanceScope::WorkspaceBackup {
+            audience_user_id, ..
+        } => Ok(match audience_user_id {
+            Some(user) => {
+                let (sql, params) = live_access(alias, user)?;
+                Live { sql, params }
+            }
+            None => Live {
+                sql: String::new(),
+                params: Vec::new(),
+            },
+        }),
+        MaintenanceScope::Agent {
+            agent_id,
+            project,
+            session_key,
+            visibility,
+            principal,
+        } => {
+            let author = match principal {
+                MaintenancePrincipal::Agent { user_id, .. } => Some(user_id.as_str()),
+                MaintenancePrincipal::WorkspaceMaintenance { .. } => None,
+            };
+            let mut params: Vec<Value> = vec![
+                agent_id.as_str().into(),
+                project.as_deref().into(),
+                session_key.as_deref().into(),
+                session_key.as_deref().into(),
+                session_key.as_deref().into(),
+                visibility_name(visibility).into(),
+                author.into(),
+                author.into(),
+            ];
+            let mut sql = format!(
+                " AND {alias}.agent_id=? AND {alias}.project IS ? AND (? IS NULL OR {alias}.source_id IN (?,'session:'||?)) AND {alias}.visibility=? AND (? IS NULL OR {alias}.visibility='global' OR {alias}.author_user_id=?)"
+            );
+            if let Some(user) = author {
+                let (access, access_params) = live_access(alias, user)?;
+                sql.push_str(&access);
+                params.extend(access_params);
+            }
+            Ok(Live { sql, params })
+        }
+    }
+}
+
+fn changed() -> Error {
+    Error::AuthorityChanged
+}
+
+fn live_rows(tx: &mut Tx<'_>, sql: &str, ids: &[String], live: &Live) -> Result<Rows> {
+    let mut args: Vec<Value> = vec![super::json_text(&ids)?];
+    args.extend(live.params.iter().cloned());
+    query(tx, sql, &args)
+}
+
+pub fn recheck_export_rows_in_tx(
+    tx: &mut Tx<'_>,
+    scope: &MaintenanceScope,
+    rows: &[PortableExportRow],
+) -> Result<()> {
+    scope.validate()?;
+    let memories: Vec<&crate::maintenance_contract::PortableMemory> = rows
+        .iter()
+        .filter_map(|row| match row {
+            PortableExportRow::Memory(memory) => Some(memory.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let entities: Vec<&crate::maintenance_contract::PortableEntity> = rows
+        .iter()
+        .filter_map(|row| match row {
+            PortableExportRow::Entity(entity) => Some(entity),
+            _ => None,
+        })
+        .collect();
+    let relations: Vec<&crate::maintenance_contract::PortableRelation> = rows
+        .iter()
+        .filter_map(|row| match row {
+            PortableExportRow::Relation(relation) => Some(relation),
+            _ => None,
+        })
+        .collect();
+    if matches!(scope, MaintenanceScope::Agent { .. })
+        && (!entities.is_empty() || !relations.is_empty())
+    {
+        return Err(changed());
+    }
+    let memory_filter = live_filter(scope, "m")?;
+    for batch in memories.chunks(MAX_EXPORT_RECHECK_BATCH) {
+        let ids: Vec<String> = batch.iter().map(|m| m.id.clone()).collect();
+        let found = live_rows(
+            tx,
+            &format!(
+                "SELECT m.id,m.agent_id,m.compartment_id,m.visibility,m.project FROM memories m WHERE m.id IN (SELECT value FROM json_each(?)) AND m.is_deleted=0{}",
+                memory_filter.sql
+            ),
+            &ids,
+            &memory_filter,
+        )?;
+        for memory in batch {
+            let index = (0..found.len())
+                .find(|i| found.value(*i, "id").and_then(Value::as_str) == Some(memory.id.as_str()))
+                .ok_or_else(changed)?;
+            let text = |column: &str| found.value(index, column).and_then(Value::as_str);
+            let same = text("agent_id") == memory.agent_id.as_deref()
+                && found.value(index, "compartment_id").and_then(Value::as_i64)
+                    == memory.compartment_id
+                && text("visibility") == memory.visibility.as_ref().map(visibility_name)
+                && text("project") == memory.project.as_deref();
+            if !same {
+                return Err(changed());
+            }
+        }
+    }
+    let entity_filter = live_filter(scope, "e")?;
+    for batch in entities.chunks(MAX_EXPORT_RECHECK_BATCH) {
+        let ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
+        let found = live_rows(
+            tx,
+            &format!(
+                "SELECT e.id,e.agent_id,e.compartment_id FROM entities e WHERE e.id IN (SELECT value FROM json_each(?)){}",
+                entity_filter.sql
+            ),
+            &ids,
+            &entity_filter,
+        )?;
+        for entity in batch {
+            let index = (0..found.len())
+                .find(|i| found.value(*i, "id").and_then(Value::as_str) == Some(entity.id.as_str()))
+                .ok_or_else(changed)?;
+            if found.value(index, "agent_id").and_then(Value::as_str) != entity.agent_id.as_deref()
+                || found.value(index, "compartment_id").and_then(Value::as_i64)
+                    != entity.compartment_id
+            {
+                return Err(changed());
+            }
+        }
+    }
+    let target_filter = live_filter(scope, "t")?;
+    for batch in relations.chunks(MAX_EXPORT_RECHECK_BATCH) {
+        let ids: Vec<String> = batch.iter().map(|r| r.id.clone()).collect();
+        let mut params = entity_filter.params.clone();
+        params.extend(target_filter.params.iter().cloned());
+        let found = live_rows(
+            tx,
+            &format!(
+                "SELECT r.id,r.source_entity_id,r.target_entity_id FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id IN (SELECT value FROM json_each(?)){}{}",
+                entity_filter.sql, target_filter.sql
+            ),
+            &ids,
+            &Live {
+                sql: String::new(),
+                params,
+            },
+        )?;
+        for relation in batch {
+            let index = (0..found.len())
+                .find(|i| {
+                    found.value(*i, "id").and_then(Value::as_str) == Some(relation.id.as_str())
+                })
+                .ok_or_else(changed)?;
+            if found
+                .value(index, "source_entity_id")
+                .and_then(Value::as_str)
+                != Some(relation.source_entity_id.as_str())
+                || found
+                    .value(index, "target_entity_id")
+                    .and_then(Value::as_str)
+                    != Some(relation.target_entity_id.as_str())
+            {
+                return Err(changed());
+            }
+        }
+    }
+    Ok(())
+}
