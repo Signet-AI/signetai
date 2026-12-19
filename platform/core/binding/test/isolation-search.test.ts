@@ -329,6 +329,65 @@ describe("search.vector", () => {
 		run(db, "UPDATE vector_shard_repairs SET phase='copying',job_id=NULL");
 		expect(nearest(handle, own(user("u1", "s1")))).toEqual({ results: [], completeness: "unavailable" });
 	});
+
+	test("the cosine fallback applies type and aggregate filters and skips a truncated blob", () => {
+		const { handle, db } = workspace({ claimed: false, vectors: "none" });
+		run(db, "UPDATE memories SET type='other' WHERE id='m-a3'");
+		run(db, "UPDATE memories SET source_type='aggregate-recall' WHERE id='m-a2'");
+		run(db, "UPDATE embeddings SET vector=? WHERE source_id='m-a1'", vector([1]));
+		expect(nearest(handle, own(local), [1, 0, 0], { filters: { type: "other" } }).results.map((r) => r.id)).toEqual([
+			"m-a3",
+		]);
+		const plain = nearest(handle, own(local), [1, 0, 0], { filters: { excludeAggregateRecall: true } });
+		expect(ids(plain.results)).toEqual(["m-a3"]);
+	});
+
+	test("a building index with a projection rebuild joins the staged store", () => {
+		const { handle, db } = workspace({ claimed: false, vectors: "physical" });
+		run(db, "DELETE FROM vec_embeddings");
+		run(
+			db,
+			"INSERT INTO embeddings_staging(id,content_hash,source_id,source_type,agent_id,vector,dimensions,chunk_text,created_at) VALUES('s-a1','h-s-a1','m-a1','memory','agent-a',?,3,'',?)",
+			vector([0, 1, 0]),
+			now,
+		);
+		run(db, "INSERT INTO vec_embeddings(id,embedding) VALUES('s-a1',?)", vector([0, 1, 0]));
+		run(
+			db,
+			"INSERT INTO embedding_index_state(id,active_profile_json,staging_profile_json,state,created_at,updated_at) VALUES(1,?,?,'building',?,?)",
+			JSON.stringify({ model: "m", dimensions: 3 }),
+			JSON.stringify({ model: "m", dimensions: 3, projectionRebuild: true }),
+			now,
+			now,
+		);
+		expect(nearest(handle, own(local), [0, 1, 0]).results).toEqual([{ id: "m-a1", score: 1 }]);
+		run(db, "UPDATE embedding_index_state SET active_profile_json='[]'");
+		expect(nearest(handle, own(local), [0, 1, 0])).toEqual({ results: [], completeness: "unavailable" });
+	});
+
+	test("selective indexed KNN stays exact when nearer rows belong to another agent", () => {
+		const { handle, db } = workspace({ claimed: false, vectors: "physical" });
+		for (let index = 0; index < 120; index++)
+			memory(db, `m-peer-${index}`, "agent-b", `peer ${index}`, null, [1, index / 1000, 0], "physical");
+		const hits = nearest(handle, own(local), [1, 0, 0], { limit: 1 });
+		expect(hits.results.map((row) => row.id)).toEqual(["m-a2"]);
+	});
+
+	test("admitted partitions above the single-pass size rank through indexed KNN", () => {
+		const { handle, db } = workspace({ claimed: true });
+		for (let index = 0; index < 70; index++)
+			memory(db, `m-fill-${index}`, "agent-a", `fill ${index}`, null, [0, 1, index / 100], "admitted");
+		repairVectors(handle);
+		expect(nearest(handle, own(local), [1, 0, 0], { limit: 3 }).results.map((row) => row.id)).toEqual([
+			"m-a2",
+			"m-a1",
+			"m-a3",
+		]);
+		expect(nearest(handle, own(user("u1", "s1")), [1, 0, 0], { limit: 2 }).results.map((row) => row.id)).toEqual([
+			"m-a1",
+			"m-a3",
+		]);
+	});
 });
 
 describe("search.hybrid", () => {
