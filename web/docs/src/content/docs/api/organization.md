@@ -346,6 +346,13 @@ For an agent target, `id` and `agentId` must match.
 - Readers of overlapping classifications must be in every audience.
 - A hidden definition returns `404 { "error": "Not found" }`, like a missing
   one.
+- Applying or removing on an agent you cannot act as, or with a credential bound
+  to another agent, returns `404`, the same answer as a missing agent. Compliance
+  callers get the specific reason instead.
+- Listing items through a credential bound to a missing or archived agent returns
+  `404`, not an empty page.
+- If the first batch of an apply or remove job fails, the job stays `pending`;
+  it never reports `running` without committed progress.
 - Cancelling a completed job returns `409`; remove the classification instead.
 
 ### Supersede audiences
