@@ -2905,9 +2905,9 @@ fn encode<T: serde::Serialize>(response: T) -> Result<serde_json::Value> {
 pub fn execute(tx: &mut Tx<'_>, request: &IsolationRequest) -> Result<serde_json::Value> {
     use crate::isolation_stubs as stubs;
     match request {
-        IsolationRequest::ScopeResolveWrite(request) => {
-            encode(stubs::scope_resolve_write(tx, request)?)
-        }
+        IsolationRequest::ScopeResolveWrite(request) => encode(
+            crate::isolation_admission::scope_resolve_write(tx, request)?,
+        ),
         IsolationRequest::ContentRead(request) => encode(stubs::content_read(tx, request)?),
         IsolationRequest::ContentPublicResponse(request) => {
             encode(stubs::content_public_response(tx, request)?)

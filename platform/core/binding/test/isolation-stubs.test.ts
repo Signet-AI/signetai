@@ -46,8 +46,8 @@ function mutation(requestId: string) {
 	return { requestId, now, principal };
 }
 
-const cases: { readonly [K in IsolationOperation]: readonly IsolationRequests[K][] } = {
-	"scope.resolveWrite": [{ principal, agentId: "agent-a", destinations: [{ sessionKey: "session-a" }] }],
+type Unwired = Exclude<IsolationOperation, "scope.resolveWrite">;
+const cases: { readonly [K in Unwired]: readonly IsolationRequests[K][] } = {
 	"content.read": [
 		{ reader, read: { op: "shards", base: "memories_fts" } },
 		{ reader, read: { op: "sources.health_entities", agentId: "agent-a", sourceId: "source-a" } },
@@ -93,8 +93,7 @@ const cases: { readonly [K in IsolationOperation]: readonly IsolationRequests[K]
 	"search.vector": [{ reader, queryEmbedding: [0.5, 0.5], filters, currentOnly: true, limit: 10, maxScanRows: 100 }],
 	"search.hybrid": [{ reader, query: "alpha", filters, alpha: 0.5, minScore: 0, topK: 10, limit: 10 }],
 };
-const operations: readonly IsolationOperation[] = [
-	"scope.resolveWrite",
+const operations: readonly Unwired[] = [
 	"content.read",
 	"content.publicResponse",
 	"content.redactPointers",
@@ -109,7 +108,7 @@ const operations: readonly IsolationOperation[] = [
 	"search.hybrid",
 ];
 
-function expectUnsupported<K extends IsolationOperation>(handle: CoreHandle, op: K): void {
+function expectUnsupported<K extends Unwired>(handle: CoreHandle, op: K): void {
 	for (const payload of cases[op]) {
 		assert.equal(coreOperationMutates(op), "requestId" in payload, op);
 		assert.throws(() => isolationCall(handle, op, payload), { code: "UNSUPPORTED" }, op);

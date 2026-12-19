@@ -739,7 +739,7 @@ export async function createHookUpload(
 ): Promise<{ readonly id: string; readonly upload_offset: number }> {
 	requireUploadAgent(principal, agentId);
 	await withWritePrincipal({ userId: principal.userId }, () =>
-		admitWriteDestination(agentId, input, "/api/hooks/session-end/uploads", undefined),
+		admitWriteDestination(principal, agentId, input, "/api/hooks/session-end/uploads", undefined),
 	);
 	const boundary = input.boundary ?? "final",
 		baseOffset = input.baseOffset ?? 0,

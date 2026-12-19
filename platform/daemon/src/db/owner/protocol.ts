@@ -444,16 +444,18 @@ export interface DbOwnerIsolationKinds {
 
 export type DbOwnerIsolationRequest = {
 	[K in keyof DbOwnerIsolationKinds]: {
-		readonly kind: K;
-		readonly command: Extract<
-			import("@signet/core-binding").IsolationCommand,
-			{ readonly op: DbOwnerIsolationKinds[K] }
-		>;
-	};
+		[O in DbOwnerIsolationKinds[K]]: {
+			readonly kind: K;
+			readonly command: Extract<import("@signet/core-binding").IsolationCommand, { readonly op: O }>;
+		};
+	}[DbOwnerIsolationKinds[K]];
 }[keyof DbOwnerIsolationKinds];
+
+export type DbOwnerWiredIsolationOperation = "scope.resolveWrite";
 
 export type DbOwnerRequest =
 	| DbOwnerMaintenanceRequest
+	| Extract<DbOwnerIsolationRequest, { readonly command: { readonly op: DbOwnerWiredIsolationOperation } }>
 	| {
 			readonly kind: "session_start_candidates";
 			readonly scope: import("../../recall/scope/read-scope").ReadScope;

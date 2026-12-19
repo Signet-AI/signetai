@@ -10,7 +10,15 @@ import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { open, openConnection, type Connection, type CoreHandle, maintenanceCall } from "@signet/core-binding";
+import {
+	coreOperationMutates,
+	isolationCommand,
+	open,
+	openConnection,
+	type Connection,
+	type CoreHandle,
+	maintenanceCall,
+} from "@signet/core-binding";
 import { ownerAdmittedScan } from "./native";
 
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
@@ -1490,6 +1498,14 @@ export function runDbOwnerWorker(): void {
 			return job.request.statement.readonly
 				? executeReadOnlyStatement(job.request.statement)
 				: executeStatement(job.request.statement, context);
+		}
+		if ("command" in job.request) {
+			const mutating = coreOperationMutates(job.request.command.op);
+			if (mutating && (job.lane === "read" || job.lane === "verify"))
+				throw new Error("Mutating core operation requires a writable owner lane");
+			const result = isolationCommand(coreHandle, job.request.command);
+			if (mutating) context.committed = true;
+			return result;
 		}
 		if (job.request.kind === "content_read") {
 			const { executeContentRead } = await import("../../recall/scope/content-read-owner");

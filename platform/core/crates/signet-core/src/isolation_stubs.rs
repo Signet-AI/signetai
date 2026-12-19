@@ -5,21 +5,14 @@ use crate::isolation_contract::{
     ClassificationReconcileSupersedeRequest, ClassificationReconcileSupersedeResponse,
     ContentPublicResponseRequest, ContentReadRequest, ContentReadResponse,
     ContentRedactPointersRequest, FtsPartitionRequest, FtsPartitionResponse, IndexProjectRequest,
-    IndexProjectResponse, IsolationOperation, LogSubject, ProjectedValue, ScopeResolveWriteRequest,
-    SearchHybridRequest, SearchHybridResponse, SearchKeywordRequest, SearchKeywordResponse,
-    SearchVectorRequest, SearchVectorResponse,
+    IndexProjectResponse, IsolationOperation, ProjectedValue, SearchHybridRequest,
+    SearchHybridResponse, SearchKeywordRequest, SearchKeywordResponse, SearchVectorRequest,
+    SearchVectorResponse,
 };
 use crate::{Error, Result};
 
 fn unsupported<T>(operation: IsolationOperation) -> Result<T> {
     Err(Error::Unsupported(operation.name().into()))
-}
-
-pub(crate) fn scope_resolve_write(
-    _: &mut Tx<'_>,
-    _: &ScopeResolveWriteRequest,
-) -> Result<LogSubject> {
-    unsupported(IsolationOperation::ScopeResolveWrite)
 }
 
 pub(crate) fn content_read(_: &mut Tx<'_>, _: &ContentReadRequest) -> Result<ContentReadResponse> {

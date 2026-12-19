@@ -422,6 +422,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 							const target = resolveWriteAgent(p, requested.value, access);
 							if (!target.ok) throw new IdentityError(target.error.status, target.error.reason);
 							logSubject = await admitWriteDestination(
+								p,
 								target.value,
 								body,
 								c.req.path,

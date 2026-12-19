@@ -936,9 +936,11 @@ async function beginSourceMutationLease(
 	const source = loadSourcesConfig(agentsDir).sources.find((entry) => entry.id === sourceId);
 	if (source && legacySourceMutationDenied(c, source)) return c.json({ error: "permission", required: "admin" }, 403);
 	if (currentWritePrincipal()) {
+		const principal = c.get("principal");
+		if (!principal) return c.json({ error: "principal_required" }, 401);
 		const writeScope = resolveSourceWriteIdentity(c);
 		if (writeScope.ok === false) return c.json({ error: writeScope.error }, 401);
-		await admitWriteDestination(writeScope.identity.agentId, { sourceId }, c.req.path, undefined);
+		await admitWriteDestination(principal, writeScope.identity.agentId, { sourceId }, c.req.path, undefined);
 	}
 	const release = beginSourceMutation(sourceId);
 	if (release === undefined) return c.json({ error: SOURCE_OPERATION_IN_PROGRESS_ERROR }, 409);

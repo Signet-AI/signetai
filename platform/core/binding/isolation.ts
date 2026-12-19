@@ -45,3 +45,8 @@ export function isolationCall<K extends Wire.IsolationOperation>(
 	const requestId = "requestId" in payload ? payload.requestId : undefined;
 	return handle.call<IsolationResponses[K]>(op, payload, requestId);
 }
+
+export function isolationCommand(handle: CoreHandle, command: IsolationCommand): unknown {
+	const requestId = "requestId" in command.payload ? command.payload.requestId : undefined;
+	return handle.call<unknown>(command.op, command.payload, requestId);
+}

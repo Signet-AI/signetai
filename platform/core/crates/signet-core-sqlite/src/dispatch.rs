@@ -253,6 +253,10 @@ pub const OPERATIONS: &[Operation] = &[
         name: "queue.begin_drain",
         mutating: true,
     },
+    Operation {
+        name: "scope.resolveWrite",
+        mutating: false,
+    },
 ];
 
 fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> {
