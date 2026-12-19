@@ -1,7 +1,9 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const GROUPED = process.platform !== "win32";
 export const CLEARED_ENV_KEYS = [
 	"SIGNET_PATH",
 	"SIGNET_WORKSPACE",
@@ -119,24 +121,41 @@ function packageManager(): unknown {
 	return typeof manifest === "object" && manifest !== null ? Reflect.get(manifest, "packageManager") : undefined;
 }
 
-function run(): number {
+function reap(child: ChildProcess, signal: NodeJS.Signals): void {
+	if (child.pid === undefined) return;
+	try {
+		if (GROUPED) process.kill(-child.pid, signal);
+		else if (child.exitCode === null) child.kill(signal);
+	} catch (error) {
+		if (!(error instanceof Error) || Reflect.get(error, "code") !== "ESRCH") throw error;
+	}
+}
+
+async function run(): Promise<number> {
 	const unsupported = unsupportedBun(Bun.version, process.execPath, packageManager());
 	if (unsupported) {
 		console.error(unsupported);
 		return 1;
 	}
 	const root = createHermeticRoot();
+	const child = spawn(process.execPath, ["test", "--preload", HERMETIC_TEST_GUARD, ...process.argv.slice(2)], {
+		cwd: join(import.meta.dir, ".."),
+		env: buildHermeticEnvironment(process.env, root),
+		stdio: "inherit",
+		detached: GROUPED,
+	});
+	const forward = (signal: NodeJS.Signals) => reap(child, signal);
+	for (const signal of FORWARDED_SIGNALS) process.on(signal, forward);
 	try {
-		const result = spawnSync(process.execPath, ["test", "--preload", HERMETIC_TEST_GUARD, ...process.argv.slice(2)], {
-			cwd: join(import.meta.dir, ".."),
-			env: buildHermeticEnvironment(process.env, root),
-			stdio: "inherit",
+		return await new Promise<number>((resolve, reject) => {
+			child.once("error", reject);
+			child.once("exit", (code) => resolve(code ?? 1));
 		});
-		if (result.error) throw result.error;
-		return result.status ?? 1;
 	} finally {
+		for (const signal of FORWARDED_SIGNALS) process.off(signal, forward);
+		reap(child, "SIGKILL");
 		rmSync(root, { recursive: true, force: true });
 	}
 }
 
-if (import.meta.main) process.exitCode = run();
+if (import.meta.main) process.exitCode = await run();
