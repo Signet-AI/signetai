@@ -462,6 +462,10 @@ chunk embeddings to its own database.
 }
 ```
 
+If the daemon cannot complete the folder check for `path` or `root`, for example
+because a parent directory is not readable (`EACCES`), the request returns
+`400` with `{"error":"Folder could not be checked"}` and creates no source.
+
 When a source artifact is indexed but its embedding provider is unavailable,
 `GET /api/sources` exposes `indexJob.statusMessage` as
 `"embeddings pending - provider down"` while embeddings wait for a bounded
@@ -563,6 +567,11 @@ For live gateway tailing:
   "job": { "status": "queued", "sourceId": "discord:abc123" }
 }
 ```
+
+If `desktopCachePath` is set and the daemon cannot complete its folder check,
+for example because a parent directory is not readable (`EACCES`), the request
+returns `400` with `{"error":"Folder could not be checked"}` and creates no
+source.
 
 The REST sync path indexes guilds, categories, channels, announcement
 channels, forums, active and archived threads, member snapshots, thread member
