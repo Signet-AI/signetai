@@ -146,7 +146,7 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `recall/temporal/fallback.ts:36` (withReadDb)
 - `recall/temporal/fallback.ts:153` (withReadDb)
 - `recall/temporal/fallback.ts:202` (withReadDb)
-- `recall/temporal/recall.ts:461` (withReadDb)
+- `recall/temporal/recall.ts:462` (withReadDb)
 - `db:session-checkpoints.site.247` (withReadDb)
 - `db:session-checkpoints.site.262` (withReadDb)
 - `db:session-checkpoints.site.276` (withReadDb)
