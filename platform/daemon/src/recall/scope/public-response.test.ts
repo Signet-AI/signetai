@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor } from "../../db/owner/accessor";
 import { readOrganization } from "../../auth/organization-store";
+import { localPrincipal } from "../../auth/principal";
 import { registerPublicReadResponse } from "./public-response";
 
 const root = mkdtempSync(join(tmpdir(), "public-response-"));
@@ -54,6 +55,24 @@ test("an organization response without a resolved reader fails closed", async ()
 	const response = await app.request("/org");
 	expect(response.status).toBe(500);
 	expect(JSON.stringify(await response.json())).not.toContain("local evidence");
+});
+
+test("a response with no route-resolved reader is projected for the calling principal", async () => {
+	const app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("organization", await readOrganization());
+		c.set("principal", localPrincipal());
+		await next();
+	});
+	registerPublicReadResponse(app, "/org/*");
+	app.get("/org/manifest", (c) => c.json({ items: [{ id: "tool" }] }));
+	app.post("/org/write", (c) => c.json(payload));
+	const manifest = await app.request("/org/manifest");
+	expect(manifest.status).toBe(200);
+	expect(await manifest.json()).toEqual({ items: [{ id: "tool" }] });
+	const written = await app.request("/org/write", { method: "POST" });
+	expect(written.status).toBe(200);
+	expect(await written.json()).toEqual({ nested: [{ kept: "yes" }] });
 });
 
 test("organization projection keeps the route's field order", async () => {

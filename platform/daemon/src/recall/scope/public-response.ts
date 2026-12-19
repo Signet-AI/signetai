@@ -1,5 +1,6 @@
 import type { JsonValue, ProjectedValue, ReaderInput } from "@signet/core-binding";
 import type { Context, Hono } from "hono";
+import { isolationPrincipal } from "../../auth/principal";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { inOriginalOrder } from "./pointers";
@@ -49,6 +50,16 @@ export function isPublicReadColumn(name: string): boolean {
 	return !internalColumns.has(name);
 }
 
+function callerReader(c: Context): ReaderInput | undefined {
+	const principal = c.get("principal");
+	if (!principal) return undefined;
+	return {
+		principal: isolationPrincipal(principal),
+		requestedReach: principal.boundAgentId ? { kind: "own", agentId: principal.boundAgentId } : { kind: "all" },
+		projects: principal.allowedProjects === null ? null : [...principal.allowedProjects],
+	};
+}
+
 export function registerPublicReadResponse(app: Hono, path: string): void {
 	app.use(path, async (c, next) => {
 		await next();
@@ -62,9 +73,10 @@ export function registerPublicReadResponse(app: Hono, path: string): void {
 			return;
 		const headers = new Headers(response.headers);
 		headers.delete("content-length");
-		const reader = c.get("readResponseReader");
+		const resolved = c.get("readResponseReader");
+		if (!resolved && !response.ok) return;
+		const reader = resolved ?? callerReader(c);
 		if (!reader) {
-			if (!response.ok) return;
 			c.res = new Response(JSON.stringify({ error: "read scope unresolved", reason: "read_scope_unresolved" }), {
 				status: 500,
 				headers,
