@@ -1,0 +1,505 @@
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	isolationCall,
+	open,
+	type ClassificationImportRequest,
+	type ClassificationReadRequest,
+	type ClassificationMutateRequest,
+	type ClassificationReadResponse,
+	type ClassificationTarget,
+	type CoreHandle,
+	type IsolationPrincipal,
+	type ReaderInput,
+} from "@signet/core-binding";
+
+const now = "2026-12-19T12:00:00.000Z";
+const later = "2027-06-01T00:00:00.000Z";
+const root = mkdtempSync(join(tmpdir(), "classification-native-"));
+const handles: CoreHandle[] = [];
+let sequence = 0;
+let request = 0;
+afterEach(() => {
+	for (const handle of handles.splice(0).reverse()) handle.close();
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+type Db = ReturnType<CoreHandle["connection"]>;
+type UserPrincipal = Extract<IsolationPrincipal, { readonly kind: "user" }>;
+type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type Mutation = Without<ClassificationMutateRequest, "requestId" | "now">;
+type Import = Without<ClassificationImportRequest, "requestId" | "now">;
+type ReadBody = ClassificationReadRequest["read"];
+
+const local: IsolationPrincipal = { kind: "local" };
+
+function user(userId: string, session: string, extra: Partial<UserPrincipal> = {}): UserPrincipal {
+	return {
+		kind: "user",
+		userId,
+		credential: { kind: "session", id: session },
+		role: "member",
+		permissions: ["remember", "recall", "modify", "forget", "recover", "documents"],
+		compliance: false,
+		sessionId: session,
+		sourceKeyId: null,
+		boundAgentId: null,
+		allowedProjects: null,
+		...extra,
+	};
+}
+
+const alice = user("alice", "s-alice");
+const bob = user("bob", "s-bob");
+const carol = user("carol", "s-carol", {
+	role: "admin",
+	compliance: true,
+	permissions: ["remember", "recall", "modify", "forget", "recover", "admin", "classify", "audit"],
+});
+
+function workspace(): { readonly handle: CoreHandle; readonly db: Db } {
+	const handle = open(join(root, `case-${sequence++}.db`), {
+		networkFilesystem: false,
+		now,
+		requireWorkspaceLock: true,
+	});
+	handles.push(handle);
+	const db = handle.connection();
+	const exec = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
+	db.exec("DROP TABLE IF EXISTS vec_embeddings; DROP TABLE IF EXISTS vec_embeddings_staging");
+	exec(
+		"UPDATE organization SET claimed_at=?,organization_agent_id='org-agent',legacy_key_deadline=NULL WHERE id=1",
+		now,
+	);
+	for (const [id, role, compliance] of [
+		["alice", "member", 0],
+		["bob", "member", 0],
+		["carol", "admin", 1],
+	] as const)
+		exec(
+			"INSERT INTO users(id,username,display_name,role,compliance,status) VALUES(?,?,?,?,?,'active')",
+			id,
+			id,
+			id,
+			role,
+			compliance,
+		);
+	exec("INSERT INTO groups(id,name) VALUES('hr','HR')");
+	exec("INSERT INTO group_members(group_id,user_id,role) VALUES('hr','alice','member')");
+	for (const [id, owner] of [
+		["agent-a", "alice"],
+		["agent-b", "bob"],
+	] as const)
+		exec(
+			"INSERT OR REPLACE INTO agents(id,name,read_policy,created_at,updated_at,kind,owner_user_id) VALUES(?,?,'isolated',?,?,'personal',?)",
+			id,
+			id,
+			now,
+			now,
+			owner,
+		);
+	exec(
+		"INSERT OR REPLACE INTO agents(id,name,read_policy,created_at,updated_at,kind) VALUES('org-agent','org','isolated',?,?,'organization')",
+		now,
+		now,
+	);
+	for (const [id, owner] of [
+		["s-alice", "alice"],
+		["s-bob", "bob"],
+		["s-carol", "carol"],
+	] as const)
+		exec(
+			"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES(?,?,'browser','h',?)",
+			id,
+			owner,
+			later,
+		);
+	for (const [id, agent, author] of [
+		["m-a", "agent-a", "alice"],
+		["m-a2", "agent-a", "alice"],
+		["m-b", "agent-b", "bob"],
+	] as const)
+		exec(
+			"INSERT INTO memories(id,content,agent_id,visibility,type,created_at,updated_at,author_user_id) VALUES(?,?,?,'global','fact',?,?,?)",
+			id,
+			`content ${id}`,
+			agent,
+			now,
+			now,
+			author,
+		);
+	return { handle, db };
+}
+
+function mutate(handle: CoreHandle, payload: Mutation, requestId = `r-${request++}`) {
+	return isolationCall(handle, "classification.mutate", { ...payload, requestId, now });
+}
+
+function imported(handle: CoreHandle, payload: Import) {
+	return isolationCall(handle, "classification.import", { ...payload, requestId: `r-${request++}`, now });
+}
+
+function read(handle: CoreHandle, principal: IsolationPrincipal, body: ReadBody): ClassificationReadResponse {
+	const reader: ReaderInput = { principal, requestedReach: { kind: "all" }, projects: null };
+	return isolationCall(handle, "classification.read", { reader, read: body });
+}
+
+function code(run: () => unknown): string | undefined {
+	try {
+		run();
+	} catch (error) {
+		return typeof error === "object" && error !== null ? String(Reflect.get(error, "code")) : String(error);
+	}
+	return undefined;
+}
+
+function message(run: () => unknown): string {
+	try {
+		run();
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+	return "";
+}
+
+function create(handle: CoreHandle, name = "HR"): string {
+	const created = mutate(handle, {
+		op: "create",
+		principal: carol,
+		name,
+		color: null,
+		description: null,
+		audience: [{ kind: "group", id: "hr" }],
+		appliers: [],
+	});
+	if (created.op !== "create") throw new Error("unexpected response");
+	return created.result.id;
+}
+
+function enqueue(
+	handle: CoreHandle,
+	principal: IsolationPrincipal,
+	id: string,
+	target: ClassificationTarget,
+	remove = false,
+): string {
+	const queued = mutate(handle, { op: "enqueue", principal, id, target, remove });
+	if (queued.op !== "enqueue") throw new Error("unexpected response");
+	return queued.result.jobId;
+}
+
+function drive(handle: CoreHandle, jobId: string, agentId: string): string {
+	const principal: IsolationPrincipal = { kind: "systemJob", jobId, agentId };
+	for (let turn = 0; turn < 50; turn++) {
+		const result = mutate(handle, { op: "execute", principal, jobId });
+		if (result.op !== "execute") throw new Error("unexpected response");
+		if (result.result.status !== "running" && result.result.status !== "pending") return result.result.status;
+	}
+	throw new Error(
+		`classification did not settle: ${JSON.stringify(mutate(handle, { op: "execute", principal, jobId }))}`,
+	);
+}
+
+function labels(db: Db, table: string, id: string): readonly string[] {
+	return db
+		.prepare(
+			`SELECT cm.classification_id AS label FROM ${table} r JOIN compartment_members cm ON cm.compartment_id=r.compartment_id WHERE r.id=? ORDER BY 1`,
+		)
+		.all(id)
+		.map((row) => String(row.label));
+}
+
+function count(db: Db, sql: string, ...args: string[]): number {
+	return Number(db.prepare(sql).get(...args)?.n);
+}
+
+const memory = (id: string, agentId: string): ClassificationTarget => ({ kind: "memory", id, agentId });
+
+describe("classification transitions", () => {
+	test("an owner applies a label that only its audience can see, and the system job publishes it", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		const jobId = enqueue(handle, alice, id, memory("m-a", "agent-a"));
+		expect(drive(handle, jobId, "agent-a")).toBe("complete");
+		expect(labels(db, "memories", "m-a")).toEqual([id]);
+		expect(labels(db, "memories", "m-a2")).toEqual([]);
+		const list = read(handle, alice, { op: "list", includePrincipals: false });
+		expect(list.op === "list" && list.result.map((row) => row.id)).toEqual([id]);
+		const hidden = read(handle, bob, { op: "list", includePrincipals: false });
+		expect(hidden.op === "list" && hidden.result).toEqual([]);
+		expect(code(() => read(handle, bob, { op: "get", id, includePrincipals: false }))).toBe("not_found");
+		expect(count(db, "SELECT count(*) n FROM audit_events WHERE action='classification.apply'")).toBe(1);
+	});
+
+	test("A: a principal cannot classify another agent's rows and leaves no job behind", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		expect(code(() => enqueue(handle, bob, id, memory("m-a", "agent-a")))).toBe("permission");
+		const bound = user("alice", "s-alice", { boundAgentId: "agent-a" });
+		expect(code(() => enqueue(handle, bound, id, memory("m-b", "agent-b")))).toBe("agent_binding_conflict");
+		expect(count(db, "SELECT count(*) n FROM org_jobs WHERE kind LIKE 'classify%'")).toBe(0);
+	});
+
+	test("C: hidden definitions and unreadable targets look the same to apply, preview and items", () => {
+		const { handle } = workspace();
+		const id = create(handle);
+		expect(code(() => enqueue(handle, alice, "cls_missing", memory("m-a", "agent-a")))).toBe("not_found");
+		expect(code(() => enqueue(handle, bob, id, memory("m-b", "agent-b")))).toBe("not_found");
+		expect(code(() => read(handle, bob, { op: "preview", id, target: memory("m-b", "agent-b") }))).toBe("not_found");
+		expect(code(() => read(handle, bob, { op: "items", id, cursor: null }))).toBe("not_found");
+		const jobId = enqueue(handle, alice, id, memory("m-a", "agent-a"));
+		drive(handle, jobId, "agent-a");
+		const items = read(handle, alice, { op: "items", id, cursor: null });
+		expect(items.op === "items" && items.result.items.map((item) => item.memory?.content)).toEqual(["content m-a"]);
+		expect(code(() => read(handle, alice, { op: "items", id, cursor: "not-json" }))).toBe("invalid_cursor");
+	});
+
+	test("V: a replayed enqueue is reauthorized before its stored receipt", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		const body = { id, target: memory("m-a", "agent-a"), remove: false } as const;
+		const first = mutate(handle, { op: "enqueue", principal: alice, ...body }, "replay-1");
+		expect(mutate(handle, { op: "enqueue", principal: alice, ...body }, "replay-1")).toEqual(first);
+		expect(count(db, "SELECT count(*) n FROM org_jobs")).toBe(1);
+		expect(code(() => mutate(handle, { op: "enqueue", principal: bob, ...body }, "replay-1"))).not.toBe(undefined);
+		db.prepare("UPDATE auth_sessions SET revoked_at=? WHERE id='s-alice'").run(now);
+		expect(code(() => mutate(handle, { op: "enqueue", principal: alice, ...body }, "replay-1"))).toBe("unauthorized");
+		expect(count(db, "SELECT count(*) n FROM org_jobs")).toBe(1);
+	});
+
+	test("V: removing the applier group denies a replayed apply instead of returning the receipt", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		mutate(handle, { op: "appliers", principal: carol, id, principals: [{ kind: "group", id: "hr" }] });
+		const body = { id, target: memory("m-a", "agent-a"), remove: false } as const;
+		mutate(handle, { op: "enqueue", principal: alice, ...body }, "replay-g");
+		db.prepare("DELETE FROM group_members WHERE group_id='hr' AND user_id='alice'").run();
+		expect(code(() => mutate(handle, { op: "enqueue", principal: alice, ...body }, "replay-g"))).toBe("not_found");
+	});
+
+	test("P: system continuation must name the job it continues and a user cannot execute", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		const jobId = enqueue(handle, alice, id, memory("m-a", "agent-a"));
+		expect(
+			code(() =>
+				mutate(handle, {
+					op: "execute",
+					principal: { kind: "systemJob", jobId: "job_forged", agentId: "agent-a" },
+					jobId,
+				}),
+			),
+		).toBe("unauthorized");
+		expect(
+			code(() => mutate(handle, { op: "execute", principal: { kind: "systemJob", jobId, agentId: "agent-b" }, jobId })),
+		).toBe("agent_binding_conflict");
+		expect(code(() => mutate(handle, { op: "execute", principal: alice, jobId }))).toBe("permission");
+		expect(code(() => mutate(handle, { op: "record-error", principal: alice, jobId, error: "x" }))).toBe("permission");
+		expect(
+			code(() =>
+				mutate(handle, {
+					op: "create",
+					principal: alice,
+					name: "X",
+					color: null,
+					description: null,
+					audience: [],
+					appliers: [],
+				}),
+			),
+		).toBe("permission");
+		expect(count(db, "SELECT count(*) n FROM classification_assignments")).toBe(0);
+	});
+
+	test("background: a narrowing job finishes after its author leaves, a widening job fails and keeps the label", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		const narrowing = enqueue(handle, alice, id, memory("m-a", "agent-a"));
+		db.prepare("UPDATE users SET status='deactivated' WHERE id='alice'").run();
+		expect(drive(handle, narrowing, "agent-a")).toBe("complete");
+		expect(labels(db, "memories", "m-a")).toEqual([id]);
+		const widening = enqueue(handle, carol, id, memory("m-a", "agent-a"), true);
+		db.prepare("UPDATE users SET compliance=0 WHERE id='carol'").run();
+		expect(message(() => drive(handle, widening, "agent-a"))).toBe("not_found");
+		const recorded = mutate(handle, {
+			op: "record-error",
+			principal: { kind: "systemJob", jobId: widening, agentId: "agent-a" },
+			jobId: widening,
+			error: "permission",
+		});
+		expect(recorded.op === "record-error" && recorded.result.status).toBe("failed");
+		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(widening)).toEqual({ status: "failed" });
+		expect(labels(db, "memories", "m-a")).toEqual([id]);
+		expect(count(db, "SELECT count(*) n FROM classification_assignments")).toBe(1);
+	});
+
+	test("I: a pending label is in flight for readers outside its audience until it is cancelled", () => {
+		const { handle } = workspace();
+		const id = create(handle);
+		const jobId = enqueue(handle, alice, id, memory("m-a", "agent-a"));
+		const visibility = read(handle, bob, { op: "visibility" });
+		expect(visibility.op === "visibility" && visibility.result.inFlightUserId).toBe("bob");
+		const cancelled = mutate(handle, { op: "cancel", principal: carol, jobId });
+		expect(cancelled.op === "cancel" && cancelled.result.status).toBe("running");
+		expect(drive(handle, jobId, "agent-a")).toBe("cancelled");
+		const after = read(handle, bob, { op: "visibility" });
+		expect(after.op === "visibility" && after.result.inFlightUserId).toBe(undefined);
+	});
+
+	test("cancel requires compliance and never runs for a principal bound to another agent", () => {
+		const { handle } = workspace();
+		const id = create(handle);
+		const jobId = enqueue(handle, alice, id, memory("m-a", "agent-a"));
+		expect(code(() => mutate(handle, { op: "cancel", principal: alice, jobId }))).toBe("permission");
+		const bound = { ...carol, boundAgentId: "agent-b" };
+		expect(code(() => mutate(handle, { op: "cancel", principal: bound, jobId }))).toBe("not_found");
+	});
+
+	test("O: audience changes take effect on the next read", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		const jobId = enqueue(handle, alice, id, memory("m-a", "agent-a"));
+		drive(handle, jobId, "agent-a");
+		const compartment = Number(db.prepare("SELECT compartment_id n FROM memories WHERE id='m-a'").get()?.n);
+		const before = read(handle, alice, { op: "readable" });
+		expect(before.op === "readable" && before.result).toContain(compartment);
+		mutate(handle, { op: "audience", principal: carol, id, principals: [{ kind: "user", id: "bob" }] });
+		const narrowed = read(handle, alice, { op: "readable" });
+		expect(narrowed.op === "readable" && narrowed.result).not.toContain(compartment);
+		const widened = read(handle, bob, { op: "readable" });
+		expect(widened.op === "readable" && widened.result).toContain(compartment);
+	});
+
+	test("E: legacy and empty principals never read visibility or import into a classified agent", () => {
+		const { handle, db } = workspace();
+		db.prepare(
+			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,legacy,agent_id) VALUES('k1','k1','k1','h',?,1,'agent-a')",
+		).run(now);
+		const legacy: IsolationPrincipal = {
+			kind: "legacy",
+			credential: { kind: "api_key", id: "k1" },
+			role: "member",
+			permissions: ["remember"],
+			boundAgentId: "agent-a",
+			allowedProjects: null,
+		};
+		expect(code(() => read(handle, legacy, { op: "visibility" }))).toBe("unauthorized");
+		const id = create(handle);
+		enqueue(handle, carol, id, { kind: "agent", id: "agent-a", agentId: "agent-a" });
+		expect(
+			code(() =>
+				imported(handle, {
+					op: "import-create",
+					principal: legacy,
+					jobId: "imp-job",
+					agentId: "agent-a",
+					schemaId: null,
+					duplicateMode: "skip",
+					files: [],
+					classificationId: null,
+				}),
+			),
+		).toBe("classified_destination");
+		expect(count(db, "SELECT count(*) n FROM source_import_jobs")).toBe(0);
+	});
+
+	test("U: imports and rebuilds name an agent", () => {
+		const { handle } = workspace();
+		expect(
+			code(() =>
+				imported(handle, {
+					op: "import-create",
+					principal: local,
+					jobId: "imp-job",
+					agentId: "",
+					schemaId: null,
+					duplicateMode: "skip",
+					files: [],
+					classificationId: null,
+				}),
+			),
+		).toBe("agent_required");
+	});
+
+	test("import: a bound generation cannot be rebound by another author", () => {
+		const { handle, db } = workspace();
+		const created = imported(handle, {
+			op: "import-create",
+			principal: alice,
+			jobId: "imp-a",
+			agentId: "org-agent",
+			schemaId: null,
+			duplicateMode: "skip",
+			files: [{ id: "f1", name: "a.md" }],
+			classificationId: null,
+		});
+		expect(created.op === "import-create" && created.result.jobId).toBe("imp-a");
+		db.prepare("UPDATE source_import_files SET storage_state='sealed',upload_generation=1 WHERE id='f1'").run();
+		const bind = {
+			agentId: "org-agent",
+			jobId: "imp-a",
+			fileId: "f1",
+			generation: 1,
+			sourceId: "src-1",
+			duplicateSourceId: null,
+		};
+		expect(code(() => imported(handle, { op: "import-bind", principal: bob, ...bind }))).toBe("not_owner");
+		const bound = imported(handle, { op: "import-bind", principal: alice, ...bind });
+		expect(bound.op === "import-bind" && bound.result).toEqual({ sourceId: "src-1", bound: true });
+		expect(code(() => imported(handle, { op: "import-bind", principal: alice, ...bind, generation: 2 }))).toBe(
+			"stale_import_binding",
+		);
+	});
+
+	test("reconcileSupersede detaches a hidden superseder and restores it when the audience covers it again", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		db.prepare("UPDATE memories SET superseded_by='m-a2' WHERE id='m-a'").run();
+		const jobId = enqueue(handle, alice, id, memory("m-a2", "agent-a"));
+		drive(handle, jobId, "agent-a");
+		expect(db.prepare("SELECT superseded_by FROM memories WHERE id='m-a'").get()).toEqual({ superseded_by: null });
+		expect(
+			code(() =>
+				isolationCall(handle, "classification.reconcileSupersede", {
+					requestId: `r-${request++}`,
+					now,
+					principal: bob,
+					memoryId: "m-a",
+					cause: "test",
+				}),
+			),
+		).toBe("permission");
+		const unclassify = enqueue(handle, carol, id, memory("m-a2", "agent-a"), true);
+		drive(handle, unclassify, "agent-a");
+		const result = isolationCall(handle, "classification.reconcileSupersede", {
+			requestId: `r-${request++}`,
+			now,
+			principal: local,
+			memoryId: "m-a",
+			cause: "test",
+		});
+		expect(result.supersederId).toBe("m-a2");
+	});
+
+	test("reverse: rebuild needs compliance and never recreates purged rows", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		drive(handle, enqueue(handle, alice, id, memory("m-a", "agent-a")), "agent-a");
+		expect(code(() => mutate(handle, { op: "rebuild", principal: alice, agentId: "agent-a", cursor: null }))).toBe(
+			"permission",
+		);
+		db.prepare("DELETE FROM memories WHERE id='m-a'").run();
+		let cursor: { readonly table: number; readonly rowid: number; readonly updated: number } | null = null;
+		for (let page = 0; page < 100; page++) {
+			const rebuilt = mutate(handle, { op: "rebuild", principal: carol, agentId: "agent-a", cursor });
+			if (rebuilt.op !== "rebuild") throw new Error("unexpected response");
+			cursor = rebuilt.result.cursor ?? null;
+			if (cursor === null) break;
+		}
+		expect(count(db, "SELECT count(*) n FROM memories WHERE id='m-a'")).toBe(0);
+		const recovered = mutate(handle, { op: "recover", principal: carol, cursor: null });
+		expect(recovered.op === "recover" && recovered.result.jobs).toEqual(["job_supersede_audience_repair"]);
+	});
+});
