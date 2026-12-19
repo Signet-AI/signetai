@@ -224,7 +224,11 @@ fn require_reach(tx: &mut Tx<'_>, authority: &Authority, reach: &RequestedReach)
     let Some(agent_id) = reach_agent(reach) else {
         return match authority.kind() {
             AuthorityKind::SystemJob => Err(denied(IsolationErrorCode::Permission)),
-            _ if authority.organization_mode() && authority.bound_agent_id().is_some() => {
+            _ if authority.organization_mode()
+                && authority
+                    .bound_agent_id()
+                    .is_some_and(|bound| Some(bound) != authority.organization_agent_id()) =>
+            {
                 Err(denied(IsolationErrorCode::AgentBindingConflict))
             }
             _ => Ok(()),

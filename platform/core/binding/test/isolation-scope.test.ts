@@ -271,6 +271,13 @@ describe("A: agent-only", () => {
 			code(() => coreCall(db, "isolation.admit_write", { principal: bound, input: { agentId: "agent-b" }, now })),
 		).toBe("agent_binding_conflict");
 	});
+	test("a principal bound to the organization agent reads its all-agents view", () => {
+		const { db } = workspace({ claimed: true });
+		const all = { requestedReach: { kind: "all" }, projects: null } as const;
+		const bound = resolve(db, { principal: user("u1", "s1", { boundAgentId: "org-agent" }), ...all });
+		expect(bound.reach).toEqual({ kind: "all" });
+		expect(bound).toEqual(resolve(db, { principal: user("u1", "s1"), ...all }));
+	});
 	test("a legacy key bound to A cannot write B in local or organization mode", () => {
 		for (const claimed of [false, true]) {
 			const { handle } = workspace({ claimed });
