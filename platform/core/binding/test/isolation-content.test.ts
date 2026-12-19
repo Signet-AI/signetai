@@ -183,13 +183,13 @@ function matches<K extends ContentReadResponse["op"]>(response: ContentReadRespo
 	return response.op === op;
 }
 
-function result<K extends ContentReadResponse["op"]>(response: ContentReadResponse, op: K): ReadResult<K>["result"] {
+function answer<K extends ContentReadResponse["op"]>(response: ContentReadResponse, op: K): ReadResult<K> {
 	if (!matches(response, op)) throw new Error(`expected ${op}, got ${response.op}`);
-	return response.result;
+	return response;
 }
 
 function memoryIds(handle: CoreHandle, reader: ReaderInput): string[] {
-	const list = result(
+	const list = answer(
 		read(handle, reader, {
 			op: "memory_list",
 			limit: 50,
@@ -200,7 +200,7 @@ function memoryIds(handle: CoreHandle, reader: ReaderInput): string[] {
 			classification: null,
 		}),
 		"memory_list",
-	);
+	).result;
 	return list.memories.map((m) => m.id).sort();
 }
 
@@ -422,7 +422,7 @@ describe("matrix A: agent-only", () => {
 				}),
 			),
 		).toBe("agent_binding_conflict");
-		const pointers = result(
+		const pointers = answer(
 			read(handle, own(bound), {
 				op: "readable_pointers",
 				references: [
@@ -431,9 +431,9 @@ describe("matrix A: agent-only", () => {
 				],
 			}),
 			"readable_pointers",
-		);
+		).result;
 		expect(pointers).toEqual(["memory:m-a1"]);
-		const attribution = result(
+		const attribution = answer(
 			read(handle, own(bound), {
 				op: "result_attribution",
 				authors: [],
@@ -442,10 +442,10 @@ describe("matrix A: agent-only", () => {
 				artifactPaths: [],
 			}),
 			"result_attribution",
-		);
+		).result;
 		expect(attribution.memories).toEqual([]);
 		expect(attribution.agents).toEqual([]);
-		const exported = result(
+		const exported = answer(
 			read(handle, own(bound), {
 				op: "export",
 				table: "memories",
@@ -455,10 +455,10 @@ describe("matrix A: agent-only", () => {
 				expectedScopeFingerprint: null,
 			}),
 			"export",
-		);
+		).result;
 		expect(exported.rows.map((row) => ("id" in row ? row.id : null))).not.toContain("m-b1");
 		const rowid = handle.connection().prepare("SELECT rowid AS r FROM memories WHERE id='m-b1'").get()?.r;
-		const bytes = result(
+		const bytes = answer(
 			read(handle, own(bound), {
 				op: "export_content",
 				table: "memories",
@@ -471,7 +471,7 @@ describe("matrix A: agent-only", () => {
 				expectedScopeFingerprint: exported.scopeFingerprint,
 			}),
 			"export_content",
-		);
+		).result;
 		expect(bytes.contentHex).toBeNull();
 	});
 
@@ -488,23 +488,26 @@ describe("matrix C and I: classified rows and in-flight intersection", () => {
 		const u1 = own(user("u1", "s1"));
 		expect(memoryIds(handle, u1)).toEqual(["m-a1", "m-a3"]);
 		expect(memoryIds(handle, own(local))).toEqual(["m-a1", "m-a2", "m-a3"]);
-		const embeddings = result(
+		const embeddings = answer(
 			read(handle, u1, { op: "embeddings", vectors: false, limit: 50, offset: 0 }),
 			"embeddings",
-		);
+		).result;
 		expect(embeddings.rows.map((row) => row.id).sort()).toEqual(["m-a1", "m-a3"]);
 		expect(embeddings.total).toBe(2);
-		const projection = result(read(handle, u1, { op: "projection_rows", query: { limit: 50 } }), "projection_rows");
+		const projection = answer(
+			read(handle, u1, { op: "projection_rows", query: { limit: 50 } }),
+			"projection_rows",
+		).result;
 		expect(projection.rows.map((row) => row.id).sort()).toEqual(["m-a1", "m-a3"]);
-		const pointers = result(
+		const pointers = answer(
 			read(handle, u1, { op: "readable_pointers", references: [{ kind: "memory", id: "m-a2" }] }),
 			"readable_pointers",
-		);
+		).result;
 		expect(pointers).toEqual([]);
-		const similar = result(
+		const similar = answer(
 			read(handle, u1, { op: "similar", vector: [4, 1, 0], excludeId: "none", limit: 10, type: null }),
 			"similar",
-		);
+		).result;
 		expect(similar.results.map((hit) => hit.id)).not.toContain("m-a2");
 	});
 
@@ -527,7 +530,7 @@ describe("matrix V: stale authority on paged reads", () => {
 	test("an export page with a fingerprint from before a group removal is AUTHORITY_CHANGED and an unrelated change keeps paging", () => {
 		const { handle, db } = workspace({ claimed: true });
 		const u1 = own(user("u1", "s1"));
-		const first = result(
+		const first = answer(
 			read(handle, u1, {
 				op: "export",
 				table: "memories",
@@ -537,10 +540,10 @@ describe("matrix V: stale authority on paged reads", () => {
 				expectedScopeFingerprint: null,
 			}),
 			"export",
-		);
+		).result;
 		expect(first.rows).toHaveLength(1);
 		run(db, "DELETE FROM group_members WHERE group_id='g2' AND user_id='u2'");
-		const same = result(
+		const same = answer(
 			read(handle, u1, {
 				op: "export",
 				table: "memories",
@@ -550,7 +553,7 @@ describe("matrix V: stale authority on paged reads", () => {
 				expectedScopeFingerprint: first.scopeFingerprint,
 			}),
 			"export",
-		);
+		).result;
 		expect(same.scopeFingerprint).toBe(first.scopeFingerprint);
 		run(db, "DELETE FROM group_members WHERE group_id='g1' AND user_id='u1'");
 		expect(
@@ -585,12 +588,12 @@ describe("matrix V: stale authority on paged reads", () => {
 	test("a projection page read after a label is added to one row omits that row", () => {
 		const { handle, db } = workspace({ claimed: true });
 		const u1 = own(user("u1", "s1"));
-		const before = result(read(handle, u1, { op: "projection_rows", query: { limit: 50 } }), "projection_rows");
+		const before = answer(read(handle, u1, { op: "projection_rows", query: { limit: 50 } }), "projection_rows").result;
 		expect(before.rows.map((row) => row.id)).toContain("m-a1");
 		const l2 = compartment(db, "cls_l2");
 		run(db, "UPDATE memories SET compartment_id=? WHERE id='m-a1'", l2);
 		run(db, "UPDATE embeddings SET compartment_id=? WHERE source_id='m-a1'", l2);
-		const after = result(read(handle, u1, { op: "projection_rows", query: { limit: 50 } }), "projection_rows");
+		const after = answer(read(handle, u1, { op: "projection_rows", query: { limit: 50 } }), "projection_rows").result;
 		expect(after.rows.map((row) => row.id)).not.toContain("m-a1");
 		expect(after.total).toBe(before.total - 1);
 	});
@@ -624,7 +627,7 @@ describe("session-owner closure", () => {
 			now,
 		);
 		const reader = own(local);
-		const transcripts = result(
+		const transcripts = answer(
 			read(handle, reader, {
 				op: "transcripts",
 				mode: "list",
@@ -634,13 +637,13 @@ describe("session-owner closure", () => {
 				limit: 50,
 			}),
 			"transcripts",
-		);
+		).result;
 		if (transcripts.mode !== "list") throw new Error("list expected");
 		expect(transcripts.transcripts.map((t) => `${t.sessionKey}:${t.agentId}`).sort()).toEqual([
 			"s-own:agent-a",
 			"s-shared:agent-a",
 		]);
-		const pointers = result(
+		const pointers = answer(
 			read(handle, reader, {
 				op: "readable_pointers",
 				references: [
@@ -649,7 +652,7 @@ describe("session-owner closure", () => {
 				],
 			}),
 			"readable_pointers",
-		);
+		).result;
 		expect(pointers).toEqual(["session:s-own"]);
 	});
 });
@@ -669,18 +672,18 @@ describe("import reads", () => {
 			now,
 			now,
 		);
-		const missing = result(
+		const missing = answer(
 			read(handle, own(user("u1", "s1")), { op: "import_file", jobId: "job-b", fileId: "file-b", cursor: null }),
 			"import_file",
-		);
+		).result;
 		expect(missing.kind).toBe("missing");
-		const mine = result(
+		const mine = answer(
 			read(handle, own(local, "agent-b"), { op: "import_file", jobId: "job-b", fileId: "file-b", cursor: null }),
 			"import_file",
-		);
+		).result;
 		expect(mine.kind).toBe("file");
 		expect(
-			result(read(handle, own(local), { op: "sources.import.list", agentId: "agent-a" }), "sources.import.list"),
+			answer(read(handle, own(local), { op: "sources.import.list", agentId: "agent-a" }), "sources.import.list").result,
 		).toEqual([]);
 	});
 });
