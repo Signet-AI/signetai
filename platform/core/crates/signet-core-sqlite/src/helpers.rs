@@ -484,8 +484,12 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         "read_scope.scope_predicate" => {
             let reader = decode(p, "reader")?;
             let (alias, kind, cols) = (text(p, "alias")?, scope_kind(p)?, scope_columns(p)?);
+            let widen = r::ScopeWidening {
+                child: boolean(p, "child", false)?,
+                unprojected: boolean(p, "unprojected", false)?,
+            };
             let predicate = signet_core::executor::on_connection(db(conn)?, false, |tx| {
-                r::scope_predicate(tx, &reader, alias, kind, &cols)
+                r::scope_predicate(tx, &reader, alias, kind, &cols, widen)
             })?;
             value(serde_json::json!({
                 "sql": predicate.sql,

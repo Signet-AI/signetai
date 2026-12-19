@@ -1,9 +1,9 @@
 import { stat } from "node:fs/promises";
 import { coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
 import { cachedAuthorityQuery } from "../../auth/authority-cache";
-import { ownerAdmittedScan } from "./native";
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
-import { requireReadScope, resolveWorkspaceLayout, vectorSearchWithMetadata } from "@signet/core";
+import { expandScopeSlots } from "./statement-scope";
+import { resolveWorkspaceLayout } from "@signet/core";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
 import { type AgentRemovalInput, type AgentRemovalResult, removeAgentInTx } from "../../agents/identity/removal";
 import type { WriteAuthor } from "../../auth/audit-owner";
@@ -99,8 +99,9 @@ function inlineParameter(
 }
 
 function inlineStatement(db: ReadDb | WriteDb, statement: DbOwnerStatement, writeTransaction = false): unknown {
-	const params = (statement.params ?? []).map((value) => inlineParameter(value, db, writeTransaction));
-	const prepared = db.prepare(statement.sql);
+	const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
+	const params = scoped.params.map((value) => inlineParameter(value, db, writeTransaction));
+	const prepared = db.prepare(scoped.sql);
 	if (statement.result === "all") return prepared.all(...params);
 	if (statement.result === "get") return prepared.get(...params);
 	return prepared.run(...params);
@@ -141,7 +142,7 @@ function unreachableInlineRequest(request: never): never {
 
 let inlineIsolationCommand: ((command: IsolationCommand) => unknown) | null = null;
 
-export function registerInlineIsolationCommand(execute: (command: IsolationCommand) => unknown): void {
+export function registerInlineIsolationCommand(execute: ((command: IsolationCommand) => unknown) | null): void {
 	inlineIsolationCommand = execute;
 }
 
@@ -150,7 +151,13 @@ async function executeInlineOwnerRequest(
 	request: DbOwnerRequest,
 	deadlineAt: number,
 ): Promise<unknown> {
-	if (request.kind === "classification" || request.kind === "content_read") {
+	if (
+		"command" in request &&
+		(request.kind === "classification" ||
+			request.kind === "content_read" ||
+			request.kind === "vector_search" ||
+			request.kind === "recall")
+	) {
 		if (!inlineIsolationCommand || coreOperationMutates(request.command.op))
 			throw new Error(`Unsupported inline owner request: ${request.kind}`);
 		return inlineIsolationCommand(request.command);
@@ -351,19 +358,6 @@ async function executeInlineOwnerRequest(
 		});
 	if (request.kind === "agent_remove")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => removeAgentInTx(db as never, request.input));
-	if (request.kind === "vector_search") {
-		return invokeAccessor(accessor, "withReadDb", (db) =>
-			vectorSearchWithMetadata(
-				db,
-				new Float32Array(request.payload.queryEmbedding),
-				{
-					...request.payload.options,
-					readScope: requireReadScope(request.payload.options.readScope),
-				},
-				ownerAdmittedScan(),
-			),
-		);
-	}
 	switch (request.kind) {
 		case "session_start_candidates":
 		case "transcript_capture_transition":

@@ -1168,5 +1168,15 @@
 		"path": "platform/daemon/src/db/owner/test-support/joined-accessor.ts",
 		"reason": "Merged into platform/daemon/test-support/joined-accessor.ts outside the production import graph.",
 		"retiredIn": "2026-12-10"
+	},
+	{
+		"path": "platform/daemon/src/recall/search/shard-catalogue.ts",
+		"reason": "Recall shard lists come from the native content.read shards variant per read; the per-request sqlite_master cache is gone.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/recall/search/memory-access-scope.ts",
+		"reason": "Recall read predicates are native statement scope slots (db/owner/statement-scope.ts); the TS agent scope clause builder had no production caller.",
+		"retiredIn": "2026-12-19"
 	}
 ]

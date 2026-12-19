@@ -235,6 +235,12 @@ pub struct ScopeColumns<'a> {
     pub in_flight_jobs: Option<&'a str>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScopeWidening {
+    pub child: bool,
+    pub unprojected: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeKind {
     Memory,
@@ -478,7 +484,14 @@ pub fn scope_predicate(
     alias: &str,
     kind: ScopeKind,
     cols: &ScopeColumns<'_>,
+    widen: ScopeWidening,
 ) -> Result<ScopePredicate> {
-    let scope = resolve_reader_in_tx(tx, reader)?;
+    let mut scope = resolve_reader_in_tx(tx, reader)?;
+    if widen.child {
+        scope = scope.with_reach(RequestedReach::All);
+    }
+    if widen.unprojected {
+        scope = scope.without_projects();
+    }
     scope_kind_sql(alias, &scope, kind, cols)
 }

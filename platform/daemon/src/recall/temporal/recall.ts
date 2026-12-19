@@ -6,6 +6,7 @@ import {
 } from "@signet/core";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { tableExists } from "../../db/owner/helpers";
+import { expandScopeSlots } from "../../db/owner/statement-scope";
 import {
 	buildMemorySearchFilterClause,
 	activeMemoryStateSql,
@@ -510,18 +511,19 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 
 		if (temporalFacetAllowed(intent.facets, "captured") && tableExists(db, "memories")) {
 			const memoryFilter = temporalMemoryFilter(params);
-			const memoryRows = db
-				.prepare(
-					`SELECT m.id, m.content, m.source_id, m.type, m.tags, m.pinned, m.importance, m.who, m.project,
-						        m.created_at, m.visibility, m.scope
-					 FROM memories m
-					 WHERE 1 = 1${activeMemoryStateSql("m")}
-					   AND m.created_at >= ?
-					   AND m.created_at < ?${memoryFilter.sql}
-					 ORDER BY m.created_at DESC
-					 LIMIT ?`,
-				)
-				.all(intent.start, intent.end, ...memoryFilter.args, params.limit * 4) as Array<{
+			const memoryRead = expandScopeSlots(
+				db,
+				`SELECT m.id, m.content, m.source_id, m.type, m.tags, m.pinned, m.importance, m.who, m.project,
+					        m.created_at, m.visibility, m.scope
+				 FROM memories m
+				 WHERE 1 = 1${activeMemoryStateSql("m")}
+				   AND m.created_at >= ?
+				   AND m.created_at < ?${memoryFilter.sql}
+				 ORDER BY m.created_at DESC
+				 LIMIT ?`,
+				[intent.start, intent.end, ...memoryFilter.args, params.limit * 4],
+			);
+			const memoryRows = db.prepare(memoryRead.sql).all(...memoryRead.params) as Array<{
 				id: string;
 				content: string;
 				source_id: string | null;
@@ -672,23 +674,22 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 			const nonMemoryEligibility = includeNonMemoryEdges
 				? ` OR (te.subject_type != 'memory'${nonMemoryOwner.sql})`
 				: "";
-			const edgeRows = db
-				.prepare(
-					`SELECT te.id, te.subject_type, te.subject_id, te.facet, te.start_at, te.end_at, te.confidence,
-					        m.content AS memory_content, m.source_id, m.type AS memory_type, m.tags, m.pinned,
-						        m.importance, m.who, m.project, m.created_at, m.visibility, m.scope
-					 FROM temporal_edges te
-					 LEFT JOIN memories m
-					   ON te.subject_type = 'memory'
-					  AND m.id = te.subject_id
-					  ${activeMemoryStateSql("m")}
-					 WHERE te.facet IN (${intent.facets.map(() => "?").join(", ")})${edgeScope.sql}
-					   AND ${overlapClause("te.start_at", "te.end_at")}
-					   AND ((te.subject_type = 'memory' AND m.id IS NOT NULL${memoryFilter.sql})${nonMemoryEligibility})
-					 ORDER BY te.start_at DESC
-					 LIMIT ?`,
-				)
-				.all(
+			const edgeRead = expandScopeSlots(
+				db,
+				`SELECT te.id, te.subject_type, te.subject_id, te.facet, te.start_at, te.end_at, te.confidence,
+				        m.content AS memory_content, m.source_id, m.type AS memory_type, m.tags, m.pinned,
+					        m.importance, m.who, m.project, m.created_at, m.visibility, m.scope
+				 FROM temporal_edges te
+				 LEFT JOIN memories m
+				   ON te.subject_type = 'memory'
+				  AND m.id = te.subject_id
+				  ${activeMemoryStateSql("m")}
+				 WHERE te.facet IN (${intent.facets.map(() => "?").join(", ")})${edgeScope.sql}
+				   AND ${overlapClause("te.start_at", "te.end_at")}
+				   AND ((te.subject_type = 'memory' AND m.id IS NOT NULL${memoryFilter.sql})${nonMemoryEligibility})
+				 ORDER BY te.start_at DESC
+				 LIMIT ?`,
+				[
 					...intent.facets,
 					...edgeScope.args,
 					intent.end,
@@ -696,7 +697,9 @@ function collectTemporalRows(intent: ParsedTemporalIntent, params: TemporalRecal
 					...memoryFilter.args,
 					...(includeNonMemoryEdges ? nonMemoryOwner.args : []),
 					params.limit * 4,
-				) as Array<{
+				],
+			);
+			const edgeRows = db.prepare(edgeRead.sql).all(...edgeRead.params) as Array<{
 				id: string;
 				subject_type: string;
 				subject_id: string;

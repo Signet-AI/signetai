@@ -6,6 +6,7 @@ import {
 } from "@signet/core-binding";
 import { indexProjectMode } from "../../embeddings/vectors/projection";
 import { registerInlineIsolationCommand } from "./runtime";
+import { expandScopeSlots, hasScopeSlots } from "./statement-scope";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
@@ -21,7 +22,6 @@ import {
 	type CoreHandle,
 	maintenanceCall,
 } from "@signet/core-binding";
-import { ownerAdmittedScan } from "./native";
 
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { dirname, resolve } from "node:path";
@@ -33,7 +33,6 @@ import {
 	requireReadScope,
 	readScopeSql,
 	resolveWorkspaceLayout,
-	vectorSearchWithMetadata,
 	withFtsAdmissionWrites,
 	FTS_BASES,
 	hasPendingFtsAdmissionRepair,
@@ -51,7 +50,6 @@ import type {
 	DbOwnerParameter,
 	DbOwnerRecallPayload,
 	DbOwnerStatement,
-	DbOwnerVectorSearchPayload,
 } from "./protocol";
 import {
 	DB_OWNER_MAX_DEADLINE_MS,
@@ -422,8 +420,9 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 		writeTransaction = false,
 	): unknown {
-		const params = (statement.params ?? []).map((value) => bindParameter(value, writeTransaction));
-		const prepared = db.prepare(statement.sql);
+		const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
+		const params = scoped.params.map((value) => bindParameter(value, writeTransaction));
+		const prepared = db.prepare(scoped.sql);
 		if (statement.result === "all" && statement.readonly !== false)
 			return enforceResultLimit(statement, prepared.all(...params));
 		if (statement.result === "get" && statement.readonly !== false)
@@ -459,14 +458,21 @@ export function runDbOwnerWorker(): void {
 				configureEvidencePurgeConnection(readonlyDb);
 				if (reuse) readDb = readonlyDb;
 			}
-			const params = (statement.params ?? []).map((value) => bindParameter(value));
-			const prepared = readonlyDb.prepare(statement.sql);
+			const scopedRead = hasScopeSlots(statement.sql);
+			if (scopedRead) readonlyDb.exec("BEGIN");
 			try {
-				return statement.result === "all"
-					? enforceResultLimit(statement, prepared.all(...params))
-					: enforceResultLimit(statement, prepared.get(...params));
+				const scoped = expandScopeSlots(readonlyDb, statement.sql, statement.params ?? []);
+				const params = scoped.params.map((value) => bindParameter(value));
+				const prepared = readonlyDb.prepare(scoped.sql);
+				try {
+					return statement.result === "all"
+						? enforceResultLimit(statement, prepared.all(...params))
+						: enforceResultLimit(statement, prepared.get(...params));
+				} finally {
+					prepared.finalize?.();
+				}
 			} finally {
-				prepared.finalize?.();
+				if (scopedRead) readonlyDb.exec("COMMIT");
 			}
 		} finally {
 			if (readonlyDb !== readDb) readonlyDb.close(true);
@@ -540,8 +546,9 @@ export function runDbOwnerWorker(): void {
 	}
 
 	function executeStatementWithoutTransaction(statement: DbOwnerStatement): SqliteRunResult {
-		const params = (statement.params ?? []).map((value) => bindParameter(value, true));
-		return db.prepare(statement.sql).run(...params);
+		const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
+		const params = scoped.params.map((value) => bindParameter(value, true));
+		return db.prepare(scoped.sql).run(...params);
 	}
 
 	async function executeSessionTranscriptWrite(
@@ -1251,28 +1258,6 @@ export function runDbOwnerWorker(): void {
 		);
 	}
 
-	async function executeVectorSearch(payload: DbOwnerVectorSearchPayload): Promise<unknown> {
-		if (!recallAccessorReady) {
-			const { initDbAccessorAsync } = await import("./accessor");
-			await initDbAccessorAsync(ownerDbPath, { connection: coreConnection });
-			recallAccessorReady = true;
-		}
-		const { getDbAccessor } = await import("./accessor");
-		return await getDbAccessor().withReadDbAsync(
-			(db) =>
-				vectorSearchWithMetadata(
-					db,
-					new Float32Array(payload.queryEmbedding),
-					{
-						...payload.options,
-						readScope: requireReadScope(payload.options.readScope),
-					},
-					ownerAdmittedScan(),
-				),
-			{ siteToken: "db:recall.vector.search.read", operation: "recall.vector-search" },
-		);
-	}
-
 	async function executeInitialization(agentsDir: string | undefined, context?: JobExecutionContext): Promise<unknown> {
 		const startedMarker = process.env.SIGNET_DB_OWNER_TEST_INIT_STARTED;
 		const releaseMarker = process.env.SIGNET_DB_OWNER_TEST_INIT_RELEASE;
@@ -1881,7 +1866,6 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "source_evidence_eligibility") return executeSourceEvidenceEligibility(job.request);
 		if (job.request.kind === "dreaming_evidence_coverage") return await executeDreamingEvidenceCoverage(job.request);
-		if (job.request.kind === "vector_search") return await executeVectorSearch(job.request.payload);
 		if (
 			job.request.kind === "source_graph_index" ||
 			job.request.kind === "source_graph_file_purge" ||

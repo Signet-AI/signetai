@@ -9,6 +9,7 @@ import type { ReadScope } from "../scope/read-scope";
 import { parseTemporalRecallIntent, resolveTemporalRecall as scopedResolveTemporalRecall } from "./recall";
 import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
 import type { TemporalRecallParams } from "./recall";
+import { localReaderScope } from "../../../test-support/reader-scope";
 
 type ScopedResolveTemporalRecallRest =
 	Parameters<typeof scopedResolveTemporalRecall> extends [unknown, ...infer Rest] ? Rest : never;
@@ -253,8 +254,8 @@ describe("temporal recall", () => {
 
 		function observe(scope: ReadScope): readonly string[] {
 			return (
-				resolveTemporalRecall({ query: "", time, limit: 50, agentId: "alice", readScope: scope }).response?.results ??
-				[]
+				resolveTemporalRecall({ query: "", time, limit: 50, agentId: "alice", readScope: localReaderScope(scope) })
+					.response?.results ?? []
 			).map((row) => `${row.subject_type}:${row.subject_id}:${row.temporal_facet}`);
 		}
 

@@ -68,7 +68,7 @@ import { logger } from "../../runtime/logging/logger";
 import { evidenceScopeSql } from "../../recall/scope/tables";
 import * as memoryCandidates from "../../memory/candidates";
 import { type ScoredMemory, buildActiveConstraintsSection } from "../../memory/candidates";
-import { effectiveScore, inferType, isDuplicate } from "../../memory/classification";
+import { effectiveScore, inferType } from "../../memory/classification";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
 
 import {
@@ -505,7 +505,7 @@ export interface RecallRequest {
 }
 
 export { resetSessionStartDedupe };
-export { effectiveScore, inferType, isDuplicate };
+export { effectiveScore, inferType };
 
 export { applyTokenBudget, selectWithBudget, selectWithTokenBudget } from "../../recall/context/budget";
 

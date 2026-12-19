@@ -1,6 +1,6 @@
 import { prepareVectorFixtureFile } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { afterAll, beforeAll, afterEach, describe, expect, test } from "bun:test";
-import { migrate } from "@signet/core-binding";
+import { isolationCommand, migrate, open } from "@signet/core-binding";
 import { bindVectorAdmissionWriters, syncEmbeddingCompartment } from "@signet/core";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,10 +8,12 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorLite } from "./accessor";
 import { createDbOwnerClient } from "./client";
 import { vectorSearchThroughDbOwner, hybridRecallThroughDbOwner } from "./recall";
-import { getDbRecallOwner, registerDbOwnerClient } from "./runtime";
+import { getDbRecallOwner, registerDbOwnerClient, registerInlineIsolationCommand } from "./runtime";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall, type RecallResponse } from "../../recall/search/memory-search";
 import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
+import { scopeReader } from "../../recall/scope/read-scope";
+import { localReaderScope } from "../../../test-support/reader-scope";
 import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
 
 const ownerVectorFixture = new Float32Array(768);
@@ -386,10 +388,13 @@ describe("DB owner recall lane", () => {
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
 		await client.initialize(directory ?? undefined);
 		try {
-			const result = await vectorSearchThroughDbOwner(client, Array.from(ownerVectorFixture), {
+			const result = await vectorSearchThroughDbOwner(client, {
+				reader: scopeReader(localTestReadScope("agent-a")),
+				queryEmbedding: Array.from(ownerVectorFixture),
+				filters: {},
+				currentOnly: true,
 				limit: 1,
 				maxScanRows: 10,
-				readScope: localTestReadScope("agent-a"),
 			});
 			expect(result.results).toEqual([{ id: "owner-vector-fact", score: 1 }]);
 			expect(["complete", "recent-window"]).toContain(result.completeness);
@@ -439,11 +444,25 @@ describe("DB owner recall lane", () => {
 					process.env.SIGNET_DB_OWNER_WORKER = "1";
 					try {
 						const owner = await getDbRecallOwner(databasePath);
-						return await vectorSearchThroughDbOwner(owner, Array.from(ownerVectorFixture), {
-							limit: 5,
-							maxScanRows: 10,
-							readScope,
+						const handle = open(databasePath, {
+							networkFilesystem: false,
+							readonly: true,
+							now: new Date().toISOString(),
 						});
+						registerInlineIsolationCommand((command) => isolationCommand(handle, command));
+						try {
+							return await vectorSearchThroughDbOwner(owner, {
+								reader: scopeReader(localReaderScope(readScope)),
+								queryEmbedding: Array.from(ownerVectorFixture),
+								filters: {},
+								currentOnly: true,
+								limit: 5,
+								maxScanRows: 10,
+							});
+						} finally {
+							registerInlineIsolationCommand(null);
+							handle.close();
+						}
 					} finally {
 						if (previousOwnerWorker === undefined) delete process.env.SIGNET_DB_OWNER_WORKER;
 						else process.env.SIGNET_DB_OWNER_WORKER = previousOwnerWorker;
@@ -453,10 +472,13 @@ describe("DB owner recall lane", () => {
 				const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
 				await client.initialize(directory ?? undefined);
 				try {
-					return await vectorSearchThroughDbOwner(client, Array.from(ownerVectorFixture), {
+					return await vectorSearchThroughDbOwner(client, {
+						reader: scopeReader(localReaderScope(readScope)),
+						queryEmbedding: Array.from(ownerVectorFixture),
+						filters: {},
+						currentOnly: true,
 						limit: 5,
 						maxScanRows: 10,
-						readScope,
 					});
 				} finally {
 					await client.close();
@@ -499,11 +521,18 @@ describe("DB owner recall lane", () => {
 		process.env.SIGNET_DB_OWNER_WORKER = "1";
 		try {
 			const owner = await getDbRecallOwner(databasePath);
-			const result = await vectorSearchThroughDbOwner(owner, Array.from(ownerVectorFixture), {
+			const handle = open(databasePath, { networkFilesystem: false, readonly: true, now: new Date().toISOString() });
+			registerInlineIsolationCommand((command) => isolationCommand(handle, command));
+			const result = await vectorSearchThroughDbOwner(owner, {
+				reader: scopeReader(localTestReadScope("agent-a")),
+				queryEmbedding: Array.from(ownerVectorFixture),
+				filters: {},
+				currentOnly: true,
 				limit: 1,
 				maxScanRows: 10,
-				readScope: localTestReadScope("agent-a"),
 			});
+			registerInlineIsolationCommand(null);
+			handle.close();
 			expect(result.results).toEqual([{ id: "nested-owner-vector-fact", score: 1 }]);
 		} finally {
 			if (previousOwnerWorker === undefined) delete process.env.SIGNET_DB_OWNER_WORKER;

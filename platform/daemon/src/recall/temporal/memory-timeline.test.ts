@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { runMigrations } from "@signet/core-binding";
 import type { ReadDb } from "../../db/owner/accessor";
-import { buildAgentScopeClause } from "../search/memory-access-scope";
+import { localAllReadScope, readScopeSql } from "../scope/read-scope";
 import { buildMemoryTimeline } from "./memory-timeline";
 
-const defaultScope = buildAgentScopeClause("default", "shared", null);
+const defaultScope = readScopeSql("m", localAllReadScope({ kind: "shared", agentId: "default" }));
 
 function makeDb(): Database {
 	const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });

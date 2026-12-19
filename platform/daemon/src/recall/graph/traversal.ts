@@ -2,7 +2,6 @@ import { selectShardTables, ftsShardTables, usesAdmissionShards } from "@signet/
 import { yieldEvery } from "../../runtime/concurrency/async-yield";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerReadAll } from "../../db/owner/sql";
-import { cachedRecallShardNames } from "../search/shard-catalogue";
 import { type ReadScope, readScopeSql, scopeReader } from "../scope/read-scope";
 import { ownerContentRead } from "../scope/content-read";
 export interface TraversalReadDb {
@@ -578,17 +577,15 @@ export async function resolveFocalEntitiesViaOwner(
 							signals.deadlineAt,
 						)
 					).map((row) => row.name)
-				: await cachedRecallShardNames(async () =>
-						(
-							await readAll<{ readonly name: string }>(
-								"SELECT name FROM sqlite_master WHERE type='table'",
-								[],
-								"session-start.graph-focal.table-check",
-								5,
-								signals.deadlineAt,
-							)
-						).map((row) => row.name),
-					);
+				: (
+						await readAll<{ readonly name: string }>(
+							"SELECT name FROM sqlite_master WHERE type='table'",
+							[],
+							"session-start.graph-focal.table-check",
+							5,
+							signals.deadlineAt,
+						)
+					).map((row) => row.name);
 		const tableNames = new Set(names);
 		if (
 			["entities", "entity_aspects", "entity_attributes", "entity_dependencies"].some((name) => !tableNames.has(name))

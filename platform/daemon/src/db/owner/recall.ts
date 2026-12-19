@@ -1,7 +1,7 @@
 import type { DbOwnerClient } from "./client";
 import type { DbOwnerParameter } from "./protocol";
 import { DB_OWNER_MAX_WORK_UNITS } from "./protocol";
-import { type VectorSearchOptions, type VectorSearchResponse, requireReadScope } from "@signet/core";
+import type { SearchCompleteness, SearchDegradation, SearchVectorRequest } from "@signet/core-binding";
 import type { RecallParams, RecallResponse } from "../../recall/search/memory-search";
 import type { ResolvedMemoryConfig } from "../../config/memory-config";
 import { effectiveRecallLimit, recordRecallPerformed } from "../../telemetry/search/recall";
@@ -45,21 +45,19 @@ export async function hybridRecallThroughDbOwner(
 	recordRecallPerformed(response, params.telemetrySurface ?? "other", effectiveRecallLimit(params.limit));
 	return response;
 }
+export interface RecallVectorResponse {
+	readonly results: ReadonlyArray<{ readonly id: string; readonly score: number }>;
+	readonly completeness: SearchCompleteness;
+	readonly searchedWindow?: number;
+	readonly degraded?: readonly SearchDegradation[];
+}
 export async function vectorSearchThroughDbOwner(
 	client: DbOwnerClient,
-	queryEmbedding: readonly number[],
-	options: VectorSearchOptions,
-): Promise<VectorSearchResponse> {
-	requireReadScope(options.readScope);
-	const maxScanRows = Math.max(1, Math.min(options.maxScanRows ?? DB_OWNER_MAX_WORK_UNITS, DB_OWNER_MAX_WORK_UNITS));
-	const handle = client.submit<VectorSearchResponse>(
-		{
-			kind: "vector_search",
-			payload: {
-				queryEmbedding,
-				options: { ...options, maxScanRows },
-			},
-		},
+	request: SearchVectorRequest,
+): Promise<RecallVectorResponse> {
+	const maxScanRows = Math.max(1, Math.min(request.maxScanRows, DB_OWNER_MAX_WORK_UNITS));
+	const handle = client.submit<import("@signet/core-binding").SearchVectorResponse>(
+		{ kind: "vector_search", command: { op: "search.vector", payload: { ...request, maxScanRows } } },
 		{
 			operation: "recall.vector-search",
 			lane: "read",
@@ -67,5 +65,11 @@ export async function vectorSearchThroughDbOwner(
 			estimatedWorkUnits: maxScanRows,
 		},
 	);
-	return await client.awaitResult(handle);
+	const response = await client.awaitResult(handle);
+	return {
+		results: response.results,
+		completeness: response.completeness,
+		...(typeof response.searchedWindow === "number" ? { searchedWindow: response.searchedWindow } : {}),
+		...(response.degraded && response.degraded.length > 0 ? { degraded: response.degraded } : {}),
+	};
 }

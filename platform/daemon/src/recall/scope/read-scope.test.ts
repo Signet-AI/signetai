@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { readScopeSql, readVisibilitySchema, resolveReadScope } from "./read-scope";
-import { buildAgentScopeClause } from "../search/memory-access-scope";
+import { localAllReadScope, readScopeSql, readVisibilitySchema, resolveReadScope } from "./read-scope";
 import { localPrincipal } from "../../auth/principal";
 
 test("read scope preserves all three local policies and restricts compartments and projects before limits", () => {
@@ -10,7 +9,16 @@ test("read scope preserves all three local policies and restricts compartments a
 		`CREATE TABLE agents(id TEXT,policy_group TEXT,archived_at TEXT); INSERT INTO agents VALUES('a','g',NULL),('b','g',NULL),('c','other',NULL),('gone','g','now'); CREATE TABLE memories(id TEXT,agent_id TEXT,visibility TEXT,compartment_id INTEGER,project TEXT); INSERT INTO memories VALUES('own','a','private',NULL,'p'),('peer','b','global',NULL,'p'),('other','c','global',NULL,'p'),('hidden','b','private',1,'p'),('archived','a','archived',NULL,'p'),('gone','gone','global',NULL,'p');`,
 	);
 	for (const policy of ["shared", "group", "isolated"] as const) {
-		const old = buildAgentScopeClause("a", policy, "g");
+		const old = readScopeSql(
+			"m",
+			localAllReadScope(
+				policy === "shared"
+					? { kind: "shared", agentId: "a" }
+					: policy === "group"
+						? { kind: "group", agentId: "a", group: "g" }
+						: { kind: "own", agentId: "a" },
+			),
+		);
 		const expected = {
 			shared: [{ id: "gone" }, { id: "other" }, { id: "own" }, { id: "peer" }],
 			group: [{ id: "gone" }, { id: "own" }, { id: "peer" }],

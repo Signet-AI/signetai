@@ -463,7 +463,10 @@ export type DbOwnerWiredIsolationOperation =
 	| "classification.reconcileSupersede"
 	| "content.read"
 	| "content.publicResponse"
-	| "content.redactPointers";
+	| "content.redactPointers"
+	| "search.keyword"
+	| "search.vector"
+	| "search.hybrid";
 
 export type DbOwnerRequest =
 	| DbOwnerMaintenanceRequest
@@ -505,10 +508,6 @@ export type DbOwnerRequest =
 	| {
 			readonly kind: "recall";
 			readonly payload: DbOwnerRecallPayload;
-	  }
-	| {
-			readonly kind: "vector_search";
-			readonly payload: DbOwnerVectorSearchPayload;
 	  }
 	| { readonly kind: "vector_repair"; readonly input: DbOwnerVectorRepairInput }
 	| { readonly kind: "source_snapshot_import"; readonly input: DbOwnerSourceSnapshotImport }
@@ -640,18 +639,6 @@ export interface DbOwnerRecallPayload {
 	readonly agentId?: string;
 	readonly query?: string;
 	readonly queryEmbedding?: readonly number[] | null;
-}
-
-export interface DbOwnerVectorSearchPayload {
-	readonly queryEmbedding: readonly number[];
-	readonly options: {
-		readonly limit?: number;
-		readonly type?: string;
-		readonly excludeAggregateRecall?: boolean;
-		readonly maxScanRows?: number;
-		readonly readScope: ReadScope;
-		readonly shardNames?: readonly string[];
-	};
 }
 
 export type DbOwnerVectorRepairOperation = "resync" | "clean-orphans";

@@ -9,11 +9,10 @@ const SRC = join(import.meta.dir, "..", "..");
 const header = `
 import type { ReadScope } from "${SRC}/recall/scope/read-scope";
 import { localAllReadScope } from "${SRC}/recall/scope/read-scope";
-import { hybridRecall, recallScopes, buildSourceChunkVectorHits, prefetchTranscriptEvidence } from "${SRC}/recall/search/memory-search";
+import { hybridRecall, buildSourceChunkVectorHits, prefetchTranscriptEvidence } from "${SRC}/recall/search/memory-search";
 import { buildMemorySearchFilterClause } from "${SRC}/recall/search/filters";
 import { resolveTemporalRecall } from "${SRC}/recall/temporal/recall";
 import { aggregateRecall } from "${SRC}/recall/search/aggregate-recall";
-import { isDuplicate } from "${SRC}/memory/classification";
 import { constructContextBlocksViaOwner } from "${SRC}/recall/context/construction";
 import { createEmbeddingReranker } from "${SRC}/recall/rerank/embedding";
 import {
@@ -32,7 +31,6 @@ declare const scope: ReadScope;
 declare const cfg: Parameters<typeof hybridRecall>[1];
 declare const embed: Parameters<typeof hybridRecall>[2];
 declare const aggregateDeps: Parameters<typeof aggregateRecall>[2];
-declare const dupDb: Parameters<typeof isDuplicate>[0];
 declare const owner: Parameters<typeof constructContextBlocksViaOwner>[0];
 declare const accessor: Parameters<typeof createEmbeddingReranker>[0];
 declare const readDb: Parameters<typeof scoreStructuredPathEvidence>[0];
@@ -69,11 +67,6 @@ const cases: readonly ProbeCase[] = [
 		provided: 'void hybridRecall({ query: "q", agentId: "a", readScope: scope }, cfg, embed);',
 	},
 	{
-		name: "recallScopes",
-		omitted: 'recallScopes({ agentId: "a" });',
-		provided: 'recallScopes({ agentId: "a", readScope: scope });',
-	},
-	{
 		name: "buildMemorySearchFilterClause",
 		omitted: 'buildMemorySearchFilterClause({ agentId: "a" });',
 		provided: 'buildMemorySearchFilterClause({ agentId: "a", readScope: scope });',
@@ -87,11 +80,6 @@ const cases: readonly ProbeCase[] = [
 		name: "aggregateRecall",
 		omitted: 'void aggregateRecall({ query: "q", agentId: "a" }, cfg, aggregateDeps);',
 		provided: 'void aggregateRecall({ query: "q", agentId: "a", readScope: scope }, cfg, aggregateDeps);',
-	},
-	{
-		name: "isDuplicate",
-		omitted: 'isDuplicate(dupDb, "content", "a");',
-		provided: 'isDuplicate(dupDb, "content", "a", scope);',
 	},
 	{
 		name: "constructContextBlocksViaOwner",
@@ -170,13 +158,10 @@ const cases: readonly ProbeCase[] = [
 	},
 	{
 		name: "vectorSearchThroughDbOwner",
-		omitted: "void vectorSearchThroughDbOwner(recallOwner, [1], { limit: 1 });",
-		provided: "void vectorSearchThroughDbOwner(recallOwner, [1], { limit: 1, readScope: scope });",
-	},
-	{
-		name: "vectorSearchThroughDbOwner default options",
-		omitted: "void vectorSearchThroughDbOwner(recallOwner, [1]);",
-		provided: "void vectorSearchThroughDbOwner(recallOwner, [1], { readScope: scope });",
+		omitted:
+			"void vectorSearchThroughDbOwner(recallOwner, { queryEmbedding: [1], filters: {}, currentOnly: true, limit: 1, maxScanRows: 1 });",
+		provided:
+			'void vectorSearchThroughDbOwner(recallOwner, { reader: { principal: { kind: "local" }, requestedReach: scope.reach, projects: null }, queryEmbedding: [1], filters: {}, currentOnly: true, limit: 1, maxScanRows: 1 });',
 	},
 	{
 		name: "applyRecallDedupeAsync",

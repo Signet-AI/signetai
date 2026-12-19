@@ -20,6 +20,8 @@ import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory
 import { isFtsIndexIncomplete, setFtsIndexIncomplete } from "../../db/integrity/fts-index-state";
 import { indexExternalMemoryArtifact } from "../../sources/lifecycle/memory-lineage";
 import { buildMemorySearchFilterClause } from "./filters";
+import { expandScopeSlots } from "../../db/owner/statement-scope";
+import { openConnection, runMigrations } from "@signet/core-binding";
 import {
 	classifyRecallTelemetry,
 	hybridRecall as scopedHybridRecall,
@@ -1298,12 +1300,13 @@ describe("hybridRecall", () => {
 					if (typeof param === "string" || typeof param === "number") return param;
 					throw new Error("unexpected vector page binding");
 				});
-				const plan = getDbAccessor().withReadDb((db) =>
-					db
-						.prepare(`EXPLAIN QUERY PLAN ${sql}`)
-						.all(...bindings)
-						.flatMap((row) => (typeof row === "object" && row !== null && "detail" in row ? [String(row.detail)] : [])),
-				);
+				const plan = getDbAccessor().withReadDb((db) => {
+					const explained = expandScopeSlots(db, `EXPLAIN QUERY PLAN ${sql}`, bindings);
+					return db
+						.prepare(explained.sql)
+						.all(...explained.params)
+						.flatMap((row) => (typeof row === "object" && row !== null && "detail" in row ? [String(row.detail)] : []));
+				});
 				expect(plan.filter((detail) => /(?:SCAN e\b|SEARCH e USING INTEGER PRIMARY KEY)/.test(detail))).toEqual([]);
 				expect(plan.some((detail) => /SEARCH e USING INDEX .*source_id=/.test(detail))).toBe(true);
 				const rows = await ownerReadAll<{ rowid: number; source_id: string; vector_hex: string | null }>(
@@ -3904,12 +3907,24 @@ describe("transcriptExcerpt", () => {
 });
 
 describe("local agent fallback scope regression tests", () => {
-	const localScope = (readPolicy: "group" | "shared", policyGroup: string | null) =>
-		buildMemorySearchFilterClause({
+	const localScope = (readPolicy: "group" | "shared", policyGroup: string | null) => {
+		const filter = buildMemorySearchFilterClause({
 			scope: null,
 			agentId: "agent-x",
 			readScope: localTestReadScope("agent-x", readPolicy, policyGroup),
 		});
+		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		try {
+			runMigrations(db);
+			db.prepare(
+				"INSERT INTO agents(id, name, read_policy, policy_group, created_at, updated_at) VALUES ('agent-x', 'agent-x', ?, ?, '2026-01-01', '2026-01-01')",
+			).run(readPolicy, policyGroup);
+			const expanded = expandScopeSlots(db, filter.sql, filter.args);
+			return { sql: expanded.sql, args: expanded.params };
+		} finally {
+			db.close();
+		}
+	};
 
 	it("falls back to isolated scope when policy is 'group' but policyGroup is null", async () => {
 		const result = localScope("group", null);

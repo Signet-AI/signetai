@@ -4,6 +4,7 @@ import {
 	openVectorFixtureConnection,
 } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { expandScopeSlots } from "../../db/owner/statement-scope";
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -564,14 +565,23 @@ describe("hybridRecall read scope", () => {
 	});
 
 	it("builds the memory filter from a provided read scope instead of the local agent policy", async () => {
-		const scoped = buildMemorySearchFilterClause({ agentId: "default", readPolicy: "shared", readScope: outsider() });
+		const expand = (filter: { readonly sql: string; readonly args: readonly unknown[] }) =>
+			getDbAccessor().withReadDb((db) => {
+				const expanded = expandScopeSlots(db, filter.sql, filter.args);
+				return { sql: expanded.sql, args: expanded.params };
+			});
+		const scoped = expand(
+			buildMemorySearchFilterClause({ agentId: "default", readPolicy: "shared", readScope: outsider() }),
+		);
 		expect(scoped.sql).toContain("m.compartment_id IS NULL");
 		expect(scoped.sql).toContain("SELECT id FROM agents WHERE archived_at IS NULL");
 		expect(scoped.sql).not.toContain("m.visibility = 'global'");
-		const local = buildMemorySearchFilterClause({
-			agentId: "agent-a",
-			readScope: localTestReadScope("agent-a", "shared"),
-		});
+		const local = expand(
+			buildMemorySearchFilterClause({
+				agentId: "agent-a",
+				readScope: localTestReadScope("agent-a", "shared"),
+			}),
+		);
 		expect(local.sql).toContain("(m.visibility = 'global' OR m.agent_id = ?)");
 		expect(local.args).toContain("agent-a");
 	});

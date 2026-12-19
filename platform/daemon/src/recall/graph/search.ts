@@ -1,5 +1,3 @@
-import { usesAdmissionShards } from "@signet/core";
-import { cachedRecallShardNames } from "../search/shard-catalogue";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerReadAll } from "../../db/owner/sql";
 import { type ReadScope, readScopeSql, scopeReader } from "../scope/read-scope";
@@ -9,7 +7,6 @@ import {
 	type TraversalReadDb,
 	derivedReadScopeSql,
 	entityFtsTablesFromDb,
-	entityFtsTablesFromNames,
 	mergeEntityFtsRows,
 	rankedEntityCandidatesSql,
 	requireReadScope,
@@ -157,32 +154,16 @@ export async function getGraphBoostIdsViaOwner(
 
 		let entityIds: string[] = [];
 		try {
-			const shards = usesAdmissionShards(scope)
-				? []
-				: scope.compartments !== "all" && scope.compartments.length === 0
-					? ["entities_fts"]
-					: await cachedRecallShardNames(async () =>
-							(
-								await ownerReadAll<{ name: string }>(
-									owner,
-									"SELECT name FROM sqlite_master WHERE type='table'",
-									[],
-									options("memory-search.graph-boost.entity-shards"),
-								)
-							).map((row) => row.name),
-						);
 			const fts = tokens.join(" OR ");
 			const rows: object[] = [];
-			const tables = usesAdmissionShards(scope)
-				? (
-						await ownerContentRead(
-							owner,
-							scopeReader(scope),
-							{ op: "shards", base: "entities_fts" },
-							options("memory-search.graph-boost.fts-admission"),
-						)
-					).result
-				: entityFtsTablesFromNames(shards, scope);
+			const tables = (
+				await ownerContentRead(
+					owner,
+					scopeReader(scope),
+					{ op: "shards", base: "entities_fts" },
+					options("memory-search.graph-boost.fts-admission"),
+				)
+			).result;
 			if (tables.length === 0) throw new Error("Entity FTS unavailable");
 			for (const table of tables) {
 				rows.push(

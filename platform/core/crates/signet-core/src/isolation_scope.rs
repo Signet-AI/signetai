@@ -76,6 +76,13 @@ impl ReadScope {
         }
     }
 
+    pub fn without_projects(&self) -> Self {
+        Self {
+            projects: None,
+            ..self.clone()
+        }
+    }
+
     pub fn system(agent_id: &str, compartments: Vec<i64>) -> Self {
         Self {
             reach: RequestedReach::Own {
