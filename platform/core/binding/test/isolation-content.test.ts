@@ -983,3 +983,58 @@ describe("reviewed Dreaming evidence", () => {
 		expect(scoped).toEqual([]);
 	});
 });
+
+describe("approved 2.2 behavior changes (D6)", () => {
+	test("artifact attribution answers with the artifact's source path", () => {
+		const { handle, db } = workspace({ claimed: false });
+		run(
+			db,
+			"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,captured_at,content,updated_at,author_user_id) VALUES('agent-a','/v/attributed.md','sha','source_obsidian','sid','tok',?,'body',?,NULL)",
+			now,
+			now,
+		);
+		const attribution = answer(
+			read(handle, own(local), {
+				op: "result_attribution",
+				authors: [],
+				agents: [],
+				memories: [],
+				artifactPaths: ["/v/attributed.md", "/v/missing.md"],
+			}),
+			"result_attribution",
+		).result;
+		expect(attribution.memories).toEqual([
+			{ id: "/v/attributed.md", agentId: "agent-a", authorUserId: null, sourcePath: "/v/attributed.md" },
+		]);
+	});
+
+	test("the dedupe preview refuses a destination agent the reader cannot reach", () => {
+		const { handle } = workspace({ claimed: true });
+		const preview = (reader: ReaderInput, agentId: string) =>
+			read(handle, reader, { op: "dedupe_compartment", destination: { agentId, sessionKey: "s-open" } });
+		expect(answer(preview(own(user("u1", "s1")), "agent-a"), "dedupe_compartment").result).toEqual({
+			exists: true,
+			id: null,
+			key: "",
+		});
+		expect(code(() => preview(own(user("u1", "s1")), "agent-b"))).not.toBe("ok");
+		expect(code(() => preview(own(user("u2", "s2", { boundAgentId: "agent-b" }), "agent-b"), "agent-a"))).toBe(
+			"agent_binding_conflict",
+		);
+	});
+
+	test("the timeline reads offset-less timestamps as UTC", () => {
+		const { handle, db } = workspace({ claimed: false });
+		run(
+			db,
+			"INSERT INTO memories(id,content,agent_id,visibility,type,created_at,updated_at,importance,pinned) VALUES('m-naive','naive time','agent-a','global','fact','2026-12-18 23:30:00','2026-12-18 23:30:00',0.5,0)",
+		);
+		const timeline = answer(
+			read(handle, own(local), { op: "timeline", tzOffsetMin: 0, now: "2026-12-19T00:10:00.000Z" }),
+			"timeline",
+		).result;
+		const day = (date: string) => timeline.dailyBuckets.find((bucket) => bucket.date === date)?.memoriesAdded;
+		expect(day("2026-12-18")).toBe(1);
+		expect(day("2026-12-19")).toBe(3);
+	});
+});
