@@ -118,15 +118,16 @@ context epoch. Prompts without an entity hit get no memory context.
   "userPrompt": "How do I set up dark mode?",
   "lastAssistantMessage": "Earlier we discussed using CSS variables for theme tokens.",
   "sessionKey": "session-uuid",
-  "transcriptPath": "/home/user/.claude/projects/repo/session.jsonl",
   "runtimePath": "plugin"
 }
 ```
 
 `harness` is required.
 `userMessage` is preferred when the harness can provide a cleaned user turn.
-`userPrompt`, `lastAssistantMessage`, `transcriptPath`, and inline `transcript`
-are optional. `transcriptPath` is an absolute path to a JSONL transcript file.
+`userPrompt` and `lastAssistantMessage` are optional. This handler does not
+read transcripts. The Node SDK sends no transcript, file path, upload reference,
+or omission marker on prompt-submit; checkpoint and session-end own transcript
+capture.
 
 Prompt-submit runs recall only after a direct entity hit and has no fallback
 injection. A prompt that names a known person or project triggers the normal
@@ -468,7 +469,7 @@ deleted. Stuck turns do not count toward the live-turn limits; a session with
 
 ### POST /api/hooks/session-end/uploads
 
-Declares remote session-end evidence that exceeds the 4 MiB inline capture
+Declares remote hook evidence that exceeds the 4 MiB inline capture
 limit. Requires `remember` permission. The Node SDK and Hermes Python transport
 perform this transfer automatically for remote transcript-file capture.
 
@@ -481,6 +482,11 @@ perform this transfer automatically for remote transcript-file capture.
   "sha256": "<64 lowercase hexadecimal characters>"
 }
 ```
+
+`boundary` defaults to `"final"`, as in this session-end example. For a
+mid-session upload, set `"boundary": "turn"` and deliver its `transcriptUpload`
+reference through `POST /api/hooks/pre-compaction` or
+`POST /api/hooks/session-checkpoint-extract`, not `POST /api/hooks/session-end`.
 
 `totalBytes` is the exact file length, from 1 byte through 256 MiB; larger declarations return `413`. `sha256`
 is the SHA-256 digest of the complete original bytes. The resolved agent and
@@ -530,7 +536,7 @@ original principal and credential. Read this offset after a connection loss or
 client restart; never assume that a lost acknowledgement means a lost write.
 Missing, expired, or other-principal uploads return the same `404` response.
 
-Once every byte is uploaded, call `POST /api/hooks/session-end` with the same
+Once every byte of a `"final"` upload is uploaded, call `POST /api/hooks/session-end` with the same
 harness, session, and agent, plus `transcriptUpload: {"uploadId": "<upload UUID>"}`.
 The daemon verifies the whole-file digest and uses normal session-end speaker,
 compartment, and transcript-admission policy. Capture admission, consumption,
@@ -562,7 +568,11 @@ When capture completes, its job-completion transaction deletes the chunks and
 staging row and releases the remaining reservation. A small authority-bound
 receipt preserves replay for seven days after consumption, then expires in the
 upload sweep. Terminal capture failures release staging the same way; replay
-returns `queued: false` and `captureFailed: true`. Normal session-transcript
+returns `queued: false` and `captureFailed: true`, including on pre-compaction
+and checkpoint-extraction hooks. Those hooks do not run continuity or extraction
+again after a terminal capture failure. A conflicting runtime path is skipped
+even when it supplies an upload; the upload remains available to its owning
+runtime path. Normal session-transcript
 deletion also purges its receipts. The client outbox keeps its upload ID and
 last acknowledged offset across process exits. Replay asks the server for its
 current offset and resumes there. A stored ID returning `404` or `410` is
@@ -711,6 +721,34 @@ This endpoint does not advance the recall context epoch; only
 for skill invocations, with the same file rules as `session-end`, and skips
 files larger than 50 MiB. A refused file does not change the response.
 
+For remote file transcripts and inline-only transcripts, the Node SDK measures
+UTF-8 bytes. At most 4 MiB stays inline. Larger transcripts use the existing
+`/api/hooks/session-end/uploads` chunked upload, then this hook sends
+`transcriptUpload: {"uploadId": "<upload UUID>"}` with `harness`, `agentId`,
+and `sessionKey`. The upload uses `boundary: "turn"`; it does not end the session.
+Do not combine a reference with `transcript` or either transcript path spelling.
+
+For a bypassed session, the hook returns `200` with
+`{ "instructions": "", "bypassed": true }` before capture admission, without
+`transcriptCaptureJobId`; this successful no-op does not admit the upload.
+Otherwise, the daemon validates the upload's credential, agent, harness, and session,
+then admits the full bytes to the same durable capture worker as session-end.
+The response adds `transcriptCaptureJobId` after durable admission. It means
+accepted for capture, not that indexing has completed. Poll
+`GET /api/hooks/transcript-capture/:jobId` for completion. Existing
+`sessionContext` and compaction guidelines remain available while capture runs.
+Upload failures fail the hook visibly rather than replacing its evidence with
+an older stored transcript. The Node SDK logs the route, agent, session, and byte
+size when delivery fails. The Node SDK retains session-end, checkpoint, and
+pre-compaction deliveries in its durable outbox for retry. Automatic retry is
+bounded: most non-retryable `4xx` responses remove the delivery; `401`, `408`,
+and `429` remain retryable. Selected scope-denial `403` responses quarantine
+it instead. Entries are quarantined after 20 attempts or once seven days old,
+so they no longer retry automatically. The Hermes Python
+connector retains session-end and checkpoint deliveries; its checkpoints use
+the same UTF-8 byte cap and turn-upload reference. Other HTTP clients must
+implement their own retry storage.
+
 **Response**
 
 ```json
@@ -815,7 +853,23 @@ file reads require `transcriptPath` to be an absolute path to a regular `.jsonl`
 file of at most 50 MiB whose first non-empty line, however long, is a JSON
 object, outside the Signet workspace and any directory Signet uses
 for its own data. The daemon ignores any other path and falls back to the
-stored transcript.
+stored transcript. A checkpoint with an inline `transcript` or
+a readable `transcriptPath` updates the stored copy when its normalized
+transcript is at least as long as the stored copy. A `transcriptUpload`
+snapshot replaces the stored copy even when it is shorter, because compaction
+rewrites a transcript. If an older checkpoint upload is retried after a newer
+one, the older snapshot stands until the next checkpoint or session end.
+
+Remote files and inline-only transcripts over 4 MiB of UTF-8 bytes use the
+same chunked upload and `transcriptUpload` reference described for
+pre-compaction. Exactly 4 MiB stays inline. The SDK's outbox limits each encoded
+entry to 64 MiB, including inline transcript and metadata; a larger entry fails
+at admission before upload. Uploads are limited to 256 MiB and
+must use `boundary: "turn"` with the same agent, harness, and session as the
+hook. The daemon durably queues the full uploaded transcript without ending
+the session or falling back to an older copy. The response keeps `skipped: true`
+for retired extraction and adds `transcriptCaptureJobId` after durable
+evidence-capture admission. Poll its capture status before assuming indexing is done.
 
 The endpoint skips silently when:
 - The delta since the last extraction cursor is < 500 characters

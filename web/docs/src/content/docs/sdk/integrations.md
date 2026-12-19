@@ -53,12 +53,15 @@ const client = new SignetClient({ daemonUrl: "http://127.0.0.1:3850" });
 await client.sessionStart({ sessionKey: "session-123", harness: "my-harness", project: "/workspace/app" });
 const context = await client.userPromptSubmit({ sessionKey: "session-123", prompt: "Review the migration", project: "/workspace/app" });
 await client.sessionEnd({ sessionKey: "session-123", harness: "my-harness", transcript: "…", project: "/workspace/app" });
-await client.preCompaction({ sessionKey: "session-123", context: "Current session summary", project: "/workspace/app" });
+await client.checkpointExtract({ sessionKey: "session-123", harness: "my-harness", transcript: "…", project: "/workspace/app" });
+await client.preCompaction({ sessionKey: "session-123", harness: "my-harness", sessionContext: "Current session summary", project: "/workspace/app" });
 await client.compactionComplete({ sessionKey: "session-123", summary: "Compacted summary", project: "/workspace/app" });
 await client.requestSynthesis({ project: "/workspace/app" });
 ```
 
 `sessionEnd` requires `sessionKey` and `harness`; it does not take a `summary` field. Synthesis is Dreaming-owned and manifest-gated; callers request a run with `requestSynthesis` and must not submit generated MEMORY.md content.
+
+`checkpointExtract` and `preCompaction` also accept `transcriptUpload: { uploadId }` instead of inline transcript bytes. Their `transcriptCaptureJobId` identifies queued evidence capture, not completed indexing.
 
 ## Connectors
 

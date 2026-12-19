@@ -165,6 +165,10 @@ normal session-end handler. A process exit or lost acknowledgement does not
 restart the transfer: replay reads the daemon's durable offset and continues
 from there without rereading the earlier client-file bytes.
 
+Session end, `pre-compaction`, and `session-checkpoint-extract` send a
+transcript above the 4 MiB inline limit through the same upload and pass its
+reference with the hook. `user-prompt-submit` sends no transcript.
+
 Keep the original transcript file until handoff is acknowledged. A changed
 file is rejected and its outbox reference stays pending; replacement contents
 are not silently sent as the original evidence. Unconsumed server uploads expire
