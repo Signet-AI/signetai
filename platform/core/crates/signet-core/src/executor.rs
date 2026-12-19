@@ -139,6 +139,14 @@ impl Tx<'_> {
         crate::compartments::sync_embedding_compartment(self.conn, input)
     }
 
+    pub(crate) fn compartment_for(&mut self, labels: &[String], now: &str) -> Result<Option<i64>> {
+        crate::compartments::compartment_for(self.conn, labels, now)
+    }
+
+    pub(crate) fn backfill_evidence_citations(&mut self) -> Result<()> {
+        crate::migrations::backfill_evidence_citations(self.conn)
+    }
+
     pub(crate) fn prepare_vector_writer(&mut self, base: &str, store: &str) -> Result<bool> {
         crate::compartments::prepare_vector_admission_writer(self.conn, base, store, true)
     }
