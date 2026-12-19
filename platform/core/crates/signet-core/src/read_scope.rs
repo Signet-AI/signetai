@@ -1,4 +1,7 @@
-use crate::{Error, Result};
+use crate::executor::Tx;
+use crate::isolation_contract::{ReaderInput, RequestedReach};
+use crate::isolation_scope::{Compartments, ReadScope, resolve_reader_in_tx};
+use crate::{Error, Result, Value};
 
 pub const CLASSIFICATION_JOB_TARGET_INDEX: &str = "idx_org_jobs_classification_target";
 
@@ -216,4 +219,266 @@ pub fn read_admission_key_sql(alias: &str) -> Result<String> {
         "json_array({row}.agent_id,{row}.visibility,{row}.project,{row}.compartment_id,{row}.embedding_compartment_id,json({}))",
         classification_labels_for_jobs_sql(row, "in_flight_jobs")?
     ))
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ScopeColumns<'a> {
+    pub agent: Option<&'a str>,
+    pub compartment: Option<&'a str>,
+    pub project: Option<&'a str>,
+    pub visibility: Option<Option<&'a str>>,
+    pub checkpoint: bool,
+    pub current: bool,
+    pub memory: Option<Option<&'a str>>,
+    pub session: Option<Option<&'a str>>,
+    pub source: Option<Option<&'a str>>,
+    pub in_flight_jobs: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeKind {
+    Memory,
+    Evidence,
+    Derived,
+    Dreaming,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopePredicate {
+    pub sql: String,
+    pub params: Vec<Value>,
+}
+
+fn read_labels_sql(alias: &str) -> Result<String> {
+    let row = identifier(alias)?;
+    Ok(format!(
+        "SELECT classification_id AS label FROM compartment_members WHERE compartment_id={row}.compartment_id UNION SELECT value FROM json_each({})",
+        in_flight_classification_labels_sql(row, &ClassificationColumns::default(), None)?
+    ))
+}
+
+fn visibility_reach_sql(alias: &str) -> Result<String> {
+    let visibility = format!("COALESCE({}.visibility,'global')", identifier(alias)?);
+    Ok(format!(
+        "(CASE WHEN {visibility}='archived' THEN 0 WHEN {visibility}='global' THEN 2 ELSE 1 END)"
+    ))
+}
+
+pub fn read_audience_covers_sql(covered: &str, covering: &str) -> Result<String> {
+    let a = identifier(covered)?;
+    let h = identifier(covering)?;
+    Ok(format!(
+        "({}=0 OR ({a}.agent_id IS {h}.agent_id AND {}>={} AND ({a}.project IS NULL OR {a}.project={h}.project) AND NOT EXISTS(SELECT 1 FROM ({}) _covering_label WHERE _covering_label.label NOT IN ({}))))",
+        visibility_reach_sql(a)?,
+        visibility_reach_sql(h)?,
+        visibility_reach_sql(a)?,
+        read_labels_sql(h)?,
+        read_labels_sql(a)?
+    ))
+}
+
+fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(",")
+}
+
+pub fn read_scope_sql(
+    alias: &str,
+    scope: &ReadScope,
+    cols: &ScopeColumns<'_>,
+) -> Result<ScopePredicate> {
+    let prefix = if alias.is_empty() {
+        String::new()
+    } else {
+        format!("{}.", identifier(alias)?)
+    };
+    let col = |name: &str| -> Result<String> { Ok(format!("{prefix}{}", identifier(name)?)) };
+    let agent = col(cols.agent.unwrap_or("agent_id"))?;
+    let compartment = col(cols.compartment.unwrap_or("compartment_id"))?;
+    let project = col(cols.project.unwrap_or("project"))?;
+    let visibility = match cols.visibility {
+        Some(None) => None,
+        Some(Some(name)) => Some(col(name)?),
+        None => Some(col("visibility")?),
+    };
+    let mut params: Vec<Value> = Vec::new();
+    let mut clauses: Vec<String> = Vec::new();
+    match (scope.reach(), &visibility) {
+        (RequestedReach::All, _) => {
+            let active = format!("{agent} IN (SELECT id FROM agents WHERE archived_at IS NULL)");
+            clauses.push(if cols.checkpoint {
+                let session = col("session_key")?;
+                format!(
+                    "({active} OR ({agent} IS NULL AND EXISTS(SELECT 1 FROM session_transcripts t WHERE t.session_key={session}) AND NOT EXISTS(SELECT 1 FROM (SELECT agent_id FROM session_transcripts WHERE session_key={session} UNION SELECT agent_id FROM session_claims WHERE session_key={session}) owners LEFT JOIN agents a ON a.id=owners.agent_id WHERE a.id IS NULL OR a.archived_at IS NOT NULL)))"
+                )
+            } else {
+                active
+            });
+        }
+        (
+            RequestedReach::Own { agent_id }
+            | RequestedReach::Shared { agent_id }
+            | RequestedReach::Group { agent_id, .. },
+            None,
+        )
+        | (RequestedReach::Own { agent_id }, Some(_)) => {
+            clauses.push(format!("{agent} = ?"));
+            params.push(agent_id.as_str().into());
+        }
+        (RequestedReach::Shared { agent_id }, Some(visibility)) => {
+            clauses.push(format!("({visibility} = 'global' OR {agent} = ?)"));
+            params.push(agent_id.as_str().into());
+        }
+        (RequestedReach::Group { agent_id, group }, Some(visibility)) => {
+            clauses.push(format!(
+                "(({visibility} = 'global' AND {agent} IN (SELECT id FROM agents WHERE policy_group = ?)) OR {agent} = ?)"
+            ));
+            params.extend([group.as_str().into(), agent_id.as_str().into()]);
+        }
+    }
+    if let Some(visibility) = &visibility {
+        clauses.push(format!("COALESCE({visibility},'global') != 'archived'"));
+    }
+    if let Compartments::Only(held) = scope.compartments() {
+        if held.iter().any(|c| *c < 1) {
+            return Err(Error::Invalid("Invalid compartment".into()));
+        }
+        clauses.push(if held.is_empty() {
+            format!("{compartment} IS NULL")
+        } else {
+            format!(
+                "({compartment} IS NULL OR {compartment} IN ({}))",
+                placeholders(held.len())
+            )
+        });
+        params.extend(held.iter().map(|c| Value::Integer(*c)));
+    }
+    if let Some(projects) = scope.projects() {
+        clauses.push(if projects.is_empty() {
+            "0".into()
+        } else {
+            format!("{project} IN ({})", placeholders(projects.len()))
+        });
+        params.extend(projects.iter().map(|p| Value::from(p.as_str())));
+    }
+    if let Some(user) = scope.in_flight_user_id() {
+        let labels = match cols.in_flight_jobs {
+            Some(jobs) => classification_labels_for_jobs_sql(alias, jobs)?,
+            None => in_flight_classification_labels_sql(
+                alias,
+                &ClassificationColumns {
+                    agent: cols.agent,
+                    checkpoint: cols.checkpoint,
+                    memory: cols.memory,
+                    session: cols.session,
+                    source: cols.source,
+                },
+                None,
+            )?,
+        };
+        clauses.push(format!(
+            "NOT EXISTS(SELECT 1 FROM json_each({labels}) _read_classification WHERE {})",
+            missing_classification_audience_sql("_read_classification.value")
+        ));
+        params.extend([user.into(), user.into()]);
+    }
+    if cols.current {
+        let target = read_scope_sql(
+            "_readable_superseder",
+            &scope.with_all_compartments(),
+            &ScopeColumns::default(),
+        )?;
+        let held: &[i64] = match scope.compartments() {
+            Compartments::All => &[],
+            Compartments::Only(held) => held,
+        };
+        let closure = match scope.compartments() {
+            Compartments::All => String::new(),
+            Compartments::Only(_) => format!(
+                " AND (_readable_superseder.compartment_id IS NULL OR NOT EXISTS(SELECT 1 FROM compartment_members _superseder_label WHERE _superseder_label.compartment_id=_readable_superseder.compartment_id AND _superseder_label.classification_id NOT IN (SELECT _held_label.classification_id FROM compartment_members _held_label WHERE _held_label.compartment_id IN ({}))))",
+                if held.is_empty() {
+                    "NULL".into()
+                } else {
+                    placeholders(held.len())
+                }
+            ),
+        };
+        clauses.push(format!(
+            "({} IS NULL OR NOT EXISTS(SELECT 1 FROM memories _readable_superseder WHERE _readable_superseder.id={}{}{closure}))",
+            col("superseded_by")?,
+            col("superseded_by")?,
+            target.sql
+        ));
+        params.extend(target.params);
+        params.extend(held.iter().map(|c| Value::Integer(*c)));
+    }
+    Ok(ScopePredicate {
+        sql: clauses.iter().map(|c| format!(" AND {c}")).collect(),
+        params,
+    })
+}
+
+fn without_visibility_reach(scope: &ReadScope) -> ReadScope {
+    match scope.reach() {
+        RequestedReach::Shared { agent_id } | RequestedReach::Group { agent_id, .. } => scope
+            .with_reach(RequestedReach::Own {
+                agent_id: agent_id.clone(),
+            }),
+        _ => scope.clone(),
+    }
+}
+
+pub fn scope_kind_sql(
+    alias: &str,
+    scope: &ReadScope,
+    kind: ScopeKind,
+    cols: &ScopeColumns<'_>,
+) -> Result<ScopePredicate> {
+    let excluded = ScopePredicate {
+        sql: " AND 0".into(),
+        params: Vec::new(),
+    };
+    match kind {
+        ScopeKind::Memory => read_scope_sql(alias, scope, cols),
+        ScopeKind::Evidence => read_scope_sql(
+            alias,
+            &without_visibility_reach(scope),
+            &ScopeColumns {
+                visibility: Some(None),
+                ..*cols
+            },
+        ),
+        ScopeKind::Derived if scope.projects().is_some() => Ok(excluded),
+        ScopeKind::Derived => scope_kind_sql(alias, scope, ScopeKind::Evidence, cols),
+        ScopeKind::Dreaming if scope.projects().is_some() => Ok(excluded),
+        ScopeKind::Dreaming => {
+            let reach = match scope.reach() {
+                RequestedReach::Shared { agent_id } => RequestedReach::Own {
+                    agent_id: agent_id.clone(),
+                },
+                reach => reach.clone(),
+            };
+            read_scope_sql(
+                alias,
+                &scope.with_reach(reach),
+                &ScopeColumns {
+                    visibility: Some(None),
+                    memory: Some(None),
+                    session: Some(None),
+                    source: Some(None),
+                    ..*cols
+                },
+            )
+        }
+    }
+}
+
+pub fn scope_predicate(
+    tx: &mut Tx<'_>,
+    reader: &ReaderInput,
+    alias: &str,
+    kind: ScopeKind,
+    cols: &ScopeColumns<'_>,
+) -> Result<ScopePredicate> {
+    let scope = resolve_reader_in_tx(tx, reader)?;
+    scope_kind_sql(alias, &scope, kind, cols)
 }
