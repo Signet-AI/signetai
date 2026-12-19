@@ -428,6 +428,29 @@ export type DbOwnerMaintenanceRequest =
 			readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "storage.snapshot" }>;
 	  };
 
+export interface DbOwnerIsolationKinds {
+	readonly classification:
+		| "classification.read"
+		| "classification.mutate"
+		| "classification.import"
+		| "classification.reconcileSupersede";
+	readonly content_read: "content.read" | "content.publicResponse" | "content.redactPointers";
+	readonly fts_partition: "fts.partition";
+	readonly embedding_projection: "index.project";
+	readonly vector_search: "search.vector";
+	readonly recall: "search.keyword" | "search.hybrid";
+}
+
+export type DbOwnerIsolationRequest = {
+	[K in keyof DbOwnerIsolationKinds]: {
+		readonly kind: K;
+		readonly command: Extract<
+			import("@signet/core-binding").IsolationCommand,
+			{ readonly op: DbOwnerIsolationKinds[K] }
+		>;
+	};
+}[keyof DbOwnerIsolationKinds];
+
 export type DbOwnerRequest =
 	| DbOwnerMaintenanceRequest
 	| {
