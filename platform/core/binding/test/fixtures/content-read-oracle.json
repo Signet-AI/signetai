@@ -1,0 +1,5389 @@
+{
+	"local/local/fts memory candidates": [
+		{
+			"id": "m-a1",
+			"rawScore": -9.447852760736198e-7
+		}
+	],
+	"local/local/dream pass review": [
+		{
+			"author": {
+				"kind": "system",
+				"name": "Dreaming"
+			},
+			"classifications": [
+				{
+					"id": "cls_l2",
+					"name": "L2"
+				}
+			],
+			"id": "pass-s",
+			"team": {
+				"id": "g1",
+				"name": "Team"
+			}
+		},
+		{
+			"author": {
+				"kind": "system",
+				"name": "Dreaming"
+			},
+			"id": "pass-a",
+			"team": {
+				"id": "g1",
+				"name": "Team"
+			}
+		}
+	],
+	"local/local/memory list": {
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"project": "p1",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a2",
+				"importance": 0.4,
+				"pinned": 0,
+				"tags": "secret",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"project": "p1",
+				"tags": "team",
+				"type": "fact",
+				"who": "codex"
+			}
+		],
+		"stats": {
+			"critical": 1,
+			"total": 3,
+			"withEmbeddings": 3
+		}
+	},
+	"local/local/memory list filtered": {
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"project": "p1",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a2",
+				"importance": 0.4,
+				"pinned": 0,
+				"tags": "secret",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"project": "p1",
+				"tags": "team",
+				"type": "fact",
+				"who": "codex"
+			}
+		],
+		"stats": {
+			"critical": 1,
+			"total": 3,
+			"withEmbeddings": 3
+		}
+	},
+	"local/local/readable pointers": [
+		"artifact:/v/a.md",
+		"document:d1",
+		"memory_value:plain text",
+		"memory:m-a1",
+		"memory:m-a2",
+		"session:sess-a",
+		"summary:sum-1",
+		"summary:sum-s"
+	],
+	"local/local/continuity latest": [
+		{
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"score": 0.8
+		}
+	],
+	"local/local/continuity sessions": [
+		{
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sc-1",
+			"project": "p1",
+			"score": 0.8,
+			"sessionKey": "sess-a"
+		}
+	],
+	"local/local/forget candidates by ids": [
+		{
+			"id": "m-a1",
+			"pinned": 1,
+			"score": 0,
+			"version": 1
+		},
+		{
+			"id": "m-a2",
+			"pinned": 0,
+			"score": 0,
+			"version": 1
+		}
+	],
+	"local/local/forget candidates by query": [
+		{
+			"id": "m-a1",
+			"pinned": 1,
+			"score": 0.9999990552156166,
+			"version": 1
+		}
+	],
+	"local/local/embeddings": {
+		"rows": [
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a1",
+				"importance": 0.9,
+				"sourceId": "sess-a",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"vectorHex": "0000B0410000803F00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a2",
+				"importance": 0.4,
+				"tags": "secret",
+				"type": "fact",
+				"vectorHex": "000088410000803F00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a3",
+				"importance": 0.6,
+				"tags": "team",
+				"type": "fact",
+				"vectorHex": "000070410000803F00008040",
+				"who": "codex"
+			}
+		],
+		"total": 3
+	},
+	"local/local/documents list": {
+		"documents": [
+			{
+				"agentId": "agent-a",
+				"chunkCount": 3,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "d1",
+				"memoryCount": 3,
+				"project": "p1",
+				"sourceType": "url",
+				"sourceUrl": "https://x",
+				"status": "done",
+				"title": "Doc",
+				"updatedAt": "2026-12-19T12:00:00.000Z"
+			}
+		],
+		"total": 1
+	},
+	"local/local/documents detail": {
+		"agentId": "agent-a",
+		"chunkCount": 3,
+		"createdAt": "2026-12-19T12:00:00.000Z",
+		"id": "d1",
+		"memoryCount": 3,
+		"project": "p1",
+		"rawContent": "raw doc",
+		"sourceType": "url",
+		"sourceUrl": "https://x",
+		"status": "done",
+		"title": "Doc",
+		"updatedAt": "2026-12-19T12:00:00.000Z"
+	},
+	"local/local/documents chunks": [
+		{
+			"chunkIndex": 0,
+			"content": "alpha notes about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a1",
+			"type": "fact"
+		},
+		{
+			"chunkIndex": 1,
+			"content": "alpha secret rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a2",
+			"type": "fact"
+		},
+		{
+			"chunkIndex": 2,
+			"content": "alpha team rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a3",
+			"type": "fact"
+		}
+	],
+	"local/local/summary expand": {
+		"children": [
+			{
+				"agentId": "agent-a",
+				"content": "summary token=[redacted credential] about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-0",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			},
+			{
+				"agentId": "agent-a",
+				"content": "summary token=[redacted credential] about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-s",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-secret",
+				"sourceRef": "sess-secret",
+				"sourceType": "summary",
+				"tokenCount": 10
+			}
+		],
+		"linkedMemories": [
+			{
+				"content": "[deleted memory]",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 1,
+				"id": "gone",
+				"type": "unknown"
+			},
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 0,
+				"id": "m-a1",
+				"type": "fact"
+			},
+			{
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 0,
+				"id": "m-a2",
+				"type": "fact"
+			}
+		],
+		"node": {
+			"agentId": "agent-a",
+			"content": "summary token=[redacted credential] about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"depth": 1,
+			"earliestAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sum-1",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"metaJson": "{}",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary",
+			"tokenCount": 10
+		},
+		"parents": [],
+		"transcript": {
+			"content": "we talked about rust and cats",
+			"excerpt": "we talked about rust and cats",
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	},
+	"local/local/transcripts list": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-a",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-secret",
+			"project": "p1",
+			"sessionKey": "sess-secret",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-shared",
+			"project": "p1",
+			"sessionKey": "sess-shared",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"local/local/transcripts detail": {
+		"agentId": "agent-a",
+		"content": "we talked about rust and cats",
+		"createdAt": "2026-12-19T12:00:00.000Z",
+		"harness": "codex",
+		"id": "sess-a",
+		"project": "p1",
+		"sessionKey": "sess-a",
+		"updatedAt": "2026-12-19T12:00:00.000Z"
+	},
+	"local/local/transcripts search": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"excerpt": "we talked about rust and cats",
+			"harness": "codex",
+			"id": "sess-a",
+			"project": "p1",
+			"rank": -0.45736802360443357,
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"local/local/summaries": {
+		"summaries": [
+			{
+				"agentId": "agent-a",
+				"childCount": 0,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-0",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			},
+			{
+				"agentId": "agent-a",
+				"childCount": 2,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 1,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-1",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			},
+			{
+				"agentId": "agent-a",
+				"childCount": 0,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-s",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-secret",
+				"sourceRef": "sess-secret",
+				"sourceType": "summary",
+				"tokenCount": 10
+			}
+		],
+		"total": 3
+	},
+	"local/local/checkpoints": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"digest": "digest",
+			"harness": "codex",
+			"id": "cp-1",
+			"project": "p1",
+			"projectNormalized": "p1",
+			"promptCount": 1,
+			"sessionKey": "sess-a",
+			"trigger": "manual"
+		},
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"digest": "digest",
+			"harness": "codex",
+			"id": "cp-2",
+			"project": "p1",
+			"projectNormalized": "p1",
+			"promptCount": 1,
+			"sessionKey": "sess-secret",
+			"trigger": "manual"
+		}
+	],
+	"local/local/shards": [
+		"memories_fts"
+	],
+	"local/local/export memories": [
+		{
+			"agentId": "agent-a",
+			"content": "alpha notes about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 1,
+			"id": "m-a1",
+			"importance": 0.9,
+			"pinned": 1,
+			"project": "p1",
+			"tags": "rust,core",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "alpha secret rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 2,
+			"id": "m-a2",
+			"importance": 0.4,
+			"pinned": 0,
+			"tags": "secret",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "alpha team rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 3,
+			"id": "m-a3",
+			"importance": 0.6,
+			"pinned": 0,
+			"project": "p1",
+			"tags": "team",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"local/local/export transcripts": [
+		{
+			"agentId": "agent-a",
+			"content": "secret rust turn",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 4,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-secret",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "shared rust turn a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 2,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-shared",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "we talked about rust and cats",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 1,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"local/local/export artifacts": [
+		{
+			"agentId": "agent-a",
+			"authorUserId": "u1",
+			"capturedAt": "2026-12-19T12:00:00.000Z",
+			"content": "body",
+			"exportCursor": 1,
+			"sourceKind": "source_obsidian",
+			"sourcePath": "/v/a.md",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"authorUserId": "u1",
+			"capturedAt": "2026-12-19T12:00:00.000Z",
+			"content": "body",
+			"exportCursor": 2,
+			"sourceKind": "source_obsidian",
+			"sourcePath": "/v/legacy.md",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"authorUserId": "u1",
+			"capturedAt": "2026-12-19T12:00:00.000Z",
+			"content": "body",
+			"exportCursor": 4,
+			"sourceKind": "source_obsidian_failure",
+			"sourcePath": "/v/fail",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"local/local/source access": 1,
+	"local/local/sources stats artifacts": {
+		"count": 3
+	},
+	"local/local/sources health failures": [
+		{}
+	],
+	"local/local/sources health entities": {
+		"n": 1
+	},
+	"local/local/sources health document entity": {
+		"id": "ent-1"
+	},
+	"local/local/memory projection top": [
+		{
+			"content": "alpha notes about rust",
+			"id": "m-a1",
+			"importance": 0.9,
+			"project": "p1",
+			"type": "fact"
+		},
+		{
+			"content": "alpha secret rust",
+			"id": "m-a2",
+			"importance": 0.4,
+			"type": "fact"
+		},
+		{
+			"content": "alpha team rust",
+			"id": "m-a3",
+			"importance": 0.6,
+			"project": "p1",
+			"type": "fact"
+		}
+	],
+	"local/local/memory projection temporal": [
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 0,
+			"id": "sum-0",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary"
+		},
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 0,
+			"id": "sum-s",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-secret",
+			"sourceRef": "sess-secret",
+			"sourceType": "summary"
+		},
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 1,
+			"id": "sum-1",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary"
+		}
+	],
+	"local/local/memory projection ledger": [],
+	"local/local/result attribution": {
+		"agents": [
+			{
+				"id": "agent-a",
+				"name": "agent-a"
+			}
+		],
+		"authors": [
+			{
+				"handle": "u1",
+				"id": "u1",
+				"name": "User One"
+			}
+		],
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"id": "m-a1"
+			},
+			{
+				"agentId": "agent-a",
+				"id": "m-a2"
+			}
+		],
+		"organizationMode": 0
+	},
+	"local/local/similar": {
+		"completeness": "unavailable",
+		"results": []
+	},
+	"local/local/projection rows": {
+		"agents": [
+			"agent-a",
+			"agent-b",
+			"default"
+		],
+		"hasMore": 0,
+		"limit": 10,
+		"offset": 0,
+		"rows": [
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"sourceId": "sess-a",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"vectorHex": "0000b0410000803f00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a2",
+				"importance": 0.4,
+				"pinned": 0,
+				"tags": "secret",
+				"type": "fact",
+				"vectorHex": "000088410000803f00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"tags": "team",
+				"type": "fact",
+				"vectorHex": "000070410000803f00008040",
+				"who": "codex"
+			}
+		],
+		"total": 3
+	},
+	"local/local/documents local global": {
+		"documents": [
+			{
+				"agentId": "agent-a",
+				"chunkCount": 3,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "d1",
+				"memoryCount": 3,
+				"project": "p1",
+				"sourceType": "url",
+				"sourceUrl": "https://x",
+				"status": "done",
+				"title": "Doc",
+				"updatedAt": "2026-12-19T12:00:00.000Z"
+			}
+		],
+		"total": 1
+	},
+	"local/local/sources health artifacts": {
+		"deletedArtifacts": 0,
+		"latestArtifactAt": "2026-12-19T12:00:00.000Z"
+	},
+	"local/local/sources live paths": [
+		{
+			"rowid": 1,
+			"sourcePath": "/v/a.md"
+		},
+		{
+			"rowid": 2,
+			"sourcePath": "/v/legacy.md"
+		},
+		{
+			"rowid": 4,
+			"sourcePath": "/v/fail"
+		}
+	],
+	"claimed/local/fts memory candidates": [
+		{
+			"id": "m-a1",
+			"rawScore": -0.000001
+		},
+		{
+			"id": "m-a2",
+			"rawScore": -0.000001
+		},
+		{
+			"id": "m-a3",
+			"rawScore": -0.000001
+		}
+	],
+	"claimed/local/dream pass review": [
+		{
+			"author": {
+				"kind": "system",
+				"name": "Dreaming"
+			},
+			"classifications": [
+				{
+					"id": "cls_l2",
+					"name": "L2"
+				}
+			],
+			"id": "pass-s",
+			"team": {
+				"id": "g1",
+				"name": "Team"
+			}
+		},
+		{
+			"author": {
+				"kind": "system",
+				"name": "Dreaming"
+			},
+			"id": "pass-a",
+			"team": {
+				"id": "g1",
+				"name": "Team"
+			}
+		}
+	],
+	"claimed/local/memory list": {
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"project": "p1",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"classifications": [
+					{
+						"id": "cls_l2",
+						"name": "L2"
+					}
+				],
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a2",
+				"importance": 0.4,
+				"pinned": 0,
+				"tags": "secret",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"classifications": [
+					{
+						"id": "cls_l1",
+						"name": "L1"
+					}
+				],
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"project": "p1",
+				"tags": "team",
+				"type": "fact",
+				"who": "codex"
+			}
+		],
+		"stats": {
+			"critical": 1,
+			"total": 3,
+			"withEmbeddings": 3
+		}
+	},
+	"claimed/local/memory list filtered": {
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"project": "p1",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"classifications": [
+					{
+						"id": "cls_l2",
+						"name": "L2"
+					}
+				],
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a2",
+				"importance": 0.4,
+				"pinned": 0,
+				"tags": "secret",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"classifications": [
+					{
+						"id": "cls_l1",
+						"name": "L1"
+					}
+				],
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"project": "p1",
+				"tags": "team",
+				"type": "fact",
+				"who": "codex"
+			}
+		],
+		"stats": {
+			"critical": 1,
+			"total": 3,
+			"withEmbeddings": 3
+		}
+	},
+	"claimed/local/readable pointers": [
+		"artifact:/v/a.md",
+		"document:d1",
+		"memory_value:plain text",
+		"memory:m-a1",
+		"memory:m-a2",
+		"session:sess-a",
+		"summary:sum-1",
+		"summary:sum-s"
+	],
+	"claimed/local/continuity latest": [
+		{
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"score": 0.8
+		}
+	],
+	"claimed/local/continuity sessions": [
+		{
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sc-1",
+			"project": "p1",
+			"score": 0.8,
+			"sessionKey": "sess-a"
+		}
+	],
+	"claimed/local/forget candidates by ids": [
+		{
+			"id": "m-a1",
+			"pinned": 1,
+			"score": 0,
+			"version": 1
+		},
+		{
+			"id": "m-a2",
+			"pinned": 0,
+			"score": 0,
+			"version": 1
+		}
+	],
+	"claimed/local/forget candidates by query": [
+		{
+			"id": "m-a1",
+			"pinned": 1,
+			"score": 0.9999990000010001,
+			"version": 1
+		},
+		{
+			"id": "m-a2",
+			"pinned": 0,
+			"score": 0.9999990000010001,
+			"version": 1
+		},
+		{
+			"id": "m-a3",
+			"pinned": 0,
+			"score": 0.9999990000010001,
+			"version": 1
+		}
+	],
+	"claimed/local/embeddings": {
+		"rows": [
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a1",
+				"importance": 0.9,
+				"sourceId": "sess-a",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"vectorHex": "0000B0410000803F00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a2",
+				"importance": 0.4,
+				"tags": "secret",
+				"type": "fact",
+				"vectorHex": "000088410000803F00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a3",
+				"importance": 0.6,
+				"tags": "team",
+				"type": "fact",
+				"vectorHex": "000070410000803F00008040",
+				"who": "codex"
+			}
+		],
+		"total": 3
+	},
+	"claimed/local/documents list": {
+		"documents": [
+			{
+				"agentId": "agent-a",
+				"chunkCount": 3,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "d1",
+				"memoryCount": 3,
+				"project": "p1",
+				"sourceType": "url",
+				"sourceUrl": "https://x",
+				"status": "done",
+				"title": "Doc",
+				"updatedAt": "2026-12-19T12:00:00.000Z"
+			}
+		],
+		"total": 1
+	},
+	"claimed/local/documents detail": {
+		"agentId": "agent-a",
+		"chunkCount": 3,
+		"createdAt": "2026-12-19T12:00:00.000Z",
+		"id": "d1",
+		"memoryCount": 3,
+		"project": "p1",
+		"rawContent": "raw doc",
+		"sourceType": "url",
+		"sourceUrl": "https://x",
+		"status": "done",
+		"title": "Doc",
+		"updatedAt": "2026-12-19T12:00:00.000Z"
+	},
+	"claimed/local/documents chunks": [
+		{
+			"chunkIndex": 0,
+			"content": "alpha notes about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a1",
+			"type": "fact"
+		},
+		{
+			"chunkIndex": 1,
+			"content": "alpha secret rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a2",
+			"type": "fact"
+		},
+		{
+			"chunkIndex": 2,
+			"content": "alpha team rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a3",
+			"type": "fact"
+		}
+	],
+	"claimed/local/summary expand": {
+		"children": [
+			{
+				"agentId": "agent-a",
+				"content": "summary token=[redacted credential] about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-0",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			},
+			{
+				"agentId": "agent-a",
+				"content": "summary token=[redacted credential] about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-s",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-secret",
+				"sourceRef": "sess-secret",
+				"sourceType": "summary",
+				"tokenCount": 10
+			}
+		],
+		"linkedMemories": [
+			{
+				"content": "[deleted memory]",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 1,
+				"id": "gone",
+				"type": "unknown"
+			},
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 0,
+				"id": "m-a1",
+				"type": "fact"
+			},
+			{
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 0,
+				"id": "m-a2",
+				"type": "fact"
+			}
+		],
+		"node": {
+			"agentId": "agent-a",
+			"content": "summary token=[redacted credential] about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"depth": 1,
+			"earliestAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sum-1",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"metaJson": "{}",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary",
+			"tokenCount": 10
+		},
+		"parents": [],
+		"transcript": {
+			"content": "we talked about rust and cats",
+			"excerpt": "we talked about rust and cats",
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	},
+	"claimed/local/transcripts list": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-a",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-secret",
+			"project": "p1",
+			"sessionKey": "sess-secret",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-shared",
+			"project": "p1",
+			"sessionKey": "sess-shared",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/local/transcripts detail": {
+		"agentId": "agent-a",
+		"content": "we talked about rust and cats",
+		"createdAt": "2026-12-19T12:00:00.000Z",
+		"harness": "codex",
+		"id": "sess-a",
+		"project": "p1",
+		"sessionKey": "sess-a",
+		"updatedAt": "2026-12-19T12:00:00.000Z"
+	},
+	"claimed/local/transcripts search": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"excerpt": "secret rust turn",
+			"harness": "codex",
+			"id": "sess-secret",
+			"project": "p1",
+			"rank": -0.000001,
+			"sessionKey": "sess-secret",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"excerpt": "we talked about rust and cats",
+			"harness": "codex",
+			"id": "sess-a",
+			"project": "p1",
+			"rank": -0.0000018487394957983196,
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/local/summaries": {
+		"summaries": [
+			{
+				"agentId": "agent-a",
+				"childCount": 0,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-0",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			},
+			{
+				"agentId": "agent-a",
+				"childCount": 2,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 1,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-1",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			},
+			{
+				"agentId": "agent-a",
+				"childCount": 0,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-s",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-secret",
+				"sourceRef": "sess-secret",
+				"sourceType": "summary",
+				"tokenCount": 10
+			}
+		],
+		"total": 3
+	},
+	"claimed/local/checkpoints": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"digest": "digest",
+			"harness": "codex",
+			"id": "cp-1",
+			"project": "p1",
+			"projectNormalized": "p1",
+			"promptCount": 1,
+			"sessionKey": "sess-a",
+			"trigger": "manual"
+		},
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"digest": "digest",
+			"harness": "codex",
+			"id": "cp-2",
+			"project": "p1",
+			"projectNormalized": "p1",
+			"promptCount": 1,
+			"sessionKey": "sess-secret",
+			"trigger": "manual"
+		}
+	],
+	"claimed/local/shards": [
+		"memories_fts__admission_1",
+		"memories_fts__admission_2",
+		"memories_fts__admission_3"
+	],
+	"claimed/local/export memories": [
+		{
+			"agentId": "agent-a",
+			"content": "alpha notes about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 1,
+			"id": "m-a1",
+			"importance": 0.9,
+			"pinned": 1,
+			"project": "p1",
+			"tags": "rust,core",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "alpha secret rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 2,
+			"id": "m-a2",
+			"importance": 0.4,
+			"pinned": 0,
+			"tags": "secret",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "alpha team rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 3,
+			"id": "m-a3",
+			"importance": 0.6,
+			"pinned": 0,
+			"project": "p1",
+			"tags": "team",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/local/export transcripts": [
+		{
+			"agentId": "agent-a",
+			"content": "secret rust turn",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 4,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-secret",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "shared rust turn a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 2,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-shared",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "we talked about rust and cats",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 1,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/local/export artifacts": [
+		{
+			"agentId": "agent-a",
+			"authorUserId": "u1",
+			"capturedAt": "2026-12-19T12:00:00.000Z",
+			"content": "body",
+			"exportCursor": 1,
+			"sourceKind": "source_obsidian",
+			"sourcePath": "/v/a.md",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"authorUserId": "u1",
+			"capturedAt": "2026-12-19T12:00:00.000Z",
+			"content": "body",
+			"exportCursor": 2,
+			"sourceKind": "source_obsidian",
+			"sourcePath": "/v/legacy.md",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"authorUserId": "u1",
+			"capturedAt": "2026-12-19T12:00:00.000Z",
+			"content": "body",
+			"exportCursor": 4,
+			"sourceKind": "source_obsidian_failure",
+			"sourcePath": "/v/fail",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/local/source access": 1,
+	"claimed/local/sources stats artifacts": {
+		"count": 3
+	},
+	"claimed/local/sources health failures": [
+		{}
+	],
+	"claimed/local/sources health entities": {
+		"n": 1
+	},
+	"claimed/local/sources health document entity": {
+		"id": "ent-1"
+	},
+	"claimed/local/memory projection top": [
+		{
+			"content": "alpha notes about rust",
+			"id": "m-a1",
+			"importance": 0.9,
+			"project": "p1",
+			"type": "fact"
+		},
+		{
+			"content": "alpha secret rust",
+			"id": "m-a2",
+			"importance": 0.4,
+			"type": "fact"
+		},
+		{
+			"content": "alpha team rust",
+			"id": "m-a3",
+			"importance": 0.6,
+			"project": "p1",
+			"type": "fact"
+		}
+	],
+	"claimed/local/memory projection temporal": [
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 0,
+			"id": "sum-0",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary"
+		},
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 0,
+			"id": "sum-s",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-secret",
+			"sourceRef": "sess-secret",
+			"sourceType": "summary"
+		},
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 1,
+			"id": "sum-1",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary"
+		}
+	],
+	"claimed/local/memory projection ledger": [],
+	"claimed/local/result attribution": {
+		"agents": [
+			{
+				"id": "agent-a",
+				"name": "agent-a"
+			}
+		],
+		"authors": [
+			{
+				"handle": "u1",
+				"id": "u1",
+				"name": "User One"
+			}
+		],
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"id": "m-a1"
+			},
+			{
+				"agentId": "agent-a",
+				"id": "m-a2"
+			}
+		],
+		"organizationMode": 1
+	},
+	"claimed/local/similar": {
+		"completeness": "unavailable",
+		"results": []
+	},
+	"claimed/local/projection rows": {
+		"agents": [
+			"agent-a",
+			"agent-b",
+			"default"
+		],
+		"hasMore": 0,
+		"limit": 10,
+		"offset": 0,
+		"rows": [
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"sourceId": "sess-a",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"vectorHex": "0000b0410000803f00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha secret rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a2",
+				"importance": 0.4,
+				"pinned": 0,
+				"tags": "secret",
+				"type": "fact",
+				"vectorHex": "000088410000803f00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"tags": "team",
+				"type": "fact",
+				"vectorHex": "000070410000803f00008040",
+				"who": "codex"
+			}
+		],
+		"total": 3
+	},
+	"claimed/local/documents local global": {
+		"documents": [
+			{
+				"agentId": "agent-a",
+				"chunkCount": 3,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "d1",
+				"memoryCount": 3,
+				"project": "p1",
+				"sourceType": "url",
+				"sourceUrl": "https://x",
+				"status": "done",
+				"title": "Doc",
+				"updatedAt": "2026-12-19T12:00:00.000Z"
+			}
+		],
+		"total": 1
+	},
+	"claimed/local/sources health artifacts": {
+		"deletedArtifacts": 0,
+		"latestArtifactAt": "2026-12-19T12:00:00.000Z"
+	},
+	"claimed/local/sources live paths": [
+		{
+			"rowid": 1,
+			"sourcePath": "/v/a.md"
+		},
+		{
+			"rowid": 2,
+			"sourcePath": "/v/legacy.md"
+		},
+		{
+			"rowid": 4,
+			"sourcePath": "/v/fail"
+		}
+	],
+	"claimed/member/fts memory candidates": [
+		{
+			"id": "m-a1",
+			"rawScore": -0.000001
+		},
+		{
+			"id": "m-a3",
+			"rawScore": -0.000001
+		}
+	],
+	"claimed/member/dream pass review": [
+		{
+			"author": {
+				"kind": "system",
+				"name": "Dreaming"
+			},
+			"id": "pass-a",
+			"team": {
+				"id": "g1",
+				"name": "Team"
+			}
+		}
+	],
+	"claimed/member/memory list": {
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"project": "p1",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"classifications": [
+					{
+						"id": "cls_l1",
+						"name": "L1"
+					}
+				],
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"project": "p1",
+				"tags": "team",
+				"type": "fact",
+				"who": "codex"
+			}
+		],
+		"stats": {
+			"critical": 1,
+			"total": 2,
+			"withEmbeddings": 2
+		}
+	},
+	"claimed/member/memory list filtered": {
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"project": "p1",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"classifications": [
+					{
+						"id": "cls_l1",
+						"name": "L1"
+					}
+				],
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"project": "p1",
+				"tags": "team",
+				"type": "fact",
+				"who": "codex"
+			}
+		],
+		"stats": {
+			"critical": 1,
+			"total": 2,
+			"withEmbeddings": 2
+		}
+	},
+	"claimed/member/readable pointers": [
+		"artifact:/v/a.md",
+		"document:d1",
+		"memory_value:plain text",
+		"memory:m-a1",
+		"session:sess-a",
+		"summary:sum-1"
+	],
+	"claimed/member/continuity latest": [
+		{
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"score": 0.8
+		}
+	],
+	"claimed/member/continuity sessions": [
+		{
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sc-1",
+			"project": "p1",
+			"score": 0.8,
+			"sessionKey": "sess-a"
+		}
+	],
+	"claimed/member/forget candidates by ids": [
+		{
+			"id": "m-a1",
+			"pinned": 1,
+			"score": 0,
+			"version": 1
+		}
+	],
+	"claimed/member/forget candidates by query": [
+		{
+			"id": "m-a1",
+			"pinned": 1,
+			"score": 0.9999990000010001,
+			"version": 1
+		},
+		{
+			"id": "m-a3",
+			"pinned": 0,
+			"score": 0.9999990000010001,
+			"version": 1
+		}
+	],
+	"claimed/member/embeddings": {
+		"rows": [
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a1",
+				"importance": 0.9,
+				"sourceId": "sess-a",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"vectorHex": "0000B0410000803F00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a3",
+				"importance": 0.6,
+				"tags": "team",
+				"type": "fact",
+				"vectorHex": "000070410000803F00008040",
+				"who": "codex"
+			}
+		],
+		"total": 2
+	},
+	"claimed/member/documents list": {
+		"documents": [
+			{
+				"agentId": "agent-a",
+				"chunkCount": 2,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "d1",
+				"memoryCount": 2,
+				"project": "p1",
+				"sourceType": "url",
+				"sourceUrl": "https://x",
+				"status": "done",
+				"title": "Doc",
+				"updatedAt": "2026-12-19T12:00:00.000Z"
+			}
+		],
+		"total": 1
+	},
+	"claimed/member/documents detail": {
+		"agentId": "agent-a",
+		"chunkCount": 2,
+		"createdAt": "2026-12-19T12:00:00.000Z",
+		"id": "d1",
+		"memoryCount": 2,
+		"project": "p1",
+		"rawContent": "raw doc",
+		"sourceType": "url",
+		"sourceUrl": "https://x",
+		"status": "done",
+		"title": "Doc",
+		"updatedAt": "2026-12-19T12:00:00.000Z"
+	},
+	"claimed/member/documents chunks": [
+		{
+			"chunkIndex": 0,
+			"content": "alpha notes about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a1",
+			"type": "fact"
+		},
+		{
+			"chunkIndex": 2,
+			"content": "alpha team rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a3",
+			"type": "fact"
+		}
+	],
+	"claimed/member/summary expand": {
+		"children": [
+			{
+				"agentId": "agent-a",
+				"content": "summary token=[redacted credential] about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-0",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			}
+		],
+		"linkedMemories": [
+			{
+				"content": "[deleted memory]",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 1,
+				"id": "gone",
+				"type": "unknown"
+			},
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 0,
+				"id": "m-a1",
+				"type": "fact"
+			}
+		],
+		"node": {
+			"agentId": "agent-a",
+			"content": "summary token=[redacted credential] about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"depth": 1,
+			"earliestAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sum-1",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"metaJson": "{}",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary",
+			"tokenCount": 10
+		},
+		"parents": [],
+		"transcript": {
+			"content": "we talked about rust and cats",
+			"excerpt": "we talked about rust and cats",
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	},
+	"claimed/member/transcripts list": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-a",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-shared",
+			"project": "p1",
+			"sessionKey": "sess-shared",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/member/transcripts detail": {
+		"agentId": "agent-a",
+		"content": "we talked about rust and cats",
+		"createdAt": "2026-12-19T12:00:00.000Z",
+		"harness": "codex",
+		"id": "sess-a",
+		"project": "p1",
+		"sessionKey": "sess-a",
+		"updatedAt": "2026-12-19T12:00:00.000Z"
+	},
+	"claimed/member/transcripts search": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"excerpt": "we talked about rust and cats",
+			"harness": "codex",
+			"id": "sess-a",
+			"project": "p1",
+			"rank": -0.0000018487394957983196,
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/member/summaries": {
+		"summaries": [
+			{
+				"agentId": "agent-a",
+				"childCount": 0,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-0",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			},
+			{
+				"agentId": "agent-a",
+				"childCount": 1,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 1,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-1",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			}
+		],
+		"total": 2
+	},
+	"claimed/member/checkpoints": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"digest": "digest",
+			"harness": "codex",
+			"id": "cp-1",
+			"project": "p1",
+			"projectNormalized": "p1",
+			"promptCount": 1,
+			"sessionKey": "sess-a",
+			"trigger": "manual"
+		}
+	],
+	"claimed/member/shards": [
+		"memories_fts__admission_1",
+		"memories_fts__admission_3"
+	],
+	"claimed/member/export memories": [
+		{
+			"agentId": "agent-a",
+			"content": "alpha notes about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 1,
+			"id": "m-a1",
+			"importance": 0.9,
+			"pinned": 1,
+			"project": "p1",
+			"tags": "rust,core",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "alpha team rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 3,
+			"id": "m-a3",
+			"importance": 0.6,
+			"pinned": 0,
+			"project": "p1",
+			"tags": "team",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/member/export transcripts": [
+		{
+			"agentId": "agent-a",
+			"content": "shared rust turn a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 2,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-shared",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "we talked about rust and cats",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 1,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/member/export artifacts": [
+		{
+			"agentId": "agent-a",
+			"authorUserId": "u1",
+			"capturedAt": "2026-12-19T12:00:00.000Z",
+			"content": "body",
+			"exportCursor": 1,
+			"sourceKind": "source_obsidian",
+			"sourcePath": "/v/a.md",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"authorUserId": "u1",
+			"capturedAt": "2026-12-19T12:00:00.000Z",
+			"content": "body",
+			"exportCursor": 2,
+			"sourceKind": "source_obsidian",
+			"sourcePath": "/v/legacy.md",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"authorUserId": "u1",
+			"capturedAt": "2026-12-19T12:00:00.000Z",
+			"content": "body",
+			"exportCursor": 4,
+			"sourceKind": "source_obsidian_failure",
+			"sourcePath": "/v/fail",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/member/source access": 1,
+	"claimed/member/sources stats artifacts": {
+		"count": 3
+	},
+	"claimed/member/sources health failures": [
+		{}
+	],
+	"claimed/member/sources health entities": {
+		"n": 1
+	},
+	"claimed/member/sources health document entity": {
+		"id": "ent-1"
+	},
+	"claimed/member/memory projection top": [
+		{
+			"content": "alpha notes about rust",
+			"id": "m-a1",
+			"importance": 0.9,
+			"project": "p1",
+			"type": "fact"
+		},
+		{
+			"content": "alpha team rust",
+			"id": "m-a3",
+			"importance": 0.6,
+			"project": "p1",
+			"type": "fact"
+		}
+	],
+	"claimed/member/memory projection temporal": [
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 0,
+			"id": "sum-0",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary"
+		},
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 1,
+			"id": "sum-1",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary"
+		}
+	],
+	"claimed/member/memory projection ledger": [],
+	"claimed/member/result attribution": {
+		"agents": [
+			{
+				"id": "agent-a",
+				"name": "agent-a"
+			}
+		],
+		"authors": [
+			{
+				"handle": "u1",
+				"id": "u1",
+				"name": "User One"
+			}
+		],
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"id": "m-a1"
+			}
+		],
+		"organizationMode": 1
+	},
+	"claimed/member/similar": {
+		"completeness": "unavailable",
+		"results": []
+	},
+	"claimed/member/projection rows": {
+		"agents": [
+			"agent-a",
+			"agent-b",
+			"default"
+		],
+		"hasMore": 0,
+		"limit": 10,
+		"offset": 0,
+		"rows": [
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"sourceId": "sess-a",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"vectorHex": "0000b0410000803f00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"tags": "team",
+				"type": "fact",
+				"vectorHex": "000070410000803f00008040",
+				"who": "codex"
+			}
+		],
+		"total": 2
+	},
+	"claimed/member/documents local global": {
+		"documents": [
+			{
+				"agentId": "agent-a",
+				"chunkCount": 3,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "d1",
+				"memoryCount": 3,
+				"project": "p1",
+				"sourceType": "url",
+				"sourceUrl": "https://x",
+				"status": "done",
+				"title": "Doc",
+				"updatedAt": "2026-12-19T12:00:00.000Z"
+			}
+		],
+		"total": 1
+	},
+	"claimed/member/sources health artifacts": {
+		"deletedArtifacts": 0,
+		"latestArtifactAt": "2026-12-19T12:00:00.000Z"
+	},
+	"claimed/member/sources live paths": [
+		{
+			"rowid": 1,
+			"sourcePath": "/v/a.md"
+		},
+		{
+			"rowid": 2,
+			"sourcePath": "/v/legacy.md"
+		},
+		{
+			"rowid": 4,
+			"sourcePath": "/v/fail"
+		}
+	],
+	"claimed/member in p1/fts memory candidates": [
+		{
+			"id": "m-a1",
+			"rawScore": -0.000001
+		},
+		{
+			"id": "m-a3",
+			"rawScore": -0.000001
+		}
+	],
+	"claimed/member in p1/dream pass review": [],
+	"claimed/member in p1/memory list": {
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"project": "p1",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"classifications": [
+					{
+						"id": "cls_l1",
+						"name": "L1"
+					}
+				],
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"project": "p1",
+				"tags": "team",
+				"type": "fact",
+				"who": "codex"
+			}
+		],
+		"stats": {
+			"critical": 1,
+			"total": 2,
+			"withEmbeddings": 2
+		}
+	},
+	"claimed/member in p1/memory list filtered": {
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"project": "p1",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"who": "claude"
+			},
+			{
+				"agentId": "agent-a",
+				"classifications": [
+					{
+						"id": "cls_l1",
+						"name": "L1"
+					}
+				],
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"project": "p1",
+				"tags": "team",
+				"type": "fact",
+				"who": "codex"
+			}
+		],
+		"stats": {
+			"critical": 1,
+			"total": 2,
+			"withEmbeddings": 2
+		}
+	},
+	"claimed/member in p1/readable pointers": [
+		"document:d1",
+		"memory_value:plain text",
+		"memory:m-a1",
+		"session:sess-a",
+		"summary:sum-1"
+	],
+	"claimed/member in p1/continuity latest": [
+		{
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"score": 0.8
+		}
+	],
+	"claimed/member in p1/continuity sessions": [
+		{
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sc-1",
+			"project": "p1",
+			"score": 0.8,
+			"sessionKey": "sess-a"
+		}
+	],
+	"claimed/member in p1/forget candidates by ids": [
+		{
+			"id": "m-a1",
+			"pinned": 1,
+			"score": 0,
+			"version": 1
+		}
+	],
+	"claimed/member in p1/forget candidates by query": [
+		{
+			"id": "m-a1",
+			"pinned": 1,
+			"score": 0.9999990000010001,
+			"version": 1
+		},
+		{
+			"id": "m-a3",
+			"pinned": 0,
+			"score": 0.9999990000010001,
+			"version": 1
+		}
+	],
+	"claimed/member in p1/embeddings": {
+		"rows": [
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a1",
+				"importance": 0.9,
+				"sourceId": "sess-a",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"vectorHex": "0000B0410000803F00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a3",
+				"importance": 0.6,
+				"tags": "team",
+				"type": "fact",
+				"vectorHex": "000070410000803F00008040",
+				"who": "codex"
+			}
+		],
+		"total": 2
+	},
+	"claimed/member in p1/documents list": {
+		"documents": [
+			{
+				"agentId": "agent-a",
+				"chunkCount": 2,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "d1",
+				"memoryCount": 2,
+				"project": "p1",
+				"sourceType": "url",
+				"sourceUrl": "https://x",
+				"status": "done",
+				"title": "Doc",
+				"updatedAt": "2026-12-19T12:00:00.000Z"
+			}
+		],
+		"total": 1
+	},
+	"claimed/member in p1/documents detail": {
+		"agentId": "agent-a",
+		"chunkCount": 2,
+		"createdAt": "2026-12-19T12:00:00.000Z",
+		"id": "d1",
+		"memoryCount": 2,
+		"project": "p1",
+		"rawContent": "raw doc",
+		"sourceType": "url",
+		"sourceUrl": "https://x",
+		"status": "done",
+		"title": "Doc",
+		"updatedAt": "2026-12-19T12:00:00.000Z"
+	},
+	"claimed/member in p1/documents chunks": [
+		{
+			"chunkIndex": 0,
+			"content": "alpha notes about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a1",
+			"type": "fact"
+		},
+		{
+			"chunkIndex": 2,
+			"content": "alpha team rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"id": "m-a3",
+			"type": "fact"
+		}
+	],
+	"claimed/member in p1/summary expand": {
+		"children": [
+			{
+				"agentId": "agent-a",
+				"content": "summary token=[redacted credential] about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-0",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			}
+		],
+		"linkedMemories": [
+			{
+				"content": "[deleted memory]",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 1,
+				"id": "gone",
+				"type": "unknown"
+			},
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"deleted": 0,
+				"id": "m-a1",
+				"type": "fact"
+			}
+		],
+		"node": {
+			"agentId": "agent-a",
+			"content": "summary token=[redacted credential] about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"depth": 1,
+			"earliestAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sum-1",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"metaJson": "{}",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary",
+			"tokenCount": 10
+		},
+		"parents": [],
+		"transcript": {
+			"content": "we talked about rust and cats",
+			"excerpt": "we talked about rust and cats",
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	},
+	"claimed/member in p1/transcripts list": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-a",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"harness": "codex",
+			"id": "sess-shared",
+			"project": "p1",
+			"sessionKey": "sess-shared",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/member in p1/transcripts detail": {
+		"agentId": "agent-a",
+		"content": "we talked about rust and cats",
+		"createdAt": "2026-12-19T12:00:00.000Z",
+		"harness": "codex",
+		"id": "sess-a",
+		"project": "p1",
+		"sessionKey": "sess-a",
+		"updatedAt": "2026-12-19T12:00:00.000Z"
+	},
+	"claimed/member in p1/transcripts search": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"excerpt": "we talked about rust and cats",
+			"harness": "codex",
+			"id": "sess-a",
+			"project": "p1",
+			"rank": -0.0000018487394957983196,
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/member in p1/summaries": {
+		"summaries": [
+			{
+				"agentId": "agent-a",
+				"childCount": 0,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 0,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-0",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			},
+			{
+				"agentId": "agent-a",
+				"childCount": 1,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"depth": 1,
+				"earliestAt": "2026-12-19T12:00:00.000Z",
+				"harness": "codex",
+				"id": "sum-1",
+				"kind": "session",
+				"latestAt": "2026-12-19T12:00:00.000Z",
+				"metaJson": "{}",
+				"project": "p1",
+				"sessionKey": "sess-a",
+				"sourceRef": "sess-a",
+				"sourceType": "summary",
+				"tokenCount": 10
+			}
+		],
+		"total": 2
+	},
+	"claimed/member in p1/checkpoints": [
+		{
+			"agentId": "agent-a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"digest": "digest",
+			"harness": "codex",
+			"id": "cp-1",
+			"project": "p1",
+			"projectNormalized": "p1",
+			"promptCount": 1,
+			"sessionKey": "sess-a",
+			"trigger": "manual"
+		}
+	],
+	"claimed/member in p1/shards": [
+		"memories_fts__admission_1",
+		"memories_fts__admission_3"
+	],
+	"claimed/member in p1/export memories": [
+		{
+			"agentId": "agent-a",
+			"content": "alpha notes about rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 1,
+			"id": "m-a1",
+			"importance": 0.9,
+			"pinned": 1,
+			"project": "p1",
+			"tags": "rust,core",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "alpha team rust",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 3,
+			"id": "m-a3",
+			"importance": 0.6,
+			"pinned": 0,
+			"project": "p1",
+			"tags": "team",
+			"type": "fact",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/member in p1/export transcripts": [
+		{
+			"agentId": "agent-a",
+			"content": "shared rust turn a",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 2,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-shared",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		},
+		{
+			"agentId": "agent-a",
+			"content": "we talked about rust and cats",
+			"createdAt": "2026-12-19T12:00:00.000Z",
+			"exportCursor": 1,
+			"harness": "codex",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"updatedAt": "2026-12-19T12:00:00.000Z"
+		}
+	],
+	"claimed/member in p1/export artifacts": [],
+	"claimed/member in p1/source access": 0,
+	"claimed/member in p1/sources stats artifacts": {
+		"count": 0
+	},
+	"claimed/member in p1/sources health failures": [],
+	"claimed/member in p1/sources health entities": {
+		"n": 0
+	},
+	"claimed/member in p1/sources health document entity": null,
+	"claimed/member in p1/memory projection top": [
+		{
+			"content": "alpha notes about rust",
+			"id": "m-a1",
+			"importance": 0.9,
+			"project": "p1",
+			"type": "fact"
+		},
+		{
+			"content": "alpha team rust",
+			"id": "m-a3",
+			"importance": 0.6,
+			"project": "p1",
+			"type": "fact"
+		}
+	],
+	"claimed/member in p1/memory projection temporal": [
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 0,
+			"id": "sum-0",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary"
+		},
+		{
+			"content": "summary token=abcd1234efgh about rust",
+			"depth": 1,
+			"id": "sum-1",
+			"kind": "session",
+			"latestAt": "2026-12-19T12:00:00.000Z",
+			"project": "p1",
+			"sessionKey": "sess-a",
+			"sourceRef": "sess-a",
+			"sourceType": "summary"
+		}
+	],
+	"claimed/member in p1/memory projection ledger": [],
+	"claimed/member in p1/result attribution": {
+		"agents": [
+			{
+				"id": "agent-a",
+				"name": "agent-a"
+			}
+		],
+		"authors": [
+			{
+				"handle": "u1",
+				"id": "u1",
+				"name": "User One"
+			}
+		],
+		"memories": [
+			{
+				"agentId": "agent-a",
+				"id": "m-a1"
+			}
+		],
+		"organizationMode": 1
+	},
+	"claimed/member in p1/similar": {
+		"completeness": "unavailable",
+		"results": []
+	},
+	"claimed/member in p1/projection rows": {
+		"agents": [
+			"agent-a",
+			"agent-b",
+			"default"
+		],
+		"hasMore": 0,
+		"limit": 10,
+		"offset": 0,
+		"rows": [
+			{
+				"content": "alpha notes about rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a1",
+				"importance": 0.9,
+				"pinned": 1,
+				"sourceId": "sess-a",
+				"sourceType": "memory",
+				"tags": "rust,core",
+				"type": "fact",
+				"vectorHex": "0000b0410000803f00008040",
+				"who": "claude"
+			},
+			{
+				"content": "alpha team rust",
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"dimensions": 3,
+				"id": "m-a3",
+				"importance": 0.6,
+				"pinned": 0,
+				"tags": "team",
+				"type": "fact",
+				"vectorHex": "000070410000803f00008040",
+				"who": "codex"
+			}
+		],
+		"total": 2
+	},
+	"claimed/member in p1/documents local global": {
+		"documents": [
+			{
+				"agentId": "agent-a",
+				"chunkCount": 3,
+				"createdAt": "2026-12-19T12:00:00.000Z",
+				"id": "d1",
+				"memoryCount": 3,
+				"project": "p1",
+				"sourceType": "url",
+				"sourceUrl": "https://x",
+				"status": "done",
+				"title": "Doc",
+				"updatedAt": "2026-12-19T12:00:00.000Z"
+			}
+		],
+		"total": 1
+	},
+	"claimed/member in p1/sources health artifacts": {},
+	"claimed/member in p1/sources live paths": [],
+	"timeline/local": {
+		"buckets": [
+			{
+				"avgImportance": 0.633,
+				"end": "2026-12-20T00:59:59.999Z",
+				"eraIndex": 0,
+				"evolved": 1,
+				"label": "Today",
+				"memoriesAdded": 3,
+				"pinned": 1,
+				"rangeKey": "today",
+				"recovered": 0,
+				"sourceBreakdown": [
+					{
+						"count": 2,
+						"key": "claude"
+					},
+					{
+						"count": 1,
+						"key": "codex"
+					}
+				],
+				"start": "2026-12-19T01:00:00.000Z",
+				"strengthened": 1,
+				"topTags": [
+					{
+						"count": 1,
+						"key": "core"
+					},
+					{
+						"count": 1,
+						"key": "rust"
+					},
+					{
+						"count": 1,
+						"key": "secret"
+					},
+					{
+						"count": 1,
+						"key": "team"
+					}
+				],
+				"trackedEvents": 1,
+				"typeBreakdown": [
+					{
+						"count": 3,
+						"key": "fact"
+					}
+				]
+			},
+			{
+				"avgImportance": 0.633,
+				"end": "2026-12-20T00:59:59.999Z",
+				"eraIndex": 1,
+				"evolved": 1,
+				"label": "Last week",
+				"memoriesAdded": 3,
+				"pinned": 1,
+				"rangeKey": "last_week",
+				"recovered": 0,
+				"sourceBreakdown": [
+					{
+						"count": 2,
+						"key": "claude"
+					},
+					{
+						"count": 1,
+						"key": "codex"
+					}
+				],
+				"start": "2026-12-13T01:00:00.000Z",
+				"strengthened": 1,
+				"topTags": [
+					{
+						"count": 1,
+						"key": "core"
+					},
+					{
+						"count": 1,
+						"key": "rust"
+					},
+					{
+						"count": 1,
+						"key": "secret"
+					},
+					{
+						"count": 1,
+						"key": "team"
+					}
+				],
+				"trackedEvents": 1,
+				"typeBreakdown": [
+					{
+						"count": 3,
+						"key": "fact"
+					}
+				]
+			},
+			{
+				"avgImportance": 0.633,
+				"end": "2026-12-20T00:59:59.999Z",
+				"eraIndex": 2,
+				"evolved": 1,
+				"label": "One month",
+				"memoriesAdded": 3,
+				"pinned": 1,
+				"rangeKey": "one_month",
+				"recovered": 0,
+				"sourceBreakdown": [
+					{
+						"count": 2,
+						"key": "claude"
+					},
+					{
+						"count": 1,
+						"key": "codex"
+					}
+				],
+				"start": "2026-11-20T01:00:00.000Z",
+				"strengthened": 1,
+				"topTags": [
+					{
+						"count": 1,
+						"key": "core"
+					},
+					{
+						"count": 1,
+						"key": "rust"
+					},
+					{
+						"count": 1,
+						"key": "secret"
+					},
+					{
+						"count": 1,
+						"key": "team"
+					}
+				],
+				"trackedEvents": 1,
+				"typeBreakdown": [
+					{
+						"count": 3,
+						"key": "fact"
+					}
+				]
+			}
+		],
+		"dailyBuckets": [
+			{
+				"date": "2026-04-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-31",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-31",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-31",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-31",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-19",
+				"memoriesAdded": 3
+			}
+		],
+		"generatedFor": "2026-12-19T01:00:00.000Z",
+		"invalidHistoryTimestamps": 0,
+		"invalidMemoryTimestamps": 0,
+		"rangePreset": "today-last_week-one_month",
+		"totalHistoryEvents": 1,
+		"totalMemories": 3
+	},
+	"blackbox/local": {
+		"agentId": "agent-a",
+		"eventCount": 2,
+		"events": [
+			{
+				"at": "2026-12-19T12:00:00.000Z",
+				"detail": "rust",
+				"id": "telemetry:t1:query",
+				"kind": "recall.requested",
+				"payload": {
+					"durationMs": 0,
+					"resultCount": 1,
+					"route": "recall"
+				},
+				"refs": [],
+				"title": "Recall requested"
+			},
+			{
+				"at": "2026-12-19T12:00:00.000Z",
+				"detail": "rust",
+				"id": "telemetry:t1:results",
+				"kind": "recall.result",
+				"payload": {
+					"resultCount": 1,
+					"route": "recall"
+				},
+				"refs": [
+					{
+						"id": "m-a1",
+						"kind": "memory",
+						"label": "alpha notes",
+						"score": 0.9,
+						"sourcePath": "/v/a.md"
+					},
+					{
+						"id": "src",
+						"kind": "source",
+						"label": "/v/a.md",
+						"score": 0.9,
+						"sourcePath": "/v/a.md"
+					}
+				],
+				"title": "2 context references returned"
+			}
+		],
+		"frame": {
+			"activeRefCount": 2,
+			"activeRefs": [
+				{
+					"id": "m-a1",
+					"kind": "memory",
+					"label": "alpha notes",
+					"score": 0.9,
+					"sourcePath": "/v/a.md"
+				},
+				{
+					"id": "src",
+					"kind": "source",
+					"label": "/v/a.md",
+					"score": 0.9,
+					"sourcePath": "/v/a.md"
+				}
+			],
+			"at": "2026-12-19T12:00:00.000Z",
+			"likelyInfluences": [
+				{
+					"at": "2026-12-19T12:00:00.000Z",
+					"eventId": "telemetry:t1:results",
+					"reason": "Returned by explicit recall before this moment",
+					"refs": [
+						{
+							"id": "m-a1",
+							"kind": "memory",
+							"label": "alpha notes",
+							"score": 0.9,
+							"sourcePath": "/v/a.md"
+						},
+						{
+							"id": "src",
+							"kind": "source",
+							"label": "/v/a.md",
+							"score": 0.9,
+							"sourcePath": "/v/a.md"
+						}
+					]
+				}
+			],
+			"warnings": []
+		},
+		"sessionKey": "sess-a"
+	},
+	"blackbox_list/local": [
+		{
+			"agentId": "agent-a",
+			"artifactEvents": 0,
+			"lastAt": "2026-12-19T12:00:00.000Z",
+			"recallEvents": 1,
+			"sessionKey": "sess-a"
+		},
+		{
+			"agentId": "agent-a",
+			"artifactEvents": 3,
+			"lastAt": "2026-12-19T12:00:00.000Z",
+			"recallEvents": 0,
+			"sessionKey": "sid"
+		}
+	],
+	"timeline/member": {
+		"buckets": [
+			{
+				"avgImportance": 0.75,
+				"end": "2026-12-20T00:59:59.999Z",
+				"eraIndex": 0,
+				"evolved": 1,
+				"label": "Today",
+				"memoriesAdded": 2,
+				"pinned": 1,
+				"rangeKey": "today",
+				"recovered": 0,
+				"sourceBreakdown": [
+					{
+						"count": 1,
+						"key": "claude"
+					},
+					{
+						"count": 1,
+						"key": "codex"
+					}
+				],
+				"start": "2026-12-19T01:00:00.000Z",
+				"strengthened": 1,
+				"topTags": [
+					{
+						"count": 1,
+						"key": "core"
+					},
+					{
+						"count": 1,
+						"key": "rust"
+					},
+					{
+						"count": 1,
+						"key": "team"
+					}
+				],
+				"trackedEvents": 1,
+				"typeBreakdown": [
+					{
+						"count": 2,
+						"key": "fact"
+					}
+				]
+			},
+			{
+				"avgImportance": 0.75,
+				"end": "2026-12-20T00:59:59.999Z",
+				"eraIndex": 1,
+				"evolved": 1,
+				"label": "Last week",
+				"memoriesAdded": 2,
+				"pinned": 1,
+				"rangeKey": "last_week",
+				"recovered": 0,
+				"sourceBreakdown": [
+					{
+						"count": 1,
+						"key": "claude"
+					},
+					{
+						"count": 1,
+						"key": "codex"
+					}
+				],
+				"start": "2026-12-13T01:00:00.000Z",
+				"strengthened": 1,
+				"topTags": [
+					{
+						"count": 1,
+						"key": "core"
+					},
+					{
+						"count": 1,
+						"key": "rust"
+					},
+					{
+						"count": 1,
+						"key": "team"
+					}
+				],
+				"trackedEvents": 1,
+				"typeBreakdown": [
+					{
+						"count": 2,
+						"key": "fact"
+					}
+				]
+			},
+			{
+				"avgImportance": 0.75,
+				"end": "2026-12-20T00:59:59.999Z",
+				"eraIndex": 2,
+				"evolved": 1,
+				"label": "One month",
+				"memoriesAdded": 2,
+				"pinned": 1,
+				"rangeKey": "one_month",
+				"recovered": 0,
+				"sourceBreakdown": [
+					{
+						"count": 1,
+						"key": "claude"
+					},
+					{
+						"count": 1,
+						"key": "codex"
+					}
+				],
+				"start": "2026-11-20T01:00:00.000Z",
+				"strengthened": 1,
+				"topTags": [
+					{
+						"count": 1,
+						"key": "core"
+					},
+					{
+						"count": 1,
+						"key": "rust"
+					},
+					{
+						"count": 1,
+						"key": "team"
+					}
+				],
+				"trackedEvents": 1,
+				"typeBreakdown": [
+					{
+						"count": 2,
+						"key": "fact"
+					}
+				]
+			}
+		],
+		"dailyBuckets": [
+			{
+				"date": "2026-04-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-04-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-05-31",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-06-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-07-31",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-08-31",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-09-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-10-31",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-19",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-20",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-21",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-22",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-23",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-24",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-25",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-26",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-27",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-28",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-29",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-11-30",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-01",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-02",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-03",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-04",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-05",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-06",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-07",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-08",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-09",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-10",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-11",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-12",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-13",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-14",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-15",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-16",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-17",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-18",
+				"memoriesAdded": 0
+			},
+			{
+				"date": "2026-12-19",
+				"memoriesAdded": 2
+			}
+		],
+		"generatedFor": "2026-12-19T01:00:00.000Z",
+		"invalidHistoryTimestamps": 0,
+		"invalidMemoryTimestamps": 0,
+		"rangePreset": "today-last_week-one_month",
+		"totalHistoryEvents": 1,
+		"totalMemories": 2
+	},
+	"blackbox/member": {
+		"agentId": "agent-a",
+		"eventCount": 2,
+		"events": [
+			{
+				"at": "2026-12-19T12:00:00.000Z",
+				"detail": "rust",
+				"id": "telemetry:t1:query",
+				"kind": "recall.requested",
+				"payload": {
+					"durationMs": 0,
+					"resultCount": 1,
+					"route": "recall"
+				},
+				"refs": [],
+				"title": "Recall requested"
+			},
+			{
+				"at": "2026-12-19T12:00:00.000Z",
+				"detail": "rust",
+				"id": "telemetry:t1:results",
+				"kind": "recall.result",
+				"payload": {
+					"resultCount": 1,
+					"route": "recall"
+				},
+				"refs": [
+					{
+						"id": "m-a1",
+						"kind": "memory",
+						"label": "alpha notes",
+						"score": 0.9,
+						"sourcePath": "/v/a.md"
+					},
+					{
+						"id": "src",
+						"kind": "source",
+						"label": "/v/a.md",
+						"score": 0.9,
+						"sourcePath": "/v/a.md"
+					}
+				],
+				"title": "2 context references returned"
+			}
+		],
+		"frame": {
+			"activeRefCount": 2,
+			"activeRefs": [
+				{
+					"id": "m-a1",
+					"kind": "memory",
+					"label": "alpha notes",
+					"score": 0.9,
+					"sourcePath": "/v/a.md"
+				},
+				{
+					"id": "src",
+					"kind": "source",
+					"label": "/v/a.md",
+					"score": 0.9,
+					"sourcePath": "/v/a.md"
+				}
+			],
+			"at": "2026-12-19T12:00:00.000Z",
+			"likelyInfluences": [
+				{
+					"at": "2026-12-19T12:00:00.000Z",
+					"eventId": "telemetry:t1:results",
+					"reason": "Returned by explicit recall before this moment",
+					"refs": [
+						{
+							"id": "m-a1",
+							"kind": "memory",
+							"label": "alpha notes",
+							"score": 0.9,
+							"sourcePath": "/v/a.md"
+						},
+						{
+							"id": "src",
+							"kind": "source",
+							"label": "/v/a.md",
+							"score": 0.9,
+							"sourcePath": "/v/a.md"
+						}
+					]
+				}
+			],
+			"warnings": []
+		},
+		"sessionKey": "sess-a"
+	},
+	"blackbox_list/member": [
+		{
+			"agentId": "agent-a",
+			"artifactEvents": 0,
+			"lastAt": "2026-12-19T12:00:00.000Z",
+			"recallEvents": 1,
+			"sessionKey": "sess-a"
+		},
+		{
+			"agentId": "agent-a",
+			"artifactEvents": 3,
+			"lastAt": "2026-12-19T12:00:00.000Z",
+			"recallEvents": 0,
+			"sessionKey": "sid"
+		}
+	],
+	"dreaming_reviewed/local": [
+		{
+			"agentId": "agent-a",
+			"passId": "pass-a",
+			"reason": "ok",
+			"reviewedAt": "2026-12-19T12:00:00.000Z",
+			"sourceCapturedAt": "2026-12-19T12:00:00.000Z",
+			"sourceEntryId": "",
+			"sourceId": "m-a1",
+			"sourceKind": "memory",
+			"sourceRevision": "r1"
+		},
+		{
+			"agentId": "agent-a",
+			"passId": "pass-s",
+			"reason": "ok",
+			"reviewedAt": "2026-12-19T12:00:00.000Z",
+			"sourceCapturedAt": "2026-12-19T12:00:00.000Z",
+			"sourceEntryId": "",
+			"sourceId": "sum-1",
+			"sourceKind": "summary",
+			"sourceRevision": "r1"
+		}
+	],
+	"dreaming_reviewed/member": [
+		{
+			"agentId": "agent-a",
+			"passId": "pass-a",
+			"reason": "ok",
+			"reviewedAt": "2026-12-19T12:00:00.000Z",
+			"sourceCapturedAt": "2026-12-19T12:00:00.000Z",
+			"sourceEntryId": "",
+			"sourceId": "m-a1",
+			"sourceKind": "memory",
+			"sourceRevision": "r1"
+		}
+	],
+	"dreaming_reviewed/member in p1": []
+}
