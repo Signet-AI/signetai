@@ -19,7 +19,10 @@ use crate::isolation_scope::{Compartments, ReadScope, resolve_scope_in_tx};
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
 use crate::{Error, Params, Result, Rows, Value};
 
-pub use evidence::{SnapshotQuery, recheck_export_rows_in_tx, source_snapshot_in_tx};
+pub use evidence::{
+    DreamingReviewedEvidence, SnapshotQuery, dreaming_reviewed_in_tx, recheck_export_rows_in_tx,
+    source_snapshot_in_tx,
+};
 pub use memory::{ProjectionRows, VersionedProjectionRow};
 pub use telemetry::{BlackboxQuery, blackbox_in_tx, timeline_in_tx};
 

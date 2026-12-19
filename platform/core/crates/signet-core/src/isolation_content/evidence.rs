@@ -16,8 +16,8 @@ use crate::maintenance_contract::{
     MaintenancePrincipal, MaintenanceScope, MaintenanceVisibility, PortableExportRow,
 };
 use crate::read_scope::{
-    ClassificationColumns, ScopeColumns, in_flight_classification_labels_sql,
-    missing_classification_audience_sql,
+    ClassificationColumns, ScopeColumns, ScopeKind, in_flight_classification_labels_sql,
+    missing_classification_audience_sql, scope_kind_sql,
 };
 use crate::{Error, Result, Rows, Value};
 
@@ -1272,6 +1272,80 @@ fn checkpoints(
         )?,
         &[],
     )
+}
+
+pub struct DreamingReviewedEvidence {
+    pub agent_id: String,
+    pub source_kind: String,
+    pub source_id: String,
+    pub source_captured_at: String,
+    pub source_entry_id: String,
+    pub source_revision: String,
+    pub reason: String,
+    pub pass_id: String,
+    pub reviewed_at: String,
+}
+
+pub fn dreaming_reviewed_in_tx(
+    tx: &mut Tx<'_>,
+    reader: &ReaderInput,
+) -> Result<Vec<DreamingReviewedEvidence>> {
+    let reader = Reader::resolve(tx, reader)?;
+    if !super::table_exists(tx, "dreaming_evidence_reviews")? {
+        return Ok(Vec::new());
+    }
+    let row = scope_kind_sql(
+        "",
+        &reader.scope,
+        ScopeKind::Dreaming,
+        &ScopeColumns::default(),
+    )?;
+    let pass = scope_kind_sql(
+        "p",
+        &reader.scope,
+        ScopeKind::Dreaming,
+        &ScopeColumns::default(),
+    )?;
+    let mut args = row.params;
+    args.extend(pass.params);
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT agent_id, source_kind, source_id, source_captured_at, source_entry_id, source_revision, reason, pass_id, reviewed_at FROM dreaming_evidence_reviews WHERE 1=1{} AND EXISTS (SELECT 1 FROM dreaming_passes p WHERE p.id = dreaming_evidence_reviews.pass_id AND p.agent_id = dreaming_evidence_reviews.agent_id{}) ORDER BY reviewed_at DESC, source_kind ASC, source_id ASC LIMIT 500",
+            row.sql, pass.sql
+        ),
+        &args,
+    )?;
+    (0..rows.len())
+        .map(|index| {
+            let text = |column: &str| {
+                rows.value(index, column)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| Error::Invalid(format!("invalid reviewed evidence {column}")))
+            };
+            let source_kind = text("source_kind")?;
+            if !matches!(
+                source_kind.as_str(),
+                "memory" | "artifact" | "transcript" | "summary"
+            ) {
+                return Err(Error::Invalid(
+                    "invalid reviewed evidence source_kind".into(),
+                ));
+            }
+            Ok(DreamingReviewedEvidence {
+                agent_id: text("agent_id")?,
+                source_kind,
+                source_id: text("source_id")?,
+                source_captured_at: text("source_captured_at")?,
+                source_entry_id: text("source_entry_id")?,
+                source_revision: text("source_revision")?,
+                reason: text("reason")?,
+                pass_id: text("pass_id")?,
+                reviewed_at: text("reviewed_at")?,
+            })
+        })
+        .collect()
 }
 
 fn live_access(alias: &str, user: &str) -> Result<(String, Vec<Value>)> {
