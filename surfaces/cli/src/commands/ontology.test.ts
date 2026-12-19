@@ -1027,6 +1027,36 @@ describe("registerOntologyCommands", () => {
 		expect((calls[3]?.body as { readonly payload?: { readonly strength?: number } }).payload?.strength).toBe(0.8);
 	});
 
+	test("aspect merge forwards --new-name to the merge operation", async () => {
+		const calls: Array<{ readonly body: unknown }> = [];
+		console.log = () => {};
+		const program = new Command();
+		registerOntologyCommands(program, {
+			ensureDaemonForSecrets: async () => true,
+			secretApiCall: async (_method, _path, body) => {
+				calls.push({ body });
+				return { ok: true, data: { proposal: { id: "proposal-1" } } };
+			},
+		});
+
+		await program.parseAsync([
+			"node",
+			"test",
+			"ontology",
+			"aspect",
+			"merge",
+			"Signet",
+			"architecture",
+			"design",
+			"--new-name",
+			"System design",
+		]);
+
+		type MergeBody = { readonly operation?: string; readonly payload?: { readonly new_name?: string } };
+		expect((calls[0]?.body as MergeBody).operation).toBe("merge_aspects");
+		expect((calls[0]?.body as MergeBody).payload?.new_name).toBe("System design");
+	});
+
 	test("pipeline explain reads daemon status", async () => {
 		let capturedPath = "";
 		const lines: string[] = [];

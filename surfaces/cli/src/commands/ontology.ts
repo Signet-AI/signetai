@@ -1808,7 +1808,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		const data = await postOperation(
 			deps,
 			"merge_aspects",
-			{ entity: entityName, target, sources: source, new_name: options["new-name"] },
+			{ entity: entityName, target, sources: source, new_name: options.newName },
 			options,
 		);
 		printOperationResult(data, options, "aspect merge");
