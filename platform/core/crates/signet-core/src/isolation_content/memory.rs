@@ -748,7 +748,7 @@ fn result_attribution(
             &query(
                 tx,
                 &format!(
-                    "SELECT MIN(m.id) AS id,m.source_path,m.agent_id,m.author_user_id FROM memory_artifacts m WHERE m.source_path IN ({}){} GROUP BY m.source_path HAVING COUNT(DISTINCT m.agent_id)=1 AND COUNT(DISTINCT COALESCE(m.author_user_id,''))=1 LIMIT 100",
+                    "SELECT m.source_path AS id,m.source_path,m.agent_id,m.author_user_id FROM memory_artifacts m WHERE m.source_path IN ({}){} GROUP BY m.source_path HAVING COUNT(DISTINCT m.agent_id)=1 AND COUNT(DISTINCT COALESCE(m.author_user_id,''))=1 LIMIT 100",
                     marks(artifact_paths.len()),
                     access.sql
                 ),
