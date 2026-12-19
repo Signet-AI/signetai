@@ -1146,6 +1146,56 @@ fn cancel_fence(tx: &mut Tx<'_>, job: &str) -> Result<bool> {
     Ok(true)
 }
 
+fn missing_vector_predicate(tx: &mut Tx<'_>, base: &str, alias: &str) -> Result<String> {
+    let root = base.strip_suffix("_rowids").unwrap_or(base);
+    if !["vec_embeddings", "vec_embeddings_staging"].contains(&root) {
+        return Err(invalid("Invalid vector base"));
+    }
+    crate::read_scope::identifier(alias)?;
+    let missing = format!("NOT EXISTS(SELECT 1 FROM {base} WHERE id={alias}.id)");
+    if !c::columns(&mut *tx.conn, "embeddings")?.contains("compartment_id") {
+        return Ok(missing);
+    }
+    let shards = query(
+        &mut *tx.conn,
+        "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ? ORDER BY name",
+        &[format!("{root}__c[0-9]*").into()],
+    )?;
+    let mut compartments = Vec::new();
+    for index in 0..shards.len() {
+        let Some(c) = shards
+            .value(index, "name")
+            .and_then(Value::as_str)
+            .and_then(|name| name.strip_prefix(&format!("{root}__c")))
+            .filter(|c| !c.starts_with('0') && c.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|c| c.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        compartments.push(c);
+    }
+    let mut conditions = vec![format!("({alias}.compartment_id IS NULL AND {missing})")];
+    for c in &compartments {
+        conditions.push(format!(
+            "({alias}.compartment_id={c} AND NOT EXISTS(SELECT 1 FROM {root}__c{c} WHERE id={alias}.id))"
+        ));
+    }
+    let listed = if compartments.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " AND {alias}.compartment_id NOT IN ({})",
+            compartments
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    conditions.push(format!("({alias}.compartment_id IS NOT NULL{listed})"));
+    Ok(format!("({})", conditions.join(" OR ")))
+}
+
 impl Tx<'_> {
     pub(crate) fn fts_repair_step(
         &mut self,
@@ -1207,7 +1257,7 @@ impl Tx<'_> {
     }
 
     pub(crate) fn missing_vector_predicate(&mut self, base: &str, alias: &str) -> Result<String> {
-        c::missing_vector_predicate(&mut *self.conn, base, alias)
+        missing_vector_predicate(self, base, alias)
     }
 
     pub(crate) fn prepare_vector_writer_with(
