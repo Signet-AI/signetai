@@ -450,7 +450,7 @@ reference.
 | `docPaths` | string[] | `README.md`, `CHANGELOG.md` | Relative Markdown file paths or Markdown globs only. |
 | `maxItemsPerRepo` | integer | `500` | 1 to 10000. |
 
-When updating an existing source, omitted fields keep their stored values.
+When updating an existing source, omitted fields keep their stored values. Enabling `discussions` still needs `tokenRef` in the request, even when one is stored ([#2521](https://github.com/Signet-AI/signetai/issues/2521)).
 
 **Response**: `202`, see [Add-source response](#add-source-response).
 
@@ -917,8 +917,9 @@ Requeue a `paused` job.
 ### POST /api/sources/imports/:jobId/retry
 
 Requeue a `failed`, `completed`, `completed_with_rejections`, `paused`,
-`queued`, `running`, or `inventorying` job. Records rejected with any of the
-listed rejection codes stay rejected.
+`queued`, `running`, or `inventorying` job. Only records rejected as
+`session_transcript_deleted` are requeued; other rejected records stay
+rejected.
 
 ### POST /api/sources/imports/:jobId/cancel
 

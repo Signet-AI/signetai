@@ -230,7 +230,7 @@ calls.
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `code` | string | yes | 1 to 128 characters. |
-| `confirm` | `true` | no | Omit on the first call. Any other value returns `400`. |
+| `confirm` | `true` | no | Omit on the first call; send `true` on the second. |
 
 Without `confirm`, the code is not used up, and the response describes who it
 signs in:
@@ -248,7 +248,7 @@ as [`POST /api/auth/session`](#post-apiauthsession).
 
 | Status | When |
 |---|---|
-| `400` | `code` is missing, not a string, empty, or too long; or `confirm` is present and not `true`. |
+| `400` | `code` is missing, not a string, empty, or too long; or, for a valid code, `confirm` is present and not `true`. |
 | `401` | The code is unknown, expired, or already redeemed. |
 | `429` | Rate limited. |
 

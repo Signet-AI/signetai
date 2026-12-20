@@ -57,8 +57,8 @@ The daemon has three [auth modes](/auth/#modes), set in `agent.yaml`:
   credential.
 
 A request that needs a credential and has none gets `401` with
-`reason: "missing_credential"`. A rejected credential gets `401` with
-`reason` `expired`, `revoked`, or `invalid_credential`. A credential without a
+`reason: "missing_credential"`. A rejected credential gets `401` with a
+`reason` such as `expired`, `revoked`, or `invalid_credential`. A credential without a
 route's permission gets `403` with `reason: "permission"`. `required` names the
 missing permission or describes what the request needs.
 
@@ -77,7 +77,7 @@ sign-in, people, teams, and classifications are in the
 | `403` | The credential lacks a permission, or the route is not allowed for it. |
 | `404` | Not found, or not visible to this credential. |
 | `409` | Version conflict or invalid state. |
-| `413` | Request body too large. |
+| `413` | Request body or result too large. |
 | `429` | Rate limit. See [Rate limits](/auth/#rate-limits). |
 | `503` | Busy, starting, shutting down, or the database owner is unavailable. See below. |
 

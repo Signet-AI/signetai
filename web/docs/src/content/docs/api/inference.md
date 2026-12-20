@@ -30,7 +30,8 @@ remote feature for unrestricted admin sessions. See
 
 - Errors from native routes have an `error` string and can include `details`.
   Gateway routes (`/v1/...`) use `{ "error": { "message", "details" } }`.
-- `503` means the inference router is not initialized.
+- `503` means inference is unavailable, for example because the inference
+  router is not initialized.
 - A JSON body that is not an object returns `400`. A body over the route's
   limit returns `413`.
 - Running requests are limited per kind. When a limit is reached the route
@@ -325,7 +326,7 @@ The `x-signet-request-id` response header carries the request id for
 |---|---|
 | `meta` | `requestId`, `decision`. |
 | `delta` | `requestId`, `text`. |
-| `done` | `requestId`, `text`, `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`), `decision`, `attempts`. |
+| `done` | `requestId`, `text`, `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`; omitted when the provider reports no usage), `decision`, `attempts`. |
 | `cancelled` | `requestId`, `partialText`, `decision`, `attempts`. Sent on cancellation or client disconnect. |
 | `error` | `requestId`, `error`, `partialText`, `decision`, `attempts`. The provider failed mid-stream. |
 | `keepalive` | `requestId`, `keepalive: true`. Sent every 15 seconds. |
@@ -383,7 +384,7 @@ Route and run a chat completion. Body limit 512 KiB.
 | `stream` | boolean | no | `true` for SSE chunks. |
 
 Routing hints can be sent as headers. They are validated like the
-[route request fields](#route-request-fields); an invalid value returns `400`.
+[route request fields](#route-request-fields).
 
 | Header | Equivalent field |
 |---|---|

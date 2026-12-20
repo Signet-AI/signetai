@@ -571,9 +571,9 @@ With `fullSweep: true` the response `details` include the `operationId`,
 `status`, and `remaining`. Repeat the request with that `operationId` to
 process the next batch; a `running` result returns `200`. When no batch runs,
 because another embedding repair holds the lease or the repair's cooldown or
-hourly budget is used up, the response is still `200` with `success: false`,
-`details.status: "running"`, and no `remaining`; `message` says why. Wait,
-then retry.
+hourly budget is used up, the response has `success: false` and `message`
+says why. It can still be `200` with `details.status: "running"` and no
+`remaining`. Wait, then retry.
 
 ```json
 {
@@ -796,7 +796,7 @@ scan without a cursor, or its candidates are skipped ([#2515](https://github.com
 
 ### POST /api/repair/prune-chunk-groups
 
-Delete entities of type `chunk_group`. Not agent-scoped.
+Delete entities of type `chunk_group`, pinned ones included ([#2522](https://github.com/Signet-AI/signetai/issues/2522)). Not agent-scoped.
 
 **Request body** (optional): `batchSize` (default 500), `dryRun` (default
 `false`). A dry run reports the total count in `affected`; a live run deletes
@@ -805,7 +805,8 @@ at most `batchSize`. A negative `batchSize` is accepted and removes the limit ([
 ### POST /api/repair/prune-singleton-entities
 
 Delete `extracted` entities with at most `maxMentions` mentions and no aspects
-or attributes, along with their mentions and relations. Not agent-scoped.
+or attributes, along with their mentions and relations, pinned ones included
+([#2522](https://github.com/Signet-AI/signetai/issues/2522)). Not agent-scoped.
 
 **Request body** (optional): `batchSize` (default 200), `dryRun` (default
 `false`), `maxMentions` (default 1).

@@ -615,7 +615,7 @@ The anchor is never in its own results. `completeness` and `searchedWindow` repo
 |---|---|---|
 | 400 | `id is required` | `id` is missing. |
 | 403 | | A scoped credential names another agent. |
-| 404 | `No embedding found for this memory` | The anchor has no embedding, is deleted, superseded, or a saved aggregate answer, or is outside the agent's read scope. |
+| 404 | `No embedding found for this memory` | The anchor has no embedding, is deleted or a saved aggregate answer, or is not a current memory the agent can read. |
 | 500 | `Similarity search failed` | The search failed. |
 
 ## POST /api/memory/feedback
