@@ -407,6 +407,55 @@ describe("search.vector", () => {
 		});
 	});
 
+	test("shard selection orders numerically and honors empty, all and duplicate readable sets", () => {
+		const { handle, db } = workspace({ claimed: false, vectors: "physical" });
+		const l1 = compartment(db, "cls_l1");
+		const l2 = compartment(db, "cls_l2");
+		if (l1 === null || l2 === null) throw new Error("fixture compartments missing");
+		for (const id of [2, 10]) {
+			run(db, `CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts__c${id} USING fts5(content)`);
+			run(
+				db,
+				`CREATE VIRTUAL TABLE IF NOT EXISTS vec_embeddings__c${id} USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)`,
+			);
+		}
+		const selected = (restrictions: readonly number[] | null) => {
+			const reader = own(
+				local,
+				"agent-a",
+				restrictions === null ? {} : { restrictions: { compartments: [...restrictions] } },
+			);
+			const fts = isolationCall(handle, "content.read", { reader, read: { op: "shards", base: "memories_fts" } });
+			if (fts.op !== "shards") throw new Error(`unexpected ${fts.op}`);
+			const vectors = isolationCall(handle, "content.read", {
+				reader,
+				read: {
+					op: "source_vector_candidates",
+					projection: "vec_embeddings",
+					vector: [1, 0, 0],
+					excludedSourceIds: [],
+					limit: 5,
+					bodyByteLimit: 1024,
+					workUnitLimit: 100,
+				},
+			});
+			if (vectors.op !== "source_vector_candidates" || vectors.result.status !== "unpartitioned")
+				throw new Error("unexpected vector candidates");
+			return { fts: fts.result, vectors: vectors.result.tables };
+		};
+		const expected = (ids: readonly number[]) => {
+			const sorted = [...new Set(ids)].sort((left, right) => left - right);
+			return {
+				fts: ["memories_fts", ...sorted.map((id) => `memories_fts__c${id}`)],
+				vectors: ["vec_embeddings", ...sorted.map((id) => `vec_embeddings__c${id}`)],
+			};
+		};
+		expect(selected(null)).toEqual(expected([l1, l2, 2, 10]));
+		expect(selected([])).toEqual(expected([]));
+		expect(selected([10, 2, 10, 2])).toEqual(expected([2, 10]));
+		expect(selected([10, 99])).toEqual(expected([10]));
+	});
+
 	test("writes and search resolve the active slot from the same profile and fail together on corruption", () => {
 		const { handle, db } = workspace({ claimed: false, vectors: "physical" });
 		run(
