@@ -3,8 +3,8 @@
 ## Stored evidence is never rewritten
 
 Credential redaction (`redactCredentials` in
-`platform/core/src/credential-detection.ts`) runs on the way out of recall,
-search, routes, and tools. The stored content, source path, timestamps,
+`platform/core/src/credential-detection.ts`) runs on output paths such as
+recall and search, not on stored data. The stored content, source path, timestamps,
 ownership, and provenance of memories, transcripts, and source artifacts stay
 intact. Derived text written for delivery, such as session checkpoints and the
 generated `MEMORY.md` body, is redacted when it is written, because it is not
@@ -124,7 +124,7 @@ there would contradict recall and mutation answers that treat it as current.
 
 ## Capture parsing runs in the content compute worker
 
-Reading a captured transcript, normalizing it, writing canonical JSONL, preparing its artifact body, scanning skills, and serializing large DB owner requests run in one worker thread; inputs up to 1 Mi characters run inline through the same functions. Cancelling the running request replaces the thread and fails only that request, so a stopping capture never fails an unrelated DB owner serialization. Bun ignores worker `resourceLimits`, so the client samples RSS and terminates a thread whose request grows process memory past half of system memory (at most 8 GiB).
+Reading a captured transcript, normalizing it, writing canonical JSONL, preparing its artifact body, scanning skills, and serializing large DB owner requests run in one worker thread; inputs up to 1 Mi characters run inline through the same functions. Cancelling the running request replaces the thread and fails only that request, so a stopping capture never fails an unrelated DB owner serialization. Bun ignores worker `resourceLimits`, so the client samples process RSS and terminates the thread when RSS grows by more than half of system memory (at most 8 GiB) over its value when the watch started. This is a growth limit, not a cap on total process memory.
 
 Trap: Bun copies a string that sits below the top level of a `postMessage` payload on the sending thread. A string that is a direct property of a payload whose values are all primitives crosses without a copy. Strings over 64 Ki characters therefore travel in their own flat `strings` frame and are reattached by placeholder. Do not post transcript text inside nested request or result objects.
 

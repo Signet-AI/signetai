@@ -45,8 +45,8 @@ for commands and options.
 ```
 
 Each phase checkpoints to `data/runs/<run id>/checkpoint.json`. Rerunning the
-same run id continues it; `--force` starts over; `-f <phase>` reruns from a
-phase.
+same run id continues it; `--force` starts over; `-f <phase>` runs that phase and
+the ones after it but skips questions already completed in them.
 
 ## Layout
 

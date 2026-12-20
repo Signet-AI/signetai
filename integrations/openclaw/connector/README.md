@@ -20,7 +20,7 @@ The package also ships a standalone installer: `npx -y @signetai/connector-openc
 
 ## What install changes
 
-The connector patches every OpenClaw config file it finds that already exists. It does not create one. It looks at `OPENCLAW_CONFIG_PATH`, `CLAWDBOT_CONFIG_PATH`, the OpenClaw-family state and home variables, `~/.openclaw/openclaw.json`, `~/.clawdbot/clawdbot.json`, `~/.moldbot/moldbot.json`, `~/.moltbot/moltbot.json`, and the same names under `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. Config files are parsed as JSON5, and each is saved as `<config>.signet-backup` before a write.
+The connector patches every OpenClaw config file it finds that already exists. It does not create one. It looks at `OPENCLAW_CONFIG_PATH`, `CLAWDBOT_CONFIG_PATH`, the OpenClaw-family state and home variables, `~/.openclaw/openclaw.json`, `~/.clawdbot/clawdbot.json`, `~/.moldbot/moldbot.json`, `~/.moltbot/moltbot.json`, and the same names under `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. Config files are parsed as JSON5, and the connector tries to save each one as `<config>.signet-backup` before a write. The backup is best-effort: if it cannot be written, the config is still patched ([#2523](https://github.com/Signet-AI/signetai/issues/2523)).
 
 On the default plugin path, each config gets:
 
@@ -36,7 +36,7 @@ The connector also writes `HOOK.md`, `handler.js`, `package.json`, and `MIGRATIO
 ## API
 
 ```typescript
-import { OpenClawConnector } from "@signet/connector-openclaw";
+import { OpenClawConnector } from "@signetai/connector-openclaw";
 
 const connector = new OpenClawConnector();
 await connector.install("~/.agents");

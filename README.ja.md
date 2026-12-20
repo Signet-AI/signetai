@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=0df9e229c382aff2dbf3fb1118c5b904b463a77b Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=24797c84675b369c192215cbacf07472dda891a2 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **詐欺警告: Signet にトークンやコインは存在しません。** Signet の名前を使ったトークンやコインは、本プロジェクトとは一切関係ありません。「Signet を支援するから」といった理由で購入しないでください。
 
@@ -134,9 +134,9 @@ signet desktop install
 - **出所（プロビナンス）:** 想起の結果にはソースが付いているため、エージェントは元の証拠を開けます。
 - **主張のトレース:** Signet がなぜそう判断しているのかを問い合わせると、主張の履歴、競合する主張、ソースの該当箇所を CLI、API、MCP から確認できます。
 - **エージェントスコープ:** メモリはエージェントごとにスコープが分かれています。[エージェントスコープ](https://docs.signetai.sh/knowledge-graph/#agent-scope)を参照してください。
-- **シークレット:** シークレットは暗号化して保存され、マスターキーは OS のキーリングに保管されます。キーリングが利用できないホストでは互換キーにフォールバックし、プロバイダーのヘルスはこれを degraded と報告します。ロックされたキーリングはフォールバックせずエラーになります。キーリングをバックアップ計画に含めてください。詳細は[シークレット](https://docs.signetai.sh/secrets/)を参照してください。
+- **シークレット:** シークレットは暗号化して保存され、マスターキーは OS のキーリングに保管されます。キーリングが利用できないホストでは代わりに互換キーを使い、プロバイダーのヘルスはこれを degraded と報告します。キーリングを使うストアでは、キーリングがロックされているか見つからない場合、フォールバックせずエラーになります。キーリングをバックアップ計画に含めてください。詳細は[シークレット](https://docs.signetai.sh/secrets/)を参照してください。
 - **認証情報:** API キーなど、既知の認証情報の形式に一致するテキストは、想起とコンテキストの結果では伏せ字になります。
-- **保護ステータス:** `signet status` と API は、ワークスペースのどの部分に最新のバックアップがあるかを報告します。[Workspace v2](https://docs.signetai.sh/workspace-v2/) を参照してください。
+- **保護ステータス:** `signet status --json` と API は、ワークスペースのどの部分に最新のバックアップがあるかを報告します。[Workspace v2](https://docs.signetai.sh/workspace-v2/) を参照してください。
 
 ## テレメトリ
 

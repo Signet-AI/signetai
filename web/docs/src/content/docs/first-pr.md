@@ -31,24 +31,26 @@ Treat the current code and tests as the authority on behavior. For a docs change
 
 ## 4. Check it
 
-Tests and daemons can reach your real Signet workspace and harness configs unless they are isolated. Run tests through the hermetic runner, which uses a temporary `HOME`:
+Tests and daemons can reach your real Signet workspace and harness configs unless they are isolated. For a code change, build first so workspace imports resolve for the typecheck, then run tests through the hermetic runner, which uses a temporary `HOME`:
 
 ```bash
+bun run build
 bun run test:hermetic path/to/changed.test.ts
 bun run lint
 bun run typecheck
 bun run comments:check
 ```
 
-For a docs change, run the docs checks from `web/docs`:
+For a docs-only change, you can skip the build and run the docs checks from `web/docs`:
 
 ```bash
 cd web/docs
 bun run validate:content
 bun run build
+cd ../..
 ```
 
-`validate:content` catches broken internal links and pages missing from the sidebar. Some pages are generated from root files: edit `CONTRIBUTING.md` or `ROADMAP.md` at the repository root, then run `bun scripts/sync-root-docs.ts`.
+`validate:content` checks that internal links point to existing pages (it does not check heading anchors) and finds pages missing from the sidebar. Some pages are generated from root files: edit `CONTRIBUTING.md` or `ROADMAP.md` at the repository root, then run `bun scripts/sync-root-docs.ts` from the repository root.
 
 Fix failures before asking for review. If a failure is unrelated to your change, say so in the PR.
 

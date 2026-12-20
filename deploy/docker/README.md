@@ -21,7 +21,7 @@ host ports.
 cd deploy/docker
 cp .env.example .env
 docker compose up -d --build
-curl -fsSk https://localhost/health/ready
+curl -sSk --fail-with-body https://localhost/health/ready
 ```
 
 To use the published image instead of building, run `docker compose pull`

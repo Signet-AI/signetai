@@ -50,7 +50,7 @@ bun run dev                 # Vite dev server (proxies /api, /health, /memory to
 bun run build               # graph layout wasm, tsc --noEmit, vite build → build/index.html
 bun run build:graph-layout  # compile surfaces/app to src/lib/graph-layout.wasm
 bun run typecheck           # tsc --noEmit
-bun run test                # bun test
+bun run test                # bun test (run build:graph-layout first; the kernel test needs the wasm)
 bun run preview             # serve the production build
 ```
 

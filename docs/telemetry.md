@@ -10,7 +10,7 @@ Owner: `dist/signetai/scripts/install-native.js`, `platform/daemon/src/telemetry
 
 ## Turns and session ends are different events
 
-`session.turn` is recorded per turn that ends without a session boundary. `session.end` is recorded once per session (`hasSessionEndTelemetry` / `markSessionEndTelemetry`), whether the session ends by a boundary, a clear, or TTL eviction, and the collector attaches the session's token and cost totals from its usage events.
+`session.turn` is recorded when a session-end hook call carries no session boundary. Turn transcript uploads (`boundary: "turn"`) return before that branch and do not record it, so `session.turn` is not a count of every turn. `session.end` is recorded once per session (`hasSessionEndTelemetry` / `markSessionEndTelemetry`), whether the session ends by a boundary, a clear, or TTL eviction, and the collector attaches the session's token and cost totals from its usage events.
 
 Owner: `platform/daemon/src/http/hooks/hooks.ts`, `platform/daemon/src/sessions/tracker.ts`, `platform/daemon/src/telemetry/usage/telemetry.ts`.
 
