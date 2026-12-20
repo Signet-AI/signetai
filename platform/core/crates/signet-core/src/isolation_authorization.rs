@@ -373,6 +373,7 @@ struct UserClaims<'a> {
     role: IsolationRole,
     permissions: &'a [IsolationPermission],
     compliance: bool,
+    session_id: Option<&'a str>,
     source_key_id: Option<&'a str>,
     bound_agent_id: Option<&'a str>,
     allowed_projects: Option<&'a [String]>,
@@ -397,7 +398,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
         _ => return Err(unauthorized()),
     };
     let current_compliance = user.first("compliance").and_then(Value::as_i64) == Some(1);
-    let (stored_role, bound_agent_id, allowed_projects) = match claims.credential.kind {
+    let (stored_role, session_id, bound_agent_id, allowed_projects) = match claims.credential.kind {
         IsolationCredentialKind::Session => {
             let session = rows(
                 tx,
@@ -409,6 +410,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             }
             (
                 current_role,
+                Some(credential_id.to_owned()),
                 claims.bound_agent_id.map(str::to_owned),
                 claims.allowed_projects.map(<[String]>::to_vec),
             )
@@ -420,7 +422,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             }
             let user_key = rows(
                 tx,
-                "SELECT kind FROM api_keys WHERE id=?",
+                "SELECT kind,session_id FROM api_keys WHERE id=?",
                 &[credential_id.into()],
             )?;
             let role = if text(&user_key, "kind").as_deref() == Some("connector") {
@@ -430,12 +432,19 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             };
             (
                 role,
+                text(&user_key, "session_id"),
                 stored_binding(text(&key, "agent_id"), claims.bound_agent_id)?,
                 stored_projects(text(&key, "allowed_projects_json"), claims.allowed_projects)?,
             )
         }
         IsolationCredentialKind::Token => return Err(unauthorized()),
     };
+    if claims
+        .session_id
+        .is_some_and(|claimed| session_id.as_deref() != Some(claimed))
+    {
+        return Err(unauthorized());
+    }
     if let Some(source) = claims.source_key_id
         && text(&api_key(tx, identifier(source)?, now)?, "user_id").as_deref() != Some(user_id)
     {
@@ -538,6 +547,16 @@ pub fn require_principal_in_tx(
             false,
         ),
         IsolationPrincipal::Legacy {
+            allowed_projects: Some(projects),
+            ..
+        }
+        | IsolationPrincipal::User {
+            allowed_projects: Some(projects),
+            ..
+        } if projects.iter().any(String::is_empty) => Err(Error::Invalid(
+            "allowedProjects entries must be non-empty".into(),
+        )),
+        IsolationPrincipal::Legacy {
             credential,
             role,
             permissions,
@@ -558,10 +577,10 @@ pub fn require_principal_in_tx(
             role,
             permissions,
             compliance,
+            session_id,
             source_key_id,
             bound_agent_id,
             allowed_projects,
-            ..
         } => user_authority(
             tx,
             UserClaims {
@@ -570,6 +589,7 @@ pub fn require_principal_in_tx(
                 role: *role,
                 permissions,
                 compliance: *compliance,
+                session_id: session_id.as_deref(),
                 source_key_id: source_key_id.as_deref(),
                 bound_agent_id: bound_agent_id.as_deref(),
                 allowed_projects: allowed_projects.as_deref(),
