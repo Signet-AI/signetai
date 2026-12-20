@@ -60,22 +60,21 @@ interface DecodedSlot {
 	readonly shape: ScopeSlotShape;
 }
 
-interface ResolvedSlot {
-	readonly connection: object;
+interface ConnectionSnapshot {
 	readonly version: number;
-	readonly predicate: ScopePredicate;
+	readonly predicates: Map<string, ScopePredicate>;
 }
 
 interface RequestScope {
 	readonly decoded: Map<string, DecodedSlot>;
-	readonly resolved: Map<string, ResolvedSlot>;
+	readonly snapshots: Map<object, ConnectionSnapshot>;
 }
 
 const requestScopes = new AsyncLocalStorage<RequestScope>();
 const knownShapes = new Map<string, ScopeSlotShape>();
 
 export function withRequestScopePredicates<Result>(run: () => Result): Result {
-	return requestScopes.run({ decoded: new Map(), resolved: new Map() }, run);
+	return requestScopes.run({ decoded: new Map(), snapshots: new Map() }, run);
 }
 
 function dataVersion(db: object): number | null {
@@ -87,6 +86,16 @@ function dataVersion(db: object): number | null {
 	const row: unknown = Reflect.apply(get, statement, []);
 	const version = typeof row === "object" && row !== null ? Reflect.get(row, "data_version") : undefined;
 	return typeof version === "number" && Number.isSafeInteger(version) ? version : null;
+}
+
+function connectionSnapshot(request: RequestScope, db: object): ConnectionSnapshot | null {
+	const version = dataVersion(db);
+	if (version === null) return null;
+	const current = request.snapshots.get(db);
+	if (current?.version === version) return current;
+	const snapshot = { version, predicates: new Map<string, ScopePredicate>() };
+	request.snapshots.set(db, snapshot);
+	return snapshot;
 }
 
 function slotKey(readerKey: string, shapeKey: string): string {
@@ -128,7 +137,7 @@ function resolveSlots(
 	db: object,
 	missing: readonly DecodedSlot[],
 	resolve: ScopePredicateSource,
-	cache: { readonly request: RequestScope; readonly version: number } | null,
+	snapshot: ConnectionSnapshot | null,
 ): Map<string, ScopePredicate> {
 	for (const slot of missing)
 		if (knownShapes.size < MAX_KNOWN_SHAPES || knownShapes.has(slot.shapeKey))
@@ -140,14 +149,14 @@ function resolveSlots(
 		const wanted = new Map(
 			missing.filter((slot) => slot.readerKey === readerKey).map((slot) => [slot.shapeKey, slot.shape]),
 		);
-		if (cache !== null)
+		if (snapshot !== null)
 			for (const [shapeKey, shape] of knownShapes)
-				if (!cache.request.resolved.has(slotKey(readerKey, shapeKey))) wanted.set(shapeKey, shape);
+				if (!snapshot.predicates.has(slotKey(readerKey, shapeKey))) wanted.set(shapeKey, shape);
 		const shapeKeys = [...wanted.keys()];
 		resolve(db, reader, [...wanted.values()]).forEach((predicate, index) => {
 			const key = slotKey(readerKey, shapeKeys[index] ?? "");
 			out.set(key, predicate);
-			cache?.request.resolved.set(key, { connection: db, version: cache.version, predicate });
+			snapshot?.predicates.set(key, predicate);
 		});
 	}
 	return out;
@@ -161,8 +170,7 @@ export function expandScopeSlots<Param>(
 ): { readonly sql: string; readonly params: readonly (Param | string | number | null)[] } {
 	if (!hasScopeSlots(sql)) return { sql, params };
 	const request = requestScopes.getStore();
-	const version = request === undefined ? null : dataVersion(db);
-	const cache = request === undefined || version === null ? null : { request, version };
+	const snapshot = request === undefined ? null : connectionSnapshot(request, db);
 	const tokens = [...sql.matchAll(TOKEN)].map((token) => {
 		const encoded = token[1] ?? "";
 		const decoded = request?.decoded.get(encoded) ?? decodeSlot(encoded);
@@ -172,13 +180,12 @@ export function expandScopeSlots<Param>(
 	const predicates = new Map<string, ScopePredicate>();
 	const missing = new Map<string, DecodedSlot>();
 	for (const { decoded } of tokens) {
-		const known = cache?.request.resolved.get(decoded.key);
-		if (known !== undefined && known.connection === db && known.version === version)
-			predicates.set(decoded.key, known.predicate);
+		const known = snapshot?.predicates.get(decoded.key);
+		if (known !== undefined) predicates.set(decoded.key, known);
 		else missing.set(decoded.key, decoded);
 	}
 	if (missing.size > 0)
-		for (const [key, predicate] of resolveSlots(db, [...missing.values()], resolve, cache))
+		for (const [key, predicate] of resolveSlots(db, [...missing.values()], resolve, snapshot))
 			predicates.set(key, predicate);
 	const outSql: string[] = [];
 	const outParams: (Param | string | number | null)[] = [];

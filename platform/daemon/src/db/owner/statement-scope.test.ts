@@ -189,6 +189,36 @@ describe("statement scope slots", () => {
 		}
 	});
 
+	test("a request alternating read connections resolves once per connection snapshot", () => {
+		const dir = mkdtempSync(join(tmpdir(), "scope-connections-"));
+		const path = join(dir, "signet.db");
+		const db = openConnection(path, { networkFilesystem: false, now, requireWorkspaceLock: false });
+		let other: ReturnType<typeof openConnection> | undefined;
+		try {
+			runMigrations(db);
+			db.prepare("INSERT INTO agents(id, name, created_at, updated_at) VALUES ('agent-a','a',?,?)").run(now, now);
+			db.prepare(
+				"INSERT INTO memories(id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES ('a-1','alpha ? one','fact','agent-a','private',?,?,'test')",
+			).run(now, now);
+			other = openConnection(path, { networkFilesystem: false, now, lock: "external" });
+			const second = other;
+			let resolved = 0;
+			const counted: ScopePredicateSource = (connection, reader, slots) => {
+				resolved++;
+				return nativeScopePredicates(connection, reader, slots);
+			};
+			withRequestScopePredicates(() => {
+				for (const connection of [db, second, db, second, db])
+					expect(read(connection, own("agent-a"), counted)).toEqual(["a-1"]);
+			});
+			expect(resolved).toBe(2);
+		} finally {
+			other?.close();
+			db.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("statements without slots are unchanged", () => {
 		const db = fixture();
 		try {
