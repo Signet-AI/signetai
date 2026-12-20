@@ -159,7 +159,7 @@ impl IsolationErrorCode {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum JsonValue {
@@ -2198,6 +2198,16 @@ pub struct ContentRedactPointersRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedValue {
     pub value: JsonValue,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RedactedValue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub value: Option<JsonValue>,
     pub complete: bool,
 }
 

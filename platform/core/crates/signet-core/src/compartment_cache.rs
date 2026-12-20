@@ -29,7 +29,7 @@ impl<C: Connection> CompartmentConnection<C> {
     }
 
     pub fn invalidate_for_sql(&mut self, sql: &str) {
-        if savepoint_control(sql) {
+        if transaction_control(sql) {
             return;
         }
         let normalized = sql.trim_start().to_ascii_uppercase();
@@ -50,19 +50,36 @@ impl<C: Connection> CompartmentConnection<C> {
     }
 }
 
-fn savepoint_control(sql: &str) -> bool {
-    let mut words = sql.trim().trim_end_matches(';').split_ascii_whitespace();
-    let (Some(command), Some(name), None) = (words.next(), words.next(), words.next()) else {
-        return false;
+fn transaction_control(sql: &str) -> bool {
+    let words = sql
+        .trim()
+        .trim_end_matches(';')
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>();
+    let is = |word: &&str, keyword: &str| word.eq_ignore_ascii_case(keyword);
+    let mode = |word: &&str| {
+        ["DEFERRED", "IMMEDIATE", "EXCLUSIVE"]
+            .iter()
+            .any(|m| is(word, m))
     };
-    (command.eq_ignore_ascii_case("SAVEPOINT") || command.eq_ignore_ascii_case("RELEASE"))
-        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    match words.as_slice() {
+        [command, name] if is(command, "SAVEPOINT") || is(command, "RELEASE") => {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        [command] => is(command, "BEGIN") || is(command, "COMMIT") || is(command, "END"),
+        [command, word] => {
+            (is(command, "BEGIN") && (mode(word) || is(word, "TRANSACTION")))
+                || ((is(command, "COMMIT") || is(command, "END")) && is(word, "TRANSACTION"))
+        }
+        [command, kind, word] => is(command, "BEGIN") && mode(kind) && is(word, "TRANSACTION"),
+        _ => false,
+    }
 }
 
 impl<C: Connection> Connection for CompartmentConnection<C> {
     fn execute_batch(&mut self, sql: &str) -> Result<()> {
-        if !savepoint_control(sql) {
+        if !transaction_control(sql) {
             self.entries.clear();
             self.tables = None;
             self.version = None;
@@ -85,6 +102,7 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         let catalog = matches!(
             sql,
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?"
+                | "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?"
                 | "SELECT sql FROM sqlite_master WHERE name=? AND type='table'"
                 | "SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'"
                 | "SELECT 1 FROM sqlite_master WHERE name=?"
@@ -94,14 +112,14 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         );
         if !table_info && !catalog {
             let normalized = sql.trim_start().to_ascii_uppercase();
-            if (!normalized.starts_with("SELECT ")
-                && !normalized.starts_with("WITH ")
+            let mentions_catalog =
+                normalized.contains("SQLITE_MASTER") || normalized.contains("SQLITE_SCHEMA");
+            if !normalized.starts_with("SELECT ")
+                && !(normalized.starts_with("WITH ") && !mentions_catalog)
                 && !matches!(
                     normalized.as_str(),
-                    "PRAGMA SCHEMA_VERSION" | "PRAGMA TEMP.SCHEMA_VERSION"
-                ))
-                || normalized.contains("SQLITE_MASTER")
-                || normalized.contains("SQLITE_SCHEMA")
+                    "PRAGMA SCHEMA_VERSION" | "PRAGMA TEMP.SCHEMA_VERSION" | "PRAGMA QUERY_ONLY"
+                )
             {
                 self.entries.clear();
                 self.tables = None;
@@ -156,7 +174,8 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         }
         if let [name] = arguments.as_slice() {
             let field = match sql {
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?" => Some("1"),
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?"
+                | "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?" => Some("1"),
                 "SELECT sql FROM sqlite_master WHERE name=? AND type='table'" => Some("sql"),
                 "SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'" => {
                     Some("rootpage")

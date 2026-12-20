@@ -546,7 +546,17 @@ it("core vector SQL builders reject untrusted identifiers", () => {
 });
 
 it("keeps compartment metadata work independent of unrelated table count", () => {
-	const measure = (size: number): number => {
+	const columns = ["compartments.columns", { table: "probe_0" }] as const;
+	const pending = ["shards.fts_has_pending", { base: "memories_fts", agentId: null }] as const;
+	const catalogRead = ["shards.bind_vector_writers", {}] as const;
+	const boundaries = {
+		savepoint: ["SAVEPOINT probe", "RELEASE probe", [columns]],
+		transaction: ["BEGIN IMMEDIATE", "COMMIT", [columns]],
+		deferred: ["begin transaction;", "end;", [columns]],
+		read: [undefined, undefined, [pending]],
+		catalogRead: ["BEGIN IMMEDIATE", "COMMIT", [catalogRead, columns]],
+	} as const;
+	const measure = (size: number, [open, close, calls]: (typeof boundaries)[keyof typeof boundaries]): number => {
 		const db = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
@@ -554,19 +564,20 @@ it("keeps compartment metadata work independent of unrelated table count", () =>
 		});
 		try {
 			db.exec(Array.from({ length: size }, (_, i) => `CREATE TABLE probe_${i}(value TEXT);`).join(""));
-			db.exec("BEGIN IMMEDIATE");
+			const savepoint = open?.startsWith("SAVEPOINT") === true;
+			if (savepoint) db.exec("BEGIN IMMEDIATE");
 			assert.deepEqual(db.core("compartments.columns", { table: "probe_0" }), ["value"]);
 			const samples: number[] = [];
 			for (let trial = 0; trial < 5; trial++) {
 				const started = performance.now();
 				for (let i = 0; i < 500; i++) {
-					db.exec("SAVEPOINT probe");
-					db.core("compartments.columns", { table: "probe_0" });
-					db.exec("RELEASE probe");
+					if (open !== undefined) db.exec(open);
+					for (const [op, payload] of calls) db.core(op, payload);
+					if (close !== undefined) db.exec(close);
 				}
 				samples.push(performance.now() - started);
 			}
-			db.exec("ROLLBACK");
+			if (savepoint) db.exec("ROLLBACK");
 			const median = samples.sort((a, b) => a - b)[2];
 			assert.ok(median !== undefined);
 			return median;
@@ -574,9 +585,49 @@ it("keeps compartment metadata work independent of unrelated table count", () =>
 			db.close();
 		}
 	};
-	const small = measure(1);
-	const large = measure(1000);
-	assert.ok(large / small < 3, `stable schema metadata scaled with table count: ${large / small}`);
+	for (const [name, boundary] of Object.entries(boundaries)) {
+		const small = measure(1, boundary);
+		const large = measure(1000, boundary);
+		assert.ok(large / small < 3, `${name}: stable schema metadata scaled with table count: ${large / small}`);
+	}
+});
+
+it("sees schema changes across retained transaction boundaries", () => {
+	const directory = mkdtempSync(join(tmpdir(), "signet-schema-cache-"));
+	const now = "2026-12-20T00:00:00.000Z";
+	const path = join(directory, "signet.db");
+	const db = openConnection(path, { networkFilesystem: false, repair: true, now });
+	try {
+		db.exec("CREATE TABLE probe(a)");
+		const reader = openConnection(path, { networkFilesystem: false, now, readonly: true });
+		try {
+			reader.exec("BEGIN");
+			assert.deepEqual(reader.core("compartments.columns", { table: "probe" }), ["a"]);
+			reader.exec("COMMIT");
+			db.exec("ALTER TABLE probe ADD COLUMN b");
+			reader.exec("BEGIN");
+			assert.deepEqual(reader.core("compartments.columns", { table: "probe" }), ["a", "b"]);
+			reader.exec("COMMIT");
+		} finally {
+			reader.close();
+		}
+		db.exec("BEGIN IMMEDIATE; ALTER TABLE probe ADD COLUMN c");
+		assert.deepEqual(db.core("compartments.columns", { table: "probe" }), ["a", "b", "c"]);
+		db.exec("ROLLBACK");
+		db.exec("BEGIN");
+		assert.deepEqual(db.core("compartments.columns", { table: "probe" }), ["a", "b"]);
+		db.exec("COMMIT");
+		db.exec("BEGIN IMMEDIATE");
+		db.exec("ALTER TABLE probe ADD COLUMN d");
+		assert.deepEqual(db.core("compartments.columns", { table: "probe" }), ["a", "b", "d"]);
+		db.exec("COMMIT");
+		db.exec("BEGIN");
+		assert.deepEqual(db.core("compartments.columns", { table: "probe" }), ["a", "b", "d"]);
+		db.exec("COMMIT");
+	} finally {
+		db.close();
+		rmSync(directory, { recursive: true, force: true });
+	}
 });
 
 it("core helpers share SQL transactions and nested rollback", () => {
