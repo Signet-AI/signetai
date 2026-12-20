@@ -1,16 +1,15 @@
 # Organization load driver
 
-Run from the repository root after building core and CLI workspace dependencies as described in `tests/integration/org-mode/README.md`.
+Run from the repository root with the Bun version pinned in the root `package.json`, after building core and CLI workspace dependencies as described in `tests/integration/org-mode/README.md`.
 
 ```sh
-export PATH=/home/nicholai/.bun/bin:$PATH
 BUN=$(command -v bun)
 "$BUN" evals/org-load/run.ts --developers 50 --iterations 20 \
   --session-end-every 5 --think-ms 100 \
   --out /absolute/scratch/path/org-load.json
 ```
 
-The default is 50 developers, 20 iterations each, a session end every five iterations, and 100 ms think time. `--single` uses organization-agent storage for every developer. Admission is bounded at 2,000 developers and 100,000 developer-iterations. The output directory must already exist. Startup/provisioning errors fail the run; loop request errors are counted and reported, not retried away.
+The default is 50 developers, 20 iterations each, a session end every five iterations, and 100 ms think time. `--single` uses organization-agent storage for every developer. Admission is bounded at 2,000 developers and 100,000 developer-iterations. The output directory must already exist. `--out` is optional; the report is always printed to stdout as well. Startup/provisioning errors fail the run; loop request errors are counted and reported, not retried away.
 
 Each developer is invited as a real member, signs in through device approval, obtains a connector key, and independently loops over session-start, prompt-submit recall, remember, and periodic session-end. All clients hit one isolated daemon/DB owner. The fixture disables external inference, embeddings generation, and background Dreaming so this measures the authenticated API/owner path without provider costs; it is not full-stack inference or production capacity certification. The load window begins after provisioning.
 
