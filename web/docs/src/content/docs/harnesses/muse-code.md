@@ -81,7 +81,7 @@ The hook commands carry no credential. `signet hook` uses the key stored for Mus
 
 ### Skills
 
-The connector does not link skills.
+The connector does not link skills. Muse Code finds skills in `~/.agents/skills`. When your Signet workspace is elsewhere, Muse does not see its skills, and connect prints a warning.
 
 ## What happens during a session
 
@@ -103,7 +103,7 @@ To use a daemon on another machine, see [Remote harness connectors](/remote-conn
 
 ## Check that it works
 
-1. Open `~/.config/muse/settings.json` and find the three `-H muse-code` hook commands and `mcp_servers.signet`.
+1. Open the [settings file](#settings-file) and find the three `-H muse-code` hook commands and `mcp_servers.signet`.
 2. Run `signet connector doctor`. It reports connector credentials, key files, and session uploads still waiting.
 
 ## Disconnect

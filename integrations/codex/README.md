@@ -54,17 +54,18 @@ signet connect codex --agent <agent>
 `--api-key-stdin` accepts an already issued device-bound Codex connector key on
 stdin. Signet rejects `--api-key` so keys never appear in argv.
 
-Interactive setup can also detect Codex CLI and offer to configure it. On a
-machine where you only want to install the Codex integration, use the standalone
-npm installer. The same installer works when the only Codex executable is the
-one bundled by ChatGPT.app:
+Interactive setup can also detect Codex CLI and offer to configure it. The npm
+installer runs the same connector, including when the only Codex executable is
+the one bundled by ChatGPT.app:
 
 ```bash
 npx -y @signetai/codex-plugin install
 ```
 
 With `--url` or `--api-key-stdin`, the installer hands off to
-`signet connect codex`, so a remote install still needs the Signet CLI.
+`signet connect codex`. The installer does not include the Signet CLI, and the
+hooks and MCP entry it writes run `signet` unless `SIGNET_CLI_PATH` or
+`SIGNET_HOOK_COMMAND` names another launcher, so install the CLI first.
 
 ## Uninstallation
 

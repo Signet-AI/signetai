@@ -27,16 +27,17 @@ already issued device-bound OpenCode connector key instead, pipe it with
 `--api-key-stdin`. Signet rejects
 `--api-key` so keys never appear in argv.
 
-Interactive setup can also detect OpenCode and offer to configure it. On a
-machine where you only want to install the OpenCode integration, use the
-standalone npm installer:
+Interactive setup can also detect OpenCode and offer to configure it. The npm
+installer runs the same connector:
 
 ```bash
 npx -y @signetai/connector-opencode install
 ```
 
 With `--url` or `--api-key-stdin`, the installer hands off to
-`signet connect opencode`, so a remote install still needs the Signet CLI.
+`signet connect opencode`. The installer does not include the Signet CLI, and
+the MCP entry it writes runs `signet` unless `SIGNET_CLI_PATH` or
+`SIGNET_HOOK_COMMAND` names another launcher, so install the CLI first.
 
 ## Uninstallation
 

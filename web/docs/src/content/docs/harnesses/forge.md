@@ -41,7 +41,7 @@ The `signet` MCP entry runs `signet connector mcp forge`, which connects to the 
 
 If your workspace `AGENTS.md` still has a Signet block from an older version, connect removes that block and keeps the rest of the file.
 
-The connector is also published on npm as `@signetai/connector-forge`. `npx -y @signetai/connector-forge install` installs the integration without `signet connect`. With `--url`, it runs `signet connect forge` instead, so the Signet CLI must be installed.
+The connector is also published on npm as `@signetai/connector-forge`. `npx -y @signetai/connector-forge install` installs the integration without `signet connect`. With `--url`, it runs `signet connect forge` instead. Either way the MCP entry needs a Signet launcher; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
 
 Start a new Forge session after connecting so it loads the MCP server.
 

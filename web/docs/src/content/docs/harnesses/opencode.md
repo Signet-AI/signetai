@@ -18,7 +18,7 @@ signet connect opencode
 
 `signet setup --harness opencode` installs the same files during setup. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are documented in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
-On a machine without the Signet CLI, `npx -y @signetai/connector-opencode install` runs the same connector. With `--url` or `--api-key-stdin`, it hands off to `signet connect opencode`, so a remote install still needs the CLI.
+`npx -y @signetai/connector-opencode install` runs the same connector. With `--url` or `--api-key-stdin`, it hands off to `signet connect opencode`. A local install also needs a Signet launcher for the MCP entry it writes; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
 
 ### What connect changes
 

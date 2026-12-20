@@ -10,7 +10,7 @@ Integrates Signet's memory system with OpenClaw as a memory plugin.
 - Patches every OpenClaw config file it finds (`openclaw.json`, `clawdbot.json`, `moldbot.json`, `moltbot.json`) to enable the plugin and fill the memory slot
 - Can set `agents.defaults.workspace` to the Signet workspace, so OpenClaw reads its `AGENTS.md` directly
 - Writes legacy hook handler files to `<workspace>/hooks/agent-memory/` for the legacy hook path
-- Parses JSON5 config, and saves `<config>.signet-backup` before each write
+- Parses JSON5 config, and tries to save `<config>.signet-backup` before each write. The backup omits Signet credentials, and the write goes ahead if the backup fails
 
 ## Installation
 
@@ -18,7 +18,7 @@ Integrates Signet's memory system with OpenClaw as a memory plugin.
 signet setup --non-interactive --harness openclaw
 ```
 
-Interactive setup can also detect OpenClaw and offer to configure it. Restart OpenClaw afterward so it loads the plugin.
+Interactive setup can also detect OpenClaw and offer to configure it. If an existing setup has only the legacy hook enabled, setup keeps it and installs no plugin; run `signet sync` to move to the plugin. Restart OpenClaw afterward so it loads the plugin.
 
 ## Uninstallation
 
