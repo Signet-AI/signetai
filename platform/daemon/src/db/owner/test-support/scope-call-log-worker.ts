@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import { Connection } from "@signet/core-binding";
+import { Connection, CoreHandle } from "@signet/core-binding";
 import { runDbOwnerWorker } from "../db-owner-worker";
 
 const log = process.env.SIGNET_TEST_SCOPE_CALL_LOG;
@@ -14,5 +14,10 @@ Connection.prototype.core = function <T>(this: Connection, op: string, payload: 
 		appendFileSync(log, `${JSON.stringify({ connection, ...Object(payload) })}\n`);
 	}
 	return core.call<Connection, [string, unknown], T>(this, op, payload);
+};
+const call = CoreHandle.prototype.call;
+CoreHandle.prototype.call = function <T>(this: CoreHandle, op: string, payload: unknown, requestId?: string): T {
+	if (op === "content.read") appendFileSync(log, `${JSON.stringify({ content: Object(payload).read })}\n`);
+	return call.call<CoreHandle, [string, unknown, string | undefined], T>(this, op, payload, requestId);
 };
 runDbOwnerWorker();

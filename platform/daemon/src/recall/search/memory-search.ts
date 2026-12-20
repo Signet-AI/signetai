@@ -14,7 +14,7 @@ import {
 	redactCredentialsDeep,
 	requireReadScope,
 } from "@signet/core";
-import type { MemorySearchFilters, SearchCompleteness, SearchDegradation } from "@signet/core-binding";
+import type { FtsBase, MemorySearchFilters, SearchCompleteness, SearchDegradation } from "@signet/core-binding";
 import { expandScopeSlots, scopeSlotSql, type ScopeSlot } from "../../db/owner/statement-scope";
 import { normalizeAndHashContent } from "../text/content-normalization";
 import { getDbAccessor, getDbAccessorPath, runWriteTxAsync } from "../../db/owner/accessor";
@@ -580,8 +580,17 @@ function keywordRequest(
 	limit: number,
 	params: import("./filters").MemorySearchFilterFields,
 	includeHints = false,
+	shards?: FtsBase,
 ): ContentReadOf<"fts_candidates"> {
-	return { op: "fts_candidates", family, match, limit, includeHints, filters: searchFilters(params) };
+	return {
+		op: "fts_candidates",
+		family,
+		match,
+		limit,
+		includeHints,
+		filters: searchFilters(params),
+		...(shards === undefined ? {} : { shards }),
+	};
 }
 async function readKeywordCandidates(
 	owner: DbOwnerClient,
@@ -590,11 +599,12 @@ async function readKeywordCandidates(
 	limit: number,
 	params: import("./filters").MemorySearchFilterFields,
 	includeHints: boolean,
+	shards?: FtsBase,
 ): Promise<import("@signet/core-binding").FtsCandidatesResponse> {
 	const answer = await ownerContentRead(
 		owner,
 		scopeReader(scope),
-		keywordRequest("combined", match, limit, params, includeHints),
+		keywordRequest("combined", match, limit, params, includeHints, shards),
 		{ operation: "memory-search.keyword-stage", lane: "read", workloadClass: "foreground", deadlineMs: 30000 },
 	);
 	return answer.result;
@@ -2523,6 +2533,7 @@ async function scopedHybridRecall(
 		return timed;
 	})();
 	let graphQueryTokens: string[] | undefined;
+	let focalEntityShards: readonly string[] | undefined;
 	let focalCache: { agentId: string; value: FocalEntityResult } | null = null;
 	const getGraphQueryTokens = (): string[] => {
 		graphQueryTokens ??= tokenizeGraphQuery(query);
@@ -2536,6 +2547,7 @@ async function scopedHybridRecall(
 		if (focalCache?.agentId === agentId) return focalCache.value;
 		const value = await resolveFocalEntitiesViaOwner(owner, agentId, {
 			queryTokens: getGraphQueryTokens(),
+			entityShards: focalEntityShards,
 			includePinned: false,
 			deadlineAt,
 			readScope: params.readScope,
@@ -2543,6 +2555,8 @@ async function scopedHybridRecall(
 		focalCache = { agentId, value };
 		return value;
 	};
+	const traversalPrimary =
+		cfg.pipelineV2.graph.enabled && cfg.pipelineV2.traversal?.enabled && cfg.pipelineV2.traversal?.primary !== false;
 	let keywordHints: readonly import("@signet/core-binding").FtsHintCandidate[] | null = null;
 	let keywordHintsUnavailable = false;
 	const bm25Map = new Map<string, number>();
@@ -2563,8 +2577,10 @@ async function scopedHybridRecall(
 					cfg.search.top_k,
 					params,
 					cfg.pipelineV2.hints?.enabled === true,
+					traversalPrimary && getGraphQueryTokens().length > 0 ? "entities_fts" : undefined,
 				);
 				ftsRows = stage.memories;
+				focalEntityShards = stage.shards ?? undefined;
 				keywordHints = stage.hints;
 				keywordHintsUnavailable = stage.hintsUnavailable;
 			} catch (error) {
@@ -2689,8 +2705,6 @@ async function scopedHybridRecall(
 			}
 		}
 	}
-	const traversalPrimary =
-		cfg.pipelineV2.graph.enabled && cfg.pipelineV2.traversal?.enabled && cfg.pipelineV2.traversal?.primary !== false;
 	const primaryTraversalFetch = timings.timeAsync("traversal_fetch", async () => {
 		const traversalCfg = cfg.pipelineV2.traversal;
 		if (!traversalPrimary || !traversalCfg || getGraphQueryTokens().length === 0) return null;

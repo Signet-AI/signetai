@@ -192,7 +192,7 @@ describe("DB owner recall lane", () => {
 		}
 	});
 
-	test("an owner recall resolves each distinct scope token once and never reuses it in the next job", async () => {
+	test("an owner recall resolves each scope token and entity shard list once per job", async () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-scope-calls-"));
 		previousSignetPath = process.env.SIGNET_PATH;
 		mkdirSync(join(directory, "memory"), { recursive: true });
@@ -232,20 +232,29 @@ describe("DB owner recall lane", () => {
 				cfg,
 				{ queryEmbedding: null },
 			);
-			const calls = readFileSync(log, "utf8")
+			const entries = readFileSync(log, "utf8")
 				.split("\n")
 				.filter((line) => line.length > 0)
 				.map((line) =>
 					z
-						.object({ connection: z.number(), reader: z.unknown(), slots: z.array(z.unknown()) })
+						.union([
+							z.object({ connection: z.number(), reader: z.unknown(), slots: z.array(z.unknown()) }),
+							z.object({
+								content: z.object({ op: z.string(), base: z.string().optional(), shards: z.string().optional() }),
+							}),
+						])
 						.parse(JSON.parse(line)),
 				);
+			const calls = entries.flatMap((entry) => ("slots" in entry ? [entry] : []));
 			const tokens = calls.flatMap((call) => call.slots.map((slot) => JSON.stringify([call.reader, slot])));
 			return {
 				ids: response.results.map((row) => row.id).sort(),
 				calls: calls.length,
 				connections: new Set(calls.map((call) => call.connection)).size,
 				tokens,
+				reads: entries.flatMap((entry) =>
+					"content" in entry ? [[entry.content.op, entry.content.base ?? entry.content.shards].join(":")] : [],
+				),
 			};
 		};
 		try {
@@ -256,6 +265,8 @@ describe("DB owner recall lane", () => {
 			expect(first.tokens.length).toBe(new Set(first.tokens).size);
 			expect(first.calls).toBeLessThanOrEqual(first.tokens.length);
 			expect(first.connections).toBe(1);
+			expect(first.reads).toContain("fts_candidates:entities_fts");
+			expect(first.reads).not.toContain("shards:entities_fts");
 			const other = await recall("agent-b");
 			expect(other.ids).toEqual(["owner-fact-other-agent"]);
 			expect(other.tokens.length).toBe(new Set(other.tokens).size);
@@ -263,6 +274,7 @@ describe("DB owner recall lane", () => {
 			expect(again.ids).toEqual(first.ids);
 			expect(again.tokens.length).toBe(first.tokens.length);
 			expect(again.tokens.length).toBe(new Set(again.tokens).size);
+			expect(again.reads).toEqual(first.reads);
 		} finally {
 			if (previousLog === undefined) delete process.env.SIGNET_TEST_SCOPE_CALL_LOG;
 			else process.env.SIGNET_TEST_SCOPE_CALL_LOG = previousLog;

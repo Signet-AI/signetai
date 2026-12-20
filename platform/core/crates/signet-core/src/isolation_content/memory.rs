@@ -34,15 +34,22 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             r#match,
             limit,
             filters,
-        } => ContentReadResponse::FtsCandidates(fts_candidates(
-            tx,
-            &reader.scope,
-            *family,
-            *include_hints,
-            r#match,
-            *limit,
-            filters,
-        )?),
+            shards,
+        } => {
+            let mut response = fts_candidates(
+                tx,
+                &reader.scope,
+                *family,
+                *include_hints,
+                r#match,
+                *limit,
+                filters,
+            )?;
+            if let Some(base) = shards {
+                response.shards = Some(fts_tables(tx, *base, &reader.scope)?);
+            }
+            ContentReadResponse::FtsCandidates(response)
+        }
         ContentRead::SourceVectorCandidates {
             projection,
             vector,
@@ -225,6 +232,7 @@ fn fts_candidates(
         memories: Vec::new(),
         hints: Vec::new(),
         hints_unavailable: false,
+        shards: None,
     };
     match family {
         FtsFamily::Memory => {
