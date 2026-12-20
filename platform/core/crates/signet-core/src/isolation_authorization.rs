@@ -228,7 +228,7 @@ fn api_key(tx: &mut Tx<'_>, id: &str, now: Option<&str>) -> Result<Rows> {
     let key = rows(
         tx,
         &format!(
-            "SELECT revoked_at,expires_at,role,agent_id,{legacy},{user} FROM api_keys WHERE id=?"
+            "SELECT revoked_at,expires_at,role,agent_id,allowed_projects_json,{legacy},{user} FROM api_keys WHERE id=?"
         ),
         &[id.into()],
     )?;
@@ -261,7 +261,7 @@ fn legacy_authority(
 ) -> Result<Authority> {
     let id = identifier(&credential.id)?;
     let organization_agent_id = organization_agent_in_tx(tx)?;
-    let role = match credential.kind {
+    let (role, allowed_projects) = match credential.kind {
         IsolationCredentialKind::ApiKey => {
             let key = api_key(tx, id, now)?;
             if key.first("user_id").is_some_and(|v| *v != Value::Null) {
@@ -285,9 +285,14 @@ fn legacy_authority(
                     return Err(unauthorized());
                 }
             }
-            narrower(role, stored_role(text(&key, "role").as_deref()))
+            (
+                narrower(role, stored_role(text(&key, "role").as_deref())),
+                stored_projects(text(&key, "allowed_projects_json"), allowed_projects)?,
+            )
         }
-        IsolationCredentialKind::Token if organization_agent_id.is_none() => role,
+        IsolationCredentialKind::Token if organization_agent_id.is_none() => {
+            (role, allowed_projects.map(<[String]>::to_vec))
+        }
         IsolationCredentialKind::Token | IsolationCredentialKind::Session => {
             return Err(unauthorized());
         }
@@ -306,7 +311,7 @@ fn legacy_authority(
         compliance: false,
         group_ids: Vec::new(),
         bound_agent_id: bound_agent_id.map(str::to_owned),
-        allowed_projects: allowed_projects.map(<[String]>::to_vec),
+        allowed_projects,
         organization_agent_id,
         job_id: None,
     })
@@ -336,6 +341,29 @@ fn narrower(claimed: IsolationRole, stored: IsolationRole) -> IsolationRole {
         claimed
     } else {
         stored
+    }
+}
+
+fn stored_binding(stored: Option<String>, claimed: Option<&str>) -> Result<Option<String>> {
+    match (stored, claimed) {
+        (Some(stored), Some(claimed)) if stored != claimed => Err(unauthorized()),
+        (Some(stored), _) => Ok(Some(stored)),
+        (None, claimed) => Ok(claimed.map(str::to_owned)),
+    }
+}
+
+fn stored_projects(
+    stored: Option<String>,
+    claimed: Option<&[String]>,
+) -> Result<Option<Vec<String>>> {
+    let Some(stored) = stored else {
+        return Ok(claimed.map(<[String]>::to_vec));
+    };
+    let stored: Vec<String> = serde_json::from_str(&stored).map_err(|_| unauthorized())?;
+    match claimed {
+        None => Ok(Some(stored)),
+        Some(claimed) if claimed.iter().all(|p| stored.contains(p)) => Ok(Some(claimed.to_vec())),
+        Some(_) => Err(unauthorized()),
     }
 }
 
@@ -369,7 +397,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
         _ => return Err(unauthorized()),
     };
     let current_compliance = user.first("compliance").and_then(Value::as_i64) == Some(1);
-    let stored_role = match claims.credential.kind {
+    let (stored_role, bound_agent_id, allowed_projects) = match claims.credential.kind {
         IsolationCredentialKind::Session => {
             let session = rows(
                 tx,
@@ -379,10 +407,15 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             if session.is_empty() || expired(text(&session, "access_expires_at"), now)? {
                 return Err(unauthorized());
             }
-            current_role
+            (
+                current_role,
+                claims.bound_agent_id.map(str::to_owned),
+                claims.allowed_projects.map(<[String]>::to_vec),
+            )
         }
         IsolationCredentialKind::ApiKey => {
-            if text(&api_key(tx, credential_id, now)?, "user_id").as_deref() != Some(user_id) {
+            let key = api_key(tx, credential_id, now)?;
+            if text(&key, "user_id").as_deref() != Some(user_id) {
                 return Err(unauthorized());
             }
             let user_key = rows(
@@ -390,11 +423,16 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
                 "SELECT kind FROM api_keys WHERE id=?",
                 &[credential_id.into()],
             )?;
-            if text(&user_key, "kind").as_deref() == Some("connector") {
+            let role = if text(&user_key, "kind").as_deref() == Some("connector") {
                 narrower(current_role, IsolationRole::Member)
             } else {
                 current_role
-            }
+            };
+            (
+                role,
+                stored_binding(text(&key, "agent_id"), claims.bound_agent_id)?,
+                stored_projects(text(&key, "allowed_projects_json"), claims.allowed_projects)?,
+            )
         }
         IsolationCredentialKind::Token => return Err(unauthorized()),
     };
@@ -422,8 +460,8 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             .collect(),
         compliance: claims.compliance && current_compliance,
         group_ids: texts(&groups, "group_id"),
-        bound_agent_id: claims.bound_agent_id.map(str::to_owned),
-        allowed_projects: claims.allowed_projects.map(<[String]>::to_vec),
+        bound_agent_id,
+        allowed_projects,
         organization_agent_id: Some(organization_agent_id),
         job_id: None,
     })
