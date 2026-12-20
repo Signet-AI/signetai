@@ -22,13 +22,13 @@ export function fixtureCore(db: Connection): CoreHandle {
 export const fixtureOutsiderReader: ReaderInput = {
 	principal: {
 		kind: "legacy",
-		credential: { kind: "token", id: "fixture-outsider" },
+		credential: { kind: "api_key", id: "fixture-outsider" },
 		role: "member",
 		permissions: ["recall"],
 		boundAgentId: null,
 		allowedProjects: null,
 	},
-	requestedReach: { kind: "own", agentId: "default" },
+	requestedReach: { kind: "all" },
 	projects: null,
 	now: new Date().toISOString(),
 };
