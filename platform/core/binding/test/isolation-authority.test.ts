@@ -335,6 +335,63 @@ describe("principal fields are validated", () => {
 	});
 });
 
+describe("sessions created from a key are bounded by the stored rows", () => {
+	function keySessions() {
+		const org = workspace(true);
+		org.exec(
+			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,role,legacy,user_id,agent_id,expires_at,kind,allowed_projects_json,scope_json) VALUES('k-src','k-src','k-src','h',?,'agent',0,'u1','agent-a',NULL,'personal','[\"p1\",\"p2\"]','{}')",
+			now,
+		);
+		const ceiling = (agentId: string | null, projects: readonly string[] | null) =>
+			JSON.stringify({ permissions: ["remember", "recall"], agentId, projects, expiresAt: later });
+		for (const [id, source, keyCeiling, sessionCeiling] of [
+			["s-key", "k-src", ceiling(null, ["p1", "p3"]), null],
+			["s-ceiling", null, null, ceiling("team-a", ["p2"])],
+		] as const)
+			org.exec(
+				"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at,revoked_at,source_key_id,source_key_ceiling_json,permission_ceiling_json) VALUES(?,'u1','browser','h',?,NULL,?,?,?)",
+				id,
+				later,
+				source,
+				keyCeiling,
+				sessionCeiling,
+			);
+		return org;
+	}
+	test("omitted claims narrow to the key's agent and the intersected projects", () => {
+		const { db, handle } = keySessions();
+		const principal = user("u1", "s-key");
+		expect(code(() => writeAs(handle, principal, "org-agent"))).toBe("agent_binding_conflict");
+		expect(code(() => writeAs(handle, principal, "agent-a"))).toBe("ok");
+		expect(code(() => read(db, own(principal, "agent-a", ["p2"])))).toBe("project_not_permitted");
+		expect(code(() => read(db, own(principal, "agent-a", ["p3"])))).toBe("project_not_permitted");
+		expect(code(() => read(db, own(principal, "agent-a", ["p1"])))).toBe("ok");
+	});
+	test("a stored session ceiling binds a session without a source key", () => {
+		const { db, handle } = keySessions();
+		const principal = user("u1", "s-ceiling");
+		expect(code(() => writeAs(handle, principal, "agent-a"))).toBe("agent_binding_conflict");
+		expect(code(() => read(db, own(principal, "team-a", ["p1"])))).toBe("project_not_permitted");
+		expect(code(() => read(db, own(principal, "team-a", ["p2"])))).toBe("ok");
+	});
+	test("claims that disagree with the stored rows are unauthorized", () => {
+		const { db, handle } = keySessions();
+		expect(code(() => writeAs(handle, user("u1", "s-key", { boundAgentId: "team-a" }), "team-a"))).toBe(
+			"unauthorized",
+		);
+		expect(code(() => read(db, own(user("u1", "s-key", { allowedProjects: ["p2"] }), "agent-a")))).toBe(
+			"unauthorized",
+		);
+		expect(code(() => read(db, own(user("u1", "s-key", { sourceKeyId: "k-ub" }), "agent-a")))).toBe("unauthorized");
+		expect(code(() => read(db, own(user("u1", "s1", { sourceKeyId: "k-src" }), "agent-a")))).toBe("unauthorized");
+	});
+	test("a revoked source key revokes its sessions", () => {
+		const { db, exec } = keySessions();
+		exec("UPDATE api_keys SET revoked_at=? WHERE id='k-src'", now);
+		expect(code(() => read(db, own(user("u1", "s-key"), "agent-a")))).toBe("unauthorized");
+	});
+});
+
 describe("B1: an apply job is re-authorized when it starts", () => {
 	const applier = user("u1", "s1", {
 		permissions: ["remember", "recall", "modify", "forget", "recover", "documents", "classify"],

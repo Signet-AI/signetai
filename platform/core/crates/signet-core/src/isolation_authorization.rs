@@ -287,7 +287,10 @@ fn legacy_authority(
             }
             (
                 narrower(role, stored_role(text(&key, "role").as_deref())),
-                stored_projects(text(&key, "allowed_projects_json"), allowed_projects)?,
+                stored_projects(
+                    project_list(text(&key, "allowed_projects_json"))?,
+                    allowed_projects,
+                )?,
             )
         }
         IsolationCredentialKind::Token if organization_agent_id.is_none() => {
@@ -352,19 +355,108 @@ fn stored_binding(stored: Option<String>, claimed: Option<&str>) -> Result<Optio
     }
 }
 
+fn project_list(stored: Option<String>) -> Result<Option<Vec<String>>> {
+    stored
+        .map(|stored| serde_json::from_str(&stored).map_err(|_| unauthorized()))
+        .transpose()
+}
+
 fn stored_projects(
-    stored: Option<String>,
+    stored: Option<Vec<String>>,
     claimed: Option<&[String]>,
 ) -> Result<Option<Vec<String>>> {
     let Some(stored) = stored else {
         return Ok(claimed.map(<[String]>::to_vec));
     };
-    let stored: Vec<String> = serde_json::from_str(&stored).map_err(|_| unauthorized())?;
     match claimed {
         None => Ok(Some(stored)),
         Some(claimed) if claimed.iter().all(|p| stored.contains(p)) => Ok(Some(claimed.to_vec())),
         Some(_) => Err(unauthorized()),
     }
+}
+
+fn intersect(left: Option<Vec<String>>, right: Option<Vec<String>>) -> Option<Vec<String>> {
+    match (left, right) {
+        (None, other) | (other, None) => other,
+        (Some(left), Some(right)) => Some(left.into_iter().filter(|p| right.contains(p)).collect()),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionCeiling {
+    agent_id: Option<String>,
+    projects: Option<Vec<String>>,
+    expires_at: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct KeyScope {
+    user: Option<String>,
+    agent: Option<String>,
+    project: Option<String>,
+}
+
+fn stored_json<T: serde::de::DeserializeOwned>(value: Option<String>) -> Result<T> {
+    value
+        .and_then(|value| serde_json::from_str(&value).ok())
+        .ok_or_else(unauthorized)
+}
+
+fn session_limits(
+    tx: &mut Tx<'_>,
+    session: &Rows,
+    user_id: &str,
+    now: Option<&str>,
+) -> Result<(Option<String>, Option<Vec<String>>)> {
+    let Some(source) = text(session, "source_key_id") else {
+        if text(session, "source_key_ceiling_json").is_some() {
+            return Err(unauthorized());
+        }
+        return Ok(match text(session, "permission_ceiling_json") {
+            None => (None, None),
+            Some(raw) => {
+                let ceiling: SessionCeiling = stored_json(Some(raw))?;
+                (ceiling.agent_id, ceiling.projects)
+            }
+        });
+    };
+    let ceiling: SessionCeiling = stored_json(text(session, "source_key_ceiling_json"))?;
+    if ceiling.expires_at.is_none() || expired(ceiling.expires_at, now)? {
+        return Err(unauthorized());
+    }
+    let key = api_key(tx, identifier(&source)?, now)?;
+    let stored = rows(
+        tx,
+        "SELECT kind,scope_json FROM api_keys WHERE id=?",
+        &[source.as_str().into()],
+    )?;
+    let scope: KeyScope = stored_json(text(&stored, "scope_json"))?;
+    let key_agent = text(&key, "agent_id");
+    if text(&key, "user_id").as_deref() != Some(user_id)
+        || text(&stored, "kind").as_deref() != Some("personal")
+        || scope.user.as_deref().is_some_and(|user| user != user_id)
+        || key_agent
+            .as_ref()
+            .zip(scope.agent.as_ref())
+            .is_some_and(|(key, scope)| key != scope)
+    {
+        return Err(unauthorized());
+    }
+    let live = key_agent.or(scope.agent);
+    if let (Some(ceiling), Some(live)) = (&ceiling.agent_id, &live)
+        && ceiling != live
+    {
+        return Err(denied(IsolationErrorCode::AgentBindingConflict));
+    }
+    let projects = intersect(
+        ceiling.projects,
+        intersect(
+            project_list(text(&key, "allowed_projects_json"))?,
+            scope.project.map(|project| vec![project]),
+        ),
+    );
+    Ok((ceiling.agent_id.or(live), projects))
 }
 
 struct UserClaims<'a> {
@@ -402,17 +494,25 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
         IsolationCredentialKind::Session => {
             let session = rows(
                 tx,
-                "SELECT access_expires_at FROM auth_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL",
+                "SELECT access_expires_at,source_key_id,source_key_ceiling_json,permission_ceiling_json FROM auth_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL",
                 &[credential_id.into(), user_id.into()],
             )?;
             if session.is_empty() || expired(text(&session, "access_expires_at"), now)? {
                 return Err(unauthorized());
             }
+            let source = text(&session, "source_key_id");
+            if claims
+                .source_key_id
+                .is_some_and(|claimed| source.as_deref() != Some(claimed))
+            {
+                return Err(unauthorized());
+            }
+            let (agent, projects) = session_limits(tx, &session, user_id, now)?;
             (
                 current_role,
                 Some(credential_id.to_owned()),
-                claims.bound_agent_id.map(str::to_owned),
-                claims.allowed_projects.map(<[String]>::to_vec),
+                stored_binding(agent, claims.bound_agent_id)?,
+                stored_projects(projects, claims.allowed_projects)?,
             )
         }
         IsolationCredentialKind::ApiKey => {
@@ -434,7 +534,10 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
                 role,
                 text(&user_key, "session_id"),
                 stored_binding(text(&key, "agent_id"), claims.bound_agent_id)?,
-                stored_projects(text(&key, "allowed_projects_json"), claims.allowed_projects)?,
+                stored_projects(
+                    project_list(text(&key, "allowed_projects_json"))?,
+                    claims.allowed_projects,
+                )?,
             )
         }
         IsolationCredentialKind::Token => return Err(unauthorized()),
