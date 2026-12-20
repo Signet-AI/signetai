@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +12,7 @@ import {
 } from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { createDaemonClient } from "./daemon.js";
 import { offlineCoreOptions, openOfflineCoreHost } from "./offline-core.js";
+import { writePortableExport } from "./portable-streams.js";
 import {
 	cliLocalWorkspace,
 	cliTarget,
@@ -435,6 +436,7 @@ interface ExportFixture {
 			readonly configUrl?: string;
 			readonly keyring?: LoginKeyring;
 			readonly socket?: boolean;
+			readonly bundle?: string;
 		},
 	): Promise<void>;
 	close(): void;
@@ -444,6 +446,7 @@ function exportFixture(daemon: {
 	readonly reportedPort?: number;
 	readonly expiredToken?: string;
 	readonly dropSocketAfterOpen?: boolean;
+	readonly failPageAndDropSocket?: boolean;
 }): ExportFixture {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "signet-local-credential-")));
 	const home = join(root, "home");
@@ -470,6 +473,10 @@ function exportFixture(daemon: {
 			const op = typeof body === "object" && body !== null ? Reflect.get(body, "op") : undefined;
 			seen.push({ op, authorization: request.headers.get("authorization"), via });
 			if (op === "offline.exportOpen" && daemon.dropSocketAfterOpen) rmSync(socketPath, { force: true });
+			if (op === "offline.exportPage" && daemon.failPageAndDropSocket) {
+				rmSync(socketPath, { force: true });
+				return Response.json({ error: { code: "LIMIT_EXCEEDED", message: "fixture page failure" } }, { status: 400 });
+			}
 			if (op === "offline.exportPage" && request.headers.get("authorization") === `Bearer ${daemon.expiredToken}`)
 				return Response.json({ error: "expired", reason: "expired" }, { status: 401 });
 			return Response.json(
@@ -502,6 +509,14 @@ function exportFixture(daemon: {
 			});
 			program.command("export").action(async () => {
 				const host = await openOfflineCoreHost(offlineCoreOptions(root, "read"));
+				if (options.bundle !== undefined) {
+					try {
+						await writePortableExport(root, host, options.bundle, false, { includeSkills: false });
+					} finally {
+						await host.close();
+					}
+					return;
+				}
 				const scope = { kind: "workspaceBackup", principal: offlineCoreOptions(root, "read").principal } as const;
 				const budget = { maxRows: 1, maxBytes: 1048576, maxWorkUnits: 1, deadlineMs: 1000 };
 				try {
@@ -694,6 +709,31 @@ test("an export whose socket disappears mid-run never falls back to TCP with the
 			{ op: "offline.exportOpen", authorization: "Bearer stored-login", via: "socket" },
 		]);
 	} finally {
+		fixture.close();
+	}
+});
+
+test("an export that fails keeps its own error when the close cannot reach the dropped socket", async () => {
+	const fixture = exportFixture({ claimed: true, failPageAndDropSocket: true });
+	const warn = spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		await new LoginStore(fixture.origin, { env: { HOME: fixture.home }, keyring }).save(login("stored-login"));
+		const failure = await fixture.run({}, { socket: true, bundle: join(fixture.root, "bundle") }).then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+		expect(failure).toBeInstanceOf(Error);
+		expect(failure).toMatchObject({ code: "LIMIT_EXCEEDED", message: "fixture page failure" });
+		expect(Reflect.get(Object(failure), "exportCloseError")).toMatchObject({ code: "local_socket_unavailable" });
+		expect(warn.mock.calls.map((call) => String(call[0]))).toContainEqual(
+			expect.stringContaining("Export close also failed"),
+		);
+		expect(fixture.seen.map((entry) => `${entry.op} ${entry.via}`)).toEqual([
+			"offline.exportOpen socket",
+			"offline.exportPage socket",
+		]);
+	} finally {
+		warn.mockRestore();
 		fixture.close();
 	}
 });

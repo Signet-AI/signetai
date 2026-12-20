@@ -159,9 +159,18 @@ export async function collectExportData(
 			if (!page.nextCursor || page.nextCursor === cursor) throw new Error("Export snapshot made no progress");
 			cursor = page.nextCursor;
 		}
-	} finally {
-		await client.call("offline.exportClose", { scope, snapshotId: snapshot.snapshotId });
+	} catch (error) {
+		await client
+			.call("offline.exportClose", { scope, snapshotId: snapshot.snapshotId })
+			.catch((closeError: unknown) => {
+				console.warn(
+					`Export close also failed: ${closeError instanceof Error ? closeError.message : String(closeError)}; the daemon reclaims the snapshot when it expires`,
+				);
+				if (error instanceof Error) Reflect.set(error, "exportCloseError", closeError);
+			});
+		throw error;
 	}
+	await client.call("offline.exportClose", { scope, snapshotId: snapshot.snapshotId });
 	const skills: Array<{
 		name: string;
 		files: Array<{ path: string; content: string }>;
