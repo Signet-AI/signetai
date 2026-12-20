@@ -142,6 +142,7 @@ pub fn project_in_tx(tx: &mut Tx<'_>, input: &ProjectionInput<'_>) -> Result<Ind
     let base = projection_name(input.projection);
     match input.mode {
         IndexProjectMode::Sync { ids } => {
+            require_bound_store(tx, input)?;
             let marker = vector_marker(tx, base)?;
             expect_generation(input.expected_generation, current_generation(&marker)?)?;
             let updated = sync_ids(tx, input, ids)?;
@@ -154,6 +155,7 @@ pub fn project_in_tx(tx: &mut Tx<'_>, input: &ProjectionInput<'_>) -> Result<Ind
             if ids.len() > MAX_PROJECT_IDS {
                 return Err(Error::LimitExceeded("projection_admission_limit".into()));
             }
+            require_bound_store(tx, input)?;
             let marker = vector_marker(tx, base)?;
             expect_generation(input.expected_generation, current_generation(&marker)?)?;
             reset_vector_shards_in_tx(tx, input.projection)?;
@@ -201,6 +203,13 @@ pub fn project_in_tx(tx: &mut Tx<'_>, input: &ProjectionInput<'_>) -> Result<Ind
             })
         }
     }
+}
+
+fn require_bound_store(tx: &mut Tx<'_>, input: &ProjectionInput<'_>) -> Result<()> {
+    if vectors::bound_store(tx, input.projection)? != store_name(input.store) {
+        return Err(Error::Invalid("projection_store_mismatch".into()));
+    }
+    Ok(())
 }
 
 fn sync_ids(tx: &mut Tx<'_>, input: &ProjectionInput<'_>, ids: &[String]) -> Result<u64> {
@@ -856,11 +865,7 @@ pub const BRIDGE_MUTATING: &[&str] = &[
     "shards.vector_begin",
     "shards.vector_step",
     "shards.vector_publish",
-    "shards.vector_cancel",
     "shards.bind_vector_writers",
-    "shards.prepare_fence",
-    "shards.publish_fence",
-    "shards.cancel_fence",
     "shards.delete_vectors",
     "shards.reset_vector_shards",
     "shards.swap_vector_shards",
@@ -910,16 +915,6 @@ struct BridgeBind {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BridgeFilter {
-    base: Option<FtsBase>,
-    projection: Option<MaintenanceProjection>,
-    store: Option<MaintenanceVectorStore>,
-    sql: String,
-    params: Vec<serde_json::Value>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BridgeIds {
     ids: Vec<String>,
 }
@@ -934,19 +929,8 @@ struct BridgeSwap {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BridgeTables {
-    base: Option<String>,
-    names: Option<Vec<String>>,
-    readable: Option<Vec<i64>>,
-    alias: Option<String>,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BridgePartitions {
-    table: String,
-    ids: Vec<i64>,
-    groups: Vec<Vec<i64>>,
-    sizes: Vec<(i64, i64)>,
+    base: String,
+    alias: String,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(payload: &serde_json::Value) -> Result<T> {
@@ -955,26 +939,6 @@ fn decode<T: serde::de::DeserializeOwned>(payload: &serde_json::Value) -> Result
 
 fn encode<T: serde::Serialize>(value: T) -> Result<serde_json::Value> {
     serde_json::to_value(value).map_err(|e| Error::Invalid(e.to_string()))
-}
-
-fn filter(input: &BridgeFilter) -> Result<PartitionFilter> {
-    Ok(PartitionFilter {
-        sql: input.sql.clone(),
-        params: input
-            .params
-            .iter()
-            .map(|value| match value {
-                serde_json::Value::Null => Ok(Value::Null),
-                serde_json::Value::String(text) => Ok(Value::Text(text.clone())),
-                serde_json::Value::Number(number) => number
-                    .as_i64()
-                    .map(Value::Integer)
-                    .or_else(|| number.as_f64().map(Value::Real))
-                    .ok_or_else(|| Error::Invalid("Invalid partition filter number".into())),
-                _ => Err(Error::Invalid("Invalid partition filter parameter".into())),
-            })
-            .collect::<Result<_>>()?,
-    })
 }
 
 fn required<T>(value: Option<T>, field: &str) -> Result<T> {
@@ -991,21 +955,6 @@ fn vector_phase(phase: VectorRepairPhase) -> &'static str {
         VectorRepairPhase::Busy => "busy",
         VectorRepairPhase::Unavailable => "unavailable",
         VectorRepairPhase::Degraded => "degraded",
-    }
-}
-
-pub fn pure_bridge(op: &str, payload: &serde_json::Value) -> Result<serde_json::Value> {
-    match op {
-        "shards.select_tables" => {
-            let input: BridgeTables = decode(payload)?;
-            encode(select_shard_tables(
-                &required(input.names, "names")?,
-                input.readable.as_deref(),
-            )?)
-        }
-        _ => Err(Error::Invalid(format!(
-            "Unknown shard bridge operation: {op}"
-        ))),
     }
 }
 
@@ -1086,14 +1035,6 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
                 &required(input.job_id, "jobId")?,
             )?)
         }
-        "shards.vector_cancel" => {
-            let input: BridgeVector = decode(payload)?;
-            encode(vectors::cancel_job(
-                tx,
-                projection_name(&input.projection),
-                &required(input.job_id, "jobId")?,
-            )?)
-        }
         "shards.vector_ready" => {
             let input: BridgeVector = decode(payload)?;
             encode(vectors::projection_ready(
@@ -1110,60 +1051,9 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
                 input.initialize,
             )?)
         }
-        "shards.prepare_fence" | "shards.publish_fence" | "shards.cancel_fence" => {
-            let input: BridgeJob = decode(payload)?;
-            let fence = JobFence::open(tx, &input.job_id)?;
-            match op {
-                "shards.prepare_fence" => encode(
-                    match prepare_fence_in_tx(tx, &fence, required(input.limit, "limit")?)? {
-                        FencePhase::Prepared => "prepared",
-                        FencePhase::Preparing => "preparing",
-                        FencePhase::WaitingVectorProjection => "waiting-vector-projection",
-                    },
-                ),
-                "shards.publish_fence" => encode(publish_fence_in_tx(tx, &fence)?),
-                _ => encode(cancel_fence_in_tx(tx, &fence)?),
-            }
-        }
-        "shards.admitted_fts" => {
-            let input: BridgeFilter = decode(payload)?;
-            encode(admitted_fts_partitions(
-                tx,
-                required(input.base, "base")?,
-                &filter(&input)?,
-            )?)
-        }
-        "shards.admitted_vector" => {
-            let input: BridgeFilter = decode(payload)?;
-            encode(
-                admitted_vector_partitions(
-                    tx,
-                    &required(input.projection.clone(), "projection")?,
-                    input.store.as_ref(),
-                    &filter(&input)?,
-                )?
-                .map(|partitions| BridgePartitions {
-                    table: partitions.table,
-                    ids: partitions.ids,
-                    groups: partitions.groups,
-                    sizes: partitions.sizes.into_iter().collect(),
-                }),
-            )
-        }
-        "shards.physical_tables" => {
-            let input: BridgeTables = decode(payload)?;
-            encode(physical_shard_tables(
-                tx,
-                &required(input.base, "base")?,
-                input.readable.as_deref(),
-            )?)
-        }
         "shards.missing_vector_predicate" => {
             let input: BridgeTables = decode(payload)?;
-            encode(tx.missing_vector_predicate(
-                &required(input.base, "base")?,
-                &required(input.alias, "alias")?,
-            )?)
+            encode(tx.missing_vector_predicate(&input.base, &input.alias)?)
         }
         "shards.delete_vectors" => {
             let input: BridgeIds = decode(payload)?;
@@ -1177,7 +1067,9 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
             let input: BridgeSwap = decode(payload)?;
             encode(swap_vector_shards_in_tx(tx, &input.active, &input.staging)?)
         }
-        _ => pure_bridge(op, payload),
+        _ => Err(Error::Invalid(format!(
+            "Unknown shard bridge operation: {op}"
+        ))),
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::executor::Tx;
 use crate::maintenance_contract::{MaintenanceProjection, MaintenanceVectorStore};
-use crate::{Error, Params, Result, Value};
+use crate::{Error, Params, Result, Rows, Value};
 
 #[derive(Debug, Clone)]
 pub struct ActiveIndex {
@@ -25,6 +25,34 @@ impl ActiveIndex {
         match self.store {
             MaintenanceVectorStore::Embeddings => "embeddings",
             MaintenanceVectorStore::EmbeddingsStaging => "embeddings_staging",
+        }
+    }
+
+    pub fn bound_store(&self, projection: &MaintenanceProjection) -> MaintenanceVectorStore {
+        use MaintenanceProjection as P;
+        use MaintenanceVectorStore as S;
+        let active = matches!(
+            (projection, &self.projection),
+            (P::Embeddings, P::Embeddings) | (P::EmbeddingsStaging, P::EmbeddingsStaging)
+        );
+        match (active, &self.store) {
+            (true, store) => store.clone(),
+            (false, S::Embeddings) => S::EmbeddingsStaging,
+            (false, S::EmbeddingsStaging) => S::Embeddings,
+        }
+    }
+
+    pub fn bound_projection(&self, store: &MaintenanceVectorStore) -> MaintenanceProjection {
+        use MaintenanceProjection as P;
+        use MaintenanceVectorStore as S;
+        let active = matches!(
+            (store, &self.store),
+            (S::Embeddings, S::Embeddings) | (S::EmbeddingsStaging, S::EmbeddingsStaging)
+        );
+        match (active, &self.projection) {
+            (true, projection) => projection.clone(),
+            (false, P::Embeddings) => P::EmbeddingsStaging,
+            (false, P::EmbeddingsStaging) => P::Embeddings,
         }
     }
 }
@@ -77,16 +105,17 @@ pub fn parse_active_index(row: Option<&StoredIndexState<'_>>) -> Result<ActiveIn
 }
 
 pub fn active_index_in_tx(tx: &mut Tx<'_>) -> Result<ActiveIndex> {
-    let present = tx.query(
-        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='embedding_index_state'",
-        Params::Positional(&[]),
-    )?;
+    read_active_index(|sql| tx.query(sql, Params::Positional(&[])))
+}
+
+pub fn read_active_index(mut query: impl FnMut(&str) -> Result<Rows>) -> Result<ActiveIndex> {
+    let present =
+        query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='embedding_index_state'")?;
     if present.is_empty() {
         return Ok(ActiveIndex::DEFAULT);
     }
-    let rows = tx.query(
+    let rows = query(
         "SELECT active_profile_json,state,staging_profile_json FROM embedding_index_state WHERE id=1",
-        Params::Positional(&[]),
     )?;
     if rows.is_empty() {
         return Ok(ActiveIndex::DEFAULT);

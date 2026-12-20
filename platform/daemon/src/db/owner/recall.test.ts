@@ -1,7 +1,8 @@
 import { prepareVectorFixtureFile } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { afterAll, beforeAll, afterEach, describe, expect, test } from "bun:test";
 import { isolationCommand, migrate, open } from "@signet/core-binding";
-import { bindVectorAdmissionWriters, syncEmbeddingCompartment } from "@signet/core";
+import { syncEmbeddingCompartment } from "@signet/core";
+import { coreCall } from "@signet/core-binding";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -373,7 +374,7 @@ describe("DB owner recall lane", () => {
 		expect(prepareVectorFixtureFile(databasePath).phase).toBe("ready");
 		initDbAccessor(databasePath);
 		getDbAccessor().withWriteTx((db) => {
-			bindVectorAdmissionWriters(db);
+			coreCall(db, "shards.bind_vector_writers", { selection: null, initialize: true });
 			db.prepare(
 				`INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by)
 				 VALUES (?, ?, 'fact', 'agent-a', 'global', datetime('now'), datetime('now'), 'test')`,
@@ -416,7 +417,7 @@ describe("DB owner recall lane", () => {
 			expect(prepareVectorFixtureFile(databasePath).phase).toBe("ready");
 			initDbAccessor(databasePath);
 			getDbAccessor().withWriteTx((db) => {
-				bindVectorAdmissionWriters(db);
+				coreCall(db, "shards.bind_vector_writers", { selection: null, initialize: true });
 				db.exec(
 					"INSERT INTO classifications(id,name) VALUES('cls_scope_hidden','Hidden'); INSERT INTO compartments(id,key) VALUES(7,'cls_scope_hidden'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(7,'cls_scope_hidden')",
 				);
@@ -500,7 +501,7 @@ describe("DB owner recall lane", () => {
 		expect(prepareVectorFixtureFile(databasePath).phase).toBe("ready");
 		initDbAccessor(databasePath);
 		getDbAccessor().withWriteTx((db) => {
-			bindVectorAdmissionWriters(db);
+			coreCall(db, "shards.bind_vector_writers", { selection: null, initialize: true });
 			db.prepare(
 				`INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by)
 				 VALUES (?, ?, 'fact', 'agent-a', 'global', datetime('now'), datetime('now'), 'test')`,

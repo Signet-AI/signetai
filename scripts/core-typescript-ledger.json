@@ -88,7 +88,6 @@
 	"platform/core/src/secrets-keyring.ts": "2.9",
 	"platform/core/src/secrets-lock.test.ts": "2.9",
 	"platform/core/src/secrets.ts": "2.9",
-	"platform/core/src/select-shard-tables.test.ts": "2.9",
 	"platform/core/src/signet-installation.test.ts": "2.9",
 	"platform/core/src/signet-installation.ts": "2.9",
 	"platform/core/src/signet.ts": "2.9",

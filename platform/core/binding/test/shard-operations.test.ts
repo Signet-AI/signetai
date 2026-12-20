@@ -190,6 +190,30 @@ describe("index.project", () => {
 		assert.equal(count(db, "vec_embeddings"), 0);
 	});
 
+	test("a store is projected only into the projection it feeds", () => {
+		const { handle, db } = fixture();
+		embed(db, "open-a", "default", 1);
+		db.prepare(
+			"INSERT INTO embeddings_staging(id,content_hash,source_id,source_type,agent_id,vector,dimensions,chunk_text,created_at) VALUES('stg-1','h','open-a','memory','default',?,3,'','2020')",
+		).run(new Float32Array([0, 1, 0]));
+		const mismatched: ReadonlyArray<Pick<IsolationRequests["index.project"], "store" | "projection" | "mode">> = [
+			{ store: "embeddings_staging", projection: "vec_embeddings", mode: { kind: "sync", ids: ["stg-1"] } },
+			{ store: "embeddings_staging", projection: "vec_embeddings", mode: { kind: "reset", ids: [], dimensions: 3 } },
+			{ store: "embeddings", projection: "vec_embeddings_staging", mode: { kind: "sync", ids: ["open-a"] } },
+			{ store: "embeddings", projection: "vec_embeddings_staging", mode: { kind: "reset", ids: [], dimensions: 3 } },
+		];
+		for (const [index, { store, projection, mode }] of mismatched.entries())
+			assert.throws(
+				() => isolationCall(handle, "index.project", project(`mismatch-${index}`, mode, { store, projection })),
+				{ code: "INVALID_REQUEST" },
+				`${store} into ${projection} (${mode.kind})`,
+			);
+		assert.equal(count(db, "vec_embeddings"), 0);
+		assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings_staging'").get(), null);
+		isolationCall(handle, "index.project", project("matched", { kind: "sync", ids: ["open-a"] }));
+		assert.deepEqual(db.prepare("SELECT id FROM vec_embeddings").all(), [{ id: "open-a" }]);
+	});
+
 	test("reset recreates the projection at the requested width and drops every compartment shard", () => {
 		const { handle, db } = fixture();
 		embed(db, "hidden-b", "agent-b", 0);

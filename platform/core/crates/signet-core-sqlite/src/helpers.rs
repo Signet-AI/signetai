@@ -561,12 +561,11 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         op if op.starts_with("shards.") => {
             let payload: serde_json::Value =
                 rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
-            value(match conn {
-                Some(conn) => signet_core::executor::on_connection(conn, mutates(op), |tx| {
-                    signet_core::isolation_shards::bridge(tx, op, &payload)
-                })?,
-                None => signet_core::isolation_shards::pure_bridge(op, &payload)?,
-            })
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                mutates(op),
+                |tx| signet_core::isolation_shards::bridge(tx, op, &payload),
+            )?)
         }
         _ => Err(invalid(format!("Unknown core operation: {op}"))),
     }

@@ -8,7 +8,8 @@ import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getEntityHealth, getPinnedEntities } from "../../ontology/graph/knowledge-graph";
 import { applyOntologyOperation } from "../../ontology/proposals/proposals";
 import { applyFtsOverlapFeedback, decayAspectWeights } from "../../ontology/proposals/aspect-feedback";
-import { resolveFocalEntities } from "./traversal";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { resolveFocalEntitiesViaOwner } from "./traversal";
 
 function makeDbPath(): string {
 	const dir = join(tmpdir(), `signet-ka6-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -79,12 +80,10 @@ describe("knowledge feedback", () => {
 		expect(pinned).toHaveLength(1);
 		expect(pinned[0]?.id).toBe("entity-pinned");
 
-		const resolved = getDbAccessor().withReadDb((db) =>
-			resolveFocalEntities(db, "default", {
-				readScope: localAllReadScope({ kind: "own", agentId: "default" }),
-				project: "/tmp/other-project",
-			}),
-		);
+		const resolved = await resolveFocalEntitiesViaOwner(await getDbOwnerForAccessor(getDbAccessor()), "default", {
+			readScope: localAllReadScope({ kind: "own", agentId: "default" }),
+			project: "/tmp/other-project",
+		});
 		expect(resolved.pinnedEntityIds).toEqual(["entity-pinned"]);
 		expect(resolved.entityIds).toContain("entity-pinned");
 		expect(resolved.entityIds).toContain("entity-project");
@@ -113,13 +112,11 @@ describe("knowledge feedback", () => {
 			payload: { id: "entity-pinned" },
 		});
 
-		const resolved = getDbAccessor().withReadDb((db) =>
-			resolveFocalEntities(db, "default", {
-				readScope: localAllReadScope({ kind: "own", agentId: "default" }),
-				project: "/tmp/no-match-here",
-				sessionKey: "session-1",
-			}),
-		);
+		const resolved = await resolveFocalEntitiesViaOwner(await getDbOwnerForAccessor(getDbAccessor()), "default", {
+			readScope: localAllReadScope({ kind: "own", agentId: "default" }),
+			project: "/tmp/no-match-here",
+			sessionKey: "session-1",
+		});
 
 		expect(resolved.source).toBe("session_key");
 		expect(resolved.entityIds).toEqual(["entity-pinned"]);

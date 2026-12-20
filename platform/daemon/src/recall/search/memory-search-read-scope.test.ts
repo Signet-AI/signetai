@@ -10,7 +10,8 @@ import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bindVectorAdmissionWriters, compartmentFor, ensureCompartmentShards, type ReadScope } from "@signet/core";
+import { compartmentFor, ensureCompartmentShards, type ReadScope } from "@signet/core";
+import { coreCall } from "@signet/core-binding";
 import { normalizeAndHashContent } from "../text/content-normalization";
 import { closeDbAccessor, getDbAccessor, type WriteDb } from "../../db/owner/accessor";
 import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/projection";
@@ -94,7 +95,9 @@ describe("hybridRecall read scope", () => {
 		await getDbAccessor().withWriteTxAsync((db) => ensureEmbeddingIndexState(db, embedding));
 		for (let step = 0; step < 100; step++) {
 			if ((await ownerVectorStep()).phase === "ready") {
-				await getDbAccessor().withWriteTxAsync((db) => bindVectorAdmissionWriters(db));
+				await getDbAccessor().withWriteTxAsync((db) =>
+					coreCall(db, "shards.bind_vector_writers", { selection: null, initialize: true }),
+				);
 				return;
 			}
 		}

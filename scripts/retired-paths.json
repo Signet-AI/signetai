@@ -1203,5 +1203,35 @@
 		"path": "platform/core/src/search-oversampling.test.ts",
 		"reason": "KNN oversampling is internal to the native search.vector operation; only its exact results are observable.",
 		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/recall/graph/traversal-compare.test.ts",
+		"reason": "It compared the synchronous focal resolver, now deleted, against an old in-file traversal on the developer's live workspace; graph recall runs through resolveFocalEntitiesViaOwner and traverseKnowledgeGraphViaOwner, covered by traversal.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/select-shard-tables.test.ts",
+		"reason": "Physical shard selection is the native select_shard_tables behind content.read shards and source_vector_candidates; isolation-search.test.ts covers readable shards and rejected shadow and zero-padded names.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/binding/test/keyword-oracle.ts",
+		"reason": "The TS keyword oracle read admission tables through the deleted TS selector; fts-admission and vector-shard-authority tests assert the native search.keyword operation instead.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/native/src/admitted_vector.rs",
+		"reason": "The admitted vector scan runs in signet-core isolation_search (scan_admitted); the @signet/native copy had no production caller.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/native/src/admitted-vector.test.ts",
+		"reason": "It tested the deleted @signet/native admitted scan; the production kernel is covered by isolation-search.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/native/src/search.rs",
+		"reason": "Hybrid score merging runs in signet-core isolation_search (merge_hybrid_scores, search.hybrid); the @signet/native copy had no production caller.",
+		"retiredIn": "2026-12-19"
 	}
 ]

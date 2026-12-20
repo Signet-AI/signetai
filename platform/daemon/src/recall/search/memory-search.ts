@@ -12,7 +12,6 @@ import {
 	SOURCE_CHUNK_SOURCE_TYPE,
 	redactCredentials,
 	redactCredentialsDeep,
-	selectShardTables,
 	requireReadScope,
 } from "@signet/core";
 import type { MemorySearchFilters, SearchCompleteness, SearchDegradation } from "@signet/core-binding";
@@ -52,7 +51,7 @@ import { constructContextBlocksViaOwner } from "../context/construction";
 import { DEFAULT_DAMPENING, type ScoredRow, applyDampening } from "../text/dampening";
 import { getGraphBoostIdsViaOwner, tokenizeGraphQuery } from "../graph/search";
 import {
-	type resolveFocalEntities,
+	type FocalEntityResult,
 	resolveFocalEntitiesViaOwner,
 	setTraversalStatus,
 	traverseKnowledgeGraphViaOwner,
@@ -142,52 +141,6 @@ function scopedAll(db: import("../../db/owner/accessor").ReadDb, sql: string, pa
 
 function memoryScopeSql(alias: string, scope: ReadScope): ScopeClause {
 	return scopeClause(scope, { alias, kind: "memory" });
-}
-
-type RecallFtsBase =
-	| "memories_fts"
-	| "memory_hints_fts"
-	| "session_transcripts_fts"
-	| "memory_artifacts_fts"
-	| "entities_fts";
-
-export async function ownerFtsShardTables(
-	owner: DbOwnerClient,
-	base: RecallFtsBase,
-	scope: ReadScope,
-	workloadClass: "foreground" | "maintenance" = "foreground",
-): Promise<string[]> {
-	return (
-		await ownerContentRead(
-			owner,
-			scopeReader(scope),
-			{ op: "shards", base },
-			{ operation: "memory-search.fts-admission", lane: "read", workloadClass, deadlineMs: 5000 },
-		)
-	).result;
-}
-
-export async function ownerVecShardTables(
-	owner: DbOwnerClient,
-	compartments: ReadScope["compartments"],
-	base: "vec_embeddings" | "vec_embeddings_staging" = "vec_embeddings",
-): Promise<string[]> {
-	if (compartments !== "all" && compartments.length === 0) return [base];
-	const names = await ownerReadAll<{ readonly name: string }>(
-		owner,
-		"SELECT name FROM sqlite_master WHERE type='table'",
-		[],
-		{
-			operation: "memory-search.shard-catalogue",
-			workloadClass: "foreground",
-			estimatedWorkUnits: 1,
-			deadlineMs: 5_000,
-		},
-	);
-	return selectShardTables(
-		names.map((row) => row.name),
-		compartments,
-	).filter((name) => name === base || name.startsWith(`${base}__c`));
 }
 
 export interface RecallParams {
@@ -1293,6 +1246,7 @@ export async function buildSourceChunkVectorHits(
 	if (admission.status === "unavailable") return outcome("unavailable");
 	const partitionedCandidates = admission.status === "candidates" ? admission : undefined;
 	if (!partitionedCandidates && scope.organizationMode) return outcome("unavailable");
+	const vecTables = admission.status === "unpartitioned" ? admission.tables : [];
 
 	const excludedSourceIds = [...existingSourceIds];
 	const excludedPlaceholders = excludedSourceIds.map(() => "?").join(", ");
@@ -1363,7 +1317,6 @@ export async function buildSourceChunkVectorHits(
 		}
 	};
 
-	const vecTables = partitionedCandidates ? [] : await ownerVecShardTables(owner, scope.compartments, vecTable);
 	let indexedSearchAvailable = partitionedCandidates !== undefined || vecTables.length > 0;
 	const ranked: KnnRow[] = (partitionedCandidates?.rows ?? []).map((row) => ({
 		id: row.id,
@@ -1966,7 +1919,14 @@ async function buildNativeArtifactRecallHits(
 
 	try {
 		const owner = await recallOwner(execution);
-		const tables = await ownerFtsShardTables(owner, "memory_artifacts_fts", readScope);
+		const tables = (
+			await ownerContentRead(
+				owner,
+				scopeReader(readScope),
+				{ op: "shards", base: "memory_artifacts_fts" },
+				{ operation: "memory-search.fts-admission", lane: "read", deadlineMs: 5000 },
+			)
+		).result;
 		if (tables.length === 0) return [];
 		const artifact = scopedRowSql("ma", readScope, ARTIFACT_COLUMNS);
 		const artifactLimit = Math.max(2, Math.min(50, params.limit ?? 10) + existingSourceIds.size);
@@ -2563,7 +2523,7 @@ async function scopedHybridRecall(
 		return timed;
 	})();
 	let graphQueryTokens: string[] | undefined;
-	let focalCache: { agentId: string; value: ReturnType<typeof resolveFocalEntities> } | null = null;
+	let focalCache: { agentId: string; value: FocalEntityResult } | null = null;
 	const getGraphQueryTokens = (): string[] => {
 		graphQueryTokens ??= tokenizeGraphQuery(query);
 		return graphQueryTokens;
@@ -2572,7 +2532,7 @@ async function scopedHybridRecall(
 		owner: DbOwnerClient,
 		agentId: string,
 		deadlineAt?: number,
-	): Promise<ReturnType<typeof resolveFocalEntities>> => {
+	): Promise<FocalEntityResult> => {
 		if (focalCache?.agentId === agentId) return focalCache.value;
 		const value = await resolveFocalEntitiesViaOwner(owner, agentId, {
 			queryTokens: getGraphQueryTokens(),
