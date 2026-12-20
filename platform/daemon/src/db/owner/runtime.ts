@@ -712,9 +712,18 @@ export async function dbOwnerRedactedQuery(
 	options: DbOwnerSqlOptions,
 ): Promise<unknown> {
 	if (statement.result === "run") throw new Error("Pointer redaction requires a row result");
-	return await submitWithAdmission<unknown>(
-		await getDbOwner(),
-		{ kind: "query", statement, redactPointers },
+	return await submitQuery(await getDbOwner(), statement, options, redactPointers);
+}
+
+function submitQuery(
+	owner: DbOwnerClient,
+	statement: DbOwnerStatement,
+	options: DbOwnerSqlOptions,
+	redactPointers?: import("../../recall/scope/pointers").PointerRedaction,
+): Promise<unknown> {
+	return submitWithAdmission<unknown>(
+		owner,
+		{ kind: "query", statement, ...(redactPointers === undefined ? {} : { redactPointers }) },
 		{ ...options, lane: options.lane ?? "read" },
 	);
 }
@@ -731,8 +740,7 @@ export async function dbOwnerQuery(statement: DbOwnerStatement, options: DbOwner
 				? JSON.stringify([getDbAccessorPath(), health.pid, health.generation, version])
 				: null;
 		},
-		() =>
-			submitWithAdmission<unknown>(owner, { kind: "query", statement }, { ...options, lane: options.lane ?? "read" }),
+		() => submitQuery(owner, statement, options),
 	);
 }
 

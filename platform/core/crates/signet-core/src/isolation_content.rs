@@ -189,6 +189,7 @@ pub fn content_read(tx: &mut Tx<'_>, request: &ContentReadRequest) -> Result<Con
         | ContentRead::Documents { .. }
         | ContentRead::SummaryExpand { .. }
         | ContentRead::Transcripts { .. }
+        | ContentRead::TranscriptFtsCandidates { .. }
         | ContentRead::Summaries { .. }
         | ContentRead::Checkpoints { .. }
         | ContentRead::Export { .. }

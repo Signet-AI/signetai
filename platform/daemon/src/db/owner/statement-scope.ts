@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { coreCall, type ReaderInput } from "@signet/core-binding";
 import { z } from "zod";
+import { readDataVersion } from "./helpers";
 
 export interface ScopeSlotColumns {
 	readonly current?: boolean;
@@ -19,9 +20,8 @@ export interface ScopeSlot {
 }
 
 const column = z.string().min(1).nullable().optional();
-const scopeSlotSchema = z
+const slotShapeSchema = z
 	.object({
-		reader: z.record(z.string(), z.unknown()),
 		alias: z.string().min(1),
 		kind: z.enum(["memory", "evidence", "derived"]),
 		cols: z
@@ -32,40 +32,71 @@ const scopeSlotSchema = z
 		unprojected: z.boolean().optional(),
 	})
 	.strict();
+const scopeSlotSchema = slotShapeSchema.extend({ reader: z.record(z.string(), z.unknown()) }).strict();
+
+export type ScopeSlotShape = z.infer<typeof slotShapeSchema>;
 
 const TOKEN = /\{\{scope:([A-Za-z0-9_-]+)\}\}/g;
+const MAX_KNOWN_SHAPES = 64;
 
 export interface ScopePredicate {
 	readonly sql: string;
 	readonly params: readonly (string | number | null)[];
 }
 
-export type ScopePredicateSource = (db: object, slot: z.infer<typeof scopeSlotSchema>) => ScopePredicate;
+export type ScopePredicateSource = (
+	db: object,
+	reader: Readonly<Record<string, unknown>>,
+	slots: readonly ScopeSlotShape[],
+) => readonly ScopePredicate[];
 
-export const nativeScopePredicate: ScopePredicateSource = (db, slot) =>
-	coreCall<ScopePredicate>(db, "read_scope.scope_predicate", slot);
+export const nativeScopePredicates: ScopePredicateSource = (db, reader, slots) =>
+	coreCall<ScopePredicate[]>(db, "read_scope.scope_predicates", { reader, slots });
 
-interface ResolvedSlot {
-	readonly connection: object;
-	readonly version: number;
-	readonly predicate: ScopePredicate;
+interface DecodedSlot {
+	readonly key: string;
+	readonly readerKey: string;
+	readonly shapeKey: string;
+	readonly reader: Readonly<Record<string, unknown>>;
+	readonly shape: ScopeSlotShape;
 }
 
-const requestSlots = new AsyncLocalStorage<Map<string, ResolvedSlot>>();
+interface ConnectionSnapshot {
+	readonly version: number;
+	readonly predicates: Map<string, ScopePredicate>;
+}
+
+interface RequestScope {
+	readonly decoded: Map<string, DecodedSlot>;
+	readonly snapshots: Map<object, ConnectionSnapshot>;
+}
+
+const requestScopes = new AsyncLocalStorage<RequestScope>();
+const knownShapes = new Map<string, ScopeSlotShape>();
 
 export function withRequestScopePredicates<Result>(run: () => Result): Result {
-	return requestSlots.run(new Map(), run);
+	return requestScopes.run({ decoded: new Map(), snapshots: new Map() }, run);
 }
 
-function dataVersion(db: object): number | null {
-	const prepare: unknown = Reflect.get(db, "prepare");
-	if (typeof prepare !== "function") return null;
-	const statement: unknown = Reflect.apply(prepare, db, ["PRAGMA data_version"]);
-	const get: unknown = typeof statement === "object" && statement !== null ? Reflect.get(statement, "get") : undefined;
-	if (typeof get !== "function") return null;
-	const row: unknown = Reflect.apply(get, statement, []);
-	const version = typeof row === "object" && row !== null ? Reflect.get(row, "data_version") : undefined;
-	return typeof version === "number" && Number.isSafeInteger(version) ? version : null;
+function connectionSnapshot(request: RequestScope, db: object): ConnectionSnapshot | null {
+	const version = readDataVersion(db);
+	if (version === null) return null;
+	const current = request.snapshots.get(db);
+	if (current?.version === version) return current;
+	const snapshot = { version, predicates: new Map<string, ScopePredicate>() };
+	request.snapshots.set(db, snapshot);
+	return snapshot;
+}
+
+function slotKey(readerKey: string, shapeKey: string): string {
+	return `${readerKey}\n${shapeKey}`;
+}
+
+function decodeSlot(encoded: string): DecodedSlot {
+	const { reader, ...shape } = scopeSlotSchema.parse(JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")));
+	const readerKey = JSON.stringify(reader);
+	const shapeKey = JSON.stringify(shape);
+	return { key: slotKey(readerKey, shapeKey), readerKey, shapeKey, reader, shape };
 }
 
 export function scopeSlotSql(slot: ScopeSlot): string {
@@ -92,32 +123,71 @@ function placeholdersBefore(sql: string, end: number): number {
 	return count;
 }
 
+function resolveSlots(
+	db: object,
+	missing: readonly DecodedSlot[],
+	resolve: ScopePredicateSource,
+	snapshot: ConnectionSnapshot | null,
+): Map<string, ScopePredicate> {
+	for (const slot of missing)
+		if (knownShapes.size < MAX_KNOWN_SHAPES || knownShapes.has(slot.shapeKey))
+			knownShapes.set(slot.shapeKey, slot.shape);
+	const out = new Map<string, ScopePredicate>();
+	const readers = new Map<string, DecodedSlot>();
+	for (const slot of missing) readers.set(slot.readerKey, slot);
+	for (const { readerKey, reader } of readers.values()) {
+		const wanted = new Map(
+			missing.filter((slot) => slot.readerKey === readerKey).map((slot) => [slot.shapeKey, slot.shape]),
+		);
+		if (snapshot !== null)
+			for (const [shapeKey, shape] of knownShapes)
+				if (!snapshot.predicates.has(slotKey(readerKey, shapeKey))) wanted.set(shapeKey, shape);
+		const shapeKeys = [...wanted.keys()];
+		resolve(db, reader, [...wanted.values()]).forEach((predicate, index) => {
+			const key = slotKey(readerKey, shapeKeys[index] ?? "");
+			out.set(key, predicate);
+			snapshot?.predicates.set(key, predicate);
+		});
+	}
+	return out;
+}
+
 export function expandScopeSlots<Param>(
 	db: object,
 	sql: string,
 	params: readonly Param[],
-	resolve: ScopePredicateSource = nativeScopePredicate,
+	resolve: ScopePredicateSource = nativeScopePredicates,
 ): { readonly sql: string; readonly params: readonly (Param | string | number | null)[] } {
 	if (!hasScopeSlots(sql)) return { sql, params };
-	const resolved = requestSlots.getStore();
-	const version = resolved === undefined ? null : dataVersion(db);
+	const request = requestScopes.getStore();
+	const snapshot = request === undefined ? null : connectionSnapshot(request, db);
+	const tokens = [...sql.matchAll(TOKEN)].map((token) => {
+		const encoded = token[1] ?? "";
+		const decoded = request?.decoded.get(encoded) ?? decodeSlot(encoded);
+		request?.decoded.set(encoded, decoded);
+		return { token, decoded };
+	});
+	const predicates = new Map<string, ScopePredicate>();
+	const missing = new Map<string, DecodedSlot>();
+	for (const { decoded } of tokens) {
+		const known = snapshot?.predicates.get(decoded.key);
+		if (known !== undefined) predicates.set(decoded.key, known);
+		else missing.set(decoded.key, decoded);
+	}
+	if (missing.size > 0)
+		for (const [key, predicate] of resolveSlots(db, [...missing.values()], resolve, snapshot))
+			predicates.set(key, predicate);
 	const outSql: string[] = [];
 	const outParams: (Param | string | number | null)[] = [];
 	let sqlCursor = 0;
 	let paramCursor = 0;
-	for (const token of sql.matchAll(TOKEN)) {
+	for (const { token, decoded } of tokens) {
+		const predicate = predicates.get(decoded.key);
+		if (predicate === undefined) throw new Error("scope slot was not resolved");
 		const position = token.index;
 		const before = placeholdersBefore(sql, position);
 		outSql.push(sql.slice(sqlCursor, position));
 		outParams.push(...params.slice(paramCursor, before));
-		const encoded = token[1] ?? "";
-		const known = version === null ? undefined : resolved?.get(encoded);
-		const predicate =
-			known !== undefined && known.connection === db && known.version === version
-				? known.predicate
-				: resolve(db, scopeSlotSchema.parse(JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"))));
-		if (version !== null && predicate !== known?.predicate)
-			resolved?.set(encoded, { connection: db, version, predicate });
 		outSql.push(predicate.sql);
 		outParams.push(...predicate.params);
 		sqlCursor = position + token[0].length;

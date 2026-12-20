@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { openConnection, runMigrations, type ReaderInput } from "@signet/core-binding";
 import {
 	expandScopeSlots,
-	nativeScopePredicate,
+	nativeScopePredicates,
 	type ScopePredicateSource,
 	scopeSlotSql,
 	withRequestScopePredicates,
@@ -116,9 +116,9 @@ describe("statement scope slots", () => {
 				"INSERT INTO memories(id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES ('a-1','alpha ? one','fact','agent-a','private',?,?,'test')",
 			).run(now, now);
 			let resolved = 0;
-			const counted: ScopePredicateSource = (connection, slot) => {
+			const counted: ScopePredicateSource = (connection, reader, slots) => {
 				resolved++;
-				return nativeScopePredicate(connection, slot);
+				return nativeScopePredicates(connection, reader, slots);
 			};
 			read(db, own("agent-a"), counted);
 			read(db, own("agent-a"), counted);
@@ -139,6 +139,83 @@ describe("statement scope slots", () => {
 			expect(resolved).toBe(4);
 		} finally {
 			writer?.close();
+			db.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a request resolves its reader once for every slot shape it needs", () => {
+		const db = fixture();
+		try {
+			const batches: number[] = [];
+			const counted: ScopePredicateSource = (connection, reader, slots) => {
+				batches.push(slots.length);
+				return nativeScopePredicates(connection, reader, slots);
+			};
+			const reader = own("agent-a");
+			const memory = scopeSlotSql({ reader, alias: "m", kind: "memory" });
+			const current = scopeSlotSql({ reader, alias: "m", kind: "memory", cols: { current: true } });
+			const evidence = scopeSlotSql({ reader, alias: "m", kind: "evidence", cols: { memory: "id" } });
+			const ids = (sql: string) => {
+				const statement = expandScopeSlots(db, sql, [], counted);
+				return db
+					.prepare(statement.sql)
+					.all(...statement.params)
+					.map((row) => (typeof row === "object" && row !== null && "id" in row ? row.id : null));
+			};
+			expect(
+				ids(
+					`SELECT m.id FROM memories m WHERE 1 = 1${memory} AND m.id IN (SELECT m.id FROM memories m WHERE 1 = 1${current})`,
+				),
+			).toEqual(["a-1"]);
+			expect(batches).toEqual([2]);
+			withRequestScopePredicates(() => {
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${evidence}`)).toEqual(["a-1"]);
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${memory}`)).toEqual(["a-1"]);
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${current}`)).toEqual(["a-1"]);
+			});
+			expect(batches.length).toBe(2);
+			expect(batches[1]).toBeGreaterThanOrEqual(3);
+			withRequestScopePredicates(() => {
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${current}`)).toEqual(["a-1"]);
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${evidence}`)).toEqual(["a-1"]);
+				expect(
+					ids(
+						`SELECT m.id FROM memories m WHERE 1 = 1${scopeSlotSql({ reader: own("agent-b"), alias: "m", kind: "memory" })}`,
+					),
+				).toEqual(["b-1"]);
+			});
+			expect(batches.length).toBe(4);
+		} finally {
+			db.close();
+		}
+	});
+
+	test("a request alternating read connections resolves once per connection snapshot", () => {
+		const dir = mkdtempSync(join(tmpdir(), "scope-connections-"));
+		const path = join(dir, "signet.db");
+		const db = openConnection(path, { networkFilesystem: false, now, requireWorkspaceLock: false });
+		let other: ReturnType<typeof openConnection> | undefined;
+		try {
+			runMigrations(db);
+			db.prepare("INSERT INTO agents(id, name, created_at, updated_at) VALUES ('agent-a','a',?,?)").run(now, now);
+			db.prepare(
+				"INSERT INTO memories(id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES ('a-1','alpha ? one','fact','agent-a','private',?,?,'test')",
+			).run(now, now);
+			other = openConnection(path, { networkFilesystem: false, now, lock: "external" });
+			const second = other;
+			let resolved = 0;
+			const counted: ScopePredicateSource = (connection, reader, slots) => {
+				resolved++;
+				return nativeScopePredicates(connection, reader, slots);
+			};
+			withRequestScopePredicates(() => {
+				for (const connection of [db, second, db, second, db])
+					expect(read(connection, own("agent-a"), counted)).toEqual(["a-1"]);
+			});
+			expect(resolved).toBe(2);
+		} finally {
+			other?.close();
 			db.close();
 			rmSync(dir, { recursive: true, force: true });
 		}

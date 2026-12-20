@@ -175,7 +175,7 @@ function all(principal: IsolationPrincipal): ReaderInput {
 	return { principal, requestedReach: { kind: "all" }, projects: null, now };
 }
 function read(db: Db, reader: ReaderInput) {
-	return coreCall(db, "read_scope.scope_predicate", { reader, alias: "m", kind: "memory" });
+	return coreCall(db, "read_scope.scope_predicates", { reader, slots: [{ alias: "m", kind: "memory" }] });
 }
 function writeAs(handle: CoreHandle, principal: IsolationPrincipal, agentId: string) {
 	return isolationCall(handle, "scope.resolveWrite", { principal, agentId, destinations: [], now });
@@ -262,12 +262,24 @@ describe("F3: expired sessions and keys are unauthorized on every native path", 
 		expect(code(() => writeAs(unclaimed.handle, legacy("k-expired"), "agent-a"))).toBe("unauthorized");
 		expect(code(() => read(unclaimed.db, own(legacy("k-legacy"), "agent-a")))).toBe("ok");
 	});
+	test("an expired session gets no predicate for any slot of a batch", () => {
+		const { db } = workspace(true);
+		const slots = [
+			{ alias: "m", kind: "memory" },
+			{ alias: "t", kind: "evidence" },
+			{ alias: "m2", kind: "memory" },
+		];
+		const batch = (sessionId: string) =>
+			coreCall<unknown[]>(db, "read_scope.scope_predicates", { reader: own(user("u1", sessionId), "agent-a"), slots });
+		expect(batch("s1")).toHaveLength(3);
+		expect(code(() => batch("s-expired"))).toBe("unauthorized");
+	});
 	test("a read without a valid clock fails closed", () => {
 		const { db } = workspace(true);
 		const reader = { principal: user("u1", "s1"), requestedReach: { kind: "own", agentId: "agent-a" }, projects: null };
-		expect(code(() => coreCall(db, "read_scope.scope_predicate", { reader, alias: "m", kind: "memory" }))).toBe(
-			"INVALID_REQUEST",
-		);
+		expect(
+			code(() => coreCall(db, "read_scope.scope_predicates", { reader, slots: [{ alias: "m", kind: "memory" }] })),
+		).toBe("INVALID_REQUEST");
 		expect(code(() => read(db, { ...own(user("u1", "s1"), "agent-a"), now: "yesterday" }))).toBe("INVALID_REQUEST");
 	});
 });

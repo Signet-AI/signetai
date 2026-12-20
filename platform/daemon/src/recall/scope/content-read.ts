@@ -68,6 +68,7 @@ function estimatedReadWork(read: ContentRead): number {
 		case "summaries":
 			return read.limit + read.offset;
 		case "fts_candidates":
+		case "transcript_fts_candidates":
 		case "source_vector_candidates":
 		case "continuity":
 		case "blackbox_list":
