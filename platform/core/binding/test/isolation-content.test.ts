@@ -758,6 +758,13 @@ describe("content.redactPointers and content.publicResponse", () => {
 			organizationMode: true,
 		});
 		expect(visible.complete).toBe(true);
+		expect(
+			isolationCall(handle, "content.redactPointers", {
+				reader: own(user("u2", "s2"), "agent-a"),
+				value: { id: "m-a1", supersededBy: "m-a2", reason: "kept" },
+				organizationMode: false,
+			}),
+		).toEqual({ complete: true });
 	});
 
 	test("organization responses drop internal fields and numeric ids while local responses keep them", () => {
@@ -780,6 +787,9 @@ describe("content.redactPointers and content.publicResponse", () => {
 			value: { id: "m-a1", content: "x", nested: [{ kept: true }] },
 			complete: true,
 		});
+		expect(
+			isolationCall(handle, "content.redactPointers", { reader: own(local), value: plain, organizationMode: false }),
+		).toEqual({ complete: true });
 		expect(
 			code(() =>
 				isolationCall(handle, "content.redactPointers", {

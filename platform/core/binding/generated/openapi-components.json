@@ -10713,6 +10713,28 @@
       "title": "RecoveryStartupStepResponse",
       "type": "object"
     },
+    "RedactedValue": {
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "complete"
+      ],
+      "title": "RedactedValue",
+      "type": "object"
+    },
     "Rejection": {
       "enum": [
         "queue_full",

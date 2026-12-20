@@ -1,4 +1,4 @@
-import type { JsonValue, ProjectedValue, ReaderInput } from "@signet/core-binding";
+import type { JsonValue, ReaderInput, RedactedValue } from "@signet/core-binding";
 import type { Context, MiddlewareHandler } from "hono";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -53,9 +53,9 @@ export function pointerRedactionCommand(value: unknown, redaction: PointerRedact
 }
 
 export function redactedResponse(input: JsonValue, projected: unknown): JsonValue {
-	if (typeof projected !== "object" || projected === null || !Object.hasOwn(projected, "value"))
+	if (typeof projected !== "object" || projected === null || !Object.hasOwn(projected, "complete"))
 		throw new Error("Invalid pointer redaction response");
-	return inOriginalOrder(input, json(Reflect.get(projected, "value")));
+	return Object.hasOwn(projected, "value") ? inOriginalOrder(input, json(Reflect.get(projected, "value"))) : input;
 }
 
 export function responsePointerRedaction(c: Context): PointerRedaction | undefined {
@@ -70,11 +70,11 @@ export async function redactReadPointers(
 ): Promise<JsonValue> {
 	const owner = await getDbOwnerForAccessor(getDbAccessor());
 	const { input, command } = pointerRedactionCommand(value, { reader, organizationMode });
-	const projected = await owner.submit<ProjectedValue>(
+	const projected = await owner.submit<RedactedValue>(
 		{ kind: "content_read", command },
 		{ operation: "content.redactPointers", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 500 },
 	).result;
-	return inOriginalOrder(input, projected.value);
+	return projected.value === undefined ? input : inOriginalOrder(input, projected.value);
 }
 
 export const readPointerMiddleware: MiddlewareHandler = async (c, next) => {

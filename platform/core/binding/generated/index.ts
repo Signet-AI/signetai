@@ -206,6 +206,7 @@ export type RecoveryLeaseAudit = { actor: string, actorType: string, reason: str
 export type RecoveryPhase = "lease_repair" | "jobs" | "documents" | "dead_jobs" | "staging_duplicates" | "dreaming_passes" | "acp_deliveries";
 export type RecoveryStartupStepRequest = { leaseJobType?: string | null, leaseAudit?: RecoveryLeaseAudit | null, requestId: string, now: string, principal: MaintenancePrincipal, recoveryEpoch: number, phase: RecoveryPhase, cursor?: string | null, limit: number, cutoff?: string | null, };
 export type RecoveryStartupStepResponse = { pending?: number | null, dead?: number | null, phase: RecoveryPhase, cursor?: string | null, affected: number, complete: boolean, };
+export type RedactedValue = { value?: JsonValue, complete: boolean, };
 export type Rejection = "queue_full" | "work_budget" | "writes_blocked" | "migration_in_progress" | "duplicate_id" | "invalid_job" | "owner_died";
 export type Request = { requestId: string, now: string, base: string | null, };
 export type RequestedReach = { "kind": "all" } | { "kind": "own", agentId: string, } | { "kind": "shared", agentId: string, } | { "kind": "group", agentId: string, group: string, };

@@ -12,7 +12,7 @@ use crate::isolation_authorization::{Authority, require_principal_in_tx};
 use crate::isolation_contract::{
     ContentPublicResponseRequest, ContentRead, ContentReadRequest, ContentReadResponse,
     ContentRedactPointersRequest, ProjectedValue, ProjectionQuery, ProjectionRowsResponse,
-    ReaderInput, RequestedReach, ScopeFingerprint,
+    ReaderInput, RedactedValue, RequestedReach, ScopeFingerprint,
 };
 use crate::isolation_scope::{ReadScope, resolve_scope_in_tx};
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
@@ -217,14 +217,14 @@ pub fn content_public_response(
 
 pub fn content_redact_unreferenced(
     request: &ContentRedactPointersRequest,
-) -> Result<Option<ProjectedValue>> {
+) -> Result<Option<RedactedValue>> {
     pointers::redact_unreferenced(&request.value, request.organization_mode)
 }
 
 pub fn content_redact_pointers(
     tx: &mut Tx<'_>,
     request: &ContentRedactPointersRequest,
-) -> Result<ProjectedValue> {
+) -> Result<RedactedValue> {
     let reader = Reader::resolve(tx, &request.reader)?;
     pointers::redact(tx, &reader, &request.value, request.organization_mode)
 }

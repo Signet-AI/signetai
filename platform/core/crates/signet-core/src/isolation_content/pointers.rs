@@ -5,7 +5,7 @@ use super::memory::{pointer_key, pointer_readable};
 use crate::executor::Tx;
 use crate::isolation_contract::{
     JsonValue, MAX_POINTER_DEPTH, MAX_POINTER_REFERENCES, PointerKind, PointerReference,
-    ProjectedValue,
+    ProjectedValue, RedactedValue,
 };
 use crate::{Error, Result};
 
@@ -298,18 +298,24 @@ fn collected(value: &JsonValue) -> Result<Collected> {
     Ok(found)
 }
 
+fn redacted(input: &JsonValue, (value, redacted): (JsonValue, bool)) -> RedactedValue {
+    RedactedValue {
+        value: (value != *input).then_some(value),
+        complete: !redacted,
+    }
+}
+
 pub fn redact_unreferenced(
     value: &JsonValue,
     organization_mode: bool,
-) -> Result<Option<ProjectedValue>> {
+) -> Result<Option<RedactedValue>> {
     if !collected(value)?.order.is_empty() {
         return Ok(None);
     }
-    let (value, redacted) = apply(value, false, &BTreeSet::new(), organization_mode);
-    Ok(Some(ProjectedValue {
+    Ok(Some(redacted(
         value,
-        complete: !redacted,
-    }))
+        apply(value, false, &BTreeSet::new(), organization_mode),
+    )))
 }
 
 pub fn redact(
@@ -317,7 +323,7 @@ pub fn redact(
     reader: &Reader,
     value: &JsonValue,
     organization_mode: bool,
-) -> Result<ProjectedValue> {
+) -> Result<RedactedValue> {
     let found = collected(value)?;
     if found.order.len() > MAX_POINTER_REFERENCES {
         return Err(Error::LimitExceeded(
@@ -332,9 +338,8 @@ pub fn redact(
             allowed.insert(key.clone());
         }
     }
-    let (value, redacted) = apply(value, false, &allowed, organization_mode);
-    Ok(ProjectedValue {
+    Ok(redacted(
         value,
-        complete: !redacted,
-    })
+        apply(value, false, &allowed, organization_mode),
+    ))
 }

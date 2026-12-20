@@ -21,7 +21,7 @@ export interface IsolationResponses {
 	readonly "scope.resolveWrite": Wire.LogSubject;
 	readonly "content.read": Wire.ContentReadResponse;
 	readonly "content.publicResponse": Wire.ProjectedValue;
-	readonly "content.redactPointers": Wire.ProjectedValue;
+	readonly "content.redactPointers": Wire.RedactedValue;
 	readonly "classification.read": Wire.ClassificationReadResponse;
 	readonly "classification.mutate": Wire.ClassificationMutateResponse;
 	readonly "classification.import": Wire.ClassificationImportResponse;
