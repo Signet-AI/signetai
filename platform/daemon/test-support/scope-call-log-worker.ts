@@ -1,6 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { Connection, CoreHandle } from "@signet/core-binding";
-import { runDbOwnerWorker } from "../db-owner-worker";
+import { runDbOwnerWorker } from "../src/db/owner/db-owner-worker";
 
 const log = process.env.SIGNET_TEST_SCOPE_CALL_LOG;
 if (log === undefined) throw new Error("SIGNET_TEST_SCOPE_CALL_LOG is required");

@@ -213,7 +213,7 @@ describe("DB owner recall lane", () => {
 		const client = createDbOwnerClient({
 			dbPath: databasePath,
 			workerRole: "recall",
-			workerPath: join(import.meta.dir, "test-support", "scope-call-log-worker.ts"),
+			workerPath: join(import.meta.dir, "..", "..", "..", "test-support", "scope-call-log-worker.ts"),
 		});
 		const recall = async (agentId: string) => {
 			writeFileSync(log, "");
