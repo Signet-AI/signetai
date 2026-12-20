@@ -1,5 +1,22 @@
 import { pure } from "@signet/core-binding";
 import type { ReadScope } from "./read-scope";
+
+export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
+	if (a.length === 0 || a.length !== b.length) return 0;
+	let dot = 0;
+	let normA = 0;
+	let normB = 0;
+	for (let i = 0; i < a.length; i++) {
+		const left = a[i] ?? Number.NaN;
+		const right = b[i] ?? Number.NaN;
+		if (!Number.isFinite(left) || !Number.isFinite(right)) return 0;
+		dot += left * right;
+		normA += left * left;
+		normB += right * right;
+	}
+	const denom = Math.sqrt(normA) * Math.sqrt(normB);
+	return Number.isFinite(denom) && denom > 0 ? Math.max(-1, Math.min(1, dot / denom)) : 0;
+}
 interface VectorSearchTables {
 	readonly projection: "vec_embeddings" | "vec_embeddings_staging";
 	readonly embeddings: "embeddings" | "embeddings_staging";

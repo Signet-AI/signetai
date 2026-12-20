@@ -318,7 +318,7 @@ export {
 	preflightWorkspace,
 	resolveWorkspacePath,
 } from "./workspace";
-export { promptEntityPageSql, activeVectorProjectionTable } from "./search";
+export { promptEntityPageSql, cosineSimilarity, activeVectorProjectionTable } from "./search";
 export {
 	parseRememberResponse,
 	type RememberResult,
@@ -747,6 +747,7 @@ export {
 	type FtsBase,
 	withFtsAdmissionWrites,
 	prepareFtsAdmissionWriter,
+	bindVectorAdmissionWriters,
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
 	syncEmbeddingCompartment,
