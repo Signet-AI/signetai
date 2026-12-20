@@ -5,7 +5,6 @@ use crate::isolation_contract::{
     IsolationRequest, IsolationRole,
 };
 use crate::{Error, Params, Result, Rows, Value};
-use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthorityKind {
