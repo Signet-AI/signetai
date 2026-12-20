@@ -423,7 +423,15 @@ pub fn run_read<R>(
     };
     if restore && conn.read_guard() == Some(false) && conn.holds_write_transaction() == Some(false)
     {
-        return guarded_read(conn, f);
+        conn.set_read_guard(true);
+        let guard = ReadGuard { conn };
+        return transaction(guard.conn, TransactionMode::Read, |conn| {
+            let value = f(&mut Tx { conn })?;
+            if conn.holds_write_transaction() != Some(false) {
+                return Err(Error::Invalid("read operation attempted a write".into()));
+            }
+            Ok(value)
+        });
     }
     if restore {
         conn.execute_batch("PRAGMA query_only = ON")?;
@@ -447,19 +455,4 @@ impl Drop for ReadGuard<'_> {
     fn drop(&mut self) {
         self.conn.set_read_guard(false);
     }
-}
-
-fn guarded_read<R>(
-    conn: &mut dyn Connection,
-    f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
-) -> Result<R> {
-    conn.set_read_guard(true);
-    let guard = ReadGuard { conn };
-    transaction(guard.conn, TransactionMode::Read, |conn| {
-        let value = f(&mut Tx { conn })?;
-        if conn.holds_write_transaction() != Some(false) {
-            return Err(Error::Invalid("read operation attempted a write".into()));
-        }
-        Ok(value)
-    })
 }
