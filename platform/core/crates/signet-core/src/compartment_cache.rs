@@ -29,7 +29,7 @@ impl<C: Connection> CompartmentConnection<C> {
     }
 
     pub fn invalidate_for_sql(&mut self, sql: &str) {
-        if savepoint_control(sql) {
+        if transaction_control(sql) {
             return;
         }
         let normalized = sql.trim_start().to_ascii_uppercase();
@@ -50,19 +50,36 @@ impl<C: Connection> CompartmentConnection<C> {
     }
 }
 
-fn savepoint_control(sql: &str) -> bool {
-    let mut words = sql.trim().trim_end_matches(';').split_ascii_whitespace();
-    let (Some(command), Some(name), None) = (words.next(), words.next(), words.next()) else {
-        return false;
+fn transaction_control(sql: &str) -> bool {
+    let words = sql
+        .trim()
+        .trim_end_matches(';')
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>();
+    let is = |word: &&str, keyword: &str| word.eq_ignore_ascii_case(keyword);
+    let mode = |word: &&str| {
+        ["DEFERRED", "IMMEDIATE", "EXCLUSIVE"]
+            .iter()
+            .any(|m| is(word, m))
     };
-    (command.eq_ignore_ascii_case("SAVEPOINT") || command.eq_ignore_ascii_case("RELEASE"))
-        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    match words.as_slice() {
+        [command, name] if is(command, "SAVEPOINT") || is(command, "RELEASE") => {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        [command] => is(command, "BEGIN") || is(command, "COMMIT") || is(command, "END"),
+        [command, word] => {
+            (is(command, "BEGIN") && (mode(word) || is(word, "TRANSACTION")))
+                || ((is(command, "COMMIT") || is(command, "END")) && is(word, "TRANSACTION"))
+        }
+        [command, kind, word] => is(command, "BEGIN") && mode(kind) && is(word, "TRANSACTION"),
+        _ => false,
+    }
 }
 
 impl<C: Connection> Connection for CompartmentConnection<C> {
     fn execute_batch(&mut self, sql: &str) -> Result<()> {
-        if !savepoint_control(sql) {
+        if !transaction_control(sql) {
             self.entries.clear();
             self.tables = None;
             self.version = None;
@@ -98,7 +115,7 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
                 && !normalized.starts_with("WITH ")
                 && !matches!(
                     normalized.as_str(),
-                    "PRAGMA SCHEMA_VERSION" | "PRAGMA TEMP.SCHEMA_VERSION"
+                    "PRAGMA SCHEMA_VERSION" | "PRAGMA TEMP.SCHEMA_VERSION" | "PRAGMA QUERY_ONLY"
                 ))
                 || normalized.contains("SQLITE_MASTER")
                 || normalized.contains("SQLITE_SCHEMA")
