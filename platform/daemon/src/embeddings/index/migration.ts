@@ -309,13 +309,14 @@ async function resetStagingVectorIndexThroughOwner(
 	owner: DbOwnerClient,
 	dimensions: number,
 	projectionSlot?: "active" | "staging",
-): Promise<void> {
-	await projectEmbeddingRows(owner, {
+): Promise<number> {
+	const reset = await projectEmbeddingRows(owner, {
 		store: "embeddings",
 		projection: vectorTableForSlot(projectionSlot),
 		ids: [],
 		resetDimensions: assertDimensions(dimensions),
 	});
+	return reset.generation;
 }
 
 async function rebuildVectorIndexThroughOwner(
@@ -333,13 +334,14 @@ async function rebuildVectorIndexThroughOwner(
 	const table = vectorTableForSlot(projectionSlot);
 	let lastId: string | null = resumeLastId;
 	let initialized = resumeLastId !== null;
+	let generation: number | undefined;
 	let retries = 0;
 
 	while (true) {
 		if (!isRunning()) throw new Error("Embedding vector rebuild stopped");
 		try {
 			if (!initialized) {
-				await resetStagingVectorIndexThroughOwner(owner, dimensions, projectionSlot);
+				generation = await resetStagingVectorIndexThroughOwner(owner, dimensions, projectionSlot);
 				initialized = true;
 			}
 			const rows: readonly { readonly id: string; readonly vector_hex: string }[] = await ownerReadAll<{
@@ -354,7 +356,14 @@ async function rebuildVectorIndexThroughOwner(
 				ownerMaintenanceOptions("embedding-index.rebuild.read", limit),
 			);
 			if (rows.length === 0) return;
-			await projectEmbeddingRows(owner, { store: "embeddings", projection: table, ids: rows.map((r) => r.id) });
+			generation = (
+				await projectEmbeddingRows(owner, {
+					store: "embeddings",
+					projection: table,
+					ids: rows.map((r) => r.id),
+					expectedGeneration: generation,
+				})
+			).generation;
 			lastId = rows[rows.length - 1]?.id ?? null;
 			if (lastId !== null) await persistCursor?.(lastId);
 			retries = 0;

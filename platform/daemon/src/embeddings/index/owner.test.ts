@@ -7,10 +7,18 @@ import { fileURLToPath } from "node:url";
 import { openConnection } from "@signet/core-binding";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
-import { createDbOwnerClient, DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient } from "../../db/owner/client";
+import {
+	createDbOwnerClient,
+	DbOwnerDeadlineError,
+	DbOwnerError,
+	type DbOwnerClient,
+	type DbOwnerJobHandle,
+	type DbOwnerSubmitOptions,
+} from "../../db/owner/client";
+import type { DbOwnerRequest } from "../../db/owner/protocol";
 import { stageEmbeddingBatch, startEmbeddingIndexMigration } from "./migration";
 import { ownerRun } from "../../db/owner/sql";
-import { embeddingProfileFingerprint } from "./profile";
+import { embeddingProfileFingerprint, recommendedEmbeddingProfileId } from "./profile";
 import { ensureEmbeddingIndexState } from "./state";
 import type { EmbeddingConfig } from "../../config/memory-config";
 
@@ -521,6 +529,83 @@ runDbOwnerWorker();
 		expect(verify.prepare("SELECT COUNT(*) AS count FROM vec_embeddings_staging").get()).toEqual({ count: 0 });
 		verify.close();
 	});
+
+	it("stops a projection rebuild whose projection generation moved under it", async () => {
+		const extension = findSqliteVecExtension();
+		if (extension === null) throw new Error("sqlite-vec required");
+		const rawDirectory = mkdtempSync(join(tmpdir(), "signet-embedding-owner-stale-rebuild-"));
+		directory = rawDirectory;
+		const path = join(rawDirectory, "memories.db");
+		const rebuildConfig: EmbeddingConfig = { ...activeConfig, model: "rebuild-embed" };
+		const raw = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+		raw.prepare("SELECT vec_version()").get();
+		raw.exec(`DROP TABLE IF EXISTS vec_embeddings;DROP TABLE IF EXISTS vec_embeddings_staging;
+			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[4] distance_metric=cosine);
+			CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[4] distance_metric=cosine);
+		`);
+		ensureEmbeddingIndexState(raw as unknown as WriteDb, activeConfig);
+		const insertEmbedding = raw.prepare(
+			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES (?,?,?,4,'memory',?,'chunk','now','default')",
+		);
+		for (let index = 0; index < 3; index++)
+			insertEmbedding.run(`embedding-${index}`, `hash-${index}`, new Float32Array([1, 0, 0, 0]), `memory-${index}`);
+		raw.prepare("UPDATE embedding_index_state SET staging_profile_json = ?, state = 'building' WHERE id = 1").run(
+			JSON.stringify({
+				fingerprint: embeddingProfileFingerprint({
+					...rebuildConfig,
+					profile: recommendedEmbeddingProfileId(rebuildConfig),
+				}),
+				provider: rebuildConfig.provider,
+				model: rebuildConfig.model,
+				dimensions: 4,
+				baseUrl: rebuildConfig.base_url,
+				projectionSlot: "staging",
+				projectionRebuild: true,
+			}),
+		);
+		raw.close();
+
+		owner = createDbOwnerClient({ dbPath: path });
+		await owner.initialize(rawDirectory);
+		const realOwner = owner;
+		let moved = false;
+		const movingOwner: DbOwnerClient = {
+			...realOwner,
+			submit: <Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions): DbOwnerJobHandle<Result> => {
+				const handle = realOwner.submit<Result>(request, options);
+				if (request.kind !== "embedding_projection" || request.command.payload.mode.kind !== "reset") return handle;
+				return {
+					...handle,
+					result: handle.result.then(async (value) => {
+						const bumped = await ownerRun(
+							realOwner,
+							"UPDATE vector_shard_repairs SET active_generation=active_generation+1 WHERE projection='vec_embeddings_staging'",
+							[],
+							{ operation: "test.move-generation", lane: "write", deadlineMs: 5000 },
+						);
+						moved = bumped.changes === 1;
+						return value;
+					}),
+				};
+			},
+		};
+		const handle = await startEmbeddingIndexMigration({
+			accessor: ownerAccessor(),
+			configured: rebuildConfig,
+			fetchEmbedding: async () => [1, 0, 0, 0],
+			checkProvider: async () => ({ available: true }),
+			pollMs: 10,
+			batchSize: 1,
+			owner: movingOwner,
+		});
+		expect(handle).toBeNull();
+		expect(moved).toBe(true);
+		const verify = new Database(path);
+		verify.loadExtension(extension);
+		expect(verify.prepare("SELECT state FROM embedding_index_state WHERE id = 1").get()).toEqual({ state: "building" });
+		expect(verify.prepare("SELECT COUNT(*) AS count FROM vec_embeddings_staging").get()).toEqual({ count: 0 });
+		verify.close();
+	}, 30_000);
 
 	it("routes provider exhaustion failure persistence through the owner", async () => {
 		const extension = findSqliteVecExtension();

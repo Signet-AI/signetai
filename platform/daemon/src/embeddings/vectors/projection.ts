@@ -9,6 +9,7 @@ export interface EmbeddingProjectionRequest {
 	readonly resetDimensions?: number;
 	readonly repair?: boolean;
 	readonly ftsBase?: FtsBase;
+	readonly expectedGeneration?: number;
 }
 export function indexProjectMode(request: EmbeddingProjectionRequest): IndexProjectMode {
 	if (request.repair) {
@@ -27,6 +28,7 @@ function indexProjectRequest(request: EmbeddingProjectionRequest): IndexProjectR
 		mode: indexProjectMode(request),
 		store: request.store,
 		projection: request.projection,
+		...(request.expectedGeneration === undefined ? {} : { expectedGeneration: request.expectedGeneration }),
 	};
 }
 function submitProjection(
@@ -40,8 +42,11 @@ function submitProjection(
 		{ operation, lane: "write", workloadClass: "maintenance", deadlineMs, estimatedWorkUnits: 100 },
 	);
 }
-export async function projectEmbeddingRows(owner: DbOwnerClient, request: EmbeddingProjectionRequest): Promise<void> {
-	await submitProjection(owner, request, "embedding-index.project-shards", 60000).result;
+export async function projectEmbeddingRows(
+	owner: DbOwnerClient,
+	request: EmbeddingProjectionRequest,
+): Promise<IndexProjectResponse> {
+	return await submitProjection(owner, request, "embedding-index.project-shards", 60000).result;
 }
 
 export async function repairFtsAdmissionThroughOwner(owner: DbOwnerClient, signal?: AbortSignal): Promise<void> {
