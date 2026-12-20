@@ -1,73 +1,39 @@
-# Signet Docker Deployment
+# Signet Docker deployment
 
-This directory contains the first-party Docker setup for self-hosted Signet.
+This directory holds the first-party Docker Compose stack for self-hosted
+Signet: one Signet daemon behind a Caddy reverse proxy. Only Caddy publishes
+host ports.
 
-## Quick start
+| File | Purpose |
+|---|---|
+| `compose.yml` | The `signet` and `caddy` services and their volumes |
+| `compose.codex.yml` | Optional overlay that mounts a logged-in Codex config directory for the Codex executor |
+| `.env.example` | Domain, image tag, host ports, and optional provider keys |
+| `Dockerfile` | Builds the `ghcr.io/signet-ai/signet` image from this checkout |
+| `entrypoint.sh` | First-run workspace setup inside the container |
+| `Caddyfile` | TLS and reverse proxy to `signet:3850` |
+| `scripts/create-token.mjs` | Mints a legacy team-mode admin token |
+| `scripts/healthcheck.mjs` | Container health check |
+
+## Start
 
 ```bash
 cd deploy/docker
 cp .env.example .env
-
 docker compose up -d --build
+curl -fsSk https://localhost/health/ready
 ```
 
-With the default `SIGNET_DOMAIN=localhost`, Caddy serves HTTPS with its own local certificate and redirects HTTP to HTTPS. Check health with:
+To use the published image instead of building, run `docker compose pull`
+and then `docker compose up -d`. The workspace lives in the `signet_data`
+volume, mounted at `/data/agents`.
 
-```bash
-curl -fsSk https://localhost/health
-```
-
-Then open `https://localhost/` and accept the local certificate, or trust Caddy's root certificate. A real domain in `SIGNET_DOMAIN` gets a publicly trusted certificate.
-
-## Auth bootstrap (team mode default)
-
-The entrypoint writes `auth.mode: team` to `agent.yaml` on first run.
-To mint an initial admin token, run:
-
-```bash
-docker compose exec signet bun /app/deploy/docker/scripts/create-token.mjs --role admin --sub bootstrap
-```
-
-Store the returned token securely and use it as `Authorization: Bearer <token>`.
-
-## Persistent data
-
-All state is stored in the `signet_data` volume at `/data/agents` inside
-container:
-
-- `agent.yaml`
-- `MEMORY.md`
-- `workspace-layout.json`
-- `data/signet.db`
-- `runtime/auth-secret` and `runtime/logs/`
-
-A volume created by an older image (`memory/memories.db`, `.daemon/`) is upgraded in place to this layout the first time the new image starts.
+[Self-Hosting](https://docs.signetai.sh/self-hosting/) covers the rest:
+environment variables, image tags, claiming the organization, the first admin
+credential, health checks, backup and upgrade, and the security checklist.
 
 ## Published image
 
-Release tags publish the multi-arch image to GHCR:
-
-```bash
-docker pull ghcr.io/signet-ai/signet:latest
-```
-
-`latest` follows stable releases. `next` follows the newest development or
-stable release, and each release is also tagged `vX.Y.Z` or
-`vX.Y.Z-next.N`.
-
-The package must remain public. Release CI verifies anonymous pulls after
-pushing so package visibility regressions do not look green while users see
-`unauthorized`.
-
-## Upgrade flow
-
-```bash
-# optional backup (stop the daemon first; the archive holds the database and auth secret)
-# docker compose stop signet
-# mktemp creates an owner-only file; the old archive is replaced only after the new one is written
-# tmp=$(mktemp signet-backup.XXXXXX) && docker run --rm -v signet_signet_data:/data:ro alpine tar czf - -C /data . > "$tmp" && mv "$tmp" signet-backup.tgz || { rm -f "$tmp"; false; }
-
-# pull new image and restart
-docker compose pull
-docker compose up -d
-```
+Release CI publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to
+`ghcr.io/signet-ai/signet`. The package must stay public; after pushing, CI
+checks that an anonymous pull of `latest` works.
