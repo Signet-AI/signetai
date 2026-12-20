@@ -431,13 +431,6 @@ fn stored_json<T: serde::de::DeserializeOwned>(value: Option<String>) -> Result<
         .ok_or_else(unauthorized)
 }
 
-#[derive(Default)]
-struct StoredLimits {
-    permissions: Option<Vec<IsolationPermission>>,
-    agent_id: Option<String>,
-    projects: Option<Vec<String>>,
-}
-
 fn key_permissions(key: &Rows) -> Result<Option<Vec<IsolationPermission>>> {
     let permissions: Vec<IsolationPermission> = stored_json(text(key, "permissions_json"))?;
     Ok(
@@ -446,68 +439,180 @@ fn key_permissions(key: &Rows) -> Result<Option<Vec<IsolationPermission>>> {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionDenial {
+    InvalidCredential,
+    Revoked,
+    Expired,
+    DeviceRevoked,
+    AgentBindingConflict,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLimits {
+    pub source_key_id: Option<String>,
+    pub permissions: Option<Vec<IsolationPermission>>,
+    pub agent_id: Option<String>,
+    pub projects: Option<Vec<String>>,
+    pub expires_at: Option<String>,
+    pub valid_until: Option<String>,
+}
+
+pub type SessionLimitOutcome = std::result::Result<Option<SessionLimits>, SessionDenial>;
+
+pub fn session_limits_in_tx(
+    tx: &mut Tx<'_>,
+    session_id: &str,
+    now: &str,
+) -> Result<SessionLimitOutcome> {
+    let session = rows(
+        tx,
+        "SELECT user_id,source_key_id,source_key_ceiling_json,permission_ceiling_json FROM auth_sessions WHERE id=?",
+        &[identifier(session_id)?.into()],
+    )?;
+    let Some(user_id) = text(&session, "user_id") else {
+        return Ok(Err(SessionDenial::InvalidCredential));
+    };
+    session_limits(tx, &session, &user_id, Some(now))
+}
+
 fn session_limits(
     tx: &mut Tx<'_>,
     session: &Rows,
     user_id: &str,
     now: Option<&str>,
-) -> Result<StoredLimits> {
+) -> Result<SessionLimitOutcome> {
+    match stored_session_limits(tx, session, user_id, now) {
+        Err(Error::Isolation(IsolationErrorCode::Unauthorized)) => {
+            Ok(Err(SessionDenial::InvalidCredential))
+        }
+        outcome => outcome,
+    }
+}
+
+fn live_ancestry(
+    tx: &mut Tx<'_>,
+    key_id: &str,
+    now: Option<&str>,
+) -> Result<Option<Option<String>>> {
+    if !has_column(tx, "api_keys", "parent_key_id")? {
+        return Ok(Some(None));
+    }
+    let ancestry = rows(
+        tx,
+        "WITH RECURSIVE ancestry(id,parent_key_id,user_id,expires_at,revoked_at,depth) AS (SELECT id,parent_key_id,user_id,expires_at,revoked_at,0 FROM api_keys WHERE id=? UNION ALL SELECT p.id,p.parent_key_id,p.user_id,p.expires_at,p.revoked_at,a.depth+1 FROM ancestry a JOIN api_keys p ON p.id=a.parent_key_id WHERE a.depth<64) SELECT (SELECT min(expires_at) FROM ancestry WHERE depth>0) AS ancestor_expires_at,NOT EXISTS(SELECT 1 FROM ancestry a WHERE a.depth>=64 OR (a.depth>0 AND (a.revoked_at IS NOT NULL OR a.user_id IS NOT (SELECT user_id FROM api_keys WHERE id=?))) OR (a.parent_key_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM api_keys p WHERE p.id=a.parent_key_id))) AS live",
+        &[key_id.into(), key_id.into()],
+    )?;
+    let expiry = text(&ancestry, "ancestor_expires_at");
+    Ok((ancestry.first("live").and_then(Value::as_i64) == Some(1)
+        && !expired(expiry.clone(), now)?)
+    .then_some(expiry))
+}
+
+fn stored_session_limits(
+    tx: &mut Tx<'_>,
+    session: &Rows,
+    user_id: &str,
+    now: Option<&str>,
+) -> Result<SessionLimitOutcome> {
+    use SessionDenial::*;
     let Some(source) = text(session, "source_key_id") else {
         if text(session, "source_key_ceiling_json").is_some() {
-            return Err(unauthorized());
+            return Ok(Err(InvalidCredential));
         }
-        return Ok(match text(session, "permission_ceiling_json") {
-            None => StoredLimits::default(),
+        return Ok(Ok(match text(session, "permission_ceiling_json") {
+            None => None,
             Some(raw) => {
                 let ceiling = session_ceiling(Some(raw))?;
-                StoredLimits {
+                Some(SessionLimits {
+                    source_key_id: None,
                     permissions: Some(ceiling.permissions),
                     agent_id: ceiling.agent_id,
                     projects: ceiling.projects,
-                }
+                    expires_at: None,
+                    valid_until: None,
+                })
             }
-        });
+        }));
     };
     let ceiling = session_ceiling(text(session, "source_key_ceiling_json"))?;
-    if ceiling.expires_at.is_none() || expired(ceiling.expires_at, now)? {
-        return Err(unauthorized());
-    }
-    let key = api_key(tx, identifier(&source)?, now)?;
-    let stored = rows(
+    let Some(ceiling_expiry) = ceiling.expires_at else {
+        return Ok(Err(InvalidCredential));
+    };
+    let key = rows(
         tx,
-        "SELECT kind,scope_json,permissions_json FROM api_keys WHERE id=?",
-        &[source.as_str().into()],
+        "SELECT user_id,kind,revoked_at,expires_at,agent_id,allowed_projects_json,permissions_json,scope_json,device_id FROM api_keys WHERE id=?",
+        &[identifier(&source)?.into()],
     )?;
-    let scope: KeyScope = stored_json(text(&stored, "scope_json"))?;
+    if key.is_empty()
+        || text(&key, "user_id").as_deref() != Some(user_id)
+        || text(&key, "kind").as_deref() != Some("personal")
+    {
+        return Ok(Err(InvalidCredential));
+    }
+    let Some(ancestor_expiry) = live_ancestry(tx, &source, now)? else {
+        return Ok(Err(InvalidCredential));
+    };
+    if key.first("revoked_at").is_some_and(|v| *v != Value::Null) {
+        return Ok(Err(Revoked));
+    }
+    if let Some(device) = text(&key, "device_id")
+        && rows(
+            tx,
+            "SELECT 1 FROM devices WHERE id=? AND user_id=? AND revoked_at IS NULL",
+            &[device.into(), user_id.into()],
+        )?
+        .is_empty()
+    {
+        return Ok(Err(DeviceRevoked));
+    }
+    let expires_at = match text(&key, "expires_at") {
+        Some(key_expiry) if key_expiry < ceiling_expiry => key_expiry,
+        _ => ceiling_expiry,
+    };
+    if expired(Some(expires_at.clone()), now)? {
+        return Ok(Err(Expired));
+    }
+    let scope: KeyScope = stored_json(text(&key, "scope_json"))?;
+    let permissions: Vec<IsolationPermission> = stored_json(text(&key, "permissions_json"))?;
+    let key_projects = project_list(text(&key, "allowed_projects_json"))?;
     let key_agent = text(&key, "agent_id");
-    if text(&key, "user_id").as_deref() != Some(user_id)
-        || text(&stored, "kind").as_deref() != Some("personal")
-        || scope.user.as_deref().is_some_and(|user| user != user_id)
+    if scope.user.as_deref().is_some_and(|user| user != user_id)
         || key_agent
             .as_ref()
             .zip(scope.agent.as_ref())
             .is_some_and(|(key, scope)| key != scope)
     {
-        return Err(unauthorized());
+        return Ok(Err(InvalidCredential));
     }
     let live = key_agent.or(scope.agent);
     if let (Some(ceiling), Some(live)) = (&ceiling.agent_id, &live)
         && ceiling != live
     {
-        return Err(denied(IsolationErrorCode::AgentBindingConflict));
+        return Ok(Err(AgentBindingConflict));
     }
-    let projects = intersect(
-        ceiling.projects,
-        intersect(
-            project_list(text(&key, "allowed_projects_json"))?,
-            scope.project.map(|project| vec![project]),
+    Ok(Ok(Some(SessionLimits {
+        source_key_id: Some(source),
+        permissions: Some(
+            ceiling
+                .permissions
+                .into_iter()
+                .filter(|permission| permissions.contains(permission))
+                .collect(),
         ),
-    );
-    Ok(StoredLimits {
-        permissions: intersect(Some(ceiling.permissions), key_permissions(&stored)?),
         agent_id: ceiling.agent_id.or(live),
-        projects,
-    })
+        projects: intersect(
+            ceiling.projects,
+            intersect(key_projects, scope.project.map(|project| vec![project])),
+        ),
+        valid_until: Some(match ancestor_expiry {
+            Some(ancestor) if ancestor < expires_at => ancestor,
+            _ => expires_at.clone(),
+        }),
+        expires_at: Some(expires_at),
+    })))
 }
 
 struct UserClaims<'a> {
@@ -561,7 +666,13 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             {
                 return Err(unauthorized());
             }
-            let limits = session_limits(tx, &session, user_id, now)?;
+            let limits = match session_limits(tx, &session, user_id, now)? {
+                Ok(limits) => limits.unwrap_or_default(),
+                Err(SessionDenial::AgentBindingConflict) => {
+                    return Err(denied(IsolationErrorCode::AgentBindingConflict));
+                }
+                Err(_) => return Err(unauthorized()),
+            };
             (
                 current_role,
                 Some(credential_id.to_owned()),

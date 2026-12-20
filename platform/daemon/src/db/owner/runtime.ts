@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
-import { cachedAuthorityQuery } from "../../auth/authority-cache";
+import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
 import { resolveWorkspaceLayout } from "@signet/core";
@@ -257,6 +257,10 @@ async function executeInlineOwnerRequest(
 			return writeFilesystemDocumentInTx(db, request.input);
 		});
 	}
+	if (request.kind === "session_limits")
+		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) =>
+			coreCall(db, "isolation.session_limits", { sessionId: request.sessionId, now: request.now }),
+		);
 	if (request.kind === "session_finalizer_author") {
 		const { readSessionFinalizerAuthorInTx } = await import("./helpers");
 		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) =>
@@ -728,18 +732,37 @@ function submitQuery(
 	);
 }
 
+function authorityStamp(owner: DbOwnerClient): string | null {
+	const health = owner.health();
+	const version = owner.authorityVersion?.();
+	return health.state === "ready" && version
+		? JSON.stringify([getDbAccessorPath(), health.pid, health.generation, version])
+		: null;
+}
+export async function dbOwnerSessionLimits(
+	sessionId: string,
+	validUntil: (value: unknown) => string | null,
+): Promise<unknown> {
+	const owner = await getDbOwner();
+	return await cachedAuthority(
+		JSON.stringify(["session_limits", sessionId]),
+		() => authorityStamp(owner),
+		async () => {
+			const value = await submitWithAdmission<unknown>(
+				owner,
+				{ kind: "session_limits", sessionId, now: new Date().toISOString() },
+				{ operation: "organization.session-limits", lane: "read" },
+			);
+			return { value, validUntil: validUntil(value) };
+		},
+	);
+}
 export function dbOwnerQuery<Row = unknown>(statement: DbOwnerStatement, options: DbOwnerSqlOptions): Promise<Row>;
 export async function dbOwnerQuery(statement: DbOwnerStatement, options: DbOwnerSqlOptions): Promise<unknown> {
 	const owner = await getDbOwner();
 	return await cachedAuthorityQuery(
 		statement,
-		() => {
-			const health = owner.health();
-			const version = owner.authorityVersion?.();
-			return health.state === "ready" && version
-				? JSON.stringify([getDbAccessorPath(), health.pid, health.generation, version])
-				: null;
-		},
+		() => authorityStamp(owner),
 		() => submitQuery(owner, statement, options),
 	);
 }

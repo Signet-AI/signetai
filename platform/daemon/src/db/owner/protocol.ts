@@ -494,6 +494,7 @@ export type DbOwnerRequest =
 			readonly maxPerSession: number;
 	  }
 	| { readonly kind: "session_finalizer_author"; readonly agentId: string; readonly sessionKey: string }
+	| { readonly kind: "session_limits"; readonly sessionId: string; readonly now: string }
 	| { readonly kind: "transcript_capture_enqueue"; readonly input: CaptureEnqueueInput }
 	| {
 			readonly kind: "transcript_capture_transition";

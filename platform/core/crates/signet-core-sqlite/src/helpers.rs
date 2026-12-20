@@ -533,6 +533,16 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                     .collect::<Vec<_>>(),
             )
         }
+        "isolation.session_limits" => {
+            let (session_id, now) = (text(p, "sessionId")?, text(p, "now")?);
+            let outcome = signet_core::executor::on_connection(db(conn)?, false, |tx| {
+                signet_core::isolation_authorization::session_limits_in_tx(tx, session_id, now)
+            })?;
+            value(match outcome {
+                Ok(limits) => serde_json::json!({ "limits": limits }),
+                Err(denial) => serde_json::json!({ "denied": denial }),
+            })
+        }
         "isolation.admit_write" => {
             let principal = decode(p, "principal")?;
             let (destination, now) = (scope(p)?, text(p, "now")?);

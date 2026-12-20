@@ -516,6 +516,79 @@ describe("stored session ceilings parse strictly", () => {
 		});
 });
 
+describe("stored session limits are one native implementation", () => {
+	function limitsOf(db: Db, sessionId: string) {
+		return coreCall(db, "isolation.session_limits", { sessionId, now });
+	}
+	function keyed() {
+		const org = workspace(true);
+		org.exec("INSERT INTO devices(id,user_id,name,created_at) VALUES('d1','u1','laptop',?)", now);
+		org.exec(
+			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,role,legacy,user_id,agent_id,expires_at,kind,allowed_projects_json,scope_json,permissions_json,device_id,parent_key_id) VALUES('k-parent','k-parent','k-parent','h',?,'agent',0,'u1',NULL,?,'personal',NULL,'{}','[\"remember\",\"recall\"]',NULL,NULL),('k-child','k-child','k-child','h',?,'agent',0,'u1','agent-a',?,'personal','[\"p1\",\"p2\"]','{\"project\":\"p2\"}','[\"recall\"]','d1','k-parent')",
+			now,
+			later,
+			now,
+			"2027-03-01T00:00:00.000Z",
+		);
+		org.exec(
+			"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at,revoked_at,source_key_id,source_key_ceiling_json) VALUES('s-child','u1','browser','h',?,NULL,'k-child',?)",
+			later,
+			JSON.stringify({ permissions: ["recall", "remember"], agentId: null, projects: ["p2", "p3"], expiresAt: later }),
+		);
+		return org;
+	}
+	test("a key-bound session intersects the ceiling, key, scope and expiry", () => {
+		const { db } = keyed();
+		expect(limitsOf(db, "s-child")).toEqual({
+			limits: {
+				sourceKeyId: "k-child",
+				permissions: ["recall"],
+				agentId: "agent-a",
+				projects: ["p2"],
+				expiresAt: "2027-03-01T00:00:00.000Z",
+				validUntil: "2027-03-01T00:00:00.000Z",
+			},
+		});
+		expect(limitsOf(db, "s1")).toEqual({ limits: null });
+		db.prepare("UPDATE api_keys SET expires_at='2027-02-01T00:00:00.000Z' WHERE id='k-parent'").run();
+		expect(limitsOf(db, "s-child")).toMatchObject({
+			limits: { expiresAt: "2027-03-01T00:00:00.000Z", validUntil: "2027-02-01T00:00:00.000Z" },
+		});
+	});
+	for (const [name, change, denied] of [
+		["a revoked source key", "UPDATE api_keys SET revoked_at='2026-01-01' WHERE id='k-child'", "revoked"],
+		[
+			"an expired source key",
+			"UPDATE api_keys SET expires_at='2026-02-01T00:00:00.000Z' WHERE id='k-child'",
+			"expired",
+		],
+		["a revoked key device", "UPDATE devices SET revoked_at='2026-01-01' WHERE id='d1'", "device_revoked"],
+		["a revoked parent key", "UPDATE api_keys SET revoked_at='2026-01-01' WHERE id='k-parent'", "invalid_credential"],
+		[
+			"an expired parent key",
+			"UPDATE api_keys SET expires_at='2026-02-01T00:00:00.000Z' WHERE id='k-parent'",
+			"invalid_credential",
+		],
+		["a connector source key", "UPDATE api_keys SET kind='connector' WHERE id='k-child'", "invalid_credential"],
+		[
+			"a key scope agent mismatch",
+			"UPDATE api_keys SET scope_json='{\"agent\":\"agent-b\"}' WHERE id='k-child'",
+			"invalid_credential",
+		],
+		[
+			"a ceiling bound to another agent",
+			"UPDATE auth_sessions SET source_key_ceiling_json=json_set(source_key_ceiling_json,'$.agentId','agent-b') WHERE id='s-child'",
+			"agent_binding_conflict",
+		],
+		["a missing session", "UPDATE auth_sessions SET id='gone' WHERE id='s-child'", "invalid_credential"],
+	] as const)
+		test(`${name} is denied as ${denied}`, () => {
+			const { db, exec } = keyed();
+			exec(change);
+			expect(limitsOf(db, "s-child")).toEqual({ denied });
+		});
+});
+
 describe("B1: an apply job is re-authorized when it starts", () => {
 	const applier = user("u1", "s1", {
 		permissions: ["remember", "recall", "modify", "forget", "recover", "documents", "classify"],

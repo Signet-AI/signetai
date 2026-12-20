@@ -1722,6 +1722,8 @@ export function runDbOwnerWorker(): void {
 			const request = job.request;
 			return withBusyRetry(() => writeFilesystemDocumentInTx(db, request.input), context);
 		}
+		if (job.request.kind === "session_limits")
+			return coreCall(db, "isolation.session_limits", { sessionId: job.request.sessionId, now: job.request.now });
 		if (job.request.kind === "session_finalizer_author") {
 			const { readSessionFinalizerAuthorInTx } = await import("./helpers");
 			return readSessionFinalizerAuthorInTx(db, job.request.agentId, job.request.sessionKey);

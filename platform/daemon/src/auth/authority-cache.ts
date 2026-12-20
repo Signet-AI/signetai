@@ -6,6 +6,7 @@ import { cacheableAuthorityStatement } from "./authority-epoch";
 interface Entry {
 	readonly version: string;
 	readonly value: unknown;
+	readonly validUntil: string | null;
 }
 interface CredentialReads {
 	readonly credential: string;
@@ -52,27 +53,41 @@ export async function cachedAuthorityQuery(
 	version: () => string | null,
 	load: () => Promise<unknown>,
 ): Promise<unknown> {
+	if (!cacheableAuthorityStatement(statement)) return await load();
+	return await cachedAuthority(
+		JSON.stringify([statement.sql, statement.params, statement.result]),
+		version,
+		async () => ({
+			value: await load(),
+			validUntil: null,
+		}),
+	);
+}
+
+export async function cachedAuthority(
+	request: string,
+	version: () => string | null,
+	load: () => Promise<{ readonly value: unknown; readonly validUntil: string | null }>,
+): Promise<unknown> {
 	const context = reads.getStore();
-	const stamp = context && cacheableAuthorityStatement(statement) ? version() : null;
-	if (!context || stamp === null) return await load();
+	const stamp = context ? version() : null;
+	if (!context || stamp === null || request.length > 8192) return (await load()).value;
 	if (currentVersion !== stamp) {
 		entries.clear();
 		currentVersion = stamp;
 	}
-	const sqlKey = JSON.stringify([statement.sql, statement.params, statement.result]);
-	if (sqlKey.length > 8192) return await load();
 	const key = createHash("sha256")
-		.update(JSON.stringify([context.credential, stamp, sqlKey]))
+		.update(JSON.stringify([context.credential, stamp, request]))
 		.digest("hex");
 	const hit = entries.get(key) ?? context.pending.get(key);
-	if (hit && hit.version === stamp) {
+	if (hit && hit.version === stamp && (hit.validUntil === null || hit.validUntil > new Date().toISOString())) {
 		if (entries.has(key)) remember(key, hit);
 		return structuredClone(hit.value);
 	}
-	const value = await load();
+	const { value, validUntil } = await load();
 	const json = JSON.stringify(value);
 	if (version() !== stamp || Buffer.byteLength(json ?? "") > MAX_VALUE_BYTES) return value;
-	const entry = { version: stamp, value: structuredClone(value) };
+	const entry = { version: stamp, value: structuredClone(value), validUntil };
 	if (context.verified) remember(key, entry);
 	else if (context.pending.size < 32) context.pending.set(key, entry);
 	return value;

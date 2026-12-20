@@ -8,7 +8,7 @@ import { z } from "zod";
 import { requestOrganizationUpgradeContinuation } from "../workspace/organization-upgrade";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { prepareTypedStatement, type ReadDb } from "../db/owner/accessor";
-import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../db/owner/runtime";
+import { dbOwnerQuery, dbOwnerSessionLimits, dbOwnerTransaction, ownerStatement } from "../db/owner/runtime";
 import { type AgentRecord, bindPrincipalAccess, principalAccess } from "./agent-access";
 import type { Principal } from "./principal";
 import { rolePermissions } from "./principal";
@@ -498,52 +498,44 @@ export function sourceSessionBinding(session: SessionRow): SessionKeyBinding | u
 	if (!ceiling.success) throw new IdentityError(401, "invalid_credential");
 	return { sourceKeyId: session.source_key_id, ceiling: ceiling.data };
 }
-function intersectProjects(left: readonly string[] | null, right: readonly string[] | null): readonly string[] | null {
-	if (left === null) return right;
-	return right === null ? left : left.filter((project) => right.includes(project));
-}
+export const sessionLimitsSchema = z.union([
+	z
+		.object({
+			limits: z
+				.object({
+					sourceKeyId: z.string().nullable(),
+					permissions: z.array(z.enum(PERMISSIONS)).nullable(),
+					agentId: z.string().nullable(),
+					projects: z.array(z.string()).nullable(),
+					expiresAt: z.string().nullable(),
+					validUntil: z.string().nullable(),
+				})
+				.strict()
+				.nullable(),
+		})
+		.strict(),
+	z
+		.object({
+			denied: z.enum(["invalid_credential", "revoked", "expired", "device_revoked", "agent_binding_conflict"]),
+		})
+		.strict(),
+]);
 async function sessionKeyLimits(session: SessionRow) {
-	const binding = sourceSessionBinding(session);
-	if (!binding) return undefined;
-	if (!binding.sourceKeyId) return { ...binding.ceiling, expiresAt: undefined, sourceKeyId: undefined };
-	if (!binding.ceiling.expiresAt) throw new IdentityError(401, "invalid_credential");
-	const key = await readBoundKey(binding.sourceKeyId);
-	if (!key || key.user_id !== session.user_id || key.kind !== "personal")
-		throw new IdentityError(401, "invalid_credential");
-	if (key.revoked_at) throw new IdentityError(401, "revoked");
-	await activeUser(session.user_id, key.device_id);
-	const expiresAt =
-		key.expires_at && key.expires_at < binding.ceiling.expiresAt ? key.expires_at : binding.ceiling.expiresAt;
-	if (expiresAt <= new Date().toISOString()) throw new IdentityError(401, "expired");
-	const scope = z
-		.object({ user: z.string().optional(), agent: z.string().optional(), project: z.string().optional() })
-		.passthrough()
-		.safeParse(storedJson(key.scope_json));
-	const permissions = z.array(z.enum(PERMISSIONS)).safeParse(storedJson(key.permissions_json));
-	const projects = key.allowed_projects_json
-		? z.array(z.string()).safeParse(storedJson(key.allowed_projects_json))
-		: { success: true as const, data: null };
-	if (
-		!scope.success ||
-		!permissions.success ||
-		!projects.success ||
-		(scope.data.user && scope.data.user !== session.user_id)
-	)
-		throw new IdentityError(401, "invalid_credential");
-	if (key.agent_id && scope.data.agent && key.agent_id !== scope.data.agent)
-		throw new IdentityError(401, "invalid_credential");
-	const liveAgent = key.agent_id ?? scope.data.agent ?? null;
-	if (binding.ceiling.agentId && liveAgent && binding.ceiling.agentId !== liveAgent)
-		throw new IdentityError(401, "agent_binding_conflict");
+	const outcome = sessionLimitsSchema.parse(
+		await dbOwnerSessionLimits(session.id, (value) => {
+			const parsed = sessionLimitsSchema.parse(value);
+			return "limits" in parsed ? (parsed.limits?.validUntil ?? null) : null;
+		}),
+	);
+	if ("denied" in outcome) throw new IdentityError(401, outcome.denied);
+	const limits = outcome.limits;
+	if (limits === null) return undefined;
 	return {
-		sourceKeyId: key.id,
-		permissions: binding.ceiling.permissions.filter((permission) => permissions.data.includes(permission)),
-		agentId: binding.ceiling.agentId ?? liveAgent,
-		projects: intersectProjects(
-			binding.ceiling.projects,
-			intersectProjects(projects.data, scope.data.project ? [scope.data.project] : null),
-		),
-		expiresAt,
+		sourceKeyId: limits.sourceKeyId ?? undefined,
+		permissions: limits.permissions ?? undefined,
+		agentId: limits.agentId,
+		projects: limits.projects,
+		expiresAt: limits.expiresAt ?? undefined,
 	};
 }
 
