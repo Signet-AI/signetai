@@ -220,6 +220,28 @@ fn reach_agent(reach: &RequestedReach) -> Option<&str> {
     }
 }
 
+fn hidden_agent(tx: &mut Tx<'_>, authority: &Authority, agent_id: &str) -> Result<bool> {
+    if !matches!(
+        authority.kind(),
+        AuthorityKind::User | AuthorityKind::Legacy
+    ) {
+        return Ok(false);
+    }
+    let user = authority.user_id();
+    let mut args: Vec<Value> = vec![agent_id.into(), user.into(), user.into()];
+    let mut sql = format!(
+        "SELECT 1 FROM classification_assignments ca WHERE ca.target_kind='agent' AND ca.target_id=? AND NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=ca.classification_id AND {AUDIENCE})"
+    );
+    if table_exists(tx, "org_jobs")? {
+        sql.push_str(&format!(
+            " UNION ALL SELECT 1 FROM org_jobs j WHERE {} AND json_extract(j.params_json,'$.target.kind')='agent' AND json_extract(j.params_json,'$.target.agentId')=?",
+            crate::read_scope::in_flight_classification_sql("j")?
+        ));
+        args.extend([user.into(), user.into(), agent_id.into()]);
+    }
+    Ok(!rows(tx, &format!("{sql} LIMIT 1"), &args)?.is_empty())
+}
+
 fn require_reach(tx: &mut Tx<'_>, authority: &Authority, reach: &RequestedReach) -> Result<()> {
     let Some(agent_id) = reach_agent(reach) else {
         return match authority.kind() {
@@ -255,7 +277,8 @@ fn require_reach(tx: &mut Tx<'_>, authority: &Authority, reach: &RequestedReach)
         && (agent.is_empty()
             || agent
                 .first("archived_at")
-                .is_some_and(|v| *v != Value::Null))
+                .is_some_and(|v| *v != Value::Null)
+            || hidden_agent(tx, authority, agent_id)?)
     {
         return Err(denied(IsolationErrorCode::NotFound));
     }

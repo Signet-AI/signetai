@@ -442,7 +442,7 @@ describe("C/O: classification audience is read from the database at operation ti
 		expect(resolve(db, own(user("u1", "s1"), "agent-a")).inFlightUserId).toBeNull();
 		db.prepare(
 			"INSERT INTO org_jobs(id,kind,status,params_json,created_by,created_at) VALUES('job-2','classify','pending',?,'boss',?)",
-		).run(JSON.stringify({ id: "cls_l2", target: { kind: "agent", id: "agent-a", agentId: "agent-a" } }), now);
+		).run(JSON.stringify({ id: "cls_l2", target: { kind: "session", id: "s-open", agentId: "agent-a" } }), now);
 		expect(resolve(db, own(user("u1", "s1"), "agent-a")).inFlightUserId).toBe("u1");
 		expect(resolve(db, own(legacy("k-legacy"), "agent-a")).inFlightUserId).toBe("unauthenticated:api_key:k-legacy");
 	});
