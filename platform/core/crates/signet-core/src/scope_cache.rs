@@ -46,24 +46,12 @@ struct Entry {
 
 static ENTRIES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
-fn authority_version(tx: &mut Tx<'_>) -> Result<Option<(i64, i64)>> {
-    if tx
-        .query(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-            Params::Positional(&[Value::from("authority_version")]),
-        )?
-        .is_empty()
-    {
-        return Ok(None);
-    }
-    let rows = tx.query(VERSION_SQL, Params::None)?;
-    match (
-        rows.first("version").and_then(Value::as_i64),
-        rows.first("schema_version").and_then(Value::as_i64),
-    ) {
-        (Some(version), Some(schema)) => Ok(Some((version, schema))),
-        _ => Err(Error::Invalid("Missing authority version".into())),
-    }
+fn authority_version(tx: &mut Tx<'_>) -> Option<(i64, i64)> {
+    let rows = tx.query(VERSION_SQL, Params::None).ok()?;
+    Some((
+        rows.first("version").and_then(Value::as_i64)?,
+        rows.first("schema_version").and_then(Value::as_i64)?,
+    ))
 }
 
 fn reader_key(reader: &ReaderInput) -> Result<String> {
@@ -107,7 +95,7 @@ pub(crate) fn resolve(
     let Some(database) = tx.database_key() else {
         return uncached(tx);
     };
-    let Some(version) = authority_version(tx)? else {
+    let Some(version) = authority_version(tx) else {
         return uncached(tx);
     };
     let key = reader_key(reader)?;
