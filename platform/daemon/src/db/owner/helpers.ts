@@ -19,16 +19,6 @@ try {
 	const esmRequire = createRequire(import.meta.url);
 	native = esmRequire("@signet/native");
 } catch {}
-export function readDataVersion(db: object): number | null {
-	const prepare: unknown = Reflect.get(db, "prepare");
-	if (typeof prepare !== "function") return null;
-	const statement: unknown = Reflect.apply(prepare, db, ["PRAGMA data_version"]);
-	const get: unknown = typeof statement === "object" && statement !== null ? Reflect.get(statement, "get") : undefined;
-	if (typeof get !== "function") return null;
-	const row: unknown = Reflect.apply(get, statement, []);
-	const version = typeof row === "object" && row !== null ? Reflect.get(row, "data_version") : undefined;
-	return typeof version === "number" && Number.isSafeInteger(version) ? version : null;
-}
 
 export function vectorToBlob(vec: readonly number[]): Buffer {
 	if (native !== null) {
