@@ -345,7 +345,8 @@ async function rebuildVectorIndexThroughOwner(
 				generation = await resetStagingVectorIndexThroughOwner(owner, "embeddings", dimensions, projectionSlot);
 				initialized = true;
 			}
-			generation ??= (await projectEmbeddingRows(owner, { store: "embeddings", projection: table, ids: [] })).generation;
+			generation ??= (await projectEmbeddingRows(owner, { store: "embeddings", projection: table, ids: [] }))
+				.generation;
 			const rows: readonly { readonly id: string; readonly vector_hex: string }[] = await ownerReadAll<{
 				readonly id: string;
 				readonly vector_hex: string;
