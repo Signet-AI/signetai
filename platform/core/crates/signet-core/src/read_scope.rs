@@ -478,20 +478,30 @@ pub fn scope_kind_sql(
     }
 }
 
-pub fn scope_predicate(
+pub struct ScopeSlot<'a> {
+    pub alias: &'a str,
+    pub kind: ScopeKind,
+    pub cols: ScopeColumns<'a>,
+    pub widen: ScopeWidening,
+}
+
+pub fn scope_predicates(
     tx: &mut Tx<'_>,
     reader: &ReaderInput,
-    alias: &str,
-    kind: ScopeKind,
-    cols: &ScopeColumns<'_>,
-    widen: ScopeWidening,
-) -> Result<ScopePredicate> {
-    let mut scope = resolve_reader_in_tx(tx, reader)?;
-    if widen.child {
-        scope = scope.with_reach(RequestedReach::All);
-    }
-    if widen.unprojected {
-        scope = scope.without_projects();
-    }
-    scope_kind_sql(alias, &scope, kind, cols)
+    slots: &[ScopeSlot<'_>],
+) -> Result<Vec<ScopePredicate>> {
+    let resolved = resolve_reader_in_tx(tx, reader)?;
+    slots
+        .iter()
+        .map(|slot| {
+            let mut scope = resolved.clone();
+            if slot.widen.child {
+                scope = scope.with_reach(RequestedReach::All);
+            }
+            if slot.widen.unprojected {
+                scope = scope.without_projects();
+            }
+            scope_kind_sql(slot.alias, &scope, slot.kind, &slot.cols)
+        })
+        .collect()
 }

@@ -172,7 +172,7 @@ interface Predicate {
 	readonly params: readonly unknown[];
 }
 function resolve(db: Db, reader: ReaderInput): Scope {
-	const { sql, params } = coreCall<Predicate>(db, "read_scope.scope_predicate", { reader, alias: "m", kind: "memory" });
+	const { sql, params } = scopePredicate(db, { reader, alias: "m", kind: "memory" });
 	const values = [...params];
 	const take = (count: number) => values.splice(0, count);
 	const listed = (pattern: RegExp) => {
@@ -190,6 +190,14 @@ function resolve(db: Db, reader: ReaderInput): Scope {
 		listed(/m\.compartment_id IN \(([?,]+)\)/) ?? (sql.includes("m.compartment_id IS NULL") ? [] : "all");
 	const projects = listed(/m\.project IN \(([?,]+)\)/) ?? (sql.includes(" AND 0") ? [] : null);
 	return { reach, compartments, projects, inFlightUserId: sql.includes("json_each(") ? take(1)[0] : null };
+}
+function scopePredicate(
+	db: Db,
+	{ reader, ...slot }: { readonly reader: ReaderInput; readonly alias: string; readonly kind: string },
+): Predicate {
+	const [predicate] = coreCall<Predicate[]>(db, "read_scope.scope_predicates", { reader, slots: [slot] });
+	if (predicate === undefined) throw new Error("scope_predicates returned no predicate");
+	return predicate;
 }
 function own(principal: IsolationPrincipal, agentId: string, projects: readonly string[] | null = null): ReaderInput {
 	return { principal, requestedReach: { kind: "own", agentId }, projects: projects === null ? null : [...projects] };
@@ -213,9 +221,9 @@ describe("U: native core never picks an agent", () => {
 	});
 	test("scope predicate without an agent id is agent_required", () => {
 		const { db } = workspace({ claimed: false });
-		expect(
-			code(() => coreCall(db, "read_scope.scope_predicate", { reader: own(local, ""), alias: "m", kind: "memory" })),
-		).toBe("agent_required");
+		expect(code(() => scopePredicate(db, { reader: own(local, ""), alias: "m", kind: "memory" }))).toBe(
+			"agent_required",
+		);
 	});
 	test("admit write without an agent id is agent_required", () => {
 		const { db } = workspace({ claimed: false });
@@ -457,7 +465,7 @@ describe("E: empty and malformed permissions, projects and legacy empty scope (Â
 		expect(resolve(db, own(scoped, "agent-a")).projects).toEqual(["p1"]);
 		expect(resolve(db, own(scoped, "agent-a", [])).projects).toEqual([]);
 		expect(code(() => resolve(db, own(scoped, "agent-a", ["p2"])))).toBe("project_not_permitted");
-		const predicate = coreCall<{ sql: string; params: unknown[] }>(db, "read_scope.scope_predicate", {
+		const predicate = scopePredicate(db, {
 			reader: own(scoped, "agent-a", []),
 			alias: "m",
 			kind: "memory",
@@ -642,7 +650,7 @@ describe("scope predicate", () => {
 			requestedReach: { kind: "shared", agentId: "agent-b" },
 			projects: null,
 		};
-		const memory = coreCall<{ sql: string; params: unknown[] }>(db, "read_scope.scope_predicate", {
+		const memory = scopePredicate(db, {
 			reader,
 			alias: "m",
 			kind: "memory",
@@ -651,14 +659,23 @@ describe("scope predicate", () => {
 			" AND (m.visibility = 'global' OR m.agent_id = ?) AND COALESCE(m.visibility,'global') != 'archived'",
 		);
 		expect(memory.params).toEqual(["agent-b"]);
-		const evidence = coreCall<{ sql: string; params: unknown[] }>(db, "read_scope.scope_predicate", {
+		const evidence = scopePredicate(db, {
 			reader,
 			alias: "t",
 			kind: "evidence",
 		});
 		expect(evidence).toEqual({ sql: " AND t.agent_id = ?", params: ["agent-b"] });
 		expect(
-			coreCall<{ sql: string; params: unknown[] }>(db, "read_scope.scope_predicate", {
+			coreCall<Predicate[]>(db, "read_scope.scope_predicates", {
+				reader,
+				slots: [
+					{ alias: "m", kind: "memory" },
+					{ alias: "t", kind: "evidence" },
+				],
+			}),
+		).toEqual([memory, evidence]);
+		expect(
+			scopePredicate(db, {
 				reader: { ...reader, projects: ["p"] },
 				alias: "t",
 				kind: "derived",

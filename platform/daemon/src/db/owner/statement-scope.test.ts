@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { openConnection, runMigrations, type ReaderInput } from "@signet/core-binding";
 import {
 	expandScopeSlots,
-	nativeScopePredicate,
+	nativeScopePredicates,
 	type ScopePredicateSource,
 	scopeSlotSql,
 	withRequestScopePredicates,
@@ -114,9 +114,9 @@ describe("statement scope slots", () => {
 				"INSERT INTO memories(id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES ('a-1','alpha ? one','fact','agent-a','private',?,?,'test')",
 			).run(now, now);
 			let resolved = 0;
-			const counted: ScopePredicateSource = (connection, slot) => {
+			const counted: ScopePredicateSource = (connection, reader, slots) => {
 				resolved++;
-				return nativeScopePredicate(connection, slot);
+				return nativeScopePredicates(connection, reader, slots);
 			};
 			read(db, own("agent-a"), counted);
 			read(db, own("agent-a"), counted);
@@ -139,6 +139,53 @@ describe("statement scope slots", () => {
 			writer?.close();
 			db.close();
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a request resolves its reader once for every slot shape it needs", () => {
+		const db = fixture();
+		try {
+			const batches: number[] = [];
+			const counted: ScopePredicateSource = (connection, reader, slots) => {
+				batches.push(slots.length);
+				return nativeScopePredicates(connection, reader, slots);
+			};
+			const reader = own("agent-a");
+			const memory = scopeSlotSql({ reader, alias: "m", kind: "memory" });
+			const current = scopeSlotSql({ reader, alias: "m", kind: "memory", cols: { current: true } });
+			const evidence = scopeSlotSql({ reader, alias: "m", kind: "evidence", cols: { memory: "id" } });
+			const ids = (sql: string) => {
+				const statement = expandScopeSlots(db, sql, [], counted);
+				return db
+					.prepare(statement.sql)
+					.all(...statement.params)
+					.map((row) => (typeof row === "object" && row !== null && "id" in row ? row.id : null));
+			};
+			expect(
+				ids(
+					`SELECT m.id FROM memories m WHERE 1 = 1${memory} AND m.id IN (SELECT m.id FROM memories m WHERE 1 = 1${current})`,
+				),
+			).toEqual(["a-1"]);
+			expect(batches).toEqual([2]);
+			withRequestScopePredicates(() => {
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${evidence}`)).toEqual(["a-1"]);
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${memory}`)).toEqual(["a-1"]);
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${current}`)).toEqual(["a-1"]);
+			});
+			expect(batches.length).toBe(2);
+			expect(batches[1]).toBeGreaterThanOrEqual(3);
+			withRequestScopePredicates(() => {
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${current}`)).toEqual(["a-1"]);
+				expect(ids(`SELECT m.id FROM memories m WHERE 1 = 1${evidence}`)).toEqual(["a-1"]);
+				expect(
+					ids(
+						`SELECT m.id FROM memories m WHERE 1 = 1${scopeSlotSql({ reader: own("agent-b"), alias: "m", kind: "memory" })}`,
+					),
+				).toEqual(["b-1"]);
+			});
+			expect(batches.length).toBe(4);
+		} finally {
+			db.close();
 		}
 	});
 

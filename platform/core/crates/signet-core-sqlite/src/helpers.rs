@@ -496,24 +496,42 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         "fts.memories_fts_needs_tokenizer_repair" => value(
             fts::memories_fts_needs_tokenizer_repair(optional_text(p, "sql")?),
         ),
-        "read_scope.scope_predicate" => {
+        "read_scope.scope_predicates" => {
             let reader = decode(p, "reader")?;
-            let (alias, kind, cols) = (text(p, "alias")?, scope_kind(p)?, scope_columns(p)?);
-            let widen = r::ScopeWidening {
-                child: boolean(p, "child", false)?,
-                unprojected: boolean(p, "unprojected", false)?,
-            };
-            let predicate = signet_core::executor::on_connection(db(conn)?, false, |tx| {
-                r::scope_predicate(tx, &reader, alias, kind, &cols, widen)
+            let slots = field(p, "slots")
+                .and_then(Value::as_array)
+                .ok_or_else(|| invalid("Missing array: slots"))?
+                .iter()
+                .map(|slot| {
+                    Ok(r::ScopeSlot {
+                        alias: text(slot, "alias")?,
+                        kind: scope_kind(slot)?,
+                        cols: scope_columns(slot)?,
+                        widen: r::ScopeWidening {
+                            child: boolean(slot, "child", false)?,
+                            unprojected: boolean(slot, "unprojected", false)?,
+                        },
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let predicates = signet_core::executor::on_connection(db(conn)?, false, |tx| {
+                r::scope_predicates(tx, &reader, &slots)
             })?;
-            value(serde_json::json!({
-                "sql": predicate.sql,
-                "params": predicate.params.iter().map(|v| match v {
-                    signet_core::Value::Integer(i) => serde_json::json!(i),
-                    signet_core::Value::Text(s) => serde_json::json!(s),
-                    _ => serde_json::Value::Null,
-                }).collect::<Vec<_>>(),
-            }))
+            value(
+                predicates
+                    .iter()
+                    .map(|predicate| {
+                        serde_json::json!({
+                            "sql": predicate.sql,
+                            "params": predicate.params.iter().map(|v| match v {
+                                signet_core::Value::Integer(i) => serde_json::json!(i),
+                                signet_core::Value::Text(s) => serde_json::json!(s),
+                                _ => serde_json::Value::Null,
+                            }).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
         }
         "isolation.admit_write" => {
             let principal = decode(p, "principal")?;
