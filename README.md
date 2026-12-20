@@ -133,7 +133,7 @@ signet desktop install
 - **Agent scope:** memory is scoped per agent; see [agent scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
 - **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. A host with no keyring available uses a compatibility key instead, and provider health reports it as degraded. Once a store uses the keyring, a locked or missing keyring is an error, not a fallback. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
 - **Credentials:** text that matches a known credential format, such as an API key, is redacted from recall and context results.
-- **Protection status:** `signet status --json` and the API report which parts of your workspace have a current backup; see [Workspace v2](https://docs.signetai.sh/workspace-v2/).
+- **Protection status:** `signet status --json` and the API report the protection evidence for each part of your workspace and whether a restore has been verified; see [Workspace v2](https://docs.signetai.sh/workspace-v2/).
 
 ## Telemetry
 

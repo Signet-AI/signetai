@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=24797c84675b369c192215cbacf07472dda891a2 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **Betrugswarnung: Signet hat keinen Token oder Coin.** Jeder Token oder Coin, der den Namen Signet trägt, hat nichts mit diesem Projekt zu tun. Kauf ihn nicht in dem Glauben, damit Signet zu unterstützen.
 
@@ -136,7 +136,7 @@ signet desktop install
 - **Agent-Scope:** Gedächtnis ist pro Agent abgegrenzt; siehe [Agent-Scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
 - **Secrets:** Secrets werden verschlüsselt gespeichert, mit dem Masterschlüssel im Keyring deines Betriebssystems. Auf einem Host ohne verfügbaren Keyring nutzt Signet stattdessen einen Kompatibilitätsschlüssel, und der Provider-Status meldet das als eingeschränkt (degraded). Sobald ein Store den Keyring nutzt, führt ein gesperrter oder fehlender Keyring zu einem Fehler, nicht zu einem Ausweichen. Nimm den Keyring in deinen Backup-Plan auf; siehe [Secrets](https://docs.signetai.sh/secrets/).
 - **Zugangsdaten:** Text, der einem bekannten Format für Zugangsdaten entspricht, etwa ein API-Schlüssel, wird in Abruf- und Kontextergebnissen unkenntlich gemacht.
-- **Schutzstatus:** `signet status --json` und die API melden, für welche Teile deines Workspace ein aktuelles Backup existiert; siehe [Workspace v2](https://docs.signetai.sh/workspace-v2/).
+- **Schutzstatus:** `signet status --json` und die API melden die Schutznachweise für jeden Teil deines Workspace und ob eine Wiederherstellung geprüft wurde; siehe [Workspace v2](https://docs.signetai.sh/workspace-v2/).
 
 ## Telemetrie
 

@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=24797c84675b369c192215cbacf07472dda891a2 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **詐欺警告: Signet にトークンやコインは存在しません。** Signet の名前を使ったトークンやコインは、本プロジェクトとは一切関係ありません。「Signet を支援するから」といった理由で購入しないでください。
 
@@ -136,7 +136,7 @@ signet desktop install
 - **エージェントスコープ:** メモリはエージェントごとにスコープが分かれています。[エージェントスコープ](https://docs.signetai.sh/knowledge-graph/#agent-scope)を参照してください。
 - **シークレット:** シークレットは暗号化して保存され、マスターキーは OS のキーリングに保管されます。キーリングが利用できないホストでは代わりに互換キーを使い、プロバイダーのヘルスはこれを degraded と報告します。キーリングを使うストアでは、キーリングがロックされているか見つからない場合、フォールバックせずエラーになります。キーリングをバックアップ計画に含めてください。詳細は[シークレット](https://docs.signetai.sh/secrets/)を参照してください。
 - **認証情報:** API キーなど、既知の認証情報の形式に一致するテキストは、想起とコンテキストの結果では伏せ字になります。
-- **保護ステータス:** `signet status --json` と API は、ワークスペースのどの部分に最新のバックアップがあるかを報告します。[Workspace v2](https://docs.signetai.sh/workspace-v2/) を参照してください。
+- **保護ステータス:** `signet status --json` と API は、ワークスペースの各部分の保護の根拠と、復元が検証済みかどうかを報告します。[Workspace v2](https://docs.signetai.sh/workspace-v2/) を参照してください。
 
 ## テレメトリ
 
