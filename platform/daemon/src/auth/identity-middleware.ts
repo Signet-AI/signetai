@@ -331,7 +331,10 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 						projects,
 						permissions.length || key.kind !== "legacy" ? permissions : [...rolePermissions(verified.claims.role)],
 					);
-					if (key.kind === "connector") p = { ...p, role: "member" };
+					if (key.kind === "connector") {
+						const member = rolePermissions("member", p.compliance);
+						p = { ...p, role: "member", permissions: new Set([...p.permissions].filter((x) => member.has(x))) };
+					}
 					await bindAccess(p, user, org);
 					await renewConnectorKey(key, org);
 				}

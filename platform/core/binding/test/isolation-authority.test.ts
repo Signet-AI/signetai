@@ -87,16 +87,19 @@ function workspace(claimed: boolean) {
 			user,
 			expires,
 		);
-	for (const [id, role, legacy, user, agent, expires, kind, projects, session] of [
-		["k-legacy", "agent", 1, null, null, null, "legacy", null, null],
-		["k-admin", "admin", 1, null, null, null, "legacy", null, null],
-		["k-expired", "agent", 1, null, null, past, "legacy", null, null],
-		["k-ub", "agent", 0, "u1", "agent-a", null, "personal", '["p1"]', null],
-		["k-session", "agent", 0, "u1", null, null, "personal", null, "s1"],
-		["k-connector", "agent", 0, "boss", null, null, "connector", null, null],
+	const personal = JSON.stringify(["remember", "recall", "modify", "forget", "recover", "documents"]);
+	const connector = JSON.stringify(["recall", "remember", "documents", "modify"]);
+	for (const [id, role, legacy, user, agent, expires, kind, projects, session, permissions] of [
+		["k-legacy", "agent", 1, null, null, null, "legacy", null, null, "[]"],
+		["k-admin", "admin", 1, null, null, null, "legacy", null, null, "[]"],
+		["k-expired", "agent", 1, null, null, past, "legacy", null, null, "[]"],
+		["k-ub", "agent", 0, "u1", "agent-a", null, "personal", '["p1"]', null, personal],
+		["k-session", "agent", 0, "u1", null, null, "personal", null, "s1", personal],
+		["k-connector", "agent", 0, "boss", null, null, "connector", null, null, connector],
+		["k-recall", "agent", 0, "u1", null, null, "personal", null, null, '["recall"]'],
 	] as const)
 		exec(
-			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,role,legacy,user_id,agent_id,expires_at,kind,allowed_projects_json,session_id) VALUES(?,?,?,'h',?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,role,legacy,user_id,agent_id,expires_at,kind,allowed_projects_json,session_id,permissions_json,scope_json) VALUES(?,?,?,'h',?,?,?,?,?,?,?,?,?,?,'{}')",
 			id,
 			id,
 			id,
@@ -109,6 +112,7 @@ function workspace(claimed: boolean) {
 			kind,
 			projects,
 			session,
+			permissions,
 		);
 	exec("INSERT INTO classifications(id,name,created_at) VALUES('cls_g1','G1',?),('cls_u2','U2',?)", now, now);
 	exec("INSERT INTO classification_audience VALUES('cls_g1','group','g1'),('cls_u2','user','u2')");
@@ -339,7 +343,7 @@ describe("sessions created from a key are bounded by the stored rows", () => {
 	function keySessions() {
 		const org = workspace(true);
 		org.exec(
-			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,role,legacy,user_id,agent_id,expires_at,kind,allowed_projects_json,scope_json) VALUES('k-src','k-src','k-src','h',?,'agent',0,'u1','agent-a',NULL,'personal','[\"p1\",\"p2\"]','{}')",
+			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,role,legacy,user_id,agent_id,expires_at,kind,allowed_projects_json,scope_json,permissions_json) VALUES('k-src','k-src','k-src','h',?,'agent',0,'u1','agent-a',NULL,'personal','[\"p1\",\"p2\"]','{}','[\"remember\",\"recall\"]')",
 			now,
 		);
 		const ceiling = (agentId: string | null, projects: readonly string[] | null) =>
@@ -385,6 +389,100 @@ describe("sessions created from a key are bounded by the stored rows", () => {
 		const { db, exec } = keySessions();
 		exec("UPDATE api_keys SET revoked_at=? WHERE id='k-src'", now);
 		expect(code(() => read(db, own(user("u1", "s-key"), "agent-a")))).toBe("unauthorized");
+	});
+});
+
+describe("permissions are narrowed by every stored row that limits them", () => {
+	let request = 0;
+	function importDoc(handle: CoreHandle, principal: IsolationPrincipal, agentId: string) {
+		return isolationCall(handle, "classification.import", {
+			op: "import-document",
+			requestId: `perm-${request++}`,
+			now,
+			principal,
+			jobId: "job-a",
+			agentId,
+			sourceId: `src-${request}`,
+			duplicateSourceId: null,
+			classificationId: null,
+		});
+	}
+	function rebuild(handle: CoreHandle, principal: IsolationPrincipal) {
+		return isolationCall(handle, "fts.partition", {
+			requestId: `fts-${request++}`,
+			now,
+			principal,
+			action: "rebuild",
+			base: "memories_fts",
+			budget: { maxRows: 2, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+		});
+	}
+	function limited() {
+		const org = workspace(true);
+		for (const [id, source, keyCeiling, sessionCeiling] of [
+			["s-recall-key", "k-recall", ["recall", "remember"], null],
+			["s-recall-ceiling", null, null, ["recall"]],
+		] as const)
+			org.exec(
+				"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at,revoked_at,source_key_id,source_key_ceiling_json,permission_ceiling_json) VALUES(?,'u1','browser','h',?,NULL,?,?,?)",
+				id,
+				later,
+				source,
+				keyCeiling && JSON.stringify({ permissions: keyCeiling, agentId: null, projects: null, expiresAt: later }),
+				sessionCeiling && JSON.stringify({ permissions: sessionCeiling, agentId: null, projects: null }),
+			);
+		return org;
+	}
+	const everything: UserPrincipal["permissions"] = [
+		"remember",
+		"recall",
+		"modify",
+		"forget",
+		"recover",
+		"documents",
+		"admin",
+		"classify",
+		"audit",
+	];
+	test("a connector key is bounded by its stored permissions and the member role", () => {
+		const { handle, exec } = limited();
+		const forged = keyUser("boss", "k-connector", { role: "admin", compliance: true, permissions: everything });
+		const create = () =>
+			isolationCall(handle, "classification.mutate", {
+				op: "create",
+				requestId: `create-${request++}`,
+				now,
+				principal: forged,
+				name: `C${request}`,
+				color: null,
+				description: null,
+				audience: [],
+				appliers: [],
+			});
+		expect(code(create)).toBe("permission");
+		exec("UPDATE api_keys SET permissions_json=? WHERE id='k-connector'", JSON.stringify(everything));
+		expect(code(() => rebuild(handle, forged))).toBe("permission");
+		expect(code(() => rebuild(handle, user("boss", "s-boss", { role: "admin", permissions: everything })))).toBe(
+			"unauthorized",
+		);
+	});
+	test("a personal key's stored permissions bound the principal", () => {
+		const { handle } = limited();
+		expect(code(() => importDoc(handle, keyUser("u1", "k-recall"), "agent-a"))).toBe("permission");
+		expect(code(() => importDoc(handle, keyUser("u1", "k-session", { sessionId: "s1" }), "agent-a"))).toBe("ok");
+	});
+	test("a session's key ceiling and stored permission ceiling bound the principal", () => {
+		const { handle } = limited();
+		expect(code(() => importDoc(handle, user("u1", "s-recall-key"), "agent-a"))).toBe("permission");
+		expect(code(() => importDoc(handle, user("u1", "s-recall-ceiling"), "agent-a"))).toBe("permission");
+		expect(code(() => importDoc(handle, user("u1", "s1"), "agent-a"))).toBe("ok");
+	});
+	test("unreadable stored permissions fail closed", () => {
+		const { handle, exec } = limited();
+		exec("UPDATE api_keys SET permissions_json='[\"recall\",\"root\"]' WHERE id='k-session'");
+		expect(code(() => importDoc(handle, keyUser("u1", "k-session", { sessionId: "s1" }), "agent-a"))).toBe(
+			"unauthorized",
+		);
 	});
 });
 

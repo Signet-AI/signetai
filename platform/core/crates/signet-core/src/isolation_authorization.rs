@@ -375,7 +375,7 @@ fn stored_projects(
     }
 }
 
-fn intersect(left: Option<Vec<String>>, right: Option<Vec<String>>) -> Option<Vec<String>> {
+fn intersect<T: PartialEq>(left: Option<Vec<T>>, right: Option<Vec<T>>) -> Option<Vec<T>> {
     match (left, right) {
         (None, other) | (other, None) => other,
         (Some(left), Some(right)) => Some(left.into_iter().filter(|p| right.contains(p)).collect()),
@@ -385,6 +385,7 @@ fn intersect(left: Option<Vec<String>>, right: Option<Vec<String>>) -> Option<Ve
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionCeiling {
+    permissions: Option<Vec<IsolationPermission>>,
     agent_id: Option<String>,
     projects: Option<Vec<String>>,
     expires_at: Option<String>,
@@ -403,21 +404,40 @@ fn stored_json<T: serde::de::DeserializeOwned>(value: Option<String>) -> Result<
         .ok_or_else(unauthorized)
 }
 
+#[derive(Default)]
+struct StoredLimits {
+    permissions: Option<Vec<IsolationPermission>>,
+    agent_id: Option<String>,
+    projects: Option<Vec<String>>,
+}
+
+fn key_permissions(key: &Rows) -> Result<Option<Vec<IsolationPermission>>> {
+    let permissions: Vec<IsolationPermission> = stored_json(text(key, "permissions_json"))?;
+    Ok(
+        (!permissions.is_empty() || text(key, "kind").as_deref() != Some("legacy"))
+            .then_some(permissions),
+    )
+}
+
 fn session_limits(
     tx: &mut Tx<'_>,
     session: &Rows,
     user_id: &str,
     now: Option<&str>,
-) -> Result<(Option<String>, Option<Vec<String>>)> {
+) -> Result<StoredLimits> {
     let Some(source) = text(session, "source_key_id") else {
         if text(session, "source_key_ceiling_json").is_some() {
             return Err(unauthorized());
         }
         return Ok(match text(session, "permission_ceiling_json") {
-            None => (None, None),
+            None => StoredLimits::default(),
             Some(raw) => {
                 let ceiling: SessionCeiling = stored_json(Some(raw))?;
-                (ceiling.agent_id, ceiling.projects)
+                StoredLimits {
+                    permissions: ceiling.permissions,
+                    agent_id: ceiling.agent_id,
+                    projects: ceiling.projects,
+                }
             }
         });
     };
@@ -428,7 +448,7 @@ fn session_limits(
     let key = api_key(tx, identifier(&source)?, now)?;
     let stored = rows(
         tx,
-        "SELECT kind,scope_json FROM api_keys WHERE id=?",
+        "SELECT kind,scope_json,permissions_json FROM api_keys WHERE id=?",
         &[source.as_str().into()],
     )?;
     let scope: KeyScope = stored_json(text(&stored, "scope_json"))?;
@@ -456,7 +476,11 @@ fn session_limits(
             scope.project.map(|project| vec![project]),
         ),
     );
-    Ok((ceiling.agent_id.or(live), projects))
+    Ok(StoredLimits {
+        permissions: intersect(ceiling.permissions, key_permissions(&stored)?),
+        agent_id: ceiling.agent_id.or(live),
+        projects,
+    })
 }
 
 struct UserClaims<'a> {
@@ -490,7 +514,10 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
         _ => return Err(unauthorized()),
     };
     let current_compliance = user.first("compliance").and_then(Value::as_i64) == Some(1);
-    let (stored_role, session_id, bound_agent_id, allowed_projects) = match claims.credential.kind {
+    let (stored_role, session_id, permission_limit, bound_agent_id, allowed_projects) = match claims
+        .credential
+        .kind
+    {
         IsolationCredentialKind::Session => {
             let session = rows(
                 tx,
@@ -507,12 +534,13 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             {
                 return Err(unauthorized());
             }
-            let (agent, projects) = session_limits(tx, &session, user_id, now)?;
+            let limits = session_limits(tx, &session, user_id, now)?;
             (
                 current_role,
                 Some(credential_id.to_owned()),
-                stored_binding(agent, claims.bound_agent_id)?,
-                stored_projects(projects, claims.allowed_projects)?,
+                limits.permissions,
+                stored_binding(limits.agent_id, claims.bound_agent_id)?,
+                stored_projects(limits.projects, claims.allowed_projects)?,
             )
         }
         IsolationCredentialKind::ApiKey => {
@@ -522,7 +550,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             }
             let user_key = rows(
                 tx,
-                "SELECT kind,session_id FROM api_keys WHERE id=?",
+                "SELECT kind,session_id,permissions_json FROM api_keys WHERE id=?",
                 &[credential_id.into()],
             )?;
             let role = if text(&user_key, "kind").as_deref() == Some("connector") {
@@ -533,6 +561,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             (
                 role,
                 text(&user_key, "session_id"),
+                key_permissions(&user_key)?,
                 stored_binding(text(&key, "agent_id"), claims.bound_agent_id)?,
                 stored_projects(
                     project_list(text(&key, "allowed_projects_json"))?,
@@ -553,7 +582,11 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
     {
         return Err(unauthorized());
     }
-    let current = role_permissions(current_role, current_compliance);
+    let granted = intersect(
+        Some(role_permissions(stored_role, current_compliance)),
+        permission_limit,
+    )
+    .unwrap_or_default();
     let groups = rows(
         tx,
         "SELECT group_id FROM group_members WHERE user_id=? ORDER BY group_id",
@@ -568,7 +601,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             .permissions
             .iter()
             .copied()
-            .filter(|p| current.contains(p))
+            .filter(|p| granted.contains(p))
             .collect(),
         compliance: claims.compliance && current_compliance,
         group_ids: texts(&groups, "group_id"),
