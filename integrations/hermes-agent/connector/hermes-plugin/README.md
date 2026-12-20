@@ -1,86 +1,71 @@
-# Signet Memory Provider
+# Signet Memory Provider for Hermes Agent
 
-Persistent cross-session memory powered by the [Signet](https://github.com/Signet-AI/signetai) daemon. Hybrid search (BM25 + vector + knowledge graph), predictive recall, automatic entity extraction, and retention decay.
+This is the `signet` memory provider plugin for Hermes Agent. It connects Hermes to a running [Signet](https://github.com/Signet-AI/signetai) daemon. The provider:
 
-## Requirements
+- adds Signet identity and memory context at session start
+- sends each prompt to Signet and adds the recall to the same turn
+- records each assistant reply with the daemon
+- returns Signet's summary guidance before Hermes compresses context, and sends the summary after
+- sends the session transcript when the session ends
+- copies writes from Hermes's built-in memory tool into Signet
+- registers memory, agent-messaging, and board tools
 
-- Signet daemon running on 127.0.0.1:3850 (default)
-- Install: `curl -fsSL https://signetai.sh/install.sh | bash`, `npm install -g signetai`, or `bun add -g signetai`
+The provider captures transcripts and sends hook events. It does not write memories from transcripts; Signet decides later what becomes memory. The `memory_store` and `remember` tools save a memory when the agent calls them.
 
-## Setup
+Full guide: [Hermes Agent harness docs](https://docs.signetai.sh/harnesses/hermes-agent/).
+
+## Install
+
+Install Signet and start its daemon, then run:
 
 ```bash
-hermes memory setup    # select "signet"
+signet connect hermes-agent
 ```
 
-Or manually:
-```bash
-hermes config set memory.provider signet
-signet start   # ensure daemon is running
-```
+This copies the provider into `<hermes home>/plugins/signet/` (and into a Hermes checkout when Signet finds one) and sets `memory.provider: signet` in the Hermes config. Add `--profile <name>` for a Hermes profile. Restart Hermes afterward. `signet doctor hermes` checks the install, and `signet disconnect hermes-agent` removes it and restores the previous provider.
 
-## Config
+Signet owns this directory and rewrites it on every install and on `signet sync`. Do not edit these files; changes are overwritten.
 
-Environment variables:
-- `SIGNET_DAEMON_URL` — Full daemon URL (default: `http://127.0.0.1:3850`)
-- `SIGNET_HOST` / `SIGNET_PORT` — Host and port separately
-- `SIGNET_TOKEN` — Optional daemon bearer token; sent to loopback daemon URLs by default
-- `SIGNET_TRUSTED_DAEMON_ORIGINS` — Comma-separated remote daemon origins allowed to receive `SIGNET_TOKEN`
-- `SIGNET_AGENT_ID` — Agent scope identifier (unset: inherit the daemon's configured agent, usually `default`)
-- `SIGNET_AGENT_WORKSPACE` — Optional named-agent workspace path (for example `~/.agents/agents/dot`)
-- `SIGNET_AGENT_READ_POLICY` — Optional named-agent memory policy for first registration: `shared` (default), `isolated`, or `group`
-- `SIGNET_AGENT_POLICY_GROUP` — Required when `SIGNET_AGENT_READ_POLICY=group`
-- `PYTHON` — Optional Python interpreter command or path for connector probes; defaults to `python3` then `python` on Unix and `py -3`, `python`, then `python3` on Windows
+## Configuration
+
+- **Daemon:** the URL and credential stored by `signet connect`. Without a stored entry, the provider uses `SIGNET_DAEMON_URL`, or `SIGNET_HOST` and `SIGNET_PORT`, and falls back to `http://127.0.0.1:3850`.
+- **Agent:** the agent chosen with `signet connect hermes-agent --agent <id-or-name>`. Without one, the daemon's default agent. The provider does not read the `SIGNET_AGENT_ID` that the installer writes to Hermes's `.env` ([#2493](https://github.com/Signet-AI/signetai/issues/2493)).
+- **Project:** `SIGNET_AGENT_WORKSPACE` when set. Otherwise `$SIGNET_PATH/agents/<agent>` (`SIGNET_PATH` defaults to `~/.agents`) when that directory exists and the agent is not `default`, and otherwise the Hermes working directory.
+
+Other variables are listed in the [environment variable reference](https://docs.signetai.sh/configuration/environment/).
 
 ## Tools
 
-| Tool | Description |
-|------|-------------|
-| `memory_search` | Hybrid memory search (keyword + semantic + knowledge graph) |
-| `signet_session_search` | Search active or completed Signet session transcripts (namespaced to avoid Hermes's built-in `session_search` core tool) |
-| `memory_store` | Store a fact, preference, or decision to memory |
-| `memory_get` | Retrieve a memory by ID |
-| `memory_list` | List memories with optional filters |
-| `memory_modify` | Edit an existing memory |
-| `memory_forget` | Soft-delete a memory |
-| `recall` / `remember` | Compatibility aliases for search/store |
+| Tool | Purpose |
+|---|---|
+| `memory_search`, `recall` | Search memories |
+| `signet_session_search` | Search Signet session transcripts. Named this way because Hermes has its own `session_search`. |
+| `memory_store`, `remember` | Save a memory |
+| `memory_get`, `memory_list` | Read memories |
+| `memory_modify`, `memory_forget` | Edit or delete a memory |
+| `agent_peers`, `agent_context_update`, `agent_session_inspect` | See and describe other agent sessions |
+| `agent_message_send`, `agent_message_inbox`, `agent_message_ack` | Send and read agent messages |
+| `board_list`, `board_read`, `board_post`, `board_update` | Use the Signet board |
 
-`memory_store` exposes the full Signet remember surface, including:
+## Turn timing
 
-- `content`, `type`, `importance`, `tags`, `pinned`, and `project`
-- `hints` for prospective recall hints and alternate phrasings
-- `transcript` for lossless source text alongside the saved memory
-- `structured.entities`, `structured.aspects`, and `structured.hints` for callers that already extracted graph-ready memory metadata
+Before each turn, the provider waits up to 3 seconds for prompt recall. A slower answer arrives with the next turn instead. After a session switch such as `/new`, it first waits up to 2 seconds for the new session to start, and does not send the prompt if the session is not ready.
 
-## How It Works
+## Built-in memory writes
 
-The plugin bridges Hermes Agent's memory lifecycle to the Signet daemon:
+When Hermes's built-in memory tool commits a write, the provider applies it to Signet, one write at a time and in order:
 
-1. **Session start** — Calls Signet's session-start hook, which returns identity files (AGENTS.md, SOUL.md, USER.md, MEMORY.md), scored memories, and knowledge graph constraints. The deterministic `stableSystemPrompt` is returned by `system_prompt_block()`; state-dependent `dynamicContext` is staged for Hermes' API-only prefetch path rather than being added to the canonical transcript.
+- `add` saves a new memory tagged `hermes-builtin` and `memory` or `user`.
+- `replace` saves a new memory that supersedes the Signet copy matching Hermes's `old_text`.
+- `remove` deletes the Signet copy matching `old_text`. Deleted memories stay in history.
 
-2. **Per-turn recall** — Hermes calls `prefetch()` before each turn. The plugin sends that turn's message to the user-prompt-submit hook and waits up to 3 seconds, so recall for a message arrives with the same message. If the daemon answers later, the context comes with the next turn instead of being dropped, because the daemon has already recorded those memories as delivered to the session. If Hermes is still switching sessions (for example after `/new`), the plugin first waits up to 2 seconds for the new session to start, and does not send the prompt if it has not, rather than send it under the old session. When the turn finishes, `sync_turn()` sends the reply to the stop hook, which records it in the session's live transcript.
+Each write carries a key derived from its contents and context, so a retried write does not create a duplicate. If `old_text` matches no Signet copy, the provider changes nothing.
 
-3. **Session end** — Sends a transcript with internal Signet memory delimiters removed to Signet's session-end hook, which queues it for the memory pipeline: extraction, knowledge graph updates, retention decay, and MEMORY.md synthesis.
+## Development
 
-4. **Explicit tools** — The agent can call canonical Signet tools such as `memory_search` and `memory_store` directly during conversation for on-demand memory operations. Legacy `signet_*` names are handled for compatibility but are not advertised to the model.
+The source is `integrations/hermes-agent/connector/hermes-plugin/` in the Signet repo. From the repo root:
 
-## Built-in memory synchronization
-
-The plugin uses a **synchronization** model for Hermes's built-in
-`on_memory_write()` hook:
-
-- `add` creates an immutable episodic Signet row tagged with
-  `hermes-builtin` and the Hermes target (`memory` or `user`).
-- `replace` creates a new episodic row and atomically supersedes the mirrored
-  row identified by Hermes's `old_text`.
-- `remove` soft-deletes the matching mirrored row.
-
-Superseded and soft-deleted rows remain available as historical evidence and
-audit history, but Signet's current recall/list views exclude them. The
-connector queues hook callbacks on one FIFO worker, so operations emitted for
-an already-committed Hermes batch retain their order. Each operation carries
-session, project, agent, source, and a deterministic idempotency key. Mirror
-rows use Signet's default `global` visibility, matching the connector's prior
-write contract; agent and project filters still bound lookup and mutation.
-Retrying the same callback does not create a second current row. A failed
-lookup never falls back to mutating an untagged Signet memory.
+```bash
+bun run test:hermetic ./integrations/hermes-agent
+python3 -m unittest discover -s integrations/hermes-agent/connector/hermes-plugin -p test_signet_transport.py
+```

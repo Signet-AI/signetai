@@ -1,78 +1,64 @@
 # @signet/connector-openclaw
 
-Signet connector for OpenClaw (and its earlier names: clawdbot, moltbot).
+Signet connector for [OpenClaw](https://github.com/openclaw/openclaw) and its earlier names (clawdbot, moldbot, moltbot).
 
-## Overview
+This package patches OpenClaw config files so OpenClaw loads the Signet memory plugin, `signet-memory-openclaw`, and can point OpenClaw's agent workspace at your Signet workspace. The plugin itself is a separate package, `@signetai/signet-memory-openclaw`, in `../memory-adapter`. The plugin records turns and sends hook events to the daemon; it does not write memories from transcripts.
 
-Unlike other harnesses, OpenClaw reads `~/.agents/AGENTS.md` directly, so no
-generated output file is needed. Instead, this connector patches the JSON
-config to point OpenClaw at the Signet workspace and configures the Signet
-memory plugin.
+Full guide: [OpenClaw harness docs](https://docs.signetai.sh/harnesses/openclaw/).
 
-## Installation
+## Connect
 
 ```bash
-npm install @signet/connector-openclaw
-# or
-bun add @signet/connector-openclaw
+signet setup --non-interactive --harness openclaw
 ```
 
-## Usage
+`signet setup` runs this connector and also installs the plugin package. `signet connect openclaw` and `signet connector install openclaw` run the same connector and store a connector target, but on a fresh setup they do not install the plugin package ([#2491](https://github.com/Signet-AI/signetai/issues/2491)). Restart OpenClaw afterward.
 
-```typescript
-import { OpenClawConnector } from '@signet/connector-openclaw';
+Remove it with `signet disconnect openclaw`.
 
-const connector = new OpenClawConnector();
-await connector.install('~/.agents');
-```
+The package also ships a standalone installer: `npx -y @signetai/connector-openclaw [install|status|uninstall]`. It does not install the plugin package. With `--url` or `--api-key-stdin`, it runs `signet connect openclaw`, so a remote install still needs the Signet CLI.
 
-## What It Does
+## What install changes
 
-- Patches JSON config files: `~/.openclaw/openclaw.json`,
-  `~/.clawdbot/clawdbot.json`, `~/.moldbot/moldbot.json`,
-  `~/.moltbot/moltbot.json`
-- Also discovers config via modern env vars used by OpenClaw:
-  `OPENCLAW_CONFIG_PATH`, `CLAWDBOT_CONFIG_PATH`,
-  `OPENCLAW_STATE_DIR`, `CLAWDBOT_STATE_DIR`
-- State-dir discovery follows OpenClaw compatibility behavior and may
-  detect legacy config filenames in that directory (`clawdbot.json`,
-  `moldbot.json`, `moltbot.json`) in addition to `openclaw.json`
-- Preserves legacy env compatibility used by older installs:
-  `OPENCLAW_HOME`, `CLAWDBOT_HOME`, `MOLDBOT_HOME`, `MOLTBOT_HOME`,
-  `OPENCLAW_STATE_HOME`
-- Sets `agents.defaults.workspace` to point at `~/.agents`
-- Selects `signet-memory-openclaw` as the memory plugin and adds it to
-  `plugins.allow`
-- Grants the plugin the explicit `hooks.allowConversationAccess` permission
-  required for `agent_end` transcript capture
-- Disables OpenClaw's built-in memory search and the legacy `signet-memory`
-  internal hook to prevent duplicate memory paths
-- Creates hook handler files in `~/.agents/hooks/agent-memory/` for
-  legacy `/remember`, `/recall`, and `/context` command compatibility
+The connector patches every OpenClaw config file it finds that already exists. It does not create one. It looks at `OPENCLAW_CONFIG_PATH`, `CLAWDBOT_CONFIG_PATH`, the OpenClaw-family state and home variables, `~/.openclaw/openclaw.json`, `~/.clawdbot/clawdbot.json`, `~/.moldbot/moldbot.json`, `~/.moltbot/moltbot.json`, and the same names under `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. Config files are parsed as JSON5, and each is saved as `<config>.signet-backup` before a write.
+
+On the default plugin path, each config gets:
+
+- `plugins.slots.memory` set to `signet-memory-openclaw`, with the plugin entry enabled and added to `plugins.allow`
+- the plugin's `config.daemonUrl`
+- `agents.defaults.memorySearch.enabled: false`, so OpenClaw's own memory search does not run beside Signet
+- the legacy `signet-memory` internal hook disabled
+- `agents.defaults.workspace` set to the Signet workspace, unless `configureWorkspace` is `false`
+
+The connector also writes `HOOK.md`, `handler.js`, `package.json`, and `MIGRATION.md` to `<workspace>/hooks/agent-memory/`. These serve only the legacy hook path.
 
 ## API
 
-### `install(basePath: string, options?: OpenClawInstallOptions): Promise<InstallResult>`
+```typescript
+import { OpenClawConnector } from "@signet/connector-openclaw";
 
-Install the connector. Patches all found OpenClaw config files and installs
-hook handler files. The plugin runtime is the default; pass
-`{ runtimePath: "legacy" }` only for an older OpenClaw runtime.
+const connector = new OpenClawConnector();
+await connector.install("~/.agents");
+```
 
-### `uninstall(basePath?: string): Promise<UninstallResult>`
+| Method | Behavior |
+|---|---|
+| `install(basePath, options?)` | Patches configs and writes the hook files. Options: `runtimePath` (`"plugin"` by default, or `"legacy"`), `configureWorkspace` (default `true`), `configureHooks` (default `true`). Safe to run again. |
+| `uninstall()` | Sets `plugins.slots.memory` to `memory-core`, disables the Signet plugin entries and the legacy hook, turns OpenClaw memory search back on, and removes the plugin from `plugins.allow`. It removes `HOOK.md`, `handler.js`, and `package.json` from `~/.agents/hooks/agent-memory/`, even when the workspace is elsewhere ([#2492](https://github.com/Signet-AI/signetai/issues/2492)). |
+| `isInstalled()` | `true` when any found config enables the Signet plugin entry or the legacy `signet-memory` hook. |
+| `getRuntimeState()` | `"plugin"`, `"legacy"`, `"dual"` (both enabled), or `null`. |
+| `configureWorkspace(basePath)` | Sets `agents.defaults.workspace` in every found config. |
 
-Uninstall the connector. Disables the `signet-memory` hook in all configs
-and removes hook handler files.
+## Develop
 
-### `isInstalled(): boolean`
+| Task | Command |
+|---|---|
+| Build | `bun run build`. The root `bun run build` builds its dependencies first. |
+| Typecheck | `bun run typecheck` |
+| Test | `bun run test`, or `bun run test:hermetic ./integrations/openclaw` from the repo root |
 
-Check whether any OpenClaw config has signet-memory enabled.
-
-## Idempotent
-
-Safe to run multiple times. Re-running `install()` will update configs and
-hook files to the current expected state without duplicating or corrupting
-existing configuration.
-
-## License
-
-Apache-2.0
+| Field | Value |
+|---|---|
+| Published as | `@signetai/connector-openclaw` |
+| Runtime plugin | `@signetai/signet-memory-openclaw` |
+| License | Apache-2.0 |
