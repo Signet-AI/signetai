@@ -237,12 +237,13 @@ function nativeVectorSearch(
 	limit: number,
 	filters: MemorySearchFilters = {},
 	reader: ReaderInput = userReader(scope),
+	queryEmbedding: readonly number[] = [1, 0, 0],
 ) {
 	const handle = handles.get(db);
 	if (!handle) throw new Error("fixture core handle missing");
 	return isolationCall(handle, "search.vector", {
 		reader,
-		queryEmbedding: [1, 0, 0],
+		queryEmbedding: [...queryEmbedding],
 		filters,
 		currentOnly: true,
 		limit,
@@ -730,6 +731,9 @@ test.each(
 			);
 			syncEmbeddingCompartment(db, "embeddings", `row-${i}`);
 		}
+		add(db, "anchor", reach.kind === "own" ? reach.agentId : "default", 0.555);
+		db.prepare("UPDATE memories SET project=? WHERE id='anchor'").run(projects?.[0] ?? null);
+		syncEmbeddingCompartment(db, "embeddings", "anchor");
 		db.prepare("UPDATE memories SET content='alpha status'").run();
 		db = keywordFixture(db);
 		const readable = { "reader-a": [compartments[1]], "reader-b": [compartments[2]], "reader-none": [] }[user] ?? [];
@@ -746,7 +750,7 @@ test.each(
 				"SELECT embedding_id,partition_id FROM vector_shard_members WHERE projection='vec_embeddings'",
 			)
 			.all();
-		expect(members.length).toBe(72);
+		expect(members.length).toBe(73);
 		const check = () => {
 			if (reach.kind === "shared" || reach.kind === "group") {
 				expect(deniedCode(() => keywordSearch(db, "alpha", 100, reader))).toBe("org_policy");
@@ -777,6 +781,30 @@ test.each(
 			const vector = nativeVectorSearch(db, scope, 100, {}, reader);
 			expect(vector.completeness).toBe("complete");
 			expect(vector.results.map((row) => row.id).sort()).toEqual(predicate);
+			expect(predicate.length).toBeGreaterThan(0);
+			for (const queryEmbedding of [
+				[1, 0, 0],
+				[0, 1, 0],
+			]) {
+				const exact = nativeVectorSearch(db, scope, predicate.length, {}, reader, queryEmbedding);
+				expect(exact.completeness).toBe("complete");
+				expect(exact.results.map((row) => row.id).sort()).toEqual(predicate);
+			}
+			const handle = handles.get(db);
+			if (!handle) throw new Error("fixture core handle missing");
+			const shards = isolationCall(handle, "content.read", { reader, read: { op: "shards", base: "memories_fts" } });
+			if (shards.op !== "shards") throw new Error(`unexpected ${shards.op}`);
+			const admittedFts = new Set(shards.result);
+			const visible = new Set(keywordPredicate);
+			for (const row of db
+				.query<{ id: string; partition_id: number }, []>(
+					"SELECT m.id,f.partition_id FROM fts_shard_members f JOIN fts_shard_keys k ON k.id=f.partition_id JOIN memories m ON m.rowid=f.rowid WHERE f.base='memories_fts' AND k.retired_generation IS NULL",
+				)
+				.all())
+				expect({ id: row.id, admitted: admittedFts.has(`memories_fts__admission_${row.partition_id}`) }).toEqual({
+					id: row.id,
+					admitted: visible.has(row.id),
+				});
 			expect(members.every((row) => typeof row.partition_id === "number")).toBe(true);
 		};
 		check();
@@ -791,7 +819,7 @@ test.each(
 				"SELECT embedding_id,partition_id FROM vector_shard_members WHERE projection='vec_embeddings'",
 			)
 			.all();
-		expect(members.length).toBe(73);
+		expect(members.length).toBe(74);
 		check();
 		db.exec("INSERT INTO classification_assignments VALUES('agent','third','third','cls_hidden_a',NULL,'2020')");
 		check();
