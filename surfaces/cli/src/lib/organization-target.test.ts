@@ -576,3 +576,16 @@ test("a remote organization URL from any source suppresses the local export cred
 		fixture.close();
 	}
 });
+
+test("an unclaimed workspace export sends no credential", async () => {
+	const fixture = exportFixture({ claimed: false });
+	try {
+		await new LoginStore(fixture.origin, { env: { HOME: fixture.home }, keyring }).save(login("stored-login"));
+		await fixture.run({});
+		expect(authorizations(fixture)).toEqual(none);
+		await fixture.run({ SIGNET_DAEMON_URL: fixture.origin, SIGNET_API_KEY: "owner-session" });
+		expect(authorizations(fixture)).toEqual(none);
+	} finally {
+		fixture.close();
+	}
+});

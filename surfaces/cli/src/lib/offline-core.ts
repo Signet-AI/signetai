@@ -149,6 +149,7 @@ export const openOfflineCoreHost = async (
 			readonly agentsDir?: string;
 			readonly epoch?: number;
 			readonly port?: number;
+			readonly organizationMode?: { readonly requiresTeam?: boolean };
 		}>("/health", {
 			timeout: 2000,
 		});
@@ -160,8 +161,12 @@ export const openOfflineCoreHost = async (
 		)
 			throw new Error("Workspace owner unavailable or belongs to another workspace");
 		const daemonPort = health.data.port;
-		const daemonOrigin =
-			typeof daemonPort === "number" && Number.isInteger(daemonPort) && daemonPort > 0 && daemonPort < 65536
+		const claimedOrigin =
+			health.data.organizationMode?.requiresTeam === true &&
+			typeof daemonPort === "number" &&
+			Number.isInteger(daemonPort) &&
+			daemonPort > 0 &&
+			daemonPort < 65536
 				? `http://127.0.0.1:${daemonPort}`
 				: undefined;
 		let closed = false;
@@ -201,7 +206,7 @@ export const openOfflineCoreHost = async (
 				const exporting = ["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op);
 				if (exporting) request.clientNonce = clientNonce;
 				if (op === "storage.snapshot") Reflect.deleteProperty(request, "destination");
-				const credential = exporting && daemonOrigin ? await cliLocalCredential(daemonOrigin) : null;
+				const credential = exporting && claimedOrigin ? await cliLocalCredential(claimedOrigin) : null;
 				const result = await client
 					.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
 						method: "POST",
