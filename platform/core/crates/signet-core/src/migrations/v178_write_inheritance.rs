@@ -17,6 +17,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_memories_dedupe_scope",
         "idx_memories_idempotency_scope",
     ],
+    triggers: &[],
     columns: &[
         super::ColumnArtifact {
             table: "session_checkpoints",

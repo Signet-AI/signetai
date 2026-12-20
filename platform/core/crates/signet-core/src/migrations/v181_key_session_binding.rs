@@ -3,6 +3,7 @@ use crate::{Connection, Result};
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     tables: &[],
     indexes: &["idx_auth_sessions_source_key"],
+    triggers: &[],
     columns: &[
         super::ColumnArtifact {
             table: "auth_sessions",

@@ -7,6 +7,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_cold_author_compartment",
         "idx_transcript_conversation_identity",
     ],
+    triggers: &[],
     columns: &[
         super::ColumnArtifact {
             table: "memories_cold",

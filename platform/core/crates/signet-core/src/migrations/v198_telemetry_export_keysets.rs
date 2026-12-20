@@ -7,6 +7,7 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
         "idx_memory_search_telemetry_agent_export",
         "idx_memory_search_telemetry_export",
     ],
+    triggers: &[],
     columns: &[],
 };
 

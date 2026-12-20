@@ -121,6 +121,7 @@ pub struct ColumnArtifact {
 pub struct Artifacts {
     pub tables: &'static [&'static str],
     pub indexes: &'static [&'static str],
+    pub triggers: &'static [&'static str],
     pub columns: &'static [ColumnArtifact],
 }
 

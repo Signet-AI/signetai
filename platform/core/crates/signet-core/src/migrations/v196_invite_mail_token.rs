@@ -3,6 +3,7 @@ use crate::{Connection, Result};
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     tables: &[],
     indexes: &["idx_user_invites_mail_token"],
+    triggers: &[],
     columns: &[super::ColumnArtifact {
         table: "user_invites",
         column: "mail_token_hash",

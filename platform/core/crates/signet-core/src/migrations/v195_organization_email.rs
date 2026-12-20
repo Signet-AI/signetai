@@ -8,6 +8,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_email_outbox_finished",
         "idx_password_reset_user",
     ],
+    triggers: &[],
     columns: &[],
 };
 

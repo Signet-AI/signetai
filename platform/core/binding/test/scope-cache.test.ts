@@ -261,6 +261,21 @@ describe("authority version cache", () => {
 		expect(predicate(other, sessionReader)).toEqual(before);
 	});
 
+	test("an in-flight job on a repaired org_jobs table moves the cached scope", () => {
+		const { db, other } = workspace();
+		other.exec("DROP TABLE org_jobs");
+		other.migrate({ now });
+		const before = predicate(db, sessionReader);
+		const was = version(db);
+		other
+			.prepare(
+				"INSERT INTO org_jobs(id,kind,status,params_json,created_by,created_at) VALUES('job-1','classify','pending',?,'boss',?)",
+			)
+			.run(JSON.stringify({ id: "cls_l2", target: { kind: "session", id: "thread", agentId: "agent-a" } }), now);
+		expect(version(db)).not.toEqual(was);
+		expect(predicate(db, sessionReader)).not.toEqual(before);
+	});
+
 	test("a cached session refuses at its expiry", () => {
 		const { db } = workspace();
 		const short = reader(user("s-short"));

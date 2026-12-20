@@ -5,6 +5,7 @@ use crate::{Connection, Result};
 pub(super) const ARTIFACTS: Artifacts = Artifacts {
     tables: &[],
     indexes: &[],
+    triggers: &[],
     columns: &[ColumnArtifact {
         table: "transcript_capture_jobs",
         column: "lifecycle_token",

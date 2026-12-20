@@ -75,13 +75,25 @@ fn applied_versions(db: &mut dyn Connection) -> Result<BTreeSet<u32>> {
         })
         .collect())
 }
+struct Schema {
+    tables: BTreeSet<String>,
+    indexes: BTreeSet<String>,
+    triggers: BTreeSet<String>,
+}
+fn schema(db: &mut dyn Connection) -> Result<Schema> {
+    Ok(Schema {
+        tables: helpers::names(db, "SELECT name FROM sqlite_master WHERE type='table'")?,
+        indexes: helpers::names(db, "SELECT name FROM sqlite_master WHERE type='index'")?,
+        triggers: helpers::names(db, "SELECT name FROM sqlite_master WHERE type='trigger'")?,
+    })
+}
 fn missing_artifact(
     db: &mut dyn Connection,
     artifacts: Artifacts,
-    tables: &BTreeSet<String>,
-    indexes: &BTreeSet<String>,
+    schema: &Schema,
     cache: &mut BTreeMap<String, BTreeSet<String>>,
 ) -> Result<Option<String>> {
+    let tables = &schema.tables;
     for table in artifacts.tables {
         if !tables.contains(*table) {
             return Ok(Some(format!("table \"{table}\"")));
@@ -109,22 +121,26 @@ fn missing_artifact(
         }
     }
     for index in artifacts.indexes {
-        if !indexes.contains(*index) {
+        if !schema.indexes.contains(*index) {
             return Ok(Some(format!("index \"{index}\"")));
+        }
+    }
+    for trigger in artifacts.triggers {
+        if !schema.triggers.contains(*trigger) {
+            return Ok(Some(format!("trigger \"{trigger}\"")));
         }
     }
     Ok(None)
 }
 fn phantoms(db: &mut dyn Connection, applied: &BTreeSet<u32>) -> Result<Vec<u32>> {
-    let tables = helpers::names(db, "SELECT name FROM sqlite_master WHERE type='table'")?;
-    let indexes = helpers::names(db, "SELECT name FROM sqlite_master WHERE type='index'")?;
+    let schema = schema(db)?;
     let mut cache = BTreeMap::new();
     let mut missing = Vec::new();
     for m in registry() {
         if m.version != 1
             && applied.contains(&m.version)
             && let Some(a) = m.artifacts
-            && missing_artifact(db, a, &tables, &indexes, &mut cache)?.is_some()
+            && missing_artifact(db, a, &schema, &mut cache)?.is_some()
         {
             missing.push(m.version);
         }
@@ -269,16 +285,8 @@ fn apply(
             crate::fts::create_memories_fts(observed.db)?;
         }
         if let Some(a) = m.artifacts {
-            let tables = helpers::names(
-                observed.db,
-                "SELECT name FROM sqlite_master WHERE type='table'",
-            )?;
-            let indexes = helpers::names(
-                observed.db,
-                "SELECT name FROM sqlite_master WHERE type='index'",
-            )?;
-            if let Some(missing) =
-                missing_artifact(observed.db, a, &tables, &indexes, &mut BTreeMap::new())?
+            let schema = schema(observed.db)?;
+            if let Some(missing) = missing_artifact(observed.db, a, &schema, &mut BTreeMap::new())?
             {
                 return Err(Error::Invalid(format!(
                     "Post-DDL verification failed: migration {} ({}) declares {} but it was not created",

@@ -7,6 +7,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_import_content_registry_lookup",
         "idx_import_content_registry_author",
     ],
+    triggers: &[],
     columns: &[],
 };
 

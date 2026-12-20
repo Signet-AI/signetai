@@ -297,6 +297,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "dreaming_state",
                 column: "last_failure_at",
@@ -312,6 +313,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dreaming_evidence_exclusions"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -323,6 +325,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dreaming_tool_calls"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -334,6 +337,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "dreaming_passes",
@@ -356,6 +360,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dreaming_attention"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -381,6 +386,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["derived_memory_sources"],
             indexes: &[],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "memories",
                 column: "stale_at",
@@ -403,6 +409,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "memories",
                 column: "review_after",
@@ -418,6 +425,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "dreaming_passes",
@@ -455,6 +463,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["embedding_usage"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -466,6 +475,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["telemetry_install"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -484,6 +494,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "telemetry_install",
@@ -506,6 +517,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "telemetry_events",
@@ -533,6 +545,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["session_claims"],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "session_claims",
@@ -572,6 +585,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["cross_agent_messages", "cross_agent_message_receipts"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -583,6 +597,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "cross_agent_messages",
@@ -620,6 +635,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "session_transcripts",
@@ -649,6 +665,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "telemetry_install",
                 column: "last_seen_version",
@@ -664,6 +681,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["source_lifecycle_state"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -675,6 +693,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["telemetry_delivery_state"],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "telemetry_events",
@@ -707,6 +726,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "dreaming_evidence_exclusions",
@@ -739,6 +759,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["embedding_index_failures"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -750,6 +771,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["imported_source_lifecycle"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -768,6 +790,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dreaming_attention"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -779,6 +802,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["ontology_contradictions"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -804,6 +828,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["embedding_repair_budget", "embedding_repair_backoff"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -815,6 +840,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dreaming_evidence_consumption"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -826,6 +852,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["epistemic_assertions"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -841,6 +868,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
                 "memory_head_revision_entries",
             ],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -852,6 +880,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["memory_head_entries"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -863,6 +892,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["memory_head_publications"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -874,6 +904,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["memory_head_revisions"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -885,6 +916,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "dreaming_passes",
@@ -911,6 +943,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
                 "memories_diagnostics_state",
             ],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -922,6 +955,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["native_source_sync_state"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -933,6 +967,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["transcript_recovery_frontiers"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -944,6 +979,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["source_sync_checkpoints"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -955,6 +991,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "source_sync_checkpoints",
                 column: "frontier",
@@ -970,6 +1007,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "embedding_index_state",
@@ -1017,6 +1055,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "memory_jobs",
                 column: "lease_token",
@@ -1032,6 +1071,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dreaming_evidence_reviews"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1049,6 +1089,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
                 "source_import_record_attempts",
             ],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "session_transcripts",
@@ -1076,6 +1117,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["source_import_files"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1087,6 +1129,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "source_import_record_attempts",
                 column: "source_id",
@@ -1102,6 +1145,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "source_import_jobs",
@@ -1129,6 +1173,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "memory_md_heads",
@@ -1157,6 +1202,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
                 "source_import_migration_counts",
             ],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "source_import_files",
@@ -1229,6 +1275,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &["idx_memory_artifacts_agent_sha"],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1240,6 +1287,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["vector_repair_checkpoints"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1251,6 +1299,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "transcript_capture_jobs",
@@ -1293,6 +1342,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["source_sync_failures"],
             indexes: &["idx_source_sync_failures_active"],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1304,6 +1354,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["embedding_repair_checkpoints"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1315,6 +1366,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["embedding_repair_progress"],
             indexes: &[],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "embedding_repair_checkpoints",
                 column: "profile_fingerprint",
@@ -1330,6 +1382,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &["idx_memories_agent_kind"],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1351,6 +1404,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
                 "idx_import_admission_status",
                 "idx_import_admission_events_key",
             ],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "import_admission_ledger",
@@ -1393,6 +1447,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &["idx_entities_agent_updated_id"],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1404,6 +1459,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["generic_entity_prune_scan_state"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1422,6 +1478,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "entity_attributes",
@@ -1459,6 +1516,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dreaming_history_nodes"],
             indexes: &["idx_dreaming_history_nodes_pass"],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "dreaming_passes",
                 column: "scope_key",
@@ -1474,6 +1532,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[ColumnArtifact {
                 table: "dreaming_passes",
                 column: "tokens_peak_context",
@@ -1503,6 +1562,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "dreaming_evidence_consumption",
@@ -1525,6 +1585,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dependency_history_compaction_state"],
             indexes: &[],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1544,6 +1605,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
                 "board_notices",
             ],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "cross_agent_message_wakes",
@@ -1586,6 +1648,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dreaming_policies"],
             indexes: &[],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "dreaming_passes",
@@ -1608,6 +1671,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &["idx_memory_artifacts_native_paths"],
+            triggers: &[],
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1631,6 +1695,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
                 "idx_capture_jobs_session_delete",
                 "idx_import_records_session_delete",
             ],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "source_import_records",
@@ -1695,6 +1760,7 @@ pub(super) static MIGRATIONS: &[Migration] = &[
                 "idx_audit_action",
                 "idx_audit_target",
             ],
+            triggers: &[],
             columns: &[
                 ColumnArtifact {
                     table: "agents",

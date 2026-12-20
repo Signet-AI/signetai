@@ -1,9 +1,49 @@
 use super::{Artifacts, Context};
 use crate::{Connection, Result};
 
+const TRIGGERS: &[&str] = &[
+    "authority_version_agents_insert",
+    "authority_version_agents_delete",
+    "authority_version_agents_update",
+    "authority_version_api_keys_insert",
+    "authority_version_api_keys_delete",
+    "authority_version_api_keys_update",
+    "authority_version_auth_sessions_insert",
+    "authority_version_auth_sessions_delete",
+    "authority_version_auth_sessions_update",
+    "authority_version_classification_assignments_insert",
+    "authority_version_classification_assignments_delete",
+    "authority_version_classification_assignments_update",
+    "authority_version_classification_audience_insert",
+    "authority_version_classification_audience_delete",
+    "authority_version_classification_audience_update",
+    "authority_version_compartment_members_insert",
+    "authority_version_compartment_members_delete",
+    "authority_version_compartment_members_update",
+    "authority_version_compartments_insert",
+    "authority_version_compartments_delete",
+    "authority_version_compartments_update",
+    "authority_version_devices_insert",
+    "authority_version_devices_delete",
+    "authority_version_devices_update",
+    "authority_version_group_members_insert",
+    "authority_version_group_members_delete",
+    "authority_version_group_members_update",
+    "authority_version_org_jobs_insert",
+    "authority_version_org_jobs_delete",
+    "authority_version_org_jobs_update",
+    "authority_version_organization_insert",
+    "authority_version_organization_delete",
+    "authority_version_organization_update",
+    "authority_version_users_insert",
+    "authority_version_users_delete",
+    "authority_version_users_update",
+];
+
 pub(super) const ARTIFACTS: Artifacts = Artifacts {
     tables: &["authority_version"],
     indexes: &[],
+    triggers: TRIGGERS,
     columns: &[],
 };
 

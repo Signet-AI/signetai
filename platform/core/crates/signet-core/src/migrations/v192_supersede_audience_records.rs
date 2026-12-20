@@ -6,6 +6,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_memory_history_supersede_predecessor",
         "idx_memory_history_supersede_window",
     ],
+    triggers: &[],
     columns: &[],
 };
 

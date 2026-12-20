@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createMigrationDb, migrationAt } from "./fixture.ts";
+import { createMigrationDb, hasPendingMigrations, migrationAt } from "./fixture.ts";
 
 const up = migrationAt(201);
 
@@ -29,6 +29,53 @@ test("authority version starts once and its triggers survive a repeat", () => {
 			"INSERT INTO users(id,username,display_name,role,compliance,status) VALUES('u9','u9','u9','member',0,'active')",
 		);
 		expect(db.prepare("SELECT id,version FROM authority_version").all()).not.toEqual(first);
+	} finally {
+		db.close();
+	}
+});
+
+const authorityTables = [
+	"agents",
+	"api_keys",
+	"auth_sessions",
+	"classification_assignments",
+	"classification_audience",
+	"compartment_members",
+	"compartments",
+	"devices",
+	"group_members",
+	"org_jobs",
+	"organization",
+	"users",
+] as const;
+
+for (const table of authorityTables)
+	test(`repairing ${table} restores every authority version trigger`, () => {
+		const db = createMigrationDb();
+		try {
+			db.migrate({ now: "2026-12-20T00:00:00.000Z" });
+			const installed = triggers(db);
+			db.exec("PRAGMA foreign_keys=OFF");
+			db.exec(`DROP TABLE ${table}`);
+			expect(hasPendingMigrations(db)).toBe(true);
+			const outcome = db.migrate({ now: "2026-12-20T00:00:00.000Z" });
+			expect(outcome.repairedVersions).toContain(201);
+			expect(triggers(db)).toEqual(installed);
+			expect(hasPendingMigrations(db)).toBe(false);
+		} finally {
+			db.close();
+		}
+	});
+
+test("a dropped authority version trigger is repaired", () => {
+	const db = createMigrationDb();
+	try {
+		db.migrate({ now: "2026-12-20T00:00:00.000Z" });
+		const installed = triggers(db);
+		db.exec("DROP TRIGGER authority_version_users_update");
+		expect(hasPendingMigrations(db)).toBe(true);
+		expect(db.migrate({ now: "2026-12-20T00:00:00.000Z" }).repairedVersions).toEqual([201]);
+		expect(triggers(db)).toEqual(installed);
 	} finally {
 		db.close();
 	}
