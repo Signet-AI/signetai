@@ -175,7 +175,8 @@ interface Predicate {
 	readonly sql: string;
 	readonly params: readonly unknown[];
 }
-function resolve(db: Db, reader: ReaderInput): Scope {
+function resolve(db: Db, input: Omit<ReaderInput, "now">): Scope {
+	const reader: ReaderInput = { ...input, now };
 	const { sql, params } = coreCall<Predicate>(db, "read_scope.scope_predicate", { reader, alias: "m", kind: "memory" });
 	const values = [...params];
 	const take = (count: number) => values.splice(0, count);
@@ -196,13 +197,19 @@ function resolve(db: Db, reader: ReaderInput): Scope {
 	return { reach, compartments, projects, inFlightUserId: sql.includes("json_each(") ? take(1)[0] : null };
 }
 function own(principal: IsolationPrincipal, agentId: string, projects: readonly string[] | null = null): ReaderInput {
-	return { principal, requestedReach: { kind: "own", agentId }, projects: projects === null ? null : [...projects] };
+	return {
+		principal,
+		requestedReach: { kind: "own", agentId },
+		projects: projects === null ? null : [...projects],
+		now,
+	};
 }
 function writeAs(handle: CoreHandle, principal: IsolationPrincipal, agentId: string, sessionKey?: string) {
 	return isolationCall(handle, "scope.resolveWrite", {
 		principal,
 		agentId,
 		destinations: sessionKey === undefined ? [] : [{ sessionKey }],
+		now,
 	});
 }
 
@@ -234,7 +241,7 @@ describe("U: native core never picks an agent", () => {
 				Reflect.apply(isolationCall, undefined, [
 					handle,
 					"scope.resolveWrite",
-					{ agentId: "agent-a", destinations: [] },
+					{ agentId: "agent-a", destinations: [], now },
 				]),
 			),
 		).toBe("INVALID_REQUEST");
@@ -243,7 +250,7 @@ describe("U: native core never picks an agent", () => {
 				Reflect.apply(isolationCall, undefined, [
 					handle,
 					"scope.resolveWrite",
-					{ principal: { kind: "anonymous" }, agentId: "agent-a", destinations: [] },
+					{ principal: { kind: "anonymous" }, agentId: "agent-a", destinations: [], now },
 				]),
 			),
 		).toBe("INVALID_REQUEST");
@@ -520,6 +527,7 @@ describe("X: conflicting and malformed identifiers", () => {
 					principal: local,
 					agentId: "agent-a",
 					destinations: Array.from({ length: 65 }, (_, i) => ({ sessionKey: `s${i}` })),
+					now,
 				}),
 			),
 		).toBe("INVALID_REQUEST");
@@ -645,6 +653,7 @@ describe("scope predicate", () => {
 			principal: local,
 			requestedReach: { kind: "shared", agentId: "agent-b" },
 			projects: null,
+			now,
 		};
 		const memory = coreCall<{ sql: string; params: unknown[] }>(db, "read_scope.scope_predicate", {
 			reader,

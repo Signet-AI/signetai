@@ -39,8 +39,8 @@ function reviewed(reader: ReaderInput) {
 	return isolationCall(handle, "content.read", { reader, read: { op: "dreaming_reviewed" } });
 }
 
-function reviewedResult(reader: ReaderInput) {
-	const response = reviewed(reader);
+function reviewedResult(input: Omit<ReaderInput, "now">) {
+	const response = reviewed({ ...input, now: new Date().toISOString() });
 	if (response.op !== "dreaming_reviewed") throw new Error("dreaming_reviewed answered another op");
 	return response.result;
 }

@@ -67,7 +67,10 @@ export function classificationRead(
 ): Extract<ClassificationCommand, { readonly op: "classification.read" }> {
 	return {
 		op: "classification.read",
-		payload: { reader: { principal, requestedReach: { kind: "all" }, projects: null }, read },
+		payload: {
+			reader: { principal, requestedReach: { kind: "all" }, projects: null, now: new Date().toISOString() },
+			read,
+		},
 	};
 }
 

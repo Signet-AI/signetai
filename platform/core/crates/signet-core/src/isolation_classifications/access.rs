@@ -53,15 +53,17 @@ impl Actor {
 pub(super) struct Caller<'p> {
     pub authority: &'p Authority,
     pub principal: &'p IsolationPrincipal,
+    pub now: &'p str,
     pub actor: Actor,
 }
 
 impl<'p> Caller<'p> {
-    pub fn new(authority: &'p Authority, principal: &'p IsolationPrincipal) -> Self {
+    pub fn new(authority: &'p Authority, principal: &'p IsolationPrincipal, now: &'p str) -> Self {
         Self {
             actor: Actor::of(authority),
             authority,
             principal,
+            now,
         }
     }
 
@@ -70,11 +72,7 @@ impl<'p> Caller<'p> {
         tx: &mut crate::executor::Tx<'_>,
         reach: RequestedReach,
     ) -> Result<ReadScope> {
-        resolve_scope_in_tx(
-            tx,
-            self.authority,
-            &reader(self.principal.clone(), reach, None),
-        )
+        resolve_scope_in_tx(tx, self.authority, &reader(self, reach))
     }
 }
 
@@ -93,15 +91,12 @@ fn principal_kind(kind: ClassificationPrincipalKind) -> &'static str {
     }
 }
 
-pub(super) fn reader(
-    principal: IsolationPrincipal,
-    reach: RequestedReach,
-    projects: Option<Vec<String>>,
-) -> ReaderInput {
+pub(super) fn reader(caller: &Caller<'_>, reach: RequestedReach) -> ReaderInput {
     ReaderInput {
-        principal,
+        principal: caller.principal.clone(),
         requested_reach: reach,
-        projects,
+        projects: None,
+        now: caller.now.to_owned(),
         session_key: None,
         restrictions: None,
     }

@@ -337,11 +337,10 @@ impl Store<'_, '_> {
         }
         let compartment = self.compartment_for(&labels)?;
         let mut reader = super::access::reader(
-            caller.principal.clone(),
+            caller,
             RequestedReach::Own {
                 agent_id: agent.to_owned(),
             },
-            None,
         );
         if caller.authority.kind() == AuthorityKind::Legacy {
             reader = super::access::restricted(reader, Vec::new());

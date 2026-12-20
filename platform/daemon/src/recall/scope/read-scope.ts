@@ -47,6 +47,7 @@ export async function resolveReadScope(
 		principal: isolationPrincipal(principal),
 		requestedReach: input.reach,
 		projects: input.projects === null ? null : [...input.projects],
+		now: new Date().toISOString(),
 	};
 	const scope = { reach: input.reach, projects: input.projects, source: { reader } };
 	if (localReader(principal)) return { ...scope, compartments: "all" };

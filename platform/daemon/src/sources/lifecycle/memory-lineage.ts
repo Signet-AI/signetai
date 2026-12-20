@@ -2111,6 +2111,7 @@ export async function renderMemoryProjection(
 				principal: { kind: "local" },
 				requestedReach: reach,
 				projects: null,
+				now: new Date().toISOString(),
 				restrictions: { compartments: [] },
 			},
 		},

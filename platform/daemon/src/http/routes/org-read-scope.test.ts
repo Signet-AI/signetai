@@ -4,7 +4,12 @@ import { contentRead } from "../../recall/scope/content-read";
 import { scopeReader } from "../../recall/scope/read-scope";
 import type { ReaderInput } from "@signet/core-binding";
 
-const localReader: ReaderInput = { principal: { kind: "local" }, requestedReach: { kind: "all" }, projects: null };
+const localReader: ReaderInput = {
+	principal: { kind: "local" },
+	requestedReach: { kind: "all" },
+	projects: null,
+	now: new Date().toISOString(),
+};
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";

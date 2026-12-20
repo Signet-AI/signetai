@@ -179,6 +179,7 @@ describe("DB owner client", () => {
 								principal: { kind: "local" },
 								requestedReach: { kind: "own", agentId: "default" },
 								projects: null,
+								now: new Date().toISOString(),
 							},
 							queryEmbedding: [...vector],
 							filters: {},

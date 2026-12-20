@@ -288,6 +288,7 @@ pub struct ReaderInput {
     pub principal: IsolationPrincipal,
     pub requested_reach: RequestedReach,
     pub projects: Option<Vec<String>>,
+    pub now: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub session_key: Option<String>,
@@ -348,6 +349,7 @@ pub struct ScopeResolveWriteRequest {
     pub principal: IsolationPrincipal,
     pub agent_id: String,
     pub destinations: Vec<WriteDestination>,
+    pub now: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

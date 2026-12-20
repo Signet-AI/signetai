@@ -17,6 +17,7 @@ const reader: ReaderInput = {
 	principal: { kind: "local" },
 	requestedReach: { kind: "own", agentId: "default" },
 	projects: null,
+	now: new Date().toISOString(),
 };
 
 function setupDb(): { readonly handle: CoreHandle; readonly db: ReturnType<CoreHandle["connection"]> } {

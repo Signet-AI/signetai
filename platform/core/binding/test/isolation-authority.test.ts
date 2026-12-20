@@ -164,16 +164,21 @@ function code(run: () => unknown): string {
 	return "ok";
 }
 function own(principal: IsolationPrincipal, agentId: string, projects: readonly string[] | null = null): ReaderInput {
-	return { principal, requestedReach: { kind: "own", agentId }, projects: projects === null ? null : [...projects] };
+	return {
+		principal,
+		requestedReach: { kind: "own", agentId },
+		projects: projects === null ? null : [...projects],
+		now,
+	};
 }
 function all(principal: IsolationPrincipal): ReaderInput {
-	return { principal, requestedReach: { kind: "all" }, projects: null };
+	return { principal, requestedReach: { kind: "all" }, projects: null, now };
 }
 function read(db: Db, reader: ReaderInput) {
 	return coreCall(db, "read_scope.scope_predicate", { reader, alias: "m", kind: "memory" });
 }
 function writeAs(handle: CoreHandle, principal: IsolationPrincipal, agentId: string) {
-	return isolationCall(handle, "scope.resolveWrite", { principal, agentId, destinations: [] });
+	return isolationCall(handle, "scope.resolveWrite", { principal, agentId, destinations: [], now });
 }
 function visibility(handle: CoreHandle, principal: IsolationPrincipal) {
 	return isolationCall(handle, "classification.read", { reader: all(principal), read: { op: "visibility" } });
@@ -256,6 +261,14 @@ describe("F3: expired sessions and keys are unauthorized on every native path", 
 		expect(code(() => read(unclaimed.db, own(legacy("k-expired"), "agent-a")))).toBe("unauthorized");
 		expect(code(() => writeAs(unclaimed.handle, legacy("k-expired"), "agent-a"))).toBe("unauthorized");
 		expect(code(() => read(unclaimed.db, own(legacy("k-legacy"), "agent-a")))).toBe("ok");
+	});
+	test("a read without a valid clock fails closed", () => {
+		const { db } = workspace(true);
+		const reader = { principal: user("u1", "s1"), requestedReach: { kind: "own", agentId: "agent-a" }, projects: null };
+		expect(code(() => coreCall(db, "read_scope.scope_predicate", { reader, alias: "m", kind: "memory" }))).toBe(
+			"INVALID_REQUEST",
+		);
+		expect(code(() => read(db, { ...own(user("u1", "s1"), "agent-a"), now: "yesterday" }))).toBe("INVALID_REQUEST");
 	});
 });
 

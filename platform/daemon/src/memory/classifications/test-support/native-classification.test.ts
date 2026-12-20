@@ -160,6 +160,7 @@ function read(
 			principal,
 			requestedReach: scope?.reach ?? { kind: "all" },
 			projects: scope?.projects ? [...scope.projects] : null,
+			now: new Date().toISOString(),
 		},
 		read: body,
 	});

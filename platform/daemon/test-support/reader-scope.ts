@@ -47,6 +47,7 @@ export function readerScope(scope: ReadScope, principal: IsolationPrincipal): Re
 				principal,
 				requestedReach: scope.reach,
 				projects: scope.projects === null ? null : [...scope.projects],
+				now: new Date().toISOString(),
 			},
 		},
 	};
@@ -60,6 +61,7 @@ export function localReaderScope(scope: ReadScope): ReadScope {
 				principal: { kind: "local" },
 				requestedReach: scope.reach,
 				projects: scope.projects === null ? null : [...scope.projects],
+				now: new Date().toISOString(),
 				...(scope.compartments === "all" ? {} : { restrictions: { compartments: [...scope.compartments] } }),
 			},
 		},
@@ -78,6 +80,7 @@ export function legacyReader(reach: ReaderInput["requestedReach"], token = "read
 		},
 		requestedReach: reach,
 		projects: null,
+		now: new Date().toISOString(),
 	};
 }
 

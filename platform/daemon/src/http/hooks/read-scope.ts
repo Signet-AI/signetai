@@ -57,6 +57,7 @@ export async function resolvePrincipalReadScope(c: Context, reach: AgentReach): 
 						principal: isolationPrincipal(principal),
 						requestedReach: reach,
 						projects: projects && [...projects],
+						now: new Date().toISOString(),
 					},
 				}
 			: undefined;

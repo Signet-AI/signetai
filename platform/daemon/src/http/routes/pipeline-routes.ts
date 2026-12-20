@@ -316,6 +316,7 @@ async function resolveScopedDreamRead(
 						principal: isolationPrincipal(principal),
 						requestedReach: reach,
 						projects: projects === null ? null : [...projects],
+						now: new Date().toISOString(),
 					},
 				},
 			},

@@ -267,7 +267,7 @@ pub fn scope_resolve_write(
             "At most {MAX_WRITE_DESTINATIONS} write destinations"
         )));
     }
-    let authority = require_principal_in_tx(tx, &request.principal, None)?;
+    let authority = require_principal_in_tx(tx, &request.principal, Some(&request.now))?;
     require_agent_in_tx(tx, &authority, &request.agent_id)?;
     let base = CompartmentWriteScope {
         agent_id: &request.agent_id,

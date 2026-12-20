@@ -9,7 +9,12 @@ describe("read scope constructors", () => {
 			compartments: "all",
 			projects: null,
 			source: {
-				reader: { principal: { kind: "local" }, requestedReach: { kind: "own", agentId: "a" }, projects: null },
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "own", agentId: "a" },
+					projects: null,
+					now: expect.any(String),
+				},
 			},
 		});
 		expect(localAllReadScope({ kind: "group", agentId: "a", group: "g" }).reach).toEqual({

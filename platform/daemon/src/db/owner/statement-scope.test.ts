@@ -31,7 +31,7 @@ function fixture() {
 }
 
 function own(agentId: string): ReaderInput {
-	return { principal: { kind: "local" }, requestedReach: { kind: "own", agentId }, projects: null };
+	return { principal: { kind: "local" }, requestedReach: { kind: "own", agentId }, projects: null, now };
 }
 
 function read(db: ReturnType<typeof fixture>, reader: ReaderInput, resolve?: ScopePredicateSource): readonly unknown[] {
@@ -79,6 +79,7 @@ describe("statement scope slots", () => {
 					},
 					requestedReach: { kind: "own", agentId: "agent-a" },
 					projects: null,
+					now,
 				}),
 			).toThrow();
 			expect(() =>
@@ -93,6 +94,7 @@ describe("statement scope slots", () => {
 					},
 					requestedReach: { kind: "own", agentId: "agent-b" },
 					projects: null,
+					now,
 				}),
 			).toThrow("agent_binding_conflict");
 		} finally {

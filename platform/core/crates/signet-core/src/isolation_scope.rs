@@ -395,7 +395,7 @@ pub fn resolve_scope_in_tx(
 }
 
 pub fn resolve_reader_in_tx(tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<ReadScope> {
-    let authority = require_principal_in_tx(tx, &reader.principal, None)?;
+    let authority = require_principal_in_tx(tx, &reader.principal, Some(&reader.now))?;
     resolve_scope_in_tx(tx, &authority, reader)
 }
 

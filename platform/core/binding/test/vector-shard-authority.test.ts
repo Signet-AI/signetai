@@ -232,6 +232,7 @@ function userReader(scope: ReadScope): ReaderInput {
 		},
 		requestedReach: scope.reach,
 		projects: scope.projects === null ? null : [...scope.projects],
+		now: new Date().toISOString(),
 	};
 }
 function legacyReader(scope: ReadScope): ReaderInput {
@@ -246,6 +247,7 @@ function legacyReader(scope: ReadScope): ReaderInput {
 		},
 		requestedReach: scope.reach,
 		projects: scope.projects === null ? null : [...scope.projects],
+		now: new Date().toISOString(),
 	};
 }
 function nativeVectorSearch(

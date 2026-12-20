@@ -230,7 +230,7 @@ function user(
 }
 
 function own(principal: IsolationPrincipal, agentId = "agent-a", extra: Partial<ReaderInput> = {}): ReaderInput {
-	return { principal, requestedReach: { kind: "own", agentId }, projects: null, ...extra };
+	return { principal, requestedReach: { kind: "own", agentId }, projects: null, now, ...extra };
 }
 
 function code(fn: () => unknown): string {

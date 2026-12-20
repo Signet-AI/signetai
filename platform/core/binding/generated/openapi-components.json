@@ -10434,6 +10434,9 @@
     "ReaderInput": {
       "additionalProperties": false,
       "properties": {
+        "now": {
+          "type": "string"
+        },
         "principal": {
           "$ref": "#/components/schemas/IsolationPrincipal"
         },
@@ -10468,7 +10471,8 @@
       },
       "required": [
         "principal",
-        "requestedReach"
+        "requestedReach",
+        "now"
       ],
       "title": "ReaderInput",
       "type": "object"
@@ -10996,6 +11000,9 @@
           },
           "type": "array"
         },
+        "now": {
+          "type": "string"
+        },
         "principal": {
           "$ref": "#/components/schemas/IsolationPrincipal"
         }
@@ -11003,7 +11010,8 @@
       "required": [
         "principal",
         "agentId",
-        "destinations"
+        "destinations",
+        "now"
       ],
       "title": "ScopeResolveWriteRequest",
       "type": "object"

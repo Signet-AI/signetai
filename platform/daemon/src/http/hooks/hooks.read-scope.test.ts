@@ -366,7 +366,14 @@ describe("hook injection read scope", () => {
 			reach: { kind: "all" },
 			compartments: [hr],
 			projects: null,
-			source: { reader: { principal: isolationPrincipal(alice), requestedReach: { kind: "all" }, projects: null } },
+			source: {
+				reader: {
+					principal: isolationPrincipal(alice),
+					requestedReach: { kind: "all" },
+					projects: null,
+					now: expect.any(String),
+				},
+			},
 		});
 		expect(await read(organizationApp(user("usr_alice"), organization), "usr_alice-personal")).toMatchObject({
 			organizationMode: true,
@@ -387,6 +394,7 @@ describe("hook injection read scope", () => {
 					principal: { kind: "local" },
 					requestedReach: { kind: "shared", agentId: "default" },
 					projects: null,
+					now: expect.any(String),
 				},
 			},
 		});

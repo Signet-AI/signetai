@@ -142,7 +142,12 @@ function imported(handle: CoreHandle, payload: Import) {
 }
 
 function read(handle: CoreHandle, principal: IsolationPrincipal, body: ReadBody): ClassificationReadResponse {
-	const reader: ReaderInput = { principal, requestedReach: { kind: "all" }, projects: null };
+	const reader: ReaderInput = {
+		principal,
+		requestedReach: { kind: "all" },
+		projects: null,
+		now: new Date().toISOString(),
+	};
 	return isolationCall(handle, "classification.read", { reader, read: body });
 }
 

@@ -72,7 +72,9 @@ export function localAllReadScope(reach: AgentReach): ReadScope {
 		reach,
 		compartments: "all",
 		projects: null,
-		source: { reader: { principal: { kind: "local" }, requestedReach: reach, projects: null } },
+		source: {
+			reader: { principal: { kind: "local" }, requestedReach: reach, projects: null, now: new Date().toISOString() },
+		},
 	};
 }
 

@@ -31,7 +31,7 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub fn resolve(tx: &mut Tx<'_>, input: &ReaderInput) -> Result<Self> {
-        let authority = require_principal_in_tx(tx, &input.principal, None)?;
+        let authority = require_principal_in_tx(tx, &input.principal, Some(&input.now))?;
         let scope = resolve_scope_in_tx(tx, &authority, input)?;
         Ok(Self { scope, authority })
     }

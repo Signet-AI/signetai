@@ -255,18 +255,18 @@ pub fn authorize_in_tx(
         IsolationRequest::ClassificationMutate(request) => {
             let (principal, request_id, now) = mutation_principal(request);
             let mut store = Store::new(tx, request_id, now)?;
-            check_mutation(&mut store, &Caller::new(authority, principal), request)
+            check_mutation(&mut store, &Caller::new(authority, principal, now), request)
         }
         IsolationRequest::ClassificationImport(request) => {
             let (principal, request_id, now) = import_principal(request);
             let mut store = Store::new(tx, request_id, now)?;
-            check_import(&mut store, &Caller::new(authority, principal), request)
+            check_import(&mut store, &Caller::new(authority, principal, now), request)
         }
         IsolationRequest::ClassificationReconcileSupersede(request) => {
             let mut store = Store::new(tx, &request.request_id, &request.now)?;
             check_reconcile(
                 &mut store,
-                &Caller::new(authority, &request.principal),
+                &Caller::new(authority, &request.principal, &request.now),
                 request,
             )
         }
@@ -278,8 +278,9 @@ pub fn classification_read(
     tx: &mut Tx<'_>,
     request: &ClassificationReadRequest,
 ) -> Result<ClassificationReadResponse> {
-    let authority = require_principal_in_tx(tx, &request.reader.principal, None)?;
-    let caller = Caller::new(&authority, &request.reader.principal);
+    let authority =
+        require_principal_in_tx(tx, &request.reader.principal, Some(&request.reader.now))?;
+    let caller = Caller::new(&authority, &request.reader.principal, &request.reader.now);
     let mut store = Store::reader(tx);
     Ok(match &request.read {
         ClassificationRead::Readable => {
@@ -384,7 +385,7 @@ pub fn classification_mutate(
     use ClassificationMutateRequest as M;
     let (principal, request_id, now) = mutation_principal(request);
     let authority = require_principal_in_tx(tx, principal, Some(now))?;
-    let caller = Caller::new(&authority, principal);
+    let caller = Caller::new(&authority, principal, now);
     let mut store = Store::new(tx, request_id, now)?;
     check_mutation(&mut store, &caller, request)?;
     let actor = &caller.actor;
@@ -525,7 +526,7 @@ pub fn classification_import(
     use ClassificationImportRequest as I;
     let (principal, request_id, now) = import_principal(request);
     let authority = require_principal_in_tx(tx, principal, Some(now))?;
-    let caller = Caller::new(&authority, principal);
+    let caller = Caller::new(&authority, principal, now);
     let mut store = Store::new(tx, request_id, now)?;
     check_import(&mut store, &caller, request)?;
     Ok(match request {
@@ -609,7 +610,7 @@ pub fn classification_reconcile_supersede(
     request: &ClassificationReconcileSupersedeRequest,
 ) -> Result<ClassificationReconcileSupersedeResponse> {
     let authority = require_principal_in_tx(tx, &request.principal, Some(&request.now))?;
-    let caller = Caller::new(&authority, &request.principal);
+    let caller = Caller::new(&authority, &request.principal, &request.now);
     let mut store = Store::new(tx, &request.request_id, &request.now)?;
     check_reconcile(&mut store, &caller, request)?;
     let before = superseder(&mut store, &request.memory_id)?;

@@ -57,6 +57,7 @@ function callerReader(c: Context): ReaderInput | undefined {
 		principal: isolationPrincipal(principal),
 		requestedReach: principal.boundAgentId ? { kind: "own", agentId: principal.boundAgentId } : { kind: "all" },
 		projects: principal.allowedProjects === null ? null : [...principal.allowedProjects],
+		now: new Date().toISOString(),
 	};
 }
 

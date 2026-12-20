@@ -97,6 +97,7 @@ export function registerClassificationRoutes(parent: Hono, options: Classificati
 		principal: a.principal,
 		requestedReach: a.boundAgentId ? { kind: "own" as const, agentId: a.boundAgentId } : { kind: "all" as const },
 		projects: a.projects === null ? null : [...a.projects],
+		now: new Date().toISOString(),
 	});
 	const read = (a: ReturnType<typeof caller>, body: ClassificationRead) =>
 		call({ op: "classification.read", payload: { reader: reader(a), read: body } });

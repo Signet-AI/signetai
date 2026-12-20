@@ -264,18 +264,18 @@ function pairs(claimed: boolean): readonly Pair[] {
 	const reach = { kind: "own", agentId: "agent-a" } as const;
 	const localPair: Pair = {
 		name: "local",
-		reader: { principal: local, requestedReach: reach, projects: null },
+		reader: { principal: local, requestedReach: reach, projects: null, now },
 	};
 	if (!claimed) return [localPair];
 	return [
 		localPair,
 		{
 			name: "member",
-			reader: { principal: member, requestedReach: reach, projects: null },
+			reader: { principal: member, requestedReach: reach, projects: null, now },
 		},
 		{
 			name: "member in p1",
-			reader: { principal: member, requestedReach: reach, projects: ["p1"] },
+			reader: { principal: member, requestedReach: reach, projects: ["p1"], now },
 		},
 	];
 }

@@ -161,7 +161,7 @@ const cases: readonly ProbeCase[] = [
 		omitted:
 			"void vectorSearchThroughDbOwner(recallOwner, { queryEmbedding: [1], filters: {}, currentOnly: true, limit: 1, maxScanRows: 1 });",
 		provided:
-			'void vectorSearchThroughDbOwner(recallOwner, { reader: { principal: { kind: "local" }, requestedReach: scope.reach, projects: null }, queryEmbedding: [1], filters: {}, currentOnly: true, limit: 1, maxScanRows: 1 });',
+			'void vectorSearchThroughDbOwner(recallOwner, { reader: { principal: { kind: "local" }, requestedReach: scope.reach, projects: null, now: "2026-01-01T00:00:00.000Z" }, queryEmbedding: [1], filters: {}, currentOnly: true, limit: 1, maxScanRows: 1 });',
 	},
 	{
 		name: "applyRecallDedupeAsync",

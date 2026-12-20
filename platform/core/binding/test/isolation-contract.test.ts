@@ -7,7 +7,7 @@ import { open, type CoreHandle, type IsolationPrincipal, type ReaderInput } from
 
 const now = "2026-12-19T12:00:00.000Z";
 const principal: IsolationPrincipal = { kind: "local" };
-const reader: ReaderInput = { principal, requestedReach: { kind: "own", agentId: "agent-a" }, projects: null };
+const reader: ReaderInput = { principal, requestedReach: { kind: "own", agentId: "agent-a" }, projects: null, now };
 const budget = { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 1000, deadlineMs: 1000 };
 const root = mkdtempSync(join(tmpdir(), "isolation-contract-"));
 const handles: CoreHandle[] = [];
@@ -57,7 +57,7 @@ describe("isolation contract", () => {
 
 	test("a local principal carries no fields", () => {
 		const handle = host();
-		const write = { agentId: "agent-a", destinations: [] };
+		const write = { agentId: "agent-a", destinations: [], now };
 		for (const forged of [
 			{ kind: "local", local: true },
 			{ kind: "local", userId: "u1" },

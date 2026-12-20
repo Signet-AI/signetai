@@ -30,11 +30,13 @@ export const fixtureOutsiderReader: ReaderInput = {
 	},
 	requestedReach: { kind: "own", agentId: "default" },
 	projects: null,
+	now: new Date().toISOString(),
 };
 export const fixtureLocalReader: ReaderInput = {
 	principal: { kind: "local" },
 	requestedReach: { kind: "own", agentId: "default" },
 	projects: null,
+	now: new Date().toISOString(),
 };
 export function fixtureVectorSearch(
 	db: Connection,

@@ -36,7 +36,12 @@ test("organization responses are projected natively for the resolved reader", as
 	const app = new Hono();
 	app.use("*", async (c, next) => {
 		c.set("organization", await readOrganization());
-		c.set("readResponseReader", { principal: { kind: "local" }, requestedReach: { kind: "all" }, projects: null });
+		c.set("readResponseReader", {
+			principal: { kind: "local" },
+			requestedReach: { kind: "all" },
+			projects: null,
+			now: new Date().toISOString(),
+		});
 		await next();
 	});
 	registerPublicReadResponse(app, "/org");
@@ -79,7 +84,12 @@ test("organization projection keeps the route's field order", async () => {
 	const app = new Hono();
 	app.use("*", async (c, next) => {
 		c.set("organization", await readOrganization());
-		c.set("readResponseReader", { principal: { kind: "local" }, requestedReach: { kind: "all" }, projects: null });
+		c.set("readResponseReader", {
+			principal: { kind: "local" },
+			requestedReach: { kind: "all" },
+			projects: null,
+			now: new Date().toISOString(),
+		});
 		await next();
 	});
 	registerPublicReadResponse(app, "/ordered");

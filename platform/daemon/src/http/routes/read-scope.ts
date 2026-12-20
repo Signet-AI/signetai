@@ -92,6 +92,7 @@ export async function resolveRouteReadScope(
 							principal: isolationPrincipal(principal),
 							requestedReach: reach,
 							projects: projects === null ? null : [...projects],
+							now: new Date().toISOString(),
 						},
 					},
 				}

@@ -59,7 +59,12 @@ export async function admitWriteDestination(
 				kind: "classification",
 				command: {
 					op: "scope.resolveWrite",
-					payload: { principal: isolationPrincipal(principal), agentId, destinations },
+					payload: {
+						principal: isolationPrincipal(principal),
+						agentId,
+						destinations,
+						now: new Date().toISOString(),
+					},
 				},
 			},
 			{
