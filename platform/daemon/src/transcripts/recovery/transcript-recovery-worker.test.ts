@@ -326,6 +326,33 @@ describe("transcript recovery worker", () => {
 		expect(second.skippedUnchanged).toBe(1);
 	});
 
+	it("refuses a transcript inside any current workspace root before queueing", async () => {
+		const currentRoot = realpathSync(mkdtempSync(join(tmpdir(), "signet-transcript-recovery-current-")));
+		try {
+			const actualPath = join(currentRoot, "elsewhere", "session.jsonl");
+			const symlinkPath = join(claudeRoot, "-repo", "session.jsonl");
+			writeSettled(
+				actualPath,
+				JSON.stringify({ sessionId: "inside-current", message: { role: "user", content: "workspace file" } }),
+			);
+			mkdirSync(dirname(symlinkPath), { recursive: true });
+			symlinkSync(actualPath, symlinkPath);
+
+			const result = await runTranscriptRecoveryScan(getDbAccessor(), dir, "agent-a", {
+				roots: { claudeCode: claudeRoot, codex: codexRoot },
+				nowMs: Date.now(),
+				workspaceRoots: () => [dir, currentRoot],
+			});
+
+			expect(result.enqueued).toBe(0);
+			expect(
+				getDbAccessor().withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM transcript_capture_jobs").get()),
+			).toEqual({ count: 0 });
+		} finally {
+			rmSync(currentRoot, { recursive: true, force: true });
+		}
+	});
+
 	it("deduplicates multiple recovery aliases for one canonical source", async () => {
 		const actualPath = join(nativeDir, "external", "aliased-session.jsonl");
 		const firstAlias = join(claudeRoot, "-repo", "first.jsonl");

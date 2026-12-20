@@ -150,15 +150,18 @@ import {
 	commitCompactionSummary,
 	readTranscriptCaptureJobScopeAsync,
 } from "../../transcripts/store/session-transcripts";
-import { recordSkillInvocation } from "../../transcripts/capture/skill-invocations";
-import { recordSkillsFromTranscript } from "../../transcripts/capture/skill-transcript-scan";
+import { ensureAgentRegistered } from "../../agents/identity/agent-id";
+import { reportSkillInvocation } from "../../transcripts/capture/skill-invocations";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { validateTemporalTimeOptions } from "../../recall/temporal/recall";
 import { getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
+import { scheduleTranscriptSkillScan } from "../../transcripts/capture/skill-transcript-scan";
+import { normalizeSessionBoundaryReason } from "../../sessions/end-state";
 import { isRetryableWritePressure, transcriptCapturePressureReason } from "../../db/maintenance/write-pressure";
 import { autoConnectGraphiq } from "./graphiq-routes.js";
 import {
 	AGENTS_DIR,
+	bindAbort,
 	authConfig,
 	authCrossAgentMessageLimiter,
 	authRecallLlmLimiter,
@@ -1026,26 +1029,7 @@ function registerSessionEnd(app: Hono): void {
 			if (endScope.error) return c.json({ error: endScope.error }, 403);
 			const agentId = endScope.agentId;
 			body.agentId = agentId;
-			let resolvedUpload: HookUploadEndState | undefined;
-			if (body.transcriptUpload !== undefined) {
-				const ref: unknown = body.transcriptUpload;
-				if (
-					typeof ref !== "object" ||
-					ref === null ||
-					!("uploadId" in ref) ||
-					typeof ref.uploadId !== "string" ||
-					body.transcript !== undefined ||
-					body.transcriptPath !== undefined
-				)
-					return c.json({ error: "Provide transcriptUpload instead of transcript or transcriptPath" }, 400);
-				resolvedUpload = await getHookUploadForSessionEnd(c.get("principal"), ref.uploadId);
-				if (
-					resolvedUpload.agent_id !== agentId ||
-					resolvedUpload.harness !== body.harness ||
-					resolvedUpload.session_key !== sessionKey
-				)
-					throw new HookUploadMissing();
-			}
+			const resolvedUpload = await resolveHookTranscriptUpload(c, body, agentId, sessionKey);
 			const project = await validateSessionControl(c, sessionKey, agentId, {
 				context: "sessionKey",
 				project: parseOptionalString(body.cwd),
@@ -1078,6 +1062,16 @@ function registerSessionEnd(app: Hono): void {
 			try {
 				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
 				if (upload?.boundary === "turn") return c.json(result);
+				const boundary = normalizeSessionBoundaryReason(body.reason);
+				if (transcriptPath && !upload && (!result.queued || boundary === null || boundary === "clear"))
+					scheduleTranscriptSkillScan({
+						transcriptPath,
+						harness: body.harness,
+						agentId,
+						agentsDir: workspaceRoots(),
+						expectedSessionId: sessionKey,
+						signal: bindAbort.signal,
+					});
 				const wakeSince = requestStartedAt - SESSION_END_WAKE_GRACE_MS;
 				const woken = (): boolean =>
 					sessionKey !== undefined &&
@@ -1090,19 +1084,6 @@ function registerSessionEnd(app: Hono): void {
 						markSessionEnded(sessionKey, runtimePath, agentId);
 						removeAgentPresence(sessionKey, agentId);
 					}
-				}
-				if (transcriptPath) {
-					setImmediate(
-						() =>
-							void recordSkillsFromTranscript({
-								transcriptPath,
-								harness: body.harness,
-								agentId,
-								agentsDir: workspaceRoots(),
-								origin: "scan",
-								expectedSessionId: sessionKey,
-							}),
-					);
 				}
 				return c.json(result);
 			} catch (e) {
@@ -1125,7 +1106,7 @@ function registerSessionEnd(app: Hono): void {
 				});
 			}
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
-			if (e instanceof RangeError) return c.json({ error: e.message }, 400);
+			if (e instanceof RangeError || e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
 			logger.error("hooks", "Session end hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1188,7 +1169,10 @@ function registerSkillInvocation(app: Hono): void {
 				return c.json({ error: "latencyMs must be a non-negative integer" }, 400);
 			}
 
-			recordSkillInvocation({
+			if (parseOptionalString(body.origin) === "scan")
+				return c.json({ error: "origin scan is reserved for transcript scans" }, 400);
+
+			const outcome = await reportSkillInvocation({
 				skillName,
 				agentId: scopedAgent.agentId,
 				source: "agent",
@@ -1203,12 +1187,37 @@ function registerSkillInvocation(app: Hono): void {
 				args: parseOptionalString(body.args),
 				createdAt: createdAt.value,
 			});
+			if (outcome === "agent-unavailable")
+				return c.json({ error: "Agent is missing or archived", code: "AGENT_UNAVAILABLE" }, 409);
 			return c.json({ recorded: true });
 		} catch (e) {
 			logger.error("hooks", "Skill invocation hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
 	});
+}
+class HookUploadBadRequest extends Error {}
+
+async function resolveHookTranscriptUpload(
+	c: Context,
+	body: { readonly harness: string; readonly transcriptUpload?: unknown },
+	agentId: string,
+	sessionKey: string | undefined,
+): Promise<HookUploadEndState | undefined> {
+	const ref = body.transcriptUpload;
+	if (ref === undefined) return undefined;
+	if (
+		typeof ref !== "object" ||
+		ref === null ||
+		!("uploadId" in ref) ||
+		typeof ref.uploadId !== "string" ||
+		["transcript", "transcriptPath", "transcript_path"].some((key) => Reflect.get(body, key) !== undefined)
+	)
+		throw new HookUploadBadRequest("Provide transcriptUpload instead of transcript or transcriptPath");
+	const upload = await getHookUploadForSessionEnd(c.get("principal"), ref.uploadId);
+	if (upload.agent_id !== agentId || upload.harness !== body.harness || upload.session_key !== sessionKey)
+		throw new HookUploadMissing();
+	return upload;
 }
 function registerCheckpointExtract(app: Hono): void {
 	app.post("/api/hooks/session-checkpoint-extract", async (c) => {
@@ -1237,6 +1246,7 @@ function registerCheckpointExtract(app: Hono): void {
 			});
 			if (!checkpointBinding.ok) return c.json({ error: checkpointBinding.error }, 403);
 			body.project = checkpointBinding.project;
+			const upload = await resolveHookTranscriptUpload(c, body, agentId, body.sessionKey);
 
 			const duplicate = claimAutomaticSessionOrSkip(
 				body.sessionKey,
@@ -1258,9 +1268,11 @@ function registerCheckpointExtract(app: Hono): void {
 
 			renewSession(body.sessionKey, agentId);
 
-			const result = await handleCheckpointExtract({ ...body, author: c.get("author") }, workspaceRoots());
+			const result = await handleCheckpointExtract({ ...body, author: c.get("author") }, workspaceRoots(), upload);
 			return c.json(result);
 		} catch (e) {
+			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
+			if (e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
 			logger.error("hooks", "Checkpoint extract hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -1511,7 +1523,9 @@ function registerPreCompaction(app: Hono): void {
 				project: parseOptionalString(rawBody.project),
 			});
 			if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
+			body.project = sessionError.project;
 			body.agentId = agentId;
+			const upload = await resolveHookTranscriptUpload(c, body, agentId, body.sessionKey);
 			const duplicate = claimAutomaticSessionOrSkip(
 				body.sessionKey,
 				runtimePath,
@@ -1530,25 +1544,29 @@ function registerPreCompaction(app: Hono): void {
 				return c.json({ instructions: "", bypassed: true });
 			}
 
+			const transcript = typeof rawBody.transcript === "string" ? rawBody.transcript : "";
+			if (authConfig.mode === "local" && !upload && (transcriptPath || transcript))
+				await ensureAgentRegistered(agentId);
 			const result = await handlePreCompaction(
 				{ ...body, author: c.get("author") },
 				await resolveHookReadScope(c, agentId, { useDefaultReadAgent: true }),
+				workspaceRoots(),
+				upload,
 			);
-			if (transcriptPath) {
-				setImmediate(
-					() =>
-						void recordSkillsFromTranscript({
-							transcriptPath,
-							harness: body.harness,
-							agentId,
-							agentsDir: workspaceRoots(),
-							origin: "scan",
-							expectedSessionId: body.sessionKey,
-						}),
-				);
-			}
+			if (!upload && (transcriptPath || (transcript && body.sessionKey)))
+				scheduleTranscriptSkillScan({
+					...(transcriptPath
+						? { transcriptPath, agentsDir: workspaceRoots() }
+						: { raw: transcript, size: Buffer.byteLength(transcript), source: "inline:pre-compaction" }),
+					harness: body.harness,
+					agentId,
+					expectedSessionId: body.sessionKey,
+					signal: bindAbort.signal,
+				});
 			return c.json(result);
 		} catch (e) {
+			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
+			if (e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
 			logger.error("hooks", "Pre-compaction hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}

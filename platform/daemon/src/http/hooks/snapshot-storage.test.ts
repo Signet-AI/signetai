@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { readHookUploadTranscript } from "../../transcripts/capture/hook-uploads";
 import {
+	detachHookUploadSessionBatchInTx,
 	purgeHookUploadSessionBatchInTx,
 	transitionTranscriptCaptureInTx,
 	enqueueTranscriptCaptureInTx,
@@ -91,13 +92,16 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 		const captureId = jobId;
 		await accessor.withWriteTxAsync((db) => {
 			const generation = db
-				.prepare("SELECT source_sha256,source_size_bytes,source_mtime_ms FROM transcript_capture_jobs WHERE id = ?")
+				.prepare(
+					"SELECT source_sha256,source_size_bytes,source_mtime_ms,lifecycle_token FROM transcript_capture_jobs WHERE id = ?",
+				)
 				.get(captureId);
 			if (
 				!generation ||
 				typeof generation.source_sha256 !== "string" ||
 				typeof generation.source_size_bytes !== "number" ||
-				typeof generation.source_mtime_ms !== "number"
+				typeof generation.source_mtime_ms !== "number" ||
+				typeof generation.lifecycle_token !== "string"
 			)
 				throw new Error("Missing capture generation");
 			db.prepare("UPDATE transcript_capture_jobs SET status = 'processing' WHERE id = ?").run(captureId);
@@ -105,6 +109,7 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 				action: "fail",
 				job: {
 					id: captureId,
+					lifecycleToken: generation.lifecycle_token,
 					agentId: "agent-a",
 					sourceSha256: generation.source_sha256,
 					sourceSizeBytes: generation.source_size_bytes,
@@ -150,7 +155,9 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 		});
 		await accessor.withWriteTxAsync((db) => {
 			for (let batch = 0; batch < 16; batch++) {
-				if (purgeHookUploadSessionBatchInTx(db, "agent-a", "pending-session") === 0) return;
+				const detached = detachHookUploadSessionBatchInTx(db, "agent-a", "pending-session");
+				const purged = purgeHookUploadSessionBatchInTx(db, "agent-a", "pending-session");
+				if (!detached.pending && !purged.pending) return;
 			}
 			throw new Error("Explicit hook purge did not settle");
 		});

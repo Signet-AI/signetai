@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199] as const;
+const addedVersions = [197, 198, 199, 200] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -40,6 +40,16 @@ export function referenceCatalog(actual: Catalog): Catalog {
 					Object.entries(actual.data)
 						.filter(([name]) => !owned.has(name))
 						.map(([name, table]) => {
+							if (name === "transcript_capture_jobs") {
+								const index = table.columns.indexOf("lifecycle_token");
+								return [
+									name,
+									{
+										columns: table.columns.filter((_, position) => position !== index),
+										rows: table.rows.map((row) => row.filter((_, position) => position !== index)),
+									},
+								];
+							}
 							if (name !== "schema_migrations" && name !== "schema_migrations_audit") return [name, table];
 							const version = table.columns.indexOf("version");
 							return [
@@ -50,7 +60,13 @@ export function referenceCatalog(actual: Catalog): Catalog {
 				);
 	return {
 		...actual,
-		schema: actual.schema.filter((object) => !owned.has(object.name) && !owned.has(object.tbl_name)),
+		schema: actual.schema
+			.filter((object) => !owned.has(object.name) && !owned.has(object.tbl_name))
+			.map((object) =>
+				object.name === "transcript_capture_jobs" && object.type === "table"
+					? { ...object, sql: object.sql?.replace(", lifecycle_token TEXT NOT NULL DEFAULT ''", "") ?? null }
+					: object,
+			),
 		...(data === undefined ? {} : { data }),
 	};
 }

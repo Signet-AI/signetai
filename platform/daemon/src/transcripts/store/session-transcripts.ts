@@ -1,6 +1,6 @@
 import { compartmentForWrite } from "@signet/core-binding";
 import { readScopeSql } from "../../recall/scope/read-scope";
-import { purgeHookUploadSessionBatchInTx } from "../capture/owner";
+import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } from "../capture/owner";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -28,13 +28,10 @@ import {
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import { cancellableOwner, ownerReadAll, ownerReadOne } from "../../db/owner/sql";
-import {
-	linkDerivedMemorySourcesInTx,
-	markDerivedMemoriesStaleForSourceInTx,
-} from "../../memory/derived-memory-provenance";
+import { markDerivedMemoriesStaleForSourceInTx } from "../../memory/derived-memory-provenance";
 import { logger } from "../../runtime/logging/logger";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
-import { normalizeSessionKey } from "../../sessions/end-state";
+import { normalizeSessionKey, sessionKeyForms } from "../../sessions/end-state";
 import { redactTranscriptFileBatch, removeTranscriptDeletionTemp, type TranscriptFileCheckpoint } from "./files";
 import type {
 	TranscriptBypass,
@@ -124,17 +121,17 @@ export function filterTranscriptMessagesInDb<T extends EvidenceTurn>(
 	).all(input.agentId, normalizeSessionKey(key));
 	let offset = 0;
 	for (const generation of new Set(prefixes.map((prefix) => prefix.generation))) {
+		let longest = 0;
 		for (const prefix of prefixes.filter((prefix) => prefix.generation === generation)) {
 			const count = Math.min(turns.length - offset, prefix.record_count);
 			const receipt = prepareTypedStatement<{ record_hash: string }>(
 				db,
 				"SELECT record_hash FROM session_transcript_deleted_positions WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = ? AND position = ?",
 			).get(input.agentId, normalizeSessionKey(key), generation, prefix.origin, count);
-			if (receipt && transcriptPrefix(turns.slice(offset, offset + count)) === receipt.record_hash) {
-				offset += count;
-				break;
-			}
+			if (receipt && transcriptPrefix(turns.slice(offset, offset + count)) === receipt.record_hash)
+				longest = Math.max(longest, count);
 		}
+		offset += longest;
 	}
 	const watermark = Date.parse(row.watermark);
 	return turns.filter((turn, index) => (turn.timestamp === undefined ? index >= offset : turn.timestamp > watermark));
@@ -555,22 +552,60 @@ function deletionResult(
 	};
 }
 
+function transcriptDeletionRows(
+	db: ReadDb,
+	input: TranscriptDeleteInput,
+):
+	| readonly {
+			readonly harness: string | null;
+			readonly project: string | null;
+			readonly readable: number;
+	  }[]
+	| null {
+	const read = input.readScope
+		? readScopeSql("t", input.readScope, { visibility: null, memory: null, session: "session_key", source: null })
+		: { sql: "", args: [] };
+	const keys = sessionKeyForms(input.sessionKey);
+	const rows = prepareTypedStatement<{ harness: string | null; project: string | null; readable: number }>(
+		db,
+		`SELECT harness, project, CASE WHEN 1${read.sql} THEN 1 ELSE 0 END AS readable FROM session_transcripts t WHERE agent_id = ? AND session_key IN (?,?) ORDER BY session_key = ? DESC`,
+	).all(...read.args, input.agentId, ...keys, keys[0]);
+	const project = rows.find((row) => row.project !== null)?.project;
+	if (
+		rows.some(
+			(row) =>
+				row.readable !== 1 ||
+				(row.project !== null && row.project !== project) ||
+				(input.project !== undefined && row.project !== input.project),
+		)
+	)
+		return null;
+	return rows;
+}
+
+function purgeSessionTranscriptRowsInTx(db: WriteDb, input: TranscriptDeleteInput): number {
+	if (transcriptDeletionRows(db, input) === null) throw new Error("Transcript deletion scope changed");
+	return db
+		.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key IN (?,?)")
+		.run(input.agentId, ...sessionKeyForms(input.sessionKey)).changes;
+}
+
 export function deleteSessionTranscriptInTx(
 	db: WriteDb,
 	input: TranscriptDeleteInput,
 	basePath: string,
 	deadlineAt: number,
 ): TranscriptDeleteResult {
+	const keys = sessionKeyForms(input.sessionKey);
 	const memoryRead = input.readScope ? readScopeSql("m", input.readScope) : { sql: "", args: [] };
 	const evidenceRead = (alias: string) =>
 		input.readScope
 			? readScopeSql(alias, input.readScope, { visibility: null, memory: null, session: "session_key", source: null })
 			: { sql: "", args: [] };
 	const previous = transcriptDeletion(db, input.agentId, input.sessionKey);
-	const stored = prepareTypedStatement<{ harness: string | null; project: string | null; content: string }>(
-		db,
-		`SELECT harness, project, content FROM session_transcripts t WHERE agent_id = ? AND session_key = ?${evidenceRead("t").sql}`,
-	).get(input.agentId, input.sessionKey, ...evidenceRead("t").args);
+	const storedRows = transcriptDeletionRows(db, input);
+	if (storedRows === null) return { status: "not_found" };
+	const stored = storedRows[0];
 	const claim = prepareTypedStatement<{ harness: string | null }>(
 		db,
 		"SELECT harness FROM session_claims WHERE agent_id = ? AND session_key = ? AND state = 'active' AND expires_at > ?",
@@ -587,13 +622,13 @@ export function deleteSessionTranscriptInTx(
 	const scope = [input.agentId, input.sessionKey, generation];
 	if (previous?.receipt_generation !== generation) {
 		const counts = { transcripts: Number(Boolean(stored)) };
-		db.prepare("DELETE FROM session_extract_cursors WHERE agent_id = ? AND session_key = ?").run(
+		db.prepare("DELETE FROM session_extract_cursors WHERE agent_id = ? AND session_key IN (?,?)").run(
 			input.agentId,
-			input.sessionKey,
+			...keys,
 		);
 		db.prepare(
-			"UPDATE transcript_import_conversations SET state = 'removed' WHERE agent_id = ? AND canonical_key = ?",
-		).run(input.agentId, input.sessionKey);
+			"UPDATE transcript_import_conversations SET state = 'removed' WHERE agent_id = ? AND canonical_key IN (?,?)",
+		).run(input.agentId, ...keys);
 		db.prepare(
 			"INSERT INTO session_transcript_deletions (agent_id,session_key,generation,receipt_generation,watermark,harness,project,hard,counts,ended,phase) VALUES (?,?,?,?,?,?,?,?,?,?,'prefix') ON CONFLICT(agent_id,session_key) DO UPDATE SET receipt_generation = excluded.receipt_generation, watermark = excluded.watermark, blocked = 1, ended = excluded.ended, pending_start = 0, phase = 'prefix', counts = excluded.counts, hard = excluded.hard, harness = excluded.harness, project = excluded.project",
 		).run(
@@ -609,15 +644,28 @@ export function deleteSessionTranscriptInTx(
 			live ? 0 : 1,
 		);
 		db.prepare(
-			"INSERT INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,'row',?,?)",
-		).run(...scope, 0, transcriptPrefix([]));
-		db.prepare(
 			"UPDATE session_transcript_deletions SET lifecycle_intent_seq = ? WHERE agent_id = ? AND session_key = ?",
 		).run(Math.max(previous?.lifecycle_intent_seq ?? 0, Date.now() * 1024) + 1, input.agentId, input.sessionKey);
-		for (const sourceKey of [input.sessionKey, `session:${input.sessionKey}`])
+		for (const key of keys)
 			db.prepare(
 				"INSERT OR IGNORE INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES (?,?,?,'transcript',?)",
-			).run(...scope, sourceKey);
+			).run(...scope, key);
+	}
+	if (previous?.phase === "prefix" || previous?.receipt_generation !== generation) {
+		for (const path of new Set(
+			storedRows.map((stored) => canonicalTranscriptPath(basePath, stored.harness ?? "unknown")),
+		)) {
+			db.prepare(
+				"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
+			).run(...scope, path);
+			db.prepare(
+				"INSERT OR IGNORE INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,?,?)",
+			).run(...scope, path, 0, transcriptPrefix([]));
+		}
+		for (const key of keys)
+			db.prepare(
+				"INSERT OR IGNORE INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,?,?)",
+			).run(...scope, key === keys[0] ? "row" : key, 0, transcriptPrefix([]));
 	}
 	if (input.hard && previous?.hard === 0)
 		db.prepare(
@@ -640,17 +688,8 @@ export function deleteSessionTranscriptInTx(
 		]) {
 			const sources = prepareTypedStatement<{ id: string }>(
 				db,
-				`SELECT ${column} AS id FROM ${table} t WHERE t.agent_id = ? AND ${kind === "artifact" ? "COALESCE(NULLIF(t.session_key, ''),t.session_id)" : "t.session_key"} IN (?, ?) ${kind === "artifact" ? "AND t.source_kind IN ('transcript','summary','compaction','manifest')" : ""} AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = t.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = ? AND d.id = t.${column})${evidenceRead("t").sql} LIMIT ?`,
-			).all(
-				input.agentId,
-				input.sessionKey,
-				`session:${input.sessionKey}`,
-				input.sessionKey,
-				generation,
-				kind,
-				...evidenceRead("t").args,
-				budget,
-			);
+				`SELECT ${column} AS id FROM ${table} t WHERE t.agent_id = ? AND ${kind === "artifact" ? "COALESCE(NULLIF(t.session_key, ''),t.session_id)" : "t.session_key"} IN (?,?) ${kind === "artifact" ? "AND t.source_kind IN ('transcript','summary','compaction','manifest')" : ""} AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = t.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = ? AND d.id = t.${column})${evidenceRead("t").sql} LIMIT ?`,
+			).all(input.agentId, ...keys, input.sessionKey, generation, kind, ...evidenceRead("t").args, budget);
 			for (const source of sources) {
 				db.prepare(
 					"INSERT OR IGNORE INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES (?,?,?,?,?)",
@@ -683,7 +722,7 @@ export function deleteSessionTranscriptInTx(
 			WHERE d.agent_id = ? AND d.session_key = ? AND d.generation = ? AND d.outcome = 'deleted'${memoryRead.sql}
 			UNION ALL
 			SELECT m.id,m.pinned,m.source_id,m.source_type,m.type FROM memories m
-			WHERE m.agent_id = ? AND m.source_id IN (?, ?) AND (m.type = 'session_summary' OR m.source_type IN ('transcript','session','session_summary','checkpoint'))
+			WHERE m.agent_id = ? AND m.source_id IN (?,?) AND (m.type = 'session_summary' OR m.source_type IN ('transcript','session','session_summary','checkpoint'))
 			AND NOT EXISTS (SELECT 1 FROM session_transcript_deleted_sources d WHERE d.agent_id = m.agent_id AND d.session_key = ? AND d.generation = ? AND d.kind = 'memory' AND d.id = m.id)${memoryRead.sql}
 			UNION ALL
 			SELECT m.id,m.pinned,m.source_id,m.source_type,m.type FROM session_transcript_deleted_sources d JOIN memories m ON m.agent_id = d.agent_id AND m.id = d.id
@@ -693,8 +732,7 @@ export function deleteSessionTranscriptInTx(
 			...scope,
 			...memoryRead.args,
 			input.agentId,
-			input.sessionKey,
-			`session:${input.sessionKey}`,
+			...keys,
 			input.sessionKey,
 			generation,
 			...memoryRead.args,
@@ -802,12 +840,32 @@ export function deleteSessionTranscriptInTx(
 	}
 	if (Date.now() >= deadlineAt - 100) budget = 0;
 	if (phase === "cleanup" && budget > 0) {
-		for (const key of [input.sessionKey, `session:${input.sessionKey}`])
-			purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
-		const hookRows = purgeHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
-		if (hookRows > 0) {
-			add("hookUploadRows", hookRows);
-			budget = 0;
+		for (const key of keys) purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
+		const skills = prepareTypedStatement<{ skill_name: string }>(
+			db,
+			"DELETE FROM skill_invocations WHERE id IN (SELECT id FROM skill_invocations WHERE agent_id = ? AND session_id IN (?,?) AND source = 'agent' AND origin = 'scan' LIMIT ?) RETURNING skill_name",
+		).all(input.agentId, ...keys, budget);
+		const at = new Date().toISOString();
+		for (const skill of new Set(skills.map((item) => item.skill_name))) {
+			db.prepare(`UPDATE skill_meta SET
+    use_count = (SELECT COUNT(*) FROM skill_invocations WHERE agent_id = ?1 AND skill_name = ?2),
+    last_used_at = (SELECT created_at FROM skill_invocations WHERE agent_id = ?1 AND skill_name = ?2 ORDER BY julianday(created_at) DESC LIMIT 1),
+    updated_at = ?3
+    WHERE agent_id = ?1 AND entity_id IN (SELECT id FROM entities WHERE agent_id = ?1 AND lower(name) = ?2)`).run(
+				input.agentId,
+				skill,
+				at,
+			);
+		}
+		add("skillInvocations", skills.length);
+		budget -= skills.length;
+		const detached = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
+		const purged = purgeHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
+		if (detached.removed + purged.removed > 0) add("hookUploadRows", detached.removed + purged.removed);
+		if (detached.pending || purged.pending) budget = 0;
+		if (!detached.pending) {
+			const removed = purgeSessionTranscriptRowsInTx(db, input);
+			if (removed > 0) add("transcripts", removed);
 		}
 		const redacted = redactSessionTranscriptUploadBatchInTx(db, input.agentId, input.sessionKey);
 		if (redacted !== 0) {
@@ -818,8 +876,8 @@ export function deleteSessionTranscriptInTx(
 	if (phase === "cleanup" && budget > 0) {
 		const jobs = prepareTypedStatement<{ audit_path: string | null }>(
 			db,
-			"DELETE FROM transcript_capture_jobs WHERE id IN (SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IN (?, ?) LIMIT ?) RETURNING audit_path",
-		).all(input.agentId, input.sessionKey, `session:${input.sessionKey}`, budget);
+			"DELETE FROM transcript_capture_jobs WHERE id IN (SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IN (?,?) LIMIT ?) RETURNING audit_path",
+		).all(input.agentId, ...keys, budget);
 		for (const job of jobs)
 			if (job.audit_path)
 				db.prepare(
@@ -834,8 +892,8 @@ export function deleteSessionTranscriptInTx(
 			if (budget === 0) break;
 			const items = prepareTypedStatement<{ id: string }>(
 				db,
-				`SELECT ${column} AS id FROM ${table} t WHERE agent_id = ? AND ${table === "memory_artifacts" ? "COALESCE(NULLIF(session_key, ''),session_id)" : "session_key"} IN (?, ?) ${table === "memory_artifacts" ? "AND source_kind IN ('transcript','summary','compaction','manifest')" : ""}${evidenceRead("t").sql} LIMIT ?`,
-			).all(input.agentId, input.sessionKey, `session:${input.sessionKey}`, ...evidenceRead("t").args, budget);
+				`SELECT ${column} AS id FROM ${table} t WHERE agent_id = ? AND ${table === "memory_artifacts" ? "COALESCE(NULLIF(session_key, ''),session_id)" : "session_key"} IN (?,?) ${table === "memory_artifacts" ? "AND source_kind IN ('transcript','summary','compaction','manifest')" : ""}${evidenceRead("t").sql} LIMIT ?`,
+			).all(input.agentId, ...keys, ...evidenceRead("t").args, budget);
 			for (const item of items) {
 				if (table === "session_summaries") {
 					db.prepare("DELETE FROM session_summary_children WHERE parent_id = ? OR child_id = ?").run(item.id, item.id);
@@ -898,61 +956,72 @@ function fileCheckpoint(value: string | null): TranscriptFileCheckpoint | null {
 
 export async function deleteSessionTranscriptOwned(
 	db: WriteDb,
-	input: TranscriptDeleteInput,
+	request: TranscriptDeleteInput,
 	basePath: string,
 	transact: <T>(operation: () => T) => T | Promise<T>,
 	deadlineAt: number,
 ): Promise<TranscriptDeleteResult> {
+	const keys = sessionKeyForms(request.sessionKey);
+	const input = { ...request, sessionKey: keys[0] };
 	const admitted = await transact(() => deleteSessionTranscriptInTx(db, input, basePath, deadlineAt));
 	if (admitted.status !== "pending") return admitted;
 	const prefix = transcriptDeletion(db, input.agentId, input.sessionKey);
 	if (prefix?.phase === "prefix") {
-		const stored = prepareTypedStatement<{ content: string; harness: string | null }>(
+		const rows = prepareTypedStatement<{ session_key: string; content: string; harness: string | null }>(
 			db,
-			"SELECT content,harness FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-		).get(input.agentId, input.sessionKey);
-		const turns = evidenceTurns(stored?.harness ?? "unknown", stored?.content ?? "", stored?.content);
-		const receipt = prepareTypedStatement<{ record_count: number; record_hash: string }>(
-			db,
-			"SELECT record_count,record_hash FROM session_transcript_deleted_prefixes WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = 'row'",
-		).get(input.agentId, input.sessionKey, prefix.receipt_generation);
-		if (!receipt) throw new Error("Transcript prefix receipt disappeared");
-		let count = receipt.record_count;
-		let hash = receipt.record_hash;
-		while (count < turns.length) {
-			if (Date.now() >= deadlineAt - 350)
-				return { ...deletionResult(prefix), pendingReason: "Prefix receipt budget exhausted" };
-			await transact(() => {
-				for (const turn of turns.slice(count, count + 512)) {
-					hash = transcriptPrefix([turn], hash);
+			"SELECT session_key,content,harness FROM session_transcripts WHERE agent_id = ? AND session_key IN (?,?) ORDER BY session_key",
+		).all(input.agentId, ...keys);
+		for (const stored of rows) {
+			const origin = stored.session_key === keys[0] ? "row" : keys[1];
+			const turns = evidenceTurns(stored.harness ?? "unknown", stored.content, stored.content);
+			const receipt = prepareTypedStatement<{ record_count: number; record_hash: string }>(
+				db,
+				"SELECT record_count,record_hash FROM session_transcript_deleted_prefixes WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = ?",
+			).get(input.agentId, input.sessionKey, prefix.receipt_generation, origin);
+			if (!receipt) throw new Error("Transcript prefix receipt disappeared");
+			let count = receipt.record_count;
+			let hash = receipt.record_hash;
+			while (count < turns.length) {
+				if (Date.now() >= deadlineAt - 350)
+					return { ...deletionResult(prefix), pendingReason: "Prefix receipt budget exhausted" };
+				await transact(() => {
+					for (const turn of turns.slice(count, count + 512)) {
+						hash = transcriptPrefix([turn], hash);
+						db.prepare(
+							"INSERT INTO session_transcript_deleted_positions (agent_id,session_key,generation,origin,position,record_hash) VALUES (?,?,?,?,?,?)",
+						).run(input.agentId, input.sessionKey, prefix.receipt_generation, origin, ++count, hash);
+					}
 					db.prepare(
-						"INSERT INTO session_transcript_deleted_positions (agent_id,session_key,generation,origin,position,record_hash) VALUES (?,?,?,'row',?,?)",
-					).run(input.agentId, input.sessionKey, prefix.receipt_generation, ++count, hash);
-				}
-				db.prepare(
-					"UPDATE session_transcript_deleted_prefixes SET record_count = ?,record_hash = ? WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = 'row'",
-				).run(count, hash, input.agentId, input.sessionKey, prefix.receipt_generation);
-			});
-			await new Promise<void>((resolve) => setImmediate(resolve));
+						"UPDATE session_transcript_deleted_prefixes SET record_count = ?,record_hash = ? WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = ?",
+					).run(count, hash, input.agentId, input.sessionKey, prefix.receipt_generation, origin);
+				});
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
 		}
-		await transact(() => {
-			db.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ?").run(
-				input.agentId,
-				input.sessionKey,
-			);
+		const detached = await transact(() => {
+			const batch = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
+			const counts = deletionCounts(prefix.counts);
+			if (batch.removed > 0) counts.hookUploadRows = (counts.hookUploadRows ?? 0) + batch.removed;
+			if (!batch.pending) counts.transcripts = purgeSessionTranscriptRowsInTx(db, input);
 			db.prepare(
-				"UPDATE session_transcript_deletions SET phase = 'evidence' WHERE agent_id = ? AND session_key = ?",
-			).run(input.agentId, input.sessionKey);
-			deleteSessionTranscriptInTx(db, input, basePath, deadlineAt);
+				"UPDATE session_transcript_deletions SET phase = ?, counts = ? WHERE agent_id = ? AND session_key = ?",
+			).run(batch.pending ? "prefix" : "evidence", JSON.stringify(counts), input.agentId, input.sessionKey);
+			return !batch.pending;
 		});
+		if (!detached) {
+			const pending = transcriptDeletion(db, input.agentId, input.sessionKey);
+			if (!pending) throw new Error("Deletion state disappeared");
+			return deletionResult(pending);
+		}
+		await transact(() => deleteSessionTranscriptInTx(db, input, basePath, deadlineAt));
 	}
 	for (let batch = 0; batch < 4; batch++) {
 		const row = transcriptDeletion(db, input.agentId, input.sessionKey);
 		if (!row) throw new Error("Deletion state disappeared");
 		if (row.phase !== "files") return deletionResult(row);
-		const file = prepareTypedStatement<{ path: string; checkpoint: string | null }>(
+		const file = prepareTypedStatement<{ path: string; checkpoint: string | null; canonical: string | null }>(
 			db,
-			"SELECT path,checkpoint FROM session_transcript_delete_files WHERE agent_id = ? AND session_key = ? AND generation = ? AND done = 0 ORDER BY path LIMIT 1",
+			"SELECT f.path,f.checkpoint,p.origin AS canonical FROM session_transcript_delete_files f LEFT JOIN session_transcript_deleted_prefixes p ON p.agent_id = f.agent_id AND p.session_key = f.session_key AND p.generation = f.generation AND p.origin = f.path WHERE f.agent_id = ? AND f.session_key = ? AND f.generation = ? AND f.done = 0 ORDER BY f.path LIMIT 1",
 		).get(input.agentId, input.sessionKey, row.receipt_generation);
 		if (!file) {
 			await transact(() => {
@@ -965,6 +1034,8 @@ export async function deleteSessionTranscriptOwned(
 			return deletionResult(completed);
 		}
 		if (Date.now() >= deadlineAt - 350) return { ...deletionResult(row), pendingReason: "Owner job budget exhausted" };
+		const canonical =
+			file.canonical !== null || file.path === canonicalTranscriptPath(basePath, row.harness ?? "unknown");
 		try {
 			const result = await redactTranscriptFileBatch({
 				basePath,
@@ -998,34 +1069,33 @@ export async function deleteSessionTranscriptOwned(
 						await new Promise<void>((resolve) => setImmediate(resolve));
 					}
 				},
-				onPrefix:
-					file.path !== canonicalTranscriptPath(basePath, row.harness ?? "unknown")
-						? undefined
-						: async (positions, reset) => {
-								await transact(() => {
+				onPrefix: !canonical
+					? undefined
+					: async (positions, reset) => {
+							await transact(() => {
+								db.prepare(
+									"INSERT INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,0,?) ON CONFLICT(agent_id,session_key,generation,origin) DO NOTHING",
+								).run(input.agentId, input.sessionKey, row.receipt_generation, file.path, transcriptPrefix([]));
+								if (reset)
 									db.prepare(
-										"INSERT INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,0,?) ON CONFLICT(agent_id,session_key,generation,origin) DO NOTHING",
-									).run(input.agentId, input.sessionKey, row.receipt_generation, file.path, transcriptPrefix([]));
-									if (reset)
-										db.prepare(
-											"DELETE FROM session_transcript_deleted_positions WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = ?",
-										).run(input.agentId, input.sessionKey, row.receipt_generation, file.path);
-									for (const position of positions)
-										db.prepare(
-											"INSERT OR REPLACE INTO session_transcript_deleted_positions (agent_id,session_key,generation,origin,position,record_hash) VALUES (?,?,?,?,?,?)",
-										).run(
-											input.agentId,
-											input.sessionKey,
-											row.receipt_generation,
-											file.path,
-											position.position,
-											position.hash,
-										);
-								});
-							},
+										"DELETE FROM session_transcript_deleted_positions WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = ?",
+									).run(input.agentId, input.sessionKey, row.receipt_generation, file.path);
+								for (const position of positions)
+									db.prepare(
+										"INSERT OR REPLACE INTO session_transcript_deleted_positions (agent_id,session_key,generation,origin,position,record_hash) VALUES (?,?,?,?,?,?)",
+									).run(
+										input.agentId,
+										input.sessionKey,
+										row.receipt_generation,
+										file.path,
+										position.position,
+										position.hash,
+									);
+							});
+						},
 			});
 			await transact(() => {
-				if (file.path === canonicalTranscriptPath(basePath, row.harness ?? "unknown") && result.checkpoint?.ready)
+				if (canonical && result.checkpoint?.ready)
 					db.prepare(
 						"INSERT INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,?,?) ON CONFLICT(agent_id,session_key,generation,origin) DO UPDATE SET record_count = excluded.record_count, record_hash = excluded.record_hash",
 					).run(
@@ -1093,6 +1163,7 @@ export interface SessionTranscriptUpsertOptions {
 	readonly rawTranscript?: string;
 	readonly completedAt?: string;
 	readonly preserveExistingContent?: boolean;
+	readonly preserveLongerContent?: boolean;
 	readonly signal?: AbortSignal;
 }
 
@@ -1577,12 +1648,14 @@ export function writeSessionTranscriptRow(
 		if (owner != null && owner.project !== (project ?? "")) return "conflict";
 	}
 	const stored =
-		input.append || input.preserveExistingContent ? readExactTranscriptContent(db, sessionKey, agentId) : undefined;
+		input.append || input.preserveExistingContent || input.preserveLongerContent
+			? readExactTranscriptContent(db, sessionKey, agentId)
+			: undefined;
 	const replace = input.replace;
 	const existing = replace && stored ? stored.replace(replace.from, () => replace.to) : stored;
 	const retainedTranscript = input.append
 		? [existing?.trimEnd(), transcript.trim()].filter((part) => part && part.trim().length > 0).join("\n")
-		: mergeTranscriptContent(existing ?? "", transcript);
+		: mergeTranscriptContent(input.preserveExistingContent ? (existing ?? "") : "", transcript);
 	const now = capturedAt ?? new Date().toISOString();
 	const cols = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
 	const hasUpdated = cols.some((col) => col.name === "updated_at");
@@ -1594,6 +1667,7 @@ export function writeSessionTranscriptRow(
 		"SELECT speaker_user_id FROM session_transcripts WHERE agent_id=? AND session_key=?",
 	).get(agentId, sessionKey);
 	if (input.author && previous?.speaker_user_id && previous.speaker_user_id !== input.author.userId) return "conflict";
+	if (input.preserveLongerContent && stored && transcript.length < stored.length) return "written";
 	const speakerUserId = input.author?.userId ?? previous?.speaker_user_id ?? null;
 	const insertColumns = ["session_key", "content", "harness", "project", "agent_id", "created_at", "compartment_id"];
 	const values: unknown[] = [

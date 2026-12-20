@@ -344,6 +344,7 @@ describe("hook injection read scope", () => {
 			await handlePreCompaction(
 				{ author: { userId: null, credential: "local" }, harness: "codex", sessionKey: "compact-outside" },
 				outside(),
+				[],
 			)
 		).summaryPrompt;
 		expect(outsidePrompt).toContain("Atlas launch is planned for spring.");
@@ -353,6 +354,7 @@ describe("hook injection read scope", () => {
 				await handlePreCompaction(
 					{ author: { userId: null, credential: "local" }, harness: "codex", sessionKey: "compact-inside" },
 					inside(),
+					[],
 				)
 			).summaryPrompt,
 		).toContain("HRSECRET");

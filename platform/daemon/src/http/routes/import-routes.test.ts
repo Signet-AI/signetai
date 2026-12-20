@@ -1,6 +1,15 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addImportedSource, loadSourcesConfig } from "@signet/core";
@@ -12,6 +21,15 @@ import { IMPORT_MAX_BATCH_BYTES } from "../../sources/imports/normalizer";
 import { purgeSourceArtifactStructureInTx } from "../../sources/lifecycle/artifact-graph";
 import { registerImportRoutes } from "./import-routes";
 import { ImportAdmissionConflictError, type DurableImportAdmission } from "../../sources/imports/inbox";
+
+function attemptRealpath(path: string): boolean {
+	try {
+		realpathSync(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 function formWithFile(file: File, duplicateMode = "skip"): FormData {
 	const form = new FormData();
@@ -245,6 +263,31 @@ describe("import routes", () => {
 		const body = await response.json();
 		expect(body.imported).toBe(1);
 		expect(body.failed).toBe(2);
+	});
+
+	it("records a path under an unreadable parent as that file's failure and keeps importing", async () => {
+		const locked = join(dir, "locked");
+		mkdirSync(locked);
+		writeFileSync(join(locked, "inside.json"), '{"inside":true}');
+		const good = join(dir, "good.json");
+		writeFileSync(good, '{"good":true}');
+		chmodSync(locked, 0o000);
+		try {
+			if (attemptRealpath(join(locked, "inside.json"))) return;
+			const form = new FormData();
+			for (const path of [join(locked, "inside.json"), good]) form.append("paths", path);
+			const response = await app().request(
+				"http://localhost/api/sources/import",
+				{ method: "POST", body: form },
+				{ incoming: { socket: { remoteAddress: "127.0.0.1" } } },
+			);
+			expect(response.status).toBe(207);
+			const body = await response.json();
+			expect(body.imported).toBe(1);
+			expect(body.failed).toBe(1);
+		} finally {
+			chmodSync(locked, 0o700);
+		}
 	});
 
 	it("reports duplicates without creating a second source", async () => {

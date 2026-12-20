@@ -24,9 +24,9 @@ export interface TranscriptSourceRead extends NormalizedTranscript {
 }
 
 export type TranscriptSkillScan =
+	| { readonly status: "skipped"; readonly reason: "oversized"; readonly size: number }
 	| { readonly status: "unreadable"; readonly error: string }
-	| { readonly status: "parsed"; readonly records: ParsedSkillInvocation[]; readonly skipped: number }
-	| { readonly status: "failed"; readonly error: string };
+	| { readonly status: "parsed"; readonly records: ParsedSkillInvocation[]; readonly skipped: number };
 
 export type CanonicalSnapshotInput = Omit<
 	Parameters<typeof writeCanonicalTranscriptSnapshot>[0],
@@ -57,6 +57,7 @@ export type ContentComputeRequest =
 			readonly maxBytes: number;
 			readonly expectedBytes: number | null;
 	  }
+	| { readonly op: "skills-content"; readonly raw: string }
 	| { readonly op: "json"; readonly value: unknown };
 
 export interface ContentComputeResults {
@@ -66,6 +67,7 @@ export interface ContentComputeResults {
 	readonly "write-snapshot": { readonly text: string | null };
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
 	readonly skills: TranscriptSkillScan;
+	readonly "skills-content": TranscriptSkillScan;
 	readonly json: Uint8Array;
 }
 
@@ -121,6 +123,8 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 			return request.transcript.length;
 		case "skills":
 			return request.expectedBytes ?? Number.POSITIVE_INFINITY;
+		case "skills-content":
+			return request.raw.length;
 		case "json":
 			return plainValueChars(request.value, CONTENT_COMPUTE_INLINE_CHARS) ?? 0;
 	}

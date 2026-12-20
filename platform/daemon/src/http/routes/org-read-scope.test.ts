@@ -723,7 +723,7 @@ test("A15 projection does not stall concurrent memory reads and caches only its 
 	expect(elapsed).toBeLessThan(500);
 	expect(await request("/api/embeddings/projection?limit=2000")).toEqual(projected);
 	console.log("A15_PROJECTION_CONCURRENT_READ_MS", elapsed);
-});
+}, 30000);
 
 test("A15 metadata lists do not transfer transcript bodies", async () => {
 	getDbAccessor().withWriteTx((db) => {

@@ -52,6 +52,11 @@ A connector key is bound to one agent. A request that names a different agent in
 
 Authentication failures return `401 { error, reason }` with `WWW-Authenticate: Bearer`. Authorization failures return `403 { error, reason, required? }`. A write to a destination whose classifications you cannot read returns `403` with reason `classified_destination`, even if you can act as its agent. Signet refuses the write before capturing content or looking for duplicates. `whoami.effectiveAccess` remains a boolean: local mode, trusted loopback access, or a valid authenticated credential makes it `true`. The additive `whoami.accessMode` field distinguishes `open`, `authenticated`, and `none`.
 
+Hook `transcriptPath` and `transcript_path` fields are accepted only in
+`local` mode. `hybrid` and `team` modes refuse them even over loopback or the
+private local socket, regardless of credentials. Send transcript bytes inline
+or use the [session-end upload flow](/api/sessions-hooks/) instead.
+
 ## Your profile and personal agent
 
 `GET /api/auth/profile` returns your user, identity-provider ownership, and editable fields. Signed-in user sessions can send `PATCH /api/auth/profile` with `displayName` only. Any `email` field returns 403 `email_change_requires_admin`; administrators change email through `PATCH /api/org/users/:id`; neither endpoint accepts another user's identity. OIDC-managed names and email addresses are read-only. `whoami.user.ssoManaged` identifies an OIDC-managed profile, and each `whoami.user.groups` membership includes `managedBy` (`idp` or `signet`).

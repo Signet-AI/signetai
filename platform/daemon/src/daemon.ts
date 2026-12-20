@@ -3126,6 +3126,7 @@ async function main() {
 				getDbAccessor(),
 				AGENTS_DIR,
 				resolveDaemonAgentId(),
+				{ workspaceRoots },
 			);
 		}
 		if (!transcriptImportWorkerHandle) {

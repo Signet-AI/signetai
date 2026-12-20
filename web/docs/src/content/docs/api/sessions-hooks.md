@@ -32,6 +32,21 @@ restart or claim expiry, is rejected because its project cannot be verified. A
 failed scope check returns `403` without changing the session. A failed
 transcript lookup fails the request.
 
+A hook request may name a transcript file with `transcriptPath` or
+`transcript_path` only when the daemon's auth mode is `local`.
+`hybrid` and `team` modes refuse transcript paths, including requests over
+IPv4 or IPv6 loopback and the private local socket. A token does not grant
+access to transcript paths.
+
+Authentication runs first. Requests that fail authentication receive `401`;
+otherwise, a transcript path in `hybrid` or `team` mode gets `403` with reason
+`host_operation_local_only` before the hook runs. Send the transcript inline
+in `transcript`, or stage it with `transcriptUpload` for `session-end`,
+`pre-compaction`, or `session-checkpoint-extract`.
+Local-mode connectors can continue sending transcript paths unchanged.
+In `local` mode, every caller that can reach the daemon port is trusted,
+including callers connecting through SSH port forwards (`ssh -L`).
+
 ### POST /api/hooks/session-start
 
 Called at the beginning of a session. Returns bounded Session Continuity previews,
@@ -118,15 +133,16 @@ context epoch. Prompts without an entity hit get no memory context.
   "userPrompt": "How do I set up dark mode?",
   "lastAssistantMessage": "Earlier we discussed using CSS variables for theme tokens.",
   "sessionKey": "session-uuid",
-  "transcriptPath": "/home/user/.claude/projects/repo/session.jsonl",
   "runtimePath": "plugin"
 }
 ```
 
 `harness` is required.
 `userMessage` is preferred when the harness can provide a cleaned user turn.
-`userPrompt`, `lastAssistantMessage`, `transcriptPath`, and inline `transcript`
-are optional. `transcriptPath` is an absolute path to a JSONL transcript file.
+`userPrompt` and `lastAssistantMessage` are optional. This handler does not
+read transcripts. The Node SDK sends no transcript, file path, upload reference,
+or omission marker on prompt-submit; checkpoint and session-end own transcript
+capture.
 
 Prompt-submit runs recall only after a direct entity hit and has no fallback
 injection. A prompt that names a known person or project triggers the normal
@@ -373,9 +389,34 @@ without capturing the supplied `transcript` or `transcriptPath`.
 `clear` resets the session's startup dedupe, recall epoch, and continuity state
 and returns `{ "memoriesSaved": 0 }` without capturing the transcript; the
 capture behavior below applies to the other recognized reasons.
+Neither case creates a capture job. With a local `transcriptPath`, these calls
+refresh skill usage in the background after the hook response. When no session key is supplied, invocation
+provenance uses each record's session identity from the transcript, as on the
+existing scan path; the resolved agent never changes. The scan uses bounded
+DB-owner batches, a 30-second deadline, and the session deletion fence. Scans
+coalesce by agent, session, and transcript path: at most one runs, with one
+pending refresh for
+requests received while it runs. Across all keys, one background scan runs and
+at most 32 keys are admitted, including the active key. Excess keys are rejected
+with a capacity warning; hooks still return normally. Pending refreshes keep
+their request time for the deletion fence. Daemon shutdown aborts running work
+and drops pending refreshes.
+Failures log a warning with the agent, session, and reason, without retrying;
+later hooks and final captures backed by a local file or staged upload rescan
+idempotently. Inline-only final captures do not scan skills. Queued final captures
+keep their durable job retries. A capturing boundary still ends the session
+and removes presence if ordinary enqueue failure returns `queued: false`; that
+response reports failed capture admission, not a non-ending boundary. A readable
+local transcript still receives a background skill scan when no capture job was
+admitted. Final captures without a session key use the transcript records' own
+session identities for skill usage, not the synthetic capture identity. A bypassed
+session-end performs the existing lifecycle end check, end marking, and presence
+removal without capturing. The final capture behavior below applies to the
+other recognized reasons.
 `lastAssistantMessage` is an optional string (other types return `400`). The
 daemon appends it to the live transcript only when the request has neither
-`transcriptPath` nor `transcript`, as with Muse Code. `signet hook session-end`
+`transcriptPath` nor `transcript`, as with Muse Code. Non-ending calls such as
+`session.idle` append it too. `signet hook session-end`
 fills it from the hook payload's `last_assistant_message`.
 `cwd` is optional. With a project-scoped credential it must pass the
 credential's project scope check, and an omitted `cwd` uses the credential's
@@ -388,7 +429,11 @@ than `clear`, such as `session_shutdown`.
 
 `transcriptPath` is an absolute path to a regular `.jsonl` file whose first
 non-empty line is a JSON object that ends within the first 50 MiB (leading
-blank lines may only contain spaces, tabs, and carriage returns), outside the
+blank lines may only contain spaces, tabs, and carriage returns). A file that
+is empty or holds only blank lines is accepted up to 50 MiB; a longer one has
+no first line within the first 50 MiB and is refused. A first line that ends at
+the end of the file without a newline is accepted when it is a complete JSON
+object. The file must lie outside the
 Signet workspace and every workspace layout directory, including data, cache,
 files, imports, skills, secrets, runtime, and transcript directories moved
 outside the workspace. The daemon
@@ -398,7 +443,8 @@ or open, such as one with a NUL byte or a symlink loop, or one it lacks
 permission to read, is refused at open rather than retried. A Signet workspace
 directory the daemon cannot resolve also refuses the file, because the daemon
 cannot show the file is outside it. A transient error while checking, such as
-a permission or I/O failure on a workspace directory, is not a refusal: the
+a permission or I/O failure on a workspace directory or a file that changes
+while it is checked, is not a refusal: the
 daemon queues nothing, logs the failure, and answers with `queued: false`. Only
 a file that is missing or permanently refused falls back to the stored
 transcript for the session. Session-end capture sets no overall file size
@@ -463,7 +509,7 @@ deleted. Stuck turns do not count toward the live-turn limits; a session with
 
 ### POST /api/hooks/session-end/uploads
 
-Declares remote session-end evidence that exceeds the 4 MiB inline capture
+Declares remote hook evidence that exceeds the 4 MiB inline capture
 limit. Requires `remember` permission. The Node SDK and Hermes Python transport
 perform this transfer automatically for remote transcript-file capture.
 
@@ -476,6 +522,11 @@ perform this transfer automatically for remote transcript-file capture.
   "sha256": "<64 lowercase hexadecimal characters>"
 }
 ```
+
+`boundary` defaults to `"final"`, as in this session-end example. For a
+mid-session upload, set `"boundary": "turn"` and deliver its `transcriptUpload`
+reference through `POST /api/hooks/pre-compaction` or
+`POST /api/hooks/session-checkpoint-extract`, not `POST /api/hooks/session-end`.
 
 `totalBytes` is the exact file length, from 1 byte through 256 MiB; larger declarations return `413`. `sha256`
 is the SHA-256 digest of the complete original bytes. The resolved agent and
@@ -525,7 +576,7 @@ original principal and credential. Read this offset after a connection loss or
 client restart; never assume that a lost acknowledgement means a lost write.
 Missing, expired, or other-principal uploads return the same `404` response.
 
-Once every byte is uploaded, call `POST /api/hooks/session-end` with the same
+Once every byte of a `"final"` upload is uploaded, call `POST /api/hooks/session-end` with the same
 harness, session, and agent, plus `transcriptUpload: {"uploadId": "<upload UUID>"}`.
 The daemon verifies the whole-file digest and uses normal session-end speaker,
 compartment, and transcript-admission policy. Capture admission, consumption,
@@ -557,7 +608,11 @@ When capture completes, its job-completion transaction deletes the chunks and
 staging row and releases the remaining reservation. A small authority-bound
 receipt preserves replay for seven days after consumption, then expires in the
 upload sweep. Terminal capture failures release staging the same way; replay
-returns `queued: false` and `captureFailed: true`. Normal session-transcript
+returns `queued: false` and `captureFailed: true`, including on pre-compaction
+and checkpoint-extraction hooks. Those hooks do not run continuity or extraction
+again after a terminal capture failure. A conflicting runtime path is skipped
+even when it supplies an upload; the upload remains available to its owning
+runtime path. Normal session-transcript
 deletion also purges its receipts. The client outbox keeps its upload ID and
 last acknowledged offset across process exits. Replay asks the server for its
 current offset and resumes there. A stored ID returning `404` or `410` is
@@ -684,6 +739,22 @@ transition period. `message` is the canonical formatted recall brief used by
 thin harness hooks so connectors do not reimplement ranking or presentation
 rules.
 
+### POST /api/hooks/skill-invocation
+
+Report a resolved skill invocation with `harness`, `skillName` (or `skill`),
+and optional session identity, `toolUseId`, timing, and outcome fields. A
+successful write or an already recorded invocation returns `200` with
+`{ "recorded": true }`; deduplication does not change that acknowledgment.
+A missing or archived agent returns `409` with code `AGENT_UNAVAILABLE`,
+without recording usage. Start or register the agent before retrying; this route
+does not register or reactivate it. A real database failure returns `500`, so
+callers can retry. Retries are deduplicated by agent, harness, session identity,
+and `toolUseId` only when both session identity and `toolUseId` are present.
+`S` and `session:S` are the same session, including previously recorded rows.
+Omitting either identifier records another invocation and increments usage on
+each retry. `origin: "scan"`
+is reserved for transcript-derived rows and returns `400` for this route.
+
 ### POST /api/hooks/pre-compaction
 
 Called before context window compaction. Returns summary instructions for
@@ -701,10 +772,45 @@ This endpoint does not advance the recall context epoch; only
 }
 ```
 
-`harness` is required. `sessionContext` and `messageCount` are optional.
-`transcriptPath` (or `transcript_path`) is optional. The daemon only scans it
-for skill invocations, with the same file rules as `session-end`, and skips
-files larger than 50 MiB. A refused file does not change the response.
+`harness` is required. `sessionContext` and `messageCount` are optional. This
+call does not end the session. With `transcriptUpload`, it captures the uploaded
+turn-boundary snapshot; its capture job also refreshes skill usage, retrying
+transient scan failures even though the snapshot has no end timestamp. Without
+an upload, a local `transcriptPath` only refreshes skill usage in the background
+after the response. Local pre-compaction hooks register a new resolved agent
+before scheduling the scan, without reactivating an archived one. Scans use
+the same file rules, bounds, and deletion fence as
+non-ending session-end. A refused file is skipped without a retry and does not
+change the response. Other background scan failures warn without retrying and do
+not delay or fail the hook response.
+
+For remote file transcripts and inline-only transcripts, the Node SDK measures
+UTF-8 bytes. At most 4 MiB stays inline. Larger transcripts use the existing
+`/api/hooks/session-end/uploads` chunked upload, then this hook sends
+`transcriptUpload: {"uploadId": "<upload UUID>"}` with `harness`, `agentId`,
+and `sessionKey`. The upload uses `boundary: "turn"`; it does not end the session.
+Do not combine a reference with `transcript` or either transcript path spelling.
+
+For a bypassed session, the hook returns `200` with
+`{ "instructions": "", "bypassed": true }` before capture admission, without
+`transcriptCaptureJobId`; this successful no-op does not admit the upload.
+Otherwise, the daemon validates the upload's credential, agent, harness, and session,
+then admits the full bytes to the same durable capture worker as session-end.
+The response adds `transcriptCaptureJobId` after durable admission. It means
+accepted for capture, not that indexing has completed. Poll
+`GET /api/hooks/transcript-capture/:jobId` for completion. Existing
+`sessionContext` and compaction guidelines remain available while capture runs.
+Upload failures fail the hook visibly rather than replacing its evidence with
+an older stored transcript. The Node SDK logs the route, agent, session, and byte
+size when delivery fails. The Node SDK retains session-end, checkpoint, and
+pre-compaction deliveries in its durable outbox for retry. Automatic retry is
+bounded: most non-retryable `4xx` responses remove the delivery; `401`, `408`,
+and `429` remain retryable. Selected scope-denial `403` responses quarantine
+it instead. Entries are quarantined after 20 attempts or once seven days old,
+so they no longer retry automatically. The Hermes Python
+connector retains session-end and checkpoint deliveries; its checkpoints use
+the same UTF-8 byte cap and turn-upload reference. Other HTTP clients must
+implement their own retry storage.
 
 **Response**
 
@@ -810,7 +916,23 @@ file reads require `transcriptPath` to be an absolute path to a regular `.jsonl`
 file of at most 50 MiB whose first non-empty line, however long, is a JSON
 object, outside the Signet workspace and any directory Signet uses
 for its own data. The daemon ignores any other path and falls back to the
-stored transcript.
+stored transcript. A checkpoint with an inline `transcript` or
+a readable `transcriptPath` updates the stored copy when its normalized
+transcript is at least as long as the stored copy. A `transcriptUpload`
+snapshot replaces the stored copy even when it is shorter, because compaction
+rewrites a transcript. If an older checkpoint upload is retried after a newer
+one, the older snapshot stands until the next checkpoint or session end.
+
+Remote files and inline-only transcripts over 4 MiB of UTF-8 bytes use the
+same chunked upload and `transcriptUpload` reference described for
+pre-compaction. Exactly 4 MiB stays inline. The SDK's outbox limits each encoded
+entry to 64 MiB, including inline transcript and metadata; a larger entry fails
+at admission before upload. Uploads are limited to 256 MiB and
+must use `boundary: "turn"` with the same agent, harness, and session as the
+hook. The daemon durably queues the full uploaded transcript without ending
+the session or falling back to an older copy. The response keeps `skipped: true`
+for retired extraction and adds `transcriptCaptureJobId` after durable
+evidence-capture admission. Poll its capture status before assuming indexing is done.
 
 The endpoint skips silently when:
 - The delta since the last extraction cursor is < 500 characters
@@ -1025,8 +1147,10 @@ Soft deletion uses the forget rate limit; hard purge uses the admin rate limit.
 
 Counts are cumulative for this deletion generation. Omitted categories are zero.
 Other categories include `artifacts`, `summaries`, `captureJobs`, `sourceEdges`,
-`embeddings`, and `uploadedBytes`. `filePathsCleaned` counts recorded targets
+`embeddings`, `skillInvocations`, and `uploadedBytes`. `filePathsCleaned` counts recorded targets
 that have been cleaned or are already absent, not files removed in full.
+
+Scan-derived skill invocations for this agent and session are deleted with the transcript. Their usage counts and last-used timestamps are reconciled. Independently reported invocations and other sessions' or agents' rows remain. A scan started before deletion cannot restore its rows, even after the session reopens.
 
 A memory is deleted only when all its evidence sources belong to this session.
 For memories with other sources, only the removed session's source edges are
@@ -1034,6 +1158,22 @@ detached; the memory is marked stale and queued for Dreaming re-evaluation.
 Pinned memories keep their content, freshness, and recall visibility in both
 modes. Only their links to removed evidence are detached; they are reported in
 `retainedPinned` and are not queued for re-evaluation by this operation.
+
+The upload head and remaining upload bindings are removed in the transaction
+that deletes the session transcript rows. `x` and `session:x` name the same
+session: the delete route normalizes both to `x`. Deletion removes capture jobs,
+artifacts, summaries, memories, cold evidence, uploads, and canonical transcript
+records stored under either form. Non-null projects on the stored forms must
+agree; a null-project row can be deleted with a project-scoped alias when no
+explicit project restriction applies. Every row must satisfy any explicit
+project restriction and fall within the caller's resolved scope; otherwise
+deletion returns `not_found` without changing either row. Other sessions and
+agents are preserved.
+Chunk bytes are purged in bounded batches. A daemon restart preserves cleanup
+progress; cleanup continues when the caller retries the same `DELETE` with its
+`generation`, as described below. Disconnecting
+a transcript source applies the same cleanup only to session rows still owned
+by that source, preserving sessions transferred to another source.
 
 The database owner records a generation and deletion watermark before cleanup.
 Capture retries, recovery, canonical backfills, snapshots, and imports cannot
@@ -1095,8 +1235,8 @@ also removes other pending deletion temps registered in the database for that pa
 scanning unrelated directory entries, so they restart from
 the redacted canonical file. Shared JSONL files are rewritten under the
 canonical transcript lock, preserving other sessions' records and concurrent
-appends. Only the session's recorded targets and its harness's canonical file
-are visited. The harness's original files and user backups remain after either
+appends. Only the session's recorded targets and each stored harness's canonical
+file are visited. The harnesses' original files and user backups remain after either
 mode. Hard purge does not securely erase SQLite free pages or storage media.
 
 Admitted artifact writers hold a session lease until their writes finish.

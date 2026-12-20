@@ -255,9 +255,9 @@ test("nested or escaped lookalike metadata does not claim a record", async () =>
 	expect(checkpoint?.records).toBe(1);
 });
 
-test("a legacy markdown artifact with only session_id and agent_id is removed", async () => {
+test.each([KEY, `session:${KEY}`])("a legacy markdown artifact with session_id %s is removed", async (key: string) => {
 	const artifact = join(root, "transcripts", "legacy.md");
-	writeFileSync(artifact, `---\nagent_id: ${AGENT}\nsession_id: ${KEY}\n---\nbody\n`);
+	writeFileSync(artifact, `---\nagent_id: ${AGENT}\nsession_id: ${key}\n---\nbody\n`);
 	const result = await redactTranscriptFileBatch({
 		basePath: root,
 		path: "transcripts/legacy.md",
