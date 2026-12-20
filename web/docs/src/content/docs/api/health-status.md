@@ -405,7 +405,7 @@ In organization mode returns `403` with `reason: "org_policy"`.
 |---|---|---|
 | `action` | string, required | `requeue`, `cancel`, or `prune` (case-insensitive). |
 | `dryRun` | boolean | Default `true`. Only `false` applies changes. |
-| `ids` | string[] | Limit to these job IDs. Non-string and empty entries are dropped, and an array left empty applies no ID limit ([#2513](https://github.com/Signet-AI/signetai/issues/2513)). |
+| `ids` | string[] | Limit to these job IDs. To target specific jobs, send a nonempty array of valid IDs ([#2513](https://github.com/Signet-AI/signetai/issues/2513)). |
 | `tables` | string[] | `memory` and/or `capture`; default `memory`, also used when the array has no recognized value. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
 | `olderThanMs` | number > 0 | Only rows created more than this long ago. Default 30 days for `cancel`. `prune` ignores it and uses `retentionMs`. For captures, compared with the capture's last update time. |
 | `errorPattern` | string | SQL `LIKE` pattern matched anywhere in the job error; `%` and `_` are wildcards. |

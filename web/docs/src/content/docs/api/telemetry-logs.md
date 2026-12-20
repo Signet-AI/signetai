@@ -620,9 +620,10 @@ invalid value returns `400 invalid_log_query`.
 Entries have `timestamp`, `level`, `category`, `message`, and
 `redacted: true`. `GET /api/logs` returns
 `{ logs, count, redacted: true }` from a bounded set of recent entries; not
-every entry the daemon has logged is kept, and once entries for 1,024
-agent and compartment pairs have been kept since the daemon started, entries
-for a new pair are not. The stream still delivers them.
+every entry the daemon has logged is kept. Recent entries are grouped by
+agent and compartment, plus one group for system logs, and the daemon keeps
+at most 1,024 groups after it starts. Entries for a new group past that limit
+are not kept. The stream still delivers them.
 
 `GET /api/logs/stream` first sends
 `{ "type": "connected", "redacted": true, "maxDurationMs": 60000, "maxEvents": <limit> }`.
