@@ -42,3 +42,5 @@ jobs:
         working-directory: platform/core
       - run: cargo build --locked -p signet-core --target wasm32-unknown-unknown
         working-directory: platform/core
+      - run: cargo test --locked -p signet-core-sqlite --test vector_shard_plan
+        working-directory: platform/core

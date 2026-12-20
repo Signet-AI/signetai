@@ -11,6 +11,17 @@ export function auditRustTests(path: string, source: string, budget = 0): readon
 	return count > budget ? [`${path}: ${count} Rust test markers exceed ${budget}`] : [];
 }
 
+export const rustTestExceptions: ReadonlyMap<string, { readonly markers: number; readonly reason: string }> = new Map([
+	[
+		"platform/core/crates/signet-core-sqlite/tests/vector_shard_plan.rs",
+		{
+			markers: 1,
+			reason:
+				"Asserts that admitted vector partition selection plans through the covering idx_vector_shard_keys_admission index. The SQL runs inside the native connection, the bundled SQLite has no statement table and dropping the index changes no result, so no TypeScript test can observe the plan.",
+		},
+	],
+]);
+
 if (import.meta.main) {
 	const paths = command(["git", "ls-files", "--cached", "--others", "--exclude-standard", "platform/**/*.rs"])
 		.trim()
@@ -25,6 +36,9 @@ if (import.meta.main) {
 	finish([
 		...checkLedger(ledger, frozen),
 		...paths.flatMap((path) => {
+			const exception = rustTestExceptions.get(path);
+			if (exception !== undefined)
+				return auditRustTests(path, readFileSync(resolve(root, path), "utf8"), exception.markers);
 			const original = ledger[path] === undefined ? 0 : (budgets.get(path) ?? 0);
 			const historical = original === 0 ? undefined : historicalContent(path);
 			const budget = historical === undefined ? original : Math.min(original, rustTestMarkers(historical));

@@ -186,6 +186,10 @@ test("Rust test guard rejects attributes and test modules without matching strin
 	expect(auditRustTests("platform/native/src/old.rs", "#[test] fn a() {} #[test] fn b() {}", 1)).toEqual([
 		"platform/native/src/old.rs: 2 Rust test markers exceed 1",
 	]);
+	const { rustTestExceptions } = await import("./audit-rust-tests.ts");
+	expect([...rustTestExceptions].map(([path, { markers }]) => [path, markers])).toEqual([
+		["platform/core/crates/signet-core-sqlite/tests/vector_shard_plan.rs", 1],
+	]);
 });
 
 test("Rust bar rejects missing unsafe prohibition and local overrides", async () => {
