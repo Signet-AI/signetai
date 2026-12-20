@@ -24,7 +24,7 @@ const result={blob:[...addon.vectorToBlob([1,0,0])]};
 ${
 	mode === "inline"
 		? `
-const {open,isolationCall}=await import(${JSON.stringify(join(root, "platform/core/binding/index.ts"))});
+const {open,isolationCall,isolationCommand}=await import(${JSON.stringify(join(root, "platform/core/binding/index.ts"))});
 const workspace=${JSON.stringify(directory)};
 process.env.SIGNET_PATH=workspace;process.env.SIGNET_WORKSPACE=workspace;
 process.env.SIGNET_DB_OWNER_WORKER="1";
@@ -35,13 +35,14 @@ db.exec("INSERT INTO memories(id,content,created_at,updated_at,agent_id) VALUES(
 db.query("INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('inline-vector','hash','memory','inline-memory',?,768,'2020','default','')").run(vector);
 db.query("INSERT INTO vec_embeddings(id,embedding) VALUES('inline-vector',?)").run(vector);
 for(let n=0;n<10;n++){const step=isolationCall(handle,"index.project",{requestId:crypto.randomUUID(),now:new Date().toISOString(),principal:{kind:"local"},mode:{kind:"repair",ftsBase:null},store:"embeddings",projection:"vec_embeddings"});if(step.complete)break;}
-handle.close();
 const accessor=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/accessor.ts"))});
-accessor.initDbAccessor(dbPath,{agentsDir:workspace});
+await accessor.initDbAccessorAsync(dbPath,{agentsDir:workspace,connection:db});
 const runtime=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/runtime.ts"))});
+runtime.registerInlineIsolationCommand((command)=>isolationCommand(handle,command));
 const recall=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/recall.ts"))});
-const response=await recall.vectorSearchThroughDbOwner(await runtime.getDbRecallOwner(dbPath),[...vector],{limit:1,readScope:{reach:{kind:"own",agentId:"default"},projects:null,compartments:"all"}});
+const response=await recall.vectorSearchThroughDbOwner(await runtime.getDbRecallOwner(dbPath),{reader:{principal:{kind:"local"},requestedReach:{kind:"own",agentId:"default"},projects:null,now:new Date().toISOString()},queryEmbedding:[...vector],filters:{},currentOnly:true,limit:1,maxScanRows:10});
 result.inline={completeness:response.completeness,ids:response.results.map(row=>row.id)};
+handle.close();
 `
 		: ""
 }
