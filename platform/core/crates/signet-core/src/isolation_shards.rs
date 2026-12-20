@@ -865,7 +865,6 @@ pub const BRIDGE_MUTATING: &[&str] = &[
     "shards.vector_begin",
     "shards.vector_step",
     "shards.vector_publish",
-    "shards.vector_cancel",
     "shards.bind_vector_writers",
     "shards.delete_vectors",
     "shards.reset_vector_shards",
@@ -1031,14 +1030,6 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
         "shards.vector_publish" => {
             let input: BridgeVector = decode(payload)?;
             encode(vectors::publish_job(
-                tx,
-                projection_name(&input.projection),
-                &required(input.job_id, "jobId")?,
-            )?)
-        }
-        "shards.vector_cancel" => {
-            let input: BridgeVector = decode(payload)?;
-            encode(vectors::cancel_job(
                 tx,
                 projection_name(&input.projection),
                 &required(input.job_id, "jobId")?,
