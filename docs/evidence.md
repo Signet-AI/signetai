@@ -50,7 +50,7 @@ Owner: `platform/daemon/src/dreaming/passes/policies.ts`, `platform/daemon/src/d
 
 ## `MEMORY.md` is a projection
 
-`MEMORY.md` is derived and rebuildable from the database; it is not canonical history. If a process dies between replacing the file and committing the transaction, the database wins, and delivery never trusts the file as committed state. A file without Signet's generated marker is treated as user-authored: projection refuses to overwrite it and reports the conflict.
+`MEMORY.md` is derived and rebuildable from the database; it is not canonical history. If a process dies between replacing the file and committing the transaction, the database wins, and delivery never trusts the file as committed state. Projection replaces an existing file only when it recognizes it as its own output: the content matches a stored projection, or the file carries Signet's generated marker and is not an edited copy of a stored revision. Any other file is treated as user-authored: projection refuses to overwrite it and reports the conflict.
 
 Owner: `platform/daemon/src/dreaming/head/owner.ts`.
 
@@ -64,7 +64,7 @@ Owner: `platform/daemon/src/sources/lifecycle/memory-lineage.ts`.
 
 ## Dependency history belongs to triggers
 
-SQLite triggers on `entity_dependencies` (insert, update, delete) write `entity_dependency_history`. Application code must not write those rows. The only application code that removes them is history compaction, which prunes trigger-written delete-and-recreate pairs that changed nothing.
+SQLite triggers on `entity_dependencies` (insert, update, delete) write `entity_dependency_history`. Application code must not write those rows. Application code removes them in two places: history compaction, which prunes trigger-written delete-and-recreate pairs that changed nothing, and agent purge, which deletes every row of the purged agent (`platform/daemon/src/agents/identity/removal.ts`).
 
 Why: only triggers see foreign-key cascades and direct SQL, so they are the only writer that can guarantee complete history.
 
@@ -162,7 +162,7 @@ Owner: `platform/daemon/src/transcripts/capture/owner.ts` (`record-turn`, `plan-
 
 ## Live sessions are indexed when they go idle, not per prompt
 
-A live turn's `commit-turn` transaction upserts the session's live-index row (`live-index:<sessionKey>`), the durable record that the stored transcript has turns the search index does not. The worker leases it only after the session has been quiet (`LIVE_INDEX_IDLE_MS`, `LIVE_INDEX_UNANSWERED_MS`, `LIVE_INDEX_MAX_WAIT_MS`) and indexes all covered turns once. The session barrier never waits for an index.
+A live turn's `commit-turn` transaction upserts the session's live-index row (`live-index:<sessionKey>`), the durable record that the stored transcript has turns the search index does not. The worker leases it once the session has been quiet (`LIVE_INDEX_IDLE_MS`, or `LIVE_INDEX_UNANSWERED_MS` while the last turn is unanswered), or once the row is `LIVE_INDEX_MAX_WAIT_MS` old even if the session is still active, and indexes all covered turns once. The session barrier never waits for an index.
 
 Trap: a turn can commit while the row is being indexed. The upsert therefore moves a `processing` row back to `pending`, so the running pass's completion no longer matches and a second pass indexes the newer turn.
 

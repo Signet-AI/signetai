@@ -21,7 +21,7 @@ Signet gives your AI agents a shared memory. You can use it to store, sync, and 
 
 Signet keeps memory from your agent transcripts, imported files, and connected sources. In the background, a process called Dreaming builds and maintains a map of the people, projects, facts, and relationships in that history. Each claim links back to the evidence it came from.
 
-If you switch models or agent tools, your context comes with you. Your agent gets relevant memory before each prompt, and it can follow a memory back to its source when it needs more detail. You can run Signet on your own machine or as a server for your team.
+If you switch models or agent tools, your context comes with you. In most harnesses, your agent gets relevant memory before each prompt, and it can follow a memory back to its source when it needs more detail. You can run Signet on your own machine or as a server for your team.
 
 ## Quick start
 
@@ -94,7 +94,7 @@ Read more: [Sources](https://docs.signetai.sh/sources/) · [Data portability](ht
 
 ## Harnesses
 
-A harness is the app or environment your agent runs in. Signet connects through each harness's own hooks, plugins, or extensions. It supplies memory in the background, captures transcripts, and sends hook events as you work, so you don't start over when you switch agents.
+A harness is the app or environment your agent runs in. Signet connects through each harness's own hooks, plugins, or extensions. Where a harness has lifecycle hooks, Signet supplies memory in the background, captures transcripts, and sends hook events as you work, so you don't start over when you switch agents. Gemini CLI connects through MCP only, so the agent reaches memory only when it calls a Signet tool. Kimi Code's session and prompt hooks currently fail ([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
 
 |Harness|Integration|
 |---|---|
@@ -106,7 +106,7 @@ A harness is the app or environment your agent runs in. Signet connects through 
 |[Kimi Code](https://github.com/MoonshotAI/kimi-cli)|Hooks + MCP, ACPX inference|
 |[Pi](https://pi.dev/)|Extension|
 |[Oh My Pi](https://github.com/can1357/oh-my-pi)|Extension|
-|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + GEMINI.md sync|
+|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + generated GEMINI.md|
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
@@ -131,12 +131,13 @@ signet desktop install
 - **Provenance:** recall results carry their source, so an agent can open the original evidence.
 - **Claim traces:** you can ask why Signet believes something and get the claim's history, competing claims, and source passages, from the CLI, API, or MCP.
 - **Agent scope:** memory is scoped per agent; see [agent scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
-- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
+- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. A host without a usable keyring falls back to a file-based key, and provider health reports it as degraded. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
+- **Credentials:** text that matches a known credential format, such as an API key, is redacted from recall and context results.
 - **Protection status:** `signet status` and the API report which parts of your workspace have a current backup; see [Workspace v2](https://docs.signetai.sh/workspace-v2/).
 
 ## Telemetry
 
-Telemetry is off until you turn it on. Setup and the dashboard ask once; the CLI prompt defaults to no. If you opt in, Signet sends anonymous usage data: install and version counts, feature and harness use, token and cost totals per provider, and crash reports. It never sends memory content, prompts, responses, or search queries. Every event is also written to a log in your workspace so you can read exactly what was sent.
+Telemetry is off until you turn it on. Setup and the dashboard ask once; the CLI prompt defaults to no. If you opt in, Signet sends anonymous usage data: install and version counts, feature and harness use, token and cost totals per provider, and crash reports. Usage events don't include memory content, prompts, responses, or search queries. Crash reports include the error message and stack lines, with home paths removed. Every event is also written to a log in your workspace so you can read exactly what was sent.
 
 The npm package sends one anonymous install count when it installs. Set `SIGNET_TELEMETRY_OPTOUT=1` before installing to skip it. Run `signet telemetry off` to decline later. See [Telemetry](https://docs.signetai.sh/analytics/).
 

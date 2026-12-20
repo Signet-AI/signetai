@@ -45,7 +45,7 @@ for the current worktree. Use Bun for every package operation, not npm or pnpm.
 | `bun run build:native` | Native accelerators in `platform/native`; set `SIGNET_SKIP_NATIVE_BUILD=1` to skip |
 | `bun run build:dashboard` | The React dashboard in `surfaces/dashboard` |
 | `bun run build:native-bun` | The compiled `signet` binary (build the dashboard first) |
-| `cd platform/daemon && bun run build` | The daemon and the workspace packages it imports |
+| `cd platform/daemon && bun run build` | The daemon bundle only; it does not build the workspace packages it imports and fails without the core binding, so run `bun run build` first |
 
 Build output under `dist/` is partly tracked. Check `git status` before a
 build and restore only the tracked files your build changed.
@@ -482,9 +482,10 @@ To recover from a failure:
   expect it to resume an old draft.
 - Once a release is public, `plan`, `publish`, and asset uploads refuse to run
   for it, so public assets are never rebuilt or replaced.
-- If `promote` fails, re-run only that job. If `publish` fails after the release
-  is public, or `promote` cannot succeed, run **Point Stable at Release** with
-  the version.
+- If `promote` fails, re-run only that job. For a stable release, if `publish`
+  fails after the release is public, or `promote` cannot succeed, run
+  **Point Stable at Release** with the version. That workflow accepts only
+  stable `x.y.z` versions; for a `next` release, re-run `promote`.
 
 ### Shipped dependency audit
 

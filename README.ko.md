@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=9c52d35eb1c69b72cc3d2083de6a4cc8df4b2d57 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=2ab7105703ddf190b791354a074c5039a7d7a2dc Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **사기 경고: Signet에는 토큰이나 코인이 없습니다.** Signet이라는 이름을 사용하는 모든 토큰과 코인은 이 프로젝트와 아무런 관련이 없습니다. Signet을 지원한다고 여기고 구매하지 마세요.
 
@@ -24,7 +24,7 @@ Signet은 AI 에이전트에 공유 메모리를 제공합니다. 메모리, 시
 
 Signet은 에이전트 대화 기록, 가져온 파일, 연결된 소스에서 메모리를 보관합니다. 백그라운드에서는 Dreaming이라는 프로세스가 그 기록 속 인물, 프로젝트, 사실, 관계의 맵을 만들고 유지합니다. 각 주장은 근거가 된 증거로 연결됩니다.
 
-모델이나 에이전트 도구를 바꿔도 컨텍스트가 함께 따라옵니다. 에이전트는 프롬프트마다 관련 메모리를 미리 받고, 더 자세한 내용이 필요하면 메모리를 원본 소스까지 추적할 수 있습니다. Signet은 자신의 머신에서 실행할 수도 있고, 팀을 위한 서버로 실행할 수도 있습니다.
+모델이나 에이전트 도구를 바꿔도 컨텍스트가 함께 따라옵니다. 대부분의 harness에서 에이전트는 프롬프트마다 관련 메모리를 미리 받고, 더 자세한 내용이 필요하면 메모리를 원본 소스까지 추적할 수 있습니다. Signet은 자신의 머신에서 실행할 수도 있고, 팀을 위한 서버로 실행할 수도 있습니다.
 
 ## 빠른 시작
 
@@ -97,7 +97,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## Harnesses
 
-Harness는 에이전트가 실행되는 앱 또는 환경입니다. Signet은 각 harness 고유의 훅, 플러그인, 확장을 통해 연결됩니다. 작업하는 동안 백그라운드에서 메모리를 공급하고, 대화 기록을 수집하고, 훅 이벤트를 보내므로 에이전트를 바꿔도 처음부터 다시 시작할 필요가 없습니다.
+Harness는 에이전트가 실행되는 앱 또는 환경입니다. Signet은 각 harness 고유의 훅, 플러그인, 확장을 통해 연결됩니다. 라이프사이클 훅이 있는 harness에서는 작업하는 동안 백그라운드에서 메모리를 공급하고, 대화 기록을 수집하고, 훅 이벤트를 보내므로 에이전트를 바꿔도 처음부터 다시 시작할 필요가 없습니다. Gemini CLI는 MCP로만 연결되므로, 에이전트는 Signet 도구를 호출할 때만 메모리에 접근합니다. Kimi Code의 세션 훅과 프롬프트 훅은 현재 실패합니다([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
 
 |Harness|통합 방식|
 |---|---|
@@ -109,7 +109,7 @@ Harness는 에이전트가 실행되는 앱 또는 환경입니다. Signet은 �
 |[Kimi Code](https://github.com/MoonshotAI/kimi-cli)|Hooks + MCP, ACPX 추론|
 |[Pi](https://pi.dev/)|확장|
 |[Oh My Pi](https://github.com/can1357/oh-my-pi)|확장|
-|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + GEMINI.md 동기화|
+|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + 생성된 GEMINI.md|
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
@@ -134,12 +134,13 @@ signet desktop install
 - **출처(Provenance):** 회상 결과에는 소스가 함께 붙어 있어 에이전트가 원본 증거를 열어 볼 수 있습니다.
 - **주장 추적(claim traces):** Signet이 왜 어떤 내용을 믿는지 물으면 CLI, API, MCP를 통해 주장의 이력, 경합하는 주장, 원본 구절을 확인할 수 있습니다.
 - **에이전트 범위:** 메모리는 에이전트별로 범위가 나뉩니다. [에이전트 범위](https://docs.signetai.sh/knowledge-graph/#agent-scope)를 참고하세요.
-- **시크릿:** 시크릿은 암호화되어 저장되며, 마스터 키는 OS 키링에 보관됩니다. 키링을 백업 계획에 포함하세요. 자세한 내용은 [시크릿](https://docs.signetai.sh/secrets/) 문서를 참고하세요.
+- **시크릿:** 시크릿은 암호화되어 저장되며, 마스터 키는 OS 키링에 보관됩니다. 사용할 수 있는 키링이 없는 호스트는 파일 기반 키로 대체하며, 공급자 상태는 이를 degraded로 보고합니다. 키링을 백업 계획에 포함하세요. 자세한 내용은 [시크릿](https://docs.signetai.sh/secrets/) 문서를 참고하세요.
+- **자격 증명:** API 키처럼 알려진 자격 증명 형식과 일치하는 텍스트는 회상 및 컨텍스트 결과에서 가려집니다.
 - **보호 상태:** `signet status`와 API는 워크스페이스의 어느 부분에 최신 백업이 있는지 보고합니다. [Workspace v2](https://docs.signetai.sh/workspace-v2/)를 참고하세요.
 
 ## 텔레메트리
 
-텔레메트리는 직접 켜기 전까지 꺼져 있습니다. 설정과 대시보드에서 한 번 묻고, CLI 질문의 기본값은 "아니요"입니다. 동의하면 Signet은 익명 사용 데이터를 보냅니다. 설치 및 버전 수, 기능과 harness 사용 현황, 공급자별 토큰 및 비용 합계, 크래시 리포트입니다. 메모리 내용, 프롬프트, 응답, 검색어는 절대 보내지 않습니다. 모든 이벤트는 워크스페이스의 로그에도 기록되므로 무엇이 전송됐는지 정확히 확인할 수 있습니다.
+텔레메트리는 직접 켜기 전까지 꺼져 있습니다. 설정과 대시보드에서 한 번 묻고, CLI 질문의 기본값은 "아니요"입니다. 동의하면 Signet은 익명 사용 데이터를 보냅니다. 설치 및 버전 수, 기능과 harness 사용 현황, 공급자별 토큰 및 비용 합계, 크래시 리포트입니다. 사용 이벤트에는 메모리 내용, 프롬프트, 응답, 검색어가 포함되지 않습니다. 크래시 리포트에는 홈 경로를 제거한 오류 메시지와 스택 줄이 포함됩니다. 모든 이벤트는 워크스페이스의 로그에도 기록되므로 무엇이 전송됐는지 정확히 확인할 수 있습니다.
 
 npm 패키지는 설치할 때 익명 설치 카운트를 한 번 보냅니다. 건너뛰려면 설치 전에 `SIGNET_TELEMETRY_OPTOUT=1`을 설정하세요. 나중에 거부하려면 `signet telemetry off`를 실행하세요. 자세한 내용은 [텔레메트리](https://docs.signetai.sh/analytics/)를 참고하세요.
 

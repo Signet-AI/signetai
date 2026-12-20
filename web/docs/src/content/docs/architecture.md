@@ -23,7 +23,7 @@ See the [DB owner protocol reference](/architecture/db-owner-protocol/) for the 
 
 `async` and `await` do not create a process. They keep ordinary I/O work in the daemon and yield its event loop; synchronous CPU work still runs on the current thread. A `node:worker_threads` `Worker` creates another JavaScript isolate and thread in the same daemon process. It can be terminated independently without starting another compiled `signet.exe`.
 
-Internal helpers use these in-process boundaries with explicit admission and lifecycle limits. The pipeline does not create one runtime per queued task: document ingestion admits at most two in-flight jobs, and the LLM semaphore defaults to two calls and is clamped to a maximum of sixteen. Work that cannot be admitted waits behind the bounded queue or reaches its declared deadline and fails explicitly.
+Internal helpers use these in-process boundaries with explicit admission and lifecycle limits. The pipeline does not create one runtime per queued task: document ingestion admits at most two in-flight jobs, and the LLM semaphore defaults to two calls and is capped at 256. Document work that cannot be admitted waits in a bounded queue with a deadline and then fails explicitly. The LLM semaphore's wait queue has no length cap, and a waiting call times out only when its caller sets a timeout or cancels it.
 
 Some boundaries intentionally remain separate from the ordinary helper runtime:
 

@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=9c52d35eb1c69b72cc3d2083de6a4cc8df4b2d57 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=2ab7105703ddf190b791354a074c5039a7d7a2dc Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **Betrugswarnung: Signet hat keinen Token oder Coin.** Jeder Token oder Coin, der den Namen Signet trägt, hat nichts mit diesem Projekt zu tun. Kauf ihn nicht in dem Glauben, damit Signet zu unterstützen.
 
@@ -24,7 +24,7 @@ Signet gibt deinen KI-Agenten ein gemeinsames Gedächtnis. Damit speicherst, syn
 
 Signet bewahrt Erinnerungen aus deinen Agent-Transkripten, importierten Dateien und verbundenen Quellen auf. Im Hintergrund baut und pflegt ein Prozess namens Dreaming eine Karte der Personen, Projekte, Fakten und Beziehungen in diesem Verlauf. Jede Aussage verweist auf den Beleg, aus dem sie stammt.
 
-Wenn du Modelle oder Agent-Tools wechselst, nimmst du deinen Kontext mit. Dein Agent bekommt vor jedem Prompt die relevanten Erinnerungen und kann eine Erinnerung bis zu ihrer Quelle zurückverfolgen, wenn er mehr Details braucht. Du kannst Signet auf deinem eigenen Rechner betreiben oder als Server für dein Team.
+Wenn du Modelle oder Agent-Tools wechselst, nimmst du deinen Kontext mit. In den meisten Harnesses bekommt dein Agent vor jedem Prompt die relevanten Erinnerungen und kann eine Erinnerung bis zu ihrer Quelle zurückverfolgen, wenn er mehr Details braucht. Du kannst Signet auf deinem eigenen Rechner betreiben oder als Server für dein Team.
 
 ## Schnellstart
 
@@ -97,7 +97,7 @@ Mehr dazu: [Quellen](https://docs.signetai.sh/sources/) · [Datenportabilität](
 
 ## Harnesses
 
-Ein Harness ist die App oder Umgebung, in der dein Agent läuft. Signet verbindet sich über die eigenen Hooks, Plugins oder Erweiterungen des jeweiligen Harness. Es stellt im Hintergrund Gedächtnis bereit, erfasst Transkripte und sendet Hook-Ereignisse, während du arbeitest – so fängst du beim Wechsel des Agenten nicht von vorn an.
+Ein Harness ist die App oder Umgebung, in der dein Agent läuft. Signet verbindet sich über die eigenen Hooks, Plugins oder Erweiterungen des jeweiligen Harness. Wo ein Harness Lifecycle-Hooks hat, stellt Signet im Hintergrund Gedächtnis bereit, erfasst Transkripte und sendet Hook-Ereignisse, während du arbeitest – so fängst du beim Wechsel des Agenten nicht von vorn an. Gemini CLI verbindet sich nur über MCP, daher erreicht der Agent das Gedächtnis nur, wenn er ein Signet-Tool aufruft. Die Session- und Prompt-Hooks von Kimi Code schlagen derzeit fehl ([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
 
 |Harness|Integration|
 |---|---|
@@ -109,7 +109,7 @@ Ein Harness ist die App oder Umgebung, in der dein Agent läuft. Signet verbinde
 |[Kimi Code](https://github.com/MoonshotAI/kimi-cli)|Hooks + MCP, ACPX-Inferenz|
 |[Pi](https://pi.dev/)|Erweiterung|
 |[Oh My Pi](https://github.com/can1357/oh-my-pi)|Erweiterung|
-|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + GEMINI.md-Sync|
+|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + generierte GEMINI.md|
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
@@ -134,12 +134,13 @@ signet desktop install
 - **Herkunft:** Abrufergebnisse tragen ihre Quelle, sodass ein Agent den ursprünglichen Beleg öffnen kann.
 - **Aussagen-Traces:** Du kannst fragen, warum Signet etwas glaubt, und bekommst den Verlauf der Aussage, konkurrierende Aussagen und Quellenpassagen – über die CLI, die API oder MCP.
 - **Agent-Scope:** Gedächtnis ist pro Agent abgegrenzt; siehe [Agent-Scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
-- **Secrets:** Secrets werden verschlüsselt gespeichert, mit dem Masterschlüssel im Keyring deines Betriebssystems. Nimm den Keyring in deinen Backup-Plan auf; siehe [Secrets](https://docs.signetai.sh/secrets/).
+- **Secrets:** Secrets werden verschlüsselt gespeichert, mit dem Masterschlüssel im Keyring deines Betriebssystems. Ein Host ohne nutzbaren Keyring weicht auf einen dateibasierten Schlüssel aus, und der Provider-Status meldet das als eingeschränkt (degraded). Nimm den Keyring in deinen Backup-Plan auf; siehe [Secrets](https://docs.signetai.sh/secrets/).
+- **Zugangsdaten:** Text, der einem bekannten Format für Zugangsdaten entspricht, etwa ein API-Schlüssel, wird in Abruf- und Kontextergebnissen unkenntlich gemacht.
 - **Schutzstatus:** `signet status` und die API melden, für welche Teile deines Workspace ein aktuelles Backup existiert; siehe [Workspace v2](https://docs.signetai.sh/workspace-v2/).
 
 ## Telemetrie
 
-Telemetrie ist aus, bis du sie einschaltest. Setup und Dashboard fragen einmal; die CLI-Abfrage steht standardmäßig auf Nein. Wenn du zustimmst, sendet Signet anonyme Nutzungsdaten: Installations- und Versionszahlen, Feature- und Harness-Nutzung, Token- und Kostensummen pro Provider sowie Crash-Berichte. Gedächtnisinhalte, Prompts, Antworten und Suchanfragen werden nie gesendet. Jedes Ereignis wird zusätzlich in ein Log in deinem Workspace geschrieben, sodass du genau nachlesen kannst, was gesendet wurde.
+Telemetrie ist aus, bis du sie einschaltest. Setup und Dashboard fragen einmal; die CLI-Abfrage steht standardmäßig auf Nein. Wenn du zustimmst, sendet Signet anonyme Nutzungsdaten: Installations- und Versionszahlen, Feature- und Harness-Nutzung, Token- und Kostensummen pro Provider sowie Crash-Berichte. Nutzungsereignisse enthalten keine Gedächtnisinhalte, Prompts, Antworten oder Suchanfragen. Crash-Berichte enthalten die Fehlermeldung und Stack-Zeilen, aus denen Home-Pfade entfernt sind. Jedes Ereignis wird zusätzlich in ein Log in deinem Workspace geschrieben, sodass du genau nachlesen kannst, was gesendet wurde.
 
 Das npm-Paket sendet bei der Installation einmal eine anonyme Installationszählung. Setze vor der Installation `SIGNET_TELEMETRY_OPTOUT=1`, um sie zu überspringen. Mit `signet telemetry off` lehnst du später ab. Siehe [Telemetrie](https://docs.signetai.sh/analytics/).
 

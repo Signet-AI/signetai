@@ -25,6 +25,7 @@ The connector patches every OpenClaw config file it finds that already exists. I
 On the default plugin path, each config gets:
 
 - `plugins.slots.memory` set to `signet-memory-openclaw`, with the plugin entry enabled and added to `plugins.allow`
+- the plugin's `hooks.allowConversationAccess: true`, which lets it read conversation turns to record them
 - the plugin's `config.daemonUrl`
 - `agents.defaults.memorySearch.enabled: false`, so OpenClaw's own memory search does not run beside Signet
 - the legacy `signet-memory` internal hook disabled

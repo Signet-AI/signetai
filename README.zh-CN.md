@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=9c52d35eb1c69b72cc3d2083de6a4cc8df4b2d57 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=2ab7105703ddf190b791354a074c5039a7d7a2dc Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **防骗警示：Signet 没有任何代币或加密货币。** 任何使用 Signet 之名的代币或加密货币都与本项目无关。请不要以为购买它们就是在支持 Signet。
 
@@ -24,7 +24,7 @@ Signet 为你的 AI 智能体提供共享记忆。你可以用它在所用的 AI
 
 Signet 会保存来自智能体对话记录、导入文件和已连接来源的记忆。在后台，一个名为 Dreaming 的过程会构建并维护一张地图，涵盖这些历史中的人物、项目、事实与关系。每一条论断都链接到它所依据的证据。
 
-切换模型或智能体工具时，你的上下文会随之迁移。智能体会在每次提示之前获得相关记忆，需要更多细节时还能把记忆追溯到其来源。你可以在自己的机器上运行 Signet，也可以将其作为团队的服务器运行。
+切换模型或智能体工具时，你的上下文会随之迁移。在大多数 harness 中，智能体会在每次提示之前获得相关记忆，需要更多细节时还能把记忆追溯到其来源。你可以在自己的机器上运行 Signet，也可以将其作为团队的服务器运行。
 
 ## 快速开始
 
@@ -97,7 +97,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## Harnesses
 
-harness 是你的智能体运行所在的应用或环境。Signet 通过各 harness 自带的 hooks、插件或扩展接入。你工作时，它会在后台提供记忆、采集对话记录并发送 hook 事件，因此更换智能体时不必从零开始。
+harness 是你的智能体运行所在的应用或环境。Signet 通过各 harness 自带的 hooks、插件或扩展接入。对于具备生命周期 hooks 的 harness，你工作时，它会在后台提供记忆、采集对话记录并发送 hook 事件，因此更换智能体时不必从零开始。Gemini CLI 只通过 MCP 接入，因此智能体只有在调用 Signet 工具时才会访问记忆。Kimi Code 的会话和提示 hooks 目前会失败（[#2350](https://github.com/Signet-AI/signetai/issues/2350)）。
 
 |Harness|集成方式|
 |---|---|
@@ -109,7 +109,7 @@ harness 是你的智能体运行所在的应用或环境。Signet 通过各 harn
 |[Kimi Code](https://github.com/MoonshotAI/kimi-cli)|Hooks + MCP，ACPX 推理|
 |[Pi](https://pi.dev/)|扩展|
 |[Oh My Pi](https://github.com/can1357/oh-my-pi)|扩展|
-|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + GEMINI.md 同步|
+|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + 生成的 GEMINI.md|
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
@@ -134,12 +134,13 @@ signet desktop install
 - **溯源：**召回结果附带其来源，智能体可以打开原始证据。
 - **论断追溯：**你可以通过 CLI、API 或 MCP 询问 Signet 为什么相信某个说法，并获得该论断的历史、相互竞争的论断以及来源段落。
 - **智能体范围：**记忆按智能体划分范围；参见[智能体范围](https://docs.signetai.sh/knowledge-graph/#agent-scope)。
-- **机密信息：**机密信息以加密方式存储，主密钥保存在操作系统的钥匙串（keyring）中。请把钥匙串纳入你的备份计划；参见[机密信息](https://docs.signetai.sh/secrets/)。
+- **机密信息：**机密信息以加密方式存储，主密钥保存在操作系统的钥匙串（keyring）中。没有可用钥匙串的主机会回退到基于文件的密钥，提供方健康状态会将其报告为 degraded。请把钥匙串纳入你的备份计划；参见[机密信息](https://docs.signetai.sh/secrets/)。
+- **凭据：**与已知凭据格式匹配的文本（例如 API 密钥）会在召回和上下文结果中被遮盖。
 - **保护状态：**`signet status` 和 API 会报告工作区的哪些部分有最新备份；参见 [Workspace v2](https://docs.signetai.sh/workspace-v2/)。
 
 ## 遥测
 
-在你开启之前，遥测一直处于关闭状态。设置流程和仪表盘只会询问一次；CLI 提示默认选“否”。如果你同意，Signet 会发送匿名使用数据：安装与版本计数、功能和 harness 使用情况、各提供方的 token 与费用合计，以及崩溃报告。它绝不会发送记忆内容、提示词、回复或搜索查询。每个事件还会写入工作区中的日志，方便你确切查看发送了什么。
+在你开启之前，遥测一直处于关闭状态。设置流程和仪表盘只会询问一次；CLI 提示默认选“否”。如果你同意，Signet 会发送匿名使用数据：安装与版本计数、功能和 harness 使用情况、各提供方的 token 与费用合计，以及崩溃报告。使用事件不包含记忆内容、提示词、回复或搜索查询。崩溃报告包含错误消息和堆栈行，其中的主目录路径已被移除。每个事件还会写入工作区中的日志，方便你确切查看发送了什么。
 
 npm 软件包在安装时会发送一次匿名安装计数。安装前设置 `SIGNET_TELEMETRY_OPTOUT=1` 即可跳过。之后如需拒绝，请运行 `signet telemetry off`。参见[遥测](https://docs.signetai.sh/analytics/)。
 

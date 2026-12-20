@@ -56,12 +56,14 @@ cd scripts/bench-runpod
 
 Always run the pilot first. `lme tokens` measures the pilot's GPU hours per question on your code and hardware and projects GPU hours, wall time, and cost for 500 questions (`--pods N` divides the wall time). Dreaming dominates the token count; answering and judging are small by comparison.
 
-One pod, all 500 questions:
+One pod, all 500 questions (`qids_all.txt` is the full question list that bootstrap writes):
 
 ```
-./lme run h1 lme500 --full --max-hours 140
+./lme run h1 lme500 --ids /workspace/kit/state/qids_all.txt --max-hours 140
 ./lme watch h1                           # leave running; pulls the evidence when the run ends
 ```
+
+`--full` does not select all questions: `start_run.sh` drops it, so the benchmark wrapper falls back to its one-per-type sample ([#2518](https://github.com/Signet-AI/signetai/issues/2518)).
 
 Several pods in parallel (same GPU hours, less wall time):
 
@@ -86,7 +88,7 @@ Pod died or hit `--max-hours`? Runs are resumable: `./lme start h1 && ./lme run 
 - Score, answer and judge usage, and retrieved context per question: MemoryBench `report.json`.
 - `lme pull` brings all of it home as `$LME_HOME/evidence/<run>/<run>/`: logs, checkpoint, report, results, a database snapshot (`dreaming_passes`, `memories`, evidence consumption, history nodes), usage, telemetry, vLLM log head and tail, and `tokens.txt`/`tokens.json`.
 
-`tokens.py` counts only the time a run executed, summed over its segments (stops and resumes excluded). It does not include bootstrap, serve, or idle time, so the balance drops a little more than the reported run cost. It prints no projection until a run has finished all phases.
+`tokens.py` counts only the time a run executed, summed over its segments (stops and resumes excluded). It does not include bootstrap, serve, or idle time, so the balance drops a little more than the reported run cost. It prints a projection whenever it finds the run's `report.json`, including one left from an earlier segment of a resumed run, so check `lme status` that the run has exited before relying on it.
 
 ## Idle-spend protection
 
@@ -114,7 +116,7 @@ These are the `config.env`, `pod/env.sh`, and `pod/start_run.sh` defaults the po
 
 - vLLM 0.32.0 (`+cu129` wheel), pinned with `triton==3.6.0` in `pod/freeze.txt`. The vLLM launch recipe and decode measurements for a single Blackwell card are in [qwen3.8-27b-vllm-blackwell.md](qwen3.8-27b-vllm-blackwell.md).
 - Weights `RedHatAI/Qwen3.8-27B-INT4` (`MODEL_REPO`) with fp8 KV cache and MTP speculative decoding.
-- Context 262,144 tokens (`MAX_LEN`). Dreaming needs at least 200K. Signet reads the window from the server's `/v1/models`.
+- Context 262,144 tokens (`MAX_LEN`). Dreaming passes need more than 128K; see the measurement note above. Signet reads the window from the server's `/v1/models`.
 - Dreaming concurrency 12 (`DREAM_CONC`, `--dream-conc` per run). Pass throughput is bounded by the 30-minute Dreaming pass timeout (`DREAM_TIMEOUT_MS`), not by request slots. On a bigger GPU, raise it only while per-pass decode stays at or above about 50 tokens per second.
 - Thinking stays on: `DREAM_THINK` (2000) tokens per Dreaming turn and `QA_THINK` (4000) for answer and judge, sent per request.
 - Run settings: Dreaming max output 16,384 tokens, answer and judge through `local:` models on the QA proxy, session ingest concurrency 4, Dreaming drain wait up to 7 days, capture wait up to 8 hours, and a 300-second daemon request timeout.

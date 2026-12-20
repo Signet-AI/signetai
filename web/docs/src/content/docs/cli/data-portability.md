@@ -178,7 +178,7 @@ Back up the workspace and check which workspace is selected before you migrate.
 
 ## Setup workspace snapshots
 
-When setup protects a workspace with a local snapshot (`--create-local-backup`; see [Headless setup](/getting-started/setup/#headless-setup)), it copies the workspace into a new directory under `~/.signet/backups`, or under `~/.signet-backups` when the workspace itself is inside `~/.signet/backups`.
+When setup protects a workspace with a local snapshot (`--create-local-backup`; see [Headless setup](/getting-started/setup/#headless-setup)), it copies the workspace into a new directory under `~/.signet/backups`. If that directory is inside the workspace (for example, a workspace at `~/.signet`), it uses `~/.signet-backups` instead, and if both are inside the workspace, a `signet-backups` directory in the system temp directory.
 
 - The database is copied through its current owner. With a running daemon, the daemon writes a verified copy under the workspace's `backups/core` directory; the CLI copies it into the snapshot and then releases it, also when the copy fails. Without a daemon, the CLI writes the copy itself under the workspace lock. Snapshots never include `backups/core`.
 - The database copy has a 30-second deadline and a 1 GiB size limit, so a workspace whose database is larger than 1 GiB cannot be snapshotted ([#2503](https://github.com/Signet-AI/signetai/issues/2503)). On slow storage, a smaller database can still miss the deadline. A failure is an error and leaves no partial snapshot. Keep a separate verified backup if the snapshot cannot finish.

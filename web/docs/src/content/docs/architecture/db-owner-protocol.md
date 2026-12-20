@@ -3,7 +3,7 @@ title: "DB owner protocol"
 description: "How the daemon talks to the process that owns the workspace database: jobs, limits, wire messages, failure, and migration startup."
 ---
 
-The daemon never runs synchronous SQLite on its event loop. It sends database work as jobs to one child process, the DB owner, which holds the workspace file lock, opens the database through the Rust core binding, and runs each job. If the owner is down, the job fails; nothing runs it somewhere else.
+The daemon sends database work as jobs to one child process, the DB owner, which holds the workspace file lock, opens the database through the Rust core binding, and runs each job. If the owner is down, the job fails; nothing runs it somewhere else. The move to the owner is not complete: the daemon still has a transitional parent connection, and code that uses it runs SQLite on the daemon's own thread (see [Ownership and epochs](#ownership-and-epochs)).
 
 The code lives in `platform/daemon/src/db/owner/`:
 
@@ -38,7 +38,7 @@ Requests come in two kinds. Generic SQL requests are `query` (one statement retu
 Statement rules:
 
 - A `run` statement is wrapped in `BEGIN IMMEDIATE` and `COMMIT` unless it sets `transactional: false`.
-- `requireChanges` fails the statement when it changes no rows.
+- In a `transaction` or `batch`, `requireChanges` fails the request and rolls it back when that statement changes no rows. A `batch` also takes a request-level `requireChanges` for every statement. A standalone `query` ignores the field.
 - A read-only query on the `read` lane runs on a read-only connection inside the same owner process. There is no separate reader process.
 
 ## Limits and scheduling

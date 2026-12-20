@@ -4,7 +4,7 @@ Signet connector for [Gemini CLI](https://github.com/google-gemini/gemini-cli).
 
 The connector registers Signet's MCP server in Gemini CLI, writes your Signet identity into `~/.gemini/GEMINI.md`, and links your workspace skills. It installs no lifecycle hooks, so Signet gets no session, prompt, or session-end events from Gemini CLI and captures no transcripts. The agent reaches Signet only through MCP tools it chooses to call.
 
-Full guide: [Gemini CLI harness docs](https://docs.signetai.sh/harnesses/gemini/).
+Overview of all harnesses: [harness docs](https://docs.signetai.sh/harnesses/).
 
 ## Connect
 
