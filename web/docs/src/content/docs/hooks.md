@@ -30,7 +30,7 @@ A harness that reconnects to a restarted daemon mid-session sends `claimOnly: tr
 
 ### Prompt submit
 
-Prompt submit runs on every user turn but adds memory only when it has a reason to. It appends the user turn to the live transcript, then looks for known people, projects, and active aliases in the prompt. See [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit).
+Prompt submit runs on every user turn but adds memory only when it has a reason to. It appends the user turn to the live transcript, then looks for known people, projects, and active aliases in the prompt. It does not read a transcript, and the SDK sends none with it. See [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit).
 
 ### Stop
 
@@ -38,7 +38,7 @@ Stop records the reply that ends each turn. Without it, the live transcript woul
 
 ### Compaction
 
-When a harness compacts its context, the agent loses earlier turns. Pre-compaction gives the harness instructions for a durable summary. Compaction complete saves that summary as a `session_summary` memory and a temporal artifact linked to the session, unless the session is classified as noise. It also starts a new context epoch, so memories delivered before compaction can be delivered again. See [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) and [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete).
+When a harness compacts its context, the agent loses earlier turns. Pre-compaction gives the harness instructions for a durable summary. When the request references an uploaded transcript, pre-compaction also queues capture of that snapshot without ending the session. Compaction complete saves that summary as a `session_summary` memory and a temporal artifact linked to the session, unless the session is classified as noise. It also starts a new context epoch, so memories delivered before compaction can be delivered again. See [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) and [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete).
 
 Compaction complete takes its project from the stored transcript, then from `project`. When the transcript is not stored yet and the request sends only `cwd`, the summary is saved with no project ([#2346](https://github.com/Signet-AI/signetai/issues/2346)). Send `project` when compaction can come before the first transcript write.
 
@@ -48,7 +48,7 @@ Session end marks a real boundary. Only these `reason` values count: `clear`, `s
 
 Session end does not write a session summary. The daemon also finalizes abandoned sessions itself, at most 10 per 15-minute sweep, using the `stale-session-sweep` reason.
 
-Remote connectors upload transcript files above the 4 MiB inline limit before session end, scoped to the original principal, credential, agent, harness, and session, with no local-daemon fallback. The SDK outbox keeps the upload ID and offset so an interrupted harness resumes from the bytes the daemon actually received. See [`POST /api/hooks/session-end/uploads`](/api/sessions-hooks/#post-apihookssession-enduploads).
+A transcript above the 4 MiB inline limit is uploaded in chunks first, then referenced from session end, pre-compaction, or a mid-session checkpoint (`session-checkpoint-extract`). Remote connectors upload transcript files this way too. Each upload is scoped to the original principal, credential, agent, harness, and session, with no local-daemon fallback. The SDK outbox keeps the upload ID and offset so an interrupted harness resumes from the bytes the daemon actually received. See [`POST /api/hooks/session-end/uploads`](/api/sessions-hooks/#post-apihookssession-enduploads).
 
 `queued: true` does not mean capture finished. A capture job is marked `dead` after five failed attempts. Stopping the daemon during a capture is not a failed attempt, but a capture still running when the daemon was killed or crashed is, because Signet cannot tell whether the capture caused the crash. After two such crashes in a row the job is `quarantined` and never retried automatically; its staged transcript is kept and diagnostics report it. After fixing the cause, retry it with `signet repair queue requeue --tables capture --apply`.
 
@@ -123,6 +123,8 @@ Notes:
 - Oh My Pi captures the previous session file after a switch or branch. `session_branch` is an Oh My Pi event, not a Pi event.
 
 When a connector targets a remote instance, it reads the transcript file on your machine and uploads the bytes; the instance never reads a path on your machine. Later turns upload only the new bytes, and an interrupted upload resumes instead of duplicating evidence. See [Remote harness connectors](/remote-connectors/).
+
+Only a daemon in `local` auth mode accepts a transcript file path. In `hybrid` and `team` mode it refuses paths even from the same machine; connectors built on the Signet SDK, including `signet hook`, then resend the transcript bytes instead.
 
 A transcript snapshot is evidence, not memory. Memory derived from snapshots comes only from Dreaming, and only that memory reaches automatic context. Explicit recall can search readable transcript evidence directly.
 
