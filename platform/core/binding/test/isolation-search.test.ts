@@ -365,6 +365,31 @@ describe("search.vector", () => {
 		expect(nearest(handle, own(local), [0, 1, 0])).toEqual({ results: [], completeness: "unavailable" });
 	});
 
+	test("writes and search resolve the active slot from the same profile and fail together on corruption", () => {
+		const { handle, db } = workspace({ claimed: false, vectors: "physical" });
+		run(
+			db,
+			"CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+		);
+		run(
+			db,
+			"INSERT INTO embedding_index_state(id,active_profile_json,state,created_at,updated_at) VALUES(1,?,'ready',?,?)",
+			JSON.stringify({ model: "m", dimensions: 3, projectionSlot: "staging" }),
+			now,
+			now,
+		);
+		memory(db, "m-a9", "agent-a", "alpha slot", null, [0, 0, 1], "none");
+		syncEmbeddingCompartment(db, "embeddings", "e-m-a9");
+		expect(db.prepare("SELECT id FROM vec_embeddings_staging").all()).toEqual([{ id: "e-m-a9" }]);
+		expect(nearest(handle, own(local), [0, 0, 1]).results).toEqual([{ id: "m-a9", score: 1 }]);
+		run(db, "UPDATE embedding_index_state SET active_profile_json='{'");
+		memory(db, "m-a10", "agent-a", "alpha corrupt", null, [0, 0, 1], "none");
+		expect(() => syncEmbeddingCompartment(db, "embeddings", "e-m-a10")).toThrow("Invalid embedding index profile");
+		expect(db.prepare("SELECT id FROM vec_embeddings WHERE id='e-m-a10'").all()).toEqual([]);
+		expect(db.prepare("SELECT id FROM vec_embeddings_staging WHERE id='e-m-a10'").all()).toEqual([]);
+		expect(nearest(handle, own(local), [0, 0, 1])).toEqual({ results: [], completeness: "unavailable" });
+	});
+
 	test("selective indexed KNN stays exact when nearer rows belong to another agent", () => {
 		const { handle, db } = workspace({ claimed: false, vectors: "physical" });
 		for (let index = 0; index < 120; index++)

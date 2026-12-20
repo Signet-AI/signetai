@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::isolation_admission::add_labels;
 pub use crate::isolation_admission::{CompartmentWriteScope, classifications_for_write};
+use crate::maintenance_contract::{MaintenanceProjection, MaintenanceVectorStore};
 use crate::{Connection, Error, Params, Result, Rows, Value};
 
 pub const FTS_BASES: [&str; 5] = [
@@ -748,45 +749,38 @@ pub fn sync_embedding_compartment(
         ),
         &[id.into()],
     )?;
-    let mut base = input.projection.unwrap_or(if store == "embeddings" {
-        "vec_embeddings"
-    } else {
-        "vec_embeddings_staging"
-    });
-    if !["vec_embeddings", "vec_embeddings_staging"].contains(&base) {
-        return Err(Error::Invalid("Invalid vector base".into()));
-    }
-    if input.projection.is_none() && exists(conn, "embedding_index_state")? {
-        let profile = if store == "embeddings" {
-            "active_profile_json"
-        } else {
-            "staging_profile_json"
-        };
-        let fallback = if store == "embeddings_staging" {
-            "CASE WHEN json_valid(active_profile_json) AND json_extract(active_profile_json,'$.projectionSlot')='staging' THEN 'active' ELSE 'staging' END"
-        } else {
-            "'active'"
-        };
-        let state = query(
-            conn,
-            &format!(
-                "SELECT COALESCE(CASE WHEN json_valid({profile}) THEN json_extract({profile},'$.projectionSlot') END,{fallback}) slot,CASE WHEN json_valid({profile}) THEN json_extract({profile},'$.dimensions') END dimensions FROM embedding_index_state WHERE id=1"
-            ),
-            &[],
-        )?;
-        if store == "embeddings_staging"
-            && let Some(dimensions) = state.first("dimensions").and_then(javascript_number)
-            && !row.is_empty()
-            && row.first("dimensions").and_then(javascript_number) != Some(dimensions)
-        {
-            return Ok(0);
+    let base = match input.projection {
+        Some(base @ ("vec_embeddings" | "vec_embeddings_staging")) => base,
+        Some(_) => return Err(Error::Invalid("Invalid vector base".into())),
+        None => {
+            let stored = match store {
+                "embeddings" => MaintenanceVectorStore::Embeddings,
+                "embeddings_staging" => MaintenanceVectorStore::EmbeddingsStaging,
+                _ => return Err(Error::Invalid("Invalid vector store".into())),
+            };
+            let index = crate::isolation_index_profile::read_active_index(|sql| {
+                conn.query(sql, Params::Positional(&[]))
+            })?;
+            if store == "embeddings_staging"
+                && exists(conn, "embedding_index_state")?
+                && let Some(dimensions) = query(
+                    conn,
+                    "SELECT CASE WHEN json_valid(staging_profile_json) THEN json_extract(staging_profile_json,'$.dimensions') END dimensions FROM embedding_index_state WHERE id=1",
+                    &[],
+                )?
+                .first("dimensions")
+                .and_then(javascript_number)
+                && !row.is_empty()
+                && row.first("dimensions").and_then(javascript_number) != Some(dimensions)
+            {
+                return Ok(0);
+            }
+            match index.bound_projection(&stored) {
+                MaintenanceProjection::Embeddings => "vec_embeddings",
+                MaintenanceProjection::EmbeddingsStaging => "vec_embeddings_staging",
+            }
         }
-        match state.first("slot").and_then(Value::as_str) {
-            Some("staging") => base = "vec_embeddings_staging",
-            Some("active") => base = "vec_embeddings",
-            _ => {}
-        }
-    }
+    };
     let Some(def) = definition(conn, base)? else {
         return Ok(0);
     };

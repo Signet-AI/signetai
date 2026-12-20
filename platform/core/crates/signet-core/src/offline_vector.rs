@@ -353,15 +353,9 @@ pub(crate) fn bound_store(
     tx: &mut Tx<'_>,
     projection: &MaintenanceProjection,
 ) -> Result<&'static str> {
-    let (active_projection, store) = active(tx)?;
-    if projection_name(&active_projection) == projection_name(projection) {
-        Ok(store_name(&store))
-    } else {
-        Ok(match store {
-            MaintenanceVectorStore::Embeddings => "embeddings_staging",
-            MaintenanceVectorStore::EmbeddingsStaging => "embeddings",
-        })
-    }
+    Ok(store_name(
+        &crate::isolation_index_profile::active_index_in_tx(tx)?.bound_store(projection),
+    ))
 }
 
 pub(crate) fn repair_kernel(
