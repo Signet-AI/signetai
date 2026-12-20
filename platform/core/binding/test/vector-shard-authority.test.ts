@@ -1,10 +1,12 @@
 import {
-	coreCall,
 	isolationCall,
 	open,
 	openConnection,
 	maintenanceCall,
+	type ClassificationJobProgress,
+	type ClassificationTarget,
 	type CoreHandle,
+	type IsolationPrincipal,
 	type MemorySearchFilters,
 	type ReaderInput,
 	type Connection as Database,
@@ -44,14 +46,48 @@ function repair(db: Database) {
 	});
 }
 afterAll(() => rmSync(fixtureDirectory, { recursive: true, force: true }));
-function beginVectorAdmissionRepairInTx(db: Database, projection: string, store: string, jobId: string): void {
-	coreCall(db, "shards.vector_begin", { projection, store, jobId });
+const officer: IsolationPrincipal = {
+	kind: "user",
+	userId: "officer",
+	credential: { kind: "session", id: "officer-session" },
+	role: "admin",
+	permissions: ["remember", "recall", "modify", "forget", "recover", "admin", "classify", "audit"],
+	compliance: true,
+	sessionId: "officer-session",
+	sourceKeyId: null,
+	boundAgentId: null,
+	allowedProjects: null,
+};
+function stageClassification(db: Database, target: ClassificationTarget): string {
+	const handle = handles.get(db);
+	if (!handle) throw new Error("fixture core handle missing");
+	const queued = isolationCall(handle, "classification.mutate", {
+		op: "enqueue",
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		principal: officer,
+		id: "cls_hidden_a",
+		target,
+		remove: false,
+	});
+	if (queued.op !== "enqueue") throw new Error(`unexpected ${queued.op}`);
+	return queued.result.jobId;
 }
-function stepVectorAdmissionRepairInTx(db: Database, projection: string, limit = 100) {
-	return coreCall<{ phase: string; updated: number }>(db, "shards.vector_step", { projection, limit });
+function executeTurn(db: Database, jobId: string, agentId = "default"): ClassificationJobProgress {
+	const handle = handles.get(db);
+	if (!handle) throw new Error("fixture core handle missing");
+	const turn = isolationCall(handle, "classification.mutate", {
+		op: "execute",
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		principal: { kind: "systemJob", jobId, agentId },
+		jobId,
+	});
+	if (turn.op !== "execute") throw new Error(`unexpected ${turn.op}`);
+	return turn.result;
 }
-function publishVectorAdmissionRepairInTx(db: Database, projection: string, jobId: string): void {
-	coreCall(db, "shards.vector_publish", { projection, jobId });
+function jobKind(db: Database, jobId: string): string | undefined {
+	return db.query<{ kind: string }, [string]>("SELECT kind FROM org_jobs WHERE id=?").get(jobId)?.kind;
 }
 let fixtureImage: Uint8Array | undefined;
 beforeAll(() => {
@@ -100,7 +136,9 @@ function migratedFixture(path: string): Database {
 		INSERT INTO classifications(id,name) VALUES('cls_hidden_a','Hidden A'),('cls_hidden_b','Hidden B');
 		UPDATE organization SET claimed_at='2020-01-01T00:00:00.000Z' WHERE id=1;
 		INSERT INTO users(id,username,display_name,role,status) VALUES('reader','reader','reader','member','active');
-		INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('reader-session','reader','browser','h','2099-01-01T00:00:00.000Z')`);
+		INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('reader-session','reader','browser','h','2099-01-01T00:00:00.000Z');
+		INSERT INTO users(id,username,display_name,role,compliance,status) VALUES('officer','officer','officer','admin',1,'active');
+		INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('officer-session','officer','browser','h','2099-01-01T00:00:00.000Z')`);
 	return db;
 }
 function keywordFixture(db: Database): Database {
@@ -828,73 +866,53 @@ test.each(
 	}
 });
 
-test.each(["copying", "verify", "dirty"] as const)(
-	"vector preparation bounds an expensive %s row and preserves old admission",
-	(phase) => {
-		const db = fixture();
-		try {
-			for (let i = 0; i < 12; i++) add(db, `turn-${i}`, "default", i / 100);
-			while (repair(db).phase !== "ready") {}
-			const before = recall(db);
-			db.prepare(
-				"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('turn-job','classify-preparing','pending',?,'2020')",
-			).run(JSON.stringify({ id: "cls_hidden_a", target: { kind: "agent", id: "default", agentId: "default" } }));
-			beginVectorAdmissionRepairInTx(db, "vec_embeddings", "embeddings", "turn-job");
-			while (
-				db
-					.query<{ phase: string }, []>("SELECT phase FROM vector_shard_repairs WHERE projection='vec_embeddings'")
-					.get()?.phase === "pending"
-			)
-				stepVectorAdmissionRepairInTx(db, "vec_embeddings");
-			if (phase !== "copying") {
-				while (
-					db
-						.query<{ phase: string }, []>("SELECT phase FROM vector_shard_repairs WHERE projection='vec_embeddings'")
-						.get()?.phase !== "verify"
+test("a classification turn bounds vector preparation and preserves old admission", () => {
+	const db = fixture();
+	try {
+		db.exec("BEGIN IMMEDIATE");
+		for (let i = 0; i < 260; i++) add(db, `turn-${i}`, "default", i / 1000);
+		db.exec("COMMIT");
+		while (repair(db).phase !== "ready") {}
+		const before = recall(db);
+		const jobId = stageClassification(db, { kind: "agent", id: "default", agentId: "default" });
+		const state = () =>
+			db
+				.query<{ phase: string; generation: number | null }, []>(
+					"SELECT phase,building_generation generation FROM vector_shard_repairs WHERE projection='vec_embeddings'",
 				)
-					stepVectorAdmissionRepairInTx(db, "vec_embeddings");
-			}
-			if (phase === "dirty")
+				.get();
+		const dirty = () => db.query<{ n: number }, []>("SELECT count(*) n FROM vector_shard_dirty").get()?.n ?? 0;
+		const phases: string[] = [];
+		let progress = executeTurn(db, jobId);
+		let turns = 1;
+		let drained: number | null = null;
+		while (progress.phase === "preparing-shards" && turns < 60) {
+			const phase = state()?.phase ?? "";
+			if (phases.at(-1) !== phase) phases.push(phase);
+			expect(jobKind(db, jobId)).toBe("classify-preparing");
+			expect(JSON.stringify(db.query("SELECT progress_json FROM org_jobs WHERE id=?").get(jobId))).not.toContain(
+				"turn-",
+			);
+			expect(recall(db)).toEqual(before);
+			if (phase === "verify" && drained === null) {
 				db.exec(
 					"INSERT OR IGNORE INTO vector_shard_dirty SELECT 'vec_embeddings',r.building_generation,e.id FROM vector_shard_repairs r CROSS JOIN embeddings e WHERE r.projection='vec_embeddings'",
 				);
-			const result = stepVectorAdmissionRepairInTx(db, "vec_embeddings", 1);
-			expect(result.updated).toBe(1);
-			expect(JSON.stringify(db.query("SELECT progress_json FROM org_jobs WHERE id='turn-job'").get())).not.toContain(
-				"turn-",
-			);
-			expect(result.phase).toBe(phase === "copying" ? "copying" : "verify");
-			expect(
-				db
-					.query(
-						"SELECT CASE WHEN cursor='' THEN '' ELSE json_extract(cursor,'$.id') END cursor FROM vector_shard_repairs WHERE projection='vec_embeddings'",
-					)
-					.get(),
-			).toEqual({
-				cursor: phase === "dirty" ? "" : "turn-0",
-			});
-			if (phase === "dirty") expect(db.query("SELECT count(*) n FROM vector_shard_dirty").get()).toEqual({ n: 11 });
-			expect(recall(db)).toEqual(before);
-		} finally {
-			db.close();
+				const queued = dirty();
+				expect(queued).toBe(260);
+				progress = executeTurn(db, jobId);
+				drained = queued - dirty();
+				expect(recall(db)).toEqual(before);
+			} else {
+				progress = executeTurn(db, jobId);
+			}
+			turns++;
 		}
-	},
-);
-
-test("starting vector preparation leaves discovery to bounded owner slices", () => {
-	const db = fixture();
-	try {
-		for (let i = 0; i < 12; i++) add(db, `discovery-${i}`, "default", i / 100);
-		while (repair(db).phase !== "ready") {}
-		db.prepare(
-			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('discover','classify-preparing','pending',?,'2020')",
-		).run(JSON.stringify({ id: "cls_hidden_a", target: { kind: "agent", id: "default", agentId: "default" } }));
-		beginVectorAdmissionRepairInTx(db, "vec_embeddings", "embeddings", "discover");
-		expect(db.query("SELECT count(*) n FROM vector_shard_repair_partitions").get()).toEqual({ n: 0 });
-		expect(db.query("SELECT phase,cursor FROM vector_shard_repairs WHERE projection='vec_embeddings'").get()).toEqual({
-			phase: "pending",
-			cursor: "",
-		});
+		expect(phases).toEqual(["pending", "copying", "verify", "prepared"]);
+		expect(turns).toBeGreaterThanOrEqual(6);
+		expect(drained).toBe(100);
+		expect(jobKind(db, jobId)).toBe("classify");
+		expect(deniedCode(() => recall(db))).toBe("not_found");
 	} finally {
 		db.close();
 	}
@@ -905,16 +923,7 @@ test("vector preparation pages use an ordered range instead of a cohort sort", (
 	try {
 		for (let i = 0; i < 12; i++) add(db, `ordered-${i}`, "default", i / 100);
 		while (repair(db).phase !== "ready") {}
-		db.prepare(
-			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('ordered','classify-preparing','pending',?,'2020')",
-		).run(JSON.stringify({ id: "cls_hidden_a", target: { kind: "agent", id: "default", agentId: "default" } }));
-		beginVectorAdmissionRepairInTx(db, "vec_embeddings", "embeddings", "ordered");
-		while (
-			db.query<{ phase: string }, []>("SELECT phase FROM vector_shard_repairs WHERE projection='vec_embeddings'").get()
-				?.phase === "pending"
-		)
-			stepVectorAdmissionRepairInTx(db, "vec_embeddings");
-		expect(stepVectorAdmissionRepairInTx(db, "vec_embeddings", 1).updated).toBe(1);
+		executeTurn(db, stageClassification(db, { kind: "agent", id: "default", agentId: "default" }));
 		const plans = db
 			.prepare<{ detail: string }, [number, string, number]>(
 				"EXPLAIN QUERY PLAN SELECT m.embedding_id id FROM vector_shard_members m INDEXED BY idx_vector_shard_members_partition JOIN vector_shard_keys k ON k.id=m.partition_id JOIN embeddings e ON e.id=m.embedding_id WHERE m.partition_id=? AND m.embedding_id>? AND k.retired_generation IS NULL ORDER BY m.embedding_id LIMIT ?",
@@ -933,32 +942,32 @@ test("classification preparation preserves old admission until verified atomic p
 	try {
 		add(db, "visible-a", "default", 0.2);
 		add(db, "visible-b", "default", 0.3);
+		db.exec("BEGIN IMMEDIATE");
+		for (let i = 0; i < 260; i++) add(db, `bulk-${i}`, "default", 0.5 + i / 1000);
+		db.exec("COMMIT");
 		const before = recall(db);
-		db.prepare(
-			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('prepare','classify-preparing','pending',?,'2020')",
-		).run(JSON.stringify({ id: "cls_hidden_a", target: { kind: "memory", id: "visible-a", agentId: "default" } }));
-		db.exec("BEGIN IMMEDIATE");
-		beginVectorAdmissionRepairInTx(db, "vec_embeddings", "embeddings", "prepare");
-		db.exec("COMMIT");
-		expect(recall(db)).toEqual(before);
-		let phase = "copying";
-		for (let i = 0; i < 20 && phase !== "prepared"; i++) {
-			db.exec("BEGIN IMMEDIATE");
-			phase = stepVectorAdmissionRepairInTx(db, "vec_embeddings", 1).phase;
-			db.exec("COMMIT");
+		expect(before.response.results.map((r) => r.id)).toEqual(["visible-a", "visible-b"]);
+		const jobId = stageClassification(db, { kind: "memory", id: "visible-a", agentId: "default" });
+		db.exec(
+			"CREATE TRIGGER fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END",
+		);
+		let turns = 0;
+		let failure = "";
+		for (; turns < 60 && failure === ""; turns++) {
+			try {
+				expect(executeTurn(db, jobId).phase).toBe("preparing-shards");
+			} catch (error) {
+				failure = error instanceof Error ? error.message : String(error);
+			}
 			expect(recall(db)).toEqual(before);
+			expect(jobKind(db, jobId)).toBe("classify-preparing");
 		}
-		expect(phase).toBe("prepared");
-		db.exec("BEGIN IMMEDIATE");
-		publishVectorAdmissionRepairInTx(db, "vec_embeddings", "prepare");
-		db.exec("ROLLBACK");
-		expect(recall(db)).toEqual(before);
-		expect(db.query("SELECT kind FROM org_jobs WHERE id='prepare'").get()).toEqual({ kind: "classify-preparing" });
-		db.exec("BEGIN IMMEDIATE");
-		publishVectorAdmissionRepairInTx(db, "vec_embeddings", "prepare");
-		db.exec("COMMIT");
-		expect(recall(db).response.results.map((r) => r.id)).toEqual(["visible-b"]);
-		expect(db.query("SELECT kind FROM org_jobs WHERE id='prepare'").get()).toEqual({ kind: "classify" });
+		expect(turns).toBeGreaterThan(1);
+		expect(failure).toContain("apply_failed");
+		db.exec("DROP TRIGGER fail_apply");
+		executeTurn(db, jobId);
+		expect(recall(db).response.results.map((r) => r.id)).toEqual(["visible-b", "bulk-0"]);
+		expect(jobKind(db, jobId)).toBe("classify");
 	} finally {
 		db.close();
 	}
@@ -981,18 +990,19 @@ test("restarted connections preserve admission across preparation and publicatio
 			add(db, id, agent, offset);
 			db.prepare("UPDATE memories SET project='alpha' WHERE id=?").run(id);
 		}
-		db.prepare(
-			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('restart-job','classify-preparing','pending',?,'2020')",
-		).run(JSON.stringify({ id: "cls_hidden_a", target: { kind: "memory", id: "a", agentId: "default" } }));
+		for (let i = 0; i < 260; i++) add(db, `bulk-${i}`, "default", 0.5 + i / 1000);
 		db.exec("COMMIT");
+		const jobId = stageClassification(db, { kind: "memory", id: "a", agentId: "default" });
 		db.close();
-		const crash = (action: string, commit = true) => {
-			const script = `import{openConnection,coreCall}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};const beginVectorAdmissionRepairInTx=(db,projection,store,jobId)=>coreCall(db,'shards.vector_begin',{projection,store,jobId});const stepVectorAdmissionRepairInTx=(db,projection,limit=100)=>coreCall(db,'shards.vector_step',{projection,limit});const publishVectorAdmissionRepairInTx=(db,projection,jobId)=>coreCall(db,'shards.vector_publish',{projection,jobId});const db=openConnection(${JSON.stringify(path)},{networkFilesystem:false,repair:true,lock:"external",now:new Date().toISOString()});db.prepare("SELECT vec_version()").get();db.exec('PRAGMA synchronous=FULL');coreCall(db,'shards.bind_vector_writers',{selection:null,initialize:true});db.exec('BEGIN IMMEDIATE');${action};${commit ? "db.exec('COMMIT');" : ""}process.kill(process.pid,'SIGKILL');`;
+		const turn = `isolationCall(handle,'classification.mutate',{op:'execute',requestId:crypto.randomUUID(),now:new Date().toISOString(),principal:{kind:'systemJob',jobId:${JSON.stringify(jobId)},agentId:'default'},jobId:${JSON.stringify(jobId)}})`;
+		const crash = (action: string) => {
+			const script = `import{open,isolationCall,coreCall}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};const handle=open(${JSON.stringify(path)},{networkFilesystem:false,repair:true,lock:"external",now:new Date().toISOString()});const db=handle.connection();db.prepare("SELECT vec_version()").get();db.exec('PRAGMA synchronous=FULL');coreCall(db,'shards.bind_vector_writers',{});let outcome='ok';try{${action}}catch(error){outcome=String(error)}process.stdout.write(outcome,()=>process.kill(process.pid,'SIGKILL'));`;
 			const result = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
 			expect({ signal: result.signalCode, error: new TextDecoder().decode(result.stderr) }).toEqual({
 				signal: "SIGKILL",
 				error: "",
 			});
+			return new TextDecoder().decode(result.stdout);
 		};
 		const inspect = (expected: readonly string[]) => {
 			const readerHandle = open(path, {
@@ -1013,27 +1023,28 @@ test("restarted connections preserve admission across preparation and publicatio
 					recall(reader, { ...own, reach: { kind: "own", agentId: "other" } }).response.results.map((r) => r.id),
 				).toEqual(["other-row"]);
 				return reader
-					.query<{ phase: string }, []>("SELECT phase FROM vector_shard_repairs WHERE projection='vec_embeddings'")
-					.get()?.phase;
+					.query<{ phase: string; kind: string }, [string]>(
+						"SELECT r.phase,j.kind FROM vector_shard_repairs r CROSS JOIN org_jobs j WHERE r.projection='vec_embeddings' AND j.id=?",
+					)
+					.get(jobId);
 			} finally {
 				reader.close();
 			}
 		};
-		crash("beginVectorAdmissionRepairInTx(db,'vec_embeddings','embeddings','restart-job')");
-		expect(inspect(["a", "b"])).toBe("pending");
-		crash("stepVectorAdmissionRepairInTx(db,'vec_embeddings',1)");
-		expect(inspect(["a", "b"])).toBe("pending");
-		crash("db.prepare(\"UPDATE memories SET project='beta' WHERE id='b'\").run()");
-		let phase = inspect(["a", "c"]);
-		for (let i = 0; i < 10 && phase !== "prepared"; i++) {
-			crash("stepVectorAdmissionRepairInTx(db,'vec_embeddings')");
-			phase = inspect(["a", "c"]);
+		expect(crash(turn)).toBe("ok");
+		expect(inspect(["a", "b"])?.kind).toBe("classify-preparing");
+		expect(crash("db.prepare(\"UPDATE memories SET project='beta' WHERE id='b'\").run()")).toBe("ok");
+		expect(inspect(["a", "c"])?.kind).toBe("classify-preparing");
+		const failing =
+			"db.exec(\"CREATE TRIGGER IF NOT EXISTS fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END\");";
+		let outcome = "ok";
+		for (let i = 0; i < 60 && outcome === "ok"; i++) {
+			outcome = crash(`${failing}${turn}`);
+			expect(inspect(["a", "c"])?.kind).toBe("classify-preparing");
 		}
-		expect(phase).toBe("prepared");
-		crash("publishVectorAdmissionRepairInTx(db,'vec_embeddings','restart-job')", false);
-		expect(inspect(["a", "c"])).toBe("prepared");
-		crash("publishVectorAdmissionRepairInTx(db,'vec_embeddings','restart-job')");
-		expect(inspect(["c"])).toBe("ready");
+		expect(outcome).toContain("apply_failed");
+		expect(crash(`db.exec("DROP TRIGGER fail_apply");${turn}`)).toBe("ok");
+		expect(inspect(["c"])).toEqual({ phase: "ready", kind: "classify" });
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

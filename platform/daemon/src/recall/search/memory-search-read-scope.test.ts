@@ -96,7 +96,13 @@ describe("hybridRecall read scope", () => {
 		for (let step = 0; step < 100; step++) {
 			if ((await ownerVectorStep()).phase === "ready") {
 				await getDbAccessor().withWriteTxAsync((db) =>
-					coreCall(db, "shards.bind_vector_writers", { selection: null, initialize: true }),
+					coreCall(db, "shards.project", {
+						principal: { kind: "local" },
+						now: new Date().toISOString(),
+						mode: { kind: "repair", ftsBase: null },
+						store: "embeddings",
+						projection: "vec_embeddings",
+					}),
 				);
 				return;
 			}

@@ -1260,12 +1260,7 @@ impl Tx<'_> {
         missing_vector_predicate(self, base, alias)
     }
 
-    pub(crate) fn prepare_vector_writer_with(
-        &mut self,
-        base: &str,
-        store: &str,
-        initialize: bool,
-    ) -> Result<bool> {
-        c::prepare_vector_admission_writer(&mut *self.conn, base, store, initialize)
+    pub(crate) fn bind_vector_writer(&mut self, base: &str, store: &str) -> Result<bool> {
+        c::prepare_vector_admission_writer(&mut *self.conn, base, store, false)
     }
 }

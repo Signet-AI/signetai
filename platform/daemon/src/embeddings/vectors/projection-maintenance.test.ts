@@ -3,15 +3,15 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { coreCall } from "@signet/core-binding";
 import { closeDbAccessor } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
+import { vectorSearchThroughDbOwner } from "../../db/owner/recall";
 import { ensureEmbeddingIndexState } from "../index/state";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { startVectorProjectionMaintenance, VECTOR_PROJECTION_MAINTENANCE_INTERVAL_MS } from "./projection-maintenance";
 
-async function withMissingProjection(run: (ready: () => boolean) => Promise<void>): Promise<void> {
+async function withMissingProjection(run: (ready: () => Promise<boolean>) => Promise<void>): Promise<void> {
 	const dir = mkdtempSync(join(tmpdir(), "signet-vector-maintenance-"));
 	const previous = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = dir;
@@ -31,11 +31,23 @@ async function withMissingProjection(run: (ready: () => boolean) => Promise<void
 			).run(vector, vector.length);
 			db.prepare("INSERT INTO vec_embeddings(id,embedding) VALUES ('e',?)").run(vector);
 		});
-		const ready = () =>
-			getSyncDbAccessor().withReadDb((db) =>
-				coreCall<boolean>(db, "shards.vector_ready", { projection: "vec_embeddings", store: "embeddings" }),
-			);
-		expect(ready()).toBe(false);
+		const ready = async () => {
+			const response = await vectorSearchThroughDbOwner(await getDbOwner(), {
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "own", agentId: "default" },
+					projects: null,
+					now: new Date().toISOString(),
+				},
+				queryEmbedding: [...vector],
+				filters: {},
+				currentOnly: true,
+				limit: 1,
+				maxScanRows: 10,
+			});
+			return response.completeness === "complete" && response.results.map((row) => row.id).join() === "m";
+		};
+		expect(await ready()).toBe(false);
 		await run(ready);
 	} finally {
 		await closeDbAccessor();
@@ -45,10 +57,10 @@ async function withMissingProjection(run: (ready: () => boolean) => Promise<void
 	}
 }
 
-async function waitReady(ready: () => boolean, ms: number): Promise<boolean> {
+async function waitReady(ready: () => Promise<boolean>, ms: number): Promise<boolean> {
 	const deadline = Date.now() + ms;
-	while (!ready() && Date.now() < deadline) await Bun.sleep(20);
-	return ready();
+	while (!(await ready()) && Date.now() < deadline) await Bun.sleep(20);
+	return await ready();
 }
 
 test("owner maintenance builds a missing vector projection without any classification", async () => {

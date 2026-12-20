@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { coreCall, openConnection } from "../../../platform/core/binding/index";
+import { openConnection } from "../../../platform/core/binding/index";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { OrgDaemon } from "./daemon";
 
@@ -17,7 +17,13 @@ test("a booting daemon rebuilds a stale vector projection right after the databa
 				lock: "external",
 			});
 			try {
-				return coreCall<boolean>(db, "shards.vector_ready", { projection: "vec_embeddings", store: "embeddings" });
+				return (
+					db
+						.prepare(
+							"SELECT 1 FROM vector_shard_repairs r WHERE r.projection='vec_embeddings' AND r.phase='ready' AND r.job_id IS NULL AND r.store='embeddings' AND r.active_generation>=1 AND r.source_root=(SELECT rootpage FROM sqlite_master WHERE type='table' AND name='embeddings')",
+						)
+						.get() !== null
+				);
 			} finally {
 				db.close();
 			}
