@@ -238,24 +238,30 @@ interface ProjectionCursor {
 	readonly generation: number | null;
 }
 
-async function ownerProjectionCursor(owner: DbOwnerClient): Promise<ProjectionCursor> {
+interface PersistedProjectionCursor extends ProjectionCursor {
+	readonly slot: string | null;
+}
+
+async function ownerProjectionCursor(owner: DbOwnerClient): Promise<PersistedProjectionCursor> {
 	const columns = await ownerStateColumns(owner);
-	if (!columns.has("projection_cursor_last_id")) return { lastId: null, generation: null };
+	if (!columns.has("projection_cursor_last_id")) return { lastId: null, generation: null, slot: null };
 	const generation = columns.has("projection_cursor_generation")
 		? "projection_cursor_generation"
 		: "NULL AS projection_cursor_generation";
 	const row = await ownerReadOne<{
 		readonly projection_cursor_last_id: string | null;
+		readonly projection_cursor_slot: string | null;
 		readonly projection_cursor_generation: number | null;
 	}>(
 		owner,
-		`SELECT projection_cursor_last_id, ${generation} FROM embedding_index_state WHERE id = 1`,
+		`SELECT projection_cursor_last_id, projection_cursor_slot, ${generation} FROM embedding_index_state WHERE id = 1`,
 		[],
 		ownerMaintenanceOptions("embedding-index.cursor-read"),
 	);
 	return {
 		lastId: row?.projection_cursor_last_id ?? null,
 		generation: row?.projection_cursor_generation ?? null,
+		slot: row?.projection_cursor_slot ?? null,
 	};
 }
 
@@ -274,17 +280,21 @@ async function updateProgressThroughAccessor(accessor: DbAccessor, values: Recor
 	});
 }
 
-async function projectionCursorThroughAccessor(accessor: DbAccessor): Promise<ProjectionCursor> {
+async function projectionCursorThroughAccessor(accessor: DbAccessor): Promise<PersistedProjectionCursor> {
 	return accessor.withReadDbAsync(
 		async (db) => {
 			const columns = (db.prepare("PRAGMA table_info(embedding_index_state)").all() as Array<{ name?: string }>).map(
 				(row) => row.name,
 			);
-			if (!columns.includes("projection_cursor_last_id")) return { lastId: null, generation: null };
-			const row = db.prepare("SELECT projection_cursor_last_id FROM embedding_index_state WHERE id = 1").get() as
-				| { projection_cursor_last_id?: string | null }
-				| undefined;
-			return { lastId: row?.projection_cursor_last_id ?? null, generation: null };
+			if (!columns.includes("projection_cursor_last_id")) return { lastId: null, generation: null, slot: null };
+			const row = db
+				.prepare("SELECT projection_cursor_last_id, projection_cursor_slot FROM embedding_index_state WHERE id = 1")
+				.get() as { projection_cursor_last_id?: string | null; projection_cursor_slot?: string | null } | undefined;
+			return {
+				lastId: row?.projection_cursor_last_id ?? null,
+				generation: null,
+				slot: row?.projection_cursor_slot ?? null,
+			};
 		},
 		{ siteToken: "db:embedding.index.projection-cursor" },
 	);
@@ -487,31 +497,33 @@ async function completeProjectionRebuild(
 	shouldContinue?: () => boolean,
 	owner?: DbOwnerClient,
 ): Promise<void> {
-	const cursor = owner ? await ownerProjectionCursor(owner) : await projectionCursorThroughAccessor(accessor);
+	const slot = profile.projectionSlot ?? "active";
+	const persisted = owner ? await ownerProjectionCursor(owner) : await projectionCursorThroughAccessor(accessor);
+	const cursor: ProjectionCursor = persisted.slot === slot ? persisted : { lastId: null, generation: null };
 	const persistCursor = owner
 		? async (lastId: string, generation: number | null) =>
 				await ownerUpdateProgress(owner, {
 					migration_phase: "projection",
 					projection_cursor_last_id: lastId,
-					projection_cursor_slot: profile.projectionSlot ?? "active",
+					projection_cursor_slot: slot,
 					projection_cursor_generation: generation,
 				})
 		: async (lastId: string) =>
 				await updateProgressThroughAccessor(accessor, {
 					migration_phase: "projection",
 					projection_cursor_last_id: lastId,
-					projection_cursor_slot: profile.projectionSlot ?? "active",
+					projection_cursor_slot: slot,
 				});
 	if (owner)
 		await ownerUpdateProgress(owner, {
 			migration_phase: "projection",
-			projection_cursor_slot: profile.projectionSlot ?? "active",
+			projection_cursor_slot: slot,
 			provider_endpoint: profile.baseUrl,
 		});
 	else
 		await updateProgressThroughAccessor(accessor, {
 			migration_phase: "projection",
-			projection_cursor_slot: profile.projectionSlot ?? "active",
+			projection_cursor_slot: slot,
 			provider_endpoint: profile.baseUrl,
 		});
 	await rebuildVectorIndex(

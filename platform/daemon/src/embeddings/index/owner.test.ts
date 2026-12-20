@@ -756,6 +756,37 @@ runDbOwnerWorker();
 		verify.close();
 	}, 30_000);
 
+	it("restarts a resumed projection rebuild whose cursor belongs to another slot", async () => {
+		const {
+			extension,
+			path,
+			rebuildConfig,
+			owner: started,
+		} = await resumedProjectionRebuild("signet-embedding-owner-slot-rebuild-", "embedding-1");
+		const moved = await ownerRun(
+			started,
+			"UPDATE embedding_index_state SET projection_cursor_slot = 'active' WHERE id = 1",
+			[],
+			{ operation: "test.move-slot", lane: "write", deadlineMs: 5000 },
+		);
+		expect(moved.changes).toBe(1);
+		const handle = await startEmbeddingIndexMigration({
+			accessor: ownerAccessor(),
+			configured: rebuildConfig,
+			fetchEmbedding: async () => [1, 0, 0, 0],
+			checkProvider: async () => ({ available: true }),
+			pollMs: 10,
+			batchSize: 1,
+			owner: started,
+		});
+		expect(handle).toBeNull();
+		const verify = new Database(path);
+		verify.loadExtension(extension);
+		expect(verify.prepare("SELECT COUNT(*) AS count FROM vec_embeddings_staging").get()).toEqual({ count: 3 });
+		expect(verify.prepare("SELECT state FROM embedding_index_state WHERE id = 1").get()).toEqual({ state: "ready" });
+		verify.close();
+	}, 30_000);
+
 	it("routes provider exhaustion failure persistence through the owner", async () => {
 		const extension = findSqliteVecExtension();
 		if (extension === null) return;
