@@ -1,6 +1,6 @@
 import { prepareVectorFixtureFile } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { afterAll, beforeAll, afterEach, describe, expect, test } from "bun:test";
-import { isolationCommand, migrate, open } from "@signet/core-binding";
+import { isolationCall, isolationCommand, maintenanceCall, migrate, open } from "@signet/core-binding";
 import { syncEmbeddingCompartment } from "@signet/core";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -533,6 +533,154 @@ describe("DB owner recall lane", () => {
 		} finally {
 			await client.close();
 		}
+	});
+
+	describe("main-thread joined writers write through the current vector admission", () => {
+		const officer = {
+			kind: "user",
+			userId: "officer",
+			credential: { kind: "session", id: "officer-session" },
+			role: "admin",
+			permissions: ["remember", "recall", "modify", "forget", "recover", "admin", "classify", "audit"],
+			compliance: true,
+			sessionId: "officer-session",
+			sourceKeyId: null,
+			boundAgentId: null,
+			allowedProjects: null,
+		} as const;
+		function ownerFixture() {
+			directory = mkdtempSync(join(tmpdir(), "signet-joined-vector-writer-"));
+			const databasePath = join(directory, "memories.db");
+			copyFileSync(templateDatabase, databasePath);
+			const handle = open(databasePath, { networkFilesystem: false, now: new Date().toISOString(), lock: "file" });
+			const db = handle.connection();
+			db.exec(
+				"UPDATE organization SET claimed_at='2020-01-01T00:00:00.000Z' WHERE id=1;INSERT INTO users(id,username,display_name,role,compliance,status) VALUES('officer','officer','officer','admin',1,'active');INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('officer-session','officer','browser','h','2099-01-01T00:00:00.000Z');INSERT INTO classifications(id,name) VALUES('cls_hidden','Hidden');DELETE FROM embedding_index_state;DROP TABLE vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[768] distance_metric=cosine)",
+			);
+			const seed = () => {
+				db.exec("BEGIN IMMEDIATE");
+				for (const [id, offset] of [
+					["a", 0.1],
+					["b", 0.2],
+					["c", 0.3],
+					...Array.from({ length: 260 }, (_, i) => [`bulk-${i}`, 0.5 + i / 1000] as const),
+				] as const) {
+					const vector = new Float32Array(768);
+					vector[0] = 1;
+					vector[1] = offset;
+					db.prepare(
+						"INSERT INTO memories(id,content,type,agent_id,visibility,project,created_at,updated_at,updated_by) VALUES(?,?,'fact','default','global','alpha','2020','2020','test')",
+					).run(id, id);
+					db.prepare(
+						"INSERT INTO embeddings(id,content_hash,source_id,source_type,agent_id,vector,dimensions,chunk_text,created_at) VALUES(?,?,?,'memory','default',?,768,'','2020')",
+					).run(id, id, id, vector);
+					syncEmbeddingCompartment(db, "embeddings", id);
+				}
+				db.exec("COMMIT");
+			};
+			const repair = () => {
+				let phase = "";
+				for (let turn = 0; turn < 100 && phase !== "ready"; turn++)
+					phase = maintenanceCall(handle, "index.admissionRepairStep", {
+						requestId: crypto.randomUUID(),
+						now: new Date().toISOString(),
+						scope: {
+							kind: "workspaceBackup",
+							principal: { kind: "workspaceMaintenance", operatorId: "joined-writer-test", local: true },
+						},
+						projection: "vec_embeddings",
+						store: "embeddings",
+						budget: { maxRows: 1000, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+					}).phase;
+				expect(phase).toBe("ready");
+			};
+			const publish = () => {
+				const queued = isolationCall(handle, "classification.mutate", {
+					op: "enqueue",
+					requestId: crypto.randomUUID(),
+					now: new Date().toISOString(),
+					principal: officer,
+					id: "cls_hidden",
+					target: { kind: "memory", id: "a", agentId: "default" },
+					remove: false,
+				});
+				if (queued.op !== "enqueue") throw new Error(`unexpected ${queued.op}`);
+				const jobId = queued.result.jobId;
+				for (let turn = 0; turn < 100; turn++) {
+					isolationCall(handle, "classification.mutate", {
+						op: "execute",
+						requestId: crypto.randomUUID(),
+						now: new Date().toISOString(),
+						principal: { kind: "systemJob", jobId, agentId: "default" },
+						jobId,
+					});
+					if (db.prepare("SELECT 1 FROM org_jobs WHERE id=? AND status='complete'").get(jobId)) return;
+				}
+				throw new Error("classification did not publish");
+			};
+			const search = (project: string) => {
+				const query = new Float32Array(768);
+				query[0] = 1;
+				return isolationCall(handle, "search.vector", {
+					reader: {
+						principal: { kind: "local" },
+						requestedReach: { kind: "own", agentId: "default" },
+						projects: [project],
+						now: new Date().toISOString(),
+					},
+					queryEmbedding: Array.from(query),
+					filters: {},
+					currentOnly: true,
+					limit: 2,
+					maxScanRows: 10_000,
+				}).results.map((row) => row.id);
+			};
+			const joinWriter = () =>
+				initDbAccessorLite(
+					databasePath,
+					"",
+					() => ({ state: "ready", databaseReady: true, coreEpoch: db.epoch }),
+					() => {
+						throw new Error("Fixture writer unexpectedly retired");
+					},
+				);
+			const move = () =>
+				getDbAccessor().withWriteTxAsync((writer) =>
+					writer.prepare("UPDATE memories SET project='beta' WHERE id='b'").run(),
+				);
+			return { db, seed, repair, publish, search, joinWriter, move };
+		}
+
+		test("a publication on the owner connection rebinds the joined writer", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.seed();
+				owner.repair();
+				owner.joinWriter();
+				owner.publish();
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
+
+		test("a writer joined before the admission table existed rebinds once it is ready", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.joinWriter();
+				owner.seed();
+				owner.repair();
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
 	});
 
 	test("nested recall-owner vector search does not reject its own isolated request", async () => {

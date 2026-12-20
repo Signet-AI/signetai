@@ -982,8 +982,35 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
     }
 }
 
+const VECTOR_WRITER_FINGERPRINT: &str = "SELECT (SELECT schema_version FROM pragma_schema_version)||'/'||(SELECT json_group_array(json_array(projection,store,phase,active_slot,active_generation,building_generation,job_id,source_root)) FROM vector_shard_repairs)||'/'||(SELECT coalesce(group_concat(name),'') FROM sqlite_temp_master WHERE type='trigger') AS fingerprint";
+
+fn vector_writer_fingerprint(tx: &mut Tx<'_>) -> Result<Value> {
+    query(tx, VECTOR_WRITER_FINGERPRINT, &[])?
+        .first("fingerprint")
+        .cloned()
+        .ok_or_else(|| Error::Invalid("vector_writer_fingerprint_missing".into()))
+}
+
 pub fn bind_vector_writers_in_tx(tx: &mut Tx<'_>) -> Result<()> {
     if !exists(tx, "vector_shard_repairs")? {
+        return Ok(());
+    }
+    let fingerprint = vector_writer_fingerprint(tx)?;
+    let marked = !query(
+        tx,
+        "SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='_signet_vector_admission_writers'",
+        &[],
+    )?
+    .is_empty();
+    if marked
+        && query(
+            tx,
+            "SELECT version FROM temp._signet_vector_admission_writers WHERE projection='*'",
+            &[],
+        )?
+        .first("version")
+            == Some(&fingerprint)
+    {
         return Ok(());
     }
     let rows = query(
@@ -1003,5 +1030,15 @@ pub fn bind_vector_writers_in_tx(tx: &mut Tx<'_>) -> Result<()> {
         };
         tx.bind_vector_writer(base, store)?;
     }
-    Ok(())
+    run(
+        tx,
+        "CREATE TEMP TABLE IF NOT EXISTS _signet_vector_admission_writers(projection TEXT PRIMARY KEY,version TEXT NOT NULL)",
+        &[],
+    )?;
+    let fingerprint = vector_writer_fingerprint(tx)?;
+    run(
+        tx,
+        "INSERT OR REPLACE INTO temp._signet_vector_admission_writers(projection,version) VALUES('*',?)",
+        &[fingerprint],
+    )
 }

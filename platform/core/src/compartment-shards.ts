@@ -149,6 +149,7 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 		inside = true;
 		db.exec("SAVEPOINT fts_admission_write");
 		try {
+			bindVectorAdmissionWriters(db);
 			const result = run();
 			synchronizeFtsAdmissionWritesInTx(db);
 			db.exec("RELEASE fts_admission_write");
