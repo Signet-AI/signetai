@@ -18,13 +18,13 @@ signet connect codex
 
 `signet setup --harness codex` installs the same files during setup. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect`, including `--url`, `--agent`, and `--api-key-stdin`, are documented in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
-On a machine without the Signet CLI, the npm installer runs the same connector:
+The npm installer runs the same connector:
 
 ```bash
 npx -y @signetai/codex-plugin install
 ```
 
-With `--url` or `--api-key-stdin`, that installer hands off to `signet connect codex`, so a remote install still needs the CLI. It rejects `--api-key`; pass a key on stdin with `--api-key-stdin`.
+With `--url` or `--api-key-stdin`, that installer hands off to `signet connect codex`, so a remote install still needs the CLI. It rejects `--api-key`; pass a key on stdin with `--api-key-stdin`. A local install also needs a Signet launcher for the hooks and MCP entry it writes; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
 
 ### What connect changes
 
