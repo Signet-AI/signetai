@@ -27,7 +27,7 @@ A job (`DbOwnerJob`) carries:
 | `id`, `operation` | Job identifier and a label used in logs and telemetry. |
 | `lane` | `read`, `write`, `maintenance`, or `verify`. |
 | `workloadClass` | `foreground` or `maintenance`. Each class has its own queue. |
-| `enqueuedAt`, `deadlineAt` | Unix milliseconds. The deadline is absolute, so queue wait and execution share one budget. |
+| `enqueuedAt`, `deadlineAt` | Unix milliseconds. The deadline is absolute, so queue wait and execution share one budget, except for the large-message admission wait described under [Cancellation and failure](#cancellation-and-failure). |
 | `estimatedWorkUnits` | Admission and telemetry metadata. It never extends the deadline. |
 | `cancellation` | `pending`, `requested`, or `started`. |
 | `request` | What to run. |
@@ -93,7 +93,7 @@ A single frame is at most 64 MiB of UTF-8. A message longer than 4 Mi characters
 
 - Cancelling a queued job removes it from the client and from the owner's queue.
 - A cancel that arrives while native SQLite work is running is best effort. The owner cannot read stdin until that call returns.
-- When a deadline passes, the caller's handle is rejected at once and a cancel is sent. The supervisor keeps watching the job after the caller stops waiting.
+- When a deadline passes, the caller's handle is rejected at once and a cancel is sent. The supervisor keeps watching the job after the caller stops waiting. The exception is a large request waiting for multi-part admission: its timer stops while it waits and restarts with the full duration when it is admitted, so it can outlive its original deadline ([#2524](https://github.com/Signet-AI/signetai/issues/2524)).
 - If a running job has not returned 1 second after its hard deadline, the supervisor fences that owner generation, sends SIGKILL, reaps it, and fails its dispatched jobs with `owner_retired`. It then starts and initializes one replacement. Jobs that were never dispatched can still run on the replacement within their original deadlines.
 - If the owner exits, every pending handle is rejected with `DbOwnerDiedError` and health becomes `dead`. The next submission starts a new owner.
 

@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=0df9e229c382aff2dbf3fb1118c5b904b463a77b Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=24797c84675b369c192215cbacf07472dda891a2 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **사기 경고: Signet에는 토큰이나 코인이 없습니다.** Signet이라는 이름을 사용하는 모든 토큰과 코인은 이 프로젝트와 아무런 관련이 없습니다. Signet을 지원한다고 여기고 구매하지 마세요.
 
@@ -65,7 +65,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## 작동 방식
 
-**소스**는 이미 갖고 있는 컨텍스트를 Signet으로 가져옵니다. 연결된 소스는 제자리에서 색인되며 수정되지 않습니다. 파일과 웹페이지는 한 번만 가져올 수 있습니다([지원 소스 및 형식](#지원-소스-및-형식) 참고). 가져온 에이전트 대화 기록에는 누가 언제 무엇을 말했고 어디에서 왔는지가 보존됩니다. 중단된 가져오기는 이어서 진행되고, 같은 대화 기록을 다시 가져와도 중복되지 않으며, 대화 기록을 JSONL로 내보낼 수도 있습니다.
+**소스**는 이미 갖고 있는 컨텍스트를 Signet으로 가져옵니다. 연결된 소스는 제자리에서 색인되며 수정되지 않습니다. 파일과 웹페이지는 일회성 가져오기로 추가됩니다([지원 소스 및 형식](#지원-소스-및-형식) 참고). 가져온 에이전트 대화 기록에는 누가 언제 무엇을 말했고 어디에서 왔는지가 보존됩니다. 중단된 가져오기는 이어서 진행되고, 같은 대화 기록을 다시 가져와도 중복되지 않으며, 대화 기록을 JSONL로 내보낼 수도 있습니다.
 
 **Dreaming**은 Signet이 아는 내용을 최신 상태로 유지합니다. 새 증거를 기존 지식과 함께 읽고, 찾아낸 인물, 프로젝트, 사실, 관계를 연결하고, 모순을 표시하고, 주장에 대한 변경을 제안합니다. 적용된 변경은 증거를 인용하며, 증거 자체는 절대 다시 쓰지 않습니다. 마감일이나 누군가의 현재 역할처럼 시간에 따라 바뀌는 주장에는 검토 날짜를 붙여 다시 확인되게 할 수 있습니다. 대시보드에서는 각 Dreaming 패스와 제안된 변경, 도구 호출을 볼 수 있습니다.
 
@@ -134,9 +134,9 @@ signet desktop install
 - **출처(Provenance):** 회상 결과에는 소스가 함께 붙어 있어 에이전트가 원본 증거를 열어 볼 수 있습니다.
 - **주장 추적(claim traces):** Signet이 왜 어떤 내용을 믿는지 물으면 CLI, API, MCP를 통해 주장의 이력, 경합하는 주장, 원본 구절을 확인할 수 있습니다.
 - **에이전트 범위:** 메모리는 에이전트별로 범위가 나뉩니다. [에이전트 범위](https://docs.signetai.sh/knowledge-graph/#agent-scope)를 참고하세요.
-- **시크릿:** 시크릿은 암호화되어 저장되며, 마스터 키는 OS 키링에 보관됩니다. 키링을 사용할 수 없는 호스트에서는 호환 키로 대체하며, 공급자 상태는 이를 degraded로 보고합니다. 잠긴 키링은 대체하지 않고 오류가 됩니다. 키링을 백업 계획에 포함하세요. 자세한 내용은 [시크릿](https://docs.signetai.sh/secrets/) 문서를 참고하세요.
+- **시크릿:** 시크릿은 암호화되어 저장되며, 마스터 키는 OS 키링에 보관됩니다. 키링을 사용할 수 없는 호스트에서는 호환 키를 대신 사용하며, 공급자 상태는 이를 degraded로 보고합니다. 키링을 사용하는 저장소에서는 키링이 잠겨 있거나 없으면 대체하지 않고 오류가 됩니다. 키링을 백업 계획에 포함하세요. 자세한 내용은 [시크릿](https://docs.signetai.sh/secrets/) 문서를 참고하세요.
 - **자격 증명:** API 키처럼 알려진 자격 증명 형식과 일치하는 텍스트는 회상 및 컨텍스트 결과에서 가려집니다.
-- **보호 상태:** `signet status`와 API는 워크스페이스의 어느 부분에 최신 백업이 있는지 보고합니다. [Workspace v2](https://docs.signetai.sh/workspace-v2/)를 참고하세요.
+- **보호 상태:** `signet status --json`과 API는 워크스페이스의 어느 부분에 최신 백업이 있는지 보고합니다. [Workspace v2](https://docs.signetai.sh/workspace-v2/)를 참고하세요.
 
 ## 텔레메트리
 

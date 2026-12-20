@@ -28,7 +28,7 @@ Exports identity files, `agent.yaml`, memories, entities, relations, and install
 - Export reads through the running daemon when it owns the workspace, so you do not need to stop it. Without a daemon, the CLI reads the database directly under the workspace lock. Export fails if there is no database.
 - Every page of one export reads the same database version, so the bundle is consistent even while the daemon keeps writing.
 - The output path must not exist yet, or must be an empty directory. Export never overwrites a file or a nonempty directory, and it creates missing parent directories.
-- Files are created private (`0600` on Unix). A directory bundle's `manifest.json` is written last, and import requires it, so an interrupted export is not a usable bundle. A `--json` file is written to a temporary file and then published without replacing another file. Publishing needs hard-link support; on a filesystem without it, export fails with `EXPORT_PUBLISH_UNSUPPORTED`.
+- Files are created private (`0600` on Unix). A directory bundle's `manifest.json` is written last, and import requires it, so an interrupted export is not a usable bundle. A `--json` file is written to a temporary file and then published without replacing another file. Both formats publish with a hard link (the directory format for its `manifest.json`), so on a filesystem without hard-link support, export fails with `EXPORT_PUBLISH_UNSUPPORTED`.
 - One record can be at most 16 MiB minus 64 KiB. A larger or malformed record stops the export with an error naming its table and row. There is no limit on the number of records or the bundle size.
 - Unreadable skill files and directories are skipped with warnings.
 
@@ -62,13 +62,13 @@ Restores a bundle into the workspace database.
 
 - Import writes the database directly, so it refuses to run while the daemon owns the workspace. Run `signet daemon stop`, import, then start the daemon.
 - A database that belongs to a claimed organization refuses offline import with `org_policy`.
-- Import runs in one database transaction, streaming records from the bundle in chunks. A failed chunk, a cancelled import, or a killed process rolls back every imported record. There is no limit on the number of records or the bundle size.
+- Import runs in one database transaction, streaming records from the bundle in chunks. A failed chunk, a cancelled import, or a process killed before the database commit rolls back every imported record. There is no limit on the number of records or the bundle size.
 - An import must finish within six hours, and each chunk must follow the last within five minutes. Restart an import that runs out of time.
 - Import checks `manifest.json` before it opens the database. A schema upgrade, if one is needed, commits on its own before records are restored, so it stays in place if the import then fails.
 - One record or metadata file can be at most 16 MiB minus 64 KiB. Metadata is limited to 32 MiB and 10,000 files in total.
 - When the manifest has statistics, the memory, entity, relation, and skill totals must match the bundle, or the import rolls back.
-- A memory's `content_hash`, when present, must be the SHA-256 of its normalized text (lowercased, whitespace collapsed, trailing punctuation removed), or of the lowercased text when normalization leaves nothing.
-- Error messages give line numbers in the original files.
+- A memory's `content_hash`, when present, must be the SHA-256 of its normalized text (lowercased, whitespace collapsed, trailing `.`, `,`, `!`, `?`, `;`, and `:` removed), or of the lowercased text when normalization leaves nothing.
+- Errors about a specific record line, such as invalid JSON or an oversized record, give the line number in the original file.
 - Identity and skill files are written after the database commit. If one of those writes fails, the command reports a partial import; the database records stay imported.
 - Existing memories are never changed. A memory whose ID already exists is skipped.
 - Import reports restored and skipped embedding counts. Vectors with a missing or mismatched profile, wrong dimensions, or an existing memory ID are skipped; the memory content can still import. A new workspace without an active profile does not adopt the bundle's model. Regenerate skipped vectors using the target workspace's embedding configuration.

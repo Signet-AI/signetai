@@ -123,7 +123,7 @@ MemoryBench.
 | `--workspace <path>` | Use this root instead of a temporary one and keep it. If it already holds a set-up workspace, setup is skipped. |
 | `--port <n>` | Daemon port instead of a free one. |
 | `--resume` | Do not add `--force`, so an existing checkpoint is continued. |
-| `--reset` | Add `--force` (the default) even when `SIGNET_BENCH_RESUME=1`. |
+| `--reset` | Add `--force` (the default) even when `SIGNET_BENCH_RESUME=1`. A continuation (see below) never gets `--force` added; pass `--force` yourself to restart it. |
 | `--ingest-openrouter` | For `bench:ingest` only: route harness-side extraction through OpenRouter. See [Split ingest and evaluation](#split-ingest-and-evaluation). |
 
 A first argument of `run`, `compare`, `ingest`, `search`, `test`, `status`,
@@ -362,11 +362,12 @@ and use `local:` (or a plain model name with `OPENAI_BASE_URL`) for answering
 and judging:
 
 ```bash
+MODEL="your-served-model-name"
 SIGNET_BENCH_DREAMING_PROVIDER_FAMILY=openai-compatible \
 SIGNET_BENCH_DREAMING_ENDPOINT=http://127.0.0.1:8000/v1 \
-SIGNET_BENCH_DREAMING_MODEL=<served model name> \
-SIGNET_BENCH_ANSWERING_MODEL=local:<served model name> \
-SIGNET_BENCH_JUDGE=local:<served model name> \
+SIGNET_BENCH_DREAMING_MODEL="$MODEL" \
+SIGNET_BENCH_ANSWERING_MODEL="local:$MODEL" \
+SIGNET_BENCH_JUDGE="local:$MODEL" \
 bun run bench -- --limit 6
 ```
 
@@ -523,24 +524,17 @@ configuration.
 
 ### Retrieval ablation
 
-To measure what the graph adds, keep one workspace and run id, turn the graph
-off, and rerun from the search phase. Both retrieval passes read the same
-stored state.
+To measure what the graph adds, compare two retrieval passes over the same
+ingested workspace: one as configured, and one with
+`memory.pipelineV2.graph.enabled` and `memory.pipelineV2.traversal.enabled` set
+to `false` in the workspace's `agent.yaml`.
 
-```bash
-export RUN_ID="dreaming-uplift-$(date -u +%Y%m%dT%H%M%SZ)"
-export WORKSPACE=".bench/workspaces/dreaming-uplift"
-
-SIGNET_BENCH_RUN_ID="$RUN_ID" \
-bun scripts/bench-memory.ts --workspace "$WORKSPACE" --full
-cp "memorybench/data/runs/$RUN_ID/report.json" "memorybench/data/runs/$RUN_ID/report-graph-on.json"
-
-# Set memory.pipelineV2.graph.enabled and memory.pipelineV2.traversal.enabled
-# to false in "$WORKSPACE/agents/agent.yaml", then rerun from search.
-SIGNET_BENCH_RUN_ID="$RUN_ID" \
-bun scripts/bench-memory.ts --workspace "$WORKSPACE" --resume -r "$RUN_ID" -f search
-cp "memorybench/data/runs/$RUN_ID/report.json" "memorybench/data/runs/$RUN_ID/report-graph-off.json"
-```
+Rerunning the same run id with `-f search` does not produce the second pass.
+`-f` only selects phases; questions whose search already completed are
+skipped, and the report is rebuilt from the old results. Each pass needs its
+own checkpoint with search and later phases reset. The MemoryBench CLI has no
+option for that; the `POST /api/runs/start` route of `memorybench serve` copies
+one from a source run when you pass `sourceRunId` and `fromPhase`.
 
 Compare the retrieval aggregates (`hitAtK`, `recallAtK`, `mrr`, `ndcg`), not
 answer accuracy alone.
@@ -624,7 +618,7 @@ Signet. Install dependencies with `bun install` first.
 cd memorybench
 bun run src/index.ts run -p mem0 -b locomo -j gpt-4o -r my-test
 bun run src/index.ts run -r my-test                      # continue a run
-bun run src/index.ts run -r my-test -f search            # rerun from a phase
+bun run src/index.ts run -r my-test -f search            # continue from a phase; completed work is skipped
 bun run src/index.ts compare -p supermemory,mem0,zep -b locomo -s 5
 bun run src/index.ts test -r my-test -q <question id>
 bun run src/index.ts status -r my-test

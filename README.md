@@ -62,7 +62,7 @@ Supported platforms: Linux x64/arm64, macOS x64/arm64, Windows x64, and [Docker]
 
 ## How it works
 
-**Sources** bring context you already have into Signet. Connected sources are indexed in place and never edited. Files and web pages can be imported once (see [supported sources and formats](#supported-sources-and-formats)). Imported agent transcripts keep who said what, when, and where it came from. An interrupted import resumes, importing the same transcript again doesn't duplicate it, and you can export transcripts back out as JSONL.
+**Sources** bring context you already have into Signet. Connected sources are indexed in place and never edited. Files and web pages come in through a one-time import (see [supported sources and formats](#supported-sources-and-formats)). Imported agent transcripts keep who said what, when, and where it came from. An interrupted import resumes, importing the same transcript again doesn't duplicate it, and you can export transcripts back out as JSONL.
 
 **Dreaming** keeps what Signet knows up to date. It reads new evidence alongside existing knowledge, links the people, projects, facts, and relationships it finds, flags contradictions, and proposes changes to claims. Applied changes cite their evidence, and the evidence itself is never rewritten. A time-sensitive claim, like a deadline or someone's current role, can carry a review date so it gets checked again. The dashboard shows each Dreaming pass, its proposed changes, and its tool calls.
 
@@ -131,9 +131,9 @@ signet desktop install
 - **Provenance:** recall results carry their source, so an agent can open the original evidence.
 - **Claim traces:** you can ask why Signet believes something and get the claim's history, competing claims, and source passages, from the CLI, API, or MCP.
 - **Agent scope:** memory is scoped per agent; see [agent scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
-- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. On a host with no keyring available, Signet falls back to a compatibility key and provider health reports it as degraded; a locked keyring is an error, not a fallback. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
+- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. A host with no keyring available uses a compatibility key instead, and provider health reports it as degraded. Once a store uses the keyring, a locked or missing keyring is an error, not a fallback. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
 - **Credentials:** text that matches a known credential format, such as an API key, is redacted from recall and context results.
-- **Protection status:** `signet status` and the API report which parts of your workspace have a current backup; see [Workspace v2](https://docs.signetai.sh/workspace-v2/).
+- **Protection status:** `signet status --json` and the API report which parts of your workspace have a current backup; see [Workspace v2](https://docs.signetai.sh/workspace-v2/).
 
 ## Telemetry
 

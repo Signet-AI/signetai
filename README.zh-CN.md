@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=0df9e229c382aff2dbf3fb1118c5b904b463a77b Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=24797c84675b369c192215cbacf07472dda891a2 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **防骗警示：Signet 没有任何代币或加密货币。** 任何使用 Signet 之名的代币或加密货币都与本项目无关。请不要以为购买它们就是在支持 Signet。
 
@@ -65,7 +65,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## 工作原理
 
-**来源**会把你已有的上下文引入 Signet。已连接的来源在原处建立索引，绝不会被修改。文件和网页可以一次性导入（参见[支持的来源与格式](#支持的来源与格式)）。导入的智能体对话记录会保留谁在何时说了什么以及内容来自哪里。中断的导入可以续传，重复导入同一对话记录不会产生重复，你还可以将对话记录导出为 JSONL。
+**来源**会把你已有的上下文引入 Signet。已连接的来源在原处建立索引，绝不会被修改。文件和网页通过一次性导入添加（参见[支持的来源与格式](#支持的来源与格式)）。导入的智能体对话记录会保留谁在何时说了什么以及内容来自哪里。中断的导入可以续传，重复导入同一对话记录不会产生重复，你还可以将对话记录导出为 JSONL。
 
 **Dreaming** 让 Signet 所知的内容保持最新。它会结合已有知识阅读新证据，关联其中的人物、项目、事实与关系，标记矛盾，并对论断提出修改。已应用的修改会引用其证据，证据本身绝不会被改写。时效性论断（比如截止日期或某人当前的职位）可以设置复核日期，以便再次核查。仪表盘会显示每一次 Dreaming 运行、它提出的修改以及工具调用。
 
@@ -134,9 +134,9 @@ signet desktop install
 - **溯源：**召回结果附带其来源，智能体可以打开原始证据。
 - **论断追溯：**你可以通过 CLI、API 或 MCP 询问 Signet 为什么相信某个说法，并获得该论断的历史、相互竞争的论断以及来源段落。
 - **智能体范围：**记忆按智能体划分范围；参见[智能体范围](https://docs.signetai.sh/knowledge-graph/#agent-scope)。
-- **机密信息：**机密信息以加密方式存储，主密钥保存在操作系统的钥匙串（keyring）中。在没有可用钥匙串的主机上，Signet 会回退到兼容密钥，提供方健康状态会将其报告为 degraded；钥匙串被锁定时会报错，而不会回退。请把钥匙串纳入你的备份计划；参见[机密信息](https://docs.signetai.sh/secrets/)。
+- **机密信息：**机密信息以加密方式存储，主密钥保存在操作系统的钥匙串（keyring）中。在没有可用钥匙串的主机上，Signet 会改用兼容密钥，提供方健康状态会将其报告为 degraded；已使用钥匙串的存储在钥匙串被锁定或缺失时会报错，而不会回退。请把钥匙串纳入你的备份计划；参见[机密信息](https://docs.signetai.sh/secrets/)。
 - **凭据：**与已知凭据格式匹配的文本（例如 API 密钥）会在召回和上下文结果中被遮盖。
-- **保护状态：**`signet status` 和 API 会报告工作区的哪些部分有最新备份；参见 [Workspace v2](https://docs.signetai.sh/workspace-v2/)。
+- **保护状态：**`signet status --json` 和 API 会报告工作区的哪些部分有最新备份；参见 [Workspace v2](https://docs.signetai.sh/workspace-v2/)。
 
 ## 遥测
 
