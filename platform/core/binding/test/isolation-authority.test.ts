@@ -334,3 +334,86 @@ describe("principal fields are validated", () => {
 		expect(code(() => writeAs(handle, keyUser("u1", "k-session", { sessionId: "s1" }), "agent-a"))).toBe("ok");
 	});
 });
+
+describe("B1: an apply job is re-authorized when it starts", () => {
+	const applier = user("u1", "s1", {
+		permissions: ["remember", "recall", "modify", "forget", "recover", "documents", "classify"],
+	});
+	let request = 0;
+	function mutate(handle: CoreHandle, principal: IsolationPrincipal, body: Record<string, unknown>) {
+		return isolationCall(handle, "classification.mutate", { requestId: `b1-${request++}`, now, principal, ...body });
+	}
+	function enqueued(revoke: (exec: (sql: string, ...args: Arg[]) => unknown) => void) {
+		const { handle, db, exec } = workspace(true);
+		db.exec("DROP TABLE IF EXISTS vec_embeddings; DROP TABLE IF EXISTS vec_embeddings_staging");
+		exec(
+			"INSERT INTO memories(id,content,agent_id,visibility,type,created_at,updated_at,importance,pinned) VALUES('m-a1','alpha','agent-a','global','fact',?,?,0.5,0)",
+			now,
+			now,
+		);
+		exec("INSERT INTO classification_appliers VALUES('cls_g1','user','u1')");
+		const enqueue = mutate(handle, applier, {
+			op: "enqueue",
+			id: "cls_g1",
+			target: { kind: "memory", agentId: "agent-a", id: "m-a1" },
+			remove: false,
+		});
+		const jobId = String(Reflect.get(Reflect.get(Object(enqueue), "result") ?? {}, "jobId"));
+		revoke(exec);
+		const job = { kind: "systemJob", jobId, agentId: "agent-a" } as const;
+		let execute = "ok";
+		for (let turn = 0; turn < 20 && execute === "ok"; turn++) {
+			execute = code(() => mutate(handle, job, { op: "execute", jobId }));
+			if (db.prepare("SELECT 1 FROM org_jobs WHERE id=? AND status='complete'").get(jobId)) break;
+		}
+		if (execute !== "ok") mutate(handle, job, { op: "record-error", jobId, error: execute });
+		const state = (sql: string) => db.prepare(sql).get(jobId);
+		return {
+			execute,
+			job: state("SELECT status FROM org_jobs WHERE id=?"),
+			assignments: db.prepare("SELECT * FROM classification_assignments WHERE target_id='m-a1'").all(),
+			memory: db.prepare("SELECT compartment_id FROM memories WHERE id='m-a1'").get(),
+		};
+	}
+	test("an unchanged applier still applies", () => {
+		const result = enqueued(() => {});
+		expect(result.execute).toBe("ok");
+		expect(result.assignments).toHaveLength(1);
+	});
+	test("an author who left the organization still narrows", () => {
+		const result = enqueued((exec) => exec("UPDATE users SET status='deactivated' WHERE id='u1'"));
+		expect(result.execute).toBe("ok");
+		expect(result.assignments).toHaveLength(1);
+	});
+	test("an author who left and lost the agent fails the job", () => {
+		const result = enqueued((exec) => {
+			exec("UPDATE users SET status='deactivated' WHERE id='u1'");
+			exec("UPDATE agents SET owner_user_id='u2' WHERE id='agent-a'");
+		});
+		expect(result.execute).toBe("not_found");
+		expect(result.job).toEqual({ status: "failed" });
+		expect(result.assignments).toEqual([]);
+	});
+	for (const [name, revoke, error] of [
+		[
+			"a removed applier",
+			(exec: (sql: string, ...args: Arg[]) => unknown) => {
+				exec("DELETE FROM classification_appliers WHERE classification_id='cls_g1'");
+				exec("INSERT INTO classification_appliers VALUES('cls_g1','user','u2')");
+			},
+			"permission",
+		],
+		[
+			"a changed agent owner",
+			(exec: (sql: string, ...args: Arg[]) => unknown) => exec("UPDATE agents SET owner_user_id='u2' WHERE id='agent-a'"),
+			"not_found",
+		],
+	] as const)
+		test(`${name} fails the job without applying`, () => {
+			const result = enqueued(revoke);
+			expect(result.execute).toBe(error);
+			expect(result.job).toEqual({ status: "failed" });
+			expect(result.assignments).toEqual([]);
+			expect(result.memory).toEqual({ compartment_id: null });
+		});
+});

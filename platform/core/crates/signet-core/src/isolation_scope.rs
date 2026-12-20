@@ -337,6 +337,23 @@ pub fn user_visibility_in_tx(tx: &mut Tx<'_>, user_id: &str) -> Result<(Vec<i64>
     Ok((compartments, in_flight))
 }
 
+pub fn stored_user_scope_in_tx(
+    tx: &mut Tx<'_>,
+    user_id: &str,
+    reach: RequestedReach,
+    projects: Option<Vec<String>>,
+) -> Result<ReadScope> {
+    let (compartments, in_flight_user_id) = user_visibility_in_tx(tx, user_id)?;
+    Ok(ReadScope {
+        reach,
+        compartments: Compartments::Only(compartments),
+        projects,
+        in_flight_user_id,
+        organization_mode: true,
+        session_key: None,
+    })
+}
+
 fn in_flight(tx: &mut Tx<'_>, user_id: &str) -> Result<bool> {
     if !table_exists(tx, "org_jobs")? {
         return Ok(false);

@@ -10,6 +10,7 @@ use crate::isolation_contract::{
 };
 use crate::isolation_scope::{
     Compartments, ReadScope, readable_compartments_in_tx, resolve_scope_in_tx,
+    stored_user_scope_in_tx,
 };
 use crate::read_scope::{ScopeColumns, read_scope_sql};
 use crate::{Result, Value};
@@ -396,15 +397,18 @@ impl Store<'_, '_> {
             }
         }
         if !actor.privileged() && target.kind != ClassificationTargetKind::Agent {
-            let Some(caller) = caller else {
-                return Err(denied(IsolationErrorCode::NotFound));
+            let reach = RequestedReach::Own {
+                agent_id: target.agent_id.clone(),
             };
-            let scope = caller.scope(
-                self.tx,
-                RequestedReach::Own {
-                    agent_id: target.agent_id.clone(),
-                },
-            )?;
+            let scope = match caller {
+                Some(caller) => caller.scope(self.tx, reach)?,
+                None => stored_user_scope_in_tx(
+                    self.tx,
+                    actor.user_id.as_deref().unwrap_or_default(),
+                    reach,
+                    actor.allowed_projects.clone(),
+                )?,
+            };
             if !self.readable_target(target, &scope)? {
                 return Err(denied(IsolationErrorCode::NotFound));
             }

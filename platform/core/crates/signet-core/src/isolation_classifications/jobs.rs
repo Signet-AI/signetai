@@ -116,31 +116,20 @@ impl Store<'_, '_> {
     }
 
     pub fn admit_job(&mut self, request: &Enqueued) -> Result<()> {
-        if request.remove {
-            let actor = self
-                .current_actor(&request.actor)?
-                .ok_or_else(|| denied(IsolationErrorCode::Permission))?;
-            return self.authorize(&request.target, &request.id, &actor, None, true, false);
+        if !request.remove {
+            return self.authorize(
+                &request.target,
+                &request.id,
+                &request.actor,
+                None,
+                false,
+                false,
+            );
         }
-        let def = self
-            .one(
-                "SELECT archived_at FROM classifications WHERE id=?",
-                &[request.id.as_str().into()],
-            )?
-            .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
-        let agent = self
-            .one(
-                "SELECT archived_at FROM agents WHERE id=?",
-                &[request.target.agent_id.as_str().into()],
-            )?
-            .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
-        if present(&agent, "archived_at") {
-            return Err(denied(IsolationErrorCode::NotFound));
-        }
-        if present(&def, "archived_at") {
-            return Err(denied(IsolationErrorCode::ArchivedClassification));
-        }
-        Ok(())
+        let actor = self
+            .current_actor(&request.actor)?
+            .ok_or_else(|| denied(IsolationErrorCode::Permission))?;
+        self.authorize(&request.target, &request.id, &actor, None, true, false)
     }
 
     pub fn enqueue(
