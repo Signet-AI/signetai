@@ -68,6 +68,24 @@ test("five consecutive batch failures are terminal, audited, and release the age
 	expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(next)).toEqual({ status: "complete" });
 	db.close();
 });
+test("a recovered job's audience repair follow-up runs after its fifth failure", async () => {
+	const db = currentClassificationFixture();
+	db.exec(
+		"INSERT INTO classifications(id,name) VALUES('cls_hr','HR');WITH RECURSIVE n(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<2011) INSERT INTO memories(id,content,agent_id,created_at,updated_at) SELECT 'batch-'||printf('%06d',x),'secret','default','now','now' FROM n",
+	);
+	const first = job(db, "agent");
+	executeClassification(db, { op: "execute", jobId: first });
+	db.exec(
+		"CREATE TRIGGER fail_batch BEFORE UPDATE OF compartment_id ON memories WHEN new.id=(SELECT id FROM memories WHERE compartment_id IS NULL ORDER BY rowid LIMIT 1) BEGIN SELECT RAISE(ABORT,'broken batch');END",
+	);
+	await expect(executeClassificationJob(first, "default", fixtureCall(db))).rejects.toThrow("broken batch");
+	expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(first)).toEqual({ status: "failed" });
+	expect(db.prepare("SELECT status,error FROM org_jobs WHERE id='job_supersede_audience_repair'").get()).toEqual({
+		status: "complete",
+		error: null,
+	});
+	db.close();
+});
 test("recovery settles a failed job and continues the rest of its page", async () => {
 	const completed: string[] = [];
 	await expect(
