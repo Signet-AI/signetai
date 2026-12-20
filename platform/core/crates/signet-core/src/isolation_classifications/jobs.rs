@@ -115,16 +115,24 @@ impl Store<'_, '_> {
         }))
     }
 
+    fn applying_actor(&mut self, stored: &Actor) -> Result<Actor> {
+        let compliance = match &stored.user_id {
+            Some(user) if stored.compliance && !stored.local => self.exists(
+                "SELECT 1 FROM users WHERE id=? AND compliance=1",
+                &[user.as_str().into()],
+            )?,
+            _ => stored.compliance,
+        };
+        Ok(Actor {
+            compliance,
+            ..stored.clone()
+        })
+    }
+
     pub fn admit_job(&mut self, request: &Enqueued) -> Result<()> {
         if !request.remove {
-            return self.authorize(
-                &request.target,
-                &request.id,
-                &request.actor,
-                None,
-                false,
-                false,
-            );
+            let actor = self.applying_actor(&request.actor)?;
+            return self.authorize(&request.target, &request.id, &actor, None, false, false);
         }
         let actor = self
             .current_actor(&request.actor)?

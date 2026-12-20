@@ -575,6 +575,53 @@ describe("B1: an apply job is re-authorized when it starts", () => {
 		expect(result.job).toEqual({ status: "failed" });
 		expect(result.assignments).toEqual([]);
 	});
+	function complianceApply(revoke: (exec: (sql: string, ...args: Arg[]) => unknown) => void) {
+		const { handle, db, exec } = workspace(true);
+		db.exec("DROP TABLE IF EXISTS vec_embeddings; DROP TABLE IF EXISTS vec_embeddings_staging");
+		exec(
+			"INSERT INTO memories(id,content,agent_id,visibility,type,created_at,updated_at,importance,pinned) VALUES('m-b1','beta','agent-b','global','fact',?,?,0.5,0)",
+			now,
+			now,
+		);
+		exec("INSERT INTO classification_appliers VALUES('cls_g1','user','u1')");
+		const boss = user("boss", "s-boss", {
+			role: "admin",
+			compliance: true,
+			permissions: ["remember", "recall", "modify", "forget", "recover", "documents", "admin", "classify", "audit"],
+		});
+		const enqueue = mutate(handle, boss, {
+			op: "enqueue",
+			id: "cls_g1",
+			target: { kind: "memory", agentId: "agent-b", id: "m-b1" },
+			remove: false,
+		});
+		const jobId = String(Reflect.get(Reflect.get(Object(enqueue), "result") ?? {}, "jobId"));
+		revoke(exec);
+		const job = { kind: "systemJob", jobId, agentId: "agent-b" } as const;
+		let execute = "ok";
+		for (let turn = 0; turn < 20 && execute === "ok"; turn++) {
+			execute = code(() => mutate(handle, job, { op: "execute", jobId }));
+			if (db.prepare("SELECT 1 FROM org_jobs WHERE id=? AND status='complete'").get(jobId)) break;
+		}
+		if (execute !== "ok") mutate(handle, job, { op: "record-error", jobId, error: execute });
+		return {
+			execute,
+			job: db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId),
+			assignments: db.prepare("SELECT applied_by FROM classification_assignments WHERE target_id='m-b1'").all(),
+		};
+	}
+	test("a compliance author who lost compliance falls back to the applier and ownership checks", () => {
+		const result = complianceApply((exec) => exec("UPDATE users SET compliance=0, role='member' WHERE id='boss'"));
+		expect(result.execute).toBe("not_found");
+		expect(result.job).toEqual({ status: "failed" });
+		expect(result.assignments).toEqual([]);
+	});
+	test("a deactivated compliance author still applies", () => {
+		const result = complianceApply((exec) => exec("UPDATE users SET status='deactivated' WHERE id='boss'"));
+		expect(result.execute).toBe("ok");
+		expect(result.job).toEqual({ status: "complete" });
+		expect(result.assignments).toEqual([{ applied_by: "boss" }]);
+	});
 	for (const [name, revoke, error] of [
 		[
 			"a removed applier",
