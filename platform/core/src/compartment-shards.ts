@@ -59,6 +59,7 @@ const FTS_STATEMENT_CACHE = 128;
 const VECTOR_WRITER_STAMP =
 	"SELECT (SELECT data_version FROM pragma_data_version) AS data_version,(SELECT schema_version FROM pragma_schema_version) AS schema_version,EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='_signet_vector_admission_writers') AS marked";
 const VECTOR_WRITER_MARKER = "SELECT version FROM temp._signet_vector_admission_writers WHERE projection='*'";
+const FTS_TURN_DIRTY = "SELECT 1 FROM temp.fts_admission_turn_dirty LIMIT 1";
 export interface FtsWriteStatementOwner {
 	readonly compile: (sql: string) => FtsStatement;
 	readonly lend: (statement: { readonly isFinalized?: boolean; finalize?(): void }) => void;
@@ -165,7 +166,7 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 		try {
 			bindVectorWriters();
 			const result = run();
-			synchronizeFtsAdmissionWritesInTx(db);
+			if (cached(FTS_TURN_DIRTY).get()) synchronizeFtsAdmissionWritesInTx(db);
 			db.exec("RELEASE fts_admission_write");
 			return result;
 		} catch (error) {
