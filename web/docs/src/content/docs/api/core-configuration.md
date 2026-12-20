@@ -387,8 +387,8 @@ scope with `agent`, `project`, or `user`. Without one, every request with the
 key is rejected with `401 empty_scope`
 ([#2400](https://github.com/Signet-AI/signetai/issues/2400)); keys that existed
 before the organization upgrade are exempt. Run without an
-environment credential, `signet api-key create --agent-id <id>` sets
-`scope.agent` for you; with `SIGNET_API_KEY` set it does not
+environment credential, `signet api-key create --name <name> --agent-id <id>`
+sets `scope.agent` for you; with `SIGNET_API_KEY` set it does not
 ([#2399](https://github.com/Signet-AI/signetai/issues/2399)). Keys created on an
 unclaimed `team` daemon stop working when the organization is claimed
 ([#2398](https://github.com/Signet-AI/signetai/issues/2398)).
@@ -417,9 +417,10 @@ already-revoked key succeeds and keeps its original `revokedAt`.
 
 Outside an organization, the four `/api/auth/sso/*` and `/api/auth/saml/*`
 routes in the table above return `501` with
-`{ "error": "...", "provider": "sso" }` or `"provider": "saml"`. After an
-organization is claimed, `GET /api/auth/sso/start` and
-`GET /api/auth/sso/callback` perform OIDC sign-in; see
+`{ "error": "...", "provider": "sso" }` or `"provider": "saml"`. Once an
+organization is claimed and OIDC is configured, `GET /api/auth/sso/start` and
+`GET /api/auth/sso/callback` perform OIDC sign-in; without OIDC configuration
+`sso/start` returns `403` with `reason: "org_policy"`. See
 [Organization API](/api/organization/#sign-in-and-sessions).
 
 ## Config
@@ -483,7 +484,7 @@ but gets `403` for `agent.yaml` and `config.yaml`, even though
 | `403` | The credential lacks `admin`. |
 | `409` | The save would change `memory.pipelineV2.paused`. |
 | `413` | `Content-Length` or `content` exceeds 1,048,576. |
-| `500` | The file could not be written. |
+| `500` | The file could not be written, or the body could not be read (for example, JSON `null`). |
 
 In an organization, a request that does not come through the daemon's local
 socket accepts only operator settings, not raw files. See

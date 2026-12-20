@@ -188,7 +188,11 @@ Obsidian or Discord cache root that contains one of those directories is also
 refused. Because Obsidian never indexes hidden directories, an Obsidian root
 is allowed when the private directory sits below a hidden directory, so a
 vault rooted at `~` still works with the workspace at `~/.agents`. Paths are
-compared after `~` expansion and symlink resolution.
+compared after `~` expansion and symlink resolution. If the daemon cannot
+complete the check, for example because a parent directory is not readable,
+an Obsidian or Discord request returns `400` with
+`{ "error": "Folder could not be checked" }` and creates no source, and an
+import path fails only that file.
 
 **Concurrent changes**
 
@@ -310,7 +314,7 @@ Return one source, its stats, and its health diagnostics.
 |-----------------|------|
 | `unhealthy` | `permission.status` is `denied`. |
 | `degraded` | Source failures, partial or stale Discord checkpoints, deleted artifacts, or orphan chunks. |
-| `empty` | No artifacts and no chunks. |
+| `empty` | No artifacts and no chunks were counted. A count that fails or times out also reads as zero, so `empty` does not prove the source has no data ([#2512](https://github.com/Signet-AI/signetai/issues/2512)). |
 | `healthy` | None of the above. |
 | `unknown` | Diagnostics failed; `error` explains why and the counts are placeholders. |
 
@@ -676,7 +680,7 @@ for the same file with different content returns `409`.
 |----------|--------|
 | `imported` | `sourceId`, `format`, `duplicate`, `extraction` |
 | `duplicate` | `sourceId`, and `extraction` when the existing source has a recorded outcome |
-| `failed` | `error` (for example `File is empty`, `Unsupported file format: .xyz`, or a size limit) |
+| `failed` | `error` (for example `File is empty`, `Unsupported file format: .xyz`, a size limit, or a `paths` entry the daemon could not resolve) |
 
 `extraction.documentEntityId` is the source-document entity the import linked,
 or `null`. Imports do not create aspects or claims directly.
@@ -748,7 +752,9 @@ Each record ends as `imported`, `duplicate`, or `rejected`. Rejection codes:
 `malformed`, `schema_invalid`, `oversized_record`, `canonical_batch_too_large`,
 and `conversation_identity_conflict` (same agent, harness, and session key as
 an existing conversation but different content). The same record replayed is a
-`duplicate`. The job counters satisfy `total = imported + duplicate + rejected
+`duplicate`. A record for a session whose transcript was deleted is rejected
+as `session_transcript_deleted`; unlike the codes above, a
+[retry](#post-apisourcesimportsjobidretry) requeues it. The job counters satisfy `total = imported + duplicate + rejected
 + pending`.
 
 Imported conversations keep message roles, exact content whitespace, project,
@@ -873,7 +879,7 @@ job is no longer `staging`, or another operation on the source is running;
 
 Discard an incomplete upload and start a new generation. Send the current
 generation in `upload-generation`. Chunks for the old generation are refused
-afterwards. A retry of an interrupted reset (sent with the old generation) is
+afterward. A retry of an interrupted reset (sent with the old generation) is
 accepted.
 
 **Response**: the file's upload state: `upload_generation`, `upload_offset`

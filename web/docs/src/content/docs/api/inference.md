@@ -104,7 +104,7 @@ does not exist) makes routing unusable; the route then returns `400`:
 
 ```json
 {
-  "error": "Routing config has 1 broken reference(s): defaultPolicy=\"background-acpx\"",
+  "error": "Routing config has 1 invalid entr(ies): defaultPolicy=\"background-acpx\"",
   "details": {
     "issues": [
       {
@@ -330,7 +330,9 @@ The `x-signet-request-id` response header carries the request id for
 | `error` | `requestId`, `error`, `partialText`, `decision`, `attempts`. The provider failed mid-stream. |
 | `keepalive` | `requestId`, `keepalive: true`. Sent every 15 seconds. |
 
-The stream ends after `done`, `cancelled`, or `error`.
+The stream ends after `done`, `cancelled`, or `error`. A client that reads too
+slowly can instead receive an `overflow` event, after which the stream closes;
+treat a stream that ends without one of those three events as incomplete.
 
 **Errors before the stream starts:** `400`, `413`, `429` as for execute;
 `502` when no target can start.
@@ -401,7 +403,9 @@ the chosen target ref. `usage` has `prompt_tokens`, `completion_tokens`, and
 `data: [DONE]`. The first chunk carries `delta.role: "assistant"`. The last
 chunk has `finish_reason` `stop`, `cancelled`, or `error`, and a `signet`
 field with `decision` and `attempts` (plus `partialText`, and `error` on
-failure). The `x-signet-request-id` header (`chatcmpl_<uuid>`) can be used
+failure). A client that reads too slowly can get an `overflow` event and a
+closed stream without `[DONE]`; treat that as incomplete. The
+`x-signet-request-id` header (`chatcmpl_<uuid>`) can be used
 with `DELETE /api/inference/requests/:id`.
 
 **Errors:** `400` for invalid fields or hints, `413` for oversized bodies or
@@ -479,7 +483,9 @@ by this route.
 
 Outside an organization, the daemon keeps the chat's model session for 15
 minutes after the last turn, keyed by credential subject, agent, and
-`conversationId`; a later turn sends only the new user message to it. In a
+`conversationId`; a later turn sends only the new user message to it. The
+daemon keeps at most three such sessions; while all three are held, a new
+conversation gets an `error` event (`All routed agent targets failed.`). In a
 claimed organization, every turn starts a new session from the request's
 messages.
 
