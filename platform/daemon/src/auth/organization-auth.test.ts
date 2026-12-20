@@ -957,6 +957,36 @@ describe("organization credential boundary", () => {
 			const p = c.get("principal");
 			return c.json({ kind: p.kind, userId: p.userId, role: p.role, credential: p.credential.kind });
 		});
+		const { createKey, revokeKey } = await import("./organization-operations");
+		app.post("/api/test-key", async (c) =>
+			c.json(
+				await createKey(
+					c.get("principal"),
+					{ name: "socket", permissions: ["recall"], expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
+					false,
+				),
+			),
+		);
+		app.post("/api/test-key/:id/revoke", async (c) => c.json(await revokeKey(c.get("principal"), c.req.param("id"))));
+		const keyFor = async (bearer: string) => {
+			const created = await app.request("/api/test-key", {
+				method: "POST",
+				headers: { authorization: `Bearer ${bearer}` },
+			});
+			expect(created.status).toBe(200);
+			const body: { key: { id: string }; secret: string } = await created.json();
+			return body;
+		};
+		const ownerKey = await keyFor(token);
+		const revokedKey = await keyFor(token);
+		expect(
+			(
+				await app.request(`/api/test-key/${revokedKey.key.id}/revoke`, {
+					method: "POST",
+					headers: { authorization: `Bearer ${token}` },
+				})
+			).status,
+		).toBe(200);
 		const path = join(dir, "s", "daemon.sock");
 		const endpoint = await bindLocalEndpoint(path, (request, env) => app.fetch(request, env));
 		const get = (authorization?: string) =>
@@ -992,8 +1022,13 @@ describe("organization credential boundary", () => {
 				status: 200,
 				body: { kind: "user", userId: member, role: "member", credential: "session" },
 			});
+			expect(await get(`Bearer ${ownerKey.secret}`)).toMatchObject({
+				status: 200,
+				body: { kind: "user", userId, credential: "api_key" },
+			});
 			for (const [authorization, reason] of [
 				[`Bearer ${revokedSession.accessToken}`, "revoked"],
+				[`Bearer ${revokedKey.secret}`, "revoked"],
 				["Bearer sig_ses_forged", "invalid_credential"],
 				["Bearer not-a-signet-credential", "legacy_token"],
 				["Basic b3duZXI6cGFzc3dvcmQ=", "missing_credential"],
