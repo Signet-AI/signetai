@@ -54,10 +54,6 @@ const memoryInsertSites: Readonly<Record<string, { readonly count: number; reado
 			"atomic operator-admitted bundle restore preserves project; log chunk ingestion creates agent-level evidence",
 	},
 
-	"platform/core/src/compartment-shards.ts": {
-		count: 1,
-		reason: "dynamic FTS and vector shard targets and a trigger-matching RegExp; never the memories table",
-	},
 	"platform/daemon/src/transcripts/import/staged-upload-owner.ts": {
 		count: 1,
 		reason: "dynamic target is a staged upload chunk table",
