@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "bun:test";
 import { buildHermeticEnvironment } from "../../../scripts/run-hermetic-tests";
-import { repo, terminateOwnedGroup } from "./daemon";
+import { leaderStart, repo, terminateOwnedGroup, watchGroup } from "./daemon";
 import { record, until } from "./http";
 
 async function groupExists(pid: number): Promise<boolean> {
@@ -69,3 +69,45 @@ for (const [ending, args] of [
 			}
 		}
 	}, 120_000);
+
+async function watched(target: number, started: string, runnerAlive: boolean): Promise<void> {
+	const runner = Bun.spawn(["sleep", "60"]);
+	try {
+		const watchdog = watchGroup(target, runner.pid, started);
+		const exited = new Promise<void>((done) => watchdog.once("exit", () => done()));
+		if (!runnerAlive) runner.kill();
+		await Promise.race([
+			exited,
+			Bun.sleep(15_000).then(() => {
+				watchdog.kill("SIGKILL");
+				throw new Error("watchdog did not exit");
+			}),
+		]);
+	} finally {
+		runner.kill();
+	}
+}
+
+test("the watchdog never signals a process group whose leader is not the one it watched", async () => {
+	const target = Bun.spawn(["setsid", "sleep", "60"]);
+	try {
+		await until(async () => await groupExists(target.pid), "target process group", 5_000);
+		await watched(target.pid, "Thu Jan  1 00:00:00 1970", false);
+		assert.equal(await groupExists(target.pid), true);
+	} finally {
+		if (await groupExists(target.pid)) await terminateOwnedGroup(target.pid);
+	}
+}, 30_000);
+
+test("the watchdog exits once its process group is gone", async () => {
+	const target = Bun.spawn(["setsid", "sleep", "60"]);
+	await until(async () => await groupExists(target.pid), "target process group", 5_000);
+	const started = leaderStart(target.pid);
+	assert.notEqual(started, "");
+	const gone = (async () => {
+		await Bun.sleep(500);
+		await terminateOwnedGroup(target.pid);
+	})();
+	await watched(target.pid, started, true);
+	await gone;
+}, 30_000);

@@ -39,6 +39,29 @@ async function processes(): Promise<Proc[]> {
 			return { pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), args: match[4] ?? "" };
 		});
 }
+export function leaderStart(pid: number): string {
+	return Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)])
+		.stdout.toString()
+		.trim()
+		.split(/\s+/)
+		.join(" ");
+}
+export function watchGroup(pgid: number, runner: number, started: string): ChildProcess {
+	const watchdog = spawn(
+		"setsid",
+		[
+			"sh",
+			"-c",
+			's=$2; owned() { kill -0 -- "-$0" 2>/dev/null || return 1; now=$(echo $(ps -o lstart= -p "$0" 2>/dev/null)); [ -z "$now" ] || [ "$now" = "$s" ]; }; while kill -0 "$1" 2>/dev/null; do owned || exit 0; sleep 1; done; owned && kill -s TERM -- "-$0" 2>/dev/null; i=0; while owned; do [ "$i" -ge 10 ] && kill -s KILL -- "-$0"; i=$((i + 1)); sleep 1; done',
+			String(pgid),
+			String(runner),
+			started,
+		],
+		{ stdio: "ignore" },
+	);
+	watchdog.unref();
+	return watchdog;
+}
 export async function terminateOwnedGroup(pid: number): Promise<number[]> {
 	assert(pid && pid !== process.pid);
 	const before = await processes();
@@ -161,21 +184,7 @@ export class OrgDaemon {
 		});
 		this.child = child;
 		const pid = child.pid;
-		if (pid !== undefined) {
-			const watchdog = spawn(
-				"setsid",
-				[
-					"sh",
-					"-c",
-					'while kill -0 "$1" 2>/dev/null; do sleep 1; done; kill -s TERM -- "-$0" 2>/dev/null; i=0; while kill -0 -- "-$0" 2>/dev/null; do [ "$i" -ge 10 ] && kill -s KILL -- "-$0"; i=$((i + 1)); sleep 1; done',
-					String(pid),
-					String(process.pid),
-				],
-				{ stdio: "ignore" },
-			);
-			watchdog.unref();
-			this.watchdog = watchdog;
-		}
+		if (pid !== undefined) this.watchdog = watchGroup(pid, process.pid, leaderStart(pid));
 		child.stdout?.on("data", (chunk: Buffer) => {
 			this.stdout = (this.stdout + chunk.toString()).slice(-256_000);
 		});
