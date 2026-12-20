@@ -170,7 +170,7 @@ Connectors that write hook commands or MCP entries (Claude Code, Codex, Gemini, 
 3. Package and runtime discovery.
 4. `signet` from `PATH`, when nothing else is found.
 
-The npm connector installers do not include the Signet CLI. Before you run one, install the CLI or set `SIGNET_CLI_PATH` or `SIGNET_HOOK_COMMAND`. Otherwise the hooks and MCP entries it writes run `signet`, which fails when it is not on `PATH`.
+The npm connector installers do not include the Signet CLI. When none of the first three steps finds a launcher, the hooks and MCP entries they write run `signet`, which fails when it is not on `PATH`. Install the CLI first, or set `SIGNET_CLI_PATH` or `SIGNET_HOOK_COMMAND`.
 
 Keeping an existing launcher means a container-based install does not overwrite a working host path. Sync replaces an existing launcher only when its path is missing and the path's first two directories exist, which shows it is checking the same filesystem. Otherwise it keeps the launcher: silently when the launcher is present, with a warning when its path cannot be verified. Sync keeps other tools' hooks and MCP servers.
 

@@ -63,9 +63,9 @@ npx -y @signetai/codex-plugin install
 ```
 
 With `--url` or `--api-key-stdin`, the installer hands off to
-`signet connect codex`. The installer does not include the Signet CLI, and the
-hooks and MCP entry it writes run `signet` unless `SIGNET_CLI_PATH` or
-`SIGNET_HOOK_COMMAND` names another launcher, so install the CLI first.
+`signet connect codex`. The installer does not include the Signet CLI. When it
+finds no existing or installed launcher, the hooks and MCP entry it writes run
+`signet` from `PATH`, so install the CLI first or set `SIGNET_CLI_PATH`.
 
 ## Uninstallation
 

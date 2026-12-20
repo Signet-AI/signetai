@@ -81,7 +81,7 @@ The hook commands carry no credential. `signet hook` uses the key stored for Mus
 
 ### Skills
 
-The connector does not link skills. Muse Code finds skills in `~/.agents/skills`. When your Signet workspace is elsewhere, Muse does not see its skills, and connect prints a warning.
+The connector does not link skills. Muse Code finds skills in `~/.agents/skills`. When your Signet workspace is elsewhere, Muse does not see its skills. `signet setup` warns about this; `signet connect muse-code` currently does not.
 
 ## What happens during a session
 
