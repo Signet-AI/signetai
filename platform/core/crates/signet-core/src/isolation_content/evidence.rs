@@ -8,8 +8,8 @@ use crate::isolation_contract::{
     ExportContentResponse, ExportResponse, FtsBase, ImportFileResponse, MAX_EXPORT_RECHECK_BATCH,
     ReaderInput, ScopeFingerprint, SnapshotSource, SourceSnapshotArtifact, SourceSnapshotResponse,
     SourceSnapshotSkipped, SummariesResponse, SummaryExpandResponse, TemporalExpandMemory,
-    TemporalExpandNode, TemporalExpandTranscript, TranscriptRow, TranscriptSearchHit,
-    TranscriptsMode, TranscriptsResponse,
+    TemporalExpandNode, TemporalExpandTranscript, TranscriptFtsCandidate, TranscriptRow,
+    TranscriptSearchHit, TranscriptsMode, TranscriptsResponse,
 };
 use crate::isolation_search::fts_tables;
 use crate::maintenance_contract::{
@@ -150,6 +150,19 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             text.as_deref(),
             exclude_session_key.as_deref(),
             *limit,
+        )?),
+        R::TranscriptFtsCandidates {
+            r#match,
+            limit,
+            project,
+            since,
+            until,
+        } => O::TranscriptFtsCandidates(transcript_fts_candidates(
+            tx,
+            reader,
+            r#match,
+            *limit,
+            [project, since, until].map(|value| value.as_deref().filter(|v| !v.is_empty())),
         )?),
         R::Summaries {
             depth,
@@ -1064,6 +1077,78 @@ fn transcripts(
     } else {
         TranscriptsResponse::List { transcripts: rows }
     })
+}
+
+fn transcript_fts_candidates(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    text: &str,
+    limit: u32,
+    [project, since, until]: [Option<&str>; 3],
+) -> Result<Vec<TranscriptFtsCandidate>> {
+    if !(1..=4096).contains(&limit) {
+        return Err(limited("transcript_fts_admission_limit"));
+    }
+    let tables = fts_tables(tx, FtsBase::MemoryArtifactsFts, &reader.scope)?;
+    if tables.is_empty() {
+        return Ok(Vec::new());
+    }
+    let access = scope_kind_sql(
+        "ma",
+        &reader.scope,
+        ScopeKind::Evidence,
+        &ScopeColumns {
+            memory: Some(None),
+            session: Some(Some("session_key")),
+            source: Some(Some("source_id")),
+            ..ScopeColumns::default()
+        },
+    )?;
+    let mut filter = String::new();
+    let mut parameters: Vec<Value> = vec![text.into()];
+    parameters.extend(access.params);
+    for (sql, value) in [
+        (" AND (ma.project=? OR ma.project IS NULL)", project),
+        (" AND COALESCE(ma.started_at,ma.captured_at)>=?", since),
+        (" AND COALESCE(ma.started_at,ma.captured_at)<=?", until),
+    ] {
+        if let Some(value) = value {
+            filter.push_str(sql);
+            parameters.push(value.into());
+        }
+    }
+    parameters.push(i64::from(limit).into());
+    let statement = |table: &str| {
+        format!(
+            "SELECT ma.session_id,ma.source_id,ma.source_path,ma.source_sha256,ma.updated_at,ma.harness,ma.project,COALESCE(ma.started_at,ma.captured_at) AS captured_at,ma.agent_id,ma.rowid AS artifact_rowid,length(CAST(ma.content AS BLOB)) AS content_bytes,bm25({table}) AS rank FROM {table} JOIN memory_artifacts ma ON ma.rowid={table}.rowid WHERE {table} MATCH ?{} AND ma.source_kind='transcript' AND COALESCE(ma.is_deleted,0)=0{filter} ORDER BY rank ASC LIMIT ?",
+            access.sql
+        )
+    };
+    let mut candidates: Vec<TranscriptFtsCandidate> = Vec::new();
+    for batch in tables.chunks(256) {
+        let sql = batch
+            .iter()
+            .enumerate()
+            .map(|(index, table)| {
+                format!(
+                    "SELECT shard.*,{index} AS fts_ordinal FROM ({}) shard",
+                    statement(table)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        let mut args: Vec<Value> = batch.iter().flat_map(|_| parameters.clone()).collect();
+        args.push(i64::from(limit).into());
+        let rows = query(
+            tx,
+            &format!("SELECT * FROM ({sql}) ORDER BY rank,fts_ordinal LIMIT ?"),
+            &args,
+        )?;
+        candidates.extend(decode::<TranscriptFtsCandidate>(&rows, &[])?);
+    }
+    candidates.sort_by(|left, right| left.rank.total_cmp(&right.rank));
+    candidates.truncate(limit as usize);
+    Ok(candidates)
 }
 
 fn summaries(

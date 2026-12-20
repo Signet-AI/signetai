@@ -1725,20 +1725,7 @@ async function readTranscriptContent(
 	return { text: Buffer.concat(pages).toString("utf8"), complete: readBytes === bytes };
 }
 
-interface TranscriptEvidenceRow {
-	readonly session_id: string | null;
-	readonly source_id: string | null;
-	readonly source_path: string;
-	readonly source_sha256: string;
-	readonly updated_at: string;
-	readonly harness: string | null;
-	readonly project: string | null;
-	readonly captured_at: string;
-	readonly agent_id: string;
-	readonly artifact_rowid: number;
-	readonly content_bytes: number;
-	readonly rank: number;
-}
+type TranscriptEvidenceRow = import("@signet/core-binding").TranscriptFtsCandidate;
 
 export interface TranscriptEvidencePrefetch {
 	readonly query: string;
@@ -1763,38 +1750,25 @@ async function readTranscriptEvidenceRows(
 	checkRecallCancellation(execution);
 	const remainingMs = deadlineAt - Date.now();
 	if (remainingMs <= 0) throw new Error("Transcript evidence read exceeded its deadline");
-	const dates = dateBoundsSql("COALESCE(ma.started_at, ma.captured_at)", dateBounds);
-	const artifact = scopedRowSql("ma", scope, ARTIFACT_COLUMNS);
-	const tables = await ownerFtsShardTables(owner, "memory_artifacts_fts", scope, workloadClass);
-	if (tables.length === 0) return [];
-	return await mergeShardRows(
-		tables,
-		fetchLimit,
-		async (table) =>
-			await ownerReadAll<TranscriptEvidenceRow>(
-				owner,
-				`SELECT ma.session_id, ma.source_id, ma.source_path, ma.source_sha256, ma.updated_at, ma.harness, ma.project,
-					COALESCE(ma.started_at, ma.captured_at) AS captured_at, ma.agent_id, ma.rowid AS artifact_rowid,
-					length(CAST(ma.content AS BLOB)) AS content_bytes, bm25(${table}) AS rank
-				 FROM ${table}
-				 JOIN memory_artifacts ma ON ma.rowid = ${table}.rowid
-				 WHERE ${table} MATCH ?
-				   ${artifact.sql}
-				   AND ma.source_kind = 'transcript'
-				   AND COALESCE(ma.is_deleted, 0) = 0
-				   ${project ? "AND (ma.project = ? OR ma.project IS NULL)" : ""}
-				   ${dates.sql}
-				 ORDER BY rank ASC LIMIT ?`,
-				[fts, ...artifact.args, ...(project ? [project] : []), ...dates.args, fetchLimit],
-				{
-					operation: "memory-search.transcript-evidence",
-					workloadClass,
-					estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, fetchLimit),
-					deadlineMs: Math.max(1, remainingMs),
-				},
-			),
-		(left, right) => left.rank - right.rank,
+	const answer = await ownerContentRead(
+		owner,
+		scopeReader(scope),
+		{
+			op: "transcript_fts_candidates",
+			match: fts,
+			limit: fetchLimit,
+			project: project ?? null,
+			since: dateBounds.since ?? null,
+			until: dateBounds.until ?? null,
+		},
+		{
+			operation: "memory-search.transcript-evidence",
+			lane: "read",
+			workloadClass,
+			deadlineMs: Math.max(1, remainingMs),
+		},
 	);
+	return answer.result;
 }
 
 async function readTranscriptEvidenceResult(
@@ -1810,14 +1784,14 @@ async function readTranscriptEvidenceResult(
 	const transcript = await readTranscriptContent(
 		owner,
 		scope,
-		row.artifact_rowid,
-		row.content_bytes,
+		row.artifactRowid,
+		row.contentBytes,
 		deadlineAt,
 		workloadClass,
 		execution,
 	);
 	if (transcript === null) return null;
-	const sessionId = row.session_id ?? row.source_path;
+	const sessionId = row.sessionId ?? row.sourcePath;
 	const content = transcriptExcerpt(redactCredentials(transcript.text), query, 900);
 	return {
 		id: `transcript:${sessionId}`,
@@ -1826,17 +1800,17 @@ async function readTranscriptEvidenceResult(
 		truncated: !transcript.complete || content.length < transcript.text.length,
 		score: Math.round((1 / (1 + Math.abs(row.rank))) * 100) / 100,
 		source: "transcript",
-		readProvenance: nativeArtifactProvenance(row.agent_id, row.source_path),
-		source_id: row.source_id ?? sessionId,
+		readProvenance: nativeArtifactProvenance(row.agentId, row.sourcePath),
+		source_id: row.sourceId ?? sessionId,
 		session_id: sessionId,
-		source_path: row.source_path,
+		source_path: row.sourcePath,
 		type: "transcript",
 		tags: null,
 		pinned: false,
 		importance: 0.5,
 		who: row.harness ?? "transcript",
 		project: row.project,
-		created_at: row.captured_at,
+		created_at: row.capturedAt,
 		supplementary: true,
 	};
 }
@@ -1871,7 +1845,7 @@ export async function prefetchTranscriptEvidence(
 	const results = new Map<number, RecallResult | null>();
 	for (const row of rows.slice(0, maxResults)) {
 		results.set(
-			row.artifact_rowid,
+			row.artifactRowid,
 			await readTranscriptEvidenceResult(owner, scope, query, row, deadlineAt, "maintenance", execution),
 		);
 	}
@@ -1918,16 +1892,16 @@ async function buildTranscriptEvidenceResults(
 			);
 	const selected = rows
 		.filter((row) => {
-			const sessionId = row.session_id ?? row.source_path;
-			return !represented.has(sessionId) && !(row.source_id && represented.has(row.source_id));
+			const sessionId = row.sessionId ?? row.sourcePath;
+			return !represented.has(sessionId) && !(row.sourceId && represented.has(row.sourceId));
 		})
 		.slice(0, maxResults);
 	const settled = await Promise.allSettled(
 		selected.map(async (row) => {
-			if (!usablePrefetch || !prefetch.results.has(row.artifact_rowid)) {
+			if (!usablePrefetch || !prefetch.results.has(row.artifactRowid)) {
 				return await readTranscriptEvidenceResult(owner, scope, query, row, deadlineAt, "foreground", execution);
 			}
-			const prefetched = prefetch.results.get(row.artifact_rowid) ?? null;
+			const prefetched = prefetch.results.get(row.artifactRowid) ?? null;
 			if (prefetched === null) return null;
 			checkRecallCancellation(execution);
 			const remainingMs = deadlineAt - Date.now();
@@ -1942,16 +1916,16 @@ async function buildTranscriptEvidenceResults(
 				   AND ma.session_id IS ? AND ma.source_id IS ? AND ma.project IS ? AND ma.harness IS ?
 				   AND COALESCE(ma.started_at, ma.captured_at) = ?`,
 				[
-					row.artifact_rowid,
+					row.artifactRowid,
 					...artifact.args,
-					row.source_path,
-					row.source_sha256,
-					row.updated_at,
-					row.session_id,
-					row.source_id,
+					row.sourcePath,
+					row.sourceSha256,
+					row.updatedAt,
+					row.sessionId,
+					row.sourceId,
 					row.project,
 					row.harness,
-					row.captured_at,
+					row.capturedAt,
 				],
 				{
 					operation: "memory-search.transcript-evidence.validate",
@@ -1968,7 +1942,7 @@ async function buildTranscriptEvidenceResults(
 		if (result.status !== "rejected" || (result.reason instanceof Error && result.reason.name === "AbortError"))
 			continue;
 		logger.warn("memory", "Transcript evidence row failed (non-fatal)", {
-			artifactRowid: selected[index]?.artifact_rowid,
+			artifactRowid: selected[index]?.artifactRowid,
 			error: result.reason instanceof Error ? result.reason.message : String(result.reason),
 		});
 	}

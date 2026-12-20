@@ -770,6 +770,14 @@ pub enum ContentRead {
     },
     #[serde(rename = "shards", rename_all = "camelCase")]
     Shards { base: FtsBase },
+    #[serde(rename = "transcript_fts_candidates", rename_all = "camelCase")]
+    TranscriptFtsCandidates {
+        r#match: String,
+        limit: u32,
+        project: Option<String>,
+        since: Option<String>,
+        until: Option<String>,
+    },
     #[serde(rename = "export", rename_all = "camelCase")]
     Export {
         table: AuthoredExportTable,
@@ -1649,6 +1657,24 @@ pub struct SummariesResponse {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
+pub struct TranscriptFtsCandidate {
+    pub session_id: Option<String>,
+    pub source_id: Option<String>,
+    pub source_path: String,
+    pub source_sha256: String,
+    pub updated_at: String,
+    pub harness: Option<String>,
+    pub project: Option<String>,
+    pub captured_at: String,
+    pub agent_id: String,
+    pub artifact_rowid: i64,
+    pub content_bytes: i64,
+    pub rank: f64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct CheckpointRow {
     pub id: String,
     pub agent_id: Option<String>,
@@ -1979,6 +2005,8 @@ pub enum ContentReadResponse {
     Checkpoints(Vec<CheckpointRow>),
     #[serde(rename = "shards")]
     Shards(Vec<String>),
+    #[serde(rename = "transcript_fts_candidates")]
+    TranscriptFtsCandidates(Vec<TranscriptFtsCandidate>),
     #[serde(rename = "export")]
     Export(ExportResponse),
     #[serde(rename = "sources.stats_artifacts")]

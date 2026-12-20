@@ -3293,6 +3293,47 @@
         {
           "additionalProperties": false,
           "properties": {
+            "limit": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "match": {
+              "type": "string"
+            },
+            "op": {
+              "const": "transcript_fts_candidates",
+              "type": "string"
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "since": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "until": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "match",
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "author": {
               "type": [
                 "string",
@@ -4403,6 +4444,25 @@
             "result": {
               "items": {
                 "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "transcript_fts_candidates",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/components/schemas/TranscriptFtsCandidate"
               },
               "type": "array"
             }
@@ -12526,6 +12586,73 @@
         "createdAt"
       ],
       "title": "TranscriptExportRow",
+      "type": "object"
+    },
+    "TranscriptFtsCandidate": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "artifactRowid": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "capturedAt": {
+          "type": "string"
+        },
+        "contentBytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rank": {
+          "format": "double",
+          "type": "number"
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourcePath": {
+          "type": "string"
+        },
+        "sourceSha256": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourcePath",
+        "sourceSha256",
+        "updatedAt",
+        "capturedAt",
+        "agentId",
+        "artifactRowid",
+        "contentBytes",
+        "rank"
+      ],
+      "title": "TranscriptFtsCandidate",
       "type": "object"
     },
     "TranscriptRow": {

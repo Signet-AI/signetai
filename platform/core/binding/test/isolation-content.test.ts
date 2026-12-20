@@ -308,6 +308,7 @@ const every: readonly ContentRead[] = [
 	{ op: "summaries", depth: 0, sessionKey: "s-x", limit: 5, offset: 0 },
 	{ op: "checkpoints", sessionKey: "s-x", project: "p", limit: 5 },
 	{ op: "shards", base: "memories_fts" },
+	{ op: "transcript_fts_candidates", match: "alpha", limit: 5, project: "p", since: null, until: null },
 	{ op: "export", table: "memories", author: null, cursor: 0, limit: 5, expectedScopeFingerprint: null },
 	{ op: "export", table: "session_transcripts", author: "u1", cursor: 0, limit: 5, expectedScopeFingerprint: null },
 	{ op: "export", table: "memory_artifacts", author: null, cursor: 0, limit: 5, expectedScopeFingerprint: null },
@@ -649,6 +650,45 @@ describe("session-owner closure", () => {
 			"readable_pointers",
 		).result;
 		expect(pointers).toEqual(["session:s-own"]);
+	});
+});
+
+describe("transcript evidence candidates", () => {
+	test("one read lists only the reader's transcript artifacts that match the project and date bounds", () => {
+		const { handle, db } = workspace({ claimed: false });
+		for (const [agent, path, project, captured] of [
+			["agent-a", "a-old.jsonl", null, "2026-01-01T00:00:00.000Z"],
+			["agent-a", "a-new.jsonl", "p", "2026-12-01T00:00:00.000Z"],
+			["agent-a", "a-other.jsonl", "q", "2026-12-01T00:00:00.000Z"],
+			["agent-b", "b-new.jsonl", "p", "2026-12-01T00:00:00.000Z"],
+		] as const)
+			run(
+				db,
+				"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,project,harness,captured_at,content,updated_at) VALUES(?,?,'sha','transcript',?,?,?,'codex',?,'user: harbor violet lantern',?)",
+				agent,
+				path,
+				path,
+				path,
+				project,
+				captured,
+				captured,
+			);
+		const candidates = (since: string | null) =>
+			answer(
+				read(handle, own(local), {
+					op: "transcript_fts_candidates",
+					match: '"harbor"',
+					limit: 10,
+					project: "p",
+					since,
+					until: null,
+				}),
+				"transcript_fts_candidates",
+			)
+				.result.map((row) => `${row.agentId}:${row.sourcePath}`)
+				.sort();
+		expect(candidates(null)).toEqual(["agent-a:a-new.jsonl", "agent-a:a-old.jsonl"]);
+		expect(candidates("2026-06-01T00:00:00.000Z")).toEqual(["agent-a:a-new.jsonl"]);
 	});
 });
 
