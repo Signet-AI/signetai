@@ -102,6 +102,9 @@ function releaseLargeBinding(
 export function prepareFtsAdmissionWriter(db: MigrationDb): void {
 	coreCall(db, "shards.fts_prepare_writer", {});
 }
+export function bindVectorAdmissionWriters(db: MigrationDb): void {
+	coreCall(db, "shards.bind_vector_writers", {});
+}
 export function synchronizeFtsAdmissionWritesInTx(db: MigrationDb): number {
 	return coreCall(db, "shards.fts_synchronize", {});
 }

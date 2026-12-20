@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorLite } from "./accessor";
 import { createDbOwnerClient } from "./client";
+import { ownerRun } from "./sql";
 import { vectorSearchThroughDbOwner, hybridRecallThroughDbOwner } from "./recall";
 import { getDbRecallOwner, registerDbOwnerClient, registerInlineIsolationCommand } from "./runtime";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
@@ -486,6 +487,53 @@ describe("DB owner recall lane", () => {
 			expect(result.results.map((row) => row.id)).toEqual(["scope-own"]);
 		},
 	);
+
+	test("an owner write before any vector maintenance keeps vector admission current", async () => {
+		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-vector-writer-"));
+		previousSignetPath = process.env.SIGNET_PATH;
+		mkdirSync(join(directory, "memory"), { recursive: true });
+		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerVectorWriterTest\n");
+		process.env.SIGNET_PATH = directory;
+		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
+		expect(prepareVectorFixtureFile(databasePath).phase).toBe("ready");
+		initDbAccessor(databasePath);
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				`INSERT INTO memories (id, content, type, agent_id, visibility, project, created_at, updated_at, updated_by)
+				 VALUES ('moved', 'moved fixture', 'fact', 'agent-a', 'global', 'alpha', datetime('now'), datetime('now'), 'test')`,
+			).run();
+			db.prepare(
+				"INSERT INTO embeddings (id, content_hash, source_id, source_type, vector, dimensions, chunk_text, agent_id, created_at) VALUES ('moved-embedding', 'moved-hash', 'moved', 'memory', ?, 768, '', 'agent-a', datetime('now'))",
+			).run(ownerVectorFixture);
+			expect(syncEmbeddingCompartment(db, "embeddings", "moved-embedding")).toBe(1);
+		});
+		await closeDbAccessor();
+		const client = createDbOwnerClient({ dbPath: databasePath });
+		await client.initialize(directory ?? undefined);
+		try {
+			const search = (project: string) =>
+				vectorSearchThroughDbOwner(client, {
+					reader: scopeReader(
+						localReaderScope({ reach: { kind: "own", agentId: "agent-a" }, compartments: [], projects: [project] }),
+					),
+					queryEmbedding: Array.from(ownerVectorFixture),
+					filters: {},
+					currentOnly: true,
+					limit: 5,
+					maxScanRows: 10,
+				});
+			expect((await search("alpha")).results.map((row) => row.id)).toEqual(["moved"]);
+			await ownerRun(client, "UPDATE memories SET project='beta' WHERE id='moved'", [], {
+				operation: "test.move-project",
+				lane: "write",
+			});
+			expect((await search("beta")).results.map((row) => row.id)).toEqual(["moved"]);
+			expect((await search("alpha")).results).toEqual([]);
+		} finally {
+			await client.close();
+		}
+	});
 
 	test("nested recall-owner vector search does not reject its own isolated request", async () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-nested-vector-search-"));

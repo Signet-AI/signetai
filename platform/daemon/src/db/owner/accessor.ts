@@ -43,6 +43,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
 	activeVectorProjectionTable,
+	bindVectorAdmissionWriters,
 	withFtsAdmissionWrites,
 	resolveSqliteJournalConfig,
 	resolveWorkspacePath,
@@ -1920,6 +1921,11 @@ function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function admissionWriter(connection: SqliteDatabase, owner: StatementOwner): SqliteDatabase {
+	bindVectorAdmissionWriters(connection);
+	return withFtsAdmissionWrites(connection, owner);
+}
+
 function createAccessor(
 	rawWriteConn: SqliteDatabase,
 	readonly = false,
@@ -1929,7 +1935,7 @@ function createAccessor(
 ): RuntimeDbAccessor {
 	coreStatus = rawWriteConn.status();
 	let owner = statementOwner(rawWriteConn);
-	let writeConn = readonly ? rawWriteConn : withFtsAdmissionWrites(rawWriteConn, owner);
+	let writeConn = readonly ? rawWriteConn : admissionWriter(rawWriteConn, owner);
 	let joinedEpoch = ownerEpoch?.();
 	let writerAvailable = true;
 	function refreshJoinedWriter(): void {
@@ -1944,7 +1950,7 @@ function createAccessor(
 		if (!writerAvailable) {
 			const next = rejoin();
 			owner = statementOwner(next);
-			writeConn = withFtsAdmissionWrites(next, owner);
+			writeConn = admissionWriter(next, owner);
 			connectionStatementOwners.set(writeConn, owner);
 			joinedEpoch = epoch;
 			writerAvailable = true;
