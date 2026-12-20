@@ -1236,7 +1236,9 @@ pub fn prepare_vector_admission_writer(
     ] {
         conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_{suffix} AFTER {event} ON memories BEGIN UPDATE {store} SET id=id WHERE source_type='memory' AND source_id=old.id; END"))?;
     }
-    conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_job_ai AFTER INSERT ON org_jobs WHEN new.kind='classify' AND new.status IN ('pending','running') AND json_extract(new.params_json,'$.target.kind')='memory' BEGIN UPDATE {store} SET id=id WHERE source_type='memory' AND source_id=json_extract(new.params_json,'$.target.id') AND agent_id=json_extract(new.params_json,'$.target.agentId'); END"))?;
+    if exists(conn, "org_jobs")? {
+        conn.execute_batch(&format!("CREATE TEMP TRIGGER {base}_admission_job_ai AFTER INSERT ON org_jobs WHEN new.kind='classify' AND new.status IN ('pending','running') AND json_extract(new.params_json,'$.target.kind')='memory' BEGIN UPDATE {store} SET id=id WHERE source_type='memory' AND source_id=json_extract(new.params_json,'$.target.id') AND agent_id=json_extract(new.params_json,'$.target.agentId'); END"))?;
+    }
     conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS _signet_vector_admission_writers(projection TEXT PRIMARY KEY,version TEXT NOT NULL)")?;
     let version = vector_writer_version(conn, &state)?;
     run(
