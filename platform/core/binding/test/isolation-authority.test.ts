@@ -376,12 +376,8 @@ describe("sessions created from a key are bounded by the stored rows", () => {
 	});
 	test("claims that disagree with the stored rows are unauthorized", () => {
 		const { db, handle } = keySessions();
-		expect(code(() => writeAs(handle, user("u1", "s-key", { boundAgentId: "team-a" }), "team-a"))).toBe(
-			"unauthorized",
-		);
-		expect(code(() => read(db, own(user("u1", "s-key", { allowedProjects: ["p2"] }), "agent-a")))).toBe(
-			"unauthorized",
-		);
+		expect(code(() => writeAs(handle, user("u1", "s-key", { boundAgentId: "team-a" }), "team-a"))).toBe("unauthorized");
+		expect(code(() => read(db, own(user("u1", "s-key", { allowedProjects: ["p2"] }), "agent-a")))).toBe("unauthorized");
 		expect(code(() => read(db, own(user("u1", "s-key", { sourceKeyId: "k-ub" }), "agent-a")))).toBe("unauthorized");
 		expect(code(() => read(db, own(user("u1", "s1", { sourceKeyId: "k-src" }), "agent-a")))).toBe("unauthorized");
 	});
@@ -462,7 +458,8 @@ describe("B1: an apply job is re-authorized when it starts", () => {
 		],
 		[
 			"a changed agent owner",
-			(exec: (sql: string, ...args: Arg[]) => unknown) => exec("UPDATE agents SET owner_user_id='u2' WHERE id='agent-a'"),
+			(exec: (sql: string, ...args: Arg[]) => unknown) =>
+				exec("UPDATE agents SET owner_user_id='u2' WHERE id='agent-a'"),
 			"not_found",
 		],
 	] as const)
