@@ -1,13 +1,15 @@
 ---
 title: "Your First PR"
-description: "A practical first contribution to Signet."
+description: "Make, check, and submit a first contribution to Signet."
 ---
 
-This guide assumes you have a GitHub account, Git, Bun, and a code editor. If you are new to Git, start with a small documentation correction or a clearly scoped issue.
+This guide takes you from a fork to an open pull request. You need a GitHub account, Git, and Bun 1.4.2 or newer (the version `packageManager` pins in `package.json`). Building the packages also needs a Rust toolchain from [rustup](https://rustup.rs); a docs-only change does not.
 
-## Make a branch
+If you are new to Git, start with a small documentation fix or an issue that is already clearly scoped.
 
-Fork [Signet](https://github.com/Signet-AI/signetai), clone your fork, and add the upstream remote:
+## 1. Fork, clone, and branch
+
+Fork [Signet-AI/signetai](https://github.com/Signet-AI/signetai) on GitHub, then:
 
 ```bash
 git clone https://github.com/YOUR-USERNAME/signetai.git
@@ -17,26 +19,42 @@ bun install
 git checkout -b docs/short-description
 ```
 
-Read the root `AGENTS.md` and any nearer instructions for the files you will touch. Do not work directly on `main`.
+`bun install` also installs the repository's Git hooks. Do not work on `main`.
 
-## Make one focused change
+## 2. Read the rules for the files you touch
 
-Use current source and tests as the authority for behavior. Keep the PR small enough to explain. For a documentation change, verify the page against the code or public interface it describes instead of copying older prose.
+Read the root `AGENTS.md`, plus any `AGENTS.md` closer to the files you will change. They describe where code belongs and what the project never compromises. [Packages and data flow](/architecture/packages-data-flow/) maps the repository.
 
-## Verify it
+## 3. Make one focused change
 
-Run the checks that match the changed area. A typical source change uses:
+Treat the current code and tests as the authority on behavior. For a docs change, check each claim against the code it describes instead of copying older prose. Keep the change small enough to explain in a few sentences.
+
+## 4. Check it
+
+Tests and daemons can reach your real Signet workspace and harness configs unless they are isolated. Run tests through the hermetic runner, which uses a temporary `HOME`:
 
 ```bash
-bun run typecheck
+bun run test:hermetic path/to/changed.test.ts
 bun run lint
-bun run format
-bun test
+bun run typecheck
+bun run comments:check
 ```
 
-For docs, run the docs content validation, check, and build described in the docs package. Fix or clearly report failures before asking for review.
+For a docs change, run the docs checks from `web/docs`:
 
-## Commit and open the PR
+```bash
+cd web/docs
+bun run validate:content
+bun run build
+```
+
+`validate:content` catches broken internal links and pages missing from the sidebar. Some pages are generated from root files: edit `CONTRIBUTING.md` or `ROADMAP.md` at the repository root, then run `bun scripts/sync-root-docs.ts`.
+
+Fix failures before asking for review. If a failure is unrelated to your change, say so in the PR.
+
+## 5. Commit and push
+
+Use a conventional commit subject of 50 characters or fewer. If an AI tool helped, add an `Assisted-by:` trailer as described in `AI_POLICY.md`.
 
 ```bash
 git add path/to/file
@@ -44,6 +62,16 @@ git commit -m "docs(area): clarify current behavior"
 git push origin docs/short-description
 ```
 
-Open a pull request from your fork. Use the repository template, explain the behavior or source you verified, list the exact checks you ran, and disclose AI assistance where applicable. A maintainer may ask for changes; push follow-up commits to the same branch.
+## 6. Open the pull request
 
-See [Contributing](/contributing/) for project boundaries and conventions.
+Open a pull request from your branch to `Signet-AI/signetai:main` and fill in the template:
+
+- what changed and why;
+- the exact checks you ran;
+- screenshots for any UI change;
+- migration notes if you touched a migration;
+- AI disclosure.
+
+A maintainer may ask for changes. Push follow-up commits to the same branch.
+
+[Contributing](/contributing/) has the full conventions, commands, and release process.

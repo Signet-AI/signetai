@@ -9,11 +9,9 @@ Signet has one canonical state layer: agent-scoped SQLite rows and user-facing w
 
 ## In this section
 
-- [Packages and data flow](/architecture/packages-data-flow/): repository ownership and the current evidence-to-retrieval path.
-- [Pipeline and storage](/architecture/pipeline-storage/): active workers, persistence, and retired worker boundaries.
-- [Platform services](/architecture/platform-services/): authentication, connectors, diagnostics, and repair.
-- [Data lifecycle](/architecture/data-lifecycle/): normalization, retention, projections, and workspace layout.
-- [Interfaces and agents](/architecture/interfaces-agents/): public runtime boundaries and agent scoping.
+- [Packages and data flow](/architecture/packages-data-flow/): repository layout, the Rust core, how data moves, agent scope, data lifecycle, and daemon services.
+- [Pipeline and storage](/architecture/pipeline-storage/): workers, persistence, search indexes, and migrations.
+- [DB owner protocol](/architecture/db-owner-protocol/): the job envelope, wire messages, cancellation, and limits.
 
 ## Database owner boundary
 
