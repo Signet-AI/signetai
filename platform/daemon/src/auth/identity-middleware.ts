@@ -25,7 +25,7 @@ import { isSignetApiKey, verifyApiKey } from "./api-keys";
 import type { AuthConfig } from "./config";
 import { CSRF_COOKIE_HEADER } from "@signet/core/auth-cookies";
 import { authCookieSuffix, authCookies } from "./cookies";
-import { createAuthMiddleware, isAuthOpenPath, isLoopbackRequest } from "./middleware";
+import { admitCredential, createAuthMiddleware, isAuthOpenPath, isLoopbackRequest } from "./middleware";
 import {
 	activeUser,
 	bindAccess,
@@ -194,10 +194,11 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 		if (!org.claimed_at)
 			return legacy(c, async () => {
 				const claims = c.get("auth")?.claims;
-				if (claims && claims.role !== "admin" && !claims.scope.agent && !claims.scope.project && !claims.scope.user) {
+				if (claims) {
 					const key = claims.sub.startsWith("api-key:") ? await readBoundKey(claims.sub.slice(8)) : null;
-					if (!key?.legacy) {
-						c.res = failure(c, new IdentityError(401, "empty_scope"));
+					const admission = admitCredential(org, claims, key);
+					if (!admission.allowed) {
+						c.res = failure(c, new IdentityError(401, admission.reason ?? "invalid_credential"));
 						return;
 					}
 				}
@@ -305,10 +306,9 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 					const project = verified.claims.scope.project;
 					projects = projects ? projects.filter((v) => v === project) : [project];
 				}
-				if (key.legacy && org.legacy_key_deadline && org.legacy_key_deadline <= new Date().toISOString())
-					throw new IdentityError(401, "legacy_key_expired");
+				const admission = admitCredential(org, verified.claims, key);
+				if (!admission.allowed) throw new IdentityError(401, admission.reason ?? "invalid_credential");
 				if (!key.user_id) {
-					if (!key.legacy) throw new IdentityError(401, "empty_scope");
 					p = {
 						...legacyPrincipal(verified.claims),
 						harness: key.harness,
@@ -334,7 +334,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 					await renewConnectorKey(key, org);
 				}
 				c.set("auth", { ...verified, claims: { ...verified.claims, role: p.role, permissions: [...p.permissions] } });
-			} else throw new IdentityError(401, "legacy_token");
+			} else throw new IdentityError(401, admitCredential(org, null, null).reason ?? "invalid_credential");
 			acceptCredentialAuthority();
 			c.set("principal", p);
 			if (

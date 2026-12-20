@@ -75,6 +75,7 @@ describe("E: legacy empty-scope credential matrix (§11.1)", () => {
 		["no token, hybrid loopback", { mode: "hybrid", loopback: true }, null, null, allowed],
 		["no token, hybrid remote", { mode: "hybrid" }, null, null, denied("authentication required")],
 		["no token, team", { mode: "team" }, null, null, denied("authentication required")],
+		["unverified token, team claimed", { mode: "team", claimed: true }, null, null, denied("legacy_token")],
 	];
 	for (const [name, cell, claims, key, expected] of cells)
 		test(name, () => {

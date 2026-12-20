@@ -58,6 +58,25 @@ export function checkScope(claims: TokenClaims | null, target: TokenScope, mode:
 	return policyDecision(decision);
 }
 
+export function admitCredential(
+	org: { readonly claimed_at: string | null; readonly legacy_key_deadline: string | null },
+	claims: TokenClaims | null,
+	key: { readonly legacy: number; readonly user_id: string | null } | null,
+): PolicyDecision {
+	return policyDecision(
+		isolationPolicy({
+			op: "admitCredential",
+			mode: "team",
+			organizationClaimed: org.claimed_at !== null,
+			legacyKeyDeadline: org.legacy_key_deadline,
+			loopback: false,
+			now: new Date().toISOString(),
+			claims: policyClaims(claims),
+			key: key === null ? null : { legacy: Boolean(key.legacy), userBound: key.user_id !== null },
+		}),
+	);
+}
+
 declare module "hono" {
 	interface ContextVariableMap {
 		auth: AuthResult;

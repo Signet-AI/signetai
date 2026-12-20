@@ -903,18 +903,7 @@ pub fn admit_credential(
         |claims: &TokenClaims<'_>| claims.role != IsolationRole::Admin && claims.scope.is_empty();
     Ok(match (context.mode, claims) {
         (AuthMode::Local, _) => PolicyDecision::Allowed,
-        (AuthMode::Hybrid, None) if context.loopback => PolicyDecision::Allowed,
-        (_, None) => PolicyDecision::Denied("authentication required".into()),
-        (AuthMode::Hybrid, Some(claims)) if empty(claims) => PolicyDecision::EmptyScope,
-        (AuthMode::Hybrid, Some(_)) => PolicyDecision::Allowed,
-        (AuthMode::Team, Some(claims)) if !context.organization_claimed => {
-            if empty(claims) && !key.is_some_and(|key| key.legacy) {
-                PolicyDecision::Denied("empty_scope".into())
-            } else {
-                PolicyDecision::Allowed
-            }
-        }
-        (AuthMode::Team, Some(_)) => match key {
+        (AuthMode::Team, _) if context.organization_claimed => match key {
             None => PolicyDecision::Denied("legacy_token".into()),
             Some(key)
                 if key.legacy
@@ -930,5 +919,16 @@ pub fn admit_credential(
             }
             Some(_) => PolicyDecision::Allowed,
         },
+        (AuthMode::Hybrid, None) if context.loopback => PolicyDecision::Allowed,
+        (_, None) => PolicyDecision::Denied("authentication required".into()),
+        (AuthMode::Hybrid, Some(claims)) if empty(claims) => PolicyDecision::EmptyScope,
+        (AuthMode::Hybrid, Some(_)) => PolicyDecision::Allowed,
+        (AuthMode::Team, Some(claims)) => {
+            if empty(claims) && !key.is_some_and(|key| key.legacy) {
+                PolicyDecision::Denied("empty_scope".into())
+            } else {
+                PolicyDecision::Allowed
+            }
+        }
     })
 }
