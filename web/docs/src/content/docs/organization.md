@@ -81,7 +81,7 @@ The default agent model is `personal`:
 
 With the `single` model, default writes go to the organization agent. Administrators choose the model under **Settings → General → Agent model**.
 
-A connector key is bound to one agent. A request that names a different agent is refused, not redirected. The daemon records the person from the credential, not from anything the request claims about its author.
+A connector key is bound to one agent. A request that names a different agent is refused, not redirected. The daemon records the person from the credential, not from anything the request claims about its author. A connector key acts as a member, even for an administrator: it holds at most a member's permissions and the permissions it was issued with.
 
 ## Classifications
 

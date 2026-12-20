@@ -241,7 +241,7 @@ regardless of those two flags.
 
 ### Focal Resolution
 
-`resolveFocalEntities` uses the first source that returns entities:
+Traversal takes its focal entities from the first source that returns any:
 
 1. checkpoint entity IDs, when supplied;
 2. otherwise, project entities whose names match tokens from the project path
