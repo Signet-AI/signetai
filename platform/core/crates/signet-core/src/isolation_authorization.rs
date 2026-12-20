@@ -440,6 +440,7 @@ fn key_permissions(key: &Rows) -> Result<Option<Vec<IsolationPermission>>> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionDenial {
     InvalidCredential,
@@ -450,6 +451,7 @@ pub enum SessionDenial {
 }
 
 #[derive(Debug, Default, serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionLimits {
     pub source_key_id: Option<String>,

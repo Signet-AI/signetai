@@ -11399,6 +11399,65 @@
       "title": "SearchVectorResponse",
       "type": "object"
     },
+    "SessionDenial": {
+      "enum": [
+        "invalid_credential",
+        "revoked",
+        "expired",
+        "device_revoked",
+        "agent_binding_conflict"
+      ],
+      "title": "SessionDenial",
+      "type": "string"
+    },
+    "SessionLimits": {
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "items": {
+            "$ref": "#/components/schemas/IsolationPermission"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "projects": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "sourceKeyId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "validUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "SessionLimits",
+      "type": "object"
+    },
     "SimilarMethod": {
       "enum": [
         "scoped-cosine"
