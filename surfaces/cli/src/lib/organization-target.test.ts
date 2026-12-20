@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "@signet/core-binding";
 import { Command } from "commander";
-import { LoginStore } from "../../../../libs/sdk/src/node.js";
+import { LoginStore, type LoginKeyring } from "../../../../libs/sdk/src/node.js";
 import {
 	acquireSingleInstanceLock,
 	releaseSingleInstanceLock,
@@ -429,7 +429,7 @@ interface ExportFixture {
 	readonly seen: { op: unknown; authorization: string | null }[];
 	run(
 		env: Record<string, string>,
-		options?: { readonly pages?: number; readonly configUrl?: string; readonly keyring?: typeof keyring },
+		options?: { readonly pages?: number; readonly configUrl?: string; readonly keyring?: LoginKeyring },
 	): Promise<void>;
 	close(): void;
 }
@@ -454,7 +454,7 @@ function exportFixture(daemon: {
 				return Response.json({
 					agentsDir: root,
 					epoch: 1,
-					port: daemon.reportedPort ?? server.port,
+					port: daemon.reportedPort ?? Number(new URL(request.url).port),
 					organizationMode: { requiresTeam: daemon.claimed, blocked: false, refusedMode: null },
 				});
 			if (new URL(request.url).pathname === "/api/auth/refresh")
@@ -539,7 +539,8 @@ test("a claimed local export sends only a credential bound to this daemon, on ex
 			{ op: "offline.exportPage", authorization: "Bearer owner-session" },
 			{ op: "offline.exportClose", authorization: "Bearer owner-session" },
 		]);
-		for (const env of [{ SIGNET_API_KEY: "unbound-key" }, {}]) {
+		const unbound: Record<string, string>[] = [{ SIGNET_API_KEY: "unbound-key" }, {}];
+		for (const env of unbound) {
 			await fixture.run(env);
 			expect(authorizations(fixture)).toEqual(none);
 		}
