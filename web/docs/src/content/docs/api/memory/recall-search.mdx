@@ -669,12 +669,12 @@ curl -s http://localhost:3850/api/memory/feedback \
 ```
 
 - `recorded` is the number of valid entries in `feedback`. `accepted` counts those whose memory ID is recorded for this session and agent; `rejected` is the rest.
-- If path feedback fails, the ratings are still recorded and the response is `{ "ok": true, "recorded": n, "fallback": true }`.
+- If path feedback fails, the daemon falls back to recording the ratings the older way and returns `{ "ok": true, "recorded": n, "fallback": true }`. The fallback is best effort: a failed fallback write is only logged, so `fallback: true` does not confirm the ratings were stored ([#2516](https://github.com/Signet-AI/signetai/issues/2516)).
 
 | Status | `error` | When |
 |---|---|---|
 | 400 | `Invalid JSON body` | The body is not a JSON object. |
-| 400 | `sessionKey and feedback required` | Either field is missing. |
-| 400 | `Invalid feedback format — expected map of ID to number (-1 to 1)` | `feedback` is not an object or has no numeric entries. |
+| 400 | `sessionKey and feedback required` | `sessionKey` is missing or blank, or `feedback` is missing or falsy (for example `false`). |
+| 400 | `Invalid feedback format — expected map of ID to number (-1 to 1)` | Any other `feedback` that is not an object with numeric entries. |
 | 401 | `A write requires an explicit author` | The request has no identifiable author. |
 | 403 | | The agent or session is outside the credential's scope. |

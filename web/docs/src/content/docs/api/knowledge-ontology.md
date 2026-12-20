@@ -26,7 +26,9 @@ depends on the route group.
 4. the credential's scoped agent
 5. the daemon's configured agent (`SIGNET_AGENT_ID`, or `default`)
 
-A credential scoped to one agent that names another gets `403`.
+A credential scoped to one agent that names another gets `403`. In an
+organization, selectors that name different agents return `400` with
+`reason: "agent_conflict"` instead of applying this order.
 
 **Ontology, pin, and reflection write routes** use the `agent_id` query
 parameter (ontology routes also accept `agent_id` in the JSON body, except
@@ -227,7 +229,9 @@ UTC timestamps, or `null` when the stored value is missing or unparseable.
 The route probes the Dreaming episodic backlog, scanning at most 50 waiting
 sources. `metadata.dreaming.episodicTokensPending` is a number only when
 `episodicBacklogProbe.kind` is `exact`; it is `null` for `threshold-reached`
-or `indeterminate`.
+or `indeterminate`. An organization read limited to part of the graph skips
+the probe, so `episodicBacklogProbe` and `episodicTokensPending` are both
+`null`.
 
 Responses carry an `ETag`. A request whose `If-None-Match` matches receives
 `304 Not Modified` with no body. The daemon still runs the read to compute
@@ -1191,8 +1195,10 @@ and `retryable` when set. Each item has `index`, `ok`, and `proposal` and
 | `404` | `passId` is not a running pass of the agent |
 | `503` | A write transaction failed after earlier ones committed; `retryable: true` and `retryFrom` |
 
-On `503`, retry only `operations.slice(retryFrom)`, never the committed
-prefix. Replace any `attention:$<index>` reference to a committed flag with
+On `503`, retry `operations.slice(retryFrom)`, never the applied prefix. The
+response's `items` cover the prefix; an item there with `ok: false` and
+`retryable: true` was not applied, so send it again separately. Replace any
+`attention:$<index>` reference to a committed flag with
 `attention:<uuid>`, using that flag item's `result.attentionId`, and subtract
 `retryFrom` from references to flags that are retried.
 
@@ -1294,7 +1300,7 @@ Response: the capability result plus `agentId`.
 | `403` | Agent scope mismatch, or a write without `passId` and an admin target |
 | `404` | Unknown capability, or (for callers other than the local daemon) `passId` is not a running pass of the agent |
 | `409` | The pass is not accepting tool calls |
-| `503` | A write failed after a committed prefix; `retryable: true`, `retryFrom`, and the committed `items`. Retry only `operations.slice(retryFrom)`, rewriting `attention:$<index>` references as for [`POST /api/dream/operations`](#post-apidreamoperations). |
+| `503` | A write failed after a committed prefix; `retryable: true`, `retryFrom`, and the prefix `items`. Retry `operations.slice(retryFrom)` and any prefix item with `ok: false` and `retryable: true`, rewriting `attention:$<index>` references as for [`POST /api/dream/operations`](#post-apidreamoperations). |
 
 ### POST /api/dream/trigger
 

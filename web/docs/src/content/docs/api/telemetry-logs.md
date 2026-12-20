@@ -171,8 +171,9 @@ Available in an organization.
 All telemetry routes require the `analytics` permission.
 
 The events, stats, export, and health routes read the daemon's telemetry
-collector. When the collector is off (see [Opt out](/analytics/#opt-out)), they
-return the empty responses noted below. A failed collector read also looks
+collector. When the collector is off (see [Opt out](/analytics/#opt-out)),
+events, stats, and health return the empty responses noted below, and export
+returns `404`. A failed collector read also looks
 empty: events returns an empty list, stats returns zero counts with
 `enabled: true`, and export returns an empty `200` body. The memory-search
 routes read the local
@@ -565,7 +566,7 @@ Recent entries from the daemon's log files, oldest first.
 
 | Parameter | Type | Description |
 |---|---|---|
-| `limit` | integer | Most recent entries to return. Default 100. |
+| `limit` | integer | Most recent entries to return. Default 100. Outside an organization, filters apply to the latest `2 × limit` lines of each log file, so an empty result does not prove that no older entry matches. |
 | `level` | string | Minimum level: `debug`, `info`, `warn`, or `error`. |
 | `category` | string | Exact category, for example `memory` or `pipeline`. |
 | `since` | string | ISO timestamp lower bound. |
@@ -612,13 +613,16 @@ without a credential gets `401` with `reason: "missing_credential"`; other
 callers get `403`.
 
 Query parameters are checked strictly: `limit` 1-500 (default 100), `level`,
-`category` (lowercase letters and hyphens), and `since` (ISO timestamp with
-offset). Any other parameter or invalid value returns `400 invalid_log_query`.
+`category` (a lowercase letter followed by up to 63 lowercase letters and
+hyphens), and `since` (ISO timestamp with offset). Any other parameter or
+invalid value returns `400 invalid_log_query`.
 
 Entries have `timestamp`, `level`, `category`, `message`, and
 `redacted: true`. `GET /api/logs` returns
 `{ logs, count, redacted: true }` from a bounded set of recent entries; not
-every entry the daemon has logged is kept.
+every entry the daemon has logged is kept, and once entries for 1,024
+agent and compartment pairs have been kept since the daemon started, entries
+for a new pair are not. The stream still delivers them.
 
 `GET /api/logs/stream` first sends
 `{ "type": "connected", "redacted": true, "maxDurationMs": 60000, "maxEvents": <limit> }`.
@@ -639,12 +643,14 @@ No session id is issued. For the tools it exposes, see
 
 Tool calls run through the daemon's HTTP API with the request's
 `Authorization` header (and session cookie and `x-signet-csrf` header, when
-present), so each tool is subject to its route's permissions. Pick the agent
-with the `agentId` query parameter or the `x-signet-agent-id` header.
+present), so each tool is subject to its route's permissions. The `agentId`
+query parameter or the `x-signet-agent-id` header sets the default agent;
+tools that take an `agent_id` argument, such as `memory_get`, use that
+instead.
 
 | Method | Behavior |
 |---|---|
-| `POST` | JSON-RPC message or batch. The `Accept` header must list both `application/json` and `text/event-stream` (`406` otherwise), and `Content-Type` must be `application/json` (`415` otherwise). Responses are JSON. |
+| `POST` | JSON-RPC message or batch. The `Accept` header must list both `application/json` and `text/event-stream` (`406` otherwise), and `Content-Type` must be `application/json` (`415` otherwise). Responses are JSON, except that a body with only notifications or responses gets `202` with an empty body. |
 | `GET` | Requires `Accept: text/event-stream` (`406` otherwise). The transport closes when the request ends, so the server sends no notifications. |
 | `DELETE` | Returns `200` with an empty body. |
 | Other | `405` with `Allow: GET, POST, DELETE`. |

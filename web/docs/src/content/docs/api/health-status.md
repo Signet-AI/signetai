@@ -248,7 +248,7 @@ startup with the bootstrap body, and while the DB owner is retired.
 | `host`, `bindHost`, `networkMode`, `binding` | Network configuration. `networkMode` is `tailscale` when a non-loopback address is bound, otherwise `localhost`. `binding` has the same shape as in `GET /health`. |
 | `auth` | `{ hybridProxyDetected }`. |
 | `audit` | Audit runtime status. |
-| `agentId`, `agentsDir`, `agentCreatedAt` | Daemon agent and workspace. `agentCreatedAt` comes from `agent.created` in `agent.yaml`, or `null`. |
+| `agentId`, `agentsDir`, `agentCreatedAt` | Daemon agent and workspace. `agentCreatedAt` comes from `agent.created` in `agent.yaml` (or `AGENT.yaml` when `agent.yaml` is absent), or `null`. |
 | `memoryDb` | Whether the memory database file exists. |
 | `workspaceLayout` | Workspace layout status. |
 | `resources` | Same shape as in `GET /health`. |
@@ -334,14 +334,15 @@ another agent. Standard daemon authentication.
 }
 ```
 
-- `memoryCount` excludes soft-deleted memories.
+- `memoryCount` counts the agent's memories that are not soft-deleted. On a
+  legacy schema it counts every row in `memories`.
 - `capturedSessionCount` counts distinct captured session keys; `null` when
   unavailable.
 - `ontology` uses the same statistics as `GET /api/knowledge/stats`.
   `coveragePercent` and `unassignedMemoryCount` describe memories with active
   graph mentions, not every stored memory.
-- `needsMigration` is `true` when `schema` is a recognized legacy schema
-  (neither `core` nor `unknown`).
+- `needsMigration` is `false` only when `schema` is `core` and the database is
+  at the latest migration.
 
 Returns `503 { "error": "Workspace statistics are unavailable" }` when the DB
 owner cannot provide a complete summary. In organization mode returns
@@ -404,12 +405,12 @@ In organization mode returns `403` with `reason: "org_policy"`.
 |---|---|---|
 | `action` | string, required | `requeue`, `cancel`, or `prune` (case-insensitive). |
 | `dryRun` | boolean | Default `true`. Only `false` applies changes. |
-| `ids` | string[] | Limit to these job IDs. |
-| `tables` | string[] | `memory` and/or `capture`; default `memory`. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
+| `ids` | string[] | Limit to these job IDs. Non-string and empty entries are dropped, and an array left empty applies no ID limit ([#2513](https://github.com/Signet-AI/signetai/issues/2513)). |
+| `tables` | string[] | `memory` and/or `capture`; default `memory`, also used when the array has no recognized value. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
 | `olderThanMs` | number > 0 | Only rows created more than this long ago. Default 30 days for `cancel`. `prune` ignores it and uses `retentionMs`. For captures, compared with the capture's last update time. |
-| `errorPattern` | string | Substring match on the job error. |
+| `errorPattern` | string | SQL `LIKE` pattern matched anywhere in the job error; `%` and `_` are wildcards. |
 | `retentionMs` | number > 0 | `prune` age window; default 90 days. |
-| `maxBatch` | number > 0 | Rows to touch: default 50 for `requeue`; default and maximum 1,000 for `cancel` and `prune`. |
+| `maxBatch` | number > 0 | Rows to touch: default 50 for `requeue`, applied to each selected table; default and maximum 1,000 in total for `cancel` and `prune`. |
 
 **Response**
 

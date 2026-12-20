@@ -48,7 +48,7 @@ Register a connector. Requires `admin`.
 |---|---|---|---|
 | `provider` | string | yes | `filesystem`, `github-docs`, or `gdrive`. |
 | `displayName` | string | no | Defaults to the provider name. |
-| `settings` | object | no | Provider settings. The filesystem connector reads `rootPath`. Defaults to `{}`. |
+| `settings` | object | no | Provider settings. Defaults to `{}`. For the filesystem connector, always set `rootPath` to the absolute directory to sync. |
 
 ```json
 {
@@ -100,7 +100,8 @@ Takes no body.
 `unsupported` counts connectors whose provider cannot sync. `failed` counts
 connectors whose stored config could not be read. On an internal error the
 route returns `500` with `status: "error"`, an `error` message, and zero
-counts.
+counts, even if some syncs had already started; check each connector's status
+before retrying.
 
 ### DELETE /api/connectors/:id
 

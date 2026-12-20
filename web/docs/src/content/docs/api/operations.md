@@ -3,7 +3,8 @@ title: "Operations API"
 description: "Git sync, updates, diagnostics, repair, and pipeline operation endpoints."
 ---
 
-Git sync, updates, diagnostics, repair, and pipeline operation endpoints.
+Git sync, updates, diagnostics, repair, local core maintenance, and pipeline
+operation endpoints.
 
 [Back to HTTP API overview](/api/).
 
@@ -481,7 +482,10 @@ retries left return to `pending`; jobs at `max_attempts` move to `dead`.
 }
 ```
 
-Returns `429` whenever `success` is `false`.
+Returns `429` whenever `success` is `false`. The release runs in batches of
+1,000 with a 30-second limit; batches already committed stay released. When
+the database owner is unavailable or the limit is reached, the request fails
+with an error instead of a `RepairResult`; send it again to continue.
 
 ### POST /api/repair/check-fts
 
@@ -565,10 +569,11 @@ batches.
 
 With `fullSweep: true` the response `details` include the `operationId`,
 `status`, and `remaining`. Repeat the request with that `operationId` to
-process the next batch; a `running` result returns `200`. When another
-embedding repair holds the lease, no batch runs: the response has
-`success: false`, `details.status: "running"`, and no `remaining`. Wait, then
-retry.
+process the next batch; a `running` result returns `200`. When no batch runs,
+because another embedding repair holds the lease or the repair's cooldown or
+hourly budget is used up, the response is still `200` with `success: false`,
+`details.status: "running"`, and no `remaining`; `message` says why. Wait,
+then retry.
 
 ```json
 {
@@ -592,7 +597,7 @@ from the configured embedding target, for one agent.
 | `agentId` | string | credential's agent, else daemon agent | Also `agent_id`, query parameter, or header. |
 | `batchSize` | number | `50` | Maximum 500. |
 | `dryRun` | boolean | `false` | Report the selection without embedding. |
-| `all` | boolean | `false` | Select memories even when their metadata matches the target. |
+| `all` | boolean | `false` | Select memories even when their metadata matches the target. Each request selects the same oldest `batchSize` memories, so repeating it does not reach later ones ([#2514](https://github.com/Signet-AI/signetai/issues/2514)). |
 
 `dryRun: true` returns `totalMatching` and `details`: `selected`,
 `selectedThisBatch`, `agentId`, `sources` (source model and dimensions;
@@ -785,7 +790,9 @@ agent or scan generation restarts the scan; a malformed cursor returns `400`.
 
 `reason` is `candidate_limit`, `inspection_limit`, `deadline`, `cancelled`,
 `pressure`, or `changed`. A complete scan has `status: "complete"`,
-`remaining: 0`, and no `reason`.
+`remaining: 0`, and no `reason`. A live run that stops with `pressure` or
+`cancelled` deletes nothing but still returns an advanced cursor; restart that
+scan without a cursor, or its candidates are skipped ([#2515](https://github.com/Signet-AI/signetai/issues/2515)).
 
 ### POST /api/repair/prune-chunk-groups
 
@@ -846,7 +853,10 @@ have not been accessed recently. Not agent-scoped.
 
 ### POST /api/repair/dead-memories/forget
 
-Soft-delete memories by ID.
+Soft-delete memories by ID. Any active memory ID is accepted, and pinned
+state is not checked, so pinned memories are deleted too
+([#1789](https://github.com/Signet-AI/signetai/issues/1789)). The
+[dead-memory list](#get-apirepairdead-memories) does not show pinned state.
 
 **Request body**: `{ "ids": ["mem-1", "mem-2"] }`. `ids` must be a non-empty
 array of at most 500 non-empty strings; otherwise `400`.
@@ -930,6 +940,95 @@ The command is stopped after 60 seconds. `daemon-stop` and `daemon-restart`
 send `started`, `stdout`, and `exit` immediately, then stop the daemon about
 one second later; `daemon-restart` starts a new daemon about one second after
 that.
+
+## Local core maintenance
+
+Typed maintenance operations that run through the daemon's database owner:
+inspection, physical snapshots, portable exports, and internal CLI
+telemetry. They never open a second workspace writer and cannot migrate a
+live workspace. When the owner is unavailable they return a structured error.
+
+**Access.** All three routes require `admin` and a local connection: the
+host's private socket, or a direct loopback connection whose `Host` is
+`localhost`, `127.0.0.1`, or `[::1]` and that carries no forwarding headers.
+They cannot be enabled as organization remote features. In a claimed
+organization, the signed-in user must also be the organization owner
+(administrator role alone is not enough), and `storage.snapshot` instead
+requires the host's private socket as the daemon's OS user. Run snapshots with
+the CLI on the instance host; a dashboard session cannot request one. The
+daemon derives the maintenance principal from authentication and transport;
+identities in the payload grant nothing.
+
+Errors are `{ "error": { "code", "message" } }`: `400` (`INVALID_REQUEST` or
+`LIMIT_EXCEEDED`) for invalid bodies and exceeded limits, `403`
+(`UNAUTHORIZED`) for refused principals or operations, `429` for export
+concurrency, and `503` when the owner or the native operation is unavailable.
+
+### POST /api/maintenance/core
+
+```json
+{ "op": "offline.inspect", "payload": { "scope": { "kind": "workspaceBackup" }, "includeMemoryCount": true } }
+```
+
+Returns the operation's typed response. Allowed `op` values:
+`offline.inspect`, `offline.vectorInspect`, `storage.snapshot`,
+`offline.exportOpen`, `offline.exportPage`, `offline.exportClose`, and the
+internal `telemetry.cliEnqueue`, `telemetry.cliClaim`, and
+`telemetry.cliFinish`. Any other operation, including import and vector
+migration, returns `403`; those run only offline with the workspace lock held.
+Each call has a 30-second deadline.
+
+**Inspect.** `offline.inspect` returns `current`, `schemaKind`,
+`userVersion`, `latestVersion`, and `memoryCount` when requested. Asking for a
+count when the memories table is absent is an error, not `0`.
+
+**Snapshot.** Omit `destination` (`400` if sent). The daemon allocates a new
+file under the workspace's `backups/core` directory (mode `0700`; the file is
+`0600` on Unix), supplies the filesystem's free space, and returns
+`snapshotPath` after native verification. The copy needs room for the larger
+of the database file and its logical size, plus the WAL and a 16 MiB margin,
+and is limited to 1 GiB. A failed copy leaves no file. Up to 64 snapshots can
+be outstanding.
+
+**Export.** `offline.exportOpen` returns a token bound to the scope, the
+principal, and an optional `clientNonce` (1 to 128 bytes; send a fresh one
+per CLI invocation and repeat it on page and close). Every page reads the same
+database version through a read-only transaction pinned at open; online export
+requires WAL mode. A principal can hold four open exports and one per nonce;
+the daemon holds 64. Beyond that the route returns `429` with
+`retryable: true` and `Retry-After: 1`. A token expires after five minutes
+without a page, and six hours after open in any case. Pages hold up to 10,000
+rows in about 1 MiB (`maxExportPageRows` in maintenance capabilities); a
+single record can be up to 16 MiB minus 64 KiB. An open export can delay WAL
+checkpoints until it is closed or expires. Expired tokens fail with code
+`SNAPSHOT_EXPIRED` and tokens from before an owner restart with
+`RESTART_REQUIRED` (both `503`; open a new export); unknown or foreign tokens
+return `400 INVALID_REQUEST`.
+
+Agent-scoped exports contain only memories of the requested visibility,
+project, and session; entities and relations are exported only in a
+`workspaceBackup` scope. In a claimed organization, exports are limited to
+what the owner can read (`audienceScoped: true` in the open response), so
+they are not full workspace backups.
+
+### POST /api/maintenance/core/snapshots/:id
+
+Renews a snapshot allocation for another five minutes so a slow copy is not
+reclaimed. `:id` is the UUID file name without `.db`. Returns
+`{ "renewed": true }`. A snapshot is reclaimed five minutes after it
+completes or was last renewed, and never lives more than six hours.
+
+### DELETE /api/maintenance/core/snapshots/:id
+
+Removes a snapshot allocation after the caller has copied it. Returns
+`{ "released": true }`.
+
+For both routes, only the principal that created the snapshot can use it;
+unknown or foreign IDs return `403`. An allocation that already expired
+returns `409 SNAPSHOT_EXPIRED` for six hours (or until restart). A removal
+failure returns `503` and keeps the allocation for a retry. Before its first
+snapshot after a restart, the daemon removes leftover allocations it recorded,
+not other files in `backups/core`.
 
 ## Pipeline
 
