@@ -1,9 +1,13 @@
 # Classified search must use separate corpora
 
-Owner: `platform/core/src/compartment-shards.ts`; schema installation:
-`platform/core/crates/signet-core/src/migrations/v177_classifications.rs`; atomic transitions:
-`platform/core/crates/signet-core/src/isolation_classifications.rs`; vector rebuilds:
-`platform/daemon/src/embeddings/vectors/projection-owner.ts`.
+Owners, all in `platform/core/crates/signet-core/src/`: `isolation_search.rs` decides which
+shards a reader searches (`fts_tables`, `admission_filter`, and the vector partition
+selection); `isolation_shards.rs` owns projections, partition repair, fences and the
+`shards.*` bridge; `isolation_index_profile.rs` decides which projection each embedding
+store feeds; `fts_writer.rs` and `compartments.rs` journal and move rows. Schema
+installation: `migrations/v177_classifications.rs`; atomic transitions:
+`isolation_classifications.rs`. `platform/core/src/compartment-shards.ts` only wraps
+these operations for TypeScript callers.
 
 A SQL visibility condition on a shared FTS index does not isolate BM25 scores:
 hidden documents still change corpus statistics. A join after a shared vec0 KNN
@@ -20,9 +24,19 @@ preserve the same partition rather than rebuilding every row into the base.
 
 Because a classified vector lives only in its compartment's shard, a row absent
 from the base projection is not necessarily missing. Every "which vectors still
-need projecting" check, including the owner's backfill probe, must use
-`missingCompartmentVectorPredicate`; a base-only check reports every classified
-row as missing forever and turns the backfill into an endless corpus scan.
+need projecting" check, including the owner's backfill probe, must use the
+compartment-aware predicate (`missing_vector_predicate` in `fts_writer.rs`); a
+base-only check reports every classified row as missing forever and turns the
+backfill into an endless corpus scan.
+
+Each embedding store feeds exactly one projection. `ActiveIndex` in
+`isolation_index_profile.rs` derives the pairing from `embedding_index_state`: the
+active projection takes the active store and the other projection the other store.
+The write path (`sync_embedding_compartment`), search and `index.project` all ask it,
+so a corrupt profile fails writes and searches for the same reason, and
+`index.project` refuses a sync or reset that would write one store's rows into the
+other store's projection. Repair derives its store from the same pairing and
+ignores the request's store.
 
 Whether the vector admission projection is ready decides whether recall is
 hybrid or keyword-only for every reader. Its readiness is instance maintenance:
@@ -127,7 +141,7 @@ that lets a raw writer overlap another schema-changing connection must wrap it.
 
 Each `fts_shard_keys` row owns a virtual table named `<base>__admission_<id>`,
 and key ids are reused once the highest key is gone. Removing keys outside
-`purgeFtsAgentPartitionsInTx` (owned by `platform/core/src/compartment-shards.ts`)
+`shards.fts_purge_agent` (`purge_fts_agent_in_tx` in `isolation_shards.rs`)
 leaves that table behind, and the next partition that gets the reused id fails
 every keyword write with `table ... already exists`. Agent purge
 (`platform/daemon/src/agents/identity/removal.ts`) therefore leaves `fts_shard_keys` out
