@@ -163,7 +163,7 @@ impl Instance {
     pub fn isolation_call(
         &mut self,
         request: &signet_core::isolation_contract::IsolationRequest,
-        fingerprint: &str,
+        fingerprint: Option<&str>,
     ) -> Result<serde_json::Value> {
         let execute = |tx: &mut signet_core::executor::Tx<'_>| {
             signet_core::isolation_contract::execute(tx, request)
@@ -176,22 +176,31 @@ impl Instance {
             return serde_json::to_value(projected)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()));
         }
-        match request.mutation() {
-            Some((request_id, now)) => signet_core::executor::run_authorized_write(
-                &mut self.conn,
-                self.epoch,
-                Some(request_id),
-                request.operation().name(),
-                fingerprint,
-                now,
-                |tx| {
-                    let authority =
-                        signet_core::isolation_authorization::authorize_request_in_tx(tx, request)?;
-                    signet_core::isolation_classifications::authorize_in_tx(tx, request, &authority)
-                },
-                execute,
-            ),
-            None => signet_core::executor::run_read(&mut self.conn, execute),
+        match (request.mutation(), fingerprint) {
+            (Some((request_id, now)), Some(fingerprint)) => {
+                signet_core::executor::run_authorized_write(
+                    &mut self.conn,
+                    self.epoch,
+                    Some(request_id),
+                    request.operation().name(),
+                    fingerprint,
+                    now,
+                    |tx| {
+                        let authority =
+                            signet_core::isolation_authorization::authorize_request_in_tx(
+                                tx, request,
+                            )?;
+                        signet_core::isolation_classifications::authorize_in_tx(
+                            tx, request, &authority,
+                        )
+                    },
+                    execute,
+                )
+            }
+            (Some(_), None) => Err(signet_core::Error::Invalid(
+                "Isolation write requires a request fingerprint".into(),
+            )),
+            (None, _) => signet_core::executor::run_read(&mut self.conn, execute),
         }
     }
 
