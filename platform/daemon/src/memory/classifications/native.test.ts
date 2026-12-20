@@ -331,6 +331,33 @@ describe("classification transitions", () => {
 		expect(count(db, "SELECT count(*) n FROM classification_assignments")).toBe(0);
 	});
 
+	test("a job waiting behind another job on its agent never fails for waiting", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		const ahead = enqueue(handle, carol, id, memory("m-a", "agent-a"));
+		const waiting = enqueue(handle, carol, id, memory("m-a2", "agent-a"));
+		db.prepare("UPDATE org_jobs SET status='running' WHERE id=?").run(ahead);
+		const principal: IsolationPrincipal = { kind: "systemJob", jobId: waiting, agentId: "agent-a" };
+		for (let timeout = 0; timeout < 6; timeout++) {
+			const execute = mutate(handle, { op: "execute", principal, jobId: waiting });
+			expect(execute.op === "execute" && execute.result.status).toBe("pending");
+			const recorded = mutate(handle, {
+				op: "record-error",
+				principal,
+				jobId: waiting,
+				error: "classification_pending_timeout",
+			});
+			expect(recorded.op === "record-error" && recorded.result).toEqual({
+				status: "pending",
+				failures: 0,
+				followUp: null,
+			});
+		}
+		db.prepare("UPDATE org_jobs SET status='complete' WHERE id=?").run(ahead);
+		expect(drive(handle, waiting, "agent-a")).toBe("complete");
+		expect(labels(db, "memories", "m-a2")).toEqual([id]);
+	});
+
 	test("background: a narrowing job finishes after its author leaves, a widening job fails and keeps the label", () => {
 		const { handle, db } = workspace();
 		const id = create(handle);

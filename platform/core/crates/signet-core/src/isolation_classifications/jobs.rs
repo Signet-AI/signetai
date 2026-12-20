@@ -309,11 +309,22 @@ impl Store<'_, '_> {
         )?)
     }
 
-    fn admit_pending(&mut self, job_id: &str, request: &Enqueued) -> Result<bool> {
-        if self.exists(
+    fn queued_behind_running(&mut self, job_id: &str, request: &Enqueued) -> Result<bool> {
+        self.exists(
             "SELECT 1 FROM org_jobs WHERE kind IN ('classify','unclassify','classify-cancelling') AND status='running' AND json_extract(params_json,'$.target.agentId')=? AND id<>? AND id<>COALESCE(?,'')",
             &[request.target.agent_id.as_str().into(), job_id.into(), request.cancellation_of.clone().into()],
-        )? {
+        )
+    }
+
+    fn waiting(&mut self, job_id: &str, job: &Row) -> Result<bool> {
+        match Enqueued::parse(text(job, "params_json")) {
+            Some(request) => self.queued_behind_running(job_id, &request),
+            None => Ok(false),
+        }
+    }
+
+    fn admit_pending(&mut self, job_id: &str, request: &Enqueued) -> Result<bool> {
+        if self.queued_behind_running(job_id, request)? {
             return Ok(false);
         }
         self.admit_job(request)?;
@@ -665,7 +676,9 @@ impl Store<'_, '_> {
                         self.fail_pending(job_id, &denial)?;
                         current = ClassificationJobStatus::Failed;
                     }
-                    None if matches!(text(&job, "kind"), Some("classify" | "unclassify")) => {
+                    None if matches!(text(&job, "kind"), Some("classify" | "unclassify"))
+                        && !self.waiting(job_id, &job)? =>
+                    {
                         failures = text(&job, "progress_json")
                             .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
                             .and_then(|p| p.get("failures").and_then(serde_json::Value::as_u64))
