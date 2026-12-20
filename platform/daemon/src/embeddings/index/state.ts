@@ -151,6 +151,7 @@ function updateProgressColumns(
 		progress_total: number;
 		projection_cursor_last_id: string | null;
 		projection_cursor_slot: EmbeddingProjectionSlot | null;
+		projection_cursor_generation: number | null;
 		no_progress_ticks: number;
 		provider_endpoint: string | null;
 	}>,
@@ -364,6 +365,7 @@ export function beginEmbeddingIndexBuild(
 				progress_total: 0,
 				projection_cursor_last_id: null,
 				projection_cursor_slot: null,
+				projection_cursor_generation: null,
 				no_progress_ticks: 0,
 				provider_endpoint: cfg.base_url,
 			});
@@ -380,6 +382,7 @@ export function beginEmbeddingIndexBuild(
 			progress_total: 0,
 			projection_cursor_last_id: null,
 			projection_cursor_slot: null,
+			projection_cursor_generation: null,
 			no_progress_ticks: 0,
 			provider_endpoint: cfg.base_url,
 		});
@@ -420,6 +423,7 @@ export function beginEmbeddingIndexBuild(
 		progress_total: total,
 		projection_cursor_last_id: null,
 		projection_cursor_slot: null,
+		projection_cursor_generation: null,
 		no_progress_ticks: 0,
 		provider_endpoint: cfg.base_url,
 	});

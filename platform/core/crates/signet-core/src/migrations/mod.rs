@@ -10,6 +10,7 @@ mod v198_telemetry_export_keysets;
 pub mod v199_integrity_checkpoints;
 mod v200_capture_job_lifecycle;
 mod v201_authority_version;
+mod v202_projection_cursor_generation;
 
 #[derive(serde::Serialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]

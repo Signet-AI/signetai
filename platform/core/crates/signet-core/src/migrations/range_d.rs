@@ -36,4 +36,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(super::v201_authority_version::ARTIFACTS),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 202,
+        name: "Projection cursor generation",
+        up: super::v202_projection_cursor_generation::up,
+        artifacts: Some(super::v202_projection_cursor_generation::ARTIFACTS),
+        foreign_keys_off: false,
+    },
 ];

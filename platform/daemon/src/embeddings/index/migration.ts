@@ -233,26 +233,29 @@ async function ownerUpdateProgress(owner: DbOwnerClient, values: Record<string, 
 	);
 }
 
-async function ownerProjectionCursor(
-	owner: DbOwnerClient,
-): Promise<{ lastId: string | null; slot: "active" | "staging" | null }> {
+interface ProjectionCursor {
+	readonly lastId: string | null;
+	readonly generation: number | null;
+}
+
+async function ownerProjectionCursor(owner: DbOwnerClient): Promise<ProjectionCursor> {
 	const columns = await ownerStateColumns(owner);
-	if (!columns.has("projection_cursor_last_id")) return { lastId: null, slot: null };
+	if (!columns.has("projection_cursor_last_id")) return { lastId: null, generation: null };
+	const generation = columns.has("projection_cursor_generation")
+		? "projection_cursor_generation"
+		: "NULL AS projection_cursor_generation";
 	const row = await ownerReadOne<{
 		readonly projection_cursor_last_id: string | null;
-		readonly projection_cursor_slot: string | null;
+		readonly projection_cursor_generation: number | null;
 	}>(
 		owner,
-		"SELECT projection_cursor_last_id, projection_cursor_slot FROM embedding_index_state WHERE id = 1",
+		`SELECT projection_cursor_last_id, ${generation} FROM embedding_index_state WHERE id = 1`,
 		[],
 		ownerMaintenanceOptions("embedding-index.cursor-read"),
 	);
 	return {
 		lastId: row?.projection_cursor_last_id ?? null,
-		slot:
-			row?.projection_cursor_slot === "active" || row?.projection_cursor_slot === "staging"
-				? row.projection_cursor_slot
-				: null,
+		generation: row?.projection_cursor_generation ?? null,
 	};
 }
 
@@ -271,25 +274,17 @@ async function updateProgressThroughAccessor(accessor: DbAccessor, values: Recor
 	});
 }
 
-async function projectionCursorThroughAccessor(
-	accessor: DbAccessor,
-): Promise<{ lastId: string | null; slot: "active" | "staging" | null }> {
+async function projectionCursorThroughAccessor(accessor: DbAccessor): Promise<ProjectionCursor> {
 	return accessor.withReadDbAsync(
 		async (db) => {
 			const columns = (db.prepare("PRAGMA table_info(embedding_index_state)").all() as Array<{ name?: string }>).map(
 				(row) => row.name,
 			);
-			if (!columns.includes("projection_cursor_last_id")) return { lastId: null, slot: null };
-			const row = db
-				.prepare("SELECT projection_cursor_last_id, projection_cursor_slot FROM embedding_index_state WHERE id = 1")
-				.get() as { projection_cursor_last_id?: string | null; projection_cursor_slot?: string | null } | undefined;
-			return {
-				lastId: row?.projection_cursor_last_id ?? null,
-				slot:
-					row?.projection_cursor_slot === "active" || row?.projection_cursor_slot === "staging"
-						? row.projection_cursor_slot
-						: null,
-			};
+			if (!columns.includes("projection_cursor_last_id")) return { lastId: null, generation: null };
+			const row = db.prepare("SELECT projection_cursor_last_id FROM embedding_index_state WHERE id = 1").get() as
+				| { projection_cursor_last_id?: string | null }
+				| undefined;
+			return { lastId: row?.projection_cursor_last_id ?? null, generation: null };
 		},
 		{ siteToken: "db:embedding.index.projection-cursor" },
 	);
@@ -326,15 +321,15 @@ async function rebuildVectorIndexThroughOwner(
 	dimensions: number,
 	batchSize = VECTOR_REBUILD_BATCH_SIZE,
 	shouldContinue?: () => boolean,
-	resumeLastId: string | null = null,
-	persistCursor?: (lastId: string) => Promise<void>,
+	resume: ProjectionCursor = { lastId: null, generation: null },
+	persistCursor?: (lastId: string, generation: number) => Promise<void>,
 ): Promise<void> {
 	const canCancel = shouldContinue !== undefined;
 	const isRunning = shouldContinue ?? (() => true);
 	const limit = Math.max(1, Math.min(50, Math.floor(batchSize)));
 	const table = vectorTableForSlot(projectionSlot);
-	let lastId: string | null = resumeLastId;
-	let initialized = resumeLastId !== null;
+	let lastId: string | null = resume.lastId;
+	let initialized = resume.lastId !== null;
 	let generation: number | undefined;
 	let retries = 0;
 
@@ -345,8 +340,20 @@ async function rebuildVectorIndexThroughOwner(
 				generation = await resetStagingVectorIndexThroughOwner(owner, "embeddings", dimensions, projectionSlot);
 				initialized = true;
 			}
-			generation ??= (await projectEmbeddingRows(owner, { store: "embeddings", projection: table, ids: [] }))
-				.generation;
+			if (generation === undefined) {
+				const current = (await projectEmbeddingRows(owner, { store: "embeddings", projection: table, ids: [] }))
+					.generation;
+				if (current !== resume.generation) {
+					logger.warn("embedding", "Projection generation moved while the rebuild was stopped; restarting it", {
+						resumedFrom: resume.generation,
+						current,
+					});
+					lastId = null;
+					initialized = false;
+					continue;
+				}
+				generation = current;
+			}
 			const rows: readonly { readonly id: string; readonly vector_hex: string }[] = await ownerReadAll<{
 				readonly id: string;
 				readonly vector_hex: string;
@@ -368,7 +375,7 @@ async function rebuildVectorIndexThroughOwner(
 				})
 			).generation;
 			lastId = rows[rows.length - 1]?.id ?? null;
-			if (lastId !== null) await persistCursor?.(lastId);
+			if (lastId !== null) await persistCursor?.(lastId, generation);
 			retries = 0;
 		} catch (error) {
 			if (!isRunning()) throw error;
@@ -389,8 +396,8 @@ async function rebuildVectorIndex(
 	batchSize = VECTOR_REBUILD_BATCH_SIZE,
 	shouldContinue?: () => boolean,
 	owner?: DbOwnerClient,
-	resumeLastId: string | null = null,
-	persistCursor?: (lastId: string) => Promise<void>,
+	resume: ProjectionCursor = { lastId: null, generation: null },
+	persistCursor?: (lastId: string, generation: number | null) => Promise<void>,
 ): Promise<void> {
 	if (owner)
 		return rebuildVectorIndexThroughOwner(
@@ -399,14 +406,14 @@ async function rebuildVectorIndex(
 			dimensions,
 			batchSize,
 			shouldContinue,
-			resumeLastId,
+			resume,
 			persistCursor,
 		);
 	const canCancel = shouldContinue !== undefined;
 	const isRunning = shouldContinue ?? (() => true);
 	const limit = Math.max(1, Math.floor(batchSize));
-	let lastId: string | null = resumeLastId;
-	let initialized = resumeLastId !== null;
+	let lastId: string | null = resume.lastId;
+	let initialized = resume.lastId !== null;
 	let retries = 0;
 
 	while (true) {
@@ -457,7 +464,7 @@ async function rebuildVectorIndex(
 				}
 			});
 			lastId = rows[rows.length - 1]?.id ?? null;
-			if (lastId !== null) await persistCursor?.(lastId);
+			if (lastId !== null) await persistCursor?.(lastId, null);
 			retries = 0;
 		} catch (error) {
 			if (error instanceof Error && error.message.startsWith("Embedding ")) throw error;
@@ -482,11 +489,12 @@ async function completeProjectionRebuild(
 ): Promise<void> {
 	const cursor = owner ? await ownerProjectionCursor(owner) : await projectionCursorThroughAccessor(accessor);
 	const persistCursor = owner
-		? async (lastId: string) =>
+		? async (lastId: string, generation: number | null) =>
 				await ownerUpdateProgress(owner, {
 					migration_phase: "projection",
 					projection_cursor_last_id: lastId,
 					projection_cursor_slot: profile.projectionSlot ?? "active",
+					projection_cursor_generation: generation,
 				})
 		: async (lastId: string) =>
 				await updateProgressThroughAccessor(accessor, {
@@ -513,7 +521,7 @@ async function completeProjectionRebuild(
 		batchSize,
 		shouldContinue,
 		owner,
-		cursor.lastId,
+		cursor,
 		persistCursor,
 	);
 	if (owner) {
@@ -539,6 +547,7 @@ async function completeProjectionRebuild(
 			migration_phase: null,
 			projection_cursor_last_id: null,
 			projection_cursor_slot: null,
+			projection_cursor_generation: null,
 			no_progress_ticks: 0,
 		});
 		return;
@@ -568,6 +577,7 @@ async function completeProjectionRebuild(
 		migration_phase: null,
 		projection_cursor_last_id: null,
 		projection_cursor_slot: null,
+		projection_cursor_generation: null,
 		no_progress_ticks: 0,
 	});
 }
@@ -1184,6 +1194,7 @@ async function beginEmbeddingIndexBuildThroughOwner(
 			progress_total: 0,
 			projection_cursor_last_id: null,
 			projection_cursor_slot: null,
+			projection_cursor_generation: null,
 			no_progress_ticks: 0,
 			provider_endpoint: cfg.base_url,
 		});
@@ -1218,6 +1229,7 @@ async function beginEmbeddingIndexBuildThroughOwner(
 		).then((rows) => rows[0]?.n ?? 0),
 		projection_cursor_last_id: null,
 		projection_cursor_slot: null,
+		projection_cursor_generation: null,
 		no_progress_ticks: 0,
 		provider_endpoint: cfg.base_url,
 	});
