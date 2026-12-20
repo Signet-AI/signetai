@@ -11847,10 +11847,17 @@
             "status": {
               "const": "unpartitioned",
               "type": "string"
+            },
+            "tables": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [
-            "status"
+            "status",
+            "tables"
           ],
           "type": "object"
         },

@@ -1,4 +1,3 @@
-import { selectShardTables, ftsShardTables, usesAdmissionShards } from "@signet/core";
 import { yieldEvery } from "../../runtime/concurrency/async-yield";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerReadAll } from "../../db/owner/sql";
@@ -116,44 +115,6 @@ export function derivedReadScopeSql(
 
 export function memoryReadScopeSql(alias: string, scope: ReadScope): ScopeSql {
 	return readScopeSql(alias, requireReadScope(scope));
-}
-
-export function entityFtsTablesFromNames(names: readonly string[], scope: ReadScope): string[] {
-	if (usesAdmissionShards(scope)) throw new Error("FTS admission requires the shard owner");
-	return selectShardTables(
-		names.filter((name) => name === "entities_fts" || name.startsWith("entities_fts__c")),
-		scope.compartments,
-	);
-}
-
-export function entityFtsTablesFromDb(db: TraversalReadDb, scope: ReadScope): string[] {
-	if (usesAdmissionShards(scope))
-		return ftsShardTables("entities_fts", scope, {
-			prepare(sql) {
-				return {
-					all(...args: unknown[]) {
-						return db
-							.prepare(sql)
-							.all(...args)
-							.flatMap((row) =>
-								typeof row === "object" && row !== null ? [Object.fromEntries(Object.entries(row))] : [],
-							);
-					},
-				};
-			},
-		});
-	if (scope.compartments !== "all" && scope.compartments.length === 0) return ["entities_fts"];
-	const rows = db
-		.prepare(
-			"SELECT name FROM sqlite_master WHERE type = 'table' AND (name = 'entities_fts' OR name GLOB 'entities_fts__c[0-9]*')",
-		)
-		.all();
-	return entityFtsTablesFromNames(
-		rows.flatMap((row) =>
-			typeof row === "object" && row !== null && "name" in row && typeof row.name === "string" ? [row.name] : [],
-		),
-		scope,
-	);
 }
 
 function ftsRows(rows: ReadonlyArray<unknown>): Array<{ readonly id: string; readonly raw: number }> {
@@ -306,7 +267,6 @@ function describeTraversalError(error: unknown): TraversalError {
 		message: error instanceof Error ? error.message : String(error),
 	};
 }
-let traversalTablesAvailableCache: boolean | null = null;
 
 export function setTraversalStatus(snapshot: TraversalStatusSnapshot): void {
 	lastTraversalStatus = snapshot;
@@ -316,7 +276,6 @@ export function getTraversalStatus(): TraversalStatusSnapshot | null {
 	return lastTraversalStatus;
 }
 export function invalidateTraversalCache(): void {
-	traversalTablesAvailableCache = null;
 	lastTraversalStatus = null;
 }
 
@@ -354,34 +313,6 @@ function focalNames(
 	};
 }
 
-function getEntityNames(
-	db: TraversalReadDb,
-	ids: ReadonlyArray<string>,
-	entity: ScopeSql,
-): ReadonlyArray<{ readonly id: string; readonly name: string }> {
-	const entityIds = sanitizeEntityIds(ids);
-	if (entityIds.length === 0) return [];
-	const placeholders = entityIds.map(() => "?").join(", ");
-	return db
-		.prepare(
-			`SELECT e.id, e.name
-			 FROM entities e
-			 WHERE e.id IN (${placeholders})${entity.sql}`,
-		)
-		.all(...entityIds, ...entity.args) as Array<{ id: string; name: string }>;
-}
-
-function getPinnedEntityIds(db: TraversalReadDb, entity: ScopeSql): string[] {
-	const rows = db
-		.prepare(
-			`SELECT e.id FROM entities e
-			 WHERE e.pinned = 1${entity.sql}
-			 ORDER BY e.pinned_at DESC, e.updated_at DESC, e.id`,
-		)
-		.all(...entity.args) as Array<{ id: string }>;
-	return sanitizeEntityIds(rows.map((row) => row.id));
-}
-
 function extractProjectTokens(projectPath: string): string[] {
 	const parts = projectPath
 		.split(/[\\/]+/)
@@ -394,30 +325,6 @@ function extractProjectTokens(projectPath: string): string[] {
 
 function sanitizeQueryTokens(tokens: ReadonlyArray<string>): string[] {
 	return [...new Set(tokens.map((token) => normalizeToken(token)).filter((token) => token.length >= 2))];
-}
-
-function hasTraversalTables(db: TraversalReadDb): boolean {
-	if (traversalTablesAvailableCache !== null) {
-		return traversalTablesAvailableCache;
-	}
-
-	const rows = db
-		.prepare(
-			`SELECT name FROM sqlite_master
-			 WHERE type = 'table'
-			   AND name IN ('entities', 'entity_aspects', 'entity_attributes', 'entity_dependencies')`,
-		)
-		.all() as Array<{ name: string }>;
-
-	const names = new Set(rows.map((row) => row.name));
-	const available =
-		names.has("entities") &&
-		names.has("entity_aspects") &&
-		names.has("entity_attributes") &&
-		names.has("entity_dependencies");
-
-	traversalTablesAvailableCache = available;
-	return available;
 }
 
 function entityLikeStatement(
@@ -452,103 +359,6 @@ function entityFtsStatement(table: string, entity: ScopeSql): string {
 			 LIMIT 20`;
 }
 
-function resolveByProject(db: TraversalReadDb, scope: ReadScope, entity: ScopeSql, projectPath: string): string[] {
-	const tokens = extractProjectTokens(projectPath);
-	if (tokens.length === 0) return [];
-	const query = entityLikeStatement(tokens, entity, scope, true);
-	const rows = db.prepare(query.sql).all(...query.params) as Array<{ id: string }>;
-	return sanitizeEntityIds(rows.map((row) => row.id));
-}
-
-function resolveByQueryTokens(
-	db: TraversalReadDb,
-	scope: ReadScope,
-	entity: ScopeSql,
-	queryTokens: ReadonlyArray<string>,
-): string[] {
-	const tokens = sanitizeQueryTokens(queryTokens);
-	if (tokens.length === 0) return [];
-	try {
-		const fts = tokens.join(" OR ");
-		const rows = entityFtsTablesFromDb(db, scope).flatMap((table) =>
-			db.prepare(entityFtsStatement(table, entity)).all(fts, ...entity.args),
-		);
-		const ids = mergeEntityFtsRows(rows, 20);
-		if (ids.length > 0) return sanitizeEntityIds(ids);
-	} catch {}
-
-	const query = entityLikeStatement(tokens, entity, scope, false);
-	const rows = db.prepare(query.sql).all(...query.params) as Array<{ id: string }>;
-	return sanitizeEntityIds(rows.map((row) => row.id));
-}
-
-export function resolveFocalEntities(
-	db: TraversalReadDb,
-	_agentId: string,
-	signals: {
-		project?: string;
-		sessionKey?: string;
-		checkpointEntityIds?: string[];
-		queryTokens?: string[];
-		includePinned?: boolean;
-		readScope: ReadScope;
-	},
-): FocalEntityResult {
-	try {
-		const scope = requireReadScope(signals.readScope);
-		const entity = entityReadScope(scope);
-		if (!hasTraversalTables(db)) {
-			return {
-				entityIds: [],
-				entityNames: [],
-				pinnedEntityIds: [],
-				source: "query",
-			};
-		}
-
-		const pinnedEntityIds = signals.includePinned === false ? [] : getPinnedEntityIds(db, entity);
-		let resolvedEntityIds: string[] = [];
-		let source: FocalEntityResult["source"] = signals.project ? "project" : "query";
-
-		if (signals.checkpointEntityIds && signals.checkpointEntityIds.length > 0) {
-			resolvedEntityIds = sanitizeEntityIds(signals.checkpointEntityIds);
-			source = "checkpoint";
-		} else if (signals.project) {
-			const projectIds = resolveByProject(db, scope, entity, signals.project);
-			if (projectIds.length > 0) {
-				resolvedEntityIds = projectIds;
-				source = "project";
-			}
-		}
-
-		if (resolvedEntityIds.length === 0 && signals.queryTokens && signals.queryTokens.length > 0) {
-			const queryIds = resolveByQueryTokens(db, scope, entity, signals.queryTokens);
-			if (queryIds.length > 0) {
-				resolvedEntityIds = queryIds;
-				source = "query";
-			}
-		}
-
-		if (resolvedEntityIds.length === 0 && signals.sessionKey) {
-			source = "session_key";
-		}
-
-		const candidates = sanitizeEntityIds([...pinnedEntityIds, ...resolvedEntityIds]).slice(0, 200);
-		return {
-			...focalNames(candidates, getEntityNames(db, candidates, entity)),
-			pinnedEntityIds,
-			source,
-		};
-	} catch (error) {
-		return {
-			entityIds: [],
-			entityNames: [],
-			pinnedEntityIds: [],
-			source: "query",
-			error: describeTraversalError(error),
-		};
-	}
-}
 export async function resolveFocalEntitiesViaOwner(
 	owner: DbOwnerClient,
 	_agentId: string,
@@ -566,26 +376,15 @@ export async function resolveFocalEntitiesViaOwner(
 	try {
 		const scope = requireReadScope(signals.readScope);
 		const entity = entityReadScope(scope);
-		const names =
-			usesAdmissionShards(scope) || (scope.compartments !== "all" && scope.compartments.length === 0)
-				? (
-						await readAll<{ readonly name: string }>(
-							"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('entities','entity_aspects','entity_attributes','entity_dependencies','entities_fts')",
-							[],
-							"session-start.graph-focal.table-check",
-							5,
-							signals.deadlineAt,
-						)
-					).map((row) => row.name)
-				: (
-						await readAll<{ readonly name: string }>(
-							"SELECT name FROM sqlite_master WHERE type='table'",
-							[],
-							"session-start.graph-focal.table-check",
-							5,
-							signals.deadlineAt,
-						)
-					).map((row) => row.name);
+		const names = (
+			await readAll<{ readonly name: string }>(
+				"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('entities','entity_aspects','entity_attributes','entity_dependencies')",
+				[],
+				"session-start.graph-focal.table-check",
+				5,
+				signals.deadlineAt,
+			)
+		).map((row) => row.name);
 		const tableNames = new Set(names);
 		if (
 			["entities", "entity_aspects", "entity_attributes", "entity_dependencies"].some((name) => !tableNames.has(name))
@@ -638,20 +437,18 @@ export async function resolveFocalEntitiesViaOwner(
 				try {
 					const fts = tokens.join(" OR ");
 					const queryRows: unknown[] = [];
-					const tables = usesAdmissionShards(scope)
-						? (
-								await ownerContentRead(
-									owner,
-									scopeReader(scope),
-									{ op: "shards", base: "entities_fts" },
-									{
-										operation: "session-start.graph-focal.fts-admission",
-										lane: "read",
-										deadlineMs: Math.max(1, (signals.deadlineAt ?? Date.now() + 5000) - Date.now()),
-									},
-								)
-							).result
-						: entityFtsTablesFromNames([...tableNames], scope);
+					const tables = (
+						await ownerContentRead(
+							owner,
+							scopeReader(scope),
+							{ op: "shards", base: "entities_fts" },
+							{
+								operation: "session-start.graph-focal.fts-admission",
+								lane: "read",
+								deadlineMs: Math.max(1, (signals.deadlineAt ?? Date.now() + 5000) - Date.now()),
+							},
+						)
+					).result;
 					for (const table of tables) {
 						queryRows.push(
 							...(await readAll<object>(

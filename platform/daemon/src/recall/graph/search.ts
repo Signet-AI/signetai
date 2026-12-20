@@ -4,9 +4,7 @@ import { type ReadScope, readScopeSql, scopeReader } from "../scope/read-scope";
 import { ownerContentRead } from "../scope/content-read";
 import {
 	type ScopeSql,
-	type TraversalReadDb,
 	derivedReadScopeSql,
-	entityFtsTablesFromDb,
 	mergeEntityFtsRows,
 	rankedEntityCandidatesSql,
 	requireReadScope,
@@ -79,52 +77,6 @@ function entityFts(table: string, entity: ScopeSql): string {
 			 LIMIT 20`;
 }
 
-export function getGraphBoostIds(
-	query: string,
-	db: TraversalReadDb,
-	timeoutMs: number,
-	_agentId: string | undefined,
-	readScope: ReadScope,
-): GraphBoostResult {
-	const empty: GraphBoostResult = {
-		graphLinkedIds: new Set(),
-		entityHits: 0,
-		timedOut: false,
-	};
-
-	try {
-		const deadline = Date.now() + timeoutMs;
-		const tokens = tokenizeGraphQuery(query);
-		if (tokens.length === 0) return empty;
-		const { scope, entity, memory } = graphScopes(readScope);
-		let entityIds: string[] = [];
-		try {
-			const fts = tokens.join(" OR ");
-			const tables = entityFtsTablesFromDb(db, scope);
-			if (tables.length === 0) throw new Error("Entity FTS unavailable");
-			entityIds = mergeEntityFtsRows(
-				tables.flatMap((table) => db.prepare(entityFts(table, entity)).all(fts, ...entity.args)),
-				20,
-			);
-		} catch {
-			const like = entityLike(tokens, entity, scope);
-			entityIds = (db.prepare(like.sql).all(...like.args) as Array<{ id: string }>).map((row) => row.id);
-		}
-
-		if (entityIds.length === 0) return empty;
-		if (Date.now() > deadline) return { ...empty, timedOut: true };
-
-		const expansion = expansionStatement(entityIds, entity, memory);
-		const memoryRows = db.prepare(expansion.sql).all(...expansion.args) as Array<{ memory_id: string }>;
-		return {
-			graphLinkedIds: new Set(memoryRows.map((r) => r.memory_id)),
-			entityHits: entityIds.length,
-			timedOut: Date.now() > deadline,
-		};
-	} catch {
-		return empty;
-	}
-}
 export async function getGraphBoostIdsViaOwner(
 	query: string,
 	owner: DbOwnerClient,

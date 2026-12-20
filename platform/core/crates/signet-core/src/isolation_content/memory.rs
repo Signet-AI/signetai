@@ -314,7 +314,13 @@ fn source_vector_scan(
 ) -> Result<SourceVectorCandidatesResponse> {
     let limit = i64::from(request.limit);
     let Some(admitted) = vector_partitions(tx, request.projection, scope, limit)? else {
-        return Ok(SourceVectorCandidatesResponse::Unpartitioned);
+        return Ok(SourceVectorCandidatesResponse::Unpartitioned {
+            tables: physical_shard_tables(
+                tx,
+                crate::offline_vector::projection_name(request.projection),
+                compartments(scope),
+            )?,
+        });
     };
     let mut rows = Vec::new();
     let mut indexed_queries = 0u64;

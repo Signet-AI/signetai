@@ -1203,5 +1203,10 @@
 		"path": "platform/core/src/search-oversampling.test.ts",
 		"reason": "KNN oversampling is internal to the native search.vector operation; only its exact results are observable.",
 		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/recall/graph/traversal-compare.test.ts",
+		"reason": "It compared the synchronous focal resolver, now deleted, against an old in-file traversal on the developer's live workspace; graph recall runs through resolveFocalEntitiesViaOwner and traverseKnowledgeGraphViaOwner, covered by traversal.test.ts.",
+		"retiredIn": "2026-12-19"
 	}
 ]

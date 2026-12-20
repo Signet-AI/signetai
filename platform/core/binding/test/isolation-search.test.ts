@@ -365,6 +365,48 @@ describe("search.vector", () => {
 		expect(nearest(handle, own(local), [0, 1, 0])).toEqual({ results: [], completeness: "unavailable" });
 	});
 
+	test("unpartitioned FTS and vector reads list only the reader's physical shards", () => {
+		const { handle, db } = workspace({ claimed: false, vectors: "physical" });
+		const tables = (reader: ReaderInput) => {
+			const answer = isolationCall(handle, "content.read", {
+				reader,
+				read: {
+					op: "source_vector_candidates",
+					projection: "vec_embeddings",
+					vector: [1, 0, 0],
+					excludedSourceIds: [],
+					limit: 5,
+					bodyByteLimit: 1024,
+					workUnitLimit: 100,
+				},
+			});
+			if (answer.op !== "source_vector_candidates") throw new Error(`unexpected ${answer.op}`);
+			return answer.result;
+		};
+		const l1 = compartment(db, "cls_l1");
+		const l2 = compartment(db, "cls_l2");
+		if (l1 === null || l2 === null) throw new Error("fixture compartments missing");
+		run(db, `CREATE TABLE vec_embeddings__c0${l1}(id TEXT)`);
+		run(db, `CREATE TABLE vec_embeddings__c${l1}_data(id TEXT)`);
+		run(db, `CREATE TABLE memories_fts__c0${l2}(id TEXT)`);
+		const fts = (reader: ReaderInput) => {
+			const answer = isolationCall(handle, "content.read", { reader, read: { op: "shards", base: "memories_fts" } });
+			if (answer.op !== "shards") throw new Error(`unexpected ${answer.op}`);
+			return answer.result;
+		};
+		expect(fts(own(local))).toEqual(["memories_fts", `memories_fts__c${l1}`, `memories_fts__c${l2}`]);
+		const restricted = own(local, "agent-a", { restrictions: { compartments: [l1] } });
+		expect(fts(restricted)).toEqual(["memories_fts", `memories_fts__c${l1}`]);
+		expect(tables(own(local))).toEqual({
+			status: "unpartitioned",
+			tables: ["vec_embeddings", `vec_embeddings__c${l1}`, `vec_embeddings__c${l2}`],
+		});
+		expect(tables(restricted)).toEqual({
+			status: "unpartitioned",
+			tables: ["vec_embeddings", `vec_embeddings__c${l1}`],
+		});
+	});
+
 	test("writes and search resolve the active slot from the same profile and fail together on corruption", () => {
 		const { handle, db } = workspace({ claimed: false, vectors: "physical" });
 		run(

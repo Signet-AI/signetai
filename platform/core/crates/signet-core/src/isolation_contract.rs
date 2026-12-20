@@ -1031,7 +1031,9 @@ pub enum SourceVectorCandidatesResponse {
         work_units: u64,
         budget_limited: bool,
     },
-    Unpartitioned,
+    Unpartitioned {
+        tables: Vec<String>,
+    },
     Unavailable,
 }
 

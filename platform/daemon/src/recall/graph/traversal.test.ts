@@ -8,7 +8,6 @@ import type { DbOwnerRequest } from "../../db/owner/protocol";
 import type { ReadScope } from "../scope/read-scope";
 import {
 	invalidateTraversalCache,
-	resolveFocalEntities,
 	resolveFocalEntitiesViaOwner,
 	traverseKnowledgeGraph,
 	traverseKnowledgeGraphViaOwner,
@@ -444,9 +443,7 @@ describe("graph traversal read scope", () => {
 		const owner = createTestOwner(db, []);
 		const focal = async (scope: ReadScope, signals: { project?: string; queryTokens?: string[] }) => {
 			const input = { ...signals, includePinned: false, readScope: scope };
-			const sync = resolveFocalEntities(db, "alice", input);
-			expect(await resolveFocalEntitiesViaOwner(owner, "alice", input)).toEqual(sync);
-			return sync.entityIds;
+			return (await resolveFocalEntitiesViaOwner(owner, "alice", input)).entityIds;
 		};
 		const ids = (from: number, to: number) =>
 			Array.from({ length: to - from }, (_, index) => `e-orbit-${String(from + index).padStart(2, "0")}`);
@@ -470,11 +467,16 @@ describe("graph traversal read scope", () => {
 		mention("m-lane-f", "e-lane-f");
 		const local: ReadScope = { reach: { kind: "own", agentId: "alice" }, compartments: "all", projects: null };
 		const input = { project: "/work/lane", includePinned: false, readScope: local };
-		const sync = resolveFocalEntities(db, "alice", input);
-		expect(sync.entityIds).toEqual(["e-lane-f", "e-lane-a", "e-lane-b", "e-lane-c", "e-lane-d"]);
-		expect(await resolveFocalEntitiesViaOwner(createTestOwner(db, []), "alice", input)).toEqual(sync);
+		const owner = createTestOwner(db, []);
+		expect((await resolveFocalEntitiesViaOwner(owner, "alice", input)).entityIds).toEqual([
+			"e-lane-f",
+			"e-lane-a",
+			"e-lane-b",
+			"e-lane-c",
+			"e-lane-d",
+		]);
 		const all: ReadScope = { reach: { kind: "all" }, compartments: "all", projects: null };
-		expect(resolveFocalEntities(db, "alice", { ...input, readScope: all }).entityIds).toEqual([
+		expect((await resolveFocalEntitiesViaOwner(owner, "alice", { ...input, readScope: all })).entityIds).toEqual([
 			"e-lane-a",
 			"e-lane-b",
 			"e-lane-c",
@@ -485,8 +487,6 @@ describe("graph traversal read scope", () => {
 
 	test("fails closed when a caller omits the read scope", async () => {
 		seedVisible();
-		const focal = Reflect.apply(resolveFocalEntities, undefined, [db, "alice", { checkpointEntityIds: ["e-alpha"] }]);
-		expect(focal.entityIds).toEqual([]);
 		const owned = await Reflect.apply(resolveFocalEntitiesViaOwner, undefined, [
 			createTestOwner(db, []),
 			"alice",
@@ -535,11 +535,6 @@ describe("graph traversal read scope", () => {
 			pinnedEntityIds: [],
 			source: "checkpoint",
 		});
-		const syncHidden = resolveFocalEntities(db, "alice", {
-			checkpointEntityIds: ["e-hidden", "e-alpha"],
-			readScope: org,
-		});
-		expect(syncHidden).toEqual(hidden);
 		const readable = { ...org, compartments: [1] };
 		const query = await resolveFocalEntitiesViaOwner(owner, "alice", {
 			queryTokens: ["shardproj"],
@@ -547,13 +542,6 @@ describe("graph traversal read scope", () => {
 			readScope: readable,
 		});
 		expect(query.entityIds).toEqual(["e-shard"]);
-		expect(
-			resolveFocalEntities(db, "alice", {
-				queryTokens: ["shardproj"],
-				includePinned: false,
-				readScope: readable,
-			}).entityIds,
-		).toEqual(["e-shard"]);
 		const pinned = await resolveFocalEntitiesViaOwner(owner, "bob", { readScope: readable });
 		expect(pinned.pinnedEntityIds).toEqual(["e-hidden"]);
 	});
