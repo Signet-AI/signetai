@@ -484,6 +484,21 @@ describe("permissions are narrowed by every stored row that limits them", () => 
 			"unauthorized",
 		);
 	});
+	for (const [claimed, stored, outcome] of [
+		[true, '["recall"]', "permission"],
+		[false, '["recall"]', "permission"],
+		[true, '["recall","root"]', "permission"],
+		[true, '["remember"]', "ok"],
+		[true, "[]", "ok"],
+		[true, '["root"]', "ok"],
+		[true, '{"remember":true}', "ok"],
+		[true, "not json", "ok"],
+	] as const)
+		test(`a legacy key with stored permissions ${stored} is bounded as the key verifier bounds it (claimed: ${claimed})`, () => {
+			const { handle, exec } = workspace(claimed);
+			exec("UPDATE api_keys SET permissions_json=? WHERE id='k-admin'", stored);
+			expect(code(() => importDoc(handle, legacy("k-admin", { boundAgentId: "agent-a" }), "agent-a"))).toBe(outcome);
+		});
 });
 
 describe("stored session ceilings parse strictly", () => {

@@ -246,7 +246,7 @@ fn api_key(tx: &mut Tx<'_>, id: &str, now: Option<&str>) -> Result<Rows> {
     let key = rows(
         tx,
         &format!(
-            "SELECT revoked_at,expires_at,role,agent_id,allowed_projects_json,{legacy},{user} FROM api_keys WHERE id=?"
+            "SELECT revoked_at,expires_at,role,agent_id,allowed_projects_json,permissions_json,{legacy},{user} FROM api_keys WHERE id=?"
         ),
         &[id.into()],
     )?;
@@ -279,7 +279,7 @@ fn legacy_authority(
 ) -> Result<Authority> {
     let id = identifier(&credential.id)?;
     let organization_agent_id = organization_agent_in_tx(tx)?;
-    let (role, allowed_projects) = match credential.kind {
+    let (role, allowed_projects, stored_permissions) = match credential.kind {
         IsolationCredentialKind::ApiKey => {
             let key = api_key(tx, id, now)?;
             if key.first("user_id").is_some_and(|v| *v != Value::Null) {
@@ -309,10 +309,11 @@ fn legacy_authority(
                     project_list(text(&key, "allowed_projects_json"))?,
                     allowed_projects,
                 )?,
+                legacy_key_permissions(text(&key, "permissions_json")),
             )
         }
         IsolationCredentialKind::Token if organization_agent_id.is_none() => {
-            (role, allowed_projects.map(<[String]>::to_vec))
+            (role, allowed_projects.map(<[String]>::to_vec), None)
         }
         IsolationCredentialKind::Token | IsolationCredentialKind::Session => {
             return Err(unauthorized());
@@ -327,7 +328,9 @@ fn legacy_authority(
         permissions: permissions
             .iter()
             .copied()
-            .filter(|p| granted.contains(p))
+            .filter(|p| {
+                granted.contains(p) && stored_permissions.as_ref().is_none_or(|s| s.contains(p))
+            })
             .collect(),
         compliance: false,
         group_ids: Vec::new(),
@@ -455,6 +458,16 @@ fn key_permissions(key: &Rows) -> Result<Option<Vec<IsolationPermission>>> {
         (!permissions.is_empty() || text(key, "kind").as_deref() != Some("legacy"))
             .then_some(permissions),
     )
+}
+
+fn legacy_key_permissions(stored: Option<String>) -> Option<Vec<IsolationPermission>> {
+    let permissions: Vec<IsolationPermission> = stored
+        .and_then(|stored| serde_json::from_str::<Vec<serde_json::Value>>(&stored).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|permission| serde_json::from_value(permission).ok())
+        .collect();
+    (!permissions.is_empty()).then_some(permissions)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
