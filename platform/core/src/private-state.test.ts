@@ -46,6 +46,34 @@ test.skipIf(linkedBase === null)("private state may live below a root-owned syst
 	expect(await readPrivate(path)).toBe("fixture");
 });
 
+test("a reader racing an atomic replacement returns a complete value", async () => {
+	const root = await mkdtemp(join(tmpdir(), "signet-private-"));
+	created.push(root);
+	const path = join(root, "state.json");
+	await atomicPrivateWrite(path, "generation-0", false);
+	let writing = true;
+	const writer = (async () => {
+		for (let generation = 1; generation <= 400; generation++)
+			await atomicPrivateWrite(path, `generation-${generation}`, false);
+		writing = false;
+	})();
+	const failures: unknown[] = [];
+	const reads: Array<string | null> = [];
+	const reader = async () => {
+		while (writing) {
+			try {
+				reads.push(await readPrivate(path));
+			} catch (error) {
+				failures.push(error);
+			}
+		}
+	};
+	await Promise.all([writer, reader(), reader(), reader()]);
+	expect(failures).toEqual([]);
+	expect(reads.length).toBeGreaterThan(0);
+	for (const value of reads) expect(value).toMatch(/^generation-\d+$/);
+});
+
 test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 	"a user-owned link in the path is still refused",
 	async () => {
