@@ -35,9 +35,9 @@ npx -y @signetai/connector-opencode install
 ```
 
 With `--url` or `--api-key-stdin`, the installer hands off to
-`signet connect opencode`. The installer does not include the Signet CLI, and
-the MCP entry it writes runs `signet` unless `SIGNET_CLI_PATH` or
-`SIGNET_HOOK_COMMAND` names another launcher, so install the CLI first.
+`signet connect opencode`. The installer does not include the Signet CLI. When
+it finds no existing or installed launcher, the MCP entry it writes runs
+`signet` from `PATH`, so install the CLI first or set `SIGNET_CLI_PATH`.
 
 ## Uninstallation
 
