@@ -61,6 +61,7 @@ import {
 	runWriteTxAsync,
 	VEC_EMBEDDING_POST_READY_BUDGET_MS,
 	vecEmbeddingsSchemaNeedsRepair,
+	withScopedReadSession,
 } from "./accessor";
 import {
 	establishEventLoopHeartbeatBaseline,
@@ -104,6 +105,39 @@ describe("DbAccessor", () => {
 		});
 		expect(() => statement.get()).toThrow();
 		expect(await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT 2 AS value").get())).toEqual({ value: 2 });
+	});
+	test("a scoped read session pins one snapshot until a write or its end and then releases its connection", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const accessor = getDbAccessor();
+		await accessor.withWriteTxAsync((db) => db.exec("CREATE TABLE session_probe (value INTEGER)"));
+		const count = (db: import("./accessor").ReadDb): unknown => {
+			const row = db.prepare("SELECT count(*) AS n FROM session_probe").get();
+			return typeof row === "object" && row !== null && "n" in row ? row.n : null;
+		};
+		const seen = await withScopedReadSession(async () => {
+			const first = await accessor.withReadDbAsync(count);
+			const outside = new Database(path);
+			outside.exec("INSERT INTO session_probe VALUES (1)");
+			outside.close();
+			const second = await accessor.withReadDbAsync(count);
+			await accessor.withWriteTxAsync((db) => db.exec("INSERT INTO session_probe VALUES (2)"));
+			const third = await accessor.withReadDbAsync(count);
+			await expect(withScopedReadSession(async () => undefined)).rejects.toThrow("already open");
+			return [first, second, third];
+		});
+		expect(seen).toEqual([0, 0, 2]);
+		expect(await accessor.withReadDbAsync(count)).toBe(2);
+		await expect(
+			withScopedReadSession(async () => {
+				await accessor.withReadDbAsync(count);
+				throw new Error("job failed");
+			}),
+		).rejects.toThrow("job failed");
+		await accessor.withWriteTxAsync((db) => db.exec("INSERT INTO session_probe VALUES (3)"));
+		expect(await accessor.withReadDbAsync(count)).toBe(3);
+		expect(await withScopedReadSession(async () => await accessor.withReadDbAsync(count))).toBe(3);
 	});
 	test("rolled-back writes release statements and leave the writer reusable", () => {
 		const path = tmpDbPath();
@@ -760,7 +794,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:755" },
+				{ siteToken: "db/owner/accessor.test.ts:789" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -793,7 +827,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:790");
+			}, "db/owner/accessor.test.ts:824");
 		} finally {
 			Date.now = realNow;
 		}
@@ -827,7 +861,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:822" },
+				{ siteToken: "db/owner/accessor.test.ts:856" },
 			);
 		} finally {
 			Date.now = realNow;

@@ -52,7 +52,7 @@ export const nativeScopePredicates: ScopePredicateSource = (db, reader, slots) =
 
 interface ReaderSlots {
 	readonly reader: Readonly<Record<string, unknown>>;
-	readonly slots: { readonly token: number; readonly shape: ScopeSlotShape }[];
+	readonly slots: { readonly token: string; readonly shape: ScopeSlotShape }[];
 }
 
 export function scopeSlotSql(slot: ScopeSlot): string {
@@ -105,32 +105,60 @@ function decodeSlot(token: string): DecodedSlot {
 	return decoded;
 }
 
+interface ScopeMemo {
+	readonly db: { readonly inTransaction: boolean };
+	readonly predicates: Map<string, ScopePredicate>;
+}
+
+const scopeMemos = new WeakMap<object, ScopeMemo>();
+
+export function memoizeScopeSlots(db: { readonly inTransaction: boolean }): () => void {
+	if (!db.inTransaction) throw new Error("scope slot memo requires an open read transaction");
+	if (scopeMemos.has(db)) throw new Error("scope slots are already memoized on this connection");
+	scopeMemos.set(db, { db, predicates: new Map() });
+	return () => {
+		scopeMemos.delete(db);
+	};
+}
+
 function resolveTokens(
 	db: object,
 	encoded: readonly string[],
 	resolve: ScopePredicateSource,
 ): readonly ScopePredicate[] {
+	const memo = scopeMemos.get(db);
+	if (memo !== undefined && !memo.db.inTransaction) throw new Error("scope slot memo outlived its read transaction");
+	const resolved = new Map<string, ScopePredicate>();
 	const readers = new Map<string, ReaderSlots>();
-	encoded.forEach((token, index) => {
+	for (const token of new Set(encoded)) {
+		const known = memo?.predicates.get(token);
+		if (known !== undefined) {
+			resolved.set(token, known);
+			continue;
+		}
 		const { key, reader, shape } = decodeSlot(token);
 		const group = readers.get(key) ?? { reader, slots: [] };
-		group.slots.push({ token: index, shape });
+		group.slots.push({ token, shape });
 		readers.set(key, group);
-	});
-	const predicates: ScopePredicate[] = [];
+	}
 	for (const { reader, slots } of readers.values()) {
-		const resolved = resolve(
+		const predicates = resolve(
 			db,
 			reader,
 			slots.map((slot) => slot.shape),
 		);
 		slots.forEach((slot, position) => {
-			const predicate = resolved[position];
+			const predicate = predicates[position];
 			if (predicate === undefined) throw new Error("scope slot was not resolved");
-			predicates[slot.token] = predicate;
+			resolved.set(slot.token, predicate);
+			memo?.predicates.set(slot.token, predicate);
 		});
 	}
-	return predicates;
+	return encoded.map((token) => {
+		const predicate = resolved.get(token);
+		if (predicate === undefined) throw new Error("scope slot was not resolved");
+		return predicate;
+	});
 }
 
 export function expandScopeSlots<Param>(
