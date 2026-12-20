@@ -56,6 +56,8 @@ export function missingCompartmentVectorPredicate(
 
 type FtsStatement = ReturnType<MigrationDb["prepare"]>;
 const FTS_STATEMENT_CACHE = 128;
+const VECTOR_WRITER_STAMP =
+	"SELECT (SELECT data_version FROM pragma_data_version) AS data_version,(SELECT schema_version FROM pragma_schema_version) AS schema_version";
 export interface FtsWriteStatementOwner {
 	readonly compile: (sql: string) => FtsStatement;
 	readonly lend: (statement: { readonly isFinalized?: boolean; finalize?(): void }) => void;
@@ -144,12 +146,19 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 	const own = owner?.compile ?? ((sql: string) => db.prepare(sql));
 	const lend = owner?.lend ?? (() => undefined);
 	let inside = false;
+	let vectorWriterStamp: string | undefined;
+	const bindVectorWriters = (): void => {
+		const stamp = JSON.stringify(compile(VECTOR_WRITER_STAMP).get());
+		if (stamp === vectorWriterStamp) return;
+		bindVectorAdmissionWriters(db);
+		vectorWriterStamp = stamp;
+	};
 	const synchronized = <R>(run: () => R): R => {
 		if (inside) return run();
 		inside = true;
 		db.exec("SAVEPOINT fts_admission_write");
 		try {
-			bindVectorAdmissionWriters(db);
+			bindVectorWriters();
 			const result = run();
 			synchronizeFtsAdmissionWritesInTx(db);
 			db.exec("RELEASE fts_admission_write");
