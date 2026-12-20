@@ -19,7 +19,7 @@ On the server, the CLI reaches its own daemon through a private local socket (Un
 | `--socket <path>` | You want a specific socket. |
 | `--no-socket` | You want TCP instead of the socket. |
 
-The socket only accepts requests from the operating-system user that runs the daemon, and it refuses proxied requests. Requests through it act as the server operator with administrator permissions. They still cannot read classified material outside the operator's [audience](/classifications/). Commands that act on an agent still need `--agent <id>`.
+The socket only accepts requests from the operating-system user that runs the daemon, and it refuses proxied requests. Requests through it without a credential act as the server operator with administrator permissions. A request that carries a session or API key acts as that user, with only that user's permissions, and an invalid, expired, or revoked credential is refused with `401`; it never falls back to the operator. They still cannot read classified material outside the operator's [audience](/classifications/). Commands that act on an agent still need `--agent <id>`.
 
 ### Allow a feature remotely
 

@@ -23,7 +23,10 @@ the addresses the daemon actually bound in `binding`; see
 [Health and status](/api/health-status/#get-health).
 
 On Unix, the daemon also serves the same routes on a private socket owned by
-the daemon's OS user. Some organization host tasks work only through it. See
+the daemon's OS user. Some organization host tasks work only through it. A
+socket request without a credential acts as the host operator; one that
+carries a credential acts as that user, and an invalid, expired, or revoked
+credential returns `401`. See
 [Organization API](/api/organization/#remote-features).
 
 ## Conventions

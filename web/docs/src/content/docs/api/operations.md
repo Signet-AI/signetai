@@ -951,9 +951,11 @@ live workspace. When the owner is unavailable they return a structured error.
 host's private socket, or a direct loopback connection whose `Host` is
 `localhost`, `127.0.0.1`, or `[::1]` and that carries no forwarding headers.
 They cannot be enabled as organization remote features. In a claimed
-organization, the signed-in user must also be the organization owner
-(administrator role alone is not enough), and `storage.snapshot` instead
-requires the host's private socket as the daemon's OS user. Run snapshots with
+organization they work only over the host's private socket (TCP, even direct
+loopback, returns `403 host_operation_local_only`). There, the request must
+carry the organization owner's session as a bearer credential (administrator
+role alone is not enough), and `storage.snapshot` instead requires a request
+without a credential, which acts as the daemon's OS user. Run snapshots with
 the CLI on the instance host; a dashboard session cannot request one. The
 daemon derives the maintenance principal from authentication and transport;
 identities in the payload grant nothing.
