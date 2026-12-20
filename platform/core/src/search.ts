@@ -1,39 +1,5 @@
-import { createRequire } from "node:module";
 import { pure } from "@signet/core-binding";
 import type { ReadScope } from "./read-scope";
-let native: typeof import("@signet/native") | null = null;
-try {
-	const esmRequire = createRequire(import.meta.url);
-	native = esmRequire("@signet/native");
-} catch {}
-
-function tsCosineSimilarity(a: Float32Array, b: Float32Array): number {
-	if (a.length === 0 || a.length !== b.length) return 0;
-	let dot = 0;
-	let normA = 0;
-	let normB = 0;
-
-	for (let i = 0; i < a.length; i++) {
-		const left = a[i] ?? Number.NaN;
-		const right = b[i] ?? Number.NaN;
-		if (!Number.isFinite(left) || !Number.isFinite(right)) return 0;
-		dot += left * right;
-		normA += left * left;
-		normB += right * right;
-	}
-
-	const denom = Math.sqrt(normA) * Math.sqrt(normB);
-	return Number.isFinite(denom) && denom > 0 ? dot / denom : 0;
-}
-
-export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
-	if (a.length === 0 || a.length !== b.length || !a.every(Number.isFinite) || !b.every(Number.isFinite)) return 0;
-	if (native !== null) {
-		const score = native.cosineSimilarity(a, b);
-		return Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : 0;
-	}
-	return tsCosineSimilarity(a, b);
-}
 interface VectorSearchTables {
 	readonly projection: "vec_embeddings" | "vec_embeddings_staging";
 	readonly embeddings: "embeddings" | "embeddings_staging";
@@ -41,26 +7,21 @@ interface VectorSearchTables {
 
 export function activeVectorProjectionTable(db: {
 	prepare(sql: string): { get(...args: unknown[]): unknown };
-}): "vec_embeddings" | "vec_embeddings_staging" {
-	return activeVectorSearchTables(db).projection;
-}
-export function activeVectorSearchTables(db: {
-	prepare(sql: string): { get(...args: unknown[]): unknown };
-}): VectorSearchTables {
+}): VectorSearchTables["projection"] {
 	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embedding_index_state'").get())
-		return pure("index_profile.active", { row: null });
+		return pure<VectorSearchTables>("index_profile.active", { row: null }).projection;
 	const row = db
 		.prepare("SELECT active_profile_json,state,staging_profile_json FROM embedding_index_state WHERE id=1")
 		.get();
-	if (row == null) return pure("index_profile.active", { row: null });
+	if (row == null) return pure<VectorSearchTables>("index_profile.active", { row: null }).projection;
 	if (typeof row !== "object") throw new Error("invalid_embedding_index_state");
-	return pure("index_profile.active", {
+	return pure<VectorSearchTables>("index_profile.active", {
 		row: {
 			activeProfileJson: Reflect.get(row, "active_profile_json"),
 			state: Reflect.get(row, "state"),
 			stagingProfileJson: Reflect.get(row, "staging_profile_json"),
 		},
-	});
+	}).projection;
 }
 const PROMPT_ENTITY_MAX_TEXT_BYTES = 256;
 

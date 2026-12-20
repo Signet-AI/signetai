@@ -1,6 +1,5 @@
 import { openConnection, runMigrations, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cosineSimilarity } from "@signet/core";
 import { vectorToBlob } from "../../db/owner/helpers";
 
 function insertMemory(db: Database, id: string, content: string): void {
@@ -17,6 +16,20 @@ function insertEmbedding(db: Database, id: string, sourceId: string, vector: rea
 		`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at)
 		 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?)`,
 	).run(id, `hash-${id}`, vectorToBlob(vector), vector.length, sourceId, `chunk for ${sourceId}`, now);
+}
+
+function cosineSimilarity(a: Float32Array, b: Float32Array): number {
+	let dot = 0;
+	let left = 0;
+	let right = 0;
+	for (let index = 0; index < a.length; index++) {
+		const x = a[index] ?? 0;
+		const y = b[index] ?? 0;
+		dot += x * y;
+		left += x * x;
+		right += y * y;
+	}
+	return dot / (Math.sqrt(left) * Math.sqrt(right));
 }
 
 let db: Database;

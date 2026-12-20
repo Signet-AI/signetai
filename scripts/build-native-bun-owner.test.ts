@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { nativeWorkerBootstrap } from "./lib/native-worker-bootstrap";
 
-test.each(["kernel", "inline"])("bundled owner %s loads its native scan without the parent asset registry", (mode) => {
+test.each(["kernel", "inline"])("bundled owner %s loads its native addon without the parent asset registry", (mode) => {
 	const root = resolve(import.meta.dir, "..");
 	const directory = mkdtempSync(join(tmpdir(), "signet-owner-native-"));
 	try {
@@ -20,8 +20,7 @@ test.each(["kernel", "inline"])("bundled owner %s loads its native scan without 
 const path=materializeEmbeddedNativeAddon("signet-native");
 if(!path)throw Error("owner_native_asset_missing");
 const addon=require(path);
-const rows=Buffer.alloc(8);rows.writeBigInt64LE(1n);
-const result=addon.scanAdmittedVectors(new Float32Array([1,0,0]),[{vectors:Buffer.from(new Float32Array([1,0,0]).buffer),rowids:rows,validity:Buffer.from([1]),eligibility:Buffer.from([1])}],1);
+const result={blob:[...addon.vectorToBlob([1,0,0])]};
 ${
 	mode === "inline"
 		? `
@@ -96,10 +95,7 @@ console.log(JSON.stringify(result));process.exit(0);`,
 		expect(result.stderr).toBe("");
 		expect(result.status).toBe(0);
 		expect(JSON.parse(result.stdout)).toEqual({
-			rows: [{ rowid: "1", distance: 0 }],
-			scannedRows: 1,
-			eligibleRows: 1,
-			heapPeak: 1,
+			blob: [0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0],
 			...(mode === "inline" ? { inline: { completeness: "complete", ids: ["inline-memory"] } } : {}),
 		});
 	} finally {

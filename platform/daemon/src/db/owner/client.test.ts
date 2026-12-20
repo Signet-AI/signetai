@@ -113,7 +113,7 @@ describe("DB owner client", () => {
 		} catch (error) {
 			throw new Error("This vector admission test requires bun run build:native", { cause: error });
 		}
-		if (typeof native.scanAdmittedVectors !== "function")
+		if (typeof native.vectorToBlob !== "function")
 			throw new Error("This vector admission test requires a current bun run build:native");
 		const fixture = await makeMigratedDb();
 		const extension = findSqliteVecExtension();

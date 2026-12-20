@@ -1218,5 +1218,20 @@
 		"path": "platform/core/binding/test/keyword-oracle.ts",
 		"reason": "The TS keyword oracle read admission tables through the deleted TS selector; fts-admission and vector-shard-authority tests assert the native search.keyword operation instead.",
 		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/native/src/admitted_vector.rs",
+		"reason": "The admitted vector scan runs in signet-core isolation_search (scan_admitted); the @signet/native copy had no production caller.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/native/src/admitted-vector.test.ts",
+		"reason": "It tested the deleted @signet/native admitted scan; the production kernel is covered by isolation-search.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/native/src/search.rs",
+		"reason": "Hybrid score merging runs in signet-core isolation_search (merge_hybrid_scores, search.hybrid); the @signet/native copy had no production caller.",
+		"retiredIn": "2026-12-19"
 	}
 ]

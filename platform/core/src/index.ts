@@ -318,7 +318,7 @@ export {
 	preflightWorkspace,
 	resolveWorkspacePath,
 } from "./workspace";
-export { promptEntityPageSql, cosineSimilarity, activeVectorProjectionTable, activeVectorSearchTables } from "./search";
+export { promptEntityPageSql, activeVectorProjectionTable } from "./search";
 export {
 	parseRememberResponse,
 	type RememberResult,
