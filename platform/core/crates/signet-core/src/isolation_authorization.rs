@@ -284,8 +284,10 @@ fn legacy_authority(
                 }
             }
         }
-        IsolationCredentialKind::Token => {}
-        IsolationCredentialKind::Session => return Err(unauthorized()),
+        IsolationCredentialKind::Token if organization_agent_id.is_none() => {}
+        IsolationCredentialKind::Token | IsolationCredentialKind::Session => {
+            return Err(unauthorized());
+        }
     }
     let granted = role_permissions(role, false);
     Ok(Authority {
