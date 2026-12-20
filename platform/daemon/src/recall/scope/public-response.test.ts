@@ -7,7 +7,7 @@ import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor } from "../../db/owner/accessor";
 import { readOrganization } from "../../auth/organization-store";
 import { localPrincipal } from "../../auth/principal";
-import { registerPublicReadResponse } from "./public-response";
+import { publicResponseValue, registerPublicReadResponse } from "./public-response";
 
 const root = mkdtempSync(join(tmpdir(), "public-response-"));
 beforeAll(async () => {
@@ -95,4 +95,24 @@ test("organization projection keeps the route's field order", async () => {
 	registerPublicReadResponse(app, "/ordered");
 	app.get("/ordered", (c) => c.json({ zeta: 1, rowid: 2, alpha: { second: 1, first: 2 } }));
 	expect(await (await app.request("/ordered")).text()).toBe('{"zeta":1,"alpha":{"second":1,"first":2}}');
+});
+
+test("public response values map non-JSON leaves to null in every mode", async () => {
+	const value = { kept: "yes", missing: undefined, big: 10n, list: [undefined, () => 1] };
+	const expected = { kept: "yes", missing: null, big: null, list: [null, null] };
+	const app = new Hono();
+	app.use("/org", async (c, next) => {
+		c.set("organization", await readOrganization());
+		c.set("readResponseReader", {
+			principal: { kind: "local" },
+			requestedReach: { kind: "all" },
+			projects: null,
+			now: new Date().toISOString(),
+		});
+		await next();
+	});
+	app.get("/local", async (c) => c.json(await publicResponseValue(c, value)));
+	app.get("/org", async (c) => c.json(await publicResponseValue(c, value)));
+	expect(await (await app.request("/local")).json()).toEqual(expected);
+	expect(await (await app.request("/org")).json()).toEqual(expected);
 });

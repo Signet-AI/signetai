@@ -9,7 +9,7 @@ function json(value: unknown): JsonValue {
 	if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean")
 		return value;
 	if (Array.isArray(value)) return value.map(json);
-	if (typeof value !== "object") throw new Error("Response is not JSON");
+	if (typeof value !== "object") return null;
 	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, json(item)]));
 }
 
