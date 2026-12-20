@@ -122,8 +122,10 @@ pretty-printed; `board_list` combines two responses, and the GraphIQ tools
 return CLI output.
 
 A failed call returns `isError: true` and a text message such as
-`Search failed: <daemon response body>`. Daemon calls time out after 10
-seconds.
+`Search failed: <daemon response body>`. In the `signet-mcp` stdio server,
+daemon calls time out after 10 seconds. The daemon's own `/mcp` endpoint calls
+its handlers in process, and a call lasts until the handler responds.
+`signet connector mcp` waits up to 30 seconds for each `/mcp` request.
 
 ## Tool Reference
 
@@ -396,9 +398,11 @@ daemon records plain ratings and returns `ok: true`, `recorded`, and
 
 ### session_search
 
-Search active or completed session transcripts. A sub-agent can pass its own
-key as `current_session_key`; when the key encodes lineage, the search defaults
-to the parent session.
+Search active or completed session transcripts. The tool sends
+`current_session_key` to the daemon, but the daemon ignores it, so the search
+does not default to a parent session ([#2437](https://github.com/Signet-AI/signetai/issues/2437)).
+A sub-agent that wants its parent's transcript should pass the parent's key as
+`session_key`.
 
 **Permission:** `recall`
 
@@ -406,7 +410,7 @@ to the parent session.
 |------|------|----------|-------------|
 | `query` | string | yes | Natural-language or keyword query |
 | `session_key` | string | no | Search only this session |
-| `current_session_key` | string | no | Caller's session key, used to resolve a parent session |
+| `current_session_key` | string | no | Caller's session key. Currently ignored by the daemon |
 | `agent_id` | string | no | Agent scope |
 | `project` | string | no | Project path filter |
 | `limit` | number | no | Max hits. Default 10; the daemon clamps to 1–20 |
@@ -754,8 +758,10 @@ an agent.
 ### board_read
 
 Read one thread with its posts. Reading the first page (`offset` omitted or
-`0`) marks the thread read for the agent; a positive `offset` does not change
-the read position.
+`0`) marks the posts on that page read for the agent, not the whole thread. A
+positive `offset` does not change the read position, so after paging through a
+long thread, later posts can still count as unread. See
+[Board notifications](/board/#notifications).
 
 **Permission:** `recall` to read; marking the thread read needs `remember`.
 If marking fails, the tool returns an error that says the read succeeded.

@@ -91,16 +91,19 @@ These methods call the `/api/hooks/*` routes that harness connectors use. Reques
 | `sessionEndFireAndForget(opts)` | `POST /api/hooks/session-end` | Same fields, all optional. Returns nothing and discards errors. |
 | `hookRemember(opts)` | `POST /api/hooks/remember` | `content` (required), `type`, `importance`, `tags`, `who`, `sessionKey`, `runtimePath` |
 | `hookRecall(opts)` | `POST /api/hooks/recall` | `query` (required), `keywordQuery`, `limit`, `project`, `type`, `tags`, `who`, `since`, `until`, `time`, `expand`, `sessionKey`, `agentId`, `includeRecalled`, `runtimePath` |
-| `preCompaction(opts)` | `POST /api/hooks/pre-compaction` | `sessionKey` (required), `context` (required), `project` |
+| `checkpointExtract(opts)` | `POST /api/hooks/session-checkpoint-extract` | `harness` and `sessionKey` (required), `agentId`, `project`, `transcript`, `transcriptPath`, `transcriptUpload`, `runtimePath` |
+| `preCompaction(opts)` | `POST /api/hooks/pre-compaction` | `sessionKey` (required), `harness`, `agentId`, `project`, `sessionContext`, `messageCount`, `transcript`, `transcriptPath`, `transcriptUpload`, `runtimePath`, `context` |
 | `compactionComplete(opts)` | `POST /api/hooks/compaction-complete` | `sessionKey` (required), `summary` (required), `project` |
 | `getSynthesisConfig()` | `GET /api/hooks/synthesis/config` | none |
 | `requestSynthesis({ project?, force? })` | `POST /api/hooks/synthesis` | `project`, `force` |
 
 `rememberHook` and `recallHook` are aliases of `hookRemember` and `hookRecall`.
 
-The daemon requires `harness` on every hook route above except the synthesis routes. Only `sessionEnd` requires it in the SDK types, and `sessionStart` accepts it as optional. `hookRemember`, `hookRecall`, `userPromptSubmit`, `preCompaction`, and `compactionComplete` have no `harness` field, so a call written to those types gets HTTP 400. `userPromptSubmit` also sends `prompt`, while the daemon reads `userMessage` or `userPrompt`, and `preCompaction` sends `context`, while the daemon reads `sessionContext` ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
+The daemon requires `harness` on every hook route above except the synthesis routes. `sessionEnd` and `checkpointExtract` require it in the SDK types, and `sessionStart` and `preCompaction` accept it as optional. `hookRemember`, `hookRecall`, `userPromptSubmit`, and `compactionComplete` have no `harness` field, so a call written to those types gets HTTP 400. `userPromptSubmit` also sends `prompt`, while the daemon reads `userMessage` or `userPrompt` ([#2458](https://github.com/Signet-AI/signetai/issues/2458)). The daemon ignores the `context` field of `preCompaction`; send `sessionContext` instead.
 
-`sessionEnd` takes no `summary` field. With a `NodeTransport`, session-end calls go through the durable outbox, and transcripts for remote targets are uploaded in chunks. See [Durable session-end delivery](/sdk/core-client/#durable-session-end-delivery).
+`sessionEnd` takes no `summary` field. `checkpointExtract` and `preCompaction` accept `transcriptUpload: { uploadId }` in place of inline transcript text. The `transcriptCaptureJobId` they return identifies a queued transcript capture, not a finished one.
+
+With a `NodeTransport`, `sessionEnd`, `checkpointExtract`, and `preCompaction` go through the durable outbox, and large transcripts are uploaded in chunks. See [Durable hook delivery](/sdk/core-client/#durable-hook-delivery).
 
 `requestSynthesis` asks the daemon to run MEMORY.md synthesis and returns `{ message, triggered }`. It does not accept generated MEMORY.md content.
 
@@ -130,4 +133,4 @@ const health = await client.getConnectorHealth(created.id);
 | `deleteConnector(id, { cascade? })` | `DELETE /api/connectors/:id` | `{ deleted }` |
 | `getConnectorHealth(id)` | `GET /api/connectors/:id/health` | `ConnectorHealthResponse` |
 
-`provider` must be `filesystem`, `github-docs`, or `gdrive`, and `displayName` defaults to the provider name. Only `filesystem` connectors sync; `syncConnector` and `fullSyncConnector` return HTTP 501 for the other providers. Sync runs in the background: the call returns when the sync starts, and a call while a sync is running returns `message: "Already syncing"`. With `cascade: true`, `deleteConnector` also marks as deleted every document whose `source_url` starts with the connector's `settings.rootPath`. The prefix match ignores ASCII letter case, so it can include documents under a sibling path, a path that differs only in letter case, or another connector ([#2465](https://github.com/Signet-AI/signetai/issues/2465)). See [Connectors](/connectors/) for provider settings.
+`provider` must be `filesystem`, `github-docs`, or `gdrive`, and `displayName` defaults to the provider name. Only `filesystem` connectors sync; `syncConnector` and `fullSyncConnector` return HTTP 501 for the other providers. A filesystem connector created with `createConnector` currently fails the first sync that writes a file with `connector_agent_required`, even when `settings.agentId` is set; `getConnectorHealth` then reports `status: "error"` ([#2462](https://github.com/Signet-AI/signetai/issues/2462)). Sync runs in the background: the call returns when the sync starts, and a call while a sync is running returns `message: "Already syncing"`. With `cascade: true`, `deleteConnector` also marks as deleted every document whose `source_url` starts with the connector's `settings.rootPath`. The prefix match ignores ASCII letter case, so it can include documents under a sibling path, a path that differs only in letter case, or another connector ([#2465](https://github.com/Signet-AI/signetai/issues/2465)). See [Connectors](/connectors/) for provider settings.
