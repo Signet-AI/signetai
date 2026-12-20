@@ -198,14 +198,7 @@ export async function executeClassificationJob(
 				failure,
 			);
 			const followUp = recorded.result.followUp;
-			if (followUp && followUp !== jobId)
-				await executeClassificationJob(followUp, null, call).catch((followUpError: unknown) =>
-					logger.error(
-						"startup-recovery",
-						`Classification follow-up ${followUp} of ${jobId} failed`,
-						followUpError instanceof Error ? followUpError : new Error(String(followUpError)),
-					),
-				);
+			if (followUp && followUp !== jobId) await executeClassificationJob(followUp, null, call);
 			throw error;
 		}
 		if (settled(progress)) return;

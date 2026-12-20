@@ -86,6 +86,26 @@ test("a recovered job's audience repair follow-up runs after its fifth failure",
 	});
 	db.close();
 });
+test("a failed follow-up is reported, not dropped", async () => {
+	const principals: unknown[] = [];
+	await expect(
+		executeClassificationJob("broken", "default", async (command) => {
+			if (command.op !== "classification.mutate") throw new Error("unexpected operation");
+			const request = command.payload;
+			if (request.op === "execute") {
+				principals.push(request.principal);
+				throw new Error(request.jobId === "broken" ? "broken batch" : "repair failed");
+			}
+			if (request.op === "record-error")
+				return {
+					op: "record-error",
+					result: { status: "failed", failures: 5, followUp: request.jobId === "broken" ? "repair" : null },
+				};
+			throw new Error("unexpected operation");
+		}),
+	).rejects.toThrow("repair failed");
+	expect(principals).toEqual([{ kind: "systemJob", jobId: "broken", agentId: "default" }, { kind: "local" }]);
+});
 test("recovery settles a failed job and continues the rest of its page", async () => {
 	const completed: string[] = [];
 	await expect(
