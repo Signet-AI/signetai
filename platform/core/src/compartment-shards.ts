@@ -149,9 +149,9 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 	let inside = false;
 	let vectorWriterStamp: string | undefined;
 	const vectorWriterState = (): string => {
-		const stamp = compile(VECTOR_WRITER_STAMP).get();
-		const marked = typeof stamp === "object" && stamp !== null && Reflect.get(stamp, "marked") === 1;
-		return JSON.stringify([stamp, marked ? compile(VECTOR_WRITER_MARKER).get() : null]);
+		const stamp = cached(VECTOR_WRITER_STAMP).get();
+		const marker = stamp?.marked === 1 ? cached(VECTOR_WRITER_MARKER).get()?.version : null;
+		return `${String(stamp?.data_version)}/${String(stamp?.schema_version)}/${String(marker)}`;
 	};
 	const bindVectorWriters = (): void => {
 		if (vectorWriterState() === vectorWriterStamp) return;
@@ -182,17 +182,20 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 		args.length === 0 && "paramsCount" in statement && typeof statement.paramsCount === "number"
 			? statement.paramsCount > 0
 			: false;
-	const compile = (sql: string): FtsStatement => {
-		loadCurrentSchema(db);
-		const cached = compiled.get(sql);
+	const cached = (sql: string): FtsStatement => {
+		const hit = compiled.get(sql);
 		compiled.delete(sql);
-		if (cached && !ftsFinalized(cached)) {
-			compiled.set(sql, cached);
-			return cached;
+		if (hit && !ftsFinalized(hit)) {
+			compiled.set(sql, hit);
+			return hit;
 		}
 		const statement = own(sql);
 		cacheFtsStatement(compiled, sql, statement);
 		return statement;
+	};
+	const compile = (sql: string): FtsStatement => {
+		loadCurrentSchema(db);
+		return cached(sql);
 	};
 	const execute = (statement: FtsStatement, method: string, args: unknown[]): unknown => {
 		const call = Reflect.get(statement, method);
