@@ -19,6 +19,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
+import type { TargetCredential } from "../../../../libs/sdk/src/node.js";
 import { cliLocalCredential, cliTarget } from "./organization-target.js";
 
 export function offlineCoreOptions(
@@ -169,6 +170,12 @@ export const openOfflineCoreHost = async (
 			daemonPort < 65536
 				? `http://127.0.0.1:${daemonPort}`
 				: undefined;
+		let exportCredential: Promise<{ readonly source: TargetCredential; token: string } | null> | undefined;
+		const resolveExportCredential = async (origin: string) => {
+			const source = await cliLocalCredential(origin);
+			const token = await source?.get();
+			return source && token ? { source, token } : null;
+		};
 		let closed = false;
 		const snapshots = new Set<string>();
 		let snapshotTimer: ReturnType<typeof setInterval> | undefined;
@@ -206,21 +213,28 @@ export const openOfflineCoreHost = async (
 				const exporting = ["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op);
 				if (exporting) request.clientNonce = clientNonce;
 				if (op === "storage.snapshot") Reflect.deleteProperty(request, "destination");
-				const credential = exporting && claimedOrigin ? await cliLocalCredential(claimedOrigin) : null;
-				const result = await client
-					.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
-						method: "POST",
-						headers: {
-							"Content-Type": "application/json",
-							...(credential ? { Authorization: `Bearer ${credential}` } : {}),
-						},
-						body: JSON.stringify({ op, payload: request }),
-						timeout: 30000,
-					})
-					.catch((error: unknown) => {
-						if (error instanceof Error && "body" in error) throw maintenanceError(error.body, error);
-						throw error;
-					});
+				const credential =
+					exporting && claimedOrigin ? await (exportCredential ??= resolveExportCredential(claimedOrigin)) : null;
+				const send = (token: string | null) =>
+					client
+						.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
+							method: "POST",
+							headers: {
+								"Content-Type": "application/json",
+								...(token ? { Authorization: `Bearer ${token}` } : {}),
+							},
+							body: JSON.stringify({ op, payload: request }),
+							timeout: 30000,
+						})
+						.catch((error: unknown) => {
+							if (error instanceof Error && "body" in error) throw maintenanceError(error.body, error);
+							throw error;
+						});
+				let result = await send(credential?.token ?? null);
+				if (!result.ok && result.status === 401 && credential?.source.refresh) {
+					credential.token = await credential.source.refresh(credential.token);
+					result = await send(credential.token);
+				}
 				if (!result.ok)
 					throw maintenanceError(
 						result.body,

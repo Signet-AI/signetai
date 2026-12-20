@@ -9,6 +9,7 @@ import {
 	resolveTarget,
 	type ResolvedTarget,
 	type ResolveTargetOptions,
+	type TargetCredential,
 } from "../../../../libs/sdk/src/node.js";
 
 export interface CliTargetOptions {
@@ -34,15 +35,15 @@ let selected: ResolvedTarget | undefined;
 let transport: NodeTransport | undefined;
 let selectedAgent: string | undefined;
 let selectedSocket: string | false | undefined;
-let localCredential: ((daemonOrigin: string) => Promise<string | null>) | undefined;
-export function cliLocalCredential(daemonOrigin: string): Promise<string | null> {
+let localCredential: ((daemonOrigin: string) => Promise<TargetCredential | null>) | undefined;
+export function cliLocalCredential(daemonOrigin: string): Promise<TargetCredential | null> {
 	return localCredential?.(daemonOrigin) ?? Promise.resolve(null);
 }
 async function resolveLocalCredential(
 	deps: ResolveTargetOptions,
 	nonInteractive: boolean,
 	daemonOrigin: string,
-): Promise<string | null> {
+): Promise<TargetCredential | null> {
 	const env = deps.env ?? process.env;
 	const origin = new URL(daemonOrigin).origin;
 	const configured = [env.SIGNET_DAEMON_URL, deps.flagUrl, deps.configUrl].flatMap((url) => url?.trim() || []);
@@ -54,7 +55,7 @@ async function resolveLocalCredential(
 			nonInteractive,
 		),
 	);
-	return target.credential.get();
+	return target.credential.source === "none" ? null : target.credential;
 }
 export function cliSocket(): string | false | undefined {
 	return selectedSocket;

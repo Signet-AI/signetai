@@ -433,7 +433,11 @@ interface ExportFixture {
 	): Promise<void>;
 	close(): void;
 }
-function exportFixture(daemon: { readonly claimed: boolean; readonly reportedPort?: number }): ExportFixture {
+function exportFixture(daemon: {
+	readonly claimed: boolean;
+	readonly reportedPort?: number;
+	readonly expiredToken?: string;
+}): ExportFixture {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "signet-local-credential-")));
 	const home = join(root, "home");
 	mkdirSync(join(root, "memory"));
@@ -453,9 +457,13 @@ function exportFixture(daemon: { readonly claimed: boolean; readonly reportedPor
 					port: daemon.reportedPort ?? server.port,
 					organizationMode: { requiresTeam: daemon.claimed, blocked: false, refusedMode: null },
 				});
+			if (new URL(request.url).pathname === "/api/auth/refresh")
+				return Response.json(login(`${daemon.expiredToken ?? "unexpected"}-renewed`));
 			const body: unknown = await request.json();
 			const op = typeof body === "object" && body !== null ? Reflect.get(body, "op") : undefined;
 			seen.push({ op, authorization: request.headers.get("authorization") });
+			if (op === "offline.exportPage" && request.headers.get("authorization") === `Bearer ${daemon.expiredToken}`)
+				return Response.json({ error: "expired", reason: "expired" }, { status: 401 });
 			return Response.json(
 				op === "offline.exportOpen"
 					? { snapshotId: "fixture", audienceScoped: daemon.claimed, schemaVersion: 1, expiresAt: "2999-01-01" }
@@ -585,6 +593,48 @@ test("an unclaimed workspace export sends no credential", async () => {
 		expect(authorizations(fixture)).toEqual(none);
 		await fixture.run({ SIGNET_DAEMON_URL: fixture.origin, SIGNET_API_KEY: "owner-session" });
 		expect(authorizations(fixture)).toEqual(none);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("a local export resolves its credential once, however many pages it reads", async () => {
+	const fixture = exportFixture({ claimed: true });
+	try {
+		const reads: number[] = [];
+		for (const pages of [1, 4]) {
+			let count = 0;
+			const counting = {
+				get: async () => {
+					count++;
+					return { state: "found" as const, value: JSON.stringify(login("keychain-login")) };
+				},
+				set: keyring.set,
+			};
+			await fixture.run({}, { pages, keyring: counting });
+			expect(authorizations(fixture)).toEqual([null, ...Array(pages + 2).fill("Bearer keychain-login")]);
+			reads.push(count);
+		}
+		expect(reads[0]).toBeGreaterThan(0);
+		expect(reads[1]).toBe(reads[0]);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("a stored login that expires mid-export is refreshed once and the rejected call retried", async () => {
+	const fixture = exportFixture({ claimed: true, expiredToken: "first" });
+	try {
+		await new LoginStore(fixture.origin, { env: { HOME: fixture.home }, keyring }).save(login("first"));
+		await fixture.run({}, { pages: 2 });
+		expect(fixture.seen.map((entry) => `${entry.op} ${entry.authorization}`)).toEqual([
+			"offline.inspect null",
+			"offline.exportOpen Bearer first",
+			"offline.exportPage Bearer first",
+			"offline.exportPage Bearer first-renewed",
+			"offline.exportPage Bearer first-renewed",
+			"offline.exportClose Bearer first-renewed",
+		]);
 	} finally {
 		fixture.close();
 	}
