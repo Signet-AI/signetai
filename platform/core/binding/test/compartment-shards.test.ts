@@ -9,10 +9,8 @@ import {
 	deleteCompartmentVectors,
 	missingCompartmentVectorSql,
 	ensureCompartmentShards,
-	ftsShardTables,
 	rebuildBaseCompartmentFts,
 	syncEmbeddingCompartment,
-	vecShardTables,
 } from "../../src/compartment-shards";
 
 test("write classification lookups stay bounded by their indexed targets", () => {
@@ -122,24 +120,6 @@ test("warm vector writes touch only the previous shard without catalog work", ()
 	db.close();
 });
 
-test("shard admission intersects physical tables with the readable compartments", () => {
-	const db = openConnection(":memory:", {
-		networkFilesystem: false,
-		repair: true,
-		lock: "file",
-		now: new Date().toISOString(),
-	});
-	db.exec(
-		"CREATE TABLE memories_fts(content TEXT);CREATE TABLE memories_fts__c1(content TEXT);CREATE TABLE memories_fts__c2(content TEXT);CREATE TABLE vec_embeddings(id TEXT);CREATE TABLE vec_embeddings__c1(id TEXT);CREATE TABLE vec_embeddings__c2(id TEXT)",
-	);
-	expect(ftsShardTables("memories_fts", { reach: { kind: "all" }, compartments: [1, 3], projects: null }, db)).toEqual([
-		"memories_fts",
-		"memories_fts__c1",
-	]);
-	expect(vecShardTables([1, 3], db)).toEqual(["vec_embeddings", "vec_embeddings__c1"]);
-	db.close();
-});
-
 test("hidden FTS and vec rows cannot change base scores, order, counts or top-k and moves roll back atomically", () => {
 	const db = openConnection(":memory:", {
 		networkFilesystem: false,
@@ -197,11 +177,6 @@ test("hidden FTS and vec rows cannot change base scores, order, counts or top-k 
 	expect(
 		db.prepare(`SELECT count(*) n FROM memories_fts__c${c} WHERE memories_fts__c${c} MATCH 'secret'`).get(),
 	).toEqual({ n: 50 });
-	expect(ftsShardTables("memories_fts", { reach: { kind: "all" }, compartments: [c, c], projects: null }, db)).toEqual([
-		"memories_fts",
-		`memories_fts__c${c}`,
-	]);
-	expect(vecShardTables([c], db)).toEqual(["vec_embeddings", `vec_embeddings__c${c}`]);
 	const combined = [
 		...db
 			.prepare("SELECT id,distance FROM vec_embeddings WHERE embedding MATCH ? AND k=1")

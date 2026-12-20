@@ -1,4 +1,5 @@
 import {
+	coreCall,
 	isolationCall,
 	open,
 	openConnection,
@@ -17,17 +18,12 @@ import {
 	compartmentFor,
 	deleteCompartmentVectors,
 	syncEmbeddingCompartment,
-	admittedVectorPartitions,
-	beginVectorAdmissionRepairInTx,
-	stepVectorAdmissionRepairInTx,
-	publishVectorAdmissionRepairInTx,
 	repairFtsAdmissionStepInTx,
 	withFtsAdmissionWrites,
 } from "../../src/compartment-shards";
 import { getLoadablePath as findSqliteVecExtension } from "sqlite-vec";
 import { runMigrations } from "@signet/core-binding";
 import { readScopeSql, type ReadScope } from "../../src/read-scope";
-import { admittedKeywordSearch as keywordSearch } from "./keyword-oracle";
 
 const fixtureDirectory = mkdtempSync(join(tmpdir(), "native-vector-fixtures-"));
 let fixtureSequence = 0;
@@ -48,6 +44,15 @@ function repair(db: Database) {
 	});
 }
 afterAll(() => rmSync(fixtureDirectory, { recursive: true, force: true }));
+function beginVectorAdmissionRepairInTx(db: Database, projection: string, store: string, jobId: string): void {
+	coreCall(db, "shards.vector_begin", { projection, store, jobId });
+}
+function stepVectorAdmissionRepairInTx(db: Database, projection: string, limit = 100) {
+	return coreCall<{ phase: string; updated: number }>(db, "shards.vector_step", { projection, limit });
+}
+function publishVectorAdmissionRepairInTx(db: Database, projection: string, jobId: string): void {
+	coreCall(db, "shards.vector_publish", { projection, jobId });
+}
 let fixtureImage: Uint8Array | undefined;
 beforeAll(() => {
 	const path = join(fixtureDirectory, "schema.db");
@@ -132,30 +137,6 @@ function bindings(values: readonly unknown[]): SQLQueryBindings[] {
 			return value;
 		throw new Error("Unsupported binding");
 	});
-}
-function observed(db: Database, windows: unknown[], plans?: string[]) {
-	return {
-		core: (op: string, payload: unknown) => db.core(op, payload),
-		exec: (sql: string) => db.exec(sql),
-		prepare: (sql: string) => {
-			const q = db.prepare<Record<string, unknown>, SQLQueryBindings[]>(sql);
-			return {
-				run: (...args: unknown[]) => {
-					q.run(...bindings(args));
-				},
-				get: (...args: unknown[]) => q.get(...bindings(args)),
-				all: (...args: unknown[]) => {
-					if (sql.includes("embedding MATCH")) windows.push(args[1]);
-					if (plans && (sql.includes("FROM vector_shard_keys k WHERE") || sql.includes("embedding MATCH")))
-						for (const row of db
-							.prepare<Record<string, unknown>, SQLQueryBindings[]>(`EXPLAIN QUERY PLAN ${sql}`)
-							.all(...bindings(args)))
-							if (typeof row.detail === "string") plans.push(row.detail);
-					return q.all(...bindings(args));
-				},
-			};
-		},
-	};
 }
 test("single-row vector writes never scan admission payloads", () => {
 	const db = fixture();
@@ -265,6 +246,16 @@ function nativeVectorSearch(
 		limit,
 		maxScanRows: 10_000,
 	});
+}
+function keywordSearch(db: Database, query: string, limit: number, reader: ReaderInput) {
+	const handle = handles.get(db);
+	if (!handle) throw new Error("fixture core handle missing");
+	return isolationCall(handle, "search.keyword", { reader, query, filters: {}, limit }).results.map(
+		({ id, score }) => ({
+			id,
+			score,
+		}),
+	);
 }
 function recall(db: Database, scope: ReadScope = own, filters: MemorySearchFilters = {}, reader = userReader(scope)) {
 	const { results, completeness } = nativeVectorSearch(db, scope, 2, filters, reader);
@@ -459,9 +450,6 @@ test("admitted fan-out batches 192 physical shards without losing the nearest hi
 		const reader = legacyReader(scope);
 		const result = recall(db, scope, {}, reader);
 		expect(result.response.results.map((r) => r.id)).toEqual(["admitted-0", "admitted-1"]);
-		const plans: string[] = [];
-		admittedVectorPartitions(observed(db, [], plans), "vec_embeddings", scope);
-		expect(plans.some((p) => p.includes("USING COVERING INDEX idx_vector_shard_keys_admission"))).toBe(true);
 		for (let i = 0; i < 12; i++) {
 			db.exec("BEGIN");
 			add(db, `private-${i}`, "other", 0);
@@ -575,7 +563,7 @@ test.each(
 				"UPDATE memories SET content=CASE id WHEN 'visible-a' THEN 'alpha alpha status report' ELSE 'alpha beta status report notes' END WHERE id IN ('visible-a','visible-b')",
 			).run();
 			db = keywordFixture(db);
-			const keywordBefore = keywordSearch(db, "alpha", 20, own);
+			const keywordBefore = keywordSearch(db, "alpha", 20, userReader(own));
 			expect(keywordBefore.map((row) => row.id).sort()).toEqual(["visible-a", "visible-b"]);
 			const before = recall(db);
 			const states: ReturnType<typeof recall>[] = [];
@@ -615,7 +603,7 @@ test.each(
 						syncEmbeddingCompartment(db, "embeddings", id);
 					}
 				}
-				expect(keywordSearch(db, "alpha", 20, own)).toEqual(keywordBefore);
+				expect(keywordSearch(db, "alpha", 20, userReader(own))).toEqual(keywordBefore);
 				const state = recall(db);
 				states.push(state);
 				expect(state).toEqual(uncachedRecall(db));
@@ -656,16 +644,56 @@ const predicateReaches = [
 	{ kind: "shared", agentId: "default" },
 	{ kind: "group", agentId: "default", group: "team" },
 ] as const;
+function sessionReader(
+	user: string,
+	reach: ReaderInput["requestedReach"],
+	projects: readonly string[] | null,
+): ReaderInput {
+	return {
+		principal: {
+			kind: "user",
+			userId: user,
+			credential: { kind: "session", id: `${user}-session` },
+			role: "member",
+			permissions: ["recall"],
+			compliance: false,
+			sessionId: `${user}-session`,
+			sourceKeyId: null,
+			boundAgentId: null,
+			allowedProjects: null,
+		},
+		requestedReach: reach,
+		projects: projects === null ? null : [...projects],
+	};
+}
+function deniedCode(run: () => unknown): string {
+	try {
+		run();
+	} catch (error) {
+		return typeof error === "object" && error !== null && "code" in error ? String(error.code) : String(error);
+	}
+	return "allowed";
+}
 test.each(
 	["reader-a", "reader-b", "reader-none"].flatMap((user) =>
 		[null, ["alpha"], ["beta"]].flatMap((projects) => predicateReaches.map((reach) => ({ user, projects, reach }))),
 	),
-)("randomized row predicates and physical shard admission agree for %j", ({ user, projects, reach }) => {
+)("randomized row predicates and native admission agree for %j", ({ user, projects, reach }) => {
 	let db = fixture();
 	try {
 		db.exec(
 			"UPDATE agents SET policy_group='team' WHERE id='other';INSERT INTO classification_audience VALUES('cls_hidden_a','user','reader-a'),('cls_hidden_b','user','reader-b')",
 		);
+		for (const id of ["reader-a", "reader-b", "reader-none"]) {
+			db.prepare("INSERT INTO users(id,username,display_name,role,status) VALUES(?,?,?,'member','active')").run(
+				id,
+				id,
+				id,
+			);
+			db.prepare(
+				"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES(?,?,'browser','h','2099-01-01T00:00:00.000Z')",
+			).run(`${id}-session`, id);
+		}
 		const jobs = [
 			{ id: "cls_hidden_a", target: { kind: "agent", id: "third", agentId: "third" } },
 			{ id: "cls_hidden_b", target: { kind: "session", id: "run-1", agentId: "other" } },
@@ -701,9 +729,15 @@ test.each(
 		}
 		db.prepare("UPDATE memories SET content='alpha status'").run();
 		db = keywordFixture(db);
-		const scopes: ReadScope[] = [];
-		for (const allowed of ["all", [], compartments.flatMap((c) => (c === null ? [] : [c]))] as const)
-			scopes.push({ organizationMode: true, reach, projects, compartments: allowed, inFlightUserId: user });
+		const readable = { "reader-a": [compartments[1]], "reader-b": [compartments[2]], "reader-none": [] }[user] ?? [];
+		const scope: ReadScope = {
+			organizationMode: true,
+			reach,
+			projects,
+			compartments: readable.flatMap((c) => (c === null || c === undefined ? [] : [c])),
+			inFlightUserId: user,
+		};
+		const reader = sessionReader(user, reach, projects);
 		let members = db
 			.query<{ embedding_id: string; partition_id: number }, []>(
 				"SELECT embedding_id,partition_id FROM vector_shard_members WHERE projection='vec_embeddings'",
@@ -711,37 +745,36 @@ test.each(
 			.all();
 		expect(members.length).toBe(72);
 		const check = () => {
-			for (const scope of scopes) {
-				const parent = readScopeSql("m", scope);
-				const child = readScopeSql(
-					"e",
-					{ ...scope, projects: null, reach: scope.reach.kind === "own" ? scope.reach : { kind: "all" } },
-					{ visibility: null, memory: "source_id", source: "source_id", session: null },
-				);
-				const predicate = new Set(
-					db
-						.prepare<{ id: string }, SQLQueryBindings[]>(
-							`SELECT e.id FROM embeddings e JOIN memories m ON m.id=e.source_id WHERE 1=1${parent.sql}${child.sql}`,
-						)
-						.all(...bindings([...parent.args, ...child.args]))
-						.map((r) => r.id),
-				);
-				const keywordPredicate = db
-					.prepare<{ id: string }, SQLQueryBindings[]>(
-						`SELECT m.id FROM memories m WHERE 1=1${parent.sql} ORDER BY m.id`,
-					)
-					.all(...bindings(parent.args))
-					.map((row) => row.id);
-				expect(
-					keywordSearch(db, "alpha", 100, scope)
-						.map((row) => row.id)
-						.sort(),
-				).toEqual(keywordPredicate);
-				const admitted = admittedVectorPartitions(db, "vec_embeddings", scope);
-				if (!admitted) throw new Error("physical projection missing");
-				const ids = new Set(admitted.ids);
-				for (const row of members) expect(ids.has(row.partition_id)).toBe(predicate.has(row.embedding_id));
+			if (reach.kind === "shared" || reach.kind === "group") {
+				expect(deniedCode(() => keywordSearch(db, "alpha", 100, reader))).toBe("org_policy");
+				expect(deniedCode(() => nativeVectorSearch(db, scope, 100, {}, reader))).toBe("org_policy");
+				return;
 			}
+			const parent = readScopeSql("m", scope);
+			const child = readScopeSql(
+				"e",
+				{ ...scope, projects: null, reach: scope.reach.kind === "own" ? scope.reach : { kind: "all" } },
+				{ visibility: null, memory: "source_id", source: "source_id", session: null },
+			);
+			const predicate = db
+				.prepare<{ id: string }, SQLQueryBindings[]>(
+					`SELECT e.id FROM embeddings e JOIN memories m ON m.id=e.source_id WHERE 1=1${parent.sql}${child.sql} ORDER BY e.id`,
+				)
+				.all(...bindings([...parent.args, ...child.args]))
+				.map((r) => r.id);
+			const keywordPredicate = db
+				.prepare<{ id: string }, SQLQueryBindings[]>(`SELECT m.id FROM memories m WHERE 1=1${parent.sql} ORDER BY m.id`)
+				.all(...bindings(parent.args))
+				.map((row) => row.id);
+			expect(
+				keywordSearch(db, "alpha", 100, reader)
+					.map((row) => row.id)
+					.sort(),
+			).toEqual(keywordPredicate);
+			const vector = nativeVectorSearch(db, scope, 100, {}, reader);
+			expect(vector.completeness).toBe("complete");
+			expect(vector.results.map((row) => row.id).sort()).toEqual(predicate);
+			expect(members.every((row) => typeof row.partition_id === "number")).toBe(true);
 		};
 		check();
 		for (const status of ["running", "complete", "failed"]) {
@@ -923,7 +956,7 @@ test("restarted connections preserve admission across preparation and publicatio
 		db.exec("COMMIT");
 		db.close();
 		const crash = (action: string, commit = true) => {
-			const script = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};import{bindVectorAdmissionWriters,beginVectorAdmissionRepairInTx,stepVectorAdmissionRepairInTx,publishVectorAdmissionRepairInTx}from${JSON.stringify(import.meta.resolve("../../src/compartment-shards"))};const db=openConnection(${JSON.stringify(path)},{networkFilesystem:false,repair:true,lock:"external",now:new Date().toISOString()});db.prepare("SELECT vec_version()").get();db.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(db);db.exec('BEGIN IMMEDIATE');${action};${commit ? "db.exec('COMMIT');" : ""}process.kill(process.pid,'SIGKILL');`;
+			const script = `import{openConnection,coreCall}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};const beginVectorAdmissionRepairInTx=(db,projection,store,jobId)=>coreCall(db,'shards.vector_begin',{projection,store,jobId});const stepVectorAdmissionRepairInTx=(db,projection,limit=100)=>coreCall(db,'shards.vector_step',{projection,limit});const publishVectorAdmissionRepairInTx=(db,projection,jobId)=>coreCall(db,'shards.vector_publish',{projection,jobId});const db=openConnection(${JSON.stringify(path)},{networkFilesystem:false,repair:true,lock:"external",now:new Date().toISOString()});db.prepare("SELECT vec_version()").get();db.exec('PRAGMA synchronous=FULL');coreCall(db,'shards.bind_vector_writers',{selection:null,initialize:true});db.exec('BEGIN IMMEDIATE');${action};${commit ? "db.exec('COMMIT');" : ""}process.kill(process.pid,'SIGKILL');`;
 			const result = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
 			expect({ signal: result.signalCode, error: new TextDecoder().decode(result.stderr) }).toEqual({
 				signal: "SIGKILL",

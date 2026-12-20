@@ -1,8 +1,8 @@
 import { executeClassification } from "../../memory/classifications/test-support/native-classification.test";
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { isolationCall, type CoreHandle } from "@signet/core-binding";
-import { bindVectorAdmissionWriters, syncEmbeddingCompartment } from "@signet/core";
+import { coreCall, isolationCall, type CoreHandle } from "@signet/core-binding";
+import { syncEmbeddingCompartment } from "@signet/core";
 import { fixtureLocalReader, fixtureVectorSearch } from "./test-support/vector-fixture.test";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import {
@@ -183,7 +183,7 @@ test("projection owner resumes metadata-only upgrade repair and keeps the legacy
 		db.exec(
 			"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);UPDATE vector_shard_repairs SET phase='pending',active_generation=0 WHERE projection='vec_embeddings'",
 		);
-		bindVectorAdmissionWriters(db);
+		coreCall(db, "shards.bind_vector_writers", { selection: null, initialize: true });
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('legacy','hash','memory','m',?,3,'now','default','chunk')",
 		).run(new Float32Array([1, 0, 0]));

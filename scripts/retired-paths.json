@@ -1208,5 +1208,15 @@
 		"path": "platform/daemon/src/recall/graph/traversal-compare.test.ts",
 		"reason": "It compared the synchronous focal resolver, now deleted, against an old in-file traversal on the developer's live workspace; graph recall runs through resolveFocalEntitiesViaOwner and traverseKnowledgeGraphViaOwner, covered by traversal.test.ts.",
 		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/select-shard-tables.test.ts",
+		"reason": "Physical shard selection is the native select_shard_tables behind content.read shards and source_vector_candidates; isolation-search.test.ts covers readable shards and rejected shadow and zero-padded names.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/binding/test/keyword-oracle.ts",
+		"reason": "The TS keyword oracle read admission tables through the deleted TS selector; fts-admission and vector-shard-authority tests assert the native search.keyword operation instead.",
+		"retiredIn": "2026-12-19"
 	}
 ]

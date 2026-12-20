@@ -8,13 +8,12 @@ import {
 import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
 const dreamingPartitionMigration = migrationAt(179);
 import { classificationLabelsForJobsSql } from "../../../../core/src/read-scope";
-import type { Connection as Database } from "@signet/core-binding";
+import { coreCall, type Connection as Database } from "@signet/core-binding";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classificationFixture as legacyClassificationFixture } from "./test-support/classification-fixture.test";
 import {
-	bindVectorAdmissionWriters,
 	compartmentFor,
 	syncEmbeddingCompartment,
 	resetVectorAdmissionProjection,
@@ -969,7 +968,7 @@ function vectorStagedFixture() {
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
 	resetVectorAdmissionProjection(db, "vec_embeddings");
-	bindVectorAdmissionWriters(db);
+	coreCall(db, "shards.bind_vector_writers", { selection: null, initialize: true });
 	const enqueue = (name: string) => {
 		const classification = field(
 			executeClassification(db, {

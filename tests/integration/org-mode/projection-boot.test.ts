@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { vectorAdmissionProjectionReady } from "../../../platform/core/src/compartment-shards";
+import { coreCall, openConnection } from "../../../platform/core/binding/index";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { OrgDaemon } from "./daemon";
 
@@ -10,9 +10,14 @@ test("a booting daemon rebuilds a stale vector projection right after the databa
 		await daemon.stop();
 		const path = resolveWorkspaceLayout(daemon.workspace).database;
 		const ready = () => {
-			const db = new Database(path, { readonly: true });
+			const db = openConnection(path, {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				readonly: true,
+				lock: "external",
+			});
 			try {
-				return vectorAdmissionProjectionReady(db, "vec_embeddings", "embeddings");
+				return coreCall<boolean>(db, "shards.vector_ready", { projection: "vec_embeddings", store: "embeddings" });
 			} finally {
 				db.close();
 			}

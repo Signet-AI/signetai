@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { vectorAdmissionProjectionReady } from "@signet/core";
+import { coreCall } from "@signet/core-binding";
 import { closeDbAccessor } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
 import { ensureEmbeddingIndexState } from "../index/state";
@@ -32,7 +32,9 @@ async function withMissingProjection(run: (ready: () => boolean) => Promise<void
 			db.prepare("INSERT INTO vec_embeddings(id,embedding) VALUES ('e',?)").run(vector);
 		});
 		const ready = () =>
-			getSyncDbAccessor().withReadDb((db) => vectorAdmissionProjectionReady(db, "vec_embeddings", "embeddings"));
+			getSyncDbAccessor().withReadDb((db) =>
+				coreCall<boolean>(db, "shards.vector_ready", { projection: "vec_embeddings", store: "embeddings" }),
+			);
 		expect(ready()).toBe(false);
 		await run(ready);
 	} finally {
