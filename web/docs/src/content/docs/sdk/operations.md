@@ -119,7 +119,7 @@ const identity = await client.getIdentity();
 | `writeConfig(file, content)` | `POST /api/config` |
 | `getIdentity()` | `GET /api/identity` |
 
-`writeConfig` requires the `admin` permission. `file` is a bare file name ending in `.md` or `.yaml`, with no `/` or `..`. Content is limited to 1 MiB (HTTP 413 above that). On an organization daemon reached over the network, `POST /api/config` accepts operator settings instead of raw files and answers 400 to a `{ file, content }` body.
+`writeConfig` requires the `admin` permission. `file` is a bare file name ending in `.md` or `.yaml`, with no `/` or `..`. Content is limited to 1 MiB. The whole request body, including the JSON wrapper, is also limited to 1 MiB, so content just under the limit can still get HTTP 413. On an organization daemon, `listConfig()` and `getIdentity()` reject with HTTP 403 and reason `org_policy`. On an organization daemon reached over the network, `POST /api/config` accepts operator settings instead of raw files and answers 400 to a `{ file, content }` body.
 
 ## Harnesses and git sync
 
@@ -133,3 +133,5 @@ const identity = await client.getIdentity();
 | `gitSync()` | `POST /api/git/sync` |
 | `getGitConfig()` | `GET /api/git/config` |
 | `updateGitConfig(patch)` | `POST /api/git/config`, returns `{ success, config }` |
+
+`gitPull()`, `gitPush()`, and `gitSync()` resolve with `{ success, message }` even when the operation fails, such as in a directory that is not a git repository. `gitPull` and `gitPush` may add `changes`, and `gitSync` may add `pulled` and `pushed`. Check `success` instead of treating a resolved call as a completed sync.

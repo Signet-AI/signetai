@@ -35,9 +35,9 @@ const client = new SignetClient({ daemonUrl: window.location.origin, cookieAuth:
 | `retries` | `number` | `2` | Retry count, 0 to 2. Other values throw `RangeError`. |
 | `runtimePath` | `string` | none | Sent as `x-signet-runtime-path` on every request. Provenance only; it does not grant access. |
 
-A credential that is longer than 64 KiB or contains characters outside printable ASCII is rejected with `SignetCredentialError` before the request is sent. If `credentialProvider` throws, the call rejects with `SignetCredentialError` (`reason: "credential_provider_error"`).
+A credential that is longer than 64 KiB or contains characters other than non-space printable ASCII (`0x21` to `0x7E`) is rejected with `SignetCredentialError` before the request is sent. If `credentialProvider` throws, the call rejects with `SignetCredentialError` (`reason: "credential_provider_error"`).
 
-With `cookieAuth`, the SDK reads the CSRF cookie name from the `x-signet-csrf-cookie` response header. If it has not seen that header before its first non-GET request, it calls `GET /api/auth/methods` once to learn it. It then copies the cookie value from `document.cookie` into the `x-signet-csrf` header. Outside a browser there is no `document`, so no CSRF header is sent.
+With `cookieAuth`, the SDK reads the CSRF cookie name from the `x-signet-csrf-cookie` response header. Until it has a valid name, it calls `GET /api/auth/methods` before each attempt of a request other than GET, HEAD, or OPTIONS. It then copies the cookie value from `document.cookie` into the `x-signet-csrf` header. Outside a browser there is no `document`, so no CSRF header is sent.
 
 The transport removes `x-signet-actor` and `x-signet-actor-type` from every request, including per-call headers. Redirects are not followed; a redirect response rejects the call.
 
@@ -111,7 +111,7 @@ Credential precedence, first match wins:
 
 `SIGNET_API_KEY` and `SIGNET_API_KEY_FILE` are used only when neither `flagUrl` nor `SIGNET_DAEMON_URL` is set, or when `SIGNET_DAEMON_URL` has the same origin as the resolved URL.
 
-`resolveTarget` throws `TypeError` when `flagUrl` or `flagKey` is an empty string. For a non-loopback `http:` URL it prints one warning to stderr per process, because the credential travels in clear text. A key file is read once during resolution, so a missing or insecure file fails here instead of on the first request. Environment variables are listed in [Environment variables](/configuration/environment/).
+`resolveTarget` throws `TypeError` when `flagUrl` or `flagKey` is an empty string. For a non-loopback `http:` URL it prints one warning to stderr per process, because the credential travels in clear text. A key file is read and checked during resolution, so a missing or insecure file fails there instead of on the first request. Each request reads the file again, so a key file removed or changed after resolution makes later requests fail before they are sent. Environment variables are listed in [Environment variables](/configuration/environment/).
 
 ## Login storage and refresh
 
@@ -135,7 +135,7 @@ Harness names must match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`.
 | `load()` | Returns `{ source, credential }` or `null`. |
 | `clear()` | Removes the stored login. |
 | `accessToken()` | Returns the access token, refreshing first if it has expired. Returns `null` when no login is stored. |
-| `refresh(rejectedToken?)` | Calls `POST /api/auth/refresh` and stores the new pair. |
+| `refresh(rejectedToken?)` | Returns a usable access token. If the stored access token has not expired and differs from `rejectedToken`, it returns that token without calling the daemon. Otherwise it calls `POST /api/auth/refresh` and stores the new pair. |
 | `source`, `reason` | Last observed source and a diagnostic such as `keyring_unavailable` when the file fallback is in use. |
 
 Refresh behavior:
@@ -148,9 +148,9 @@ Refresh behavior:
 
 Tell the user to run `signet login` for `SignetUnauthorizedError`, not for network errors.
 
-## Durable session-end delivery
+## Durable hook delivery
 
-`NodeTransport` queues session-end calls in a local outbox so they survive a failed request or a crash.
+`NodeTransport` queues session-end, checkpoint-extract, and pre-compaction calls in a local outbox so they survive a failed request or a crash.
 
 ```typescript
 import { SignetClient } from "@signetai/sdk";
@@ -164,11 +164,13 @@ const replay = await transport.flush({ timeoutMs: 5000 });
 const status = await transport.outbox.status();
 ```
 
-`createNodeClient(target, options)` does the same in one call. `NodeTransportOptions` accepts `env`, `fetch`, `timeoutMs`, `retries`, `retryDelayMs`, `headers`, `deliveryPaths`, and `hookLifecycle`.
+`createNodeClient(target, options)` does the same in one call. `NodeTransportOptions` accepts `env`, `fetch`, `timeoutMs`, `retries`, `retryDelayMs`, `headers`, `deliveryPaths`, `hookLifecycle`, and `onTranscriptFailure`.
+
+`onTranscriptFailure(message, details)` is called when a hook call that carries a transcript fails, including during a later flush. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs the same data with `console.warn`.
 
 ### Delivery
 
-Delivery applies to `POST /api/hooks/session-end` and to any extra paths in `deliveryPaths`. For those calls the transport:
+Delivery applies to `POST /api/hooks/session-end`, `POST /api/hooks/session-checkpoint-extract`, `POST /api/hooks/pre-compaction`, and any extra paths in `deliveryPaths`. For those calls the transport:
 
 1. Adds an `Idempotency-Key` header if the call has none. An explicit key must be 1 to 512 printable non-space ASCII characters.
 2. Writes the request to the outbox before sending it. If this step fails, the call rejects with `SignetOutboxAdmissionError` and the foreground send does not run, but an entry may already be written and a flush may send it, or may already have sent it. `transport.outbox.entries()` lists only pending, unclaimed entries, so it cannot confirm whether the request was written or sent; a retry creates a separate entry.
@@ -180,9 +182,12 @@ A delivery call rejects with `TypeError` if it has query parameters, or per-call
 Transcripts on a remote target (`target.remote` is `true`):
 
 - For `sessionEnd` with `transcript` or `transcriptPath`, the transport uploads the transcript in chunks through `/api/hooks/session-end/uploads` and sends `transcriptUpload: { uploadId }` instead. The limit is 256 MiB. An interrupted upload resumes on replay.
+- For `checkpointExtract` and `preCompaction`, a transcript up to 4 MiB is sent as `transcript`, read from `transcriptPath` when needed. A larger one is uploaded in chunks the same way, up to 256 MiB. `preCompaction` also appends inline transcript text to `sessionContext`.
 - For other hook calls with `transcriptPath`, the transport reads the file and sends its contents as `transcript`, up to 4 MiB.
 
-On a loopback target the path is sent as is. If the daemon replies that it needs an upload instead, the transport retries once with an upload.
+On a loopback target the path is sent as is, and an inline `transcript` over 4 MiB on a delivery route is uploaded in chunks. If the daemon refuses the path, the transport retries once and sends the transcript as it would to a remote target.
+
+`userPromptSubmit` never sends a transcript: the transport removes `transcript`, `transcriptPath`, `transcript_path`, `transcriptUpload`, and `transcriptOmitted` from the body.
 
 `hookLifecycle` maps native hook event names to a `turn` or `final` capture boundary for remote session-end calls. `nativeHookBoundary(mapping, event)` returns the boundary for an event.
 
@@ -306,16 +311,25 @@ Keep issued tokens out of source control and logs.
 
 ## Secret execution is asynchronous
 
-`execWithSecrets(command, secrets, { timeoutMs? })` calls `POST /api/secrets/exec`. `secrets` maps environment variable names to stored secret names and must not be empty. The daemon answers 202 with a queued `SecretExecJob`, not process output, or 429 when its job queue is full. Poll `getSecretExecJob(job.id)` until `status` is `completed` or `failed`.
+`execWithSecrets(command, secrets, { timeoutMs? })` calls `POST /api/secrets/exec`. `secrets` maps environment variable names to stored secret names and must not be empty. The daemon answers 202 with a `SecretExecJob` whose `status` is `queued` or `running`, not process output, or 429 when its job queue is full. Poll `getSecretExecJob(job.id)` until `status` is `completed` or `failed`.
 
 ```typescript
-const job = await client.execWithSecrets("node ./sync.js", {
+let job = await client.execWithSecrets("node ./sync.js", {
   API_TOKEN: "SYNC_SERVICE_TOKEN",
 });
 
-const current = await client.getSecretExecJob(job.id);
-if (current.status === "completed") {
-  console.log(current.result?.stdout, current.result?.stderr, current.result?.code);
+const deadline = Date.now() + 60_000;
+while ((job.status === "queued" || job.status === "running") && Date.now() < deadline) {
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  job = await client.getSecretExecJob(job.id);
+}
+
+if (job.status === "completed") {
+  console.log(job.result?.stdout, job.result?.stderr, job.result?.code);
+} else if (job.status === "failed") {
+  console.error(job.error);
+} else {
+  console.error(`Job ${job.id} is still ${job.status}`);
 }
 ```
 

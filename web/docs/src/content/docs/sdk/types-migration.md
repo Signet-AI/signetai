@@ -1,6 +1,6 @@
 ---
 title: "Helpers, types, and migration"
-description: "SDK helper methods, error classes, exported types, and upgrade notes."
+description: "Reference for SDK helper methods, error classes, exported types, and upgrade notes."
 ---
 
 ## Helper methods
@@ -15,9 +15,9 @@ These methods are built on the core client methods.
 | `recallOrThrow(query, opts?)` | Same as `recall`, but rejects with a plain `Error` when no results remain after `minScore` filtering. |
 | `getMemoryOrThrow(id)` | Same as `getMemory`, but turns a 404 into a plain `Error` (`Memory not found: <id>`). |
 | `getDocumentOrThrow(id)` | Same as `getDocument`, but turns a 404 into a plain `Error` (`Document not found: <id>`). |
-| `batchModifyWithProgress(patches, onProgress?, opts?)` | Sends one `batchModify` request. Calls `onProgress({ done, total })` once before the request and once after it. |
+| `batchModifyWithProgress(patches, onProgress?, opts?)` | Sends one `batchModify` request. Calls `onProgress({ done, total })` once before the request and once after a successful response. |
 
-Polling defaults: `timeout` 30,000 ms and `interval` 500 ms. `createAndIngestDocument` has one 30-second budget for the whole sequence unless the control argument sets `timeoutMs` or `deadline`. When a poll runs out of time, it rejects with `SignetTimeoutError` if the control argument set `timeoutMs` or `deadline`, and otherwise with a plain `Error` (`Job <id> did not complete within <timeout>ms`). When the `createAndIngestDocument` budget runs out, it can reject with `SignetNetworkError` (during polling) or `SignetTimeoutError`. An aborted `signal` rejects with `SignetNetworkError`.
+Polling defaults: `timeout` 30,000 ms and `interval` 500 ms. `createAndIngestDocument` has one 30-second budget for the whole sequence unless the control argument sets `timeoutMs` or `deadline`. When a poll runs out of time, it rejects with `SignetTimeoutError` if the control argument set `timeoutMs` or `deadline`, and otherwise with a plain `Error`: `Job <id> did not complete within <timeout>ms` from `waitForJob`, or `Document <id> did not complete within <timeout>ms` from `waitForDocument`. When the `createAndIngestDocument` budget runs out, it can reject with `SignetNetworkError` (during polling) or `SignetTimeoutError`. An aborted `signal` rejects with `SignetNetworkError`.
 
 ## Errors
 
@@ -67,7 +67,7 @@ try {
   if (error instanceof SignetUnauthorizedError) console.error("Run `signet login`", error.reason);
   else if (error instanceof SignetForbiddenError) console.error(error.reason, error.required);
   else if (error instanceof SignetApiError) console.error(error.status, error.body);
-  else if (error instanceof SignetNetworkError) console.error("Daemon unavailable");
+  else if (error instanceof SignetNetworkError) console.error("Daemon unreachable, request timed out, or response unreadable");
   else throw error;
 }
 ```
@@ -81,10 +81,11 @@ The root entry exports these type groups:
 - Client and transport: `SignetClientConfig`, `CredentialProvider`, `RequestControl`, `RequestOptions`, `TransportConfig`, `Query`.
 - Memory and recall: `MemoryRecord`, `MemoryListResponse`, `RememberResult`, `SdkRecallOptions`, `RecallResponse`, `RecallResult`, `ModifyResult`, `DeleteResult`, `RecoverResult`, `ForgetResponse`, `ForgetPreviewResponse`, `ForgetExecuteResponse`, `BatchModifyResponse`, `BatchModifyItemResult`, `HistoryResponse`, `HistoryEvent`, `JobStatus`, and the aggregate accounting types.
 - Documents, sessions, and status: `DocumentRecord`, `DocumentCreateResult`, `DocumentListResponse`, `DocumentChunksResponse`, `DocumentDeleteResult`, `SessionInfo`, `SessionListResponse`, `CheckpointListResponse`, `HealthResponse`, `LivenessResponse`, `StatusResponse`, `FeaturesResponse`, `GreetingResponse`.
+- Hooks: `CheckpointExtractRequest`, `CheckpointExtractResponse`, `PreCompactionRequest`, `PreCompactionResponse`.
 - Secrets: `SecretListResponse`, `SecretExecJob`, `SecretExecOptions`, `SecretExecResult`, and the Bitwarden and 1Password result types.
 - Operations: plugin, skill, telemetry, timeline, pipeline, embedding, config, identity, harness, and git response types.
 
-Response types for the hook, connector, analytics, knowledge, repair, cross-agent, and board methods are not exported from the package entry ([#2459](https://github.com/Signet-AI/signetai/issues/2459)). To name one, derive it from the method, for example `Awaited<ReturnType<SignetClient["listConnectors"]>>`.
+Response types for the other hook methods and for the connector, analytics, knowledge, repair, cross-agent, and board methods are not exported from the package entry ([#2459](https://github.com/Signet-AI/signetai/issues/2459)). To name one, derive it from the method, for example `Awaited<ReturnType<SignetClient["listConnectors"]>>`.
 
 `@signetai/sdk/node` exports `ResolveTargetOptions`, `ResolvedTarget`, `TargetCredential`, `ConnectorEntry`, `LoginCredential`, `LoginStoreOptions`, `LoginKeyring`, `NodeTransportOptions`, `OutboxEntry`, `OutboxRequest`, `OutboxOptions`, `OutboxStatus`, `OutboxFlushResult`, `FlushOptions`, `HookBoundary`, `HookLifecycleMapping`, and `StorageOptions`.
 
@@ -107,7 +108,7 @@ Names that are not SDK methods, and their replacements:
 | `getUsageAnalytics` | `getUsageCounters` |
 | `getDiagnostics` | `diagnostics(domain?)` |
 | `checkConnectorHealth` | `getConnectorHealth` |
-| `createConnector({ config })` | `createConnector({ settings })` |
+| `createConnector({ config })` | `createConnector({ provider, settings })` |
 | `listEntities`, `getEntity`, `listPinnedEntities` | `listKnowledgeEntities`, `getKnowledgeEntity`, `getPinnedEntities` |
 | `checkFtsConsistency` | `checkFts({ repair? })` |
 | `getConfig`, `setConfig` | `listConfig`, `writeConfig(file, content)` |

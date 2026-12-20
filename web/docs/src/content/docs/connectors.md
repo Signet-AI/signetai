@@ -21,7 +21,7 @@ The provider names are defined by `CONNECTOR_PROVIDERS` in `@signet/core`.
 
 Registering any other provider name returns `400`.
 
-A filesystem connector registered through `POST /api/connectors` fails to sync once its directory contains a matching file. The sync ends in `error` instead of writing documents ([#2462](https://github.com/Signet-AI/signetai/issues/2462)).
+A filesystem connector registered through `POST /api/connectors` cannot write documents yet. The first file a sync tries to write fails the sync with `connector_agent_required`, even when `settings.agentId` names an existing agent, so the connector ends in `error` ([#2462](https://github.com/Signet-AI/signetai/issues/2462)).
 
 ## Connector record
 
@@ -65,7 +65,7 @@ Write routes (`POST` and `DELETE`) require the `admin` permission.
 
 | Operation | Route | Behavior |
 | --- | --- | --- |
-| Register | `POST /api/connectors` | Body `{ provider, displayName?, settings? }`. Stores the connector as `idle` and returns `201` with `{ id }`. An object `settings` is stored without validating its keys or checking that the path exists; any other value is stored as `{}`. |
+| Register | `POST /api/connectors` | Body `{ provider, displayName?, settings? }`. Stores the connector as `idle` and returns `201` with `{ id }`. An object or array `settings` is stored as sent, without validating its keys or checking that the path exists; any other value is stored as `{}`. |
 | Incremental sync | `POST /api/connectors/:id/sync` | Starts a sync in the background and returns `{ status: "syncing" }`. |
 | Full sync | `POST /api/connectors/:id/sync/full?confirm=true` | Starts a full sync in the background. Without `confirm=true` it returns `400`. |
 | Sync all | `POST /api/connectors/resync` | Starts an incremental sync for every connector. Returns `{ status: "ok", total, started, alreadySyncing, unsupported, failed }`. |
@@ -93,8 +93,6 @@ For both sync routes:
 | `ignorePatterns` | string[] | `[".git", "node_modules", ".DS_Store"]` | Entries to skip. An entry matches a file or directory name, a relative path, or any path under it. |
 | `maxFileSize` | number | `1048576` (1 MiB) | Files larger than this many bytes are not read. |
 
-A sync that finds files currently fails with `connector_agent_required` for a connector created through `POST /api/connectors`, even when `agentId` names an existing agent ([#2462](https://github.com/Signet-AI/signetai/issues/2462)).
-
 A relative `rootPath` is scanned from the daemon's working directory, but `documentCount` and cascade deletion compare the unresolved value with absolute document paths, so they miss those documents. Sync treats a `rootPath` that is not a string as not set, but the health and cascade delete routes return HTTP 500 for a non-empty non-string value such as a number ([#2497](https://github.com/Signet-AI/signetai/issues/2497)). Other settings with the wrong type, and a `maxFileSize` that is not a positive number, fall back to their defaults. A `patterns` or `ignorePatterns` value that is not an array of strings is replaced with the default, not merged with it.
 
 ```bash
@@ -114,8 +112,8 @@ curl -s -X POST http://127.0.0.1:3850/api/connectors \
 ### File discovery
 
 - Globs support `*` (within one path segment), `**` (across segments), and `?`. Matching is case-insensitive.
-- Files and directories whose names start with `.` are skipped unless a pattern has a segment that starts with `.`.
-- Symbolic links are skipped.
+- Files and directories whose names start with `.` are skipped unless a pattern has a segment that starts with `.`. A file or directory directly under `rootPath` whose name starts with `..` is always skipped, with its contents.
+- Symbolic links inside `rootPath` are skipped. A `rootPath` that is itself a symbolic link is followed.
 - A sync fails if one directory holds more than 1,000 files or if more than 50,000 files match in total.
 - If `rootPath` does not exist or cannot be read, the sync finds no files and still ends `idle` with no error. If `rootPath` is not set, the daemon scans its own working directory ([#2463](https://github.com/Signet-AI/signetai/issues/2463)).
 
@@ -150,7 +148,7 @@ interface SyncCursor {
 
 The filesystem connector uses only `lastSyncAt`.
 
-- **Incremental sync** processes files whose modification time is later than `lastSyncAt`. An existing document is updated only if the file's modification time is later than the document's `updated_at`. With no cursor, or a cursor without a string `lastSyncAt`, the cutoff is `1970-01-01T00:00:00.000Z`, so every file is processed.
+- **Incremental sync** processes files whose modification time is later than `lastSyncAt`. An existing document is updated only if the file's modification time is later than the document's `updated_at`. With no cursor, or a cursor without a string `lastSyncAt`, the cutoff is `1970-01-01T00:00:00.000Z`.
 - **Full sync** ignores the cursor and rewrites every matching file's document, re-queuing it for ingest even when the file is unchanged.
 
 Both sync types end by storing a new cursor whose `lastSyncAt` is the time the sync finished, and setting `last_sync_at` to the same value. A file changed while a sync is running can be skipped by the next incremental sync ([#2464](https://github.com/Signet-AI/signetai/issues/2464)). Run a full sync to pick up such files.
