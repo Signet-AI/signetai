@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { coreCall, type ReaderInput } from "@signet/core-binding";
 import { z } from "zod";
+import { readDataVersion } from "./helpers";
 
 export interface ScopeSlotColumns {
 	readonly current?: boolean;
@@ -77,19 +78,8 @@ export function withRequestScopePredicates<Result>(run: () => Result): Result {
 	return requestScopes.run({ decoded: new Map(), snapshots: new Map() }, run);
 }
 
-function dataVersion(db: object): number | null {
-	const prepare: unknown = Reflect.get(db, "prepare");
-	if (typeof prepare !== "function") return null;
-	const statement: unknown = Reflect.apply(prepare, db, ["PRAGMA data_version"]);
-	const get: unknown = typeof statement === "object" && statement !== null ? Reflect.get(statement, "get") : undefined;
-	if (typeof get !== "function") return null;
-	const row: unknown = Reflect.apply(get, statement, []);
-	const version = typeof row === "object" && row !== null ? Reflect.get(row, "data_version") : undefined;
-	return typeof version === "number" && Number.isSafeInteger(version) ? version : null;
-}
-
 function connectionSnapshot(request: RequestScope, db: object): ConnectionSnapshot | null {
-	const version = dataVersion(db);
+	const version = readDataVersion(db);
 	if (version === null) return null;
 	const current = request.snapshots.get(db);
 	if (current?.version === version) return current;
