@@ -96,6 +96,8 @@ On an already configured workspace, `signet setup` starts or checks the daemon a
 
 Passing configuration flags to an existing workspace requires `--non-interactive`, but that mode does not apply every fresh-install flag to an existing installation. In particular, use the dashboard to change an existing agent's name, providers, or remote URL.
 
+Stop the daemon before you run `--non-interactive` setup on an existing workspace. That path initializes the database offline, and while the daemon runs it fails with `Workspace startup lock is owned or unavailable` ([#2507](https://github.com/Signet-AI/signetai/issues/2507)).
+
 ## Headless setup
 
 Use this on a new workspace when no interactive terminal or browser is available:
