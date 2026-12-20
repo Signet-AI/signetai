@@ -775,22 +775,44 @@ test.each(
 		db.prepare("UPDATE memories SET content='alpha status'").run();
 		db = keywordFixture(db);
 		const readable = { "reader-a": [compartments[1]], "reader-b": [compartments[2]], "reader-none": [] }[user] ?? [];
-		const scope: ReadScope = {
-			organizationMode: true,
-			reach,
-			projects,
-			compartments: readable.flatMap((c) => (c === null || c === undefined ? [] : [c])),
-			inFlightUserId: user,
-		};
-		const reader = sessionReader(user, reach, projects);
+		const visibleCompartments = compartments.flatMap((c) => (c === null || c === undefined ? [] : [c]));
+		const localReader = (restrictions: readonly number[] | null): ReaderInput => ({
+			principal: { kind: "local" },
+			requestedReach: reach,
+			projects: projects === null ? null : [...projects],
+			now: new Date().toISOString(),
+			...(restrictions === null ? {} : { restrictions: { compartments: [...restrictions] } }),
+		});
+		const variants: { readonly reader: ReaderInput; readonly scope: ReadScope }[] = [
+			{
+				reader: sessionReader(user, reach, projects),
+				scope: {
+					organizationMode: true,
+					reach,
+					projects,
+					compartments: readable.flatMap((c) => (c === null || c === undefined ? [] : [c])),
+					inFlightUserId: user,
+				},
+			},
+			...(
+				[
+					["all", null],
+					[[], []],
+					[visibleCompartments, visibleCompartments],
+				] as const
+			).map(([allowed, restrictions]) => ({
+				reader: localReader(restrictions),
+				scope: { organizationMode: true, reach, projects, compartments: allowed },
+			})),
+		];
 		let members = db
 			.query<{ embedding_id: string; partition_id: number }, []>(
 				"SELECT embedding_id,partition_id FROM vector_shard_members WHERE projection='vec_embeddings'",
 			)
 			.all();
 		expect(members.length).toBe(73);
-		const check = () => {
-			if (reach.kind === "shared" || reach.kind === "group") {
+		const checkVariant = (scope: ReadScope, reader: ReaderInput) => {
+			if (reader.principal.kind === "user" && (reach.kind === "shared" || reach.kind === "group")) {
 				expect(deniedCode(() => keywordSearch(db, "alpha", 100, reader))).toBe("org_policy");
 				expect(deniedCode(() => nativeVectorSearch(db, scope, 100, {}, reader))).toBe("org_policy");
 				return;
@@ -843,7 +865,23 @@ test.each(
 					id: row.id,
 					admitted: visible.has(row.id),
 				});
-			expect(members.every((row) => typeof row.partition_id === "number")).toBe(true);
+		};
+		const check = () => {
+			for (const { scope, reader } of variants) checkVariant(scope, reader);
+			expect(
+				db
+					.query<{ embedding_id: string }, []>(
+						"SELECT s.embedding_id FROM vector_shard_members s JOIN vector_shard_repairs r ON r.projection=s.projection AND r.active_generation=s.generation JOIN embeddings e ON e.id=s.embedding_id JOIN memories m ON m.id=e.source_id LEFT JOIN vector_shard_keys k ON k.id=s.partition_id AND k.projection=s.projection AND k.generation=s.generation WHERE s.projection='vec_embeddings' AND (k.id IS NULL OR k.agent_id IS NOT e.agent_id OR k.project IS NOT m.project OR k.compartment_id IS NOT m.compartment_id)",
+					)
+					.all(),
+			).toEqual([]);
+			expect(
+				db
+					.query<{ n: number }, []>(
+						"SELECT count(*) n FROM vector_shard_members s JOIN vector_shard_repairs r ON r.projection=s.projection AND r.active_generation=s.generation WHERE s.projection='vec_embeddings'",
+					)
+					.get(),
+			).toEqual({ n: members.length });
 		};
 		check();
 		for (const status of ["running", "complete", "failed"]) {
