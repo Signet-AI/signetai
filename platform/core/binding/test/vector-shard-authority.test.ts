@@ -1070,17 +1070,26 @@ test("restarted connections preserve admission across preparation and publicatio
 			}
 		};
 		expect(crash(turn)).toBe("ok");
-		expect(inspect(["a", "b"])?.kind).toBe("classify-preparing");
+		expect(inspect(["a", "b"])).toEqual({ phase: "pending", kind: "classify-preparing" });
 		expect(crash("db.prepare(\"UPDATE memories SET project='beta' WHERE id='b'\").run()")).toBe("ok");
-		expect(inspect(["a", "c"])?.kind).toBe("classify-preparing");
+		expect(inspect(["a", "c"])).toEqual({ phase: "pending", kind: "classify-preparing" });
 		const failing =
 			"db.exec(\"CREATE TRIGGER IF NOT EXISTS fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END\");";
 		let outcome = "ok";
+		const phases: string[] = [];
 		for (let i = 0; i < 60 && outcome === "ok"; i++) {
 			outcome = crash(`${failing}${turn}`);
-			expect(inspect(["a", "c"])?.kind).toBe("classify-preparing");
+			const state = inspect(["a", "c"]);
+			expect(state?.kind).toBe("classify-preparing");
+			phases.push(state?.phase ?? "missing");
 		}
 		expect(outcome).toContain("apply_failed");
+		const order = ["pending", "copying", "verify", "prepared"];
+		expect(phases.map((phase) => order.indexOf(phase))).toEqual(
+			phases.map((phase) => order.indexOf(phase)).toSorted((left, right) => left - right),
+		);
+		expect(phases.filter((phase) => phase === "prepared").length).toBeGreaterThan(1);
+		expect(phases.at(-1)).toBe("prepared");
 		expect(crash(`db.exec("DROP TRIGGER fail_apply");${turn}`)).toBe("ok");
 		expect(inspect(["c"])).toEqual({ phase: "ready", kind: "classify" });
 	} finally {
