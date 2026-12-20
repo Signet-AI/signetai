@@ -276,6 +276,17 @@ describe("authority version cache", () => {
 		expect(predicate(db, sessionReader)).not.toEqual(before);
 	});
 
+	test("a missing authority trigger disables the cache", () => {
+		const { db, other } = workspace();
+		other.exec("DROP TRIGGER authority_version_group_members_delete");
+		const before = predicate(db, sessionReader);
+		expect(predicate(db, sessionReader)).toEqual(before);
+		const was = version(db);
+		other.exec("DELETE FROM group_members WHERE user_id='u1' AND group_id='g1'");
+		expect(version(db)).toEqual(was);
+		expect(predicate(db, sessionReader)).not.toEqual(before);
+	});
+
 	test("a cached session refuses at its expiry", () => {
 		const { db } = workspace();
 		const short = reader(user("s-short"));

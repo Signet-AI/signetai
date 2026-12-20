@@ -5,10 +5,13 @@ use chrono::{DateTime, FixedOffset};
 use crate::executor::Tx;
 use crate::isolation_contract::ReaderInput;
 use crate::isolation_scope::ReadScope;
+use crate::migrations::AUTHORITY_TRIGGERS;
 use crate::{Error, Params, Result, Value};
 
 const CAPACITY: usize = 64;
 const VERSION_SQL: &str = "SELECT version,(SELECT schema_version FROM pragma_schema_version) AS schema_version FROM authority_version WHERE id=1";
+const TRIGGERS_SQL: &str =
+    "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'authority_version_*'";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Validity {
@@ -45,6 +48,7 @@ struct Entry {
 }
 
 static ENTRIES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+static SCHEMAS: Mutex<Vec<(String, i64, bool)>> = Mutex::new(Vec::new());
 
 fn authority_version(tx: &mut Tx<'_>) -> Option<(i64, i64)> {
     let rows = tx.query(VERSION_SQL, Params::None).ok()?;
@@ -52,6 +56,35 @@ fn authority_version(tx: &mut Tx<'_>) -> Option<(i64, i64)> {
         rows.first("version").and_then(Value::as_i64)?,
         rows.first("schema_version").and_then(Value::as_i64)?,
     ))
+}
+
+fn triggers_intact(tx: &mut Tx<'_>, database: &str, schema_version: i64) -> bool {
+    let known = SCHEMAS.lock().ok().and_then(|schemas| {
+        schemas
+            .iter()
+            .find(|(held, version, _)| held == database && *version == schema_version)
+            .map(|&(_, _, intact)| intact)
+    });
+    if let Some(intact) = known {
+        return intact;
+    }
+    let Ok(rows) = tx.query(TRIGGERS_SQL, Params::None) else {
+        return false;
+    };
+    let present = (0..rows.len())
+        .filter_map(|index| rows.value(index, "name").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    let intact = AUTHORITY_TRIGGERS
+        .iter()
+        .all(|trigger| present.contains(trigger));
+    if let Ok(mut schemas) = SCHEMAS.lock() {
+        schemas.retain(|(held, _, _)| held != database);
+        if schemas.len() >= CAPACITY {
+            schemas.remove(0);
+        }
+        schemas.push((database.to_owned(), schema_version, intact));
+    }
+    intact
 }
 
 fn reader_key(reader: &ReaderInput) -> Result<String> {
@@ -98,6 +131,9 @@ pub(crate) fn resolve(
     let Some(version) = authority_version(tx) else {
         return uncached(tx);
     };
+    if !triggers_intact(tx, &database, version.1) {
+        return uncached(tx);
+    }
     let key = reader_key(reader)?;
     if let Some(scope) = lookup(&database, &key, version, &reader.now) {
         return Ok(scope);

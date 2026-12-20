@@ -1,7 +1,7 @@
 use super::{Artifacts, Context};
 use crate::{Connection, Result};
 
-const TRIGGERS: &[&str] = &[
+pub(crate) const TRIGGERS: &[&str] = &[
     "authority_version_agents_insert",
     "authority_version_agents_delete",
     "authority_version_agents_update",

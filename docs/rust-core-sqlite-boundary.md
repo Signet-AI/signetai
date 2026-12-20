@@ -16,6 +16,6 @@ Owner: `platform/core/crates/signet-core-sqlite/src/instance.rs`, `platform/core
 
 Why: every scoped statement resolves its reader, and each search's own access-tracking write moved every connection's `data_version`, so a data-version fence re-resolved on every request.
 
-Traps: a change that makes resolution read a new table or column must ship a migration adding it to the triggers, and a new expiry check must go through `expired_in`. A migration that rebuilds one of these tables drops its triggers; `scope-cache.test.ts` fails when the triggers on a fresh database stop matching its table list.
+Traps: a change that makes resolution read a new table or column must ship a migration adding it to the triggers, and a new expiry check must go through `expired_in`. A migration that rebuilds one of these tables drops its triggers. Migration 201 declares every trigger as an artifact, so the runner re-runs it whenever one is missing, including after it repairs a dropped authority table. The cache also refuses to serve or store while the trigger set is incomplete, checked once per database and schema version. `scope-cache.test.ts` fails when the triggers on a fresh database stop matching its table list, and `201-authority-version.test.ts` drops each authority table and checks that repair restores every trigger.
 
 Owner: `platform/core/crates/signet-core/src/scope_cache.rs` and `migrations/v201_authority_version.rs`.
