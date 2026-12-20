@@ -44,10 +44,9 @@ read.
 The in-flight read restriction (`inFlightClassification*` in
 `platform/core/src/read-scope.ts`, built in
 `platform/core/crates/signet-core/src/read_scope.rs`) hides matching content as
-soon as an apply job is pending or running. Until its batches move those rows,
-the base index can still include their BM25 statistics and vec0 top-k
-candidates. This ranking-statistics window closes when the job completes; the
-steady-state non-interference guarantee does not cover the transition. A job
+soon as an apply job is pending or running. Index isolation between
+classifications holds once the job completes and its batches have moved the
+rows; admission alone does not provide it. A job
 that exhausts its batch retries after applying an assignment keeps the read
 restriction until the classification is retried or removed, rather than
 re-exposing unmoved evidence.

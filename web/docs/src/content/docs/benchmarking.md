@@ -84,7 +84,7 @@ bun run bench -- --sample 3                  # 3 questions per question type
 bun run bench -- --sample 3 --sample-type random
 bun run bench -- --type temporal-reasoning --limit 20
 bun run bench -- --question-id 32260d93 --question-id 54026fce
-bun run bench -- --question-ids-file memorybench/config/autoresearch/longmemeval-canary-12.txt
+bun run bench -- --question-ids-file config/autoresearch/longmemeval-canary-12.txt
 ```
 
 - `--sample N` takes N questions from each question type, in dataset order
@@ -100,8 +100,13 @@ bun run bench -- --question-ids-file memorybench/config/autoresearch/longmemeval
 - `--question-id` (`-q`) is repeatable and accepts comma-separated ids.
   `--question-ids-file` reads one id per line and ignores blank lines and `#`
   comments. Use a file for fixed canaries so reruns test the same questions.
+  MemoryBench runs in `memorybench/`, so give the path relative to that
+  directory or as an absolute path.
 
-Any of these flags replaces the default one-per-type sample.
+`--full`, `--limit`, `--sample`, `--question-id`, and `--question-ids-file`
+replace the default one-per-type sample. `--type` and `--sample-type` alone do
+not: `--type` limits that sample to the given types and `--sample-type` changes
+how it is drawn. Add `--full` to run every question of the selected types.
 
 ### Wrapper flags
 
@@ -234,8 +239,8 @@ On every launch, including a reused workspace, the wrapper also writes:
 
 - `memory.dreaming.maxConcurrentPasses`: `SIGNET_BENCH_DREAMING_CONCURRENCY`,
   default 6 (the product default is 2), and
-  `memory.pipelineV2.worker.maxLlmConcurrency`: that value plus 2, so the
-  shared LLM limit does not hold passes back. A benchmark ingests its whole
+  `memory.pipelineV2.worker.maxLlmConcurrency`: that value plus 2, capped at
+  256, so the shared LLM limit does not hold passes back. A benchmark ingests its whole
   corpus at once and each haystack is its own agent.
 - The optional Dreaming overrides in
   [Environment variables](#environment-variables): codemode, output tokens,
@@ -291,6 +296,8 @@ calls it through its own inference router (`SIGNET_BENCH_DREAMING_*`).
 | Built-in OpenAI, Anthropic, and Google aliases (`gpt-4o`, `gpt-4.1-mini`, `sonnet-4.5`, `gemini-2.5-flash`, and others) | OpenAI, Anthropic, Google | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` |
 | `openrouter:<model id>` | OpenRouter, temperature 0, 1,000 output tokens unless set | `OPENROUTER_API_KEY`; `OPENROUTER_BASE_URL` defaults to `https://openrouter.ai/api/v1` |
 | `local:<model id>` | OpenAI-compatible local server | `LOCAL_LLM_BASE_URL` (default `http://127.0.0.1:8000/v1`), `LOCAL_LLM_API_KEY` (default `local`) |
+| Other `claude-*` | Anthropic | `ANTHROPIC_API_KEY` |
+| Other `gemini-*` | Google | `GOOGLE_API_KEY` |
 | Any other name | OpenAI API, or the server at `OPENAI_BASE_URL` | `OPENAI_API_KEY` |
 
 Run `bun run src/index.ts help models` in `memorybench/` for the full alias
@@ -691,7 +698,8 @@ memory-system change.
     `signet` with the `rules` profile)
   - `usage.dreaming` for Dreaming passes observed through
     `GET /api/dream/status`, with `passesWithoutUsage` for passes the daemon
-    reported without token counts
+    reported without token counts. It has pass and token counts only, with no
+    cost estimate.
   - `usage.ablation` for the derived-only answers below
 
   Requests whose response omitted usage are counted in `unreportedRequests`

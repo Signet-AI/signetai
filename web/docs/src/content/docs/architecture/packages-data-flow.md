@@ -57,7 +57,7 @@ completed evidence
 
 Capture and semantic work are separate paths. A harness captures transcripts and sends hook events. A saved memory or source file stays attributable evidence. Dreaming is the only automatic writer of semantic claims. Source sync may maintain structural entities for sources, folders, and documents and the links between them, but it never writes claims.
 
-Every daemon database operation goes through the [DB owner protocol](/architecture/db-owner-protocol/). The CLI opens the database directly only for work that must run without a daemon, such as setup, migration, restore, and offline import or export.
+Daemon database work goes through the [DB owner protocol](/architecture/db-owner-protocol/), except call sites that still use the daemon's transitional parent connection. The CLI opens the database directly only for work that must run without a daemon, such as setup, migration, restore, and offline import or export.
 
 [Pipeline and storage](/architecture/pipeline-storage/) covers each stage and the tables behind it.
 

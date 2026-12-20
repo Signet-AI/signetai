@@ -36,7 +36,7 @@ Pass modes are `incremental` and `compact` (the full runbook), `incremental-hygi
 
 ### Remember does not write the graph
 
-The remember path saves an episodic row. It does not link entities or write graph rows. Entity and aspect suggestions in a `structured` payload stay on the row as evidence metadata for Dreaming to read. Hints in that payload that are 5 to 300 characters long are saved as retrieval hints on a best-effort basis, so a failed hint write does not fail the remember. A deduplicated remember stores neither. Mention links in `memory_entity_mentions` are written only by explicit repair paths.
+The remember path saves an episodic row. It does not link entities or write graph rows. Entity and aspect suggestions in a `structured` payload stay on the row as evidence metadata for Dreaming to read. Hints in that payload that are 5 to 300 characters long are saved as retrieval hints on a best-effort basis, so a failed hint write does not fail the remember. A deduplicated remember stores neither. The remember path never writes mention links in `memory_entity_mentions`.
 
 ### Prospective hints
 
@@ -44,7 +44,7 @@ When `memory.pipelineV2.hints.enabled` is on, the hints worker (`workers/prospec
 
 ## Session transcripts and lineage
 
-Canonical transcripts are JSONL files under the workspace's `transcripts/` directory, one per harness. The `session_transcripts` table indexes them per agent and session for search, recall, and Dreaming. Session end, recovery, and TTL expiry mark a row complete directly; there is no summary job. Completed rows are the episodic input for Dreaming's content pass.
+Canonical transcripts are JSONL files, one per harness, at `transcripts/<harness>/transcript.jsonl` in a v2 workspace. A v1 workspace keeps them at `memory/<harness>/transcripts/transcript.jsonl`, and a layout override can move them (see [Workspace v2](/workspace-v2/)). The `session_transcripts` table indexes them per agent and session for search, recall, and Dreaming. Session end, recovery, and TTL expiry mark a row complete directly; there is no summary job. Completed rows are the episodic input for Dreaming's content pass.
 
 Imported transcripts keep their source identity, so removing a source purges the imported evidence and marks the claims derived from it for review. Markdown transcripts, summaries, and compaction files from earlier versions remain readable for provenance.
 
