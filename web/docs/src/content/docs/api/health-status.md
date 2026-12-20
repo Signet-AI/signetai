@@ -178,7 +178,7 @@ startup the bootstrap body is returned instead (see the table above).
 
 A daemon that is live but not ready may be starting, migrating, or blocked by
 a failed gate. Do not start a second daemon; poll `GET /health/ready` and act
-on a `status`, `dbOwner.migration`, or `reasons` that stops changing.
+only when `dbOwner.migration` stops advancing or a failed gate persists.
 
 ### GET /health/ready
 

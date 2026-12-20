@@ -645,9 +645,9 @@ No session id is issued. For the tools it exposes, see
 Tool calls run through the daemon's HTTP API with the request's
 `Authorization` header (and session cookie and `x-signet-csrf` header, when
 present), so each tool is subject to its route's permissions. The `agentId`
-query parameter or the `x-signet-agent-id` header sets the default agent;
-tools that take an `agent_id` argument, such as `memory_get`, use that
-instead.
+query parameter or the `x-signet-agent-id` header selects a default agent
+that many tools use. To choose the agent explicitly, pass the tool's
+`agent_id` argument where it has one, as in `memory_get`.
 
 | Method | Behavior |
 |---|---|
