@@ -82,7 +82,7 @@ export class OrgDaemon {
 	stderr = "";
 	child: ChildProcess | undefined;
 	preload: string | undefined;
-	private exitCleanup: (() => void) | undefined;
+	private watchdog: ChildProcess | undefined;
 	lastStoppedPids: number[] = [];
 	private constructor(
 		readonly root: string,
@@ -162,15 +162,19 @@ export class OrgDaemon {
 		this.child = child;
 		const pid = child.pid;
 		if (pid !== undefined) {
-			this.exitCleanup = () => {
-				if (child.exitCode !== null || child.signalCode !== null) return;
-				try {
-					process.kill(-pid, "SIGKILL");
-				} catch (error) {
-					if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
-				}
-			};
-			process.once("exit", this.exitCleanup);
+			const watchdog = spawn(
+				"setsid",
+				[
+					"sh",
+					"-c",
+					'while kill -0 "$1" 2>/dev/null; do sleep 1; done; kill -s TERM -- "-$0" 2>/dev/null; i=0; while kill -0 -- "-$0" 2>/dev/null; do [ "$i" -ge 10 ] && kill -s KILL -- "-$0"; i=$((i + 1)); sleep 1; done',
+					String(pid),
+					String(process.pid),
+				],
+				{ stdio: "ignore" },
+			);
+			watchdog.unref();
+			this.watchdog = watchdog;
 		}
 		child.stdout?.on("data", (chunk: Buffer) => {
 			this.stdout = (this.stdout + chunk.toString()).slice(-256_000);
@@ -237,8 +241,8 @@ export class OrgDaemon {
 		} finally {
 			if (!(await processes()).some((entry) => entry.pid === pid || entry.pgid === pid)) {
 				this.child = undefined;
-				if (this.exitCleanup) process.removeListener("exit", this.exitCleanup);
-				this.exitCleanup = undefined;
+				this.watchdog?.kill("SIGKILL");
+				this.watchdog = undefined;
 			}
 		}
 	}
@@ -256,8 +260,8 @@ export class OrgDaemon {
 			deadlineMs,
 		);
 		this.child = undefined;
-		if (this.exitCleanup) process.removeListener("exit", this.exitCleanup);
-		this.exitCleanup = undefined;
+		this.watchdog?.kill("SIGKILL");
+		this.watchdog = undefined;
 	}
 	async setupToken(): Promise<string> {
 		let token: string | undefined;
