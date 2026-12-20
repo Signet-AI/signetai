@@ -163,6 +163,7 @@ export const openOfflineCoreHost = async (
 			throw new Error("Workspace owner unavailable or belongs to another workspace");
 		const daemonPort = health.data.port;
 		const claimedOrigin =
+			client.transport === "socket" &&
 			health.data.organizationMode?.requiresTeam === true &&
 			typeof daemonPort === "number" &&
 			Number.isInteger(daemonPort) &&
@@ -225,6 +226,7 @@ export const openOfflineCoreHost = async (
 							},
 							body: JSON.stringify({ op, payload: request }),
 							timeout: 30000,
+							socketOnly: token !== null,
 						})
 						.catch((error: unknown) => {
 							if (error instanceof Error && "body" in error) throw maintenanceError(error.body, error);
