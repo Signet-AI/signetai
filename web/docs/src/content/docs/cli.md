@@ -44,7 +44,7 @@ Global options such as `--json`, `--local`, `--org`, `--url`, and `--agent` are 
 | `signet export` | Export a portable bundle or session transcripts. | [Data and portability](/cli/data-portability/) |
 | `signet import` | Import a bundle or organization evidence. | [Data and portability](/cli/data-portability/#export-and-import-a-portable-bundle) |
 | `signet embed` | Audit and backfill embeddings. | [Data and portability](/cli/data-portability/#audit-embedding-coverage) |
-| `signet migrate-schema` | Migrate an old database to the current schema. | [Data and portability](/cli/data-portability/#schema-and-vector-migrations) |
+| `signet migrate-schema` | Check the database schema; upgrade it with the daemon stopped. | [Data and portability](/cli/data-portability/#schema-and-vector-migrations) |
 | `signet migrate-vectors` | Rebuild vector storage offline. | [Data and portability](/cli/data-portability/#schema-and-vector-migrations) |
 | `signet login`, `logout`, `whoami` | Sign in to an organization and check who you are. | [Integrations and security](/cli/integrations-security/#login-and-session-management) |
 | `signet remote` | Make this Signet reachable from your other devices. | [Integrations and security](/cli/integrations-security/#signet-remote) |
