@@ -221,6 +221,37 @@ describe("statement scope slots", () => {
 		}
 	});
 
+	test("a slot shape that fails to resolve fails only its own request", () => {
+		const db = fixture();
+		try {
+			const reader = own("agent-a");
+			const seen: string[] = [];
+			const refusing: ScopePredicateSource = (connection, slotReader, slots) => {
+				if (slots.some((slot) => slot.alias === "refused")) throw new Error("refused shape");
+				return nativeScopePredicates(connection, slotReader, slots);
+			};
+			const watching: ScopePredicateSource = (connection, slotReader, slots) => {
+				seen.push(...slots.map((slot) => slot.alias));
+				return nativeScopePredicates(connection, slotReader, slots);
+			};
+			const expand = (alias: string, resolve?: ScopePredicateSource) =>
+				expandScopeSlots(
+					db,
+					`SELECT 1 FROM memories m WHERE 1 = 1${scopeSlotSql({ reader, alias, kind: "memory" })}`,
+					[],
+					resolve,
+				);
+			withRequestScopePredicates(() => expect(read(db, reader)).toEqual(["a-1"]));
+			withRequestScopePredicates(() => expect(() => expand("m x")).toThrow("Invalid SQL identifier"));
+			withRequestScopePredicates(() => expect(() => expand("refused", refusing)).toThrow("refused shape"));
+			withRequestScopePredicates(() => expect(read(db, reader, watching)).toEqual(["a-1"]));
+			expect(seen).not.toContain("m x");
+			expect(seen).not.toContain("refused");
+		} finally {
+			db.close();
+		}
+	});
+
 	test("statements without slots are unchanged", () => {
 		const db = fixture();
 		try {

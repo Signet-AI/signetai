@@ -129,9 +129,6 @@ function resolveSlots(
 	resolve: ScopePredicateSource,
 	snapshot: ConnectionSnapshot | null,
 ): Map<string, ScopePredicate> {
-	for (const slot of missing)
-		if (knownShapes.size < MAX_KNOWN_SHAPES || knownShapes.has(slot.shapeKey))
-			knownShapes.set(slot.shapeKey, slot.shape);
 	const out = new Map<string, ScopePredicate>();
 	const readers = new Map<string, DecodedSlot>();
 	for (const slot of missing) readers.set(slot.readerKey, slot);
@@ -149,6 +146,9 @@ function resolveSlots(
 			snapshot?.predicates.set(key, predicate);
 		});
 	}
+	for (const slot of missing)
+		if (knownShapes.size < MAX_KNOWN_SHAPES || knownShapes.has(slot.shapeKey))
+			knownShapes.set(slot.shapeKey, slot.shape);
 	return out;
 }
 
