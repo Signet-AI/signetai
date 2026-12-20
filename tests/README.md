@@ -1,124 +1,100 @@
-# Integration Tests
+# Repository tests
 
-## LLM Pipeline Tests
+`tests/` holds cross-package tests that do not belong to a single workspace
+package:
 
-`tests/integration/pipeline-llm.test.ts`
+| Path | Contents |
+|---|---|
+| `tests/integration/` | Integration and regression tests that boot real daemons or read several packages |
+| `tests/integration/org-mode/` | Organization-mode real-daemon acceptance; see its [README](integration/org-mode/README.md) |
+| `tests/fixtures/` | Shared JSON fixtures, such as connector conformance cases |
+| `tests/support/` | Helpers used by tests, including the guard that blocks the live daemon |
 
-Validates that local LLM prompts (targeting qwen3:4b via Ollama) produce
-structurally valid and semantically reasonable output across every pipeline
-stage: extraction, decision, summary, and contradiction detection.
-
-### Requirements
-
-- Ollama running locally on port 11434
-- qwen3:4b model pulled (`ollama pull qwen3:4b`)
-
-### Running
+`bun run test` from the repository root builds the workspace and runs these
+tests with the rest of the suite through `scripts/run-hermetic-tests.ts`. Run
+one file the same way:
 
 ```bash
+bun scripts/run-hermetic-tests.ts tests/integration/hook-lifecycle.test.ts
+```
+
+[CONTRIBUTING.md](../CONTRIBUTING.md) covers the test runner and the checks CI
+runs.
+
+## LLM prompt tests
+
+`tests/integration/pipeline-llm.test.ts` sends extraction, decision, summary,
+and contradiction-detection prompts to a local Ollama model (`qwen3:4b` at
+`http://localhost:11434`) and checks that the output parses and passes
+validation. The prompts are copies kept in the test file; the test does not
+import the daemon's current prompts, so a passing run says nothing about
+production prompts.
+
+```bash
+ollama pull qwen3:4b
 bun test ./tests/integration/pipeline-llm.test.ts
 ```
 
-Note: these tests are NOT discovered by the default `bun test` command
-because `bunfig.toml` scopes test discovery to `platform/, surfaces/, integrations/, libs/, dist/, and web/`. Run them
-with an explicit `./` path prefix.
+- Each prompt runs three times; at least two runs must succeed.
+- If Ollama or the model is unavailable, the LLM tests return early and pass,
+  so the file is safe to include in the default suite.
+- Requests use Ollama's `format: "json"` and `think: false`. Response times
+  are logged.
+- The schema-compliance tests at the end of the file run without a model.
+- `tests/integration/fixtures/transcripts.ts` holds the sample transcripts.
 
-## Issue Reproductions
+## Issue reproductions
 
-Issue-specific integration reproductions live under `tests/integration/repros/`.
-The #1059 sustained-ingestion reproduction can be evaluated with:
+Issue-specific reproductions live under `tests/integration/repros/`. The #1059
+sustained-ingestion reproduction:
 
 ```bash
 bun test ./tests/integration/repros/1059/repro-1059-eval.test.ts
 bun run ./tests/integration/repros/1059/repro-1059-harness.ts
 ```
 
-### Design
+## Phase D stability acceptance (#1543)
 
-- **Non-deterministic**: Each LLM prompt runs 3 times with statistical
-  assertions (at least 2/3 must produce valid output).
-- **Graceful skip**: If Ollama is unavailable, the suite skips with a
-  message instead of failing.
-- **Performance tracking**: Response times are logged for each test.
-- **Schema compliance tests**: Parsing and validation logic is also
-  tested without LLM calls (pure unit tests).
+`tests/integration/acceptance/` boots the daemon from source against a
+generated, production-shaped database and judges its stability:
 
-### Key Insight: JSON Mode
+- An event-loop probe (`loop-probe.ts`) is preloaded into the daemon process
+  and samples the per-second maximum event-loop delay.
+- The embedding provider refuses connections while a synthetic source root
+  keeps source sync busy, the trigger shape from #1671.
+- Pollers hit `/health/live` every 250 ms, `/api/status` every 2 s, and
+  `/api/diagnostics` every 5 s while a write load goes through the normal
+  remember path.
+- It passes with no event-loop block of 2000 ms or more, `/health/live` p95
+  under 500 ms, and `/api/status` p95 under 1000 ms.
 
-The tests use Ollama's `format: "json"` and `think: false` options.
-Without these, qwen3:4b generates massive chain-of-thought preambles
-(100+ seconds per call). With them, responses drop to 0.5-9 seconds.
-
-The production pipeline does NOT use `format: "json"` -- it strips
-`<think>` blocks and uses balanced-brace extraction post-hoc. This
-means a prompt regression that breaks JSON output could pass these
-tests but fail in production. Future work: add a test mode that
-exercises the production path (no JSON mode, with think block stripping).
-
-### Fixtures
-
-`tests/integration/fixtures/transcripts.ts` contains realistic sample
-conversation transcripts at varying sizes (small, medium, large) plus
-edge cases (unicode-heavy, minimal).
-
-### Typical Performance (qwen3:4b, JSON mode, desktop hardware)
-
-| Stage | Avg Response Time |
-|-------|------------------|
-| Extraction (small) | ~3s |
-| Extraction (medium/large) | ~8s |
-| Decision | ~0.6s |
-| Summary | ~3-8s |
-| Contradiction | ~0.6s |
-
-## Phase D Stability Acceptance (#1543)
-
-`tests/integration/acceptance/` boots the real daemon from source against a
-deterministic production-shaped database (~106k memories, ~11k transcript
-jobs, telemetry, source index — full scale) and judges daemon stability:
-
-- an event-loop occupancy probe is preloaded INTO the daemon process
-  (`bun --preload tests/integration/acceptance/loop-probe.ts`) and samples
-  per-second max event-loop delay via `perf_hooks.monitorEventLoopDelay`;
-- the embedding provider is intentionally dead (refused connections) while a
-  synthetic source root keeps source sync walking — the #1671 trigger shape;
-- concurrent pollers hit `/health/live` (250ms), `/api/status` (2s), and
-  `/api/diagnostics` (5s) while a foreground write load flows through the
-  normal remember path;
-- acceptance criteria (#1543): zero event-loop blocks >= 2000ms,
-  `/health/live` p95 < 500ms, `/api/status` p95 < 1000ms.
-
-The harness is a judge, not a fixer: if it fails on current main, that is the
-harness working — the numbers are the baseline.
-
-### Running
+The harness reports; it does not fix. A failure on current main is a baseline,
+not a harness bug.
 
 ```bash
-bun tests/integration/acceptance/run.ts --scale full   # full deployment profile
-bun tests/integration/acceptance/run.ts --scale smoke  # smaller db, 90s run
-bun tests/integration/acceptance/run.ts --scale smoke --keep  # keep workspace for inspection
+bun tests/integration/acceptance/run.ts --scale full          # full deployment profile
+bun tests/integration/acceptance/run.ts --scale smoke         # smaller database, 90-second run
+bun tests/integration/acceptance/run.ts --scale smoke --keep  # keep the workspace for inspection
 ```
 
-Output: a human summary on stderr plus a machine-readable JSON artifact
-(`phase-d-acceptance-<scale>.json`) with per-metric percentiles, failures,
-probe samples, and the daemon log path. CI runs the smoke variant on
-PRs/main (`.github/workflows/phase-d-acceptance.yml`) and the full variant
-nightly.
+It prints a summary on stderr and writes `phase-d-acceptance-<scale>.json` with
+per-metric percentiles, failures, probe samples, and the daemon log path.
+`.github/workflows/phase-d-acceptance.yml` runs the smoke scale on pull
+requests and pushes to main, and the full scale on a nightly schedule.
 
-## Boot Wedge Safety Gate
+## Boot wedge safety gate
 
-`tests/integration/boot-wedge/run.ts` is the short L1 safety check for the
-source-run daemon boundary. It uses a fresh isolated workspace, waits for the
-real `/health/live` endpoint, then samples liveness and Linux `/proc` CPU usage
-for 30 seconds. The gate fails if startup takes more than 60 seconds, any
-liveness sample fails or exceeds 2 seconds, CPU sampling produces fewer than
-five samples, or the daemon process tree reaches 95% of one CPU during the idle
-observation.
+`tests/integration/boot-wedge/run.ts` starts the source daemon in a fresh
+isolated workspace, waits for `/health/live`, then samples liveness and Linux
+`/proc` CPU use for 30 seconds. It fails if startup takes more than 60 seconds,
+any liveness request fails or takes more than 2 seconds, fewer than five CPU
+samples are collected, or the daemon process tree reaches 95% of one CPU while
+idle.
 
 ```bash
 bun tests/integration/boot-wedge/run.ts
 bun tests/integration/boot-wedge/run.ts --out /path/to/artifacts
 ```
 
-The CI workflow (`.github/workflows/boot-wedge.yml`) runs this source boundary
-on daemon/core changes and uploads `boot-wedge.json` even when the gate fails.
+`.github/workflows/boot-wedge.yml` runs it on daemon and core changes and
+uploads `boot-wedge.json` even when the gate fails.
