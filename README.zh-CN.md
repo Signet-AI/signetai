@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=24797c84675b369c192215cbacf07472dda891a2 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **防骗警示：Signet 没有任何代币或加密货币。** 任何使用 Signet 之名的代币或加密货币都与本项目无关。请不要以为购买它们就是在支持 Signet。
 
@@ -136,7 +136,7 @@ signet desktop install
 - **智能体范围：**记忆按智能体划分范围；参见[智能体范围](https://docs.signetai.sh/knowledge-graph/#agent-scope)。
 - **机密信息：**机密信息以加密方式存储，主密钥保存在操作系统的钥匙串（keyring）中。在没有可用钥匙串的主机上，Signet 会改用兼容密钥，提供方健康状态会将其报告为 degraded；已使用钥匙串的存储在钥匙串被锁定或缺失时会报错，而不会回退。请把钥匙串纳入你的备份计划；参见[机密信息](https://docs.signetai.sh/secrets/)。
 - **凭据：**与已知凭据格式匹配的文本（例如 API 密钥）会在召回和上下文结果中被遮盖。
-- **保护状态：**`signet status --json` 和 API 会报告工作区的哪些部分有最新备份；参见 [Workspace v2](https://docs.signetai.sh/workspace-v2/)。
+- **保护状态：**`signet status --json` 和 API 会报告工作区各部分的保护依据，以及恢复是否已验证；参见 [Workspace v2](https://docs.signetai.sh/workspace-v2/)。
 
 ## 遥测
 

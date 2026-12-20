@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=24797c84675b369c192215cbacf07472dda891a2 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **사기 경고: Signet에는 토큰이나 코인이 없습니다.** Signet이라는 이름을 사용하는 모든 토큰과 코인은 이 프로젝트와 아무런 관련이 없습니다. Signet을 지원한다고 여기고 구매하지 마세요.
 
@@ -136,7 +136,7 @@ signet desktop install
 - **에이전트 범위:** 메모리는 에이전트별로 범위가 나뉩니다. [에이전트 범위](https://docs.signetai.sh/knowledge-graph/#agent-scope)를 참고하세요.
 - **시크릿:** 시크릿은 암호화되어 저장되며, 마스터 키는 OS 키링에 보관됩니다. 키링을 사용할 수 없는 호스트에서는 호환 키를 대신 사용하며, 공급자 상태는 이를 degraded로 보고합니다. 키링을 사용하는 저장소에서는 키링이 잠겨 있거나 없으면 대체하지 않고 오류가 됩니다. 키링을 백업 계획에 포함하세요. 자세한 내용은 [시크릿](https://docs.signetai.sh/secrets/) 문서를 참고하세요.
 - **자격 증명:** API 키처럼 알려진 자격 증명 형식과 일치하는 텍스트는 회상 및 컨텍스트 결과에서 가려집니다.
-- **보호 상태:** `signet status --json`과 API는 워크스페이스의 어느 부분에 최신 백업이 있는지 보고합니다. [Workspace v2](https://docs.signetai.sh/workspace-v2/)를 참고하세요.
+- **보호 상태:** `signet status --json`과 API는 워크스페이스 각 부분의 보호 근거와 복원이 검증되었는지를 보고합니다. [Workspace v2](https://docs.signetai.sh/workspace-v2/)를 참고하세요.
 
 ## 텔레메트리
 

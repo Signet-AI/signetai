@@ -68,7 +68,7 @@ Restores a bundle into the workspace database.
 - One record or metadata file can be at most 16 MiB minus 64 KiB. Metadata is limited to 32 MiB and 10,000 files in total.
 - When the manifest has statistics, the memory, entity, relation, and skill totals must match the bundle, or the import rolls back.
 - A memory's `content_hash`, when present, must be the SHA-256 of its normalized text (lowercased, whitespace collapsed, trailing `.`, `,`, `!`, `?`, `;`, and `:` removed), or of the lowercased text when normalization leaves nothing.
-- Errors about a specific record line, such as invalid JSON or an oversized record, give the line number in the original file.
+- Errors about a specific record line, such as invalid JSON, give the line number in the original file. A record over the size limit is reported without a line number.
 - Identity and skill files are written after the database commit. If one of those writes fails, the command reports a partial import; the database records stay imported.
 - Existing memories are never changed. A memory whose ID already exists is skipped.
 - Import reports restored and skipped embedding counts. Vectors with a missing or mismatched profile, wrong dimensions, or an existing memory ID are skipped; the memory content can still import. A new workspace without an active profile does not adopt the bundle's model. Regenerate skipped vectors using the target workspace's embedding configuration.

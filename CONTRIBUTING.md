@@ -67,9 +67,9 @@ listed in
 
 Run tests through the hermetic runner. It supplies a temporary `HOME` and XDG
 directories and clears the Signet and harness environment variables listed in
-`CLEARED_ENV_KEYS` in `scripts/run-hermetic-tests.ts`, so tests do not use your
-workspace or harness configs. Other variables pass through, so run it from a
-shell with no other `SIGNET_*` variables set:
+`CLEARED_ENV_KEYS` in `scripts/run-hermetic-tests.ts`. Other variables pass
+through, including harness path overrides such as `KIMI_SHARE_DIR`, so run it
+from a shell with no other `SIGNET_*` or harness home variables set:
 
 ```bash
 bun run test:hermetic platform/daemon/src/recall/search/memory-search.test.ts
