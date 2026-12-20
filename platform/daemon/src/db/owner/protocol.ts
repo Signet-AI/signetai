@@ -502,7 +502,11 @@ export type DbOwnerRequest =
 	| { readonly kind: "operator_job"; readonly request: import("../../runtime/operator/job-contract").OperatorRequest }
 	| { readonly kind: "memory_head"; readonly request: MemoryHeadRequest }
 	| { readonly kind: "initialize"; readonly agentsDir?: string }
-	| { readonly kind: "query"; readonly statement: DbOwnerStatement }
+	| {
+			readonly kind: "query";
+			readonly statement: DbOwnerStatement;
+			readonly redactPointers?: import("../../recall/scope/pointers").PointerRedaction;
+	  }
 	| { readonly kind: "transaction"; readonly transaction: DbOwnerTransaction }
 	| {
 			readonly kind: "batch";
@@ -645,6 +649,7 @@ export interface DbOwnerRecallPayload {
 	readonly agentId?: string;
 	readonly query?: string;
 	readonly queryEmbedding?: readonly number[] | null;
+	readonly redactPointers?: import("../../recall/scope/pointers").PointerRedaction;
 }
 
 export type DbOwnerVectorRepairOperation = "resync" | "clean-orphans";

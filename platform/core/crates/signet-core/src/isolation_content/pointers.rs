@@ -289,17 +289,36 @@ fn apply(
     }
 }
 
+fn collected(value: &JsonValue) -> Result<Collected> {
+    let mut found = Collected {
+        order: Vec::new(),
+        refs: BTreeMap::new(),
+    };
+    collect(value, 0, false, &mut found)?;
+    Ok(found)
+}
+
+pub fn redact_unreferenced(
+    value: &JsonValue,
+    organization_mode: bool,
+) -> Result<Option<ProjectedValue>> {
+    if !collected(value)?.order.is_empty() {
+        return Ok(None);
+    }
+    let (value, redacted) = apply(value, false, &BTreeSet::new(), organization_mode);
+    Ok(Some(ProjectedValue {
+        value,
+        complete: !redacted,
+    }))
+}
+
 pub fn redact(
     tx: &mut Tx<'_>,
     reader: &Reader,
     value: &JsonValue,
     organization_mode: bool,
 ) -> Result<ProjectedValue> {
-    let mut found = Collected {
-        order: Vec::new(),
-        refs: BTreeMap::new(),
-    };
-    collect(value, 0, false, &mut found)?;
+    let found = collected(value)?;
     if found.order.len() > MAX_POINTER_REFERENCES {
         return Err(Error::LimitExceeded(
             "Pointer admission limit exceeded".into(),

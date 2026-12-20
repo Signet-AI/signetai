@@ -1,5 +1,5 @@
 import type { JsonValue, ProjectedValue, ReaderInput } from "@signet/core-binding";
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 declare module "hono" {
@@ -7,6 +7,11 @@ declare module "hono" {
 		readResponseReader: ReaderInput;
 		readPointersRedacted: boolean;
 	}
+}
+
+export interface PointerRedaction {
+	readonly reader: ReaderInput;
+	readonly organizationMode: boolean;
 }
 
 function json(value: unknown): JsonValue {
@@ -36,18 +41,37 @@ export function inOriginalOrder(original: JsonValue, projected: JsonValue): Json
 	return ordered;
 }
 
+export function pointerRedactionCommand(value: unknown, redaction: PointerRedaction) {
+	const input = json(value);
+	return {
+		input,
+		command: {
+			op: "content.redactPointers" as const,
+			payload: { reader: redaction.reader, value: input, organizationMode: redaction.organizationMode },
+		},
+	};
+}
+
+export function redactedResponse(input: JsonValue, projected: unknown): JsonValue {
+	if (typeof projected !== "object" || projected === null || !Object.hasOwn(projected, "value"))
+		throw new Error("Invalid pointer redaction response");
+	return inOriginalOrder(input, json(Reflect.get(projected, "value")));
+}
+
+export function responsePointerRedaction(c: Context): PointerRedaction | undefined {
+	const reader = c.get("readResponseReader");
+	return reader ? { reader, organizationMode: Boolean(c.get("organization")) } : undefined;
+}
+
 export async function redactReadPointers(
 	value: unknown,
 	reader: ReaderInput,
 	organizationMode = true,
 ): Promise<JsonValue> {
 	const owner = await getDbOwnerForAccessor(getDbAccessor());
-	const input = json(value);
+	const { input, command } = pointerRedactionCommand(value, { reader, organizationMode });
 	const projected = await owner.submit<ProjectedValue>(
-		{
-			kind: "content_read",
-			command: { op: "content.redactPointers", payload: { reader, value: input, organizationMode } },
-		},
+		{ kind: "content_read", command },
 		{ operation: "content.redactPointers", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 500 },
 	).result;
 	return inOriginalOrder(input, projected.value);

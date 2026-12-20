@@ -163,16 +163,22 @@ async function executeInlineOwnerRequest(
 		return inlineIsolationCommand(request.command);
 	}
 	if (request.kind === "query") {
-		if (
+		const redaction = request.redactPointers;
+		const isolate = inlineIsolationCommand;
+		if (redaction !== undefined && (request.statement.result === "run" || isolate === null))
+			throw new Error("Unsupported inline owner request: pointer redaction");
+		const value =
 			request.statement.readonly === false ||
 			(request.statement.result === "run" && request.statement.transactional !== false)
-		) {
-			return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => inlineStatement(db, request.statement));
-		}
-		if (request.statement.result === "run") {
-			return await invokeAccessorAsync(accessor, "withWriteDbAsync", (db) => inlineStatement(db, request.statement));
-		}
-		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) => inlineStatement(db, request.statement));
+				? await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => inlineStatement(db, request.statement))
+				: request.statement.result === "run"
+					? await invokeAccessorAsync(accessor, "withWriteDbAsync", (db) => inlineStatement(db, request.statement))
+					: await invokeAccessorAsync(accessor, "withReadDbAsync", (db) => inlineStatement(db, request.statement));
+		if (redaction === undefined || value === undefined) return value;
+		if (isolate === null) throw new Error("Unsupported inline owner request: pointer redaction");
+		const { pointerRedactionCommand, redactedResponse } = await import("../../recall/scope/pointers");
+		const { input, command } = pointerRedactionCommand(JSON.parse(JSON.stringify(value) ?? "null"), redaction);
+		return redactedResponse(input, isolate(command));
 	}
 	if (request.kind === "transaction") {
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
@@ -693,6 +699,24 @@ async function submitWithAdmission<Result>(
 			await new Promise<void>((resolve) => setTimeout(resolve, Math.min(25, remainingMs)));
 		}
 	}
+}
+
+export function dbOwnerRedactedQuery<Row = unknown>(
+	statement: DbOwnerStatement,
+	redactPointers: import("../../recall/scope/pointers").PointerRedaction,
+	options: DbOwnerSqlOptions,
+): Promise<Row>;
+export async function dbOwnerRedactedQuery(
+	statement: DbOwnerStatement,
+	redactPointers: import("../../recall/scope/pointers").PointerRedaction,
+	options: DbOwnerSqlOptions,
+): Promise<unknown> {
+	if (statement.result === "run") throw new Error("Pointer redaction requires a row result");
+	return await submitWithAdmission<unknown>(
+		await getDbOwner(),
+		{ kind: "query", statement, redactPointers },
+		{ ...options, lane: options.lane ?? "read" },
+	);
 }
 
 export function dbOwnerQuery<Row = unknown>(statement: DbOwnerStatement, options: DbOwnerSqlOptions): Promise<Row>;

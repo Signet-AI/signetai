@@ -6,7 +6,7 @@ import {
 } from "@signet/core-binding";
 import { indexProjectMode } from "../../embeddings/vectors/projection";
 import { registerInlineIsolationCommand } from "./runtime";
-import { expandScopeSlots, hasScopeSlots } from "./statement-scope";
+import { expandScopeSlots, hasScopeSlots, withRequestScopePredicates } from "./statement-scope";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
@@ -26,6 +26,7 @@ import {
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { dirname, resolve } from "node:path";
 import {
+	attempt,
 	withWritePrincipal,
 	deleteCompartmentVectors,
 	activeVectorProjectionTable,
@@ -420,27 +421,55 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 		writeTransaction = false,
 	): unknown {
-		const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
-		const params = scoped.params.map((value) => bindParameter(value, writeTransaction));
-		const prepared = db.prepare(scoped.sql);
-		if (statement.result === "all" && statement.readonly !== false)
-			return enforceResultLimit(statement, prepared.all(...params));
-		if (statement.result === "get" && statement.readonly !== false)
-			return enforceResultLimit(statement, prepared.get(...params));
+		const bound = () => {
+			const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
+			return {
+				prepared: db.prepare(scoped.sql),
+				params: scoped.params.map((value) => bindParameter(value, writeTransaction)),
+			};
+		};
+		if ((statement.result === "all" || statement.result === "get") && statement.readonly !== false) {
+			const read = () => {
+				const { prepared, params } = bound();
+				return enforceResultLimit(
+					statement,
+					statement.result === "all" ? prepared.all(...params) : prepared.get(...params),
+				);
+			};
+			return hasScopeSlots(statement.sql) && !coreConnection.inTransaction ? withReadTransaction(read) : read();
+		}
 		if (statement.result === "all" || statement.result === "get") {
-			return withBusyRetry(
-				() =>
-					enforceResultLimit(statement, statement.result === "all" ? prepared.all(...params) : prepared.get(...params)),
-				context,
-			);
+			return withBusyRetry(() => {
+				const { prepared, params } = bound();
+				return enforceResultLimit(
+					statement,
+					statement.result === "all" ? prepared.all(...params) : prepared.get(...params),
+				);
+			}, context);
 		}
 		if (statement.transactional === false) {
+			const { prepared, params } = bound();
 			const result = prepared.run(...params);
 			if (context !== undefined) context.committed = true;
 			return enforceResultLimit(statement, result);
 		}
 
-		return withBusyRetry(() => enforceResultLimit(statement, prepared.run(...params)), context);
+		return withBusyRetry(() => {
+			const { prepared, params } = bound();
+			return enforceResultLimit(statement, prepared.run(...params));
+		}, context);
+	}
+
+	function withReadTransaction<Result>(read: () => Result): Result {
+		db.exec("BEGIN");
+		try {
+			const result = read();
+			db.exec("COMMIT");
+			return result;
+		} catch (error) {
+			attempt(() => db.exec("ROLLBACK"));
+			throw error;
+		}
 	}
 
 	function executeReadOnlyStatement(statement: DbOwnerStatement): unknown {
@@ -1250,14 +1279,24 @@ export function runDbOwnerWorker(): void {
 							}),
 						);
 		queryEmbedding.catch(() => undefined);
-		return await hybridRecall(
-			payload.params as Parameters<typeof hybridRecall>[0],
-			{ ...config, embedding },
-			async () => {
+		const recall = await withRequestScopePredicates(() =>
+			hybridRecall(payload.params as Parameters<typeof hybridRecall>[0], { ...config, embedding }, async () => {
 				const vector = await queryEmbedding;
 				return vector === null ? null : [...vector];
-			},
+			}),
 		);
+		if (payload.redactPointers === undefined) return recall;
+		const { publicRecallResponse } = await import("../../recall/search/public-response");
+		return { recall, response: await redactPointers(publicRecallResponse(recall), payload.redactPointers) };
+	}
+
+	async function redactPointers(
+		value: unknown,
+		redaction: import("../../recall/scope/pointers").PointerRedaction,
+	): Promise<unknown> {
+		const { pointerRedactionCommand, redactedResponse } = await import("../../recall/scope/pointers");
+		const { input, command } = pointerRedactionCommand(JSON.parse(JSON.stringify(value) ?? "null"), redaction);
+		return redactedResponse(input, isolationCommand(coreHandle, command));
 	}
 
 	async function executeInitialization(agentsDir: string | undefined, context?: JobExecutionContext): Promise<unknown> {
@@ -1500,9 +1539,13 @@ export function runDbOwnerWorker(): void {
 			}
 		}
 		if (job.request.kind === "query") {
-			return job.request.statement.readonly
+			if (job.request.redactPointers !== undefined && job.request.statement.result === "run")
+				throw new Error("Pointer redaction requires a row result");
+			const value = job.request.statement.readonly
 				? executeReadOnlyStatement(job.request.statement)
 				: executeStatement(job.request.statement, context);
+			if (job.request.redactPointers === undefined || value === undefined) return value;
+			return await redactPointers(value, job.request.redactPointers);
 		}
 		if ("command" in job.request) {
 			const mutating = coreOperationMutates(job.request.command.op);

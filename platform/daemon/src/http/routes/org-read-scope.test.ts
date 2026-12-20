@@ -96,7 +96,10 @@ beforeAll(async () => {
 		c.set("organization", org);
 		await next();
 	});
-	registerMemoryRoutes(app, { fetchEmbedding: async () => null });
+	registerMemoryRoutes(app, {
+		fetchEmbedding: async () => null,
+		recallOwner: await getDbOwnerForAccessor(getDbAccessor()),
+	});
 	registerSessionRoutes(app, {
 		gitConfig: {
 			enabled: false,
@@ -1079,3 +1082,44 @@ test("B7 byte streaming preserves multibyte characters at every chunk boundary",
 		db.prepare("DELETE FROM session_transcripts WHERE session_key='b7-unicode'").run(),
 	);
 }, 60000);
+test("memory reads and searches redact session pointers inside their own owner request", async () => {
+	getDbAccessor().withWriteTx((db) => {
+		db.prepare(
+			"INSERT INTO session_claims(session_key,agent_id,runtime_path,harness,claimed_at,expires_at,state) VALUES ('c5-hidden','beta','plugin','test',?,?,'active')",
+		).run(at, at);
+		db.prepare(
+			"INSERT INTO memories(id,type,content,created_at,updated_at,updated_by,agent_id,visibility,author_user_id,source_type,source_id) VALUES ('c5-pointer','fact','atlas pointer',?,?,'fixture','beta','private','bob','session','c5-hidden')",
+		).run(at, at);
+		db.prepare(
+			"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_by,applied_at) VALUES ('session','c5-hidden','beta','cls_hr','carol',?)",
+		).run(at);
+	});
+	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	const submit = owner.submit;
+	const operations: string[] = [];
+	owner.submit = (request, options) => {
+		operations.push(options.operation ?? "");
+		return submit.call(owner, request, options);
+	};
+	try {
+		const hidden = JSON.parse((await request("/api/memory/c5-pointer?agentId=beta", "alice")).body);
+		expect(hidden).toMatchObject({ id: "c5-pointer", source_type: "session", source_id: null, sessionId: null });
+		expect(operations.filter((operation) => operation === "content.redactPointers")).toEqual([]);
+		expect(operations.filter((operation) => operation === "memory.get")).toHaveLength(1);
+		const visible = JSON.parse((await request("/api/memory/c5-pointer?agentId=beta", "carol")).body);
+		expect(visible).toMatchObject({ source_id: "c5-hidden", sessionId: "c5-hidden" });
+		operations.length = 0;
+		const body = (await request("/api/memory/search?q=pointer&agentId=beta", "alice")).body;
+		expect(body).toContain('"id":"c5-pointer"');
+		expect(operations.filter((operation) => operation === "content.redactPointers")).toEqual([]);
+		expect(operations.filter((operation) => operation === "recall.hybrid")).toHaveLength(1);
+		const { redactReadPointers } = await import("../../recall/scope/pointers");
+		const { resolveReadScope, scopeReader } = await import("../../recall/scope/read-scope");
+		const alice = scopeReader(
+			await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("alice")),
+		);
+		expect(await redactReadPointers(JSON.parse(body), alice)).toEqual(JSON.parse(body));
+	} finally {
+		owner.submit = submit;
+	}
+});

@@ -404,11 +404,12 @@ pub fn run_read<R>(
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
     if !conn.is_autocommit() {
-        if conn
-            .query("PRAGMA query_only", Params::None)?
-            .first("query_only")
-            .and_then(Value::as_i64)
-            != Some(1)
+        if conn.read_guard() != Some(true)
+            && conn
+                .query("PRAGMA query_only", Params::None)?
+                .first("query_only")
+                .and_then(Value::as_i64)
+                != Some(1)
         {
             return Err(Error::Invalid("nested core transaction".into()));
         }
@@ -420,7 +421,13 @@ pub fn run_read<R>(
         Some(1) => false,
         _ => return Err(Error::Invalid("invalid query_only policy".into())),
     };
-    conn.execute_batch("PRAGMA query_only = ON")?;
+    if restore && conn.read_guard() == Some(false) && conn.holds_write_transaction() == Some(false)
+    {
+        return guarded_read(conn, f);
+    }
+    if restore {
+        conn.execute_batch("PRAGMA query_only = ON")?;
+    }
     let mut policy = ReadPolicy { conn, restore };
     let result = transaction(policy.conn, TransactionMode::Read, |conn| {
         f(&mut Tx { conn })
@@ -430,4 +437,29 @@ pub fn run_read<R>(
         policy.restore = false;
     }
     result
+}
+
+struct ReadGuard<'c> {
+    conn: &'c mut dyn Connection,
+}
+
+impl Drop for ReadGuard<'_> {
+    fn drop(&mut self) {
+        self.conn.set_read_guard(false);
+    }
+}
+
+fn guarded_read<R>(
+    conn: &mut dyn Connection,
+    f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
+) -> Result<R> {
+    conn.set_read_guard(true);
+    let guard = ReadGuard { conn };
+    transaction(guard.conn, TransactionMode::Read, |conn| {
+        let value = f(&mut Tx { conn })?;
+        if conn.holds_write_transaction() != Some(false) {
+            return Err(Error::Invalid("read operation attempted a write".into()));
+        }
+        Ok(value)
+    })
 }

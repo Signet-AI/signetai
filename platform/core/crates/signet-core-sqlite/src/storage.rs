@@ -104,6 +104,7 @@ pub struct Sqlite {
     budgets: Vec<std::sync::Arc<MaintenanceScope>>,
     pub(crate) db: Box<rusqlite::Connection>,
     _lock: Option<File>,
+    read_guard: bool,
 }
 
 unsafe impl Send for Sqlite {}
@@ -281,6 +282,7 @@ impl Sqlite {
             budgets: Vec::new(),
             db: Box::new(db),
             _lock: lock,
+            read_guard: false,
         })
     }
 
@@ -685,6 +687,19 @@ impl Connection for Sqlite {
 
     fn is_autocommit(&self) -> bool {
         self.db.is_autocommit()
+    }
+
+    fn holds_write_transaction(&self) -> Option<bool> {
+        let state = unsafe { rusqlite::ffi::sqlite3_txn_state(self.db.handle(), std::ptr::null()) };
+        Some(state == rusqlite::ffi::SQLITE_TXN_WRITE)
+    }
+
+    fn read_guard(&self) -> Option<bool> {
+        Some(self.read_guard)
+    }
+
+    fn set_read_guard(&mut self, active: bool) {
+        self.read_guard = active;
     }
 }
 pub enum Cell<'a> {

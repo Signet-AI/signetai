@@ -731,6 +731,26 @@ describe("content.redactPointers and content.publicResponse", () => {
 		).toEqual({ nested: [{ id: "keep" }] });
 	});
 
+	test("a value without pointers is projected without a reader lookup; any pointer still resolves the reader", () => {
+		const { handle, db } = workspace({ claimed: true });
+		run(db, "UPDATE auth_sessions SET revoked_at=? WHERE id='s1'", now);
+		const reader = own(user("u1", "s1"));
+		const plain: JsonValue = { id: "m-a1", content: "x", author_user_id: "u2", nested: [{ rowid: 1, kept: true }] };
+		expect(isolationCall(handle, "content.redactPointers", { reader, value: plain, organizationMode: true })).toEqual({
+			value: { id: "m-a1", content: "x", nested: [{ kept: true }] },
+			complete: true,
+		});
+		expect(
+			code(() =>
+				isolationCall(handle, "content.redactPointers", {
+					reader,
+					value: { id: "m-a1", supersededBy: "m-a2" },
+					organizationMode: true,
+				}),
+			),
+		).toBe("unauthorized");
+	});
+
 	test("pointer nesting beyond the bound is refused before any read", () => {
 		const { handle } = workspace({ claimed: false });
 		let value: JsonValue = "leaf";

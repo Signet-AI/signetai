@@ -7,7 +7,7 @@ import {
 } from "@signet/core-binding";
 import { auditOrgExport } from "../../auth/organization-admin";
 import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
-import { readPointerMiddleware } from "../../recall/scope/pointers";
+import { type PointerRedaction, readPointerMiddleware, responsePointerRedaction } from "../../recall/scope/pointers";
 import { projectVisibleMemories } from "../../embeddings/vectors/umap-projection";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -44,9 +44,9 @@ import { evidenceCompartmentInTx, syncVecDeleteBySourceId, syncVecInsert, vector
 import { memoryWriteDedupeSql } from "../../db/owner/helpers";
 import { requireWriteAuthor } from "../../auth/audit-owner";
 import type { DbOwnerClient } from "../../db/owner/client";
-import { DB_OWNER_MAX_WORK_UNITS, type DbOwnerParameter } from "../../db/owner/protocol";
-import { hybridRecallThroughDbOwner } from "../../db/owner/recall";
-import { dbOwnerQuery } from "../../db/owner/runtime";
+import { DB_OWNER_MAX_WORK_UNITS, type DbOwnerParameter, type DbOwnerStatement } from "../../db/owner/protocol";
+import { hybridRecallResponseThroughDbOwner, hybridRecallThroughDbOwner } from "../../db/owner/recall";
+import { dbOwnerQuery, dbOwnerRedactedQuery } from "../../db/owner/runtime";
 import { contentRead, type ContentReadAnswer } from "../../recall/scope/content-read";
 import { readScopeSql, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
@@ -681,26 +681,62 @@ async function resolveMemoryReadScope(
 	};
 }
 
+const SESSION_POINTER_SQL =
+	"typeof(m.source_id) = 'text' AND typeof(m.source_type) = 'text' AND substr(m.source_type, 1, 7) = 'session'";
+
+function memoryReadStatement(memoryId: string, scope: MemoryReadScope, response: boolean): DbOwnerStatement {
+	return {
+		sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.importance, m.tags, m.pinned, m.who, m.agent_id,
+		        m.source_id, m.source_type, m.source_path, m.runtime_path,
+		        m.idempotency_key, m.project, NULL AS session_id, m.confidence,
+		        m.access_count, m.last_accessed, m.is_deleted, m.deleted_at,
+		        m.extraction_status, m.embedding_model, m.version,
+		        m.memory_kind, m.created_at, m.updated_at, m.updated_by${
+							response
+								? `,
+		        CASE WHEN ${SESSION_POINTER_SQL} THEN m.source_id END AS sessionId,
+		        CASE WHEN ${SESSION_POINTER_SQL} THEN 1 ELSE 0 END AS session_pointer`
+								: ""
+						}
+		 FROM memories m
+		 WHERE m.id = ?
+		   AND (m.is_deleted = 0 OR m.is_deleted IS NULL)${scope.sql}`,
+		params: [memoryId, ...scope.args],
+		result: "get",
+	};
+}
+
 async function readMemoryInScope(
 	memoryId: string,
 	scope: MemoryReadScope,
 ): Promise<Record<string, unknown> | undefined> {
-	return await dbOwnerQuery<Record<string, unknown> | undefined>(
-		{
-			sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.importance, m.tags, m.pinned, m.who, m.agent_id,
-			        m.source_id, m.source_type, m.source_path, m.runtime_path,
-			        m.idempotency_key, m.project, NULL AS session_id, m.confidence,
-			        m.access_count, m.last_accessed, m.is_deleted, m.deleted_at,
-			        m.extraction_status, m.embedding_model, m.version,
-			        m.memory_kind, m.created_at, m.updated_at, m.updated_by
-			 FROM memories m
-			 WHERE m.id = ?
-			   AND (m.is_deleted = 0 OR m.is_deleted IS NULL)${scope.sql}`,
-			params: [memoryId, ...scope.args],
-			result: "get",
-		},
+	return await dbOwnerQuery<Record<string, unknown> | undefined>(memoryReadStatement(memoryId, scope, false), {
+		operation: "memory.get",
+		lane: "read",
+		deadlineMs: 5_000,
+		estimatedWorkUnits: 1,
+	});
+}
+
+async function readMemoryResponseInScope(
+	memoryId: string,
+	scope: MemoryReadScope,
+	redaction: PointerRedaction,
+): Promise<Record<string, unknown> | undefined> {
+	const row = await dbOwnerRedactedQuery<Record<string, unknown> | undefined | null>(
+		memoryReadStatement(memoryId, scope, true),
+		redaction,
 		{ operation: "memory.get", lane: "read", deadlineMs: 5_000, estimatedWorkUnits: 1 },
 	);
+	if (!row) return undefined;
+	const { sessionId, session_pointer: pointer, ...memory } = row;
+	return {
+		...memory,
+		sourcePath: memory.source_path,
+		runtimePath: memory.runtime_path,
+		idempotencyKey: memory.idempotency_key,
+		sessionId: pointer === 1 ? sessionId : undefined,
+	};
 }
 
 async function readReplayedMemory(
@@ -944,6 +980,21 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 	): Promise<RecallResponse> => {
 		if (recallOwner !== undefined) return await hybridRecallThroughDbOwner(recallOwner, params, config);
 		return await hybridRecallFn(params, config, embedFn);
+	};
+	const routeRecallResponse = async (
+		c: Context,
+		params: RecallParams,
+		config: ResolvedMemoryConfig,
+		embedFn: Parameters<typeof hybridRecall>[2],
+	): Promise<{ readonly recall: RecallResponse; readonly response: unknown }> => {
+		const redaction = responsePointerRedaction(c);
+		if (recallOwner === undefined || redaction === undefined) {
+			const recall = await routeRecall(params, config, embedFn);
+			return { recall, response: publicRecallResponse(recall) };
+		}
+		const result = await hybridRecallResponseThroughDbOwner(recallOwner, params, config, redaction);
+		c.set("readPointersRedacted", true);
+		return result;
 	};
 	const fetchEmbeddingFn = deps.fetchEmbedding ?? fetchEmbedding;
 	const getInferenceRouterOrNullFn = deps.getInferenceRouterOrNull ?? getInferenceRouterOrNull;
@@ -2348,7 +2399,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				recallMode: "direct",
 				...(scopeProject ? { project: scopeProject } : {}),
 			};
-			const result = await routeRecall(
+			const { recall: result, response } = await routeRecallResponse(
+				c,
 				params,
 				cfg,
 				recallAttributedEmbedFn(fetchEmbedding, agentId, recordRouteOperationFailure(c)),
@@ -2372,7 +2424,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				c.header("x-signet-operation-degraded", "1");
 				c.header("x-signet-operation-cause", result.meta.degradation ?? "fts_index_incomplete");
 			}
-			return c.json(publicRecallResponse(result));
+			return c.json(response);
 		} catch (e) {
 			recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
 			logger.error("memory", "Search (recall alias) failed", e as Error);
@@ -2399,6 +2451,13 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const scope = await resolveMemoryReadScope(c);
 		if (scope instanceof Response) return scope;
+		const redaction = responsePointerRedaction(c);
+		if (redaction) {
+			const response = await readMemoryResponseInScope(memoryId, scope, redaction);
+			if (!response) return c.json({ error: "not found" }, 404);
+			c.set("readPointersRedacted", true);
+			return c.json(response);
+		}
 		const row = await readMemoryInScope(memoryId, scope);
 
 		if (!row) {
