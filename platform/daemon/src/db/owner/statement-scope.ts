@@ -79,6 +79,32 @@ function placeholdersBefore(sql: string, end: number): number {
 	return count;
 }
 
+interface DecodedSlot {
+	readonly key: string;
+	readonly reader: Readonly<Record<string, unknown>>;
+	readonly shape: ScopeSlotShape;
+}
+
+const DECODED_SLOT_LIMIT = 64;
+const decodedSlots = new Map<string, DecodedSlot>();
+
+function decodeSlot(token: string): DecodedSlot {
+	const hit = decodedSlots.get(token);
+	if (hit) {
+		decodedSlots.delete(token);
+		decodedSlots.set(token, hit);
+		return hit;
+	}
+	const { reader, ...shape } = scopeSlotSchema.parse(JSON.parse(Buffer.from(token, "base64url").toString("utf8")));
+	const decoded = { key: JSON.stringify(reader), reader, shape };
+	decodedSlots.set(token, decoded);
+	for (const stale of decodedSlots.keys()) {
+		if (decodedSlots.size <= DECODED_SLOT_LIMIT) break;
+		decodedSlots.delete(stale);
+	}
+	return decoded;
+}
+
 function resolveTokens(
 	db: object,
 	encoded: readonly string[],
@@ -86,8 +112,7 @@ function resolveTokens(
 ): readonly ScopePredicate[] {
 	const readers = new Map<string, ReaderSlots>();
 	encoded.forEach((token, index) => {
-		const { reader, ...shape } = scopeSlotSchema.parse(JSON.parse(Buffer.from(token, "base64url").toString("utf8")));
-		const key = JSON.stringify(reader);
+		const { key, reader, shape } = decodeSlot(token);
 		const group = readers.get(key) ?? { reader, slots: [] };
 		group.slots.push({ token: index, shape });
 		readers.set(key, group);
