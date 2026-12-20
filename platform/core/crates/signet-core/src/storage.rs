@@ -154,4 +154,8 @@ pub trait Connection {
     }
 
     fn set_read_guard(&mut self, _active: bool) {}
+
+    fn database_key(&self) -> Option<&str> {
+        None
+    }
 }

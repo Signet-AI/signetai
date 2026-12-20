@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199, 200] as const;
+const addedVersions = [197, 198, 199, 200, 201] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -61,7 +61,12 @@ export function referenceCatalog(actual: Catalog): Catalog {
 	return {
 		...actual,
 		schema: actual.schema
-			.filter((object) => !owned.has(object.name) && !owned.has(object.tbl_name))
+			.filter(
+				(object) =>
+					!owned.has(object.name) &&
+					!owned.has(object.tbl_name) &&
+					!(object.type === "trigger" && object.name.startsWith("authority_version_")),
+			)
 			.map((object) =>
 				object.name === "transcript_capture_jobs" && object.type === "table"
 					? { ...object, sql: object.sql?.replace(", lifecycle_token TEXT NOT NULL DEFAULT ''", "") ?? null }

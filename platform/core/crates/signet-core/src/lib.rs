@@ -20,6 +20,7 @@ pub mod normalization;
 pub mod ordering;
 pub mod queue;
 pub mod read_scope;
+mod scope_cache;
 pub mod storage;
 
 pub use error::{Error, Result};

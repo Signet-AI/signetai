@@ -240,4 +240,8 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
     fn is_autocommit(&self) -> bool {
         self.connection.is_autocommit()
     }
+
+    fn database_key(&self) -> Option<&str> {
+        self.connection.database_key()
+    }
 }

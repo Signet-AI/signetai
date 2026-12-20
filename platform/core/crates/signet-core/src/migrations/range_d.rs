@@ -29,4 +29,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(super::v200_capture_job_lifecycle::ARTIFACTS),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 201,
+        name: "Authority version",
+        up: super::v201_authority_version::up,
+        artifacts: Some(super::v201_authority_version::ARTIFACTS),
+        foreign_keys_off: false,
+    },
 ];

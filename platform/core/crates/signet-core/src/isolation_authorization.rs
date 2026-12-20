@@ -195,13 +195,31 @@ fn unauthorized() -> Error {
     denied(IsolationErrorCode::Unauthorized)
 }
 
-fn expired(at: Option<String>, now: Option<&str>) -> Result<bool> {
+fn expiry(
+    at: Option<String>,
+    now: Option<&str>,
+) -> Result<(bool, Option<chrono::DateTime<chrono::FixedOffset>>)> {
     let (Some(at), Some(now)) = (at, now) else {
-        return Ok(false);
+        return Ok((false, None));
     };
     let now = chrono::DateTime::parse_from_rfc3339(now)
         .map_err(|error| Error::Invalid(error.to_string()))?;
-    Ok(chrono::DateTime::parse_from_rfc3339(&at).map_or(true, |at| at <= now))
+    Ok(match chrono::DateTime::parse_from_rfc3339(&at) {
+        Ok(at) => (at <= now, Some(at)),
+        Err(_) => (true, None),
+    })
+}
+
+fn expired(at: Option<String>, now: Option<&str>) -> Result<bool> {
+    Ok(expiry(at, now)?.0)
+}
+
+fn expired_in(tx: &mut Tx<'_>, at: Option<String>, now: Option<&str>) -> Result<bool> {
+    let (expired, at) = expiry(at, now)?;
+    if let Some(at) = at {
+        tx.observe_expiry(at, expired);
+    }
+    Ok(expired)
 }
 
 pub(crate) fn identifier(value: &str) -> Result<&str> {
@@ -234,7 +252,7 @@ fn api_key(tx: &mut Tx<'_>, id: &str, now: Option<&str>) -> Result<Rows> {
     )?;
     if key.is_empty()
         || key.first("revoked_at").is_some_and(|v| *v != Value::Null)
-        || expired(text(&key, "expires_at"), now)?
+        || expired_in(tx, text(&key, "expires_at"), now)?
     {
         return Err(unauthorized());
     }
@@ -281,7 +299,7 @@ fn legacy_authority(
                     "SELECT legacy_key_deadline FROM organization WHERE id=1",
                     &[],
                 )?;
-                if expired(text(&deadline, "legacy_key_deadline"), now)? {
+                if expired_in(tx, text(&deadline, "legacy_key_deadline"), now)? {
                     return Err(unauthorized());
                 }
             }
@@ -509,7 +527,7 @@ fn live_ancestry(
     )?;
     let expiry = text(&ancestry, "ancestor_expires_at");
     Ok((ancestry.first("live").and_then(Value::as_i64) == Some(1)
-        && !expired(expiry.clone(), now)?)
+        && !expired_in(tx, expiry.clone(), now)?)
     .then_some(expiry))
 }
 
@@ -574,7 +592,7 @@ fn stored_session_limits(
         Some(key_expiry) if key_expiry < ceiling_expiry => key_expiry,
         _ => ceiling_expiry,
     };
-    if expired(Some(expires_at.clone()), now)? {
+    if expired_in(tx, Some(expires_at.clone()), now)? {
         return Ok(Err(Expired));
     }
     let scope: KeyScope = stored_json(text(&key, "scope_json"))?;
@@ -658,7 +676,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
                 "SELECT access_expires_at,source_key_id,source_key_ceiling_json,permission_ceiling_json FROM auth_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL",
                 &[credential_id.into(), user_id.into()],
             )?;
-            if session.is_empty() || expired(text(&session, "access_expires_at"), now)? {
+            if session.is_empty() || expired_in(tx, text(&session, "access_expires_at"), now)? {
                 return Err(unauthorized());
             }
             let source = text(&session, "source_key_id");

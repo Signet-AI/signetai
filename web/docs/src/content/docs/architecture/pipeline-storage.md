@@ -305,7 +305,7 @@ implementation.
 Signet uses SQLite in WAL mode on local filesystems and rollback journaling on network filesystems. Migrations are numbered sequentially under
 `platform/core/crates/signet-core/src/migrations/`, run in order, and recorded in
 `schema_migrations` with checksum and timing data in
-`schema_migrations_audit`. The latest migration is `v200_capture_job_lifecycle.rs`, which gives capture jobs non-reused lifecycle tokens. Migration 199 persists resumable integrity-scan checkpoints.
+`schema_migrations_audit`. The latest migration is `v201_authority_version.rs`, which adds a durable authority version that triggers on every table reader-scope resolution reads change whenever an authority row changes; the native core caches resolved reader scopes against it. Migration 200 gives capture jobs non-reused lifecycle tokens. Migration 199 persists resumable integrity-scan checkpoints.
 Migration 192 indexes supersede detach history by predecessor and by time so restore and cancel windows never scan all history. Migration 191 retains the durable finalized-history guard across resumed hook sessions. Migration 190 installs schema triggers that journal keyword-source writes from any connection, including offline CLI writers, and indexes the in-flight classification lookup. Migration 189 converts legacy keyword repair markers to admission-partition journals. Index repair runs in bounded owner batches after migration and after each daemon start.
 Migration 187 backfills cold-memory ownership and classification provenance and partitions transcript import identity by compartment.
 

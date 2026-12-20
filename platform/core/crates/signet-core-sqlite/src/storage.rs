@@ -701,6 +701,10 @@ impl Connection for Sqlite {
     fn set_read_guard(&mut self, active: bool) {
         self.read_guard = active;
     }
+
+    fn database_key(&self) -> Option<&str> {
+        self.db.path().filter(|path| !path.is_empty())
+    }
 }
 pub enum Cell<'a> {
     Null,
