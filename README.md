@@ -131,7 +131,7 @@ signet desktop install
 - **Provenance:** recall results carry their source, so an agent can open the original evidence.
 - **Claim traces:** you can ask why Signet believes something and get the claim's history, competing claims, and source passages, from the CLI, API, or MCP.
 - **Agent scope:** memory is scoped per agent; see [agent scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
-- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. A host without a usable keyring falls back to a file-based key, and provider health reports it as degraded. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
+- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. On a host with no keyring available, Signet falls back to a compatibility key and provider health reports it as degraded; a locked keyring is an error, not a fallback. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
 - **Credentials:** text that matches a known credential format, such as an API key, is redacted from recall and context results.
 - **Protection status:** `signet status` and the API report which parts of your workspace have a current backup; see [Workspace v2](https://docs.signetai.sh/workspace-v2/).
 

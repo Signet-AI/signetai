@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=2ab7105703ddf190b791354a074c5039a7d7a2dc Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=0df9e229c382aff2dbf3fb1118c5b904b463a77b Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **사기 경고: Signet에는 토큰이나 코인이 없습니다.** Signet이라는 이름을 사용하는 모든 토큰과 코인은 이 프로젝트와 아무런 관련이 없습니다. Signet을 지원한다고 여기고 구매하지 마세요.
 
@@ -134,7 +134,7 @@ signet desktop install
 - **출처(Provenance):** 회상 결과에는 소스가 함께 붙어 있어 에이전트가 원본 증거를 열어 볼 수 있습니다.
 - **주장 추적(claim traces):** Signet이 왜 어떤 내용을 믿는지 물으면 CLI, API, MCP를 통해 주장의 이력, 경합하는 주장, 원본 구절을 확인할 수 있습니다.
 - **에이전트 범위:** 메모리는 에이전트별로 범위가 나뉩니다. [에이전트 범위](https://docs.signetai.sh/knowledge-graph/#agent-scope)를 참고하세요.
-- **시크릿:** 시크릿은 암호화되어 저장되며, 마스터 키는 OS 키링에 보관됩니다. 사용할 수 있는 키링이 없는 호스트는 파일 기반 키로 대체하며, 공급자 상태는 이를 degraded로 보고합니다. 키링을 백업 계획에 포함하세요. 자세한 내용은 [시크릿](https://docs.signetai.sh/secrets/) 문서를 참고하세요.
+- **시크릿:** 시크릿은 암호화되어 저장되며, 마스터 키는 OS 키링에 보관됩니다. 키링을 사용할 수 없는 호스트에서는 호환 키로 대체하며, 공급자 상태는 이를 degraded로 보고합니다. 잠긴 키링은 대체하지 않고 오류가 됩니다. 키링을 백업 계획에 포함하세요. 자세한 내용은 [시크릿](https://docs.signetai.sh/secrets/) 문서를 참고하세요.
 - **자격 증명:** API 키처럼 알려진 자격 증명 형식과 일치하는 텍스트는 회상 및 컨텍스트 결과에서 가려집니다.
 - **보호 상태:** `signet status`와 API는 워크스페이스의 어느 부분에 최신 백업이 있는지 보고합니다. [Workspace v2](https://docs.signetai.sh/workspace-v2/)를 참고하세요.
 

@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=2ab7105703ddf190b791354a074c5039a7d7a2dc Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=0df9e229c382aff2dbf3fb1118c5b904b463a77b Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **Betrugswarnung: Signet hat keinen Token oder Coin.** Jeder Token oder Coin, der den Namen Signet trägt, hat nichts mit diesem Projekt zu tun. Kauf ihn nicht in dem Glauben, damit Signet zu unterstützen.
 
@@ -134,7 +134,7 @@ signet desktop install
 - **Herkunft:** Abrufergebnisse tragen ihre Quelle, sodass ein Agent den ursprünglichen Beleg öffnen kann.
 - **Aussagen-Traces:** Du kannst fragen, warum Signet etwas glaubt, und bekommst den Verlauf der Aussage, konkurrierende Aussagen und Quellenpassagen – über die CLI, die API oder MCP.
 - **Agent-Scope:** Gedächtnis ist pro Agent abgegrenzt; siehe [Agent-Scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
-- **Secrets:** Secrets werden verschlüsselt gespeichert, mit dem Masterschlüssel im Keyring deines Betriebssystems. Ein Host ohne nutzbaren Keyring weicht auf einen dateibasierten Schlüssel aus, und der Provider-Status meldet das als eingeschränkt (degraded). Nimm den Keyring in deinen Backup-Plan auf; siehe [Secrets](https://docs.signetai.sh/secrets/).
+- **Secrets:** Secrets werden verschlüsselt gespeichert, mit dem Masterschlüssel im Keyring deines Betriebssystems. Auf einem Host ohne verfügbaren Keyring weicht Signet auf einen Kompatibilitätsschlüssel aus, und der Provider-Status meldet das als eingeschränkt (degraded); ein gesperrter Keyring führt zu einem Fehler, nicht zu einem Ausweichen. Nimm den Keyring in deinen Backup-Plan auf; siehe [Secrets](https://docs.signetai.sh/secrets/).
 - **Zugangsdaten:** Text, der einem bekannten Format für Zugangsdaten entspricht, etwa ein API-Schlüssel, wird in Abruf- und Kontextergebnissen unkenntlich gemacht.
 - **Schutzstatus:** `signet status` und die API melden, für welche Teile deines Workspace ein aktuelles Backup existiert; siehe [Workspace v2](https://docs.signetai.sh/workspace-v2/).
 
