@@ -1,29 +1,50 @@
 ---
 title: "Benchmarks"
-description: "Signet's benchmark harness, methodology, and current LongMemEval score."
+description: "Run Signet's MemoryBench benchmarks, choose a profile and models, and read the reports."
 ---
 
-Signet memory benchmarks run through `memorybench/`. The benchmark harness owns
-the datasets, checkpointing, answer generation, judging, retrieval metrics, and
-reports. Signet is only a MemoryBench provider.
+Signet's memory benchmarks run through MemoryBench, the harness in
+`memorybench/`. MemoryBench owns the datasets, checkpoints, answer generation,
+judging, retrieval metrics, and reports. Signet is one MemoryBench provider
+among several.
 
 `memorybench/` is a root workspace because it is a development harness, not a
-Signet runtime package. Runtime code still belongs under `platform/`, human
-surfaces under `surfaces/`, integrations under `integrations/`, and reusable
-libraries under `libs/`.
+Signet runtime package. Runtime code stays under `platform/`, human surfaces
+under `surfaces/`, integrations under `integrations/`, and reusable libraries
+under `libs/`.
 
-## Current LongMemEval score
+This page covers the repo wrapper (`bun run bench`), which starts an isolated
+Signet daemon and runs MemoryBench against it, and the standalone MemoryBench
+CLI for other providers.
 
-Signet's latest tracked MemoryBench LongMemEval runs average **97.6% answer
-accuracy** under the `rules` profile. This is an average across the current
-tracked local and canary score set, not a claim that every individual run lands
-at exactly that value.
+## Results ledger
 
-Per-run accuracy, Hit@K, MRR, context size, and Dreaming token use are recorded
-in the run ledger,
+Signet does not publish a headline benchmark score on this page. Tracked runs
+are recorded in the run ledger,
 [`.agents/skills/benchmarking/results/ledger.jsonl`](https://github.com/Signet-AI/signetai/blob/main/.agents/skills/benchmarking/results/ledger.jsonl).
+Each row records the run id, commit, benchmark, provider, question count,
+correct count, Hit@K, MRR, answering and judge models, the Dreaming model and
+executor, Dreaming pass count and token use, and a note on what changed. Every
+row so far is a LongMemEval sample run with the `signet-dreaming` provider. A
+sample run is not a full-benchmark score.
 
-## Default developer run
+## Before you run
+
+- Use the Bun version pinned in the root `package.json` `packageManager`
+  field. The wrapper refuses to run under another Bun version. If a different
+  `bun` shadows it under `bun run`, call `bun scripts/bench-memory.ts` with the
+  pinned Bun instead of `bun run bench`.
+- The isolated daemon needs a model credential. By default it calls Z.ai's GLM
+  Coding Plan endpoint, so set `ZAI_API_KEY` (or `SIGNET_BENCH_DREAMING_API_KEY`).
+  The default answering and judge models are also GLM, which read `ZAI_API_KEY`.
+  See [Models](#models) for other providers and local servers.
+- The wrapper reads `memorybench/.env` before it starts. Values already in the
+  environment win. The file is ignored by Git.
+- The check for a credential runs before everything else, including
+  `--dry-run`. A failed check leaves an empty `signet-memorybench-*` directory
+  in the system temp directory ([#2508](https://github.com/Signet-AI/signetai/issues/2508)).
+
+## Run a benchmark
 
 ```bash
 bun run bench
@@ -31,149 +52,272 @@ bun run bench
 
 This command:
 
-1. Builds the workspace with `bun run build`.
-2. Creates a temporary isolated Signet workspace under `/tmp`.
-3. Starts a Signet daemon bound to `127.0.0.1` on a free port.
-4. Runs MemoryBench against LongMemEval using the `signet` provider.
-5. Shuts the daemon down and removes the temporary workspace.
+1. Builds the workspace with `bun run build`, then builds the dashboard.
+2. Creates a temporary root (`signet-memorybench-*` in the system temp
+   directory) with its own `HOME` and Signet workspace.
+3. Runs `signet setup --non-interactive` into that workspace and starts its
+   daemon on `127.0.0.1` at a free port. See
+   [Benchmark workspace](#benchmark-workspace).
+4. Runs MemoryBench against LongMemEval with the `dreaming` profile.
+5. Stops the daemon and deletes the temporary root.
 
-The default run uses a small LongMemEval sample, one question per question type,
-so developers can run it while iterating. The command prints the exact
-MemoryBench command and run id before executing.
+Before it runs, the wrapper prints the run id, the workspace path, the daemon
+URL, the setup command, and the exact MemoryBench command. The daemon serves
+its dashboard at that URL while the run is active.
 
-MemoryBench reports scores by question type in `report.json`, so the default
-run gives a clean per-type breakdown without extra commands. Benchmark reports
-and run artifacts stay under ignored paths and should not be committed until the
-team explicitly decides to publish a score.
+The default run samples one question per LongMemEval question type, so it is
+small enough to run while iterating. MemoryBench reports scores per question
+type in `report.json`.
 
-## Prompt-submit gate benchmark
-
-The prompt-submit hot-path benchmark compares a substantive entity-context
-recall with a low-signal greeting:
-
-```bash
-bun run build:core
-bun scripts/bench-prompt-submit.ts
-```
-
-It prints prompt-submit latency, recall-stage timing, and synthetic embedding
-call counts for the before-gate substantive path and after-gate low-signal path.
-The benchmark uses a temporary database and synthetic embedding delay; it never
-reads the live workspace.
-
-## Larger runs
-
-Run the full LongMemEval benchmark:
-
-```bash
-bun run bench -- --full
-```
-
-Run a fixed-size sample:
-
-```bash
-bun run bench -- --limit 20
-bun run bench -- --sample 3
-```
-
-`--limit` and `--sample` select questions, not individual sessions. A small
-LongMemEval question set can still ingest many sessions because each question
-has its own haystack.
-
-Run one LongMemEval question type:
-
-```bash
-bun run bench -- --type temporal-reasoning --limit 20
-bun run bench -- --type knowledge-update --sample 5
-```
-
-Valid LongMemEval types include:
-
-```text
-single-session-user
-single-session-assistant
-single-session-preference
-multi-session
-temporal-reasoning
-knowledge-update
-```
-
-Run an explicit question set:
-
-```bash
-bun run bench -- --question-id 32260d93 --question-id 54026fce
-bun run bench:ingest -- --question-ids-file memorybench/config/autoresearch/longmemeval-canary-12.txt
-```
-
-`--question-id` is repeatable and also accepts comma-separated ids.
-`--question-ids-file` reads one id per line and ignores blank lines and
-`#` comments. Use this for fixed canaries so reruns test the same questions
-instead of whatever a fresh random sample happens to draw.
-
-Skip the workspace build when you already built locally:
-
-```bash
-bun run bench -- --no-build --limit 10
-```
-
-Keep the isolated workspace for inspection:
-
-```bash
-bun run bench -- --keep-workspace --limit 5
-```
-
-Preview the command without building, starting the daemon, or running the
-benchmark:
+Preview the commands without building, starting a daemon, or calling a model:
 
 ```bash
 bun run bench -- --dry-run
 ```
 
-## GLM and BEAM runs
+### Choose questions
 
-MemoryBench resolves the answering model, judge, and harness-side extraction
-model through one client, so a run can use Z.ai's GLM-5.3-Flash for all three:
+```bash
+bun run bench -- --full                      # every question
+bun run bench -- --limit 20                  # first 20 questions
+bun run bench -- --sample 3                  # 3 questions per question type
+bun run bench -- --sample 3 --sample-type random
+bun run bench -- --type temporal-reasoning --limit 20
+bun run bench -- --question-id 32260d93 --question-id 54026fce
+bun run bench -- --question-ids-file memorybench/config/autoresearch/longmemeval-canary-12.txt
+```
+
+- `--sample N` takes N questions from each question type, in dataset order
+  unless `--sample-type random` is set. When both `--sample` and `--limit` are
+  given, `--sample` wins.
+- `--limit` and `--sample` select questions, not sessions. Each LongMemEval
+  question has its own haystack, so a few questions can still ingest many
+  sessions.
+- `--type` (also `-t` or `--types`) is repeatable and accepts comma-separated
+  types. LongMemEval types are `single-session-user`,
+  `single-session-assistant`, `single-session-preference`, `multi-session`,
+  `temporal-reasoning`, and `knowledge-update`.
+- `--question-id` (`-q`) is repeatable and accepts comma-separated ids.
+  `--question-ids-file` reads one id per line and ignores blank lines and `#`
+  comments. Use a file for fixed canaries so reruns test the same questions.
+
+Any of these flags replaces the default one-per-type sample.
+
+### Wrapper flags
+
+The wrapper handles these flags itself. It passes every other argument to
+MemoryBench.
+
+| Flag | Effect |
+|------|--------|
+| `--dry-run` | Print the setup and MemoryBench commands, then exit. Skips the build, daemon, and OpenRouter snapshots. |
+| `--full` | Run every question instead of the default sample. |
+| `--profile <name>` | `dreaming` (default), `rules`, or `supermemory-parity`. See [Profiles](#profiles). |
+| `--no-build` | Skip `bun run build`. The dashboard is still built if `surfaces/dashboard/build/index.html` is missing. |
+| `--keep-workspace` | Keep the temporary root after the run. |
+| `--workspace <path>` | Use this root instead of a temporary one and keep it. If it already holds a set-up workspace, setup is skipped. |
+| `--port <n>` | Daemon port instead of a free one. |
+| `--resume` | Do not add `--force`, so an existing checkpoint is continued. |
+| `--reset` | Add `--force` (the default) even when `SIGNET_BENCH_RESUME=1`. |
+| `--ingest-openrouter` | For `bench:ingest` only: route harness-side extraction through OpenRouter. See [Split ingest and evaluation](#split-ingest-and-evaluation). |
+
+A first argument of `run`, `compare`, `ingest`, `search`, `test`, `status`,
+`list-questions`, `show-failures`, `serve`, or `help` selects that MemoryBench
+command; otherwise the wrapper uses `run`. For `run` and `ingest` the wrapper
+adds defaults unless you pass them: `-p` for the profile's provider, `-b
+longmemeval`, `-r <run id>`, `--force`, and the default sample. For `run` it
+also adds `-j` and `-m` (both `glm-5.3-flash` unless `SIGNET_BENCH_JUDGE` and
+`SIGNET_BENCH_ANSWERING_MODEL` are set). The generated run id is
+`signet-<profile>-<benchmark>-<UTC timestamp>`.
+
+When `run` gets `-r` (or `-f` with `SIGNET_BENCH_RUN_ID` set) and no `-p` or
+`-b`, the wrapper treats it as a continuation of that run: it adds no provider,
+benchmark, `--force`, or sample, and reuses the checkpoint's judge and
+answering model unless you set them.
+
+## Profiles
+
+```bash
+bun run bench                                  # dreaming (default)
+bun run bench -- --profile rules
+bun run bench -- --profile supermemory-parity
+```
+
+| Profile | Provider | Ingest | Recall |
+|---------|----------|--------|--------|
+| `dreaming` | `signet-dreaming` | Captures each session as a transcript, then runs Dreaming until the backlog drains | Per-haystack agent |
+| `rules` | `signet` | Harness-side LLM extraction, written with `POST /api/memory/remember` | Shared agent, per-question scope |
+| `supermemory-parity` | `signet-supermemory-parity` | Raw session JSON, written with `POST /api/memory/remember` | Shared agent, per-question scope, limit 30 |
+
+### `dreaming`
+
+`dreaming` is the default and the profile to report. It follows the path a
+user's memory takes:
+
+- Each benchmark session is sent to
+  [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end)
+  with `reason: "session_shutdown"` and an inline transcript. A session-end
+  without a boundary reason is treated as a turn and captures nothing
+  ([#2014](https://github.com/Signet-AI/signetai/issues/2014)).
+- Each haystack gets its own agent, `memorybench-<container tag>`, so one
+  question's evidence cannot answer another question. The container tag is the
+  question id plus the data-source run id. BEAM questions from one
+  conversation share a container, and so an agent.
+- After capture, the provider triggers incremental Dreaming passes through
+  [`POST /api/dream/trigger`](/api/knowledge-ontology/#post-apidreamtrigger)
+  and waits until every haystack agent's measured episodic backlog is zero,
+  then waits for Dreaming's new memories to be embedded. See
+  [Dreaming drain](#dreaming-drain).
+- Recall goes through
+  [`POST /api/memory/recall`](/api/memory/recall-search/#post-apimemoryrecall)
+  for the haystack's agent, with `expand: true`.
+
+The Dreaming model comes from `SIGNET_BENCH_DREAMING_MODEL` and runs through
+the daemon's inference router, the same as in production.
+
+### `rules`
+
+`rules` uses the `signet` provider. During ingest the harness runs its own LLM
+extraction on each session (`MEMORYBENCH_EXTRACTION_MODEL`, default `gpt-4o`)
+and calls
+[`POST /api/memory/remember`](/api/memory/write-lifecycle/#post-apimemoryremember)
+with the extracted content, structured entities, aspects and attributes, hint
+questions, source metadata, the question's scope, and the lossless transcript.
+That is not the path a user's memory takes, so do not report `rules` numbers
+as Signet results. It is kept as a structured-ingest baseline.
+
+### `supermemory-parity`
+
+`supermemory-parity` writes each session's raw JSON through
+`/api/memory/remember`, recalls with a fixed limit of 30, and uses a
+Supermemory-style answer prompt. It exists to check whether a gap against
+Supermemory comes from Signet or from the adapter shape. It is a diagnostic,
+not a reportable profile.
+
+For comparison with other providers, the common search phase calls every
+provider with `limit: 10` and `threshold: 0.3` (a benchmark protocol such as
+BEAM sets its own Top-K). The in-repo `supermemory` provider passes that limit
+through, but it asks Supermemory for summaries and chunks and uses its own
+answer prompt, so its answer model sees more raw session text than a provider
+that returns only memories. State the provider contract when you compare
+numbers across providers.
+
+## Benchmark workspace
+
+`bun run bench` benchmarks a default Signet install. For every new workspace it:
+
+1. Runs `signet setup --non-interactive` with the embedding provider pinned to
+   `native`, the extraction provider set to `openai-compatible` with the
+   benchmark model and endpoint, GraphIQ disabled, and `--remote-url` pointing
+   at the benchmark port so setup does not start a daemon on the default port.
+2. Adds an inference account named `memorybench` to the background target in
+   `agent.yaml`, because a fresh non-interactive install cannot reach a remote
+   model otherwise:
+   - `account`: an API account whose credential is
+     `SIGNET_BENCH_DREAMING_API_KEY`. The wrapper fills that variable from
+     `ZAI_API_KEY` (or `OPENROUTER_API_KEY` for the `openrouter` family) when
+     it is not set. For the `openai-codex` family it is a subscription account
+     instead.
+   - `privacy: restricted_remote`.
+   - `executor`: the provider family (default `zai-coding-cn`) with no
+     endpoint. With `SIGNET_BENCH_DREAMING_PROVIDER_FAMILY=openai-compatible`,
+     the generic executor and the endpoint are kept, for example for a local
+     model server.
+3. Starts that workspace's daemon on the private port and runs MemoryBench
+   against it.
+
+Pipeline, graph, reranker, and Dreaming settings are whatever setup writes.
+When a benchmark shows a better value, change the product default so the next
+run measures it. Do not add bench-only configuration.
+
+On every launch, including a reused workspace, the wrapper also writes:
+
+- `memory.dreaming.maxConcurrentPasses`: `SIGNET_BENCH_DREAMING_CONCURRENCY`,
+  default 6 (the product default is 2), and
+  `memory.pipelineV2.worker.maxLlmConcurrency`: that value plus 2, so the
+  shared LLM limit does not hold passes back. A benchmark ingests its whole
+  corpus at once and each haystack is its own agent.
+- The optional Dreaming overrides in
+  [Environment variables](#environment-variables): codemode, output tokens,
+  pass timeout, thinking, OpenRouter routing, context window, and policies.
+- `search.transcript_evidence_limit` from
+  `SIGNET_BENCH_RECALL_TRANSCRIPT_EVIDENCE_LIMIT`. When that variable is unset,
+  the wrapper removes the key so the daemon default applies.
+
+### Dreaming drain
+
+After ingest, the `dreaming` provider waits up to 60 seconds for every agent's
+Dreaming worker to report running, then triggers a pass and polls
+`GET /api/dream/status`. Whenever a pass slot is free and the backlog is not
+zero, it triggers another incremental pass instead of waiting for every
+running pass to finish. The run fails when:
+
+- three failed passes per slot happen in a row,
+- three completed passes per slot apply no mutations while the backlog is not
+  drained,
+- three triggers in a row start no new pass, or
+- the backlog is not drained within `SIGNET_BENCH_DREAMING_WAIT_SECS` (default
+  720).
+
+Once the backlog is zero and no pass is running, the provider waits up to
+`SIGNET_BENCH_EMBEDDING_WAIT_SECS` (default 1800) for the new memories to be
+embedded, then searches.
+
+## Isolation
+
+Benchmarks must never read from or write to a user workspace. The wrapper sets
+`HOME`, `SIGNET_PATH`, `SIGNET_PORT`, `SIGNET_HOST`, and `SIGNET_BIND` for the
+setup command, the daemon, and MemoryBench, so all three use the temporary
+root and a loopback port.
+
+The `dreaming` profile captures and recalls each haystack under its own agent.
+The `rules` and `supermemory-parity` profiles write under one agent
+(`SIGNET_BENCH_AGENT_ID`, default `memorybench`) and project
+(`SIGNET_BENCH_PROJECT`, default `memorybench`) and separate questions by
+scope.
+
+## Models
+
+MemoryBench resolves the answering model (`-m`), the judge (`-j`), and
+harness-side extraction (`MEMORYBENCH_EXTRACTION_MODEL`) through one client, so
+each can use any supported model. The Dreaming model is separate: the daemon
+calls it through its own inference router (`SIGNET_BENCH_DREAMING_*`).
+
+| Model name | Provider | Credential |
+|------------|----------|------------|
+| `glm-5.3-flash` | Z.ai, thinking off, temperature 0, 1,000 output tokens | `ZAI_API_KEY`; `ZAI_BASE_URL` defaults to `https://open.bigmodel.cn/api/coding/paas/v4` |
+| `glm-5.3-flash-thinking` | Z.ai, thinking on, no temperature, 16,000 output tokens | `ZAI_API_KEY` |
+| Other `glm-*` | Z.ai, thinking off | `ZAI_API_KEY` |
+| Built-in OpenAI, Anthropic, and Google aliases (`gpt-4o`, `gpt-4.1-mini`, `sonnet-4.5`, `gemini-2.5-flash`, and others) | OpenAI, Anthropic, Google | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` |
+| `openrouter:<model id>` | OpenRouter, temperature 0, 1,000 output tokens unless set | `OPENROUTER_API_KEY`; `OPENROUTER_BASE_URL` defaults to `https://openrouter.ai/api/v1` |
+| `local:<model id>` | OpenAI-compatible local server | `LOCAL_LLM_BASE_URL` (default `http://127.0.0.1:8000/v1`), `LOCAL_LLM_API_KEY` (default `local`) |
+| Any other name | OpenAI API, or the server at `OPENAI_BASE_URL` | `OPENAI_API_KEY` |
+
+Run `bun run src/index.ts help models` in `memorybench/` for the full alias
+list. A missing credential fails the run with a message that names the
+variable.
+
+Numbers produced with different answering or judge models are not
+like-for-like. Compare Signet against the `filesystem` and `rag` baselines run
+with the same models.
+
+### GLM
 
 ```bash
 ZAI_API_KEY=... \
 SIGNET_BENCH_ANSWERING_MODEL=glm-5.3-flash \
 SIGNET_BENCH_JUDGE=glm-5.3-flash \
-MEMORYBENCH_EXTRACTION_MODEL=glm-5.3-flash \
 bun run bench -- --limit 20
 ```
 
-`glm-5.3-flash` sends Chat Completions with thinking disabled;
-`glm-5.3-flash-thinking` enables it. Numbers produced with GLM are not
-like-for-like with results published using GPT-4o or GPT-4.1-mini. Compare
-Signet against the `filesystem` and `rag` baselines run with the same models.
+These are also the wrapper defaults. Add
+`MEMORYBENCH_EXTRACTION_MODEL=glm-5.3-flash` when the profile runs harness-side
+extraction (`rules`).
 
-BEAM (`beam-1m`, `beam-10m`) needs a prepared, hash-verified snapshot:
+### OpenRouter
 
-```bash
-cd memorybench
-bun run src/index.ts beam prepare --tiers 1M
-cd ..
-bun run bench -- -b beam-1m --evaluation-profile custom-judge \
-  --data-path ./data/benchmarks/beam --dataset-revision <fingerprint> --sample 1
-```
-
-The `paper` evaluation profile (default) requires `gpt-4.1-mini` as judge and
-reports `beamScore` only for a complete tier. `custom-judge` keeps the paper's
-rubric prompts and scoring with any judge and reports `beamRubricScore`.
-BEAM-1M is about 36M tokens across 37,315 sessions; the 20 questions of each
-conversation share one ingest.
-
-Reports record API-reported token usage for answering, judging, extraction,
-and observed Dreaming passes, plus a list-price cost estimate where model
-pricing is known. See `memorybench/README.md` for the field reference.
-
-## Answering and judging through OpenRouter
-
-Prefix a model alias with `openrouter:` to route answering and judging through
-OpenRouter, for example `openrouter:openai/gpt-4o-2024-08-06`. OpenRouter
-models send Chat Completions with temperature 0 and use `OPENROUTER_API_KEY`;
-`OPENROUTER_BASE_URL` overrides the endpoint (default
-`https://openrouter.ai/api/v1`).
+Prefix a model id with `openrouter:` to answer or judge through OpenRouter,
+for example `openrouter:openai/gpt-4o-2024-08-06`.
 
 `MEMORYBENCH_OPENROUTER_MODELS` is a JSON object keyed by OpenRouter model id
 that sets per-model routing:
@@ -184,81 +328,137 @@ MEMORYBENCH_OPENROUTER_MODELS='{"openai/gpt-4.1-mini":{"reasoning":{"enabled":fa
 
 Each entry accepts `provider` (OpenRouter routing preferences), `reasoning`
 (OpenRouter reasoning settings), and `maxTokens`. The checkpoint and report
-record the alias, the settings each model ran with, and its effective
-`maxTokens`. An entry whose key matches no OpenRouter model the run uses
-(answering or judge) fails the run and names the key.
+record each OpenRouter model's settings and effective `maxTokens`. An entry for
+a model the run does not use as answering model or judge fails the run and
+names the key.
 
-The launcher records an OpenRouter price/spend snapshot (key status plus model
-endpoints) before and after each run under
-`memorybench/data/openrouter-snapshots/<runId>/{start,end}.json`. It authenticates
-with `OPENROUTER_API_KEY` only, follows `-j/--judge` and `-m/--answering-model`
-arguments (including `--flag=value` forms) as well as the env vars, uses a 15
-second fetch timeout, and is skipped on `--dry-run`. Snapshot fetch failures
-are recorded as errors and never mask the run's own result.
+When the answering model, the judge, or the Dreaming provider family uses
+OpenRouter, the wrapper saves a price and spend snapshot (key status plus the
+model's endpoints) before and after the run under
+`memorybench/data/openrouter-snapshots/<run id>/start.json` and `end.json`. It
+reads models from `-j`/`--judge`, `-m`/`--answering-model` (including
+`--flag=value`), `SIGNET_BENCH_JUDGE`, and `SIGNET_BENCH_ANSWERING_MODEL`,
+authenticates with `OPENROUTER_API_KEY` only, and uses
+`SIGNET_BENCH_OPENROUTER_BASE_URL` when set. Each request times out after 15
+seconds. A failed fetch is recorded as an error in the snapshot and does not
+change the run's result.
 
-The BEAM `paper` profile accepts `openrouter:openai/gpt-4.1-mini` as judge.
-LoCoMo ingests each conversation once and shares it across its questions.
+To run Dreaming through OpenRouter, set
+`SIGNET_BENCH_DREAMING_PROVIDER_FAMILY=openrouter`. The Dreaming model then
+defaults to `deepseek/deepseek-v4.1-flash-1017`, the endpoint to
+`https://openrouter.ai/api/v1`, and the credential to `OPENROUTER_API_KEY`.
 
-## Two-stage local model workflow
+### Local model servers
 
-For local tuning, keep extraction cheap and reserve the stronger model for the
-parts that affect reasoning quality:
-
-1. Run ingest/indexing with a small fast model.
-2. Continue the same checkpoint from search with the larger answer/judge model.
-
-This avoids spending hours re-ingesting LongMemEval sessions through a 26B model
-while still testing answer quality with the model we care about.
-
-Example split run:
+To keep every model call local, point Dreaming at an OpenAI-compatible server
+and use `local:` (or a plain model name with `OPENAI_BASE_URL`) for answering
+and judging:
 
 ```bash
-export RUN_ID="lme-rules-split-$(date -u +%Y%m%dT%H%M%SZ)"
-export WORKSPACE=".bench/workspaces/longmemeval-structured"
+SIGNET_BENCH_DREAMING_PROVIDER_FAMILY=openai-compatible \
+SIGNET_BENCH_DREAMING_ENDPOINT=http://127.0.0.1:8000/v1 \
+SIGNET_BENCH_DREAMING_MODEL=<served model name> \
+SIGNET_BENCH_ANSWERING_MODEL=local:<served model name> \
+SIGNET_BENCH_JUDGE=local:<served model name> \
+bun run bench -- --limit 6
 ```
 
-Start a fast OpenAI-compatible extraction server, for example Gemma E4B via
-vLLM, then ingest. On a single-GPU workstation this can use the same port as
-the later answer server because the phases run sequentially:
+A loopback Dreaming endpoint needs no API key. `MEMORYBENCH_LOCAL_MAX_TOKENS`,
+`MEMORYBENCH_LOCAL_REASONING_EFFORT`, and `MEMORYBENCH_LOCAL_THINKING_BUDGET`
+tune `local:` requests. For a GPU-hosted run with vLLM, see
+`scripts/bench-runpod/README.md`.
+
+## BEAM
+
+BEAM (`beam-1m`, `beam-10m`) tests ten memory abilities over 1M- and
+10M-token conversations. It needs a prepared snapshot. Runs never download.
+
+```bash
+cd memorybench
+bun run src/index.ts beam prepare --tiers 1M
+cd ..
+bun run bench -- -b beam-1m --evaluation-profile custom-judge \
+  --data-path ./data/benchmarks/beam --dataset-revision <fingerprint> --sample 1
+```
+
+- `beam prepare` downloads the pinned Hugging Face revision, verifies each
+  file's SHA-256, checks for 35 chats and 700 questions (1M) or 10 chats and
+  200 questions (10M), and writes an immutable snapshot named by its
+  fingerprint. It prints the fingerprint and the flags to run it. `--tiers`
+  accepts `1M`, `10M`, or `1M,10M`; `--data-path` defaults to
+  `./data/benchmarks/beam` relative to `memorybench/`.
+- The questions of one conversation share one ingest. Sessions are ingested in
+  order.
+- Questions are scored per rubric nugget (0, 0.5, or 1) with the paper's judge
+  prompt; event ordering uses normalized Kendall tau-b. The score is the
+  macro-average over the ten abilities, and pass accuracy (score at least 0.5)
+  is reported separately.
+- `--evaluation-profile paper` (default) requires `gpt-4.1-mini` (or
+  `openrouter:openai/gpt-4.1-mini`) as judge and allows `--retrieval-top-k`
+  5, 10, 15, or 20 (default 5). It reports `beamScore` for a complete tier and
+  `beamScorePartial` otherwise.
+- `--evaluation-profile custom-judge` keeps the same prompts and scoring with
+  any judge and Top-K 1 to 100, and reports `beamRubricScore` or
+  `beamRubricScorePartial`, so a number from another judge is never labeled a
+  paper score.
+
+Benchmark options (`--data-path`, `--dataset-revision`, `--retrieval-top-k`,
+`--evaluation-profile`) are stored in the checkpoint. A resumed run reuses them
+and fails on a conflicting value instead of mixing two configurations in one
+report.
+
+## Dreaming contract scenarios
+
+`dreaming-scenarios` is a committed synthetic corpus
+(`memorybench/config/dreaming-gate/`) for the `signet-dreaming` path. It
+downloads nothing. Each scenario has fixed source text, scopes, relevant
+sessions, and exact supporting quotes.
+
+The `memorybench-dreaming-gate` CI workflow runs deterministic tests that check
+the corpus is well-formed and that the provider keeps per-session capture and
+recall scopes. It calls no model or judge, so it is not a quality result. A
+live run uses the ordinary provider and phases:
+
+```bash
+cd memorybench
+bun run src/index.ts run -p signet-dreaming -b dreaming-scenarios -r dreaming-contract
+```
+
+Run it against a daemon you started for benchmarking, with
+`SIGNET_BENCH_DAEMON_URL` set, or pass `-b dreaming-scenarios` to
+`bun run bench`.
+
+## Split ingest and evaluation
+
+`bun run bench:ingest` runs MemoryBench's `ingest` command (ingest and
+indexing). `bun run bench:evaluate` continues the same run from the search
+phase (`--resume run --from-phase search`) without `--force`. Use the same
+`--workspace` and `SIGNET_BENCH_RUN_ID` for both, so evaluation reads the
+ingested database and checkpoint:
+
+```bash
+export RUN_ID="lme-split-$(date -u +%Y%m%dT%H%M%SZ)"
+export WORKSPACE=".bench/workspaces/lme-split"
+
+SIGNET_BENCH_RUN_ID="$RUN_ID" \
+bun run bench:ingest -- --no-build --workspace "$WORKSPACE" --limit 6 --concurrency-ingest 1
+
+SIGNET_BENCH_RUN_ID="$RUN_ID" \
+bun run bench:evaluate -- --no-build --workspace "$WORKSPACE"
+```
+
+With the `dreaming` profile, ingest uses only the Dreaming model. With
+`--profile rules`, ingest also runs harness-side extraction, so you can extract
+with a small fast model and answer and judge with a larger one:
 
 ```bash
 OPENAI_API_KEY=dummy \
 OPENAI_BASE_URL=http://127.0.0.1:8000/v1 \
 MEMORYBENCH_EXTRACTION_MODEL=google/gemma-4-E4B-it \
-MEMORYBENCH_EXTRACTION_MAX_TOKENS=1200 \
-MEMORYBENCH_STRUCTURED_EXTRACTION_MAX_TOKENS=1800 \
 SIGNET_BENCH_RUN_ID="$RUN_ID" \
-bun run bench:ingest -- --profile rules --no-build --workspace "$WORKSPACE" --limit 6 --concurrency-ingest 1
-```
+bun run bench:ingest -- --profile rules --no-build --workspace "$WORKSPACE" --limit 6
 
-For impatient local iteration, ingestion can use OpenRouter while answer/judge
-still use a local model later. Store the key in Signet as
-`OPENROUTER_API_KEY`, inject it into the command environment as
-`OPENROUTER_API_KEY`, and pass `--ingest-openrouter`:
-
-```bash
-signet secret put OPENROUTER_API_KEY
-```
-
-```bash
-SIGNET_BENCH_RUN_ID="$RUN_ID" \
-MEMORYBENCH_SESSION_CONCURRENCY=4 \
-bun run bench:ingest -- --profile rules --ingest-openrouter --no-build --workspace "$WORKSPACE" --limit 6 --concurrency-ingest 2
-```
-
-`--ingest-openrouter` only affects `bench:ingest`. It maps the injected
-`OPENROUTER_API_KEY` to `OPENAI_API_KEY` for the MemoryBench extraction client,
-sets `OPENAI_BASE_URL=https://openrouter.ai/api/v1`, and defaults
-`MEMORYBENCH_EXTRACTION_MODEL=inception/mercury-2`. It does not change local
-answering or judging in a later `bench:evaluate` step. For local dev speed, use
-modest question concurrency plus `MEMORYBENCH_SESSION_CONCURRENCY`; this only
-changes how many sessions are ingested at once, not what data is written or how
-answers are scored.
-
-Then stop the extraction server, start the larger OpenAI-compatible answer/judge
-server, for example Gemma 26B Q5 via llama.cpp, and continue the same run:
-
-```bash
+# Swap the server for the answer/judge model, then:
 OPENAI_API_KEY=dummy \
 OPENAI_BASE_URL=http://127.0.0.1:8000/v1 \
 SIGNET_BENCH_ANSWERING_MODEL=google_gemma-4-26B-A4B-it-Q5_K_M.gguf \
@@ -267,441 +467,313 @@ SIGNET_BENCH_RUN_ID="$RUN_ID" \
 bun run bench:evaluate -- --profile rules --no-build --workspace "$WORKSPACE"
 ```
 
-The `--resume` flag is a wrapper guardrail. It prevents `bun run bench` from
-adding `--force` when continuing a checkpoint. Use it whenever the run already
-has ingested data that should be preserved.
+The isolated daemon still needs a Dreaming credential or a local Dreaming
+endpoint (see [Local model servers](#local-model-servers)).
 
-## Benchmark workspace
+`--ingest-openrouter` applies to `bench:ingest` only. It sets
+`OPENAI_API_KEY` from `OPENROUTER_API_KEY` (falling back to `OPENAI_API_KEY`),
+`OPENAI_BASE_URL` to `SIGNET_BENCH_OPENROUTER_BASE_URL` or
+`https://openrouter.ai/api/v1`, and `MEMORYBENCH_EXTRACTION_MODEL` to
+`SIGNET_BENCH_OPENROUTER_MODEL`, the existing `MEMORYBENCH_EXTRACTION_MODEL`,
+or `inception/mercury-2`. It only changes harness-side extraction, so it has
+an effect with `--profile rules`. It does not change answering or judging in
+a later `bench:evaluate`. To keep the key out of shell history, store it with
+`signet secret put OPENROUTER_API_KEY` and inject it into the command's
+environment.
 
-`bun run bench` benchmarks a default Signet install. For every run it:
+`MEMORYBENCH_SESSION_CONCURRENCY` sets how many of one question's sessions are
+ingested at once (default 1, at most 16). It changes speed, not what is
+written or how answers are scored.
 
-1. creates a temporary root with its own `HOME` and workspace
-2. runs `signet setup --non-interactive` into it, with the embedding provider
-   pinned to `native` and the extraction model set to the benchmark model
-3. adds one inference account so the daemon can authenticate to the model
-   provider
-4. starts that workspace's daemon on a private port and runs MemoryBench
-   against it
+## Reuse a workspace
 
-Pipeline, graph, reranker, autonomous, and Dreaming settings are whatever
-setup writes. When a benchmark shows a better value, change the product default
-so the next run measures it. Do not add bench-only configuration.
-
-Setup is passed `--remote-url` pointing at the benchmark port so it does not
-start a daemon on the default port. Only clients read that value.
-
-The credential step changes three things in the setup-written target, because
-a fresh non-interactive install cannot reach a remote model otherwise:
-
-- `account`: a reference to `SIGNET_BENCH_DREAMING_API_KEY`, which the wrapper
-  fills from `ZAI_API_KEY`. Setup writes no credential for a remote endpoint.
-- `privacy: restricted_remote`: setup's `memory_extraction` task class requires
-  it, and a remote target is otherwise inferred as `remote_ok`, which the
-  router blocks.
-- `executor`: set to the catalog provider family (default `zai-coding-cn`)
-  with no endpoint, matching how an installed Z.ai target is configured. The
-  generic OpenAI-compatible executor appends `/v1` to the Z.ai `/v4` base URL.
-
-Two concurrency settings are deliberately raised, because a benchmark ingests
-its whole corpus at once and each question is its own agent:
-`memory.dreaming.maxConcurrentPasses` is 6 instead of the product default of 2,
-and `memory.pipelineV2.worker.maxLlmConcurrency` is that value plus 2 so the
-shared LLM limit does not hold passes back. Dreaming never runs more passes than
-the shared LLM limit allows. Set `SIGNET_BENCH_DREAMING_CONCURRENCY` to measure
-another value, including the default. While draining, the harness triggers a new
-incremental pass whenever a slot frees up and the backlog is not yet zero, rather
-than waiting for every running pass to finish. It stops after three failed
-passes per slot in a row, or three passes per slot that apply no mutations.
-
-Set `SIGNET_BENCH_DREAMING_PROVIDER_FAMILY=openai-compatible` with
-`SIGNET_BENCH_DREAMING_ENDPOINT` to keep a generic endpoint, for example a local
-model server.
-
-## Benchmark profiles
+Clean runs use a fresh temporary database. For tuning you can keep and reuse a
+workspace under `.bench/`, which Git ignores:
 
 ```bash
-bun run bench                                  # dreaming (default)
-bun run bench -- --profile rules
-bun run bench -- --profile supermemory-parity
+bun run bench -- --workspace .bench/workspaces/longmemeval-tuning --sample 1
 ```
 
-`dreaming` is the default and the publishable profile. It uses the
-`signet-dreaming` provider:
+The usual pattern is one expensive ingest followed by repeated
+`bench:evaluate` runs against the same database (see
+[Split ingest and evaluation](#split-ingest-and-evaluation)). Ingest again
+whenever the change affects what gets written to Signet:
 
-- each benchmark session is sent to `/api/hooks/session-end` with
-  `reason: "session_shutdown"` and an inline transcript, the same path the Pi
-  connectors use. A session-end without a boundary reason is treated as a turn
-  and captures nothing
-  ([#2014](https://github.com/Signet-AI/signetai/issues/2014)).
-- each haystack gets its own agent, `memorybench-<container tag>`, so one
-  question's evidence cannot answer another's
-- after capture, the provider triggers one incremental Dreaming pass and waits
-  until every agent's measured episodic backlog is zero
-- recall goes through `/api/memory/recall` for the haystack's agent
-
-`rules` uses the `signet` provider. The harness runs its own LLM extraction and
-writes results through `/api/memory/remember`. That is not the path a user's
-memory takes, so do not publish `rules` numbers as Signet results.
-
-`supermemory-parity` uses the `signet-supermemory-parity` provider. It mirrors
-the upstream Supermemory adapter shape (raw session JSON, a hardcoded recall
-limit of `30`) to diagnose whether a gap comes from Signet or from that
-adapter's more permissive contract. It is not a publishable profile.
-
-## Supermemory adapter contract violation
-
-For a fair MemoryBench run, a provider should treat the orchestrator's
-`SearchOptions` as the required test contract. The common search phase calls
-every provider with:
-
-```text
-limit: 10
-threshold: 0.3
-```
-
-The imported Supermemory provider currently violates that provider contract. It
-does not honor the required `limit: 10` shape passed by the harness. Instead, it
-hardcodes `limit: 30`, asks Supermemory to return both summaries and chunks, and
-uses a provider-specific answer prompt that tells the model to prioritize those
-chunks as raw source material.
-
-This is not just a harmless implementation detail. It means the upstream
-Supermemory provider is not being tested under the same required adapter shape
-as strict providers. It can provide more retrieved items and richer raw session
-context to the answer model than a conforming provider receives from the common
-harness contract. This can especially affect incidental-fact questions, where a
-raw chunk may still contain a fact that an extraction-based provider dropped.
-
-For fair reporting, use the `rules` profile and document the exact provider
-contract used. Treat `supermemory-parity` as a diagnostic profile only. It
-exists to measure the advantage created by Supermemory's current non-conforming
-adapter shape, not to produce a publishable score.
-
-## Isolation rules
-
-Benchmarks must never read from or write to a user workspace. The wrapper
-creates a temporary root with its own `HOME` and `SIGNET_PATH`, sets up a fresh
-workspace there, and runs that workspace's daemon on a private port.
-
-The `signet-dreaming` provider captures each haystack's sessions under its own
-agent, `memorybench-<question-id>-<data-source-run-id>` (BEAM uses one agent per
-conversation). Recall reads the same agent. Dreaming passes cover every
-registered agent, and each write must cite evidence from the agent it writes
-to.
-
-## Persistent tuning workspaces
-
-Clean benchmark runs use a fresh temporary Signet database. For development
-tuning, you can preserve and reuse a benchmark workspace explicitly:
-
-```bash
-bun run bench -- --workspace .bench/workspaces/longmemeval-structured --sample 1
-```
-
-A persistent workspace keeps the Signet database under `.bench/`, which is
-ignored by Git. Use this only for tuning and clearly label any results as
-warmed or reused. Public/comparable benchmark numbers should still use a fresh
-isolated workspace.
-
-## Cached ingestion for local iteration
-
-It is acceptable to do one expensive bulk ingestion into a temporary benchmark
-workspace, then reuse that workspace while tuning retrieval, ranking, context
-packing, answering, or judging. Treat this as a development fixture, not a
-publishable benchmark score.
-
-The safe pattern is:
-
-```bash
-export RUN_ID="lme-dev-cache-$(date -u +%Y%m%dT%H%M%SZ)"
-export WORKSPACE=".bench/workspaces/lme-dev-cache"
-
-# One-time extraction + remember + indexing pass.
-SIGNET_BENCH_RUN_ID="$RUN_ID" \
-MEMORYBENCH_SESSION_CONCURRENCY=4 \
-bun run bench:ingest -- --no-build --workspace "$WORKSPACE" --limit 60 --concurrency-ingest 2
-
-# Repeatable search/answer/judge passes against the same isolated DB.
-SIGNET_BENCH_RUN_ID="$RUN_ID" \
-bun run bench:evaluate -- --no-build --workspace "$WORKSPACE"
-```
-
-Invalidate the cached workspace and ingest again whenever the thing being tuned
-changes what gets written to Signet:
-
-- extraction prompt or extraction model
-- structured entity/aspect/hint schema
-- `/api/memory/remember` request shape
-- daemon graph persistence
-- embedding provider, model, dimensions, or indexing behavior
+- extraction or Dreaming prompts or models
+- the structured entity, aspect, or hint schema
+- the `/api/memory/remember` request shape
+- graph persistence
+- embedding provider, model, dimensions, or indexing
 - dataset selection or question sampling
 
-Do not invalidate it for changes that only affect recall behavior after ingest,
-such as search thresholds, traversal, reranking, context packing, answer model,
-or judge model. That is the whole point of the cache: isolate ingest cost from
-the parts we are actively tuning.
+Changes that only affect recall after ingest (search thresholds, traversal,
+reranking, context packing, answer model, judge model) can reuse the
+workspace.
 
-When reporting results from a cached workspace, say so plainly. The phrase we
-use internally is "warmed dev workspace." A production/comparable score must use
-a fresh isolated workspace and the intended production model configuration.
+Label results from a reused workspace as a warmed dev workspace. A comparable
+score needs a fresh workspace and the intended production model
+configuration.
 
-## Autoresearch ratchet workflow
+### Retrieval ablation
 
-The overnight random loop was useful for collecting failures, but it was not a
-self-improving research loop. It repeatedly sampled new twelve-question runs
-against the same code, so a good row could just mean the sample was easier. That
-kind of loop is exploration only. It can feed a failure queue, but it is not a
-scoreboard.
-
-The local autoresearch workflow uses a fixed LongMemEval canary instead:
-
-```text
-memorybench/config/autoresearch/longmemeval-canary-12.txt
-```
-
-The canary mixes known failure targets with stable controls across
-single-session preference, temporal reasoning, knowledge update, multi-session,
-single-session assistant, and single-session user questions. Keep that file
-stable unless we intentionally reset the scoreboard.
-
-The ratchet rule is boring on purpose:
-
-1. Pick one hypothesis.
-2. Make the smallest code or prompt change that tests it.
-3. Run the fixed canary against the same model split.
-4. Keep the patch only if the canary improves without known regressions.
-5. If a random exploration run finds a new skeleton, add it to the failure queue
-   or propose a canary update separately.
-
-Use the helper script for the mechanics:
-
-```bash
-bun scripts/autoresearch-memorybench.ts status
-bun scripts/autoresearch-memorybench.ts ids
-bun scripts/autoresearch-memorybench.ts triage --run-id <run-id> --write-queue
-bun scripts/autoresearch-memorybench.ts compare --base <old-run-id> --candidate <new-run-id>
-bun scripts/autoresearch-memorybench.ts run-canary
-```
-
-`run-canary` prints the exact two-stage local commands by default. Add
-`--execute` only when the local OpenAI-compatible model server is already
-running. The default local split is Gemma 4 E4B for ingestion through vLLM,
-Gemma 4 26B Q5 for answer/judge through llama.cpp, and Ollama
-`nomic-embed-text` for embeddings. Answer and judge phases run with
-concurrency `1` by default because the local llama.cpp 26B Q5 server is usually
-started with one slot. It does not use OpenRouter.
-
-```bash
-bun scripts/autoresearch-memorybench.ts run-canary --execute
-```
-
-If vLLM and llama.cpp cannot be resident at the same time, run the phases
-separately:
-
-```bash
-bun scripts/autoresearch-memorybench.ts run-canary --ingest-only --execute
-# swap vLLM for llama.cpp
-bun scripts/autoresearch-memorybench.ts run-canary --skip-ingest --execute --run-id <same-run-id>
-```
-
-If they are on separate ports, pass `--ingest-base-url` and `--answer-base-url`.
-If the answer server has more than one safe slot, pass `--answer-concurrency`
-and `--evaluate-concurrency`; otherwise leave them at the default.
-
-If a change only affects recall, ranking, context packing, answer prompting, or
-judging, reuse the warmed canary workspace and skip ingestion:
-
-```bash
-bun scripts/autoresearch-memorybench.ts run-canary --skip-ingest --execute
-```
-
-If a change affects extraction, the structured remember request shape, graph
-storage, embeddings, or indexing, invalidate the workspace and ingest again.
-That is the line between honest fast iteration and fooling ourselves. No need
-to laminate the pancake.
-
-## What is being measured
-
-The default `signet` provider uses the public Signet daemon HTTP API:
-
-- ingest: `POST /api/memory/remember`
-- search: `POST /api/memory/recall` with `expand: true`
-- health: `GET /health`
-
-The default `rules` profile is retained as a historical structured-ingest
-baseline. During ingest it performs MemoryBench-side structured extraction
-from each session, then calls the full remember endpoint with:
-
-- extracted memory content
-- structured entities
-- structured aspects and attributes
-- hint questions
-- source metadata and per-question scope
-- the lossless source transcript
-
-The `dreaming` profile is the cutover-quality path: it saves only lossless raw
-episodic sessions, waits until the full selected corpus is durable, then
-triggers exactly one bounded daemon Dreaming pass before retrieval. Its agent
-model is explicit (`SIGNET_BENCH_DREAMING_MODEL`) and travels through the same
-daemon router as production. It is the profile used for absolute Dreaming
-quality measurements; `rules` is not a substitute for it.
-
-### Retrieval uplift ablation
-
-The first pass measures the shipped defaults, with graph boost and traversal
-on. For a controlled ablation, keep one workspace and run id, then turn the
-graph off in that workspace and restart from the `search` phase. Both retrieval
-passes read the same episodic and semantic state.
+To measure what the graph adds, keep one workspace and run id, turn the graph
+off, and rerun from the search phase. Both retrieval passes read the same
+stored state.
 
 ```bash
 export RUN_ID="dreaming-uplift-$(date -u +%Y%m%dT%H%M%SZ)"
 export WORKSPACE=".bench/workspaces/dreaming-uplift"
 
-# Capture the default (graph-on) report before reusing the run checkpoint.
 SIGNET_BENCH_RUN_ID="$RUN_ID" \
 bun scripts/bench-memory.ts --workspace "$WORKSPACE" --full
 cp "memorybench/data/runs/$RUN_ID/report.json" "memorybench/data/runs/$RUN_ID/report-graph-on.json"
 
 # Set memory.pipelineV2.graph.enabled and memory.pipelineV2.traversal.enabled
-# to false in "$WORKSPACE/agents/agent.yaml", then re-run only
-# search → answer → evaluate → report against the unchanged DB.
+# to false in "$WORKSPACE/agents/agent.yaml", then rerun from search.
 SIGNET_BENCH_RUN_ID="$RUN_ID" \
 bun scripts/bench-memory.ts --workspace "$WORKSPACE" --resume -r "$RUN_ID" -f search
 cp "memorybench/data/runs/$RUN_ID/report.json" "memorybench/data/runs/$RUN_ID/report-graph-off.json"
 ```
 
-Compare LongMemEval retrieval aggregates (`hit@k`, recall, MRR, NDCG), not
-answer-model scores alone.
+Compare the retrieval aggregates (`hitAtK`, `recallAtK`, `mrr`, `ndcg`), not
+answer accuracy alone.
 
-The isolated daemon does not run legacy extraction or structural workers for
-benchmark ingestion. Graph and traversal are enabled only so recall can use
-the semantic state created by the selected profile. In the baseline that state
-comes from the explicit structured payload; in `dreaming`, it comes only from
-the post-ingest Dreaming pass. Recall treats active structured rows as a
-first-class candidate source by searching entity names,
-aspects, group keys, claim keys, attribute kinds, and attribute content before
-SEC reranking. This is deliberately generic: bridges may connect broad query
-classes like music, service, brand, or currentness to nearby vocabulary, but the
-daemon must not contain LongMemEval answer names or dataset-specific product
-terms. Prospective hint recall stays enabled because those hints are part of the
-structured remember payload, not a background extraction shortcut. Recall may
-attach a bounded transcript excerpt to a retrieved memory, or add a
-low-confidence transcript-only supplemental hit, when `expand: true` is
-requested. Those snippets are returned by the recall API and capped so they
-cannot outrank real memory evidence; the benchmark harness does not append raw
-transcripts on its own.
+## Autoresearch canary
 
-The isolated daemon also disables structural backfill/classification. No daemon
-repair job may infer benchmark graph state after the fact.
+Random samples change between runs, so a better score can just mean an easier
+sample. For tuning, use the fixed LongMemEval canary in
+`memorybench/config/autoresearch/longmemeval-canary-12.txt`. It mixes known
+failure targets with stable controls across all six LongMemEval question
+types. Change it only when you intend to reset the comparison.
 
-## Structured remembering contract
+1. Pick one hypothesis.
+2. Make the smallest code or prompt change that tests it.
+3. Run the canary with the same models.
+4. Keep the change only if the canary improves without regressions.
+5. Add new failures from exploration runs to the failure queue, or propose a
+   canary update separately.
 
-Structured remembering is not "proper noun extraction." Proper nouns are an
-easy case, but the graph contract is broader and simpler:
+`scripts/autoresearch-memorybench.ts` handles the mechanics:
 
-- entity: a durable referent that can be expanded
-- aspect: a stable facet of that entity
-- group key: a navigable subgroup inside an aspect
-- claim key: the specific updateable claim slot within a group
-- attribute: a sourced claim value attached to that claim slot
-
-For benchmark memories, generic personal facts should not be dropped just
-because they are not named products or places. They should be attached to a
-scoped subject entity. For example:
-
-```text
-Entity: MemoryBench User <question-scope>
-Aspect: music preferences
-Attribute: has been listening to Arctic Monkeys and The Neighbourhood on Spotify lately
-
-Aspect: commute routine
-Attribute: commute to work takes about 30 minutes
-
-Aspect: morning routine
-Attribute: getting ready takes about one hour
-
-Aspect: dining history
-Group key: restaurants
-Claim key: korean_restaurants_tried_count
-Attribute: tried three Korean restaurants recently on 2023-08-11
-Attribute: tried four Korean restaurants so far on 2023-09-30
+```bash
+bun scripts/autoresearch-memorybench.ts status
+bun scripts/autoresearch-memorybench.ts ids
+bun scripts/autoresearch-memorybench.ts triage --run-id <run-id> --write-queue
+bun scripts/autoresearch-memorybench.ts record --run-id <run-id> --note "<note>"
+bun scripts/autoresearch-memorybench.ts compare --base <old-run-id> --candidate <new-run-id>
+bun scripts/autoresearch-memorybench.ts run-canary
 ```
 
-The remember endpoint accepts structured data directly. If an aspect references
-an entity that was not present in the relation list, the daemon creates that
-entity and attaches the aspect/attributes in the same transaction. This lets the
-client be explicit about what is being saved and why, without relying on the
-background pipeline to invent graph structure.
+`run-canary` prints a `bench:ingest` and a `bench:evaluate` command for the
+canary in `.bench/workspaces/lme-canary12`, and runs them only with
+`--execute`. It sets `OPENAI_BASE_URL` (default `http://127.0.0.1:8000/v1`),
+extraction model `google/gemma-4-E4B-it`, and answer and judge model
+`google_gemma-4-26B-A4B-it-Q5_K_M.gguf`, with answer and evaluate concurrency
+1. After an executed evaluation it records the run and writes the failure
+queue.
 
-Temporal and update-sensitive attributes should preserve words like
-`currently`, `recently`, `previously`, counts, dates, and before/after
-relationships. The storage schema has active/superseded status fields, so
-structured benchmark ingestion sends each session source timestamp into the
-remember endpoint. Supersession requires the same scoped entity, the same
-aspect, the same group key, and the same claim key. Attributes without a claim
-key are saved as ordinary evidence and do not automatically supersede sibling
-attributes. When a newer structured attribute conflicts with an older attribute
-on the same grouped claim key, the daemon marks the older attribute as
-superseded and records the replacement attribute id. Recall then dampens
-memories whose structured facts are only stale and annotates returned context
-with a `[Signet currentness]` note so the answer model can prefer the current
-replacement instead of guessing from two conflicting memories.
+The printed commands do not pass `--profile`, so they run the default
+`dreaming` profile. Under that profile the extraction model is unused and
+Dreaming runs on the `SIGNET_BENCH_DREAMING_*` model (Z.ai GLM by default), and
+the embedding variables it sets are not read; embeddings use the wrapper's
+`native` provider ([#2509](https://github.com/Signet-AI/signetai/issues/2509)). Set the Dreaming variables from
+[Local model servers](#local-model-servers) if the run must stay local.
 
-MemoryBench still performs the answer and judge phases itself. This keeps the
-benchmark comparable with the other providers and avoids benchmark-specific
-changes to MemoryBench scoring logic.
+Options: `--run-id`, `--workspace`, `--base-url`, `--ingest-base-url`,
+`--answer-base-url`, `--ingest-model`, `--answer-model`, `--judge-model`,
+`--session-concurrency` (default 8), `--ingest-concurrency` (default 3),
+`--answer-concurrency` and `--evaluate-concurrency` (default 1),
+`--ingest-only`, and `--skip-ingest`. If the ingest and answer servers cannot
+run at the same time:
 
-## Environment knobs
-
-```text
-SIGNET_BENCH_FULL=1                 Run the full benchmark by default.
-SIGNET_BENCH_SKIP_BUILD=1           Skip `bun run build`.
-SIGNET_BENCH_KEEP_WORKSPACE=1       Keep the isolated workspace after the run.
-SIGNET_BENCH_PROFILE=<profile>      dreaming, rules, or supermemory-parity; default dreaming.
-SIGNET_BENCH_RUN_ID=<id>            Override the MemoryBench run id.
-SIGNET_BENCH_JUDGE=<model>          Default judge model, default glm-5.3-flash.
-SIGNET_BENCH_ANSWERING_MODEL=<m>    Default answering model, default glm-5.3-flash.
-SIGNET_BENCH_SAMPLE_PER_TYPE=<n>    Default dev sample size, default 1.
-SIGNET_BENCH_AGENT_ID=<id>          Signet agent scope, default memorybench.
-SIGNET_BENCH_PROJECT=<name>         Signet project scope, default memorybench.
-SIGNET_BENCH_REQUEST_TIMEOUT_MS=<n> Daemon request timeout, default 60000.
-SIGNET_BENCH_SESSION_CONCURRENCY=<n> Per-question session ingest concurrency, default 1, max 16.
-SIGNET_BENCH_INGEST_OPENROUTER=1    Use OpenRouter defaults for bench:ingest.
-SIGNET_BENCH_OPENROUTER_MODEL=<m>   OpenRouter extraction model, default inception/mercury-2.
-SIGNET_BENCH_OPENROUTER_BASE_URL=<u> OpenRouter-compatible base URL override; also where the launcher reads the price/spend snapshot.
-SIGNET_BENCH_DREAMING_MODEL=<id>    Benchmark model for setup and Dreaming, default glm-5.3-flash (deepseek/deepseek-v4.1-flash-1017 for the openrouter family).
-SIGNET_BENCH_DREAMING_ENDPOINT=<u>  Model endpoint, default https://open.bigmodel.cn/api/coding/paas/v4 (https://openrouter.ai/api/v1 for the openrouter family).
-SIGNET_BENCH_DREAMING_API_KEY=<key> Daemon credential; defaults to ZAI_API_KEY (OPENROUTER_API_KEY for the openrouter family).
-SIGNET_BENCH_DREAMING_PROVIDER_FAMILY=<name> Pi catalog provider family, default zai-coding-cn; openai-compatible keeps the endpoint.
-SIGNET_BENCH_DREAMING_OPENROUTER=<json> JSON object written to the background target's openrouter block; keys reasoning and provider only.
-SIGNET_BENCH_DREAMING_WAIT_SECS=<n> Max time to drain the Dreaming backlog, default 720.
-SIGNET_BENCH_DREAMING_CONCURRENCY=<n> Concurrent Dreaming passes for bulk ingest, default 6, max 16.
-SIGNET_BENCH_DREAMING_POLICIES_FILE=<path> JSON object mapping hygiene, content, or combined to non-empty policy text (at most 64,000 characters each), written to memory.dreaming.policies in the benchmark workspace. Unlisted pass types keep their defaults.
-SIGNET_BENCH_DREAMING_CODEMODE=1     Run Dreaming with memory.dreaming.codemode on (0 forces it off; unset keeps the product default).
-SIGNET_BENCH_EMBEDDING_WAIT_SECS=<n> Max time to wait for Dreaming's derived memories to be embedded before retrieval, default 1800.
-SIGNET_BENCH_CAPTURE_WAIT_SECS=<n> Max time to wait for a question's transcript captures to finish during indexing, default 1800.
-SIGNET_BENCH_RECALL_TRANSCRIPT_EVIDENCE_LIMIT=<n> Writes search.transcript_evidence_limit to the workspace agent.yaml on every launch; integer 0-5 (0 disables transcript evidence); unset removes any stale key so the daemon default applies.
-MEMORYBENCH_EXTRACTION_MODEL=<m>    Structured extraction model, default gpt-4o.
-MEMORYBENCH_EXTRACTION_MAX_TOKENS=<n> Markdown extraction cap, default 1200.
-MEMORYBENCH_STRUCTURED_EXTRACTION_MAX_TOKENS=<n> Structured JSON extraction cap, default 1800.
-MEMORYBENCH_SESSION_CONCURRENCY=<n> Per-question session ingest concurrency, default 1, max 16.
-OPENROUTER_API_KEY                  Preferred injected env var for OpenRouter ingestion.
-OPENAI_BASE_URL                     OpenAI-compatible API base URL.
-ZAI_API_KEY                         Z.ai key for glm-* answering, judge, and extraction models.
-ZAI_BASE_URL                        Z.ai base URL, default https://open.bigmodel.cn/api/coding/paas/v4.
+```bash
+bun scripts/autoresearch-memorybench.ts run-canary --ingest-only --execute
+# swap model servers
+bun scripts/autoresearch-memorybench.ts run-canary --skip-ingest --execute --run-id <same-run-id>
 ```
+
+## Prompt-submit gate benchmark
+
+This benchmark compares the prompt-submit hot path for a substantive
+entity-context prompt with a low-signal greeting:
+
+```bash
+bun run build:core
+bun scripts/bench-prompt-submit.ts
+```
+
+It prints prompt-submit latency, recall-stage timing, and synthetic embedding
+call counts for both prompts. It uses a temporary database and a synthetic
+embedding delay, and never reads the live workspace.
+`SIGNET_PROMPT_SUBMIT_BENCH_ITERS` (default 20) sets the iteration count and
+`SIGNET_PROMPT_SUBMIT_BENCH_EMBED_MS` (default 10) the synthetic delay.
+
+## Standalone MemoryBench CLI
+
+Run MemoryBench directly from `memorybench/` to benchmark providers other than
+Signet. Install dependencies with `bun install` first.
+
+```bash
+cd memorybench
+bun run src/index.ts run -p mem0 -b locomo -j gpt-4o -r my-test
+bun run src/index.ts run -r my-test                      # continue a run
+bun run src/index.ts run -r my-test -f search            # rerun from a phase
+bun run src/index.ts compare -p supermemory,mem0,zep -b locomo -s 5
+bun run src/index.ts test -r my-test -q <question id>
+bun run src/index.ts status -r my-test
+bun run src/index.ts show-failures -r my-test
+bun run src/index.ts serve                               # web UI, API on port 3001
+```
+
+| Command | Description |
+|---------|-------------|
+| `run` | Full pipeline: ingest, indexing, search, answer, evaluate, report |
+| `compare` | Run one benchmark across several providers (`-p a,b,c`) |
+| `ingest` | Ingest and index only |
+| `search` | Search phase only |
+| `test` | One question: search, answer, evaluate |
+| `status` | Run progress |
+| `list-questions` | Browse a benchmark's questions |
+| `show-failures` | Failed questions with full debugging data |
+| `serve` | Web UI |
+| `beam prepare` | Download, verify, and convert the pinned BEAM dataset |
+| `help` | Help; `help providers`, `help models`, `help benchmarks` |
+
+Providers: `supermemory`, `mem0`, `zep`, `filesystem`, `rag`, `signet`,
+`signet-dreaming`, `signet-supermemory-parity`. The Signet providers need
+`SIGNET_BENCH_DAEMON_URL` (or `SIGNET_BASE_URL`); `bun run bench` sets it.
+
+Benchmarks: `locomo`, `longmemeval`, `convomem`, `dreaming-scenarios`,
+`beam-1m`, `beam-10m`. LoCoMo, LongMemEval, and ConvoMem download on first
+use.
+
+`run` options: `-p`, `-b`, `-j` (default `gpt-4o`), `-r` (generated as
+`run-<date>-<time>` when omitted), `-m` (default `gpt-4o`), `-l`/`--limit`,
+`-s`/`--sample`, `--sample-type consecutive|random`, `-t`/`--type`,
+`-q`/`--question-id`, `--question-ids-file`, `-f`/`--from-phase`, `--force`,
+`--concurrency N`, `--concurrency-<phase> N` for `ingest`, `indexing`,
+`search`, `answer`, and `evaluate`, and the BEAM options above. A new run needs
+`-p` and `-b`; rerunning an existing id continues it unless you pass `--force`.
 
 ## Reports
 
-MemoryBench writes checkpoints and reports under `memorybench/data/runs/`.
-That directory is ignored by Git. Reports should be attached to PRs or release
-notes only when benchmark numbers are being used to justify a memory-system
-change.
+MemoryBench writes each run to `memorybench/data/runs/<run id>/`, which Git
+ignores:
 
-The `recallSources` report section attributes each question's retrieved hits
-to memories, transcript evidence (`supplementary: true` hits from the daemon's
-recall response), both, none, or unknown (questions with no recorded hit
-sources) — overall, per question type, and for correctly answered questions
-only. It also records the
-`transcript_evidence_limit` the launcher set for the run, or omits it when the
-run used the daemon default.
+- `checkpoint.json`: run state and per-question phase progress
+- `results/`: search results per question
+- `report.json`: the final report
+
+Attach a report to a PR or release note only when benchmark numbers justify a
+memory-system change.
+
+`report.json` contains:
+
+- `summary`: total, correct, and accuracy. `byQuestionType` has per-type
+  accuracy, latency, and retrieval metrics.
+- `retrieval`: Hit@K, precision, recall, F1, MRR, and NDCG at K, for
+  benchmarks without their own scoring protocol (not BEAM). When the dataset
+  marks relevant sessions, hits are matched against them; otherwise the judge
+  model rates each retrieved item, which adds model calls.
+- `latency` per phase, and `tokens` for the answer prompt (base prompt and
+  retrieved context). Context tokens are counted client-side; GLM uses the
+  `o200k_base` tokenizer as a GPT-4o proxy, recorded as `contextTokenizer`.
+- `memscore` and `memscoreComponents`: quality, average search latency in
+  milliseconds, and average context tokens, shown as
+  `accuracy% / latencyMs / contextTokens`. Quality is the benchmark's primary
+  metric when it defines one (BEAM's rubric score). It is a triple on purpose,
+  so a cheaper or faster provider is not hidden behind one number.
+- `usage`: API-reported tokens per role, each with a list-price
+  `estimatedCostUsd` when the model has pricing in
+  `memorybench/src/utils/models.ts`:
+  - `usage.answer` and `usage.judge` (every rubric and retry call)
+  - `usage.extraction` for harness-side extraction (`filesystem`, `rag`, and
+    `signet` with the `rules` profile)
+  - `usage.dreaming` for Dreaming passes observed through
+    `GET /api/dream/status`, with `passesWithoutUsage` for passes the daemon
+    reported without token counts
+  - `usage.ablation` for the derived-only answers below
+
+  Requests whose response omitted usage are counted in `unreportedRequests`
+  and get no cost estimate.
+- `transcriptReliance`: for Signet providers, when recall returns raw
+  transcript evidence, the harness answers and judges a second time with only
+  derived memories. This section compares the two scores and the extra context
+  tokens. The second pass makes extra model calls.
+- `recallSources`: attributes each question's retrieved hits to memories,
+  transcript evidence (`supplementary: true` hits from the daemon's recall
+  response), both, none, or unknown (no recorded hit sources), overall, per
+  question type, and for correctly answered questions only. It also records
+  the `transcript_evidence_limit` the wrapper set, or omits it when the run
+  used the daemon default.
+
+The CLI summary prints accuracy and MemScore at the end of a run.
+
+## Environment variables
+
+### Wrapper and Signet provider
+
+| Variable | Effect |
+|----------|--------|
+| `SIGNET_BENCH_FULL=1` | Same as `--full`. |
+| `SIGNET_BENCH_SKIP_BUILD=1` | Same as `--no-build`. |
+| `SIGNET_BENCH_KEEP_WORKSPACE=1` | Same as `--keep-workspace`. |
+| `SIGNET_BENCH_RESUME=1` | Same as `--resume`. |
+| `SIGNET_BENCH_PROFILE` | `dreaming` (default), `rules`, or `supermemory-parity`. |
+| `SIGNET_BENCH_RUN_ID` | MemoryBench run id. |
+| `SIGNET_BENCH_JUDGE` | Judge model, default `glm-5.3-flash`. |
+| `SIGNET_BENCH_ANSWERING_MODEL` | Answering model, default `glm-5.3-flash`. |
+| `SIGNET_BENCH_SAMPLE_PER_TYPE` | Default sample size per question type, default 1. |
+| `SIGNET_BENCH_AGENT_ID` | Agent for `rules` and `supermemory-parity`, default `memorybench`. |
+| `SIGNET_BENCH_PROJECT` | Project for those profiles, default `memorybench`. |
+| `SIGNET_BENCH_DAEMON_URL` | Daemon URL for the Signet providers. Set by the wrapper; `SIGNET_BASE_URL` is a fallback. |
+| `SIGNET_BENCH_REQUEST_TIMEOUT_MS` | Per-request daemon timeout, default 60000. |
+| `SIGNET_BENCH_PRESSURE_RETRY_SECS` | How long to keep retrying daemon 429 responses and 503 responses with `Retry-After`, default 10800. |
+| `SIGNET_BENCH_SESSION_CONCURRENCY` | Fallback for `MEMORYBENCH_SESSION_CONCURRENCY`. |
+| `SIGNET_BENCH_INGEST_OPENROUTER=1` | Same as `--ingest-openrouter`. |
+| `SIGNET_BENCH_OPENROUTER_MODEL` | Extraction model for `--ingest-openrouter`, default `inception/mercury-2`. |
+| `SIGNET_BENCH_OPENROUTER_BASE_URL` | OpenRouter base URL for `--ingest-openrouter` and the price snapshots. |
+| `SIGNET_BENCH_CAPTURE_WAIT_SECS` | Max wait for a question's transcript captures, default 1800. |
+| `SIGNET_BENCH_RECALL_TRANSCRIPT_EVIDENCE_LIMIT` | Integer 0 to 5 written to `search.transcript_evidence_limit` (0 disables transcript evidence). Unset uses the daemon default. |
+
+### Dreaming
+
+| Variable | Effect |
+|----------|--------|
+| `SIGNET_BENCH_DREAMING_PROVIDER_FAMILY` | Executor family, default `zai-coding-cn`. `openrouter` switches the defaults below; `openai-compatible` keeps the endpoint; `openai-codex` uses a subscription session instead of an API key. |
+| `SIGNET_BENCH_DREAMING_MODEL` | Model for setup and Dreaming, default `glm-5.3-flash` (`deepseek/deepseek-v4.1-flash-1017` for `openrouter`). |
+| `SIGNET_BENCH_DREAMING_ENDPOINT` | Model endpoint, default `https://open.bigmodel.cn/api/coding/paas/v4` (`https://openrouter.ai/api/v1` for `openrouter`). |
+| `SIGNET_BENCH_DREAMING_API_KEY` | Daemon credential. Defaults to `ZAI_API_KEY` (`OPENROUTER_API_KEY` for `openrouter`). Not needed for a loopback endpoint. |
+| `SIGNET_BENCH_DREAMING_CONCURRENCY` | Concurrent Dreaming passes, integer 1 to 256, default 6. |
+| `SIGNET_BENCH_DREAMING_WAIT_SECS` | Max time to drain the Dreaming backlog, default 720. |
+| `SIGNET_BENCH_DREAMING_POLL_SECS` | Drain poll interval in seconds, default 1, at most 5. |
+| `SIGNET_BENCH_EMBEDDING_WAIT_SECS` | Max wait for Dreaming's memories to be embedded, default 1800. |
+| `SIGNET_BENCH_DREAMING_CODEMODE` | `1`/`true` or `0`/`false` sets `memory.dreaming.codemode`; unset keeps the product default. |
+| `SIGNET_BENCH_DREAMING_MAX_OUTPUT_TOKENS` | Integer 1000 to 1000000 written to `memory.dreaming.maxOutputTokens`. |
+| `SIGNET_BENCH_DREAMING_TIMEOUT_MS` | Integer 30000 to 1800000 written to `memory.dreaming.timeout`. |
+| `SIGNET_BENCH_DREAMING_THINKING` | JSON object with a `format` string, written to the background target's `thinking`. |
+| `SIGNET_BENCH_DREAMING_OPENROUTER` | JSON object with only `reasoning` and `provider` keys, merged into the background target's `openrouter` block. |
+| `SIGNET_BENCH_DREAMING_CONTEXT_WINDOW` | Integer 8192 to 2000000 written as `contextWindow` on every background target model. |
+| `SIGNET_BENCH_DREAMING_POLICIES_FILE` | Path to a JSON object mapping `hygiene`, `content`, or `combined` to non-empty policy text (at most 64,000 characters each), written to `memory.dreaming.policies`. Unlisted pass types keep their defaults. When unset, an existing workspace keeps whatever policies it has. |
+
+### MemoryBench
+
+| Variable | Effect |
+|----------|--------|
+| `MEMORYBENCH_EXTRACTION_MODEL` | Harness-side extraction model, default `gpt-4o`. |
+| `MEMORYBENCH_EXTRACTION_MAX_TOKENS` | Markdown extraction output cap, default 1200. |
+| `MEMORYBENCH_STRUCTURED_EXTRACTION_MAX_TOKENS` | Structured extraction output cap, default 1800. |
+| `MEMORYBENCH_STRUCTURED_EXTRACTION_CONTENT_CHARS` | Session characters sent to structured extraction, default 18000. |
+| `MEMORYBENCH_SESSION_CONCURRENCY` | Sessions of one question ingested at once, default 1, at most 16. |
+| `MEMORYBENCH_OPENROUTER_MODELS` | Per-model OpenRouter settings. See [OpenRouter](#openrouter). |
+| `MEMORYBENCH_LOCAL_MAX_TOKENS` | Output cap for `local:` models, default 16000. |
+| `MEMORYBENCH_LOCAL_REASONING_EFFORT` | Reasoning effort for `local:` models. |
+| `MEMORYBENCH_LOCAL_THINKING_BUDGET` | `thinking_token_budget` for `local:` models. |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL` | OpenAI credential and an optional OpenAI-compatible base URL. |
+| `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` | Anthropic and Google credentials. |
+| `ZAI_API_KEY`, `ZAI_BASE_URL` | Z.ai credential; base URL defaults to `https://open.bigmodel.cn/api/coding/paas/v4`. |
+| `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` | OpenRouter credential; base URL defaults to `https://openrouter.ai/api/v1`. |
+| `OPENROUTER_HTTP_REFERER` (or `OPENROUTER_SITE_URL`), `OPENROUTER_APP_NAME` | OpenRouter attribution headers; the app name defaults to `Signet MemoryBench`. |
+| `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_API_KEY` | Server for `local:` models, default `http://127.0.0.1:8000/v1` and `local`. |
+| `SUPERMEMORY_API_KEY`, `SUPERMEMORY_BASE_URL` | Supermemory credential; base URL defaults to `https://api.supermemory.ai`. |
+| `MEM0_API_KEY`, `ZEP_API_KEY` | Mem0 and Zep credentials. |
