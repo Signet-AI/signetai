@@ -107,6 +107,10 @@ function workspace(options: { readonly claimed: boolean }): { readonly handle: C
 			agent,
 			revoked,
 		);
+	exec(
+		"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,role,legacy) VALUES('k-admin','k-admin','k-admin','h',?,'admin',1)",
+		now,
+	);
 	exec("INSERT INTO classifications(id,name,created_at) VALUES('cls_l1','L1',?),('cls_l2','L2',?)", now, now);
 	exec(
 		"INSERT INTO classification_audience VALUES('cls_l1','group','g1'),('cls_l2','user','u2'),('cls_l1','user','boss')",
@@ -492,7 +496,7 @@ describe("E: empty and malformed permissions, projects and legacy empty scope (Â
 	test("a legacy non-admin key may not act as an unbound legacy agent in organization mode", () => {
 		const { handle } = workspace({ claimed: true });
 		expect(code(() => writeAs(handle, legacy("k-legacy"), "legacy-a"))).toBe("agent_not_permitted");
-		expect(writeAs(handle, legacy("k-legacy", { role: "admin" }), "legacy-a").agentId).toBe("legacy-a");
+		expect(writeAs(handle, legacy("k-admin", { role: "admin" }), "legacy-a").agentId).toBe("legacy-a");
 	});
 });
 

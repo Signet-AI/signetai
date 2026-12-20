@@ -227,7 +227,9 @@ fn api_key(tx: &mut Tx<'_>, id: &str, now: Option<&str>) -> Result<Rows> {
     };
     let key = rows(
         tx,
-        &format!("SELECT revoked_at,expires_at,agent_id,{legacy},{user} FROM api_keys WHERE id=?"),
+        &format!(
+            "SELECT revoked_at,expires_at,role,agent_id,{legacy},{user} FROM api_keys WHERE id=?"
+        ),
         &[id.into()],
     )?;
     if key.is_empty()
@@ -259,7 +261,7 @@ fn legacy_authority(
 ) -> Result<Authority> {
     let id = identifier(&credential.id)?;
     let organization_agent_id = organization_agent_in_tx(tx)?;
-    match credential.kind {
+    let role = match credential.kind {
         IsolationCredentialKind::ApiKey => {
             let key = api_key(tx, id, now)?;
             if key.first("user_id").is_some_and(|v| *v != Value::Null) {
@@ -283,12 +285,13 @@ fn legacy_authority(
                     return Err(unauthorized());
                 }
             }
+            narrower(role, stored_role(text(&key, "role").as_deref()))
         }
-        IsolationCredentialKind::Token if organization_agent_id.is_none() => {}
+        IsolationCredentialKind::Token if organization_agent_id.is_none() => role,
         IsolationCredentialKind::Token | IsolationCredentialKind::Session => {
             return Err(unauthorized());
         }
-    }
+    };
     let granted = role_permissions(role, false);
     Ok(Authority {
         kind: AuthorityKind::Legacy,
@@ -307,6 +310,33 @@ fn legacy_authority(
         organization_agent_id,
         job_id: None,
     })
+}
+
+fn rank(role: IsolationRole) -> u8 {
+    match role {
+        IsolationRole::Readonly => 0,
+        IsolationRole::Member | IsolationRole::Agent => 1,
+        IsolationRole::Operator => 2,
+        IsolationRole::Admin => 3,
+    }
+}
+
+fn stored_role(role: Option<&str>) -> IsolationRole {
+    match role {
+        Some("admin") => IsolationRole::Admin,
+        Some("operator") => IsolationRole::Operator,
+        Some("member") => IsolationRole::Member,
+        Some("readonly") => IsolationRole::Readonly,
+        _ => IsolationRole::Agent,
+    }
+}
+
+fn narrower(claimed: IsolationRole, stored: IsolationRole) -> IsolationRole {
+    if rank(claimed) <= rank(stored) {
+        claimed
+    } else {
+        stored
+    }
 }
 
 struct UserClaims<'a> {
@@ -339,7 +369,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
         _ => return Err(unauthorized()),
     };
     let current_compliance = user.first("compliance").and_then(Value::as_i64) == Some(1);
-    match claims.credential.kind {
+    let stored_role = match claims.credential.kind {
         IsolationCredentialKind::Session => {
             let session = rows(
                 tx,
@@ -349,14 +379,25 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
             if session.is_empty() || expired(text(&session, "access_expires_at"), now)? {
                 return Err(unauthorized());
             }
+            current_role
         }
         IsolationCredentialKind::ApiKey => {
             if text(&api_key(tx, credential_id, now)?, "user_id").as_deref() != Some(user_id) {
                 return Err(unauthorized());
             }
+            let user_key = rows(
+                tx,
+                "SELECT kind FROM api_keys WHERE id=?",
+                &[credential_id.into()],
+            )?;
+            if text(&user_key, "kind").as_deref() == Some("connector") {
+                narrower(current_role, IsolationRole::Member)
+            } else {
+                current_role
+            }
         }
         IsolationCredentialKind::Token => return Err(unauthorized()),
-    }
+    };
     if let Some(source) = claims.source_key_id
         && text(&api_key(tx, identifier(source)?, now)?, "user_id").as_deref() != Some(user_id)
     {
@@ -372,7 +413,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
         kind: AuthorityKind::User,
         user_id: Some(user_id.into()),
         credential: credential_text(claims.credential, credential_id),
-        role: claims.role,
+        role: narrower(claims.role, stored_role),
         permissions: claims
             .permissions
             .iter()
