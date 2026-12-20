@@ -533,6 +533,11 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                     .collect::<Vec<_>>(),
             )
         }
+        "isolation.session_binding" => {
+            value(signet_core::isolation_authorization::session_binding(
+                rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?,
+            )?)
+        }
         "isolation.session_limits" => {
             let (session_id, now) = (text(p, "sessionId")?, text(p, "now")?);
             let outcome = signet_core::executor::on_connection(db(conn)?, false, |tx| {

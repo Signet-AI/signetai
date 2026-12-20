@@ -64,3 +64,7 @@ export function isolationPolicy<K extends Wire.PolicyQuery["op"]>(
 ): PolicyResults[K] {
 	return pure<PolicyResults[K]>("isolation.policy", query);
 }
+
+export function storedSessionBinding(stored: Wire.StoredSessionCeilings): Wire.SessionBindingOutcome {
+	return pure<Wire.SessionBindingOutcome>("isolation.session_binding", stored);
+}

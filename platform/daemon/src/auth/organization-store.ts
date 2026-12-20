@@ -1,4 +1,4 @@
-import { inFlightClassificationSql } from "@signet/core-binding";
+import { inFlightClassificationSql, type SessionBinding, storedSessionBinding } from "@signet/core-binding";
 import { attemptAsync, normalizePublicUrl, PUBLIC_URL_RULE, USERNAME_PATTERN, USERNAME_RULE } from "@signet/core";
 import { logger } from "../runtime/logging/logger";
 import { recordAuthObservation } from "./observations";
@@ -470,33 +470,27 @@ export async function userPrincipal(
 		allowedProjects,
 	};
 }
-const keySessionCeilingSchema = z
-	.object({
-		permissions: z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length),
-		agentId: z.string().min(1).max(200).nullable(),
-		projects: z.array(z.string().min(1).max(4096)).max(100).nullable(),
-		expiresAt: z.iso.datetime().optional(),
-	})
-	.strict();
-export interface SessionKeyBinding {
-	readonly sourceKeyId: string | null;
-	readonly ceiling: z.infer<typeof keySessionCeilingSchema>;
+export type SessionKeyBinding = SessionBinding;
+type StoredSessionCeilingColumns = Pick<
+	SessionRow,
+	"source_key_id" | "source_key_ceiling_json" | "permission_ceiling_json"
+>;
+export function sourceSessionBinding(session: StoredSessionCeilingColumns): SessionKeyBinding | undefined {
+	const outcome = storedSessionBinding({
+		sourceKeyId: session.source_key_id,
+		sourceKeyCeilingJson: session.source_key_ceiling_json,
+		permissionCeilingJson: session.permission_ceiling_json,
+	});
+	if ("denied" in outcome) throw new IdentityError(401, outcome.denied);
+	return outcome.binding ?? undefined;
 }
-function storedJson(value: string): unknown {
-	try {
-		return JSON.parse(value);
-	} catch {
-		throw new IdentityError(401, "invalid_credential");
-	}
-}
-export function sourceSessionBinding(session: SessionRow): SessionKeyBinding | undefined {
-	const raw = session.source_key_id ? session.source_key_ceiling_json : session.permission_ceiling_json;
-	if (!session.source_key_id && !raw && !session.source_key_ceiling_json) return undefined;
-	if (!raw || (!session.source_key_id && session.source_key_ceiling_json))
-		throw new IdentityError(401, "invalid_credential");
-	const ceiling = keySessionCeilingSchema.safeParse(storedJson(raw));
-	if (!ceiling.success) throw new IdentityError(401, "invalid_credential");
-	return { sourceKeyId: session.source_key_id, ceiling: ceiling.data };
+function storedBinding(binding: SessionKeyBinding): SessionKeyBinding | undefined {
+	const ceiling = JSON.stringify(binding.ceiling);
+	return sourceSessionBinding({
+		source_key_id: binding.sourceKeyId,
+		source_key_ceiling_json: binding.sourceKeyId ? ceiling : null,
+		permission_ceiling_json: binding.sourceKeyId ? null : ceiling,
+	});
 }
 export const sessionLimitsSchema = z.union([
 	z
@@ -544,9 +538,10 @@ export function sessionMaterial(
 	kind: SessionRow["kind"],
 	deviceId: string | null,
 	org: OrganizationRow,
-	binding?: SessionKeyBinding,
+	requested?: SessionKeyBinding,
 	admission?: "key-exchange",
 ) {
+	const binding = requested && storedBinding(requested);
 	if (binding?.sourceKeyId && kind !== "browser") throw new IdentityError(403, "org_policy");
 	const sessionId = id("ses");
 	const access = secret();

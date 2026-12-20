@@ -11399,6 +11399,97 @@
       "title": "SearchVectorResponse",
       "type": "object"
     },
+    "SessionBinding": {
+      "properties": {
+        "ceiling": {
+          "$ref": "#/components/schemas/SessionCeiling"
+        },
+        "sourceKeyId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ceiling"
+      ],
+      "title": "SessionBinding",
+      "type": "object"
+    },
+    "SessionBindingOutcome": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "binding": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SessionBinding"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "binding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "denied": {
+              "$ref": "#/components/schemas/SessionDenial"
+            }
+          },
+          "required": [
+            "denied"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "SessionBindingOutcome"
+    },
+    "SessionCeiling": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "items": {
+            "$ref": "#/components/schemas/IsolationPermission"
+          },
+          "type": "array"
+        },
+        "projects": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "permissions"
+      ],
+      "title": "SessionCeiling",
+      "type": "object"
+    },
     "SessionDenial": {
       "enum": [
         "invalid_credential",
@@ -12013,6 +12104,31 @@
         "complete"
       ],
       "title": "StorageSnapshotResponse",
+      "type": "object"
+    },
+    "StoredSessionCeilings": {
+      "additionalProperties": false,
+      "properties": {
+        "permissionCeilingJson": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKeyCeilingJson": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKeyId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "StoredSessionCeilings",
       "type": "object"
     },
     "SummariesResponse": {

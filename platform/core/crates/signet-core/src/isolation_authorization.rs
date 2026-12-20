@@ -403,16 +403,45 @@ fn intersect<T: PartialEq>(left: Option<Vec<T>>, right: Option<Vec<T>>) -> Optio
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SessionCeiling {
-    permissions: Vec<IsolationPermission>,
+pub struct SessionCeiling {
+    pub permissions: Vec<IsolationPermission>,
     #[serde(deserialize_with = "Option::deserialize")]
-    agent_id: Option<String>,
+    pub agent_id: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
-    projects: Option<Vec<String>>,
-    #[serde(default)]
-    expires_at: Option<String>,
+    pub projects: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub expires_at: Option<String>,
+}
+
+fn present_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(deserializer).map(Some)
+}
+
+fn utc_instant(at: &str) -> bool {
+    let bytes = at.as_bytes();
+    let fraction = at.get(19..at.len().saturating_sub(1));
+    bytes.len() >= 20
+        && bytes[10] == b'T'
+        && bytes[16] == b':'
+        && at.ends_with('Z')
+        && at.get(17..19).is_some_and(|second| second < "60")
+        && fraction.is_some_and(|fraction| {
+            fraction.is_empty()
+                || fraction.strip_prefix('.').is_some_and(|digits| {
+                    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                })
+        })
+        && chrono::DateTime::parse_from_rfc3339(at).is_ok()
 }
 
 fn session_ceiling(raw: Option<String>) -> Result<SessionCeiling> {
@@ -428,14 +457,73 @@ fn session_ceiling(raw: Option<String>) -> Result<SessionCeiling> {
                     .iter()
                     .all(|project| (1..=4096).contains(&project.chars().count()))
         })
-        && ceiling
-            .expires_at
-            .as_deref()
-            .is_none_or(|at| at.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(at).is_ok());
+        && ceiling.expires_at.as_deref().is_none_or(utc_instant);
     if valid {
         Ok(ceiling)
     } else {
         Err(unauthorized())
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StoredSessionCeilings {
+    pub source_key_id: Option<String>,
+    pub source_key_ceiling_json: Option<String>,
+    pub permission_ceiling_json: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionBinding {
+    pub source_key_id: Option<String>,
+    pub ceiling: SessionCeiling,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum SessionBindingOutcome {
+    Binding(Option<SessionBinding>),
+    Denied(SessionDenial),
+}
+
+pub fn session_binding(stored: StoredSessionCeilings) -> Result<SessionBindingOutcome> {
+    match stored_session_binding(stored) {
+        Ok(binding) => Ok(SessionBindingOutcome::Binding(binding)),
+        Err(Error::Isolation(IsolationErrorCode::Unauthorized)) => Ok(
+            SessionBindingOutcome::Denied(SessionDenial::InvalidCredential),
+        ),
+        Err(error) => Err(error),
+    }
+}
+
+fn stored_session_binding(stored: StoredSessionCeilings) -> Result<Option<SessionBinding>> {
+    match stored {
+        StoredSessionCeilings {
+            source_key_id: None,
+            source_key_ceiling_json: None,
+            permission_ceiling_json: None,
+        } => Ok(None),
+        StoredSessionCeilings {
+            source_key_id: None,
+            source_key_ceiling_json: Some(_),
+            ..
+        } => Err(unauthorized()),
+        StoredSessionCeilings {
+            source_key_id,
+            source_key_ceiling_json,
+            permission_ceiling_json,
+        } => Ok(Some(SessionBinding {
+            ceiling: session_ceiling(if source_key_id.is_some() {
+                source_key_ceiling_json
+            } else {
+                permission_ceiling_json
+            })?,
+            source_key_id,
+        })),
     }
 }
 
@@ -551,26 +639,25 @@ fn stored_session_limits(
     now: Option<&str>,
 ) -> Result<SessionLimitOutcome> {
     use SessionDenial::*;
-    let Some(source) = text(session, "source_key_id") else {
-        if text(session, "source_key_ceiling_json").is_some() {
-            return Ok(Err(InvalidCredential));
-        }
-        return Ok(Ok(match text(session, "permission_ceiling_json") {
-            None => None,
-            Some(raw) => {
-                let ceiling = session_ceiling(Some(raw))?;
-                Some(SessionLimits {
-                    source_key_id: None,
-                    permissions: Some(ceiling.permissions),
-                    agent_id: ceiling.agent_id,
-                    projects: ceiling.projects,
-                    expires_at: None,
-                    valid_until: None,
-                })
-            }
-        }));
+    let Some(binding) = stored_session_binding(StoredSessionCeilings {
+        source_key_id: text(session, "source_key_id"),
+        source_key_ceiling_json: text(session, "source_key_ceiling_json"),
+        permission_ceiling_json: text(session, "permission_ceiling_json"),
+    })?
+    else {
+        return Ok(Ok(None));
     };
-    let ceiling = session_ceiling(text(session, "source_key_ceiling_json"))?;
+    let ceiling = binding.ceiling;
+    let Some(source) = binding.source_key_id else {
+        return Ok(Ok(Some(SessionLimits {
+            source_key_id: None,
+            permissions: Some(ceiling.permissions),
+            agent_id: ceiling.agent_id,
+            projects: ceiling.projects,
+            expires_at: None,
+            valid_until: None,
+        })));
+    };
     let Some(ceiling_expiry) = ceiling.expires_at else {
         return Ok(Err(InvalidCredential));
     };
