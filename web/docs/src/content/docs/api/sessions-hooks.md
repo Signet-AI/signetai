@@ -25,7 +25,7 @@ rejected (`409` on session start) or skipped with `skipped: true`,
 **Transcript paths.** A hook request may name a file on the daemon host with
 `transcriptPath` or `transcript_path` only when the daemon's
 [auth mode](/auth/#modes) is `local`. In `hybrid` and `team` modes, a request
-that carries either field gets `403` with
+that names a transcript path gets `403` with
 `reason: "host_operation_local_only"` before the hook runs, whatever its
 transport or credential. Authentication runs first, so an unauthenticated
 request gets `401` instead. Send the transcript inline in `transcript`, or
@@ -570,9 +570,10 @@ at most 256. Each open upload reserves its declared size plus 4 KiB per 64 KiB
 chunk, and a principal's uploads that are still uploading or purging can
 together reserve at most one 256 MiB snapshot plus that overhead.
 
-**Clients.** For remote transcript files and inline-only transcripts, the
-Node SDK keeps up to 4 MiB of UTF-8 inline and uploads anything larger, with
-`boundary: "turn"` for pre-compaction and checkpoints. Its durable outbox
+**Clients.** When the Node SDK delivers a transcript to a remote daemon, it
+uploads session-end transcripts at any size. For pre-compaction and
+checkpoints it keeps up to 4 MiB of UTF-8 inline and uploads anything larger
+with `boundary: "turn"`. Its durable outbox
 retries session-end, checkpoint, and pre-compaction deliveries: `401`, `408`,
 and `429` stay retryable, most other `4xx` responses drop the delivery, and
 entries are quarantined after 20 attempts or seven days. An outbox entry over

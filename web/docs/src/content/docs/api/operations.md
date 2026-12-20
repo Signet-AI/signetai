@@ -853,10 +853,8 @@ have not been accessed recently. Not agent-scoped.
 
 ### POST /api/repair/dead-memories/forget
 
-Soft-delete memories by ID. Any active memory ID is accepted, and pinned
-state is not checked, so pinned memories are deleted too
-([#1789](https://github.com/Signet-AI/signetai/issues/1789)). The
-[dead-memory list](#get-apirepairdead-memories) does not show pinned state.
+Soft-delete the supplied memories by ID, pinned ones included
+([#1789](https://github.com/Signet-AI/signetai/issues/1789)).
 
 **Request body**: `{ "ids": ["mem-1", "mem-2"] }`. `ids` must be a non-empty
 array of at most 500 non-empty strings; otherwise `400`.
