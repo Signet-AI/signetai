@@ -1,6 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { open } from "@signet/core-binding";
 import { Command } from "commander";
+import {
+	acquireSingleInstanceLock,
+	releaseSingleInstanceLock,
+} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { createDaemonClient } from "./daemon.js";
+import { offlineCoreOptions, openOfflineCoreHost } from "./offline-core.js";
 import {
 	cliLocalWorkspace,
 	cliTarget,
@@ -410,4 +419,63 @@ test("target overrides conflict and local-only refusal names both sides", async 
 	expect(localOnlyMessage("acme")).toBe(
 		"This manages a local daemon. Your current target is `acme` (remote). Pass `--local`, or run it on the instance host.",
 	);
+});
+test("local core exports present this machine's credential, never a foreign or absent one", async () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "signet-local-credential-")));
+	mkdirSync(join(root, "memory"));
+	open(join(root, "memory", "memories.db"), { networkFilesystem: false, now: new Date().toISOString() }).close();
+	const startup = acquireSingleInstanceLock(join(root, ".daemon", "daemon.lock"));
+	if (!startup) throw new Error("Missing startup lock");
+	const seen: { op: unknown; authorization: string | null }[] = [];
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(request) {
+			if (new URL(request.url).pathname === "/health") return Response.json({ agentsDir: root, epoch: 1 });
+			const body: unknown = await request.json();
+			seen.push({
+				op: typeof body === "object" && body !== null ? Reflect.get(body, "op") : undefined,
+				authorization: request.headers.get("authorization"),
+			});
+			return Response.json({});
+		},
+	});
+	try {
+		const port = String(server.port);
+		for (const env of [
+			{ SIGNET_PORT: port, SIGNET_API_KEY: "owner-session" },
+			{ SIGNET_PORT: port, SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "owner-session" },
+			{ SIGNET_PORT: port, SIGNET_DAEMON_URL: "https://org.example", SIGNET_API_KEY: "must-not-leak" },
+			{ SIGNET_PORT: port },
+		]) {
+			const program = new Command();
+			registerOrganizationTarget(program, { keyring, env: { HOME: process.env.HOME, ...env } });
+			program.command("export").action(async () => {
+				const host = await openOfflineCoreHost(offlineCoreOptions(root, "read"));
+				const scope = { kind: "workspaceBackup", principal: offlineCoreOptions(root, "read").principal } as const;
+				try {
+					expect(host.mode).toBe("online");
+					await host.call("offline.inspect", { scope, includeMemoryCount: false });
+					await host.call("offline.exportClose", { scope, snapshotId: "fixture" });
+				} finally {
+					await host.close();
+				}
+			});
+			await program.parseAsync(["--local", "export"], { from: "user" });
+		}
+		expect(seen).toEqual([
+			{ op: "offline.inspect", authorization: null },
+			{ op: "offline.exportClose", authorization: "Bearer owner-session" },
+			{ op: "offline.inspect", authorization: null },
+			{ op: "offline.exportClose", authorization: "Bearer owner-session" },
+			{ op: "offline.inspect", authorization: null },
+			{ op: "offline.exportClose", authorization: null },
+			{ op: "offline.inspect", authorization: null },
+			{ op: "offline.exportClose", authorization: null },
+		]);
+	} finally {
+		server.stop(true);
+		releaseSingleInstanceLock(startup);
+		rmSync(root, { recursive: true, force: true });
+	}
 });

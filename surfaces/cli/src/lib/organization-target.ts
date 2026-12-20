@@ -34,6 +34,35 @@ let selected: ResolvedTarget | undefined;
 let transport: NodeTransport | undefined;
 let selectedAgent: string | undefined;
 let selectedSocket: string | false | undefined;
+let localCredential: (() => Promise<string | null>) | undefined;
+export function cliLocalCredential(): Promise<string | null> {
+	return localCredential?.() ?? Promise.resolve(null);
+}
+async function resolveLocalCredential(deps: ResolveTargetOptions, nonInteractive: boolean): Promise<string | null> {
+	const env = deps.env ?? process.env;
+	const origin = localDaemonOrigin(env);
+	const configured = env.SIGNET_DAEMON_URL?.trim();
+	const foreign =
+		configured !== undefined &&
+		configured !== "" &&
+		new URL(resolveSignetDaemonUrl({ env: { SIGNET_DAEMON_URL: configured } })).origin !== origin;
+	const target = await resolveTarget(
+		credentialOptions(
+			{
+				...deps,
+				flagUrl: undefined,
+				configUrl: undefined,
+				env: {
+					...env,
+					SIGNET_DAEMON_URL: origin,
+					...(foreign ? { SIGNET_API_KEY: undefined, SIGNET_API_KEY_FILE: undefined } : {}),
+				},
+			},
+			nonInteractive,
+		),
+	);
+	return target.credential.get();
+}
 export function cliSocket(): string | false | undefined {
 	return selectedSocket;
 }
@@ -242,6 +271,7 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 	transport = undefined;
 	selectedAgent = undefined;
 	selectedSocket = undefined;
+	localCredential = undefined;
 	registerTargetFlags(program);
 	program.hook("preAction", async (_root, command) => {
 		for (const name of ["json", "nonInteractive"]) {
@@ -273,6 +303,8 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 		workspace = basePath;
 		selectedAgent = options.agent;
 		selectedSocket = options.socket;
+		const nonInteractive = options.nonInteractive === true;
+		localCredential = cliLocalWorkspace(selected) ? () => resolveLocalCredential(deps, nonInteractive) : undefined;
 		if (selected.remote && typeof selectedSocket === "string")
 			throw new Error("--socket cannot target a remote instance");
 		transport = selected.remote ? new NodeTransport(selected, { env: deps.env }) : undefined;

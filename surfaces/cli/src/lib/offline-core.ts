@@ -19,7 +19,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
-import { cliTarget } from "./organization-target.js";
+import { cliLocalCredential, cliTarget } from "./organization-target.js";
 
 export function offlineCoreOptions(
 	workspace: string,
@@ -189,13 +189,17 @@ export const openOfflineCoreHost = async (
 				checkPrincipal(options, payload);
 				if (readonly && coreOperationMutates(op)) throw new Error("Read-only core host cannot mutate");
 				const request: Record<string, unknown> = { ...payload };
-				if (["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op))
-					request.clientNonce = clientNonce;
+				const exporting = ["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op);
+				if (exporting) request.clientNonce = clientNonce;
 				if (op === "storage.snapshot") Reflect.deleteProperty(request, "destination");
+				const credential = exporting ? await cliLocalCredential() : null;
 				const result = await client
 					.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
 						method: "POST",
-						headers: { "Content-Type": "application/json" },
+						headers: {
+							"Content-Type": "application/json",
+							...(credential ? { Authorization: `Bearer ${credential}` } : {}),
+						},
 						body: JSON.stringify({ op, payload: request }),
 						timeout: 30000,
 					})
