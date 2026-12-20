@@ -46,7 +46,7 @@ The in-flight read restriction (`inFlightClassification*` in
 `platform/core/crates/signet-core/src/read_scope.rs`) hides matching content as
 soon as an apply job is pending or running. Index isolation between
 classifications holds once the job completes and its batches have moved the
-rows; admission alone does not provide it. A job
+rows. A job
 that exhausts its batch retries after applying an assignment keeps the read
 restriction until the classification is retried or removed, rather than
 re-exposing unmoved evidence.
