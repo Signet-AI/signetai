@@ -59,6 +59,7 @@ const FTS_STATEMENT_CACHE = 128;
 const VECTOR_WRITER_STAMP =
 	"SELECT (SELECT data_version FROM pragma_data_version) AS data_version,(SELECT schema_version FROM pragma_schema_version) AS schema_version,EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='_signet_vector_admission_writers') AS marked";
 const VECTOR_WRITER_MARKER = "SELECT version FROM temp._signet_vector_admission_writers WHERE projection='*'";
+const FTS_TURN_DIRTY = "SELECT 1 FROM temp.fts_admission_turn_dirty LIMIT 1";
 export interface FtsWriteStatementOwner {
 	readonly compile: (sql: string) => FtsStatement;
 	readonly lend: (statement: { readonly isFinalized?: boolean; finalize?(): void }) => void;
@@ -149,9 +150,9 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 	let inside = false;
 	let vectorWriterStamp: string | undefined;
 	const vectorWriterState = (): string => {
-		const stamp = compile(VECTOR_WRITER_STAMP).get();
-		const marked = typeof stamp === "object" && stamp !== null && Reflect.get(stamp, "marked") === 1;
-		return JSON.stringify([stamp, marked ? compile(VECTOR_WRITER_MARKER).get() : null]);
+		const stamp = cached(VECTOR_WRITER_STAMP).get();
+		const marker = stamp?.marked === 1 ? cached(VECTOR_WRITER_MARKER).get()?.version : null;
+		return `${String(stamp?.data_version)}/${String(stamp?.schema_version)}/${String(marker)}`;
 	};
 	const bindVectorWriters = (): void => {
 		if (vectorWriterState() === vectorWriterStamp) return;
@@ -165,7 +166,7 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 		try {
 			bindVectorWriters();
 			const result = run();
-			synchronizeFtsAdmissionWritesInTx(db);
+			if (cached(FTS_TURN_DIRTY).get()) synchronizeFtsAdmissionWritesInTx(db);
 			db.exec("RELEASE fts_admission_write");
 			return result;
 		} catch (error) {
@@ -182,17 +183,20 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 		args.length === 0 && "paramsCount" in statement && typeof statement.paramsCount === "number"
 			? statement.paramsCount > 0
 			: false;
-	const compile = (sql: string): FtsStatement => {
-		loadCurrentSchema(db);
-		const cached = compiled.get(sql);
+	const cached = (sql: string): FtsStatement => {
+		const hit = compiled.get(sql);
 		compiled.delete(sql);
-		if (cached && !ftsFinalized(cached)) {
-			compiled.set(sql, cached);
-			return cached;
+		if (hit && !ftsFinalized(hit)) {
+			compiled.set(sql, hit);
+			return hit;
 		}
 		const statement = own(sql);
 		cacheFtsStatement(compiled, sql, statement);
 		return statement;
+	};
+	const compile = (sql: string): FtsStatement => {
+		loadCurrentSchema(db);
+		return cached(sql);
 	};
 	const execute = (statement: FtsStatement, method: string, args: unknown[]): unknown => {
 		const call = Reflect.get(statement, method);
