@@ -102,6 +102,7 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         let catalog = matches!(
             sql,
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?"
+                | "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?"
                 | "SELECT sql FROM sqlite_master WHERE name=? AND type='table'"
                 | "SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'"
                 | "SELECT 1 FROM sqlite_master WHERE name=?"
@@ -111,14 +112,14 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         );
         if !table_info && !catalog {
             let normalized = sql.trim_start().to_ascii_uppercase();
-            if (!normalized.starts_with("SELECT ")
-                && !normalized.starts_with("WITH ")
+            let mentions_catalog =
+                normalized.contains("SQLITE_MASTER") || normalized.contains("SQLITE_SCHEMA");
+            if !normalized.starts_with("SELECT ")
+                && !(normalized.starts_with("WITH ") && !mentions_catalog)
                 && !matches!(
                     normalized.as_str(),
                     "PRAGMA SCHEMA_VERSION" | "PRAGMA TEMP.SCHEMA_VERSION" | "PRAGMA QUERY_ONLY"
-                ))
-                || normalized.contains("SQLITE_MASTER")
-                || normalized.contains("SQLITE_SCHEMA")
+                )
             {
                 self.entries.clear();
                 self.tables = None;
@@ -173,7 +174,8 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         }
         if let [name] = arguments.as_slice() {
             let field = match sql {
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?" => Some("1"),
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?"
+                | "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?" => Some("1"),
                 "SELECT sql FROM sqlite_master WHERE name=? AND type='table'" => Some("sql"),
                 "SELECT rootpage FROM sqlite_master WHERE name=? AND type='table'" => {
                     Some("rootpage")

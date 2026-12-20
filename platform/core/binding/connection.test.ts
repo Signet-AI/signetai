@@ -548,16 +548,15 @@ it("core vector SQL builders reject untrusted identifiers", () => {
 it("keeps compartment metadata work independent of unrelated table count", () => {
 	const columns = ["compartments.columns", { table: "probe_0" }] as const;
 	const pending = ["shards.fts_has_pending", { base: "memories_fts", agentId: null }] as const;
+	const catalogRead = ["shards.bind_vector_writers", {}] as const;
 	const boundaries = {
-		savepoint: ["SAVEPOINT probe", "RELEASE probe", columns],
-		transaction: ["BEGIN IMMEDIATE", "COMMIT", columns],
-		deferred: ["begin transaction;", "end;", columns],
-		read: [undefined, undefined, pending],
+		savepoint: ["SAVEPOINT probe", "RELEASE probe", [columns]],
+		transaction: ["BEGIN IMMEDIATE", "COMMIT", [columns]],
+		deferred: ["begin transaction;", "end;", [columns]],
+		read: [undefined, undefined, [pending]],
+		catalogRead: ["BEGIN IMMEDIATE", "COMMIT", [catalogRead, columns]],
 	} as const;
-	const measure = (
-		size: number,
-		[open, close, [op, payload]]: (typeof boundaries)[keyof typeof boundaries],
-	): number => {
+	const measure = (size: number, [open, close, calls]: (typeof boundaries)[keyof typeof boundaries]): number => {
 		const db = openConnection(":memory:", {
 			networkFilesystem: false,
 			repair: true,
@@ -573,7 +572,7 @@ it("keeps compartment metadata work independent of unrelated table count", () =>
 				const started = performance.now();
 				for (let i = 0; i < 500; i++) {
 					if (open !== undefined) db.exec(open);
-					db.core(op, payload);
+					for (const [op, payload] of calls) db.core(op, payload);
 					if (close !== undefined) db.exec(close);
 				}
 				samples.push(performance.now() - started);
