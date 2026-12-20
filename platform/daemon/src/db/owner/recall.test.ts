@@ -648,7 +648,11 @@ describe("DB owner recall lane", () => {
 				getDbAccessor().withWriteTxAsync((writer) =>
 					writer.prepare("UPDATE memories SET project='beta' WHERE id='b'").run(),
 				);
-			return { db, seed, repair, publish, search, joinWriter, move };
+			const touch = () =>
+				getDbAccessor().withWriteTxAsync((writer) =>
+					writer.prepare("UPDATE memories SET content='touched' WHERE id='c'").run(),
+				);
+			return { db, seed, repair, publish, search, joinWriter, move, touch };
 		}
 
 		test("a publication on the owner connection rebinds the joined writer", async () => {
@@ -673,6 +677,68 @@ describe("DB owner recall lane", () => {
 				owner.joinWriter();
 				owner.seed();
 				owner.repair();
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
+
+		test("a writer that wrote before a publication rebinds after it", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.seed();
+				owner.repair();
+				owner.joinWriter();
+				await owner.touch();
+				owner.publish();
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
+
+		test("a rolled-back transaction does not keep the rebind it undid", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.seed();
+				owner.repair();
+				owner.joinWriter();
+				await owner.touch();
+				owner.publish();
+				await expect(
+					getDbAccessor().withWriteTxAsync((writer) => {
+						writer.prepare("UPDATE memories SET content='discarded' WHERE id='c'").run();
+						throw new Error("discard the transaction");
+					}),
+				).rejects.toThrow("discard the transaction");
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
+
+		test("a failed statement does not keep the rebind its savepoint undid", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.seed();
+				owner.repair();
+				owner.joinWriter();
+				await owner.touch();
+				owner.publish();
+				await getDbAccessor().withWriteTxAsync((writer) => {
+					expect(() =>
+						writer.prepare("INSERT INTO classifications(id,name) VALUES('cls_hidden','again')").run(),
+					).toThrow("UNIQUE");
+				});
 				await owner.move();
 				expect(owner.search("beta")).toEqual(["b"]);
 				expect(owner.search("alpha")).toEqual(["a", "c"]);

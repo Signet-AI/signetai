@@ -57,7 +57,8 @@ export function missingCompartmentVectorPredicate(
 type FtsStatement = ReturnType<MigrationDb["prepare"]>;
 const FTS_STATEMENT_CACHE = 128;
 const VECTOR_WRITER_STAMP =
-	"SELECT (SELECT data_version FROM pragma_data_version) AS data_version,(SELECT schema_version FROM pragma_schema_version) AS schema_version";
+	"SELECT (SELECT data_version FROM pragma_data_version) AS data_version,(SELECT schema_version FROM pragma_schema_version) AS schema_version,EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='_signet_vector_admission_writers') AS marked";
+const VECTOR_WRITER_MARKER = "SELECT version FROM temp._signet_vector_admission_writers WHERE projection='*'";
 export interface FtsWriteStatementOwner {
 	readonly compile: (sql: string) => FtsStatement;
 	readonly lend: (statement: { readonly isFinalized?: boolean; finalize?(): void }) => void;
@@ -147,11 +148,15 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 	const lend = owner?.lend ?? (() => undefined);
 	let inside = false;
 	let vectorWriterStamp: string | undefined;
+	const vectorWriterState = (): string => {
+		const stamp = compile(VECTOR_WRITER_STAMP).get();
+		const marked = typeof stamp === "object" && stamp !== null && Reflect.get(stamp, "marked") === 1;
+		return JSON.stringify([stamp, marked ? compile(VECTOR_WRITER_MARKER).get() : null]);
+	};
 	const bindVectorWriters = (): void => {
-		const stamp = JSON.stringify(compile(VECTOR_WRITER_STAMP).get());
-		if (stamp === vectorWriterStamp) return;
+		if (vectorWriterState() === vectorWriterStamp) return;
 		bindVectorAdmissionWriters(db);
-		vectorWriterStamp = stamp;
+		vectorWriterStamp = vectorWriterState();
 	};
 	const synchronized = <R>(run: () => R): R => {
 		if (inside) return run();
