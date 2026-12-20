@@ -2,9 +2,11 @@
 
 ## Memory context is ephemeral
 
-Signet memory context is a delivery artifact, not a user turn. Adapters must not write it into the canonical user and assistant transcript.
+Signet memory context is a delivery artifact, not a user turn. Adapters must not write it into the canonical user and assistant transcript, and when a harness persists it anyway, transcript normalization strips the Signet fences (`stripInternalMemoryContext`) before the text becomes evidence.
 
 Why: transcripts are evidence. Injected context in a transcript would be re-ingested as something the user said.
+
+Owner: `platform/core/src/memory-context.ts`, `platform/daemon/src/transcripts/store/normalization.ts`.
 
 ## The clock stays out of the memory hash
 
@@ -16,17 +18,17 @@ Owner: `platform/daemon/src/http/hooks/hooks.ts`.
 
 ## Composed bytes are the replay contract
 
-When a harness supports an API-only copy of the user message, the adapter persists the clean message and sends a separate provider-bound copy with a `<signet-memory source="api-context">` block. If the harness supports sidecar replay, the adapter keeps the exact composed bytes. It never recomputes context from a later clock or recall result.
+When a harness supports an API-only copy of the user message, the adapter persists the clean message and sends a separate provider-bound copy built by `composeApiUserContent` (a `<signet-memory source="api-context">` block). The adapter keeps the context it received for that turn and reuses it; it never recomputes context from a later clock or recall result.
 
 Why: recomputed context changes the prompt prefix, which breaks provider caching and makes replays disagree with what the model actually saw.
 
-Owner: `platform/core/src/memory-context.ts`, the harness plugins under `integrations/`.
+Owner: `platform/core/src/memory-context.ts`, `integrations/opencode/plugin/src/index.ts`.
 
 ## Explicit requests bypass the low-signal gate
 
-Automatic prompt recall skips greetings and acknowledgements and records a `skipped_low_signal` outcome. The gate is conservative so that short identifiers, project names, and terse corrections still get recall. It never applies to explicit recall or remember tools.
+Automatic prompt recall skips greetings and acknowledgements (`isLowSignalPrompt`) and records a `skipped_low_signal` outcome. The gate is conservative so that short identifiers, project names, and terse corrections still get recall. It never applies to explicit recall or remember tools.
 
-Owner: `platform/daemon/src/http/hooks/hooks.ts`.
+Owner: `platform/daemon/src/recall/text/prompt-text.ts`, `platform/daemon/src/http/hooks/hooks.ts`.
 
 ## The stable prompt describes capability, not tools
 
@@ -38,9 +40,9 @@ Owner: `platform/daemon/src/recall/context/session-start-format.ts`.
 
 ## Startup only delivers a current head
 
-Session start delivers generated memory text only from a current, scoped database head. A stale or unavailable head is withheld, and ordinary recall still supplies current evidence. Nothing can retract text already loaded into an active chat, so withholding is the only safe choice.
+Session start delivers generated memory text only from a current, scoped database head. A stale head, or one whose freshness cannot be verified, is withheld, and ordinary recall still supplies current evidence. Nothing can retract text already loaded into an active chat, so withholding is the only safe choice.
 
-Owner: `platform/daemon/src/dreaming/head/owner.ts`.
+Owner: `platform/daemon/src/dreaming/head/owner.ts` (`inspect`), `platform/daemon/src/http/hooks/hooks.ts`.
 
 ## Delivery is not processing
 
@@ -50,7 +52,7 @@ Owner: `platform/daemon/src/agents/cross-agent/messages.ts`, `platform/daemon/sr
 
 ## Harness sub-agent IDs are lineage, not identity
 
-A harness's sub-agent identifier, such as Claude Code's hook `agent_id`, is lineage metadata only. It must never become Signet's persistence `agent_id`.
+A harness's sub-agent identifier, such as Claude Code's hook `agent_id`, is lineage metadata (`harnessAgentId`) only. It must never become Signet's persistence `agent_id`.
 
 Why: using it would silently fork user memory into a new scope for every sub-agent.
 
