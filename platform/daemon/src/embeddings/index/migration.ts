@@ -307,11 +307,12 @@ async function ownerIsVecVirtualTable(owner: DbOwnerClient, name: string): Promi
 
 async function resetStagingVectorIndexThroughOwner(
 	owner: DbOwnerClient,
+	store: "embeddings" | "embeddings_staging",
 	dimensions: number,
 	projectionSlot?: "active" | "staging",
 ): Promise<number> {
 	const reset = await projectEmbeddingRows(owner, {
-		store: "embeddings",
+		store,
 		projection: vectorTableForSlot(projectionSlot),
 		ids: [],
 		resetDimensions: assertDimensions(dimensions),
@@ -341,7 +342,7 @@ async function rebuildVectorIndexThroughOwner(
 		if (!isRunning()) throw new Error("Embedding vector rebuild stopped");
 		try {
 			if (!initialized) {
-				generation = await resetStagingVectorIndexThroughOwner(owner, dimensions, projectionSlot);
+				generation = await resetStagingVectorIndexThroughOwner(owner, "embeddings", dimensions, projectionSlot);
 				initialized = true;
 			}
 			const rows: readonly { readonly id: string; readonly vector_hex: string }[] = await ownerReadAll<{
@@ -1354,7 +1355,12 @@ export async function startEmbeddingIndexMigration(input: {
 			const hasStagingVectorIndex = await ownerTableExists(migrationOwner, vectorTableForSlot(staging.projectionSlot));
 			if (!hasStagingVectorIndex) throw new Error("Staging vector index is unavailable while resuming a build");
 		} else {
-			await resetStagingVectorIndexThroughOwner(migrationOwner, staging.dimensions, staging.projectionSlot);
+			await resetStagingVectorIndexThroughOwner(
+				migrationOwner,
+				"embeddings_staging",
+				staging.dimensions,
+				staging.projectionSlot,
+			);
 		}
 	} catch (error) {
 		await ownerRun(
@@ -1404,6 +1410,7 @@ export async function startEmbeddingIndexMigration(input: {
 				);
 				await resetStagingVectorIndexThroughOwner(
 					migrationOwner,
+					"embeddings_staging",
 					currentStaging.dimensions,
 					currentStaging.projectionSlot,
 				);

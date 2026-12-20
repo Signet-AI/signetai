@@ -142,6 +142,7 @@ pub fn project_in_tx(tx: &mut Tx<'_>, input: &ProjectionInput<'_>) -> Result<Ind
     let base = projection_name(input.projection);
     match input.mode {
         IndexProjectMode::Sync { ids } => {
+            require_bound_store(tx, input)?;
             let marker = vector_marker(tx, base)?;
             expect_generation(input.expected_generation, current_generation(&marker)?)?;
             let updated = sync_ids(tx, input, ids)?;
@@ -154,6 +155,7 @@ pub fn project_in_tx(tx: &mut Tx<'_>, input: &ProjectionInput<'_>) -> Result<Ind
             if ids.len() > MAX_PROJECT_IDS {
                 return Err(Error::LimitExceeded("projection_admission_limit".into()));
             }
+            require_bound_store(tx, input)?;
             let marker = vector_marker(tx, base)?;
             expect_generation(input.expected_generation, current_generation(&marker)?)?;
             reset_vector_shards_in_tx(tx, input.projection)?;
@@ -201,6 +203,13 @@ pub fn project_in_tx(tx: &mut Tx<'_>, input: &ProjectionInput<'_>) -> Result<Ind
             })
         }
     }
+}
+
+fn require_bound_store(tx: &mut Tx<'_>, input: &ProjectionInput<'_>) -> Result<()> {
+    if vectors::bound_store(tx, input.projection)? != store_name(input.store) {
+        return Err(Error::Invalid("projection_store_mismatch".into()));
+    }
+    Ok(())
 }
 
 fn sync_ids(tx: &mut Tx<'_>, input: &ProjectionInput<'_>, ids: &[String]) -> Result<u64> {
