@@ -145,7 +145,11 @@ export const openOfflineCoreHost = async (
 		const client = createDaemonClient(3850, workspace);
 		if (cliTarget()?.remote === true || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(client.url).hostname))
 			throw new Error("A local workspace requires a local owner transport");
-		const health = await client.fetchDaemonResult<{ readonly agentsDir?: string; readonly epoch?: number }>("/health", {
+		const health = await client.fetchDaemonResult<{
+			readonly agentsDir?: string;
+			readonly epoch?: number;
+			readonly port?: number;
+		}>("/health", {
 			timeout: 2000,
 		});
 		if (
@@ -155,6 +159,11 @@ export const openOfflineCoreHost = async (
 			realpathSync(resolve(health.data.agentsDir)) !== workspace
 		)
 			throw new Error("Workspace owner unavailable or belongs to another workspace");
+		const daemonPort = health.data.port;
+		const daemonOrigin =
+			typeof daemonPort === "number" && Number.isInteger(daemonPort) && daemonPort > 0 && daemonPort < 65536
+				? `http://127.0.0.1:${daemonPort}`
+				: undefined;
 		let closed = false;
 		const snapshots = new Set<string>();
 		let snapshotTimer: ReturnType<typeof setInterval> | undefined;
@@ -192,7 +201,7 @@ export const openOfflineCoreHost = async (
 				const exporting = ["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op);
 				if (exporting) request.clientNonce = clientNonce;
 				if (op === "storage.snapshot") Reflect.deleteProperty(request, "destination");
-				const credential = exporting ? await cliLocalCredential() : null;
+				const credential = exporting && daemonOrigin ? await cliLocalCredential(daemonOrigin) : null;
 				const result = await client
 					.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
 						method: "POST",

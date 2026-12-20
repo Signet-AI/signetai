@@ -34,30 +34,23 @@ let selected: ResolvedTarget | undefined;
 let transport: NodeTransport | undefined;
 let selectedAgent: string | undefined;
 let selectedSocket: string | false | undefined;
-let localCredential: (() => Promise<string | null>) | undefined;
-export function cliLocalCredential(): Promise<string | null> {
-	return localCredential?.() ?? Promise.resolve(null);
+let localCredential: ((daemonOrigin: string) => Promise<string | null>) | undefined;
+export function cliLocalCredential(daemonOrigin: string): Promise<string | null> {
+	return localCredential?.(daemonOrigin) ?? Promise.resolve(null);
 }
-async function resolveLocalCredential(deps: ResolveTargetOptions, nonInteractive: boolean): Promise<string | null> {
+async function resolveLocalCredential(
+	deps: ResolveTargetOptions,
+	nonInteractive: boolean,
+	daemonOrigin: string,
+): Promise<string | null> {
 	const env = deps.env ?? process.env;
-	const origin = localDaemonOrigin(env);
-	const configured = env.SIGNET_DAEMON_URL?.trim();
-	const foreign =
-		configured !== undefined &&
-		configured !== "" &&
-		new URL(resolveSignetDaemonUrl({ env: { SIGNET_DAEMON_URL: configured } })).origin !== origin;
+	const origin = new URL(daemonOrigin).origin;
+	const configured = [env.SIGNET_DAEMON_URL, deps.flagUrl, deps.configUrl].flatMap((url) => url?.trim() || []);
+	if (configured.some((url) => new URL(resolveSignetDaemonUrl({ env: { SIGNET_DAEMON_URL: url } })).origin !== origin))
+		return null;
 	const target = await resolveTarget(
 		credentialOptions(
-			{
-				...deps,
-				flagUrl: undefined,
-				configUrl: undefined,
-				env: {
-					...env,
-					SIGNET_DAEMON_URL: origin,
-					...(foreign ? { SIGNET_API_KEY: undefined, SIGNET_API_KEY_FILE: undefined } : {}),
-				},
-			},
+			{ ...deps, harness: undefined, flagKey: undefined, flagUrl: origin, configUrl: undefined },
 			nonInteractive,
 		),
 	);
@@ -304,7 +297,9 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 		selectedAgent = options.agent;
 		selectedSocket = options.socket;
 		const nonInteractive = options.nonInteractive === true;
-		localCredential = cliLocalWorkspace(selected) ? () => resolveLocalCredential(deps, nonInteractive) : undefined;
+		localCredential = cliLocalWorkspace(selected)
+			? (daemonOrigin) => resolveLocalCredential(deps, nonInteractive, daemonOrigin)
+			: undefined;
 		if (selected.remote && typeof selectedSocket === "string")
 			throw new Error("--socket cannot target a remote instance");
 		transport = selected.remote ? new NodeTransport(selected, { env: deps.env }) : undefined;

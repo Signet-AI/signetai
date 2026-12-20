@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "@signet/core-binding";
 import { Command } from "commander";
+import { LoginStore } from "../../../../libs/sdk/src/node.js";
 import {
 	acquireSingleInstanceLock,
 	releaseSingleInstanceLock,
@@ -420,9 +421,23 @@ test("target overrides conflict and local-only refusal names both sides", async 
 		"This manages a local daemon. Your current target is `acme` (remote). Pass `--local`, or run it on the instance host.",
 	);
 });
-test("local core exports present this machine's credential, never a foreign or absent one", async () => {
+interface ExportFixture {
+	readonly root: string;
+	readonly home: string;
+	readonly origin: string;
+	readonly port: number;
+	readonly seen: { op: unknown; authorization: string | null }[];
+	run(
+		env: Record<string, string>,
+		options?: { readonly pages?: number; readonly configUrl?: string; readonly keyring?: typeof keyring },
+	): Promise<void>;
+	close(): void;
+}
+function exportFixture(daemon: { readonly claimed: boolean; readonly reportedPort?: number }): ExportFixture {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "signet-local-credential-")));
+	const home = join(root, "home");
 	mkdirSync(join(root, "memory"));
+	mkdirSync(home);
 	open(join(root, "memory", "memories.db"), { networkFilesystem: false, now: new Date().toISOString() }).close();
 	const startup = acquireSingleInstanceLock(join(root, ".daemon", "daemon.lock"));
 	if (!startup) throw new Error("Missing startup lock");
@@ -431,51 +446,133 @@ test("local core exports present this machine's credential, never a foreign or a
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(request) {
-			if (new URL(request.url).pathname === "/health") return Response.json({ agentsDir: root, epoch: 1 });
+			if (new URL(request.url).pathname === "/health")
+				return Response.json({
+					agentsDir: root,
+					epoch: 1,
+					port: daemon.reportedPort ?? server.port,
+					organizationMode: { requiresTeam: daemon.claimed, blocked: false, refusedMode: null },
+				});
 			const body: unknown = await request.json();
-			seen.push({
-				op: typeof body === "object" && body !== null ? Reflect.get(body, "op") : undefined,
-				authorization: request.headers.get("authorization"),
-			});
-			return Response.json({});
+			const op = typeof body === "object" && body !== null ? Reflect.get(body, "op") : undefined;
+			seen.push({ op, authorization: request.headers.get("authorization") });
+			return Response.json(
+				op === "offline.exportOpen"
+					? { snapshotId: "fixture", audienceScoped: daemon.claimed, schemaVersion: 1, expiresAt: "2999-01-01" }
+					: {},
+			);
 		},
 	});
-	try {
-		const port = String(server.port);
-		for (const env of [
-			{ SIGNET_PORT: port, SIGNET_API_KEY: "owner-session" },
-			{ SIGNET_PORT: port, SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "owner-session" },
-			{ SIGNET_PORT: port, SIGNET_DAEMON_URL: "https://org.example", SIGNET_API_KEY: "must-not-leak" },
-			{ SIGNET_PORT: port },
-		]) {
+	const port = server.port ?? 0;
+	return {
+		root,
+		home,
+		port,
+		origin: server.url.origin,
+		seen,
+		async run(env, options = {}) {
+			seen.length = 0;
 			const program = new Command();
-			registerOrganizationTarget(program, { keyring, env: { HOME: process.env.HOME, ...env } });
+			registerOrganizationTarget(program, {
+				keyring: options.keyring ?? keyring,
+				configUrl: options.configUrl,
+				env: { HOME: home, SIGNET_PORT: String(port), ...env },
+			});
 			program.command("export").action(async () => {
 				const host = await openOfflineCoreHost(offlineCoreOptions(root, "read"));
 				const scope = { kind: "workspaceBackup", principal: offlineCoreOptions(root, "read").principal } as const;
+				const budget = { maxRows: 1, maxBytes: 1048576, maxWorkUnits: 1, deadlineMs: 1000 };
 				try {
 					expect(host.mode).toBe("online");
 					await host.call("offline.inspect", { scope, includeMemoryCount: false });
+					await host.call("offline.exportOpen", { now: new Date().toISOString(), scope, budget });
+					for (let page = 0; page < (options.pages ?? 1); page++)
+						await host.call("offline.exportPage", {
+							scope,
+							snapshotId: "fixture",
+							maxRows: 1,
+							maxBytes: 1048576,
+							includeEmbeddings: false,
+						});
 					await host.call("offline.exportClose", { scope, snapshotId: "fixture" });
 				} finally {
 					await host.close();
 				}
 			});
 			await program.parseAsync(["--local", "export"], { from: "user" });
-		}
-		expect(seen).toEqual([
+		},
+		close() {
+			server.stop(true);
+			releaseSingleInstanceLock(startup);
+			rmSync(root, { recursive: true, force: true });
+		},
+	};
+}
+function authorizations(fixture: ExportFixture): (string | null)[] {
+	return fixture.seen.map((entry) => entry.authorization);
+}
+function login(accessToken: string) {
+	return {
+		accessToken,
+		refreshToken: `${accessToken}-refresh`,
+		accessExpiresAt: "2999-01-01T00:00:00.000Z",
+		refreshExpiresAt: "2999-01-01T00:00:00.000Z",
+	};
+}
+const none = [null, null, null, null];
+
+test("a claimed local export sends only a credential bound to this daemon, on export calls only", async () => {
+	const fixture = exportFixture({ claimed: true });
+	try {
+		await fixture.run({ SIGNET_DAEMON_URL: fixture.origin, SIGNET_API_KEY: "owner-session" });
+		expect(fixture.seen).toEqual([
 			{ op: "offline.inspect", authorization: null },
+			{ op: "offline.exportOpen", authorization: "Bearer owner-session" },
+			{ op: "offline.exportPage", authorization: "Bearer owner-session" },
 			{ op: "offline.exportClose", authorization: "Bearer owner-session" },
-			{ op: "offline.inspect", authorization: null },
-			{ op: "offline.exportClose", authorization: "Bearer owner-session" },
-			{ op: "offline.inspect", authorization: null },
-			{ op: "offline.exportClose", authorization: null },
-			{ op: "offline.inspect", authorization: null },
-			{ op: "offline.exportClose", authorization: null },
 		]);
+		for (const env of [{ SIGNET_API_KEY: "unbound-key" }, {}]) {
+			await fixture.run(env);
+			expect(authorizations(fixture)).toEqual(none);
+		}
 	} finally {
-		server.stop(true);
-		releaseSingleInstanceLock(startup);
-		rmSync(root, { recursive: true, force: true });
+		fixture.close();
+	}
+});
+
+test("the credential comes from the daemon that owns the workspace, not the SIGNET_PORT origin", async () => {
+	const owningOrigin = "http://127.0.0.1:47311";
+	const fixture = exportFixture({ claimed: true, reportedPort: 47311 });
+	try {
+		const env = { HOME: fixture.home };
+		await new LoginStore(fixture.origin, { env, keyring }).save(login("port-origin-login"));
+		await fixture.run({});
+		expect(authorizations(fixture)).toEqual(none);
+		await fixture.run({ SIGNET_DAEMON_URL: fixture.origin, SIGNET_API_KEY: "port-origin-key" });
+		expect(authorizations(fixture)).toEqual(none);
+		await new LoginStore(owningOrigin, { env, keyring }).save(login("owning-daemon-login"));
+		await fixture.run({});
+		expect(authorizations(fixture)).toEqual([null, ...Array(3).fill("Bearer owning-daemon-login")]);
+		await fixture.run({ SIGNET_DAEMON_URL: owningOrigin, SIGNET_API_KEY: "owning-daemon-key" });
+		expect(authorizations(fixture)).toEqual([null, ...Array(3).fill("Bearer owning-daemon-key")]);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("a remote organization URL from any source suppresses the local export credential", async () => {
+	const fixture = exportFixture({ claimed: true });
+	try {
+		await new LoginStore(fixture.origin, { env: { HOME: fixture.home }, keyring }).save(login("stored-login"));
+		await fixture.run({});
+		expect(authorizations(fixture)).toEqual([null, ...Array(3).fill("Bearer stored-login")]);
+		await fixture.run({ SIGNET_API_KEY: "org-key" }, { configUrl: "https://org.example" });
+		expect(authorizations(fixture)).toEqual(none);
+		await fixture.run({}, { configUrl: "https://org.example" });
+		expect(authorizations(fixture)).toEqual(none);
+		await fixture.run({ SIGNET_DAEMON_URL: "https://org.example", SIGNET_API_KEY: "org-key" });
+		expect(authorizations(fixture)).toEqual(none);
+	} finally {
+		fixture.close();
 	}
 });
