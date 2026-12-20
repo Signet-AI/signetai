@@ -486,6 +486,36 @@ describe("permissions are narrowed by every stored row that limits them", () => 
 	});
 });
 
+describe("stored session ceilings parse strictly", () => {
+	function ceilingSession(ceiling: unknown) {
+		const org = workspace(true);
+		org.exec(
+			"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at,revoked_at,permission_ceiling_json) VALUES('s-c','u1','browser','h',?,NULL,?)",
+			later,
+			JSON.stringify(ceiling),
+		);
+		return code(() => read(org.db, own(user("u1", "s-c"), "agent-a")));
+	}
+	const valid = { permissions: ["recall"], agentId: "agent-a", projects: null };
+	test("a well-formed ceiling is accepted", () => {
+		expect(ceilingSession(valid)).toBe("ok");
+	});
+	for (const [name, ceiling] of [
+		["a misspelt field", { agentID: "agent-b" }],
+		["an unknown field", { ...valid, role: "admin" }],
+		["a missing permissions list", { agentId: "agent-a", projects: null }],
+		["a missing agent binding", { permissions: ["recall"], projects: null }],
+		["a missing project list", { permissions: ["recall"], agentId: null }],
+		["an unknown permission", { ...valid, permissions: ["root"] }],
+		["an empty agent id", { ...valid, agentId: "" }],
+		["an empty project", { ...valid, projects: [""] }],
+		["an invalid expiry", { ...valid, expiresAt: "soon" }],
+	] as const)
+		test(`${name} is unauthorized`, () => {
+			expect(ceilingSession(ceiling)).toBe("unauthorized");
+		});
+});
+
 describe("B1: an apply job is re-authorized when it starts", () => {
 	const applier = user("u1", "s1", {
 		permissions: ["remember", "recall", "modify", "forget", "recover", "documents", "classify"],

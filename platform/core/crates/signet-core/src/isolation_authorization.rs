@@ -5,6 +5,7 @@ use crate::isolation_contract::{
     IsolationRequest, IsolationRole,
 };
 use crate::{Error, Params, Result, Rows, Value};
+use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthorityKind {
@@ -383,12 +384,39 @@ fn intersect<T: PartialEq>(left: Option<Vec<T>>, right: Option<Vec<T>>) -> Optio
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SessionCeiling {
-    permissions: Option<Vec<IsolationPermission>>,
+    permissions: Vec<IsolationPermission>,
+    #[serde(deserialize_with = "Option::deserialize")]
     agent_id: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     projects: Option<Vec<String>>,
+    #[serde(default)]
     expires_at: Option<String>,
+}
+
+fn session_ceiling(raw: Option<String>) -> Result<SessionCeiling> {
+    let ceiling: SessionCeiling = stored_json(raw)?;
+    let valid = ceiling.permissions.len() <= role_permissions(IsolationRole::Admin, true).len()
+        && ceiling
+            .agent_id
+            .as_ref()
+            .is_none_or(|agent| (1..=200).contains(&agent.chars().count()))
+        && ceiling.projects.as_ref().is_none_or(|projects| {
+            projects.len() <= 100
+                && projects
+                    .iter()
+                    .all(|project| (1..=4096).contains(&project.chars().count()))
+        })
+        && ceiling
+            .expires_at
+            .as_deref()
+            .is_none_or(|at| at.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(at).is_ok());
+    if valid {
+        Ok(ceiling)
+    } else {
+        Err(unauthorized())
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -432,16 +460,16 @@ fn session_limits(
         return Ok(match text(session, "permission_ceiling_json") {
             None => StoredLimits::default(),
             Some(raw) => {
-                let ceiling: SessionCeiling = stored_json(Some(raw))?;
+                let ceiling = session_ceiling(Some(raw))?;
                 StoredLimits {
-                    permissions: ceiling.permissions,
+                    permissions: Some(ceiling.permissions),
                     agent_id: ceiling.agent_id,
                     projects: ceiling.projects,
                 }
             }
         });
     };
-    let ceiling: SessionCeiling = stored_json(text(session, "source_key_ceiling_json"))?;
+    let ceiling = session_ceiling(text(session, "source_key_ceiling_json"))?;
     if ceiling.expires_at.is_none() || expired(ceiling.expires_at, now)? {
         return Err(unauthorized());
     }
@@ -477,7 +505,7 @@ fn session_limits(
         ),
     );
     Ok(StoredLimits {
-        permissions: intersect(ceiling.permissions, key_permissions(&stored)?),
+        permissions: intersect(Some(ceiling.permissions), key_permissions(&stored)?),
         agent_id: ceiling.agent_id.or(live),
         projects,
     })
