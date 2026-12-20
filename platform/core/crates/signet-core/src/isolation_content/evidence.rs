@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::credentials::redact_credentials;
 use super::named::scoped;
 use super::{Reader, count, decode, decode_one, limited, object, predicate, query};
@@ -1396,6 +1398,16 @@ fn changed() -> Error {
     Error::AuthorityChanged
 }
 
+fn row_index(found: &Rows) -> HashMap<&str, usize> {
+    let mut rows = HashMap::with_capacity(found.len());
+    for index in 0..found.len() {
+        if let Some(id) = found.value(index, "id").and_then(Value::as_str) {
+            rows.entry(id).or_insert(index);
+        }
+    }
+    rows
+}
+
 fn live_rows(tx: &mut Tx<'_>, sql: &str, ids: &[String], live: &Live) -> Result<Rows> {
     let mut args: Vec<Value> = vec![super::json_text(&ids)?];
     args.extend(live.params.iter().cloned());
@@ -1446,10 +1458,9 @@ pub fn recheck_export_rows_in_tx(
             &ids,
             &memory_filter,
         )?;
+        let rows = row_index(&found);
         for memory in batch {
-            let index = (0..found.len())
-                .find(|i| found.value(*i, "id").and_then(Value::as_str) == Some(memory.id.as_str()))
-                .ok_or_else(changed)?;
+            let index = *rows.get(memory.id.as_str()).ok_or_else(changed)?;
             let text = |column: &str| found.value(index, column).and_then(Value::as_str);
             let same = text("agent_id") == memory.agent_id.as_deref()
                 && found.value(index, "compartment_id").and_then(Value::as_i64)
@@ -1473,10 +1484,9 @@ pub fn recheck_export_rows_in_tx(
             &ids,
             &entity_filter,
         )?;
+        let rows = row_index(&found);
         for entity in batch {
-            let index = (0..found.len())
-                .find(|i| found.value(*i, "id").and_then(Value::as_str) == Some(entity.id.as_str()))
-                .ok_or_else(changed)?;
+            let index = *rows.get(entity.id.as_str()).ok_or_else(changed)?;
             if found.value(index, "agent_id").and_then(Value::as_str) != entity.agent_id.as_deref()
                 || found.value(index, "compartment_id").and_then(Value::as_i64)
                     != entity.compartment_id
@@ -1502,12 +1512,9 @@ pub fn recheck_export_rows_in_tx(
                 params,
             },
         )?;
+        let rows = row_index(&found);
         for relation in batch {
-            let index = (0..found.len())
-                .find(|i| {
-                    found.value(*i, "id").and_then(Value::as_str) == Some(relation.id.as_str())
-                })
-                .ok_or_else(changed)?;
+            let index = *rows.get(relation.id.as_str()).ok_or_else(changed)?;
             if found
                 .value(index, "source_entity_id")
                 .and_then(Value::as_str)
