@@ -111,7 +111,7 @@ Credential precedence, first match wins:
 
 `SIGNET_API_KEY` and `SIGNET_API_KEY_FILE` are used only when neither `flagUrl` nor `SIGNET_DAEMON_URL` is set, or when `SIGNET_DAEMON_URL` has the same origin as the resolved URL.
 
-`resolveTarget` throws `TypeError` when `flagUrl` or `flagKey` is an empty string. For a non-loopback `http:` URL it prints one warning to stderr per process, because the credential travels in clear text. A key file is read and checked during resolution, so a missing or insecure file fails there instead of on the first request. Each request reads the file again, so a key file removed or changed after resolution makes later requests fail before they are sent. Environment variables are listed in [Environment variables](/configuration/environment/).
+`resolveTarget` throws `TypeError` when `flagUrl` or `flagKey` is an empty string. For a non-loopback `http:` URL it prints one warning to stderr per process, because the credential travels in clear text. A key file is read and checked during resolution, so a missing or insecure file fails there instead of on the first request. Each request reads and checks the file again and uses its current contents; if it is missing or fails the check, the request fails before it is sent. Environment variables are listed in [Environment variables](/configuration/environment/).
 
 ## Login storage and refresh
 
