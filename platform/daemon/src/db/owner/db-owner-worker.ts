@@ -123,6 +123,14 @@ interface JobExecutionContext {
 	committed: boolean;
 }
 
+class DbOwnerRetiringError extends Error {
+	readonly code = "DB_OWNER_RETIRING";
+	constructor() {
+		super("DB owner is retiring; no new transaction may start");
+		this.name = "DbOwnerRetiringError";
+	}
+}
+
 class DbOwnerCancellationRequested extends Error {
 	constructor() {
 		super("DB owner job cancelled before commit");
@@ -241,6 +249,9 @@ export function runDbOwnerWorker(): void {
 	const closeAndExit = (code: number): void => {
 		retire(code, []);
 	};
+	function retiresOwner(error: unknown): boolean {
+		return error instanceof TransactionRollbackError || orphanedBy(error);
+	}
 	function orphanedBy(error: unknown): boolean {
 		return (
 			(typeof error === "object" && error !== null && "code" in error && error.code === "OWNER_ORPHANED") ||
@@ -369,6 +380,10 @@ export function runDbOwnerWorker(): void {
 		const signal = new Int32Array(new SharedArrayBuffer(4));
 		Atomics.wait(signal, 0, 0, milliseconds);
 	};
+	const beginWrite = (database: { exec(sql: string): unknown }): void => {
+		if (exiting) throw new DbOwnerRetiringError();
+		database.exec("BEGIN IMMEDIATE");
+	};
 	const commit = (context?: JobExecutionContext): void => {
 		if (context !== undefined && cancellationRequested(context.jobId)) {
 			throw new DbOwnerCancellationRequested();
@@ -404,7 +419,7 @@ export function runDbOwnerWorker(): void {
 	const withBusyRetry = <Result>(operation: () => Result, context?: JobExecutionContext): Result => {
 		for (let attempt = 0; ; attempt += 1) {
 			try {
-				db.exec("BEGIN IMMEDIATE");
+				beginWrite(db);
 				const result = operation();
 				commit(context);
 				return result;
@@ -631,7 +646,7 @@ export function runDbOwnerWorker(): void {
 		if (embeddingProjection?.repair && embeddingProjection.ftsBase === undefined)
 			throw new Error("Vector admission repair requires a standalone owner operation");
 		if (statements.length === 0) throw new Error("DB owner batch must contain at least one statement");
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			const results: unknown[] = [];
 			for (const statement of statements) {
@@ -672,7 +687,7 @@ export function runDbOwnerWorker(): void {
 		context: JobExecutionContext,
 	): Promise<ReturnType<typeof writeSessionTranscriptRow>> {
 		const { writeSessionTranscriptRow } = await import("../../transcripts/store/session-transcripts");
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			const result = writeSessionTranscriptRow(db as never, request.input);
 			commit(context);
@@ -695,7 +710,7 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "transcript_bulk_commit" }>,
 		context: JobExecutionContext,
 	): unknown {
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			const result = commitTranscriptImportBatchInTx(db as never, request.input);
 			commit(context);
@@ -710,7 +725,7 @@ export function runDbOwnerWorker(): void {
 		job: Extract<DbOwnerJob["request"], { readonly kind: "source_snapshot_import" }>,
 		context?: JobExecutionContext,
 	): unknown {
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			const result = applySourceSnapshotImportInTx(db as unknown as BunDatabase, job.input);
 			commit(context);
@@ -725,7 +740,7 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "vector_repair" }>,
 		context: JobExecutionContext,
 	): unknown {
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			const result = applyVectorRepairBatch(db as never, request.input, {
 				shouldAbort: () => {
@@ -749,7 +764,7 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 	): number {
 		const candidates = getDreamingHygieneCandidatesInDb(db as never, request.input);
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			for (const candidate of candidates) {
 				enqueueDreamingAttentionInTx(db as never, {
@@ -783,7 +798,7 @@ export function runDbOwnerWorker(): void {
 			request.input.compartmentId,
 		);
 		if (selection.candidates.length === 0) return selection;
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			for (const candidate of selection.candidates) {
 				enqueueDreamingAttentionInTx(db as never, {
@@ -887,6 +902,7 @@ export function runDbOwnerWorker(): void {
 					);
 				}
 			} catch (error) {
+				if (retiresOwner(error)) throw error;
 				console.warn(
 					`Dreaming pass ${request.input.passId} completed; MEMORY.md projection retry failed for agent ${request.input.agentId}: ${error instanceof Error ? error.message : String(error)}`,
 				);
@@ -919,7 +935,7 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "dreaming_evidence_requeue" }>,
 		context: JobExecutionContext,
 	): Promise<number> {
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			const { autoRequeueRepairedDreamingEvidenceInDb } = await import("../../dreaming/evidence/retry");
 			const affected = autoRequeueRepairedDreamingEvidenceInDb(db as never, request.input.policy, request.input.nowMs);
@@ -940,7 +956,7 @@ export function runDbOwnerWorker(): void {
 	): { readonly upserted: number } {
 		const inputs = request.kind === "source_artifact_upsert" ? [request.input] : request.input;
 		if (inputs.length === 0 || inputs.length > 50) throw new Error("DB owner artifact batch must contain 1 to 50 rows");
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			for (const input of inputs) {
 				upsertMemoryArtifactInTx(db as unknown as BunDatabase, input.fields, {
@@ -987,7 +1003,7 @@ export function runDbOwnerWorker(): void {
 		>,
 		context?: JobExecutionContext,
 	): unknown {
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			let result: unknown;
 			if (request.kind === "source_graph_index") {
@@ -1115,7 +1131,7 @@ export function runDbOwnerWorker(): void {
 				skipped++;
 				continue;
 			}
-			database.exec("BEGIN IMMEDIATE");
+			beginWrite(database);
 			try {
 				if (existing !== null) {
 					if (vecAvailable) deleteCompartmentVectors(database, [existing.id]);
@@ -1203,7 +1219,7 @@ export function runDbOwnerWorker(): void {
 				filePath: sourcePath,
 			});
 		const graphIndexed = input.graph !== undefined && !graphCurrent;
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			if (artifactChanged) upsertMemoryArtifactInTx(db as unknown as BunDatabase, nativeMemoryArtifactFields(input));
 			if (checkpoint !== undefined) {
@@ -1260,7 +1276,7 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "source_artifact_index" }>,
 		context?: JobExecutionContext,
 	): unknown {
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			const result = indexSourceArtifactStructureInTx(db as unknown as WriteDb, request.input);
 			commit(context);
@@ -1275,7 +1291,7 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "source_artifact_purge" }>,
 		context?: JobExecutionContext,
 	): unknown {
-		db.exec("BEGIN IMMEDIATE");
+		beginWrite(db);
 		try {
 			const result = purgeSourceArtifactStructureInTx(db as unknown as WriteDb, request.input);
 			commit(context);
@@ -1401,6 +1417,7 @@ export function runDbOwnerWorker(): void {
 			const { refreshQueryPlannerStatisticsOnOpen } = await import("../maintenance/query-planner-statistics");
 			refreshQueryPlannerStatisticsOnOpen(db);
 		} catch (error) {
+			if (retiresOwner(error)) throw error;
 			writeDiagnostic(
 				`[db-owner] query planner statistics refresh failed: ${error instanceof Error ? error.message : String(error)}`,
 			);
@@ -1572,7 +1589,7 @@ export function runDbOwnerWorker(): void {
 				throw new Error("Invalid authentication observation batch");
 			const until = performance.now() + 20;
 			let applied = 0;
-			db.exec("BEGIN IMMEDIATE");
+			beginWrite(db);
 			try {
 				for (const observation of job.request.observations) {
 					if (applied > 0 && performance.now() >= until) break;
@@ -1859,7 +1876,7 @@ export function runDbOwnerWorker(): void {
 			const input = job.request.input;
 			const { requestDreamingEvidenceRequeueInDb } = await import("../../dreaming/passes/dreaming");
 			const { requestDreamingReviewedEvidenceRequeueInTx } = await import("../../dreaming/evidence/reviews");
-			db.exec("BEGIN IMMEDIATE");
+			beginWrite(db);
 			try {
 				const changed = input.reviewed
 					? requestDreamingReviewedEvidenceRequeueInTx(
@@ -1905,7 +1922,7 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "source_artifact_upsert" || job.request.kind === "source_artifact_upsert_batch")
 			return executeSourceArtifactUpsert(job.request, context);
 		if (job.request.kind === "source_purge") {
-			db.exec("BEGIN IMMEDIATE");
+			beginWrite(db);
 			try {
 				const input = job.request.input;
 				const purged = purgeSourceOwnedRowsInTx(db as never, {
@@ -1978,7 +1995,7 @@ export function runDbOwnerWorker(): void {
 			return withBusyRetry(() => purgeAuthoredMemoryBatchInTx(db, userId, author, options), context);
 		}
 		if (job.request.kind === "agent_remove") {
-			db.exec("BEGIN IMMEDIATE");
+			beginWrite(db);
 			try {
 				const result = removeAgentInTx(db as never, job.request.input);
 				commit(context);
@@ -2101,7 +2118,7 @@ export function runDbOwnerWorker(): void {
 				if (base === undefined || !hasPendingFtsAdmissionRepair(db, base)) continue;
 				ftsRepairCursor = (ftsRepairCursor + offset + 1) % FTS_BASES.length;
 				db.exec("PRAGMA busy_timeout=0");
-				db.exec("BEGIN IMMEDIATE");
+				beginWrite(db);
 				try {
 					repairFtsAdmissionStepInTx(db, base, 100, performance.now() + 20);
 					db.exec("COMMIT");
@@ -2135,6 +2152,7 @@ export function runDbOwnerWorker(): void {
 		const next = async (): Promise<void> => {
 			if (exiting) return;
 			if (ftsRepairDue) repairFtsBatch();
+			if (exiting) return;
 			const hold = maintenanceHoldMs();
 			if (hold > 0) {
 				draining = false;
