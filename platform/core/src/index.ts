@@ -543,12 +543,6 @@ export {
 	STATIC_IDENTITY_OFFLINE_STATUS,
 	STATIC_IDENTITY_SESSION_START_TIMEOUT_STATUS,
 	resolveAgentBasePath,
-	resolveHermesHomePath,
-	resolveHermesTarget,
-	resolveHermesRepoPath,
-	resolveKimiHomePath,
-	resolveHermesRepoPluginPath,
-	hermesAgentCandidateDirs,
 } from "./identity";
 export type {
 	IdentityFileSpec,
@@ -562,7 +556,6 @@ export type {
 	IdentityPresetSpec,
 	IdentityFile,
 	IdentityMap,
-	HermesTarget,
 } from "./identity";
 export {
 	discoverAgents,
