@@ -2,7 +2,7 @@ import { resolveImportSourceIdentity } from "./source-identity";
 import { randomUUID } from "node:crypto";
 import type { IsolationPrincipal } from "@signet/core-binding";
 import { importClassification } from "../../memory/classifications/classifications";
-import { addImportedSource, markSourceIndexed, removeSourceIfGeneration } from "@signet/core";
+import { addImportedSource, markSourceIndexed, removeSourceIfGeneration, resolveWorkspacePath } from "@signet/core";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
 import { getDbAccessor, runWriteTxAsync } from "../../db/owner/accessor";
@@ -93,7 +93,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 			persistedBytes: 0,
 		};
 
-	const agentsDir = input.workspaceRoot ?? process.env.SIGNET_PATH;
+	const agentsDir = input.workspaceRoot ?? resolveWorkspacePath().path;
 	const agentId = input.agentId ?? resolveDaemonAgentId();
 	const duplicateMode = input.duplicateMode ?? "skip";
 	const identity = await resolveImportSourceIdentity({

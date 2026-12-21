@@ -8,7 +8,7 @@ import {
 	currentArtifactRelativePath,
 	type LlmProvider,
 	redactCredentials,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolveWorkspaceLayout,
 } from "@signet/core";
 import { getAgentScope } from "../../agents/identity/agent-id";
@@ -42,7 +42,7 @@ import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressu
 import { canonicalTranscriptRelativePath } from "../../transcripts/store/jsonl";
 
 function getAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 function getMemoryDir(): string {

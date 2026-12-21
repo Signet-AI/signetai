@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { WORKSPACE_LAYOUT_V2, preflightWorkspace, resolveDefaultBasePath, resolveWorkspaceLayout } from "@signet/core";
+import { WORKSPACE_LAYOUT_V2, preflightWorkspace, resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
 import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../runtime/service/single-instance-lock";
 import {
 	type WorkspaceLayoutUpgradeResult,
@@ -59,7 +59,7 @@ export function runWorkspaceLayoutStartup(
 	if (!isDaemonProcess(env, argv)) return { status: "not-daemon" };
 	try {
 		const workspace = preflightWorkspace({ env });
-		const root = resolve(resolveDefaultBasePath());
+		const root = resolve(resolveWorkspacePath().path);
 		if (resolve(workspace.path) !== root)
 			return { status: "skipped", reason: "workspace selection is ambiguous at startup" };
 		const upgradeRecord = existsSync(root) ? readWorkspaceLayoutUpgradeRecord(root) : null;

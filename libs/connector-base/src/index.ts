@@ -537,7 +537,7 @@ export function runConnectorInstaller(
 		setConnectorInstallerEnv("SIGNET_DAEMON_URL", parsed.url);
 
 		setConnectorInstallerEnv("SIGNET_AGENT_ID", parsed.agentId);
-		const basePath = parsed.path || process.env.SIGNET_PATH || join(homedir(), ".agents");
+		const basePath = parsed.path || resolveWorkspacePath().path;
 		const connector = new ConnectorClass();
 
 		if (parsed.command === "status") {

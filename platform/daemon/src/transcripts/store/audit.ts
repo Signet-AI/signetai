@@ -2,7 +2,7 @@ import { mkdir, readdir, rename, stat, unlink, writeFile } from "node:fs/promise
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
-import { resolveDefaultBasePath } from "@signet/core";
+import { resolveWorkspacePath } from "@signet/core";
 
 const MAX_AUDIT_PREVIEW_BYTES = 64 * 1024;
 const MAX_AUDIT_BYTES = 64 * 1024 * 1024;
@@ -47,7 +47,7 @@ export async function writeTranscriptAudit(params: {
 	readonly preview?: string;
 	readonly capturedAt?: string;
 }): Promise<TranscriptAuditWrite> {
-	const basePath = params.basePath ?? process.env.SIGNET_PATH ?? resolveDefaultBasePath();
+	const basePath = params.basePath ?? resolveWorkspacePath().path;
 	const dir = getTranscriptAuditDir(basePath);
 	await mkdir(dir, { recursive: true });
 	const fileName = `${auditToken(params.agentId, params.sourceIdentity, params.sourceSha256)}.json`;
@@ -77,7 +77,7 @@ export async function writeTranscriptAudit(params: {
 }
 
 export async function pruneTranscriptAudit(basePath?: string): Promise<{ removedFiles: number; removedBytes: number }> {
-	const dir = getTranscriptAuditDir(basePath ?? process.env.SIGNET_PATH ?? resolveDefaultBasePath());
+	const dir = getTranscriptAuditDir(basePath ?? resolveWorkspacePath().path);
 	let names: string[];
 	try {
 		names = (await readdir(dir)).filter((name) => name.endsWith(".json") && isSafeAuditName(name));

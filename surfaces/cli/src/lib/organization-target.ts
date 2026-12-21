@@ -1,4 +1,5 @@
-import { attempt, resolveDefaultBasePath } from "@signet/core";
+import { attempt, resolveWorkspacePath } from "@signet/core";
+import type { CliTransportContext } from "./socket-transport.js";
 import { readDaemonUrlConfig } from "./daemon.js";
 import { resolve } from "node:path";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
@@ -59,6 +60,13 @@ async function resolveLocalCredential(
 }
 export function cliSocket(): string | false | undefined {
 	return selectedSocket;
+}
+export function cliTransportContext(target: ResolvedTarget, path = workspace): CliTransportContext {
+	return {
+		workspace: resolve(path ?? resolveWorkspacePath().path),
+		local: !target.remote && (localWorkspaceTargets.has(target) || typeof selectedSocket === "string"),
+		socket: selectedSocket,
+	};
 }
 export function cliTarget(): ResolvedTarget | undefined {
 	return selected;
@@ -275,11 +283,13 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 		while (top.parent && top.parent !== program) top = top.parent;
 		const path: string[] = [];
 		for (let node: Command | null = command; node && node !== program; node = node.parent) path.unshift(node.name());
-		if (targetOwningCommands.has(path.join(" "))) return;
 		const options = command.opts<CliTargetOptions>();
+		const basePath = resolve(command.optsWithGlobals<CliTargetOptions>().path ?? resolveWorkspacePath().path);
+		workspace = basePath;
+		selectedSocket = options.socket;
+		if (targetOwningCommands.has(path.join(" "))) return;
 		if (options.nonInteractive && top.name() === "dashboard")
 			throw new SignetError("Browser opening is disabled by --non-interactive", "non_interactive");
-		const basePath = resolve(command.optsWithGlobals<CliTargetOptions>().path ?? resolveDefaultBasePath());
 		const configUrl =
 			top.name() === "status" || top.name() === "doctor" ? attempt(() => readDaemonUrlConfig(basePath)) : undefined;
 		selected = await resolveCliTarget(
@@ -294,9 +304,7 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 			selected.origin === localDaemonOrigin(deps.env ?? process.env)
 		)
 			selected = await resolveCliTarget({ local: true }, deps);
-		workspace = basePath;
 		selectedAgent = options.agent;
-		selectedSocket = options.socket;
 		const nonInteractive = options.nonInteractive === true;
 		localCredential = cliLocalWorkspace(selected)
 			? (daemonOrigin) => resolveLocalCredential(deps, nonInteractive, daemonOrigin)

@@ -1,6 +1,6 @@
 import { execFileSyncHidden as execFileSync } from "@signet/core";
 import { readFileSync } from "node:fs";
-import { parseSimpleYaml, resolveAgentConfigFile, resolveDefaultBasePath } from "@signet/core";
+import { parseSimpleYaml, resolveAgentConfigFile, resolveWorkspacePath } from "@signet/core";
 
 export interface GitConfig {
 	enabled: boolean;
@@ -22,7 +22,7 @@ export function clampGitSyncIntervalSeconds(value: unknown): number | null {
 }
 
 function resolveAgentsDirForModuleInit(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 function detectGitBranch(remote: string, dir = resolveAgentsDirForModuleInit()): string {

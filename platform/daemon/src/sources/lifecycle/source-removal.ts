@@ -5,7 +5,7 @@ import {
 	attempt,
 	loadSourcesConfig,
 	removeSourceIfGeneration,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolveWorkspaceLayout,
 	type SignetSourceEntry,
 } from "@signet/core";
@@ -128,7 +128,7 @@ export function leaseSourceMutation(sourceId: string, agentsDir: string): (() =>
 }
 
 export async function cleanupSourceDeletionTombstones(
-	agentsDir = resolveDefaultBasePath(),
+	agentsDir = resolveWorkspacePath().path,
 	purgeNativeSource: typeof purgeNativeMemorySourceArtifacts = purgeNativeMemorySourceArtifacts,
 ): Promise<void> {
 	const tombstones = loadSourceDeletionTombstones(agentsDir);

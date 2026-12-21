@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { open, readFile, rename, unlink, opendir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { resolveDefaultBasePath } from "@signet/core";
+import { resolveWorkspacePath } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { withTranscriptFileLock } from "./jsonl";
 
@@ -129,7 +129,7 @@ export async function withTranscriptLifecycleIntents<T extends { readonly lifecy
 	const token = createHash("sha256")
 		.update(JSON.stringify([input.agentId, input.sessionKey]))
 		.digest("hex");
-	const path = join(resolveDefaultBasePath(), ".daemon", "transcript-lifecycle-intents", `${token}.json`);
+	const path = join(resolveWorkspacePath().path, ".daemon", "transcript-lifecycle-intents", `${token}.json`);
 	return withTranscriptFileLock(
 		path,
 		async () => {

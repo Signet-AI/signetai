@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { resolveDefaultBasePath, resolveWorkspaceLayout } from "@signet/core";
+import { resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
 import { type WriteDb, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
 import { DB_OWNER_MAX_TRANSACTION_STATEMENTS } from "../../db/owner/protocol";
@@ -7,7 +7,7 @@ import { ownerBatch } from "../../db/owner/sql";
 import { logger } from "../../runtime/logging/logger";
 
 function getMemoryDbPath(): string {
-	const agentsDir = resolveDefaultBasePath();
+	const agentsDir = resolveWorkspacePath().path;
 	return resolveWorkspaceLayout(agentsDir).database;
 }
 

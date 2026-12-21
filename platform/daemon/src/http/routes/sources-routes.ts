@@ -22,7 +22,7 @@ import {
 	notionSourceId,
 	parseDiscordSettings,
 	parseGitHubSettings,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	type SignetSourceEntry,
 	SOURCE_CHUNK_SOURCE_TYPE,
 } from "@signet/core";
@@ -226,7 +226,7 @@ function sourceChunks(source: SignetSourceEntry): { sourceTypes: string[]; start
 
 export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps = {}): void {
 	app.use("*", readPointerMiddleware);
-	const agentsDir = deps.agentsDir ?? resolveDefaultBasePath();
+	const agentsDir = deps.agentsDir ?? resolveWorkspacePath().path;
 	const runs = deps.runs ?? sourceRuns;
 	const index = (source: SignetSourceEntry): SourceIndexJob | undefined =>
 		admitSourceIndex(source, { ...deps, agentsDir });

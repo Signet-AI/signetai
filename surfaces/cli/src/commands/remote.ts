@@ -4,7 +4,7 @@ import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import type { Command } from "commander";
 import { SignetApiError, SignetTransport, SignetUnauthorizedError } from "../../../../libs/sdk/src/index.js";
 import type { NodeTransport, ResolveTargetOptions } from "../../../../libs/sdk/src/node.js";
-import { resolveCliTarget } from "../lib/organization-target.js";
+import { cliTransportContext, resolveCliTarget } from "../lib/organization-target.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
 
 export interface RemoteConvertOptions {
@@ -143,7 +143,8 @@ export type HostTransport = Pick<NodeTransport, "get" | "post">;
 
 async function hostTransport(deps: RemoteCommandDeps): Promise<HostTransport> {
 	if (deps.host) return deps.host();
-	return createCliNodeTransport(await resolveCliTarget({ local: true }), { timeoutMs: 180_000, retries: 0 });
+	const target = await resolveCliTarget({ local: true });
+	return createCliNodeTransport(target, cliTransportContext(target), { timeoutMs: 180_000, retries: 0 });
 }
 
 function hostError(error: unknown): unknown {

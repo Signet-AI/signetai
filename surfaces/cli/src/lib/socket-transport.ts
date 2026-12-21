@@ -1,6 +1,5 @@
 import { NodeTransport, type NodeTransportOptions, type ResolvedTarget } from "../../../../libs/sdk/src/node.js";
-import { attempt, resolveDefaultBasePath } from "@signet/core";
-import { cliSocket, cliWorkspace, cliLocalWorkspace } from "./organization-target.js";
+import { attempt } from "@signet/core";
 import { SignetError } from "../../../../libs/sdk/src/errors.js";
 import { lstat } from "node:fs/promises";
 import { request } from "node:http";
@@ -8,18 +7,24 @@ import { dirname } from "node:path";
 import { once } from "node:events";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
 
-export function createCliNodeTransport(target: ResolvedTarget, options: NodeTransportOptions = {}): NodeTransport {
+export interface CliTransportContext {
+	readonly workspace: string;
+	readonly local: boolean;
+	readonly socket: string | false | undefined;
+}
+
+export function createCliNodeTransport(
+	target: ResolvedTarget,
+	context: CliTransportContext,
+	options: NodeTransportOptions = {},
+): NodeTransport {
 	return new NodeTransport(target, {
 		...options,
 		...(target.remote
 			? {}
 			: {
 					fetch: async (url: string, init: RequestInit) => {
-						const socket = await selectLocalSocket(
-							cliWorkspace() ?? resolveDefaultBasePath(),
-							!target.remote && (cliLocalWorkspace(target) || typeof cliSocket() === "string"),
-							cliSocket(),
-						);
+						const socket = await selectLocalSocket(context.workspace, context.local, context.socket);
 						return socket ? socketFetch(socket, url, init) : fetch(url, init);
 					},
 				}),

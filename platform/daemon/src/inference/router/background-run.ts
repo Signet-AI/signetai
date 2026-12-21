@@ -1,11 +1,11 @@
 import { realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { attemptAsync, resolveDefaultBasePath, resolveWorkspaceLayout } from "@signet/core";
+import { attemptAsync, resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
 
 const DIRECTORY = "acpx-background";
 
 export function backgroundRunDirectory(): string {
-	return join(resolveWorkspaceLayout(resolveDefaultBasePath()).runtime, DIRECTORY);
+	return join(resolveWorkspaceLayout(resolveWorkspacePath().path).runtime, DIRECTORY);
 }
 
 async function resolveExisting(path: string): Promise<string> {
@@ -15,6 +15,6 @@ async function resolveExisting(path: string): Promise<string> {
 }
 
 export async function backgroundRunDirectories(): Promise<readonly string[]> {
-	const given = [backgroundRunDirectory(), join(resolveDefaultBasePath(), ".daemon", DIRECTORY)];
+	const given = [backgroundRunDirectory(), join(resolveWorkspacePath().path, ".daemon", DIRECTORY)];
 	return [...new Set([...given, ...(await Promise.all(given.map(resolveExisting)))])];
 }

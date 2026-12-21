@@ -28,7 +28,12 @@ import {
 	resolveSignetDaemonUrl,
 	resolveHarnessMcpCommand,
 } from "@signet/connector-base";
-import { expandHome, resolvePromptSubmitTimeoutMs, resolveSessionStartTimeoutMs } from "@signet/core";
+import {
+	expandHome,
+	resolvePromptSubmitTimeoutMs,
+	resolveSessionStartTimeoutMs,
+	resolveWorkspacePath,
+} from "@signet/core";
 
 const HARNESS_ID = "muse-code";
 const SETTINGS_SCHEMA_VERSION = 1;
@@ -79,7 +84,7 @@ type SettingsRead =
 	| { readonly kind: "invalid"; readonly reason: string };
 
 function defaultWorkspacePath(): string {
-	return join(homedir(), ".agents");
+	return resolveWorkspacePath().path;
 }
 export function resolveMuseRuntimeEnv(
 	workspace: string,

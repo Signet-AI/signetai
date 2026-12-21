@@ -18,7 +18,7 @@ import {
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { execSyncHidden, spawnHidden } from "./child-process";
-import { resolveDefaultBasePath } from "./constants.js";
+import { resolveWorkspacePath } from "./workspace.js";
 import { decodeSecretMasterKey } from "./secrets-key.js";
 import {
 	getSecretKeyring,
@@ -39,7 +39,7 @@ function recordSecretEvent(event: string, data: Record<string, unknown>): void {
 }
 
 function getAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 function getSecretsDir(): string {

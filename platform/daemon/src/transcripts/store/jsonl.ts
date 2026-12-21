@@ -19,7 +19,7 @@ import { appendFile, open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { resolveDefaultBasePath, resolveWorkspaceLayout } from "@signet/core";
+import { resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
 import { mayBeJsonValue } from "./normalization";
 
 export type TranscriptRole = "user" | "assistant" | "unknown";
@@ -126,7 +126,7 @@ interface SessionSeqIndex {
 const sessionSeqIndexes = new Map<string, SessionSeqIndex>();
 
 function resolveBasePath(basePath?: string): string {
-	return basePath ?? process.env.SIGNET_PATH ?? resolveDefaultBasePath();
+	return basePath ?? resolveWorkspacePath().path;
 }
 
 export function sanitizeHarnessPath(harness: string): string {

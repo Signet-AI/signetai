@@ -27,7 +27,12 @@ import {
 	valueAfter,
 	writeConfigText,
 } from "@signet/connector-base";
-import { expandHome, resolvePromptSubmitTimeoutMs, resolveSessionStartTimeoutMs } from "@signet/core";
+import {
+	expandHome,
+	resolvePromptSubmitTimeoutMs,
+	resolveSessionStartTimeoutMs,
+	resolveWorkspacePath,
+} from "@signet/core";
 function readHookLauncher(path: string, warnings: string[]): ResolvedCommand | undefined {
 	if (!existsSync(path)) return undefined;
 	const content = readFileSync(path, "utf-8");
@@ -294,7 +299,7 @@ export class KimiConnector extends BaseConnector {
 		const filesWritten: string[] = [];
 		const configsPatched: string[] = [];
 		if (auth.warning) warnings.push(auth.warning);
-		const expandedBasePath = expandHome(basePath || join(homedir(), ".agents"));
+		const expandedBasePath = expandHome(basePath || resolveWorkspacePath().path);
 		const ledger = this.ledger(expandedBasePath);
 		const strippedAgentsPath = this.stripLegacySignetBlock(expandedBasePath);
 		if (strippedAgentsPath !== null) {

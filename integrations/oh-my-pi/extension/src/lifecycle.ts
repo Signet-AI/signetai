@@ -1,10 +1,9 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
 import {
 	STATIC_IDENTITY_SESSION_START_TIMEOUT_STATUS,
 	readStaticIdentity,
 	resolvePromptSubmitTimeoutMs,
 	resolveSessionStartTimeoutMs,
+	resolveWorkspacePath,
 } from "@signet/core";
 import {
 	type LifecycleConfig,
@@ -64,7 +63,10 @@ export const OMP_LIFECYCLE_CONFIG: LifecycleConfig = {
 			readTrimmedRuntimeEnv(SESSION_START_TIMEOUT_ENV) ?? readTrimmedRuntimeEnv(FETCH_TIMEOUT_ENV),
 		),
 	staticFallback: (reason: "offline" | "timeout"): string => {
-		const signetPath = readTrimmedRuntimeEnv("SIGNET_PATH") ?? join(homedir(), ".agents");
+		const signetPath = resolveWorkspacePath({
+			env: { ...process.env, SIGNET_PATH: readTrimmedRuntimeEnv("SIGNET_PATH") },
+			strict: false,
+		}).path;
 		if (reason === "timeout") {
 			return readStaticIdentity(signetPath, STATIC_IDENTITY_SESSION_START_TIMEOUT_STATUS) ?? "";
 		}
