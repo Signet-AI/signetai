@@ -886,12 +886,24 @@ Re-verify a parked migration rollback backup. Runs one full integrity check
 through the DB owner and records the outcome. Used by
 `signet repair migration-verify`.
 
-**Request body** (optional): `{ "reason": "..." }`. Defaults to the
-`x-signet-reason` header, then `manual repair`.
+**Request body** (optional): empty, or `{ "reason": "..." }` with a
+1-2000 character string. Defaults to the `x-signet-reason` header, then
+`manual repair`. Any other body, including malformed JSON, `null`, an
+array, a non-string `reason`, or another field, returns `400` before any
+work starts. Invalid fields use the standard `invalid` outcome; malformed
+JSON rejected by the request middleware uses `reason: "invalid_request"`.
+
+The DB owner runs the full integrity check itself and records the outcome
+in the same job; no caller-supplied result is accepted. If an earlier run
+recorded `complete` but did not finish releasing the backup, the route
+finishes the release and returns `200`.
 
 **Response**:
 `{ status, checkpointKey, checkpointStatus, backup, messages, elapsedMs,
-attemptDeadlineMs, auditId, migrationBackupPending, ftsStartupRecovery }`.
+attemptDeadlineMs, auditId, migrationBackupPending, ftsStartupRecovery,
+outcome, success }`. Refusals give `error`, `reason`, `outcome`, and `success: false`.
+The route uses the standard repair outcomes, with HTTP `422` for an integrity
+finding and `404` for a missing backup.
 
 | Status | Meaning |
 |---|---|

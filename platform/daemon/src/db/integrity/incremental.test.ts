@@ -814,6 +814,19 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(status.repairGuidance).toBeNull();
 	});
 
+	it("publishes parked-migration guidance only while the parked verdict wins", () => {
+		resetGlobalIntegrityLatch();
+		const guidance = "Run signet repair migration-verify";
+		publishDatabaseIntegrityStatus("degraded", ["degraded:integrity-unverified"], undefined, guidance);
+		updateDatabaseIntegrityStatus(progress("complete"));
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "degraded", repairGuidance: guidance });
+		updateDatabaseIntegrityStatus(progress("timed_out"));
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "unavailable", repairGuidance: null });
+		resetGlobalIntegrityLatch();
+		updateDatabaseIntegrityStatus(progress("complete"));
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "healthy", repairGuidance: null });
+	});
+
 	it("reports an operational timeout without repair guidance", () => {
 		resetGlobalIntegrityLatch();
 		updateDatabaseIntegrityStatus(progress("timed_out"));
