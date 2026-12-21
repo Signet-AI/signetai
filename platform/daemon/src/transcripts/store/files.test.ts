@@ -240,16 +240,18 @@ test("a giant record spanning many batches survives a checkpoint round trip", as
 	expect(readFileSync(path, "utf8")).toBe(keep + keep);
 });
 
-test("nested or escaped lookalike metadata does not claim a record", async () => {
+test("nested or escaped lookalike metadata does not claim a record and unattributable lines are removed", async () => {
 	const decoys = [
 		`${JSON.stringify({ meta: { agent_id: AGENT, session_key: KEY }, agent_id: "agent-b", session_key: KEY })}\n`,
 		`${JSON.stringify({ content: `"agent_id":"${AGENT}","session_key":"${KEY}"`, agent_id: AGENT, session_key: "other" })}\n`,
 		`${JSON.stringify({ list: [{ agent_id: AGENT }], agent_id: AGENT, session_key: 7, session_id: KEY })}\n`,
-		"not json at all\n",
 		"\n",
 	];
 	const owned = `{"agent_id":"agent\\u002da","session\\u005fkey":null,"session_id":"session:${KEY}"}\n`;
-	writeFileSync(path, decoys.join("") + owned);
+	writeFileSync(
+		path,
+		`${decoys.slice(0, 3).join("")}not json at all\n${JSON.stringify({ content: "no owner" })}\n${decoys[3]}${owned}`,
+	);
 	const checkpoint = await drain();
 	expect(readFileSync(path, "utf8")).toBe(decoys.join(""));
 	expect(checkpoint?.records).toBe(1);

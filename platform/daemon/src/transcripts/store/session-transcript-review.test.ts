@@ -1638,3 +1638,39 @@ test("deleting a session removes its pieces of split and glued records and owner
 	expect(await read()).toEqual(["kept", "kept", "kept"]);
 	expect(statSync(path).mode & 0o777).toBe(0o640);
 });
+
+test("deleting a session removes the head and tails of its split record that cannot be rejoined", async () => {
+	const at = "2020-01-01T00:00:00.000Z";
+	await upsertSessionTranscriptAsync("purged", "User: purged private quokka", "codex", null, "review", at);
+	const write = (sessionKey: string, transcript: string) =>
+		writeCanonicalTranscriptSnapshot({
+			basePath: root,
+			agentId: "review",
+			harness: "codex",
+			sessionKey,
+			sourceFormat: "markdown",
+			capturedAt: at,
+			transcript,
+		});
+	await write("kept", "User: kept one\nAssistant: kept two");
+	await write("purged", "User: purged head\u2028lost middle\u2028purged private tail quokka\u2029last tail");
+	const path = canonicalTranscriptPath(root, "codex");
+	const [keptOne, keptTwo, purged] = readFileSync(path, "utf8").trimEnd().split("\n");
+	const pieces = (purged ?? "")
+		.replace(/\\u2028/g, "\n")
+		.replace(/\\u2029/g, "\n")
+		.split("\n")
+		.filter((piece) => piece !== "lost middle");
+	expect(pieces).toHaveLength(3);
+	writeFileSync(path, `${keptOne}\n${pieces.join("\n")}\n${keptTwo}\n`);
+	let result = await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: "purged",
+		hard: false,
+		changedBy: "test",
+	});
+	for (let i = 0; result.status === "pending" && i < 20; i++)
+		result = await deleteSessionTranscript({ agentId: "review", sessionKey: "purged", hard: false, changedBy: "test" });
+	expect(result.status).toBe("complete");
+	expect(readFileSync(path, "utf8")).toBe(`${keptOne}\n${keptTwo}\n`);
+});

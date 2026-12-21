@@ -175,6 +175,12 @@ function owns(scan: Scan, agentId: string, sessionKey: string): boolean {
 	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
 }
 
+function unattributed(scan: Scan): boolean {
+	if (scan.root !== 1 || scan.kinds[0] !== TEXT) return true;
+	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
+	return scan.kinds[index] === ABSENT || scan.kinds[index] === NULLISH;
+}
+
 interface DamagedUnit {
 	readonly offset: number;
 	readonly body: number;
@@ -210,7 +216,7 @@ async function damagedRanges(path: string, source: FileHandle, stat: Stats): Pro
 			unit.offset === unit.span.start &&
 			!unit.body.includes(0x0a) &&
 			unit.body.length + unit.terminator.length === unit.span.end - unit.span.start;
-		if (unit.kind === "blank" || unit.kind === "unrecoverable" || (unit.kind === "record" && whole)) continue;
+		if (unit.kind === "blank" || (unit.kind === "record" && whole)) continue;
 		const owner = unit.record ? null : freshScan();
 		if (owner) feed(owner, unit.body, 0, unit.body.length);
 		const text = (index: number): string | null =>
@@ -223,6 +229,7 @@ async function damagedRanges(path: string, source: FileHandle, stat: Stats): Pro
 			agentId: unit.record?.agent_id ?? text(0),
 			sessionKey: unit.record ? (unit.record.session_key ?? unit.record.session_id) : (text(1) ?? text(2)),
 		};
+		if (unit.kind === "unrecoverable" && owner && !unattributed(owner)) continue;
 		const current = ranges.at(-1);
 		if (current && unit.span.start < current.end) {
 			current.units.push(damaged);
