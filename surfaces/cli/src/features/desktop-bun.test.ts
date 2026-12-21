@@ -1,9 +1,9 @@
 import "../../../../tests/support/connector-safety.js";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { desktopBunVersionSupported, prepareDesktopBun, readDesktopBunVersion } from "./desktop-bun.js";
 
 describe("desktop Bun preflight", () => {
@@ -90,6 +90,11 @@ describe("desktop Bun preflight", () => {
 			writeFileSync(path, "#!/bin/sh\necho broken postinstall >&2\nexit 3\n");
 			chmodSync(path, 0o755);
 			expect(() => readDesktopBunVersion({ PATH: root })).toThrow(
+				`${path} --version failed: exited with status 3: broken postinstall`,
+			);
+			const shadow = join(root, "shadow");
+			mkdirSync(join(shadow, "bun"), { recursive: true });
+			expect(() => readDesktopBunVersion({ PATH: `${shadow}${delimiter}${root}` })).toThrow(
 				`${path} --version failed: exited with status 3: broken postinstall`,
 			);
 		} finally {

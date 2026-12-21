@@ -24,11 +24,11 @@ function run(command: string, args: readonly string[], cwd: string, install: str
 		if (code === "ENOENT") {
 			fail(`could not find "${command}" on PATH (PATH=${process.env.PATH ?? ""}). ${install}`);
 		}
-		fail(`could not run \`${printable}\` in ${cwd}: ${result.error.message}`);
+		fail(`could not run \`${printable}\` in ${cwd}: ${result.error.message}. ${install}`);
 	}
 	if (result.status !== 0) {
 		const reason = result.signal ? `was killed by ${result.signal}` : `exited with status ${result.status}`;
-		fail(`\`${printable}\` ${reason} in ${cwd}`);
+		fail(`\`${printable}\` ${reason} in ${cwd}. ${install}`);
 	}
 }
 
