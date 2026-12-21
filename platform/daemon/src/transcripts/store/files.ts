@@ -1,8 +1,8 @@
 import { sessionKeyForms } from "../../sessions/end-state";
 import { attempt } from "@signet/core";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { type FileHandle, mkdir } from "node:fs/promises";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
 import { parse } from "yaml";
 import {
@@ -10,7 +10,13 @@ import {
 	removeContainedTranscriptPath,
 	replaceContainedTranscriptFile,
 } from "../import/safe-fs";
-import { withTranscriptFileLock, chainTranscriptRecord, TRANSCRIPT_PREFIX_SEED } from "./jsonl";
+import { readCanonicalUnits } from "./canonical-reader";
+import {
+	type CanonicalTranscriptRecord,
+	withTranscriptFileLock,
+	chainTranscriptRecord,
+	TRANSCRIPT_PREFIX_SEED,
+} from "./jsonl";
 
 export interface TranscriptFileCheckpoint {
 	readonly inode: number;
@@ -167,6 +173,102 @@ function owns(scan: Scan, agentId: string, sessionKey: string): boolean {
 	if (scan.root !== 1 || scan.kinds[0] !== TEXT || scan.texts[0] !== agentId) return false;
 	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
 	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
+}
+
+interface DamagedUnit {
+	readonly offset: number;
+	readonly body: number;
+	readonly terminator: number;
+	readonly record: CanonicalTranscriptRecord | null;
+	readonly agentId: string | null;
+	readonly sessionKey: string | null;
+}
+
+interface DamagedRange {
+	readonly start: number;
+	end: number;
+	readonly units: DamagedUnit[];
+}
+
+interface RangeRedaction {
+	readonly start: number;
+	readonly end: number;
+	readonly drops: readonly (readonly [number, number])[];
+	readonly owned: readonly CanonicalTranscriptRecord[];
+}
+
+const damageCache = new Map<string, { readonly key: string; readonly ranges: readonly DamagedRange[] }>();
+const DAMAGE_CACHE_FILES = 8;
+
+async function damagedRanges(path: string, source: FileHandle, stat: Stats): Promise<readonly DamagedRange[]> {
+	const key = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+	const cached = damageCache.get(path);
+	if (cached?.key === key) return cached.ranges;
+	const ranges: DamagedRange[] = [];
+	for await (const unit of readCanonicalUnits(path, source)) {
+		const whole =
+			unit.offset === unit.span.start &&
+			!unit.body.includes(0x0a) &&
+			unit.body.length + unit.terminator.length === unit.span.end - unit.span.start;
+		if (unit.kind === "blank" || unit.kind === "unrecoverable" || (unit.kind === "record" && whole)) continue;
+		const owner = unit.record ? null : freshScan();
+		if (owner) feed(owner, unit.body, 0, unit.body.length);
+		const text = (index: number): string | null =>
+			owner && owner.kinds[index] === TEXT ? (owner.texts[index] ?? null) : null;
+		const damaged = {
+			offset: unit.offset,
+			body: unit.body.length,
+			terminator: unit.terminator.length,
+			record: unit.record,
+			agentId: unit.record?.agent_id ?? text(0),
+			sessionKey: unit.record ? (unit.record.session_key ?? unit.record.session_id) : (text(1) ?? text(2)),
+		};
+		const current = ranges.at(-1);
+		if (current && unit.span.start < current.end) {
+			current.units.push(damaged);
+			current.end = Math.max(current.end, unit.span.end);
+			continue;
+		}
+		ranges.push({ start: unit.span.start, end: unit.span.end, units: [damaged] });
+	}
+	if (damageCache.size >= DAMAGE_CACHE_FILES) damageCache.clear();
+	damageCache.set(path, { key, ranges });
+	return ranges;
+}
+
+function claims(unit: DamagedUnit, agentId: string, sessionKey: string): boolean {
+	if (unit.agentId === null || unit.sessionKey === null) return unit.record === null;
+	return unit.agentId === agentId && sessionKeyForms(sessionKey).includes(unit.sessionKey);
+}
+
+function redactRanges(ranges: readonly DamagedRange[], agentId: string, sessionKey: string): readonly RangeRedaction[] {
+	return ranges.map((range) => {
+		const drops: (readonly [number, number])[] = [];
+		const owned: CanonicalTranscriptRecord[] = [];
+		let midLine = false;
+		for (const unit of range.units) {
+			if (!claims(unit, agentId, sessionKey)) {
+				midLine = unit.terminator === 0;
+				continue;
+			}
+			if (unit.record) owned.push(unit.record);
+			const keepTerminator = midLine && unit.terminator > 0;
+			drops.push([unit.offset, unit.offset + unit.body + (keepTerminator ? 0 : unit.terminator)]);
+			if (unit.terminator > 0) midLine = false;
+		}
+		return { start: range.start, end: range.end, drops, owned };
+	});
+}
+
+function rangeIndex(ranges: readonly RangeRedaction[], position: number): number {
+	let low = 0;
+	let high = ranges.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if ((ranges[middle]?.end ?? 0) <= position) low = middle + 1;
+		else high = middle;
+	}
+	return low;
 }
 
 function decodeLine(value: string): LineState | null {
@@ -363,6 +465,8 @@ export async function redactTranscriptFileBatch(input: {
 						(resumable.line === null || carried !== null);
 					if (intact && resumable.ready && resumable.offset === stat.size) {
 						if (output.size > resumable.bytes) await target.truncate(resumable.bytes);
+						await target.chmod(stat.mode & 0o7777);
+						if (output.uid !== stat.uid || output.gid !== stat.gid) await target.chown(stat.uid, stat.gid);
 						await target.sync();
 						await input.onReplace?.();
 						await replaceContainedTranscriptFile(input.basePath, tmp, path);
@@ -383,6 +487,7 @@ export async function redactTranscriptFileBatch(input: {
 								prefixHash: TRANSCRIPT_PREFIX_SEED,
 							};
 					const open = intact ? carried : null;
+					const redactions = redactRanges(await damagedRanges(path, source, stat), input.agentId, input.sessionKey);
 					const buffer = Buffer.alloc(Math.min(BATCH_BYTES, stat.size - base.offset));
 					let length = 0;
 					while (length < buffer.length) {
@@ -402,8 +507,31 @@ export async function redactTranscriptFileBatch(input: {
 					let continued = open !== null;
 					let segment = 0;
 					let cursor = 0;
+					const copy = (from: number, to: number): void => {
+						let next = from;
+						for (
+							let index = rangeIndex(redactions, base.offset + from);
+							index < redactions.length && (redactions[index]?.start ?? Number.POSITIVE_INFINITY) < base.offset + to;
+							index++
+						) {
+							for (const [dropStart, dropEnd] of redactions[index]?.drops ?? []) {
+								const start = Math.max(dropStart - base.offset, next);
+								const end = Math.min(dropEnd - base.offset, to);
+								if (end <= start) continue;
+								buffer.copy(kept, keptLength, next, start);
+								keptLength += start - next;
+								next = end;
+							}
+						}
+						buffer.copy(kept, keptLength, next, to);
+						keptLength += to - next;
+					};
 					const finish = (end: number): void => {
-						if (owns(scan, input.agentId, input.sessionKey)) {
+						const index = rangeIndex(redactions, base.offset + end - 1);
+						const range = redactions[index];
+						const damaged = range !== undefined && range.start < base.offset + end;
+						const owned = !damaged && owns(scan, input.agentId, input.sessionKey);
+						if (owned) {
 							records++;
 							const hash = scan.kinds[3] === TEXT ? scan.texts[3] : undefined;
 							if (hash !== undefined && HASH.test(hash) && scan.kinds[4] === TEXT) {
@@ -413,10 +541,16 @@ export async function redactTranscriptFileBatch(input: {
 							}
 							if (continued) writeAt = lineOut;
 						}
-						if (!owns(scan, input.agentId, input.sessionKey)) {
-							buffer.copy(kept, keptLength, segment, end);
-							keptLength += end - segment;
+						if (damaged && range.end === base.offset + end) {
+							for (const record of range.owned) {
+								records++;
+								if (!HASH.test(record.source_sha256)) continue;
+								prefixHash = chainTranscriptRecord(prefixHash, record.role, record.source_sha256);
+								prefixCount++;
+								positions.push({ position: prefixCount, hash: prefixHash });
+							}
 						}
+						if (!owned) copy(segment, end);
 						scan = freshScan();
 						continued = false;
 						segment = end;
@@ -435,8 +569,7 @@ export async function redactTranscriptFileBatch(input: {
 					if (segment < consumed || continued) {
 						if (eof) finish(length);
 						if (!eof) {
-							buffer.copy(kept, keptLength, segment, consumed);
-							keptLength += consumed - segment;
+							copy(segment, consumed);
 							line = JSON.stringify({ outStart: lineOut, scan });
 						}
 					}
