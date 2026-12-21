@@ -875,6 +875,7 @@ export interface DreamInferenceTarget {
 	readonly account: string | null;
 	readonly kind: string | null;
 	readonly ok: boolean;
+	readonly running?: true;
 	readonly tokens: number | null;
 	readonly cost: number | null;
 }

@@ -276,6 +276,41 @@ describe("dream status failure labeling", () => {
 		}
 	});
 
+	it("shows an in-flight inference target as running, and as interrupted once the pass ended", async () => {
+		const [running] = makeStatus([{ id: "live", status: "running" }]).passes;
+		const [ended] = makeStatus([{ id: "crashed", status: "failed", error: "Orphaned by daemon restart" }]).passes;
+		const target = {
+			targetRef: "paid/default",
+			account: "openai-key",
+			kind: "api",
+			ok: false,
+			running: true,
+			tokens: 3_200,
+			cost: 0.003,
+		};
+		const fetchDaemonResult = mockFetch(async () =>
+			okResult({
+				...makeStatus([]),
+				passes: [
+					{ ...running, tokensInput: 3_000, inferenceTargets: [target] },
+					{ ...ended, tokensInput: 3_000, inferenceTargets: [target] },
+				],
+			}),
+		);
+		const program = new Command();
+		registerDreamCommands(program, { ...makeDeps(), fetchDaemonResult });
+		const capture = captureOutput();
+		try {
+			await program.parseAsync(["node", "test", "dream", "status"]);
+			const output = capture.lines.join("\n");
+			expect(output).toContain("Served by: paid/default (openai-key api, running)");
+			expect(output).toContain("Served by: paid/default (openai-key api, interrupted)");
+			expect(output).not.toContain("openai-key api, failed");
+		} finally {
+			capture.restore();
+		}
+	});
+
 	it("names an unresponsive daemon instead of asking whether it is running", async () => {
 		const fetchDaemonResult = mockFetch(async () => ({ ok: false, reason: "timeout" }));
 		const program = new Command();

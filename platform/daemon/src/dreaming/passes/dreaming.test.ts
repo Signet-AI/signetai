@@ -3084,6 +3084,7 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 							account: "openai-key",
 							kind: "api",
 							ok: false,
+							running: true,
 							usage: spentUsage(3_000, 200, 0, 0.003),
 							billedCost: 0.003,
 						},
@@ -3119,10 +3120,20 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 			tokens_input: 3_000,
 			tokens_cost: 0.003,
 			inference_targets_json: JSON.stringify([
-				{ targetRef: "paid/default", account: "openai-key", kind: "api", ok: false, tokens: 3_200, cost: 0.003 },
+				{
+					targetRef: "paid/default",
+					account: "openai-key",
+					kind: "api",
+					ok: false,
+					running: true,
+					tokens: 3_200,
+					cost: 0.003,
+				},
 			]),
 		});
 		expect(storedUsage(latestPassId())).toMatchObject({ status: "completed", tokens_input: 6_000, tokens_cost: 0.006 });
+		const [listed] = await getDreamingPasses(accessor, AGENT, 1);
+		expect(listed?.inferenceTargets?.[0]).not.toHaveProperty("running");
 	});
 
 	it("carries compacted pass history into a later pass", async () => {
