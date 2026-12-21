@@ -1,5 +1,6 @@
 import { registerOrganizationUpgradeTools } from "./organization-upgrade-tools";
 import { operatorSettingsInputSchema } from "../../runtime/operator/settings-contract";
+import { userLookupInput } from "../../auth/organization-admin";
 import { operatorInputSchema } from "../../runtime/operator/job-contract";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SIGNET_GRAPHIQ_PLUGIN_ID } from "@signet/core/plugins";
@@ -575,13 +576,7 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 			title: "Look Up Organization Users",
 			description:
 				"Search a bounded page of names and emails. Requires admin or compliance access without agent or project restrictions.",
-			inputSchema: z
-				.object({
-					q: z.string().trim().min(1).max(128),
-					limit: z.number().int().min(1).max(50).optional(),
-					cursor: z.string().min(1).max(128).optional(),
-				})
-				.strict(),
+			inputSchema: userLookupInput,
 		},
 		async (input) => {
 			const query = new URLSearchParams();
@@ -628,7 +623,7 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 		{
 			title: "Organization Settings",
 			description:
-				"Read the organization's name, sign-in policy, session lifetimes and audit retention, or change them. Changing requires an organization admin and is audited; single sign-on is set with signet_org_sso_set.",
+				"Read the organization's name, sign-in policy, session lifetimes and audit retention, or change them. Reading and changing both require an organization admin; changes are audited. Single sign-on is set with signet_org_sso_set.",
 			inputSchema: z.discriminatedUnion("action", [
 				z.object({ action: z.literal("get") }).strict(),
 				z
