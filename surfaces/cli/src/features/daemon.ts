@@ -9,6 +9,7 @@ import chalk from "chalk";
 import ora from "ora";
 import type { LogOptions, PathOptions, RestartOptions, StartOptions } from "../commands/shared.js";
 import type { DaemonFetchResult } from "../lib/daemon.js";
+import type { DaemonLaunchRequest, DaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
 import { inspectDaemonJsBundle } from "../lib/runtime.js";
 import { daemonAccessLines } from "../lib/network.js";
 import { openUrlWithFallback } from "../lib/open-url.js";
@@ -69,6 +70,7 @@ interface Deps {
 	readonly signetLogo: () => string;
 	readonly sleep: (ms: number) => Promise<void>;
 	readonly startDaemon: (agentsDir?: string, runtime?: DaemonRuntime, daemonPath?: string) => Promise<boolean>;
+	readonly resolveDaemonLaunchSpec: (request: DaemonLaunchRequest) => DaemonLaunchSpec;
 	readonly setupUnconfiguredWorkspace?: (agentsDir: string) => Promise<boolean>;
 	readonly stopDaemon: (agentsDir?: string) => Promise<boolean>;
 	readonly isLaunchdDaemonLoaded?: (agentsDir?: string) => Promise<boolean>;
@@ -228,6 +230,12 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	if (await deps.setupUnconfiguredWorkspace?.(basePath)) return;
 	const runtime = readRuntime(options.runtime);
 	const daemonPath = readDaemonJsPath(options.daemonJsPath, runtime);
+	try {
+		deps.resolveDaemonLaunchSpec({ runtime, daemonPath });
+	} catch (error) {
+		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+		process.exit(1);
+	}
 	let running = await deps.isDaemonRunning();
 	if ((runtime !== undefined || daemonPath !== undefined) && running) {
 		const status = await deps.getDaemonStatus();
@@ -292,6 +300,12 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 	if (await deps.setupUnconfiguredWorkspace?.(basePath)) return;
 	const runtime = readRuntime(options.runtime);
 	const daemonPath = readDaemonJsPath(options.daemonJsPath, runtime);
+	try {
+		deps.resolveDaemonLaunchSpec({ runtime, daemonPath });
+	} catch (error) {
+		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+		process.exit(1);
+	}
 	const spinner = ora("Restarting daemon...").start();
 	const running = await deps.isDaemonRunning();
 	const stale = running ? false : await deps.hasDaemonProcess(basePath);
