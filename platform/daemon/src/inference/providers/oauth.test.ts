@@ -15,7 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { OAuthAuth } from "@earendil-works/pi-ai";
-import { createOAuthDeviceIdFile, oauthDeviceIdPath, resolveOAuthDeviceId } from "./oauth-device-id";
+import {
+	type DeviceIdFiles,
+	createOAuthDeviceIdFile,
+	oauthDeviceIdPath,
+	resolveOAuthDeviceId,
+} from "./oauth-device-id";
 import {
 	completeOAuthInteraction,
 	disconnectOAuthProvider,
@@ -386,14 +391,40 @@ describe("OAuth device id file boundary", () => {
 
 	test("creates the final file exclusively when the filesystem has no hard links", async () => {
 		const path = oauthDeviceIdPath(workspace);
-		const unsupported = async (): Promise<void> => {
-			throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+		const files: DeviceIdFiles = {
+			link: async () => {
+				throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+			},
+			write: (handle, text) => handle.writeFile(text, "utf8"),
 		};
-		const id = await createOAuthDeviceIdFile(path, unsupported);
+		const id = await createOAuthDeviceIdFile(path, files);
 		expect(readFileSync(path, "utf8")).toBe(`${id}\n`);
 		expect(statSync(path).mode & 0o777).toBe(0o600);
 		expect(readdirSync(dirname(path)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-		expect(await createOAuthDeviceIdFile(path, unsupported)).toBe(id);
+		expect(await createOAuthDeviceIdFile(path, files)).toBe(id);
+	});
+
+	test("removes a device id file it created when writing it fails", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		let writes = 0;
+		let full = true;
+		const files: DeviceIdFiles = {
+			link: async () => {
+				throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+			},
+			write: async (handle, text) => {
+				writes += 1;
+				if (full && writes === 2) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+				await handle.writeFile(text, "utf8");
+			},
+		};
+		await expect(createOAuthDeviceIdFile(path, files)).rejects.toThrow("no space left on device");
+		expect(writes).toBe(2);
+		expect(existsSync(path)).toBe(false);
+		expect(readdirSync(dirname(path))).toEqual([]);
+		full = false;
+		const id = await createOAuthDeviceIdFile(path, files);
+		expect(readFileSync(path, "utf8")).toBe(`${id}\n`);
 	});
 
 	test("waits for a device id that another creator is still writing", async () => {

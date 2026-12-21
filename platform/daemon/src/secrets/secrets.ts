@@ -36,7 +36,7 @@ import {
 	type SecretProviderV1,
 	type ResolvedSecretV1,
 } from "@signet/core/secrets";
-import { type SecretKeyringAdapter, type SecretKeyringAccessOptions } from "@signet/core/secrets-keyring";
+import type { SecretKeyringAdapter, SecretKeyringAccessOptions } from "@signet/core/secrets-keyring";
 import { ONEPASSWORD_SERVICE_ACCOUNT_SECRET, isOnePasswordReference, readOnePasswordReference } from "./onepassword.js";
 import { recordPluginAuditEvent } from "../plugins/audit.js";
 import { SIGNET_SECRETS_PLUGIN_ID } from "../plugins/bundled/secrets.js";
@@ -115,6 +115,13 @@ function isInternalSecretName(name: string): boolean {
 	].includes(name);
 }
 
+const secretChangeListeners = new Set<(name: string) => void>();
+
+export function onSecretChange(listener: (name: string) => void): () => void {
+	secretChangeListeners.add(listener);
+	return () => secretChangeListeners.delete(listener);
+}
+
 function recordSecretEvent(event: string, data: Record<string, unknown>): void {
 	recordPluginAuditEvent({
 		event,
@@ -129,6 +136,9 @@ function recordSecretEvent(event: string, data: Record<string, unknown>): void {
 		timestamp: new Date().toISOString(),
 		...data,
 	});
+	if ((event === "secret.stored" || event === "secret.deleted") && typeof data.name === "string") {
+		for (const listener of secretChangeListeners) listener(data.name);
+	}
 }
 setSecretEventRecorder(recordSecretEvent);
 

@@ -21,6 +21,7 @@ import type {
 } from "@signet/core";
 import {
 	allTargetRefs,
+	attempt,
 	attemptAsync,
 	isLocalInferenceEndpoint,
 	parseRoutingConfig,
@@ -61,7 +62,7 @@ import {
 	InferenceRunError,
 	SemaphoreTimeoutError,
 } from "./provider";
-import { getSecret } from "../../secrets/secrets";
+import { getSecret, onSecretChange, parseLocalSecretName } from "../../secrets/secrets";
 import {
 	type PipelineCauseFamily,
 	normalizePipelineCause,
@@ -398,12 +399,8 @@ function cloneAttempts(attempts: readonly InferenceExecutionAttempt[]): readonly
 	return attempts.map((attempt) => ({ ...attempt }));
 }
 
-function credentialFingerprint(credential: ResolvedInferenceCredential | undefined): string | null {
-	if (!credential) return null;
-	const material = credential.oauthCredentials?.refresh ?? credential.apiKey;
-	return createHash("sha256")
-		.update(material ?? "")
-		.digest("hex");
+function secretCredentialKey(name: string): string {
+	return attempt(() => parseLocalSecretName(name)) ?? name;
 }
 
 function isRuntimeBlocked(state: RoutingRuntimeState): boolean {
@@ -462,7 +459,7 @@ export class InferenceRouter {
 	private readonly observedAccountState = new Map<string, ObservedRuntimeOverride>();
 	private readonly recentFailures = new Map<string, ObservedFailure>();
 	private readonly credentialEpochs = new Map<string, number>();
-	private readonly credentialFingerprints = new Map<string, string | null>();
+	private readonly secretEpochs = new Map<string, number>();
 	private credentialEpoch = 0;
 	private lastValidationSignature: string | null = null;
 	private backgroundAdmissionsOpen = true;
@@ -700,8 +697,10 @@ export class InferenceRouter {
 	private accountIdentity(config: RoutingConfig, accountId: string): string {
 		const account = config.accounts[accountId];
 		const epoch = account ? (this.credentialEpochs.get(account.providerFamily) ?? 0) : 0;
-		const fingerprint = account ? (this.credentialFingerprints.get(JSON.stringify(account)) ?? null) : null;
-		return JSON.stringify([accountId, account ?? null, this.credentialEpoch, epoch, fingerprint]);
+		const secretEpoch = account?.credentialRef
+			? (this.secretEpochs.get(secretCredentialKey(account.credentialRef)) ?? 0)
+			: 0;
+		return JSON.stringify([accountId, account ?? null, this.credentialEpoch, epoch, secretEpoch]);
 	}
 
 	private targetIdentity(config: RoutingConfig, targetRef: string): string | undefined {
@@ -906,14 +905,6 @@ export class InferenceRouter {
 	private async resolveCredential(
 		account: RoutingAccountConfig | undefined,
 	): Promise<ResolvedInferenceCredential | undefined> {
-		const credential = await this.readCredential(account);
-		if (account) this.credentialFingerprints.set(JSON.stringify(account), credentialFingerprint(credential));
-		return credential;
-	}
-
-	private async readCredential(
-		account: RoutingAccountConfig | undefined,
-	): Promise<ResolvedInferenceCredential | undefined> {
 		if (isOAuthBackedAccount(account)) {
 			const oauth = await resolveOAuthCredential(account.providerFamily);
 			if (oauth) return { apiKey: oauth.apiKey, oauthCredentials: oauth.credentials };
@@ -964,6 +955,8 @@ export class InferenceRouter {
 	}
 
 	private async runtimeStateForTarget(loaded: LoadedRoutingConfig, targetRef: string): Promise<RoutingRuntimeState> {
+		const observed = this.observedRuntimeStateForTarget(loaded, targetRef);
+		if (observed) return observed;
 		const parsed = parseRoutingTargetRef(targetRef);
 		if (!parsed.ok) {
 			return {
@@ -1001,20 +994,9 @@ export class InferenceRouter {
 				unavailableReason: `account ${target.account} not found`,
 			};
 		}
-		let credential: ResolvedInferenceCredential | undefined;
-		let credentialError: unknown;
-		if (account || needsCredential) {
-			try {
-				credential = await this.resolveCredential(account);
-			} catch (error) {
-				credentialError = error;
-			}
-		}
-		const observed = this.observedRuntimeStateForTarget(loaded, targetRef);
-		if (observed) return observed;
 		try {
 			if (needsCredential) {
-				if (credentialError !== undefined) throw credentialError;
+				const credential = await this.resolveCredential(account);
 				if (!credential) {
 					return {
 						available: false,
@@ -1049,6 +1031,13 @@ export class InferenceRouter {
 		resetAccountModelCache();
 		if (providerFamily) this.credentialEpochs.set(providerFamily, (this.credentialEpochs.get(providerFamily) ?? 0) + 1);
 		else this.credentialEpoch += 1;
+		this.providerCache.clear();
+		this.resetRuntimeCaches();
+	}
+
+	invalidateSecretCredential(secretName: string): void {
+		const key = secretCredentialKey(secretName);
+		this.secretEpochs.set(key, (this.secretEpochs.get(key) ?? 0) + 1);
 		this.providerCache.clear();
 		this.resetRuntimeCaches();
 	}
@@ -2049,6 +2038,8 @@ export function getOrCreateInferenceRouter(agentsDir: string): InferenceRouter {
 export function getInferenceRouterOrNull(): InferenceRouter | null {
 	return inferenceRouter;
 }
+
+onSecretChange((name) => inferenceRouter?.invalidateSecretCredential(name));
 
 export function resetInferenceRouterForTests(): void {
 	inferenceRouter = null;

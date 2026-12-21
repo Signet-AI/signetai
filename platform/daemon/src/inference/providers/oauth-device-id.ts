@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, open } from "node:fs/promises";
+import { type FileHandle, link, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { resolveWorkspaceLayout } from "@signet/core";
@@ -15,7 +15,15 @@ const SETTLE_DELAY_MS = 25;
 const NO_HARD_LINK_CODES: ReadonlySet<unknown> = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS"]);
 const flights = new Map<string, Promise<string>>();
 
-export type LinkFile = (existing: string, created: string) => Promise<void>;
+export interface DeviceIdFiles {
+	readonly link: (existing: string, created: string) => Promise<void>;
+	readonly write: (handle: FileHandle, text: string) => Promise<void>;
+}
+
+const NODE_FILES: DeviceIdFiles = {
+	link,
+	write: (handle, text) => handle.writeFile(text, "utf8"),
+};
 
 export function oauthDeviceIdPath(agentsDir: string): string {
 	return join(resolveWorkspaceLayout(agentsDir).runtime, "oauth-device-id");
@@ -48,32 +56,35 @@ async function readDeviceId(path: string): Promise<string | null> {
 	}
 }
 
-async function writeExclusive(path: string, id: string): Promise<void> {
+async function writeExclusive(path: string, id: string, files: DeviceIdFiles): Promise<void> {
 	const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
 	const handle = await open(path, flags, 0o600);
+	let written = false;
 	try {
 		if (process.platform !== "win32") await handle.chmod(0o600);
-		await handle.writeFile(`${id}\n`, "utf8");
+		await files.write(handle, `${id}\n`);
 		await handle.sync();
+		written = true;
 	} finally {
 		await handle.close();
+		if (!written) await privateRemove(path, { force: true });
 	}
 }
 
-async function writeFinalExclusive(path: string, id: string): Promise<void> {
+async function writeFinalExclusive(path: string, id: string, files: DeviceIdFiles): Promise<void> {
 	try {
-		await writeExclusive(path, id);
+		await writeExclusive(path, id, files);
 	} catch (error) {
 		if (errorCode(error) !== "EEXIST") throw error;
 	}
 }
 
-async function publish(path: string, id: string, linkFile: LinkFile): Promise<void> {
+async function publish(path: string, id: string, files: DeviceIdFiles): Promise<void> {
 	const candidate = `${path}.${id}.tmp`;
 	let linkError: unknown;
 	try {
-		await writeExclusive(candidate, id);
-		await linkFile(candidate, path);
+		await writeExclusive(candidate, id, files);
+		await files.link(candidate, path);
 	} catch (error) {
 		linkError = error;
 	} finally {
@@ -81,14 +92,14 @@ async function publish(path: string, id: string, linkFile: LinkFile): Promise<vo
 	}
 	if (linkError === undefined || errorCode(linkError) === "EEXIST") return;
 	if (!NO_HARD_LINK_CODES.has(errorCode(linkError))) throw linkError;
-	await writeFinalExclusive(path, id);
+	await writeFinalExclusive(path, id, files);
 }
 
-export async function createOAuthDeviceIdFile(path: string, linkFile: LinkFile = link): Promise<string> {
+export async function createOAuthDeviceIdFile(path: string, files: DeviceIdFiles = NODE_FILES): Promise<string> {
 	const existing = await readDeviceId(path);
 	if (existing) return existing;
 	await privateDirectory(dirname(path));
-	await publish(path, randomUUID(), linkFile);
+	await publish(path, randomUUID(), files);
 	const winner = await readDeviceId(path);
 	if (!winner) throw new Error(`OAuth device id at ${path} disappeared while it was being created`);
 	return winner;
