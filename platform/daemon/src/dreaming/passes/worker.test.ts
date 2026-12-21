@@ -1270,6 +1270,92 @@ describe("dreaming worker agent scope", () => {
 		expect(modes().slice(0, 2)).toEqual(["incremental-hygiene", "incremental-hygiene"]);
 	});
 
+	it("runs a backlogged scope's content pass while another scope holds persistent hygiene attention", async () => {
+		db.prepare(
+			`INSERT INTO session_transcripts (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
+			 VALUES ('main-backlog', 'main', 'Main backlog above the token threshold.', 'pi', datetime('now'), datetime('now'), datetime('now'))`,
+		).run();
+		const pending = db.prepare(
+			`INSERT OR IGNORE INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json)
+			 VALUES ('default-hygiene', 'default', 'hygiene', 'entity:husk', '{}')`,
+		);
+		pending.run();
+		const worker = startDreamingWorker(
+			accessor,
+			defaultCfg({ tokenThreshold: 1, backfillOnFirstRun: false }),
+			agentsDir,
+			"default",
+			{
+				checkIntervalMs: 20,
+				executorFactory: (agentId) => ({
+					async run(input) {
+						db.prepare("UPDATE dreaming_attention SET resolved_at = NULL, resolved_by_pass_id = NULL").run();
+						pending.run();
+						const commit = input.tools.find((tool) => tool.name === "memory_head_commit");
+						if (commit) await commit.execute("call", { agentId, entries: [] });
+						return { summary: "Served one scope" };
+					},
+				}),
+			},
+		);
+		const passes = (): string[] =>
+			(
+				db.query("SELECT agent_id, mode FROM dreaming_passes ORDER BY rowid").all() as Array<{
+					agent_id: string;
+					mode: string;
+				}>
+			).map((row) => `${row.agent_id}:${row.mode}`);
+		try {
+			await waitFor(() => passes().includes("main:incremental-content") || passes().length >= 5, 3_000);
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+		expect(passes()).toContain("main:incremental-content");
+	});
+
+	it("rotates content passes across continuously backlogged scopes", async () => {
+		const seed = db.prepare(
+			`INSERT INTO session_transcripts (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
+			 VALUES (?, ?, ?, 'pi', datetime('now'), datetime('now'), datetime('now'))`,
+		);
+		const scopes = ["alpha", "beta", "gamma"] as const;
+		let n = 0;
+		for (const scope of scopes) seed.run(`${scope}-${n++}`, scope, `Backlog for ${scope}.`);
+		const worker = startDreamingWorker(
+			accessor,
+			defaultCfg({ tokenThreshold: 1, backfillOnFirstRun: false }),
+			agentsDir,
+			"default",
+			{
+				checkIntervalMs: 20,
+				executorFactory: (agentId) => ({
+					async run(input) {
+						const commit = input.tools.find((tool) => tool.name === "memory_head_commit");
+						if (commit) await commit.execute("call", { agentId, entries: [] });
+						seed.run(`${agentId}-${n++}`, agentId, `More backlog for ${agentId}.`);
+						return { summary: "Served one scope" };
+					},
+				}),
+			},
+		);
+		const content = (): string[] =>
+			(
+				db
+					.query("SELECT agent_id FROM dreaming_passes WHERE mode = 'incremental-content' ORDER BY rowid")
+					.all() as Array<{ agent_id: string }>
+			).map((row) => row.agent_id);
+		try {
+			await waitFor(() => content().length >= 6, 4_000);
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+		const served = content();
+		expect(new Set(served.slice(0, 3))).toEqual(new Set(scopes));
+		expect(new Set(served.slice(3, 6))).toEqual(new Set(scopes));
+	});
+
 	it("labels scheduled trigger logs with the decision reason and count semantics", () => {
 		const exact = { kind: "exact", tokens: 42, hasBacklog: true, sourcesScanned: 5 } as const;
 		const partial = { kind: "indeterminate", tokenLowerBound: 12, hasBacklog: true, sourcesScanned: 50 } as const;
