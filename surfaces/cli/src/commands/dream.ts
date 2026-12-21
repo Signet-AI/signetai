@@ -221,6 +221,19 @@ export function registerDreamCommands(program: Command, deps: DreamDeps): void {
 						);
 						console.error(JSON.stringify(result.body, null, 2));
 					}
+					if (
+						typeof result.body === "object" &&
+						result.body !== null &&
+						"outcomeUnknown" in result.body &&
+						Array.isArray(result.body.outcomeUnknown)
+					) {
+						console.error(
+							chalk.yellow(
+								"The daemon could not confirm whether the operations listed in outcomeUnknown committed; inspect the graph before sending them again.",
+							),
+						);
+						console.error(JSON.stringify(result.body, null, 2));
+					}
 				} else {
 					reportDaemonUnavailable(result.reason, result.status, "Dreaming capability failed");
 				}
