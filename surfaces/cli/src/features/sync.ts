@@ -1,16 +1,7 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { MuseCodeConnector } from "@signet/connector-muse-code";
 import { OpenClawConnector } from "@signet/connector-openclaw";
-import { getOhMyPiConfigPath } from "@signet/connector-oh-my-pi";
-import { getPiConfigPath } from "@signet/connector-pi";
-import {
-	type WorkspaceSourceRepoSyncResult,
-	loadConfiguredHarnesses,
-	resolveHermesRepoPath,
-	resolveKimiHomePath,
-} from "@signet/core";
+import type { WorkspaceSourceRepoSyncResult } from "@signet/core";
 import chalk from "chalk";
 
 interface SkillSync {
@@ -31,6 +22,8 @@ interface Deps {
 		basePath: string,
 		options?: { openclawRuntimePath?: "plugin" | "legacy" },
 	) => Promise<void>;
+	readonly connectedHarnesses: (basePath: string) => Promise<readonly string[]>;
+	readonly detectedHarnesses: () => Promise<readonly string[]>;
 	readonly getSkillsSourceDir: () => string;
 	readonly getTemplatesDir: () => string;
 	readonly signetLogo: () => string;
@@ -216,20 +209,15 @@ async function syncNative(basePath: string, deps: Deps): Promise<number> {
 
 async function syncHarnessHooks(basePath: string, deps: Deps): Promise<number> {
 	let synced = 0;
-	const harnesses = [...loadConfiguredHarnesses(basePath)];
-	const detected = detectInstalledHarnesses();
-	if (detected.length > 0) {
-		console.log(chalk.dim(`  Installed harnesses detected: ${detected.join(", ")}`));
+	const harnesses = await deps.connectedHarnesses(basePath);
+	const unconnected = (await deps.detectedHarnesses()).filter((harness) => !harnesses.includes(harness));
+	if (unconnected.length > 0) {
+		console.log(chalk.dim(`  Detected but not connected: ${unconnected.join(", ")} (run signet connect <harness>)`));
 	}
 
 	if (harnesses.length === 0) {
-		console.log(chalk.dim("  No active harnesses configured; skipping hook re-registration"));
+		console.log(chalk.dim("  No connected harnesses; skipping hook re-registration"));
 		return 0;
-	}
-
-	const inactive = detected.filter((harness) => !harnesses.includes(harness));
-	if (inactive.length > 0) {
-		console.log(chalk.dim(`  Installed but inactive: ${inactive.join(", ")}`));
 	}
 
 	for (const harness of harnesses) {
@@ -254,47 +242,13 @@ async function syncHarnessHooks(basePath: string, deps: Deps): Promise<number> {
 			);
 			console.log(chalk.green(`  ✓ hooks re-registered for ${harness}`));
 			synced += 1;
-		} catch {
-			console.log(chalk.yellow(`  ⚠ hooks re-registration failed for ${harness}`));
+		} catch (error) {
+			console.log(
+				chalk.yellow(
+					`  ⚠ hooks re-registration failed for ${harness}: ${error instanceof Error ? error.message : String(error)}`,
+				),
+			);
 		}
 	}
 	return synced;
-}
-
-function detectInstalledHarnesses(): string[] {
-	const found: string[] = [];
-	const home = process.env.HOME ?? homedir();
-
-	if (existsSync(join(home, ".claude", "settings.json"))) {
-		found.push("claude-code");
-	}
-	if (existsSync(join(home, ".config", "signet", "bin", "codex")) || existsSync(join(home, ".codex", "config.toml"))) {
-		found.push("codex");
-	}
-	if (existsSync(join(home, ".config", "opencode"))) {
-		found.push("opencode");
-	}
-	if (new OpenClawConnector().isInstalled()) {
-		found.push("openclaw");
-	}
-	if (existsSync(getOhMyPiConfigPath())) {
-		found.push("oh-my-pi");
-	}
-	if (resolveHermesRepoPath() !== null || existsSync(join(home, ".hermes"))) {
-		found.push("hermes-agent");
-	}
-	if (existsSync(join(home, ".gemini", "settings.json"))) {
-		found.push("gemini");
-	}
-	if (existsSync(join(resolveKimiHomePath(), "config.toml"))) {
-		found.push("kimi");
-	}
-	if (existsSync(getPiConfigPath())) {
-		found.push("pi");
-	}
-	if (new MuseCodeConnector().isInstalled()) {
-		found.push("muse-code");
-	}
-
-	return found;
 }

@@ -1,6 +1,3 @@
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { type SignetInstallationReport, detectSignetInstallations } from "@signet/core";
 import chalk from "chalk";
 import type { Command } from "commander";
@@ -15,9 +12,7 @@ interface UpdateDeps {
 	readonly configureHarnessHooks: (harness: string, basePath: string) => Promise<void>;
 	readonly fetchFromDaemon: <T>(path: string, opts?: RequestInit & { timeout?: number }) => Promise<T | null>;
 	readonly getTemplatesDir: () => string;
-	readonly isOpenClawInstalled: () => boolean;
-	readonly isOhMyPiInstalled: () => boolean;
-	readonly isPiInstalled: () => boolean;
+	readonly connectedHarnesses: (basePath: string) => Promise<readonly string[]>;
 	readonly reconcileDaemon?: () => Promise<boolean>;
 	readonly getSkillsSourceDir: () => string;
 	readonly syncBuiltinSkills: (
@@ -193,26 +188,21 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 					console.log(chalk.green(`  ✓ ${totalSynced} skills synced`));
 				}
 
-				const harnesses: string[] = [];
-				if (existsSync(join(homedir(), ".claude", "settings.json"))) harnesses.push("claude-code");
-				if (
-					existsSync(join(homedir(), ".config", "signet", "bin", "codex")) ||
-					existsSync(join(homedir(), ".codex", "config.toml"))
-				) {
-					harnesses.push("codex");
-				}
-				if (existsSync(join(homedir(), ".config", "opencode"))) harnesses.push("opencode");
-				if (deps.isOpenClawInstalled()) harnesses.push("openclaw");
-				if (deps.isOhMyPiInstalled()) harnesses.push("oh-my-pi");
-				if (deps.isPiInstalled()) harnesses.push("pi");
-
-				for (const harness of harnesses) {
+				for (const harness of await deps.connectedHarnesses(deps.AGENTS_DIR)) {
 					try {
 						await deps.configureHarnessHooks(harness, deps.AGENTS_DIR);
 						console.log(chalk.green(`  ✓ hooks re-registered for ${harness}`));
-					} catch {}
+					} catch (error) {
+						console.log(
+							chalk.yellow(
+								`  ⚠ hooks re-registration failed for ${harness}: ${error instanceof Error ? error.message : String(error)}`,
+							),
+						);
+					}
 				}
-			} catch {}
+			} catch (error) {
+				console.log(chalk.yellow(`  ⚠ ${error instanceof Error ? error.message : String(error)}`));
+			}
 
 			if (data.restartRequired) {
 				console.log(chalk.cyan("\n  Restart daemon to apply: signet daemon restart"));

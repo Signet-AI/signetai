@@ -52,6 +52,12 @@ proof("POST /api/harnesses/regenerate", async (host) => {
 	const input = join(host.daemon.home, ".agents");
 	await mkdir(input, { recursive: true });
 	await writeFile(join(input, "AGENTS.md"), "Host fixture instructions.\n");
+	await mkdir(join(host.daemon.home, ".config/signet"), { recursive: true });
+	await writeFile(
+		join(host.daemon.home, ".config/signet/connectors.json"),
+		JSON.stringify({ opencode: { url: "http://127.0.0.1:1" } }),
+		{ mode: 0o600 },
+	);
 	const value = ok(await host.local("/api/harnesses/regenerate", "POST", {}), "harness regeneration");
 	expect(value.success).toBe(true);
 	expect(await readFile(join(host.daemon.home, ".config/opencode/AGENTS.md"), "utf8")).toContain(

@@ -43,9 +43,7 @@ function makeProgram(
 		fetchFromDaemon: async () => null,
 		getSkillsSourceDir: () => "/tmp/skills",
 		getTemplatesDir: () => "/tmp/templates",
-		isOpenClawInstalled: () => false,
-		isOhMyPiInstalled: () => false,
-		isPiInstalled: () => false,
+		connectedHarnesses: async () => [],
 		reconcileDaemon,
 		offline: {
 			request: async <T>(path: string, opts?: RequestInit) => {

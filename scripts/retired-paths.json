@@ -1,5 +1,10 @@
 [
 	{
+		"path": "surfaces/cli/templates/scripts/generate-harness-configs.py",
+		"reason": "Harness identity files are projected by platform/daemon/src/harness/identity/projection.ts for connected harnesses only; do not restore a script that writes every harness unconditionally.",
+		"retiredIn": "2026-12-20"
+	},
+	{
 		"path": "platform/daemon/src/recall/scope/content-read-owner.ts",
 		"reason": "Scoped content reads are the native content.read, content.redactPointers and content.publicResponse operations in signet-core isolation_content; the daemon client is recall/scope/content-read.ts.",
 		"retiredIn": "2026-12-19"

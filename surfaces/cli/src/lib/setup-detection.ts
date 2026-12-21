@@ -4,7 +4,14 @@ import { join } from "node:path";
 import { MuseCodeConnector } from "@signet/connector-muse-code";
 import { hasOhMyPiSetup } from "@signet/connector-oh-my-pi";
 import { hasPiSetup } from "@signet/connector-pi";
-import { IDENTITY_FILES, resolveHermesRepoPath, resolveKimiHomePath, resolveWorkspaceLayout } from "@signet/core";
+import { resolveHome as resolveClaudeHome } from "@signet/connector-claude-code";
+import { resolveHome as resolveCodexHome } from "@signet/connector-codex";
+import { resolveHome as resolveForgeHome } from "@signet/connector-forge";
+import { resolveHome as resolveGeminiHome } from "@signet/connector-gemini";
+import { resolveHome as resolveKimiHome } from "@signet/connector-kimi";
+import { resolveHome as resolveOpenCodeHome } from "@signet/connector-opencode";
+import { resolveRepo as resolveHermesRepo } from "@signet/connector-hermes-agent";
+import { IDENTITY_FILES, resolveWorkspaceLayout } from "@signet/core";
 
 export interface SetupDetection {
 	basePath: string;
@@ -73,28 +80,24 @@ export function detectExistingSetup(basePath: string): SetupDetection {
 		hasMemoryDir: existsSync(memoryDir),
 		memoryLogCount,
 		hasClawdhub: existsSync(join(basePath, ".clawdhub", "lock.json")),
-		hasClaudeSkills: existsSync(join(home, ".claude", "skills")),
+		hasClaudeSkills: existsSync(join(resolveClaudeHome(), "skills")),
 		harnesses: {
-			claudeCode: existsSync(join(home, ".claude", "settings.json")),
+			claudeCode: existsSync(join(resolveClaudeHome(), "settings.json")),
 			openclaw:
 				existsSync(join(home, ".openclaw", "openclaw.json")) || existsSync(join(home, ".clawdbot", "clawdbot.json")),
-			opencode: existsSync(join(home, ".config", "opencode", "config.json")),
+			opencode: existsSync(join(resolveOpenCodeHome(), "config.json")),
 			forge:
-				existsSync(join(home, ".forge", ".mcp.json")) ||
-				existsSync(join(home, "forge", ".mcp.json")) ||
-				existsSync(join(home, ".forge", ".forge.toml")) ||
-				existsSync(join(home, "forge", ".forge.toml")),
+				existsSync(join(resolveForgeHome(), ".mcp.json")) || existsSync(join(resolveForgeHome(), ".forge.toml")),
 			codex:
-				existsSync(join(home, ".codex", "config.toml")) || existsSync(join(home, ".config", "signet", "bin", "codex")),
+				existsSync(join(resolveCodexHome(), "config.toml")) ||
+				existsSync(join(home, ".config", "signet", "bin", "codex")),
 			kimi:
-				existsSync(join(resolveKimiHomePath(), "config.toml")) ||
-				existsSync(join(home, ".kimi-code", "config.toml")) ||
-				isBinaryOnPath("kimi"),
+				existsSync(join(resolveKimiHome(), "config.toml")) || isBinaryOnPath("kimi"),
 			museCode: new MuseCodeConnector().isDetected() || isBinaryOnPath("muse"),
 			ohMyPi: hasOhMyPiSetup(),
 			pi: hasPiSetup(),
-			hermesAgent: resolveHermesRepoPath() !== null,
-			gemini: existsSync(join(home, ".gemini", "settings.json")),
+			hermesAgent: resolveHermesRepo() !== null,
+			gemini: existsSync(join(resolveGeminiHome(), "settings.json")),
 		},
 	};
 }
