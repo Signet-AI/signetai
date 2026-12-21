@@ -422,6 +422,15 @@ test("records base purge preserved stay byte-identical", async () => {
 	expect(readFileSync(path, "utf8")).toBe(lines.join(""));
 });
 
+test("a BOM-prefixed record is purged by its session and kept otherwise", async () => {
+	const kept = `\ufeff${canonical(AGENT, "other", 1, "bom kept")}\n`;
+	const purged = `\ufeff${canonical(AGENT, KEY, 1, "bom private quokka")}\n`;
+	const large = `\ufeff${canonical(AGENT, KEY, 2, "q".repeat(5 * 1024 * 1024))}\n`;
+	writeFileSync(path, kept + purged + large);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(kept);
+});
+
 test("a line too large to verify is left untouched and reported", async () => {
 	const huge = `{"schema":"signet.transcript.v1","content":"${"z".repeat(12 * 1024 * 1024)}`;
 	const kept = `${canonical(AGENT, "other", 1, "neighbour")}\n`;
