@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199, 200] as const;
+const addedVersions = [197, 198, 199, 200, 201] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -32,6 +32,11 @@ const artifacts = addedVersions.flatMap((version) => {
 inspector.close();
 const owned = new Set([...artifacts, "idx_recovery_embeddings_duplicate"]);
 const addedVersionValues = new Set<string>(addedVersions.map(String));
+const artifactFreshness = {
+	current:
+		"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))",
+	reference: "OLD.content IS NOT NEW.content OR OLD.is_deleted IS NOT NEW.is_deleted",
+} as const;
 export function referenceCatalog(actual: Catalog): Catalog {
 	const data =
 		actual.data === undefined
@@ -62,11 +67,16 @@ export function referenceCatalog(actual: Catalog): Catalog {
 		...actual,
 		schema: actual.schema
 			.filter((object) => !owned.has(object.name) && !owned.has(object.tbl_name))
-			.map((object) =>
-				object.name === "transcript_capture_jobs" && object.type === "table"
-					? { ...object, sql: object.sql?.replace(", lifecycle_token TEXT NOT NULL DEFAULT ''", "") ?? null }
-					: object,
-			),
+			.map((object) => {
+				if (object.name === "transcript_capture_jobs" && object.type === "table")
+					return { ...object, sql: object.sql?.replace(", lifecycle_token TEXT NOT NULL DEFAULT ''", "") ?? null };
+				if (object.name === "memory_artifacts_head_freshness_au")
+					return {
+						...object,
+						sql: object.sql?.replace(artifactFreshness.current, artifactFreshness.reference) ?? null,
+					};
+				return object;
+			}),
 		...(data === undefined ? {} : { data }),
 	};
 }
