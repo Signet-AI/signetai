@@ -106,6 +106,7 @@ interface SqliteStatement {
 }
 
 interface SqliteDatabase {
+	readonly inTransaction: boolean;
 	prepare(sql: string): SqliteStatement;
 	exec(sql: string): void;
 	loadExtension?(path: string): void;

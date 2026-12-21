@@ -103,6 +103,18 @@ IMMEDIATE` that read cannot race another writer; an autocommit write keeps a
 window between the read and the compile. SQLite 3.54.1 does not reproduce the
 failure.
 
+Each synchronized write first reads the connection's data and schema versions to
+decide whether the vector admission writers need rebinding. Outside a caller's
+transaction the wrapper therefore opens `BEGIN IMMEDIATE`, not a savepoint. A
+savepoint starts a deferred transaction, the version read makes it a read
+transaction, and SQLite returns `SQLITE_BUSY` at once, without the busy timeout,
+when a read transaction tries to write while another connection holds the write
+lock. The DB owner and the daemon's joined writer are two such connections, so
+under load the denial bookkeeping of a refused request failed with `database is
+locked` and the request answered 500. Inside a caller's transaction the wrapper
+still uses a savepoint, and a deferred caller transaction that reads before it
+writes has the same exposure.
+
 The journal triggers make compiling a keyword write cost more than running
 it (about 0.5 ms for a memory insert under Bun 1.4), so the wrapper keeps each
 write statement it compiles and hands the same compiled statement to later

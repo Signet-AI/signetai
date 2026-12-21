@@ -1025,6 +1025,37 @@ test("a writer compiles keyword triggers after another connection adds a column"
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+test("a wrapped write waits for another process's write lock instead of failing busy", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "fts-write-lock-"));
+	const path = join(dir, "index.db");
+	const { raw, db } = fixture(path);
+	raw.exec("CREATE TABLE unrelated_rows(id TEXT PRIMARY KEY)");
+	const holder = Bun.spawn(
+		[
+			process.execPath,
+			"-e",
+			'import {Database} from "bun:sqlite"; const db=new Database(process.argv[1]); db.exec("BEGIN IMMEDIATE"); db.exec("INSERT INTO unrelated_rows VALUES(\'theirs\')"); console.log("locked"); Bun.sleepSync(500); db.exec("COMMIT"); db.close();',
+			path,
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	try {
+		const reader = holder.stdout.getReader();
+		let output = "";
+		while (!output.includes("locked")) {
+			const chunk = await reader.read();
+			if (chunk.done) throw new Error(`lock holder exited: ${await new Response(holder.stderr).text()}`);
+			output += new TextDecoder().decode(chunk.value);
+		}
+		db.prepare("INSERT INTO unrelated_rows(id) VALUES ('mine')").run();
+		expect(await holder.exited).toBe(0);
+		expect(raw.query("SELECT id FROM unrelated_rows ORDER BY id").all()).toEqual([{ id: "mine" }, { id: "theirs" }]);
+	} finally {
+		holder.kill();
+		raw.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 class ReturnedRow {}
 const writeEntryPoints: Record<string, (db: Database, sql: string, id: string) => unknown> = {
 	"database run": (db, sql, id) => db.run(sql, [id]),
