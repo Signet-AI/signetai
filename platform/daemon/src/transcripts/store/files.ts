@@ -119,8 +119,20 @@ function feed(scan: Scan, bytes: Uint8Array, start: number, end: number): void {
 			continue;
 		}
 		if (byte === 0x20 || byte === 0x09 || byte === 0x0d) continue;
-		if (scan.root === 0) {
-			scan.root = byte === 0x7b ? 1 : 2;
+		if (scan.root === 0 && byte === 0xef) {
+			scan.root = -1;
+			continue;
+		}
+		if (scan.root === -1 && byte === 0xbb) {
+			scan.root = -2;
+			continue;
+		}
+		if (scan.root === -2 && byte === 0xbf) {
+			scan.root = 0;
+			continue;
+		}
+		if (scan.root <= 0) {
+			scan.root = scan.root === 0 && byte === 0x7b ? 1 : 2;
 			if (scan.root === 1) {
 				scan.depth = 1;
 				scan.expectKey = true;
@@ -190,10 +202,11 @@ interface Shape {
 	depth: number;
 	inString: boolean;
 	escaped: boolean;
+	bom: number;
 }
 
 function freshShape(): Shape {
-	return { state: EMPTY, depth: 0, inString: false, escaped: false };
+	return { state: EMPTY, depth: 0, inString: false, escaped: false, bom: 0 };
 }
 
 function shapeFeed(shape: Shape, bytes: Uint8Array, start: number, end: number): void {
@@ -207,7 +220,10 @@ function shapeFeed(shape: Shape, bytes: Uint8Array, start: number, end: number):
 		}
 		if (byte === 0x20 || byte === 0x09 || byte === 0x0d) continue;
 		if (shape.state === EMPTY) {
-			if (byte === 0x7b) {
+			if (shape.bom === 0 && byte === 0xef) shape.bom = 1;
+			else if (shape.bom === 1 && byte === 0xbb) shape.bom = 2;
+			else if (shape.bom === 2 && byte === 0xbf) shape.bom = 0;
+			else if (shape.bom === 0 && byte === 0x7b) {
 				shape.state = OPEN;
 				shape.depth = 1;
 			} else shape.state = BAD;
