@@ -426,7 +426,7 @@
     },
     {
       "path": "db/integrity/integrity.ts",
-      "line": 473,
+      "line": 483,
       "api": "existsSync",
       "source": "if (existsSync(bundled)) return bundled;",
       "category": "hot-path"
@@ -517,14 +517,14 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 238,
+      "line": 241,
       "api": "withWriteTxAsync",
       "source": "return accessor.withWriteTxAsync(fn, { siteToken: operationId, operation: operationId, signal });",
       "category": "hot-path"
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 444,
+      "line": 447,
       "api": "withReadDbAsync",
       "source": "const { memCount, ftsCount, ftsMissing, tokenizerDrift } = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -532,7 +532,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 689,
+      "line": 692,
       "api": "withReadDbAsync",
       "source": "return await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -540,7 +540,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 728,
+      "line": 731,
       "api": "withReadDbAsync",
       "source": "const migration = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -548,7 +548,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 732,
+      "line": 735,
       "api": "withReadDbAsync",
       "source": "const orphaned = await accessor.withReadDbAsync(async (db) => countOrphanedEmbeddings(db, agentId), {",
       "category": "hot-path",
@@ -556,7 +556,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 839,
+      "line": 842,
       "api": "withReadDbAsync",
       "source": "const unembedded = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -564,7 +564,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 1166,
+      "line": 1169,
       "api": "withReadDbAsync",
       "source": "const resolvedEmbeddingCfg = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -572,7 +572,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 1506,
+      "line": 1509,
       "api": "withReadDbAsync",
       "source": "const { rows, totalMatching, sources, liveVecDimensions } = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -580,7 +580,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 1858,
+      "line": 1861,
       "api": "withReadDbAsync",
       "source": "return await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -588,7 +588,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 2059,
+      "line": 2062,
       "api": "withReadDbAsync",
       "source": "const hashClusters = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -596,7 +596,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 2215,
+      "line": 2218,
       "api": "withReadDbAsync",
       "source": "const candidates = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -604,7 +604,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 2236,
+      "line": 2239,
       "api": "withReadDbAsync",
       "source": "const neighbors = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -612,7 +612,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 2304,
+      "line": 2307,
       "api": "withReadDbAsync",
       "source": "const total = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -620,7 +620,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 2367,
+      "line": 2370,
       "api": "withReadDbAsync",
       "source": "const candidates = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -628,7 +628,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 2647,
+      "line": 2650,
       "api": "withReadDbAsync",
       "source": "page = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -636,7 +636,7 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 3017,
+      "line": 3020,
       "api": "withReadDbAsync",
       "source": "return await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -1755,14 +1755,14 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1628,
+      "line": 1632,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1635,
+      "line": 1639,
       "api": "withReadDb",
       "source": "getDbAccessor().withReadDb(",
       "category": "hot-path",
@@ -1928,7 +1928,7 @@
     },
     {
       "path": "http/routes/repair-routes.ts",
-      "line": 383,
+      "line": 410,
       "api": "withReadDb",
       "source": "accessor.withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -1936,7 +1936,7 @@
     },
     {
       "path": "http/routes/repair-routes.ts",
-      "line": 428,
+      "line": 455,
       "api": "withWriteTx",
       "source": "const result = getDbAccessor().withWriteTx(",
       "category": "hot-path",
@@ -1944,55 +1944,7 @@
     },
     {
       "path": "http/routes/repair-routes.ts",
-      "line": 444,
-      "api": "withReadDb",
-      "source": "const batch: readonly MemoryRow[] = db.withReadDb(",
-      "category": "hot-path",
-      "siteToken": "db:repair.relink-entities.select"
-    },
-    {
-      "path": "http/routes/repair-routes.ts",
-      "line": 459,
-      "api": "withReadDb",
-      "source": "const unlinked: number = db.withReadDb((read: ReadDb) => {",
-      "category": "hot-path",
-      "siteToken": "db:repair.relink-entities.preview"
-    },
-    {
-      "path": "http/routes/repair-routes.ts",
-      "line": 483,
-      "api": "withWriteTx",
-      "source": "db.withWriteTx(",
-      "category": "hot-path",
-      "siteToken": "db:repair.relink-entities.write"
-    },
-    {
-      "path": "http/routes/repair-routes.ts",
-      "line": 490,
-      "api": "withReadDb",
-      "source": "const remaining: number = db.withReadDb(",
-      "category": "hot-path",
-      "siteToken": "db:repair.relink-entities.remaining"
-    },
-    {
-      "path": "http/routes/repair-routes.ts",
-      "line": 517,
-      "api": "withWriteTx",
-      "source": "const batch: ReturnType<typeof enqueueHintBatch> = db.withWriteTx(",
-      "category": "hot-path",
-      "siteToken": "db:repair.backfill-hints.enqueue"
-    },
-    {
-      "path": "http/routes/repair-routes.ts",
-      "line": 522,
-      "api": "withReadDb",
-      "source": "const remaining: number = db.withReadDb(",
-      "category": "hot-path",
-      "siteToken": "db:repair.backfill-hints.remaining"
-    },
-    {
-      "path": "http/routes/repair-routes.ts",
-      "line": 560,
+      "line": 551,
       "api": "withReadDb",
       "source": "const dead: ReturnType<typeof findDeadMemories> = accessor().withReadDb(",
       "category": "hot-path",
