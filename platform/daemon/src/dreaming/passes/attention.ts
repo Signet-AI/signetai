@@ -346,12 +346,26 @@ function attentionSourceInDb(db: WriteDb, agentId: string, subjectRef: string) {
 	return row ? { evidenceKind, sourceId, compartmentId: row.compartment_id } : null;
 }
 
-export function dreamingAttentionWriteInDb(db: ReadDb, agentId: string, writeId: string): string | null {
-	const row = prepareTypedStatement<{ id: string }>(
+export function dreamingAttentionReceiptInDb(
+	db: ReadDb,
+	agentId: string,
+	target:
+		| { readonly id: string }
+		| { readonly kind: DreamingAttentionKind; readonly subjectRef: string; readonly compartmentId: number | null },
+): { readonly id: string; readonly writeId: string | null } | null {
+	const byId = "id" in target;
+	const row = prepareTypedStatement<{ id: string; writeId: string | null }>(
 		db,
-		"SELECT id FROM dreaming_attention WHERE agent_id = ? AND write_id = ?",
-	).get(agentId, writeId);
-	return row?.id ?? null;
+		`SELECT id, write_id AS writeId FROM dreaming_attention
+		 WHERE agent_id = ? AND (id = ? OR (kind = ? AND subject_ref = ? AND compartment_id IS ?)) LIMIT 1`,
+	).get(
+		agentId,
+		byId ? target.id : null,
+		byId ? null : target.kind,
+		byId ? null : normalizedSubjectRef(target.subjectRef),
+		byId ? null : target.compartmentId,
+	);
+	return row ? { id: row.id, writeId: row.writeId } : null;
 }
 
 export function enqueueDreamingAttentionInTx(
@@ -385,7 +399,7 @@ export function enqueueDreamingAttentionInTx(
 		   details_json = excluded.details_json,
 		   dreaming_pass_id = COALESCE(excluded.dreaming_pass_id, dreaming_attention.dreaming_pass_id),
 		   priority = MAX(dreaming_attention.priority, excluded.priority),
-		   write_id = excluded.write_id,
+		   write_id = COALESCE(excluded.write_id, dreaming_attention.write_id),
 		   generation = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN dreaming_attention.generation + 1 ELSE dreaming_attention.generation END,
 		   resolved_at = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN NULL ELSE dreaming_attention.resolved_at END,
 		   resolved_by_pass_id = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN NULL ELSE dreaming_attention.resolved_by_pass_id END
