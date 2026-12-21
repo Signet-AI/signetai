@@ -170,9 +170,38 @@ function makeDeps(overrides?: Partial<Parameters<typeof doRestart>[1]>): Paramet
 		sleep: async () => {},
 		startDaemon: async () => true,
 		stopDaemon: async () => true,
+		resolveDaemonLaunchSpec: () => ({ runtime: "compiled", daemonPath: "/usr/bin/signet-daemon", port: 3850 }),
 		...overrides,
 	};
 }
+
+describe("daemon launch spec is validated before stopping (#2517)", () => {
+	for (const action of [doStart, doRestart]) {
+		it(`${action.name} leaves the running daemon alone when the new launch cannot resolve`, async () => {
+			const calls: string[] = [];
+			const exit = spyOn(process, "exit").mockImplementation((code) => {
+				throw new Error(`exit ${String(code)}`);
+			});
+			const deps = makeDeps({
+				isDaemonRunning: async () => true,
+				hasDaemonProcess: async () => true,
+				stopDaemon: async () => {
+					calls.push("stop");
+					return true;
+				},
+				resolveDaemonLaunchSpec: () => {
+					throw new Error("Bun JavaScript daemon bundle not found.");
+				},
+			});
+			try {
+				await expect(action({ runtime: "bun-js" }, deps)).rejects.toThrow("exit 1");
+				expect(calls).toEqual([]);
+			} finally {
+				exit.mockRestore();
+			}
+		});
+	}
+});
 
 describe("daemon bundle flag", () => {
 	for (const action of [doStart, doRestart]) {

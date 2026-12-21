@@ -7,17 +7,3 @@ export type {
 	DbOwnerSubmitOptions,
 } from "./db/owner/client";
 export { recallThroughDbOwner } from "./db/owner/recall";
-
-export {
-	installService,
-	uninstallService,
-	startDaemon,
-	stopDaemon,
-	restartDaemon,
-	isDaemonRunning,
-	isServiceInstalled,
-	getDaemonStatus,
-	getDaemonLogs,
-	type ServiceHealthStatus,
-	type ServiceStatus,
-} from "./runtime/service/service";

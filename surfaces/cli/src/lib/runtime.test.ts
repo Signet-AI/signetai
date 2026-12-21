@@ -423,7 +423,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 		);
 	});
 
-	it("forwards only allowlisted telemetry variables through service-manager boundaries", () => {
+	it("forwards Signet variables but not unrelated secrets through service-manager boundaries", () => {
 		const input = {
 			daemonPath: "/opt/signet/dist/daemon.js",
 			agentsDir: "/home/user/.agents",
@@ -436,7 +436,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 				SIGNET_TELEMETRY_OPTOUT: "1",
 				SIGNET_TELEMETRY_DEPLOYMENT_ROLE: "ci",
 				SIGNET_TELEMETRY_INSTALL_CHANNEL: "package-manager",
-				SIGNET_TELEMETRY_SECRET: "must-not-cross-boundary",
+				AWS_SECRET_ACCESS_KEY: "must-not-cross-boundary",
 			},
 		};
 
@@ -455,8 +455,8 @@ describe("buildSystemdDaemonStartArgs", () => {
 		expect(plist).toContain("<key>SIGNET_TELEMETRY_OPTOUT</key>");
 		expect(plist).toContain("<key>SIGNET_TELEMETRY_DEPLOYMENT_ROLE</key>");
 		expect(plist).toContain("<key>SIGNET_TELEMETRY_INSTALL_CHANNEL</key>");
-		expect(args.join(" ")).not.toContain("SIGNET_TELEMETRY_SECRET");
-		expect(plist).not.toContain("SIGNET_TELEMETRY_SECRET");
+		expect(args.join(" ")).not.toContain("AWS_SECRET_ACCESS_KEY");
+		expect(plist).not.toContain("AWS_SECRET_ACCESS_KEY");
 	});
 
 	it("clears empty inspector settings at the service boundary", () => {

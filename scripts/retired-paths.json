@@ -1,5 +1,10 @@
 [
 	{
+		"path": "platform/daemon/src/runtime/service/service.ts",
+		"reason": "Daemon service installation and launch belong to the CLI launch spec in surfaces/cli/src/lib/daemon-launch-spec.ts; do not restore a second launcher.",
+		"retiredIn": "2026-12-20"
+	},
+	{
 		"path": "platform/daemon/src/sources/lifecycle/index-progress.ts",
 		"reason": "Every configured-source run is admitted and settled by sources/lifecycle/source-runs.ts; do not restore a separate job registry.",
 		"retiredIn": "2026-12-23"
