@@ -14,7 +14,6 @@ export {
 	identityWritable,
 	isSignetGeneratedFile,
 	projectIdentity,
-	readIdentitySources,
 	removeGeneratedIdentity,
 	renderIdentity,
 	type IdentityName,
