@@ -63,7 +63,7 @@ Create an internal integration in Notion, store its token as a Signet secret, an
 On each sync:
 
 - An unchanged page is skipped. Signet treats Notion edit times as minute-precise, so it refetches a page edited in the same minute as the last fetch, and refetches when the rendered title or properties changed without an edit (formulas, rollups, person names).
-- Pages that stop appearing are removed after a complete listing. Signet looks up a missing page before removing it, up to 200 lookups per sync, so a page edited mid-listing isn't dropped; it is removed when Notion reports it gone (`404` or trashed). When `--max-pages` cuts the listing short, pages well outside that window are removed without a lookup, and pages near its edge are removed if the lookup shows they still fall outside it. Unconfirmed removals are kept and reported. Removed pages are soft-deleted and their content kept until the source itself is removed.
+- Pages that stop appearing are removed after a complete listing. Signet looks up a missing page before removing it, up to 200 lookups per sync, so a page edited mid-listing isn't dropped; it is removed when Notion reports it gone (`404` or trashed). When `--max-pages` cuts the listing short, pages well outside that window are removed without a lookup, and pages near its edge are removed if the lookup shows they still fall outside it. Unconfirmed removals are kept and reported. A removed page keeps a tombstone row for provenance; its text and search entry are deleted.
 - A failed page fetch keeps the last indexed version. An incomplete listing skips removal.
 - Blocks Notion can't render as Markdown are fetched one at a time, 25 per page at first and up to 400 on later syncs. Blocks the integration can't serve (buttons, embeds, templates) become `[Unsupported Notion block: <type>]`. Blocks not yet retrieved become `[Missing Notion block: <type>]` and mark the page incomplete until a later sync fills them.
 - A sync stops early when Notion rejects the token, after five transient failures in a row, or after three hours. The next sync resumes with the pages not yet synced. Rate limits are retried with Notion's `Retry-After`.
@@ -103,7 +103,7 @@ Files you import from the dashboard become `import` sources, one per file. Signe
 - JSON is kept as structured JSON, plus a searchable text projection.
 - CSV is kept as one table, plus searchable artifacts of 100 rows each with their row ranges.
 
-Accepted formats, size limits, and the duplicate options are in [Connect sources and import documents](/getting-started/connect-sources/#import-local-documents). The import result names the source-document entity the file became; claims come later, when Dreaming reads it. Imported sources can't be re-indexed from the dashboard ([#2321](https://github.com/Signet-AI/signetai/issues/2321)).
+Accepted formats, size limits, and the duplicate options are in [Connect sources and import documents](/getting-started/connect-sources/#import-local-documents). The import result names the source-document entity the file became; claims come later, when Dreaming reads it. Imported sources can't be re-indexed; the dashboard hides the action for them. Removing an imported source also deletes its retained original from managed import storage and its admission record, so the same file can be imported again.
 
 Document and transcript source IDs are opaque generations, not content hashes. The daemon deduplicates through a non-unique content registry scoped to the destination agent and classification set, considering only entries the importer can read. Repeating an import into the same classification set is idempotent through that registry. Reclassification moves its registry entry in the same transaction without changing the source ID. Existing local imports retain their IDs, and source deletion removes the registry entry with its evidence. Equal bytes imported into another classification set create a separate source, without revealing hidden sources. Changing labels while importing your own readable source returns 409 `import_classification_conflict`; use the classification controls to change its labels.
 
@@ -148,13 +148,13 @@ Connected sources update in place. When files change, Signet re-reads them and r
 - One scan runs per source at a time; extra requests during a scan collapse into one rescan afterwards.
 - Unchanged files are not reprocessed.
 - When a file changes, claims that cite it stay. A claim whose quoted text is no longer in the file is flagged for Dreaming to keep, replace, or archive. A deleted file flags its claims the same way.
-- Deleted files are soft-deleted and their chunks removed. A rename is a delete plus an add.
+- A deleted file keeps a tombstone row for provenance; its text, search entry, and chunks are removed. A rename is a delete plus an add.
 
 ## Health
 
-`GET /api/sources/:sourceId/health`, and the source row on the dashboard, report artifact and chunk counts, the latest artifact and checkpoint times, failures, partial and stale checkpoints, leftover rows from earlier purges, and orphan chunks. The status is `healthy`, `degraded`, `empty`, `unhealthy` (permission denied), or `unknown` when the check itself failed; with `unknown`, the counts are placeholders.
+`GET /api/sources/:sourceId/health`, and the source row on the dashboard, report artifact and chunk counts, the latest artifact and checkpoint times, failures, partial and stale checkpoints, leftover rows from earlier purges, and orphan chunks. Import sources also report how many imported conversations they own. The status is `healthy`, `degraded`, `empty`, `unhealthy` (permission denied), or `unknown` when a count or check could not be read; with `unknown`, the counts are placeholders and `error` says what failed.
 
-A source is `degraded` when it has partial or stale checkpoints, purge leftovers, or orphan chunks, or (except for Discord) recorded fetch failures. Discord failure artifacts are listed in `failures` but do not change the status today ([#2331](https://github.com/Signet-AI/signetai/issues/2331)).
+A source is `degraded` when it has recorded fetch failures, partial or stale checkpoints, purge leftovers, or orphan chunks. It is `empty` only when every count was read and found nothing; a count that fails or times out makes the status `unknown`, never `empty`.
 
 On macOS, a folder blocked by privacy settings is reported as a permission problem with the exact path and a Full Disk Access instruction, and Signet backs off that path until access is granted.
 
@@ -168,15 +168,15 @@ signet sources remove obsidian:...
 
 `disconnect` is an alias. Removal cancels any running index job, purges Signet's artifacts, graph rows, chunks, and embeddings for the source, then deletes its settings. Source files are never touched.
 
-The daemon answers in one of three ways:
+The daemon answers with a `removal` field:
 
-- `200` with `purged`: removal finished.
-- `200` with `cleanupPending: true`, or `202` with `pending: true`: part of the cleanup is still running or will be retried. The source stays marked for deletion until it finishes.
+- `removed` (`200`): removal finished.
+- `cleanup_pending` (`200`, also `cleanupPending: true`) or `pending` (`202`, also `pending: true`): part of the cleanup is still running or will be retried. The source stays marked for deletion until it finishes.
 - `409`: the source is being indexed or removed already. Try again later.
 
-Neither client shows a pending removal yet. The dashboard drops the row as soon as the daemon accepts the request ([#2339](https://github.com/Signet-AI/signetai/issues/2339)). The CLI reports success for a pending removal, and when the daemon answers with any error, including `409`, it deletes the source settings locally and warns that nothing was purged ([#2330](https://github.com/Signet-AI/signetai/issues/2330)).
+The CLI and the dashboard both say when a removal is still in progress. When the daemon answers with an error, the CLI reports it and leaves the source settings alone.
 
-Start the daemon before you remove a source. If the daemon isn't running, the CLI removes the settings only and leaves the indexed rows in the database. Running `remove` again later can't purge them, because the daemon no longer knows the source. For a connector source, add it again with the same settings (its ID comes from them), then remove it with the daemon running.
+Start the daemon before you remove a source. Only when the daemon can't be reached at all does the CLI remove the settings itself, and it leaves the indexed rows in the database. Running `remove` again later can't purge them, because the daemon no longer knows the source. For a connector source, add it again with the same settings (its ID comes from them), then remove it with the daemon running.
 
 ## Permissions
 
