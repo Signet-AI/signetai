@@ -397,6 +397,12 @@ export function startDreamingWorker(
 	let nextClassifiedFocus: DreamingPassFocus | null = null;
 	let scanCursor = 0;
 	const stopController = new AbortController();
+	let schedulerGeneration = 0;
+	const publish = (generation: number, next: DreamingSchedulerStatus): boolean => {
+		if (stopped || generation !== schedulerGeneration) return false;
+		scheduler = next;
+		return true;
+	};
 	let scanFailures: ReadonlyArray<{ readonly agentId: string; readonly failedAt: string }> = [];
 	const evidenceRetry: DreamingEvidenceRetryPolicy = options.evidenceRetry ?? {
 		cooldownMs: 60_000,
@@ -928,20 +934,24 @@ export function startDreamingWorker(
 		return first;
 	}
 
-	async function inferenceReady(agentId = defaultAgentId): Promise<boolean> {
+	async function inferenceReady(agentId = defaultAgentId, generation = schedulerGeneration): Promise<boolean> {
 		if (agentId !== defaultAgentId) return !options.inferenceAvailable || (await options.inferenceAvailable(agentId));
 		if (!options.inferenceAvailable || (await options.inferenceAvailable(agentId))) {
-			if (scheduler.reason === "inference_unavailable") {
+			if (
+				scheduler.reason === "inference_unavailable" &&
+				publish(generation, { status: "idle", reason: null, checkedAt: new Date().toISOString() })
+			)
 				logger.info("dreaming-worker", "Inference provider available; Dreaming resumes");
-				scheduler = { status: "idle", reason: null, checkedAt: new Date().toISOString() };
-			}
 			return true;
 		}
 		const entering = scheduler.reason !== "inference_unavailable";
+		if (
+			!publish(generation, { status: "blocked", reason: "inference_unavailable", checkedAt: new Date().toISOString() })
+		)
+			return false;
 		if (entering) {
 			logger.info("dreaming-worker", "No inference provider is available; Dreaming waits for one");
 		}
-		scheduler = { status: "blocked", reason: "inference_unavailable", checkedAt: new Date().toISOString() };
 		if (entering && timer) {
 			clearTimeout(timer);
 			schedule();
@@ -980,6 +990,7 @@ export function startDreamingWorker(
 			!(options.enabled ? options.enabled() : cfg.enabled)
 		)
 			return;
+		const generation = ++schedulerGeneration;
 		const deadlineMs = Math.max(1, options.checkDeadlineMs ?? SCHEDULE_CHECK_DEADLINE_MS);
 		const deadlineAt = Date.now() + deadlineMs;
 		const signal = AbortSignal.any([stopController.signal, AbortSignal.timeout(deadlineMs)]);
@@ -987,13 +998,16 @@ export function startDreamingWorker(
 		const budget = (): DreamingOwnerBudget => ({ deadlineMs: Math.max(1, deadlineAt - Date.now()), signal });
 		let deferred: boolean;
 		try {
-			deferred = await runCheck(lane, budget, expired);
+			deferred = await runCheck(lane, generation, budget, expired);
 		} catch (error) {
 			if (!expired()) throw error;
 			deferred = true;
 		}
-		if (!deferred || stopped) return;
-		scheduler = { status: "deferred", reason: "check_deadline", checkedAt: new Date().toISOString() };
+		if (
+			!deferred ||
+			!publish(generation, { status: "deferred", reason: "check_deadline", checkedAt: new Date().toISOString() })
+		)
+			return;
 		logger.warn("dreaming-worker", "Dreaming check reached its deadline; no pass started", {
 			lane: lane === null ? "public" : "classified",
 			deadlineMs,
@@ -1002,21 +1016,22 @@ export function startDreamingWorker(
 
 	async function runCheck(
 		lane: number | null,
+		generation: number,
 		budget: () => DreamingOwnerBudget,
 		expired: () => boolean,
 	): Promise<boolean> {
-		if (!(await untilAborted(inferenceReady(), budget().signal))) return false;
+		if (!(await untilAborted(inferenceReady(defaultAgentId, generation), budget().signal))) return false;
 		if (expired()) return true;
 		const checkedAt = new Date().toISOString();
 		if (isSystemPressureHigh()) {
-			scheduler = { status: "deferred", reason: "system_pressure", checkedAt };
+			publish(generation, { status: "deferred", reason: "system_pressure", checkedAt });
 			return false;
 		}
 		const pressure = budget();
 		if (
 			await untilAborted(shouldDeferDreamingSweepAsync(accessor, options.ownerMaintenance, pressure), pressure.signal)
 		) {
-			scheduler = { status: "deferred", reason: "queue_pressure", checkedAt };
+			publish(generation, { status: "deferred", reason: "queue_pressure", checkedAt });
 			logger.info("dreaming-worker", "Deferring dreaming sweep while queues are under pressure");
 			return false;
 		}
@@ -1030,7 +1045,7 @@ export function startDreamingWorker(
 		);
 		if (expired()) return true;
 		if (partitions.length === 0) return false;
-		scheduler = { status: "idle", reason: null, checkedAt };
+		publish(generation, { status: "idle", reason: null, checkedAt });
 		const autoRequeued = await autoRequeueRepairedDreamingEvidence(accessor, evidenceRetry, Date.now(), budget());
 		if (autoRequeued > 0) {
 			logger.info("dreaming-worker", "Automatically requeued repaired Dreaming evidence", {

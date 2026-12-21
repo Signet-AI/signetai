@@ -1585,6 +1585,23 @@ describe("dreaming worker agent scope", () => {
 		expect(db.query("SELECT COUNT(*) AS n FROM dreaming_passes").get()).toEqual({ n: 0 });
 	});
 
+	it("drops a stale inference readiness result after the check moved on or stopped", async () => {
+		const worker = startDreamingWorker(accessor, defaultCfg({ backfillOnFirstRun: false }), agentsDir, "default", {
+			checkIntervalMs: 20,
+			checkDeadlineMs: 50,
+			inferenceAvailable: () => new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 300)),
+		});
+		try {
+			await waitFor(() => worker.scheduler.reason === "check_deadline", 2_000);
+			worker.stop();
+			await new Promise((resolve) => setTimeout(resolve, 500));
+			expect(worker.scheduler).toMatchObject({ status: "deferred", reason: "check_deadline" });
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+	});
+
 	it("keeps the public lane's deadline status when the classified lane has no work", async () => {
 		const worker = startDreamingWorker(
 			slowAccessor(accessor, 25),
