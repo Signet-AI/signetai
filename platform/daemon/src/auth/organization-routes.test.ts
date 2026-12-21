@@ -1,8 +1,10 @@
 import { initTestDbAccessor, restartTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { repairCanonicalTranscript } from "../transcripts/store/canonical-repair";
+import { canonicalTranscriptPath, writeCanonicalTranscriptSnapshot } from "../transcripts/store/jsonl";
 import { Hono } from "hono";
 import { ownerRequestProfiling } from "../db/observability/request-profile";
 import { closeDbAccessor } from "../db/owner/accessor";
@@ -1478,6 +1480,57 @@ describe("organization HTTP flows", () => {
 		const events = (await (await call("/api/org/audit?action=agent.created")).json()).events;
 		expect(events.some((row: { target_id: string }) => row.target_id === agent.agentId)).toBe(true);
 		expect((await (await call("/api/org/audit?action=agent.purged")).json()).events.length).toBe(1);
+	});
+
+	test("agent purge job removes the agent's and ownerless transcript repair evidence", async () => {
+		await claim();
+		const group = await (await call("/api/org/groups", "POST", { name: "evidence-team" })).json();
+		const agent = await (
+			await call("/api/agents", "POST", { name: "evidence-target", kind: "team", ownerGroupId: group.id })
+		).json();
+		expect(typeof agent.agentId).toBe("string");
+		for (const [agentId, sessionKey] of [
+			[agent.agentId, "purged-session"],
+			["kept-agent", "kept-session"],
+		])
+			await writeCanonicalTranscriptSnapshot({
+				basePath: dir,
+				agentId,
+				harness: "codex",
+				sessionKey,
+				sourceFormat: "markdown",
+				capturedAt: "2020-01-01T00:00:00.000Z",
+				transcript: `User: ${sessionKey} private quokka`,
+			});
+		const path = canonicalTranscriptPath(dir, "codex");
+		const [purged, kept] = readFileSync(path, "utf8").trimEnd().split("\n");
+		const ownerless =
+			'{"schema":"signet.transcript.v1","captured_at":"2020-01-01T00:00:00.000Z","content":"ownerless private quokka"';
+		writeFileSync(path, `${purged}${ownerless}${kept}\n`);
+		await repairCanonicalTranscript({ basePath: dir, harness: "codex" });
+		const preserved = (): string =>
+			readdirSync(dirname(path))
+				.filter((name) => /^transcript\.jsonl\.repair-[0-9a-f]{64}$/.test(name))
+				.flatMap((name) => readFileSync(join(dirname(path), name), "utf8").split("\n"))
+				.filter((line) => line.length > 0)
+				.map((line) => Buffer.from((JSON.parse(line) as { bytes: string }).bytes, "base64").toString("utf8"))
+				.join("");
+		expect(preserved()).toContain("purged-session private quokka");
+		expect(preserved()).toContain("ownerless private quokka");
+		expect((await call(`/api/agents/${agent.agentId}`, "PATCH", { archived: true })).status).toBe(200);
+		const result = await call(`/api/org/agents/${agent.agentId}/purge`, "POST", {});
+		expect(result.status).toBe(202);
+		const started = await result.json();
+		let job: { status: string } = { status: "running" };
+		for (let i = 0; i < 200; i++) {
+			job = await (await call(`/api/org/jobs/${started.jobId}`)).json();
+			if (job.status !== "running") break;
+			await Bun.sleep(20);
+		}
+		expect(job.status).toBe("complete");
+		expect(preserved()).not.toContain("purged-session private quokka");
+		expect(preserved()).not.toContain("ownerless private quokka");
+		expect(preserved()).toContain("kept-session private quokka");
 	});
 
 	test("host bootstrap requires the setup nonce and preserves the checked public URL", async () => {

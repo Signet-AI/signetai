@@ -13,6 +13,7 @@ import { resolveWorkspaceLayout } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { ensureCanonicalTranscriptHistory as backfillCanonicalTranscriptHistory } from "./session-transcripts";
 import { repairCanonicalTranscript } from "./canonical-repair";
+import { rewriteCanonicalTranscript } from "./jsonl-repair";
 import {
 	appendCanonicalTranscriptSnapshotIfMissing,
 	appendCanonicalTranscriptTurns,
@@ -3296,6 +3297,60 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 		const after = readFileSync(path);
 		expect(after.subarray(0, untouched.length).equals(untouched)).toBe(true);
 		expect(JSON.parse(after.subarray(untouched.length).toString("utf8")).content).toBe(`prompt\n${separated}`);
+	});
+
+	test("evidence publishes by exclusive copy when the filesystem has no hard links", async () => {
+		const root = makeRoot("evidence-no-link");
+		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
+		const damaged = rewrittenBy101(readFileSync(path, "utf8"));
+		writeFileSync(path, damaged);
+		const linking = spyOn(fs, "link").mockImplementation(async () => {
+			throw Object.assign(new Error("link not supported"), { code: "ENOTSUP" });
+		});
+		try {
+			const counts = await rewriteCanonicalTranscript(path);
+			expect(counts.rejoined).toBe(1);
+			expect(linking).toHaveBeenCalled();
+		} finally {
+			linking.mockRestore();
+		}
+		expect(records(root).map((record) => record.content)).toEqual([`prompt\n${separated}`]);
+		const files = evidenceFiles(path);
+		expect(files.map((file) => statSync(file).mode & 0o777)).toEqual([0o600]);
+		const rebuilt = Buffer.alloc(Buffer.byteLength(damaged));
+		for (const entry of evidence(path)) entry.bytes.copy(rebuilt, entry.offset);
+		expect(rebuilt.toString("utf8")).toBe(damaged);
+		expect(existsSync(`${path}.repair-evidence-tmp`)).toBe(false);
+	});
+
+	test("a failed exclusive evidence copy leaves no evidence and the transcript unchanged", async () => {
+		const root = makeRoot("evidence-no-link-failure");
+		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
+		const damaged = rewrittenBy101(readFileSync(path, "utf8"));
+		writeFileSync(path, damaged);
+		const failure = Object.assign(new Error("injected evidence write failure"), { code: "ENOSPC" });
+		const open = fs.open;
+		const linking = spyOn(fs, "link").mockImplementation(async () => {
+			throw Object.assign(new Error("link not supported"), { code: "ENOTSUP" });
+		});
+		const opening = spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof open>) => {
+			const handle = await open(...args);
+			if (/\.repair-[0-9a-f]{64}$/.test(String(args[0])))
+				spyOn(handle, "write").mockImplementation(async () => {
+					throw failure;
+				});
+			return handle;
+		});
+		try {
+			await expect(rewriteCanonicalTranscript(path)).rejects.toBe(failure);
+		} finally {
+			opening.mockRestore();
+			linking.mockRestore();
+		}
+		expect(evidenceFiles(path)).toEqual([]);
+		expect(readFileSync(path, "utf8")).toBe(damaged);
+		expect(existsSync(`${path}.repair-evidence-tmp`)).toBe(false);
+		expect(existsSync(`${path}.repair-tmp`)).toBe(false);
 	});
 
 	test("repair keeps the transcript file mode", async () => {
