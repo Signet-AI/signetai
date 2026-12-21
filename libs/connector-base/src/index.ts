@@ -1,38 +1,63 @@
 export { captureRemoteSessionEnd } from "./capture";
-import { linkSkills, removeSkillLinks, removeWorkspaceLinks } from "./workspace-links";
+export {
+	HarnessConnectError,
+	connectHarness,
+	connectedHarnesses,
+	connectorRegistryKey,
+	disconnectHarness,
+	forgetConnection,
+	readConnectedHarnesses,
+	recordConnection,
+} from "./lifecycle";
+export {
+	IDENTITY_FILES,
+	identityWritable,
+	isSignetGeneratedFile,
+	projectIdentity,
+	readIdentitySources,
+	removeGeneratedIdentity,
+	renderIdentity,
+	type IdentityName,
+	type IdentityProjection,
+	type IdentitySources,
+} from "./identity";
+import { removeSkillLinks, removeWorkspaceLinks } from "./workspace-links";
 import { cliFromMcp, resolveSignetCliCommand } from "./launcher";
 import type { ResolvedCommand } from "./config";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { isJsonObject, readManagedTrimmedEnv } from "./config";
+import { readManagedTrimmedEnv } from "./config";
+import { InstallLedger } from "./ledger";
 export { isJsonObject, isExistingFile, readTrimmedEnv, readManagedTrimmedEnv, type ResolvedCommand } from "./config";
-import {
-	chmodSync,
-	closeSync,
-	constants,
-	existsSync,
-	fchmodSync,
-	fstatSync,
-	ftruncateSync,
-	openSync,
-	readFileSync,
-	realpathSync,
-	renameSync,
-	statSync,
-	unlinkSync,
-	writeFileSync,
-	writeSync,
-} from "node:fs";
+export {
+	atomicWriteJson,
+	atomicWriteText,
+	keepSignetApiKeyFilePrivate,
+	resolveSignetApiKey,
+	writeConfigText,
+} from "./files";
+export {
+	InstallLedger,
+	ledgerKey,
+	type LedgerUninstall,
+	type LedgerWriteOptions,
+	type LinkOutcome,
+} from "./ledger";
+import { existsSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
-	type SymlinkOptions,
-	type SymlinkResult,
+	expandHome,
 	resolveSignetDaemonUrl as resolveCoreSignetDaemonUrl,
 	resolveWorkspacePath,
 	stripSignetBlock,
-	symlinkSkills,
 } from "@signet/core";
+
+export interface SkippedStep {
+	readonly step: string;
+	readonly reason: string;
+	readonly required: boolean;
+}
 
 export interface InstallResult {
 	success: boolean;
@@ -40,11 +65,13 @@ export interface InstallResult {
 	filesWritten: string[];
 	configsPatched?: string[];
 	warnings?: string[];
+	skipped?: readonly SkippedStep[];
 }
 
 export interface UninstallResult {
 	filesRemoved: string[];
 	configsPatched?: string[];
+	kept?: readonly string[];
 }
 
 export type ConnectorHealthStatus = "healthy" | "degraded" | "unhealthy" | "needs-auth" | "unknown";
@@ -92,11 +119,17 @@ export abstract class BaseConnector {
 		}
 		return agentsPath;
 	}
-	protected symlinkSkills(sourceDir: string, targetDir: string, options?: SymlinkOptions): SymlinkResult {
-		return symlinkSkills(sourceDir, targetDir, options);
+	protected ledgerKey(): string {
+		return this.harnessId;
 	}
-	protected linkWorkspaceSkills(basePath: string, home: string): SymlinkResult {
-		return linkSkills(basePath, home);
+	protected ledger(basePath: string): InstallLedger {
+		return InstallLedger.open(expandHome(basePath), this.ledgerKey());
+	}
+	protected linkWorkspaceSkills(ledger: InstallLedger, basePath: string, home: string): readonly string[] {
+		removeSkillLinks(home);
+		return ledger
+			.linkSkills(join(basePath, "skills"), join(home, "skills"))
+			.map((path) => `Skipped skill link ${path}: the path exists and Signet does not own it`);
 	}
 	protected pruneWorkspaceLinks(home: string): string[] {
 		return removeWorkspaceLinks(home);
@@ -104,37 +137,25 @@ export abstract class BaseConnector {
 	protected unlinkWorkspaceSkills(home: string): string[] {
 		return removeSkillLinks(home);
 	}
-	protected generateHeader(sourcePath: string, targetName?: string): string {
-		const name = targetName || this.name;
-		const safe = (p: string) => p.replace(/[\n\r]/g, "");
-		const root = dirname(sourcePath);
-		return `# Auto-generated from ${safe(sourcePath)}
-# Source: ${safe(sourcePath)}
-# Generated: ${new Date().toISOString()}
-# DO NOT EDIT - changes will be overwritten
-# Edit the source files in ${safe(root)}/ instead
-
-`;
+	identityTarget(): string | null {
+		return null;
 	}
-	protected composeIdentityExtras(basePath: string): string {
-		const files = ["SOUL.md", "IDENTITY.md", "USER.md", "MEMORY.md"] as const;
-		const parts: string[] = [];
-
-		for (const name of files) {
-			const filePath = join(basePath, name);
-			if (!existsSync(filePath)) continue;
-			try {
-				const content = readFileSync(filePath, "utf-8").trim();
-				if (!content) continue;
-				const header = name.replace(".md", "");
-				parts.push(`\n## ${header}\n\n${content}`);
-			} catch {}
-		}
-
-		return parts.join("\n");
+	identityFooter(): string {
+		return "";
 	}
 	abstract install(basePath: string): Promise<InstallResult>;
-	abstract uninstall(): Promise<UninstallResult>;
+	protected abstract removeSignatures(basePath: string): Promise<UninstallResult>;
+	async uninstall(basePath: string): Promise<UninstallResult> {
+		const replay = this.ledger(basePath).uninstall();
+		const rest = await this.removeSignatures(basePath);
+		const removed = [...replay.removed, ...rest.filesRemoved];
+		const patched = [...replay.restored, ...(rest.configsPatched ?? [])];
+		return {
+			filesRemoved: [...new Set(removed)],
+			configsPatched: [...new Set(patched)].filter((path) => !removed.includes(path)),
+			kept: replay.kept,
+		};
+	}
 	abstract isInstalled(): boolean;
 	isDetected(): boolean {
 		return existsSync(this.getConfigPath());
@@ -177,87 +198,20 @@ export abstract class BaseConnector {
 	}
 	abstract getConfigPath(): string;
 }
-export function isSignetGeneratedFile(raw: string): boolean {
-	const lines = raw.split("\n").slice(0, 6);
-	return lines.some((line, i) => {
-		const nextLine = lines[i + 1];
-		return (
-			/^#\s+AUTO-GENERATED\s+from\s+.*\s+by\s+Signet/i.test(line) ||
-			(/^#\s+Auto-generated\s+from\s+/.test(line) && /^#\s+Source:\s+/.test(nextLine ?? ""))
-		);
-	});
-}
-
-function containsSignetApiKey(content: string): boolean {
-	const key = resolveSignetApiKey();
-	if (key === undefined) return false;
-	if (!/^[A-Za-z0-9._~+/=-]+$/.test(key)) return true;
-	return content.includes(key);
-}
-
-export function keepSignetApiKeyFilePrivate(path: string): void {
-	let mode: number;
-	try {
-		mode = statSync(path).mode & 0o777;
-	} catch {
-		return;
-	}
-	if ((mode & 0o077) === 0 || !containsSignetApiKey(readFileSync(path, "utf-8"))) return;
-	chmodSync(path, mode & 0o700);
-}
-
-export function writeConfigText(path: string, content: string): void {
-	if (!containsSignetApiKey(content)) {
-		writeFileSync(path, content, "utf-8");
-		return;
-	}
-	const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT, 0o600);
-	try {
-		const mode = fstatSync(fd).mode & 0o777;
-		if ((mode & 0o077) !== 0) fchmodSync(fd, mode & 0o700);
-		const bytes = Buffer.from(content, "utf-8");
-		let offset = 0;
-		while (offset < bytes.length) {
-			const written = writeSync(fd, bytes, offset, bytes.length - offset, offset);
-			if (written <= 0) throw new Error(`Write made no progress: ${path}`);
-			offset += written;
-		}
-		ftruncateSync(fd, bytes.length);
-	} finally {
-		closeSync(fd);
-	}
-}
-
-export function atomicWriteText(path: string, content: string, mode?: number): void {
-	const tmp = join(dirname(path), `.${randomBytes(6).toString("hex")}.tmp`);
-	let writeMode = mode;
-	if (writeMode === undefined) {
-		try {
-			writeMode = statSync(path).mode & 0o777;
-		} catch {}
-	}
-	if (containsSignetApiKey(content)) writeMode = (writeMode ?? 0o600) & 0o700;
-	try {
-		writeFileSync(tmp, content, { encoding: "utf-8", mode: writeMode });
-		renameSync(tmp, path);
-	} catch (err) {
-		try {
-			unlinkSync(tmp);
-		} catch {}
-		throw err;
-	}
-}
-
-export function atomicWriteJson(path: string, data: unknown, indent: number | string = 2): void {
-	atomicWriteText(path, `${JSON.stringify(data, null, indent)}\n`);
-}
 
 export {
 	SIGNET_MCP_STDIO_WORKER_ENV,
 	isSignetCliLauncher,
 	cliFromMcp,
 	mcpFromCli,
+	HOOK_EVENTS,
+	buildHookCommand,
+	isSignetHookCommand,
+	type HookEvent,
+	parseHookCommand,
 	parseHookLauncher,
+	type HookOutput,
+	type ParsedHookCommand,
 	quoteCommandArg,
 	readMcpLauncher,
 	renderCommand,
@@ -280,6 +234,7 @@ export function resolveHarnessMcpCommand(
 		"SIGNET_AGENT_ID",
 		"SIGNET_AGENT_WORKSPACE",
 		"SIGNET_MCP_STDIO_WORKER",
+		"SIGNET_PATH",
 	]);
 	const env = Object.fromEntries(Object.entries(existing?.env ?? {}).filter(([key]) => !owned.has(key)));
 	return {
@@ -314,9 +269,6 @@ export function resolveSignetAgentId(): string {
 	return readManagedTrimmedEnv("SIGNET_AGENT_ID") ?? MANAGED_AGENT_ID_DEFAULT;
 }
 
-export function resolveSignetApiKey(): string | undefined {
-	return readManagedTrimmedEnv("SIGNET_API_KEY") ?? readManagedTrimmedEnv("SIGNET_TOKEN");
-}
 export async function resolveInstallApiKey(): Promise<{ readonly apiKey?: string; readonly warning?: string }> {
 	return {};
 }
@@ -414,15 +366,6 @@ export function removeManagedExtensionFile(filePath: string, marker: string): bo
 	if (!content?.includes(marker)) return false;
 	unlinkSync(filePath);
 	return true;
-}
-
-export function writeManagedExtensionFile(filePath: string, content: string): boolean {
-	if (readManagedExtensionFile(filePath) !== content) {
-		atomicWriteText(filePath, content, 0o600);
-		return true;
-	}
-	if ((statSync(filePath).mode & 0o077) !== 0) chmodSync(filePath, 0o600);
-	return false;
 }
 
 export interface ConnectorInstallerOptions {
@@ -539,7 +482,7 @@ export function runConnectorInstaller(
 		}
 
 		if (parsed.command === "uninstall") {
-			const result = await connector.uninstall();
+			const result = await connector.uninstall(basePath);
 			console.log(`${label}: uninstalled`);
 			printConnectorInstallerList("Files removed", result.filesRemoved);
 			printConnectorInstallerList("Configs patched", result.configsPatched);
@@ -577,5 +520,3 @@ export function runConnectorInstaller(
 		process.exitCode = 1;
 	});
 }
-
-export type { SymlinkOptions, SymlinkResult };
