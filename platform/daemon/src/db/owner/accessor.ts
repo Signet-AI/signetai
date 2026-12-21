@@ -62,6 +62,7 @@ import type { DbSpaceMetrics } from "../maintenance/vacuum";
 import { convertToIncrementalVacuum, DbSpacePreflightError, ensureVacuumConversionState } from "../maintenance/vacuum";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { resetFtsIndexState, setFtsIndexIncomplete } from "../integrity/fts-index-state";
+import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "../integrity/migration-verify-command";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { observeDbLatency } from "../../telemetry/pressure/runtime-pressure";
 import {
@@ -442,6 +443,11 @@ const MIGRATION_CHECKPOINT_COMPLETE_STATUS = "complete";
 const MIGRATION_CHECKPOINT_PARKED_STATUS = "degraded:integrity-unverified";
 const MIGRATION_CHECKPOINT_FAILED_STATUS = "failed:integrity-unverified";
 const MIGRATION_VERIFY_CHECKPOINT_PREFIX = "database.migration-verify:";
+function terminalMigrationBackupRefusal(label: string, name: string, status: string | undefined): string {
+	return status === MIGRATION_CHECKPOINT_PARKED_STATUS || status === "parked"
+		? `${label} ${name} could not be verified (${status}); run \`${MIGRATION_VERIFY_OPERATOR_COMMAND}\` to re-verify the database and release it`
+		: `${label} ${name} failed integrity verification (${status}); restore the database from a verified backup before upgrading`;
+}
 export function isGeneratedMigrationBackupName(base: string, name: string): boolean {
 	const escapedBase = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	return new RegExp(`^${escapedBase}\\.bak-v\\d+-\\d+$`).test(name);
@@ -713,7 +719,7 @@ function shouldDeferPendingMigration(dbPath: string, db: MigrationBackupDb, deps
 			if (isTerminalMigrationBackupStatus(legacyStatus)) {
 				throw new MigrationBackupAdmissionError(
 					"retained-unverified-backup",
-					`retained legacy rollback file ${backup.name} has terminal verification status ${legacyStatus}; operator repair is required`,
+					terminalMigrationBackupRefusal("retained legacy rollback file", backup.name, legacyStatus),
 				);
 			}
 			deferred = true;
@@ -724,7 +730,7 @@ function shouldDeferPendingMigration(dbPath: string, db: MigrationBackupDb, deps
 			if (isTerminalMigrationBackupStatus(status)) {
 				throw new MigrationBackupAdmissionError(
 					"retained-unverified-backup",
-					`retained rollback file ${backup.name} has terminal verification status ${status}; operator repair is required`,
+					terminalMigrationBackupRefusal("retained rollback file", backup.name, status),
 				);
 			}
 			if (status !== MIGRATION_CHECKPOINT_COMPLETE_STATUS) deferred = true;
@@ -737,7 +743,7 @@ function shouldDeferPendingMigration(dbPath: string, db: MigrationBackupDb, deps
 		if (isTerminalMigrationBackupStatus(status)) {
 			throw new MigrationBackupAdmissionError(
 				"retained-unverified-backup",
-				`retained rollback file ${backup.name} has terminal verification status ${status}; operator repair is required`,
+				terminalMigrationBackupRefusal("retained rollback file", backup.name, status),
 			);
 		}
 		deferred = true;

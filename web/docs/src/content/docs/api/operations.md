@@ -880,6 +880,27 @@ must be a non-empty array of at most 500 non-empty strings; otherwise `400`.
 **Response**: `{ "forgotten": 1, "requested": 2, "skipped": 1 }`, after the
 delete has committed.
 
+### POST /api/repair/migration-verify
+
+Re-verify a parked migration rollback backup. Runs one full integrity check
+through the DB owner and records the outcome. Used by
+`signet repair migration-verify`.
+
+**Request body** (optional): `{ "reason": "..." }`. Defaults to the
+`x-signet-reason` header, then `manual repair`.
+
+**Response**:
+`{ status, checkpointKey, checkpointStatus, backup, messages, elapsedMs,
+attemptDeadlineMs, auditId, migrationBackupPending, ftsStartupRecovery }`.
+
+| Status | Meaning |
+|---|---|
+| `200` | `status: "pass"`. The checkpoint is `complete`, the parked-to-complete change is audited, and the backup, cursor, and verdict files are deleted. `ftsStartupRecovery: "next_start"`. |
+| `422` | `status: "failed"`. The check found corruption. The checkpoint is `failed:integrity-unverified`, writes are blocked, and the backup is kept. |
+| `503` | `status: "incomplete"` when the check missed its deadline or the daemon is shutting down; the checkpoint stays parked. Also `reason: "unavailable"` before integrity maintenance starts. |
+| `404` | `reason: "no_backup"`. No rollback backup is waiting for verification. |
+| `409` | `reason: "not_parked"`, `"failed_terminal"`, or `"in_progress"` (another manual verification is running). |
+
 ### GET /api/repair/integrity-check
 
 Run SQLite `quick_check` and `integrity_check`.

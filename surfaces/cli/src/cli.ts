@@ -71,6 +71,7 @@ import { registerKnowledgeCommands } from "./commands/knowledge.js";
 import { registerMemoryCommands } from "./commands/memory.js";
 import { registerOntologyCommands } from "./commands/ontology.js";
 import { registerPortableCommands } from "./commands/portable.js";
+import { registerRepairMigrationVerifyCommand } from "./commands/repair-migration-verify.js";
 import { registerRepairQueueCommands } from "./commands/repair-queue.js";
 import { registerRouteCommands } from "./commands/route.js";
 import { registerSecretCommands } from "./commands/secret.js";
@@ -1111,10 +1112,11 @@ const secretCommandApiCall = createSecretCommandApiCall({
 });
 const SKILLS_DIR = join(AGENTS_DIR, "skills");
 
-registerRepairQueueCommands(program, {
+const repair = registerRepairQueueCommands(program, {
 	baseUrl: `http://${LOOPBACK_HOST}:${DEFAULT_PORT}`,
 	apiCall: secretApiCall,
 });
+registerRepairMigrationVerifyCommand(repair, fetchDaemonResult);
 
 registerSecretCommands(program, {
 	requireDaemon: async () => {},

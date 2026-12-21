@@ -72,6 +72,7 @@ Evidence: `reasons` from `/health/ready`, or the `daemon_readiness_degraded` fin
 | `database unavailable` or owner maintenance closing | Read the daemon log for the database error. Restart only after the cause is fixed.                          |
 | `pending migrations`                                | Read the daemon log for the migration error. Do not delete the database.                                    |
 | Database integrity `corrupt` or `unavailable`       | Follow the guidance in the reason: stop the daemon, back up the database, and repair or restore it offline. |
+| Database integrity `degraded:integrity-unverified`  | Migration verification is parked. Run `signet repair migration-verify`, then restart the daemon.            |
 | `queue backlog depth N exceeds 50`                  | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
 | `queue dead-letter rate R exceeds 0.01`             | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
 | `queue oldest pending job age Ns exceeds 300s`      | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
@@ -89,6 +90,7 @@ The daemon checks the database in the background; it does not block readiness wh
 - Tables over 100,000 rows, and any table whose full check does not fit in one slice, are read in bounded rowid chunks across slices instead. Chunked reads catch unreadable rows but do not verify the table's b-tree structure or indexes; `quickCheck.messages` says how many tables were covered this way.
 - If the `telemetry_events` table fails its full check, the daemon rebuilds that table's indexes and checks it again. A chunk-read `telemetry_events` table gets no index check or rebuild.
 - Pipeline workers wait for the first slice. FTS startup recovery waits until a full sweep finishes without failures and no migration backup is pending.
+- After a migration, the daemon keeps the rollback backup until a full integrity check passes. If eight attempts cannot finish, verification parks and `repairGuidance` names `signet repair migration-verify`. See [`signet repair migration-verify`](/cli/operations/#signet-repair-migration-verify).
 
 The result is the `databaseIntegrity` object in `/health` and `/health/ready`. `/health` reports `degraded` while integrity is `corrupt`, `unavailable`, or `degraded`.
 

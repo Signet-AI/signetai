@@ -1,6 +1,7 @@
 import { spawnHidden } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
+import { ParkedMigrationReverifyRefused, reverifyParkedMigration } from "../../db/integrity/migration-verify";
 import { getDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { getDreamingWorkerAgentIds } from "../../dreaming/passes/worker";
 import { type AuthConfig, requirePermission } from "../../auth";
@@ -578,6 +579,35 @@ export function registerRepairRoutes(
 		"daemon-restart": ["signet", ["daemon", "restart"]],
 		update: ["signet", ["update", "install"]],
 	};
+
+	app.post("/api/repair/migration-verify", async (c) => {
+		const body = await decodeBody(c, "MigrationVerifyBody");
+		const context = resolveRepairContext(c);
+		try {
+			const result = await reverifyParkedMigration({
+				actor: context.actor,
+				reason: body.reason?.trim() ?? context.reason,
+			});
+			if (result.status === "pass") return respondRepair(c, { ...result, outcome: { status: "completed" } });
+			const reason = result.messages.join("; ");
+			if (result.status === "failed")
+				return respondRepair(c, { ...result, outcome: { status: "failed", code: "integrity_failed", reason } }, 422);
+			return respondRepair(c, { ...result, outcome: { status: "unavailable", reason, retryAfterMs: 1000 } });
+		} catch (error) {
+			if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
+			const body = { error: error.message, reason: error.reason };
+			if (error.reason === "unavailable")
+				return respondRepair(c, {
+					...body,
+					outcome: { status: "unavailable", reason: error.message, retryAfterMs: 1000 },
+				});
+			return respondRepair(
+				c,
+				{ ...body, outcome: { status: "refused", kind: "conflict", reason: error.message } },
+				error.reason === "no_backup" ? 404 : undefined,
+			);
+		}
+	});
 
 	app.get("/api/repair/integrity-check", async (c) => json(c, await integrityCheck(accessor())));
 

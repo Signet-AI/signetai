@@ -1,6 +1,7 @@
 import type { DbOwnerClient } from "../owner/client";
 import { DB_OWNER_MAX_MAINTENANCE_DEADLINE_MS } from "../owner/protocol";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { basename } from "node:path";
 import {
 	incrementMigrationVerifyAttempt,
@@ -8,8 +9,10 @@ import {
 	MIGRATION_VERIFY_FAILED_STATUS,
 	MIGRATION_VERIFY_PARKED_STATUS,
 	readMigrationVerifyCheckpoint,
+	resolveParkedMigrationVerify,
 	type MigrationVerifyCheckpoint,
 } from "./incremental";
+import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "./migration-verify-command";
 import { runOwnerJob } from "../maintenance/maintenance";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
 import { INTEGRITY_PRINCIPAL, fullIntegrityBudget } from "./incremental";
@@ -20,7 +23,8 @@ export const MIGRATION_VERIFY_RETRY_INTERVAL_MS = 30 * 60_000;
 export const MIGRATION_VERIFY_MAX_INCOMPLETE_ATTEMPTS = 8;
 export const MIGRATION_VERIFY_SETUP_REJECTION_MAX_ATTEMPTS = 3;
 const MIGRATION_VERIFY_SCAN_BYTES_PER_SECOND = 64 * 1024 * 1024;
-export { MIGRATION_VERIFY_PARKED_STATUS, MIGRATION_VERIFY_FAILED_STATUS };
+export { MIGRATION_VERIFY_PARKED_STATUS, MIGRATION_VERIFY_FAILED_STATUS, MIGRATION_VERIFY_OPERATOR_COMMAND };
+export const MIGRATION_VERIFY_OPERATOR_GUIDANCE = `Run \`${MIGRATION_VERIFY_OPERATOR_COMMAND}\` to re-verify the database and release the retained rollback backup.`;
 
 export function migrationVerifyVerdictPath(backupPath: string): string {
 	return `${backupPath}.verdict.json`;
@@ -67,11 +71,13 @@ export interface MigrationVerifyResult {
 	readonly messages: readonly string[];
 	readonly elapsedMs: number;
 	readonly attemptDeadlineMs: number;
+	readonly check?: IntegrityCheckResponse;
 }
 
 export interface MigrationVerifyOptions {
 	readonly owner: DbOwnerClient;
 	readonly attemptDeadlineMs?: number;
+	readonly signal?: AbortSignal;
 	readonly onProgress?: (result: MigrationVerifyResult) => void | Promise<void>;
 	readonly onWorkerSettled?: () => void | Promise<void>;
 	readonly onAdmissionFailure?: (error: unknown) => void;
@@ -123,6 +129,7 @@ export async function runMigrationIntegrityVerify(options: MigrationVerifyOption
 				deadlineMs: attemptDeadlineMs,
 				estimatedWorkUnits: 64,
 				admission: "reject",
+				signal: options.signal,
 				onOwnerJobSettled: options.onWorkerSettled,
 				onOwnerJobAdmissionFailure: (error): void => {
 					admitted = false;
@@ -137,6 +144,7 @@ export async function runMigrationIntegrityVerify(options: MigrationVerifyOption
 			messages,
 			elapsedMs: Date.now() - startedAt,
 			attemptDeadlineMs,
+			check: checked,
 		};
 		await options.onProgress?.(result);
 		return result;
@@ -182,7 +190,11 @@ export interface MigrationVerifyGateOptions {
 	readonly onProgress?: (result: MigrationVerifyResult) => void | Promise<void>;
 	readonly onWorkerSettled?: () => void | Promise<void>;
 	readonly onAdmissionFailure?: (error: unknown) => void;
-	readonly publishStatus?: (state: "healthy" | "corrupt" | "degraded", messages?: readonly string[]) => void;
+	readonly publishStatus?: (
+		state: "healthy" | "corrupt" | "degraded",
+		messages?: readonly string[],
+		repairGuidance?: string,
+	) => void;
 	readonly armWriteBlock?: () => void;
 	readonly resetGlobalLatch?: () => void;
 	readonly log?: (message: string, details?: Record<string, unknown>) => void;
@@ -273,10 +285,13 @@ export async function runMigrationIntegrityVerifyGate(
 	const checkpoint = await store.read();
 	if (checkpoint.status === MIGRATION_VERIFY_PARKED_STATUS || checkpoint.status === MIGRATION_VERIFY_FAILED_STATUS) {
 		const failed = checkpoint.status === MIGRATION_VERIFY_FAILED_STATUS;
-		options.publishStatus?.(
-			failed ? "corrupt" : "degraded",
-			failed ? ["global integrity verification previously failed"] : ["degraded:integrity-unverified"],
-		);
+		if (failed) options.publishStatus?.("corrupt", ["global integrity verification previously failed"]);
+		else
+			options.publishStatus?.(
+				"degraded",
+				[MIGRATION_VERIFY_PARKED_STATUS, MIGRATION_VERIFY_OPERATOR_GUIDANCE],
+				MIGRATION_VERIFY_OPERATOR_GUIDANCE,
+			);
 		if (failed) options.armWriteBlock?.();
 		options.log?.("Migration integrity verify terminal state retained", {
 			phase: checkpoint.status,
@@ -302,46 +317,11 @@ export async function runMigrationIntegrityVerifyGate(
 	if (options.runAttempt !== undefined) await options.onProgress?.(result);
 
 	if (result.phase === "pass") {
-		await store.markTerminal("complete");
-		try {
-			await options.pruneBackup();
-		} catch (error) {
-			options.log?.("Global integrity check passed but rollback backup prune failed", {
-				error: error instanceof Error ? error.message : String(error),
-			});
-			throw error;
-		}
-		options.resetGlobalLatch?.();
-		options.publishStatus?.("healthy");
-		options.log?.("Global integrity check passed; rollback backup pruned", { elapsedMs: result.elapsedMs });
+		await completeMigrationVerifyPass(options, () => store.markTerminal("complete"), result);
 		return { phase: "pass", attemptCount, admitted: result.admitted, scheduled: false };
 	}
 	if (result.phase === "failed") {
-		options.publishStatus?.("corrupt", result.messages);
-
-		writeMigrationVerifyTerminalVerdict(
-			options.backupPath,
-			MIGRATION_VERIFY_FAILED_STATUS,
-			result.messages.length,
-			options.log,
-		);
-		let persistenceError: unknown;
-		try {
-			await store.markTerminal(MIGRATION_VERIFY_FAILED_STATUS);
-		} catch (error) {
-			persistenceError = error;
-			options.log?.("Global integrity check failed; terminal checkpoint persistence rejected", {
-				error: error instanceof Error ? error.message : String(error),
-				status: MIGRATION_VERIFY_FAILED_STATUS,
-			});
-		}
-		options.armWriteBlock?.();
-		if (persistenceError !== undefined) throw persistenceError;
-
-		options.log?.("Global integrity check FAILED; rollback backup retained", {
-			messages: result.messages,
-			elapsedMs: result.elapsedMs,
-		});
+		await recordMigrationVerifyFailure(options, () => store.markTerminal(MIGRATION_VERIFY_FAILED_STATUS), result);
 		return { phase: "failed", attemptCount, admitted: result.admitted, scheduled: false };
 	}
 
@@ -357,6 +337,11 @@ export async function runMigrationIntegrityVerifyGate(
 			options.log,
 		);
 		await store.markTerminal(MIGRATION_VERIFY_PARKED_STATUS);
+		options.publishStatus?.(
+			"degraded",
+			[MIGRATION_VERIFY_PARKED_STATUS, MIGRATION_VERIFY_OPERATOR_GUIDANCE],
+			MIGRATION_VERIFY_OPERATOR_GUIDANCE,
+		);
 		options.log?.("degraded:integrity-unverified", {
 			attemptCount,
 			rollbackBackup: "retained",
@@ -384,4 +369,221 @@ export async function runMigrationIntegrityVerifyGate(
 		elapsedMs: result.elapsedMs,
 	});
 	return { phase: "incomplete", attemptCount, admitted: result.admitted, scheduled: true };
+}
+
+type MigrationVerifyOutcomeEffects = Pick<
+	MigrationVerifyGateOptions,
+	"backupPath" | "pruneBackup" | "publishStatus" | "armWriteBlock" | "resetGlobalLatch" | "log"
+>;
+
+async function completeMigrationVerifyPass(
+	effects: MigrationVerifyOutcomeEffects,
+	recordComplete: () => Promise<unknown>,
+	result: MigrationVerifyResult,
+): Promise<void> {
+	await rm(migrationVerifyVerdictPath(effects.backupPath), { force: true });
+	await recordComplete();
+	try {
+		await effects.pruneBackup();
+	} catch (error) {
+		effects.log?.("Global integrity check passed but rollback backup prune failed", {
+			error: error instanceof Error ? error.message : String(error),
+		});
+		throw error;
+	}
+	effects.resetGlobalLatch?.();
+	effects.publishStatus?.("healthy");
+	effects.log?.("Global integrity check passed; rollback backup pruned", { elapsedMs: result.elapsedMs });
+}
+
+async function recordMigrationVerifyFailure(
+	effects: MigrationVerifyOutcomeEffects,
+	recordFailed: () => Promise<unknown>,
+	result: MigrationVerifyResult,
+): Promise<void> {
+	effects.publishStatus?.("corrupt", result.messages);
+	writeMigrationVerifyTerminalVerdict(
+		effects.backupPath,
+		MIGRATION_VERIFY_FAILED_STATUS,
+		result.messages.length,
+		effects.log,
+	);
+	let persistenceError: unknown;
+	try {
+		await recordFailed();
+	} catch (error) {
+		persistenceError = error;
+		effects.log?.("Global integrity check failed; terminal checkpoint persistence rejected", {
+			error: error instanceof Error ? error.message : String(error),
+			status: MIGRATION_VERIFY_FAILED_STATUS,
+		});
+	}
+	effects.armWriteBlock?.();
+	if (persistenceError !== undefined) throw persistenceError;
+	effects.log?.("Global integrity check FAILED; rollback backup retained", {
+		messages: result.messages,
+		elapsedMs: result.elapsedMs,
+	});
+}
+
+export type ParkedMigrationReverifyRefusal =
+	| "unavailable"
+	| "in_progress"
+	| "no_backup"
+	| "not_parked"
+	| "failed_terminal";
+
+export class ParkedMigrationReverifyRefused extends Error {
+	constructor(
+		readonly reason: ParkedMigrationReverifyRefusal,
+		message: string,
+	) {
+		super(message);
+		this.name = "ParkedMigrationReverifyRefused";
+	}
+}
+
+export interface ParkedMigrationReverifyRuntime {
+	readonly owner: DbOwnerClient;
+	readonly pendingBackupPath: () => string | null;
+	readonly databaseSizeBytes: () => Promise<number>;
+	readonly pruneBackup: (backupPath: string) => void | Promise<void>;
+	readonly publishStatus?: MigrationVerifyGateOptions["publishStatus"];
+	readonly armWriteBlock?: () => void;
+	readonly resetGlobalLatch?: () => void;
+	readonly log?: (message: string, details?: Record<string, unknown>) => void;
+	readonly onStart?: () => void;
+	readonly onSettle?: () => void;
+}
+
+export interface ParkedMigrationReverifyRequest {
+	readonly actor: string;
+	readonly reason: string;
+}
+
+export interface ParkedMigrationReverifyResult {
+	readonly status: "pass" | "failed" | "incomplete";
+	readonly checkpointKey: string;
+	readonly checkpointStatus: string;
+	readonly backup: string;
+	readonly messages: readonly string[];
+	readonly elapsedMs: number;
+	readonly attemptDeadlineMs: number;
+	readonly auditId: string | null;
+	readonly migrationBackupPending: boolean;
+	readonly ftsStartupRecovery: "next_start" | "blocked";
+}
+
+let parkedReverifyRuntime: ParkedMigrationReverifyRuntime | null = null;
+let parkedReverifyInFlight: AbortController | null = null;
+
+export function registerParkedMigrationReverify(runtime: ParkedMigrationReverifyRuntime | null): void {
+	parkedReverifyRuntime = runtime;
+}
+
+export function cancelParkedMigrationReverify(reason = "Daemon is shutting down"): void {
+	parkedReverifyInFlight?.abort(new Error(reason));
+}
+
+export async function reverifyParkedMigration(
+	request: ParkedMigrationReverifyRequest,
+): Promise<ParkedMigrationReverifyResult> {
+	const runtime = parkedReverifyRuntime;
+	if (runtime === null)
+		throw new ParkedMigrationReverifyRefused("unavailable", "Integrity maintenance has not started yet; retry shortly");
+	if (parkedReverifyInFlight !== null)
+		throw new ParkedMigrationReverifyRefused("in_progress", "A manual migration verification is already running");
+	const controller = new AbortController();
+	parkedReverifyInFlight = controller;
+	try {
+		const backupPath = runtime.pendingBackupPath();
+		if (backupPath === null)
+			throw new ParkedMigrationReverifyRefused("no_backup", "No migration rollback backup is awaiting verification");
+		const key = migrationVerifyCheckpointKey(backupPath);
+		const checkpoint = await readMigrationVerifyCheckpoint(runtime.owner, key, 5_000);
+		if (checkpoint.status === MIGRATION_VERIFY_FAILED_STATUS)
+			throw new ParkedMigrationReverifyRefused(
+				"failed_terminal",
+				"Migration verification found corruption; this state is terminal. Restore the database from a verified backup.",
+			);
+		if (checkpoint.status !== MIGRATION_VERIFY_PARKED_STATUS)
+			throw new ParkedMigrationReverifyRefused(
+				"not_parked",
+				checkpoint.status === "running"
+					? "Migration verification is still pending; the daemon verifies it automatically"
+					: `Migration verification is ${checkpoint.status}, not parked`,
+			);
+		runtime.onStart?.();
+		try {
+			const attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(await runtime.databaseSizeBytes());
+			const result = await runMigrationIntegrityVerify({
+				owner: runtime.owner,
+				attemptDeadlineMs,
+				signal: controller.signal,
+			});
+			const effects: MigrationVerifyOutcomeEffects = {
+				backupPath,
+				pruneBackup: () => runtime.pruneBackup(backupPath),
+				publishStatus: runtime.publishStatus,
+				armWriteBlock: runtime.armWriteBlock,
+				resetGlobalLatch: runtime.resetGlobalLatch,
+				log: runtime.log,
+			};
+			const outcome = (
+				status: ParkedMigrationReverifyResult["status"],
+				checkpointStatus: string,
+				auditId: string | null,
+			): ParkedMigrationReverifyResult => {
+				const pending = runtime.pendingBackupPath() !== null;
+				return {
+					status,
+					checkpointKey: key,
+					checkpointStatus,
+					backup: basename(backupPath),
+					messages: result.messages,
+					elapsedMs: result.elapsedMs,
+					attemptDeadlineMs,
+					auditId,
+					migrationBackupPending: pending,
+					ftsStartupRecovery: status === "pass" && !pending ? "next_start" : "blocked",
+				};
+			};
+			const check = result.check;
+			if (result.phase === "incomplete" || check === undefined) {
+				runtime.log?.("Manual migration verification incomplete; checkpoint stays parked", {
+					messages: result.messages,
+					elapsedMs: result.elapsedMs,
+				});
+				return outcome("incomplete", MIGRATION_VERIFY_PARKED_STATUS, null);
+			}
+			const actor = request.actor.trim().slice(0, 200) || "operator";
+			const reason = request.reason.trim().slice(0, 2000) || "manual migration verification";
+			let auditId: string | null = null;
+			if (result.phase === "pass") {
+				await completeMigrationVerifyPass(
+					effects,
+					async () => {
+						auditId = (await resolveParkedMigrationVerify(runtime.owner, key, "complete", check, actor, reason))
+							.auditId;
+					},
+					result,
+				);
+				return outcome("pass", "complete", auditId);
+			}
+			await recordMigrationVerifyFailure(
+				effects,
+				async () => {
+					auditId = (
+						await resolveParkedMigrationVerify(runtime.owner, key, MIGRATION_VERIFY_FAILED_STATUS, check, actor, reason)
+					).auditId;
+				},
+				result,
+			);
+			return outcome("failed", MIGRATION_VERIFY_FAILED_STATUS, auditId);
+		} finally {
+			runtime.onSettle?.();
+		}
+	} finally {
+		parkedReverifyInFlight = null;
+	}
 }

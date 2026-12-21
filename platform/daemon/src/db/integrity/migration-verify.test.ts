@@ -1,10 +1,19 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { migrate, openConnection } from "@signet/core-binding";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRetainedMigrationVerifyStatus } from "./migration-startup";
-import { readMigrationVerifySidecarStatus, MIGRATION_VERIFY_FAILED_STATUS } from "./migration-verify";
+import {
+	readMigrationVerifySidecarStatus,
+	MIGRATION_VERIFY_FAILED_STATUS,
+	MIGRATION_VERIFY_OPERATOR_GUIDANCE,
+	ParkedMigrationReverifyRefused,
+	cancelParkedMigrationReverify,
+	registerParkedMigrationReverify,
+	reverifyParkedMigration,
+} from "./migration-verify";
+import { pendingMigrationBackupPath, pruneMigrationBackupsAfterIntegrity } from "../owner/accessor";
 import type { DbOwnerClient } from "../owner/client";
 import { createDbOwnerClient, DbOwnerAdmissionError, DbOwnerDeadlineError } from "../owner/client";
 import { DB_OWNER_MAX_MAINTENANCE_DEADLINE_MS } from "../owner/protocol";
@@ -21,7 +30,11 @@ import {
 	type MigrationVerifyCheckpointStore,
 	type MigrationVerifyResult,
 } from "./migration-verify";
-import type { MigrationVerifyCheckpoint } from "./incremental";
+import {
+	readMigrationVerifyCheckpoint,
+	resolveParkedMigrationVerify,
+	type MigrationVerifyCheckpoint,
+} from "./incremental";
 
 const owner = {} as DbOwnerClient;
 
@@ -496,6 +509,258 @@ describe("migration integrity verify gate", () => {
 		expect(state.terminal).toBe(MIGRATION_VERIFY_PARKED_STATUS);
 		expect(pruned).toBe(false);
 		expect(scheduled).toBe(false);
-		expect(publications).toEqual([{ state: "degraded", messages: ["degraded:integrity-unverified"] }]);
+		expect(publications).toEqual([
+			{ state: "degraded", messages: ["degraded:integrity-unverified"] },
+			{ state: "degraded", messages: ["degraded:integrity-unverified", MIGRATION_VERIFY_OPERATOR_GUIDANCE] },
+		]);
+		expect(MIGRATION_VERIFY_OPERATOR_GUIDANCE).toContain("signet repair migration-verify");
 	});
+});
+
+interface ParkedFixture {
+	readonly directory: string;
+	readonly dbPath: string;
+	readonly backupPath: string;
+	readonly key: string;
+	readonly owner: ReturnType<typeof createDbOwnerClient>;
+	readonly published: Array<{ readonly state: string; readonly guidance?: string }>;
+	readonly writeBlocks: number[];
+	readonly latches: number[];
+	readonly settled: string[];
+}
+
+const parkedFixtures: ParkedFixture[] = [];
+afterEach(async () => {
+	registerParkedMigrationReverify(null);
+	for (const fixture of parkedFixtures.splice(0)) {
+		await fixture.owner.close();
+		rmSync(fixture.directory, { recursive: true, force: true });
+	}
+});
+
+function parkedFixture(
+	options: { readonly status?: string | null; readonly corruptIndex?: boolean; readonly backup?: boolean } = {},
+): ParkedFixture {
+	const directory = mkdtempSync(join(tmpdir(), "migration-reverify-"));
+	const dbPath = join(directory, "memory.db");
+	const backupPath = `${dbPath}.bak-v175-1797826404724`;
+	const key = migrationVerifyCheckpointKey(backupPath);
+	const now = new Date().toISOString();
+	migrate(dbPath, { networkFilesystem: false, now });
+	const database = openConnection(dbPath, { repair: true, networkFilesystem: false, lock: "external", now });
+	database.exec(
+		"CREATE TABLE heavy(a TEXT,b TEXT); CREATE INDEX heavy_a ON heavy(a); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO heavy SELECT 'a'||i,'b'||i FROM n",
+	);
+	if (options.corruptIndex === true)
+		database.exec(
+			"CREATE INDEX heavy_mismatch ON heavy(a); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX heavy_mismatch ON heavy(b)' WHERE name='heavy_mismatch'; PRAGMA writable_schema=RESET",
+		);
+	const status = options.status === undefined ? MIGRATION_VERIFY_PARKED_STATUS : options.status;
+	if (status !== null)
+		database
+			.prepare(
+				"INSERT INTO db_integrity_checkpoints(checkpoint_key,status,attempt_count,schema_version,updated_at) VALUES(?,?,8,(SELECT schema_version FROM pragma_schema_version),?)",
+			)
+			.run(key, status, now);
+	database.close();
+	if (options.backup !== false) {
+		copyFileSync(dbPath, backupPath);
+		const source = statSync(dbPath);
+		writeFileSync(
+			`${backupPath}.cursor.json`,
+			JSON.stringify({
+				sourcePath: dbPath,
+				sourceSize: source.size,
+				sourceMtimeMs: source.mtimeMs,
+				destination: backupPath,
+				offset: source.size,
+			}),
+		);
+		if (status !== null && status !== "running")
+			writeFileSync(`${backupPath}.verdict.json`, JSON.stringify({ status, classifiedAt: now, findingsCount: 1 }));
+	}
+	const fixture: ParkedFixture = {
+		directory,
+		dbPath,
+		backupPath,
+		key,
+		owner: createDbOwnerClient({ dbPath }),
+		published: [],
+		writeBlocks: [],
+		latches: [],
+		settled: [],
+	};
+	parkedFixtures.push(fixture);
+	return fixture;
+}
+
+async function registerFixture(fixture: ParkedFixture, owner: DbOwnerClient = fixture.owner): Promise<void> {
+	await fixture.owner.initialize(fixture.directory);
+	registerParkedMigrationReverify({
+		owner,
+		pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
+		databaseSizeBytes: async () => statSync(fixture.dbPath).size,
+		pruneBackup: (backupPath) => pruneMigrationBackupsAfterIntegrity(fixture.dbPath, undefined, backupPath),
+		publishStatus: (state, _messages, guidance) => fixture.published.push({ state, guidance }),
+		armWriteBlock: () => fixture.writeBlocks.push(1),
+		resetGlobalLatch: () => fixture.latches.push(1),
+		onStart: () => fixture.settled.push("start"),
+		onSettle: () => fixture.settled.push("settle"),
+	});
+}
+
+function auditRows(fixture: ParkedFixture): Array<{ action: string; target_id: string; detail_json: string }> {
+	const database = openConnection(fixture.dbPath, {
+		repair: true,
+		networkFilesystem: false,
+		lock: "external",
+		readonly: true,
+		now: new Date().toISOString(),
+	});
+	try {
+		return database
+			.query("SELECT action,target_id,detail_json FROM audit_events WHERE target_id=?")
+			.all<{ action: string; target_id: string; detail_json: string }>(fixture.key);
+	} finally {
+		database.close();
+	}
+}
+
+describe("manual verification of a parked migration checkpoint", () => {
+	test("re-verifies a parked checkpoint through the real owner and releases the backup", async () => {
+		const fixture = parkedFixture();
+		await registerFixture(fixture);
+		const result = await reverifyParkedMigration({ actor: "operator", reason: "manual re-verify" });
+		expect(result).toMatchObject({
+			status: "pass",
+			checkpointKey: fixture.key,
+			checkpointStatus: "complete",
+			messages: ["ok"],
+			migrationBackupPending: false,
+			ftsStartupRecovery: "next_start",
+		});
+		expect(result.auditId).toStartWith("integrity:");
+		expect(existsSync(fixture.backupPath)).toBe(false);
+		expect(existsSync(`${fixture.backupPath}.cursor.json`)).toBe(false);
+		expect(existsSync(`${fixture.backupPath}.verdict.json`)).toBe(false);
+		expect((await readMigrationVerifyCheckpoint(fixture.owner, fixture.key)).status).toBe("complete");
+		const audit = auditRows(fixture);
+		expect(audit).toHaveLength(1);
+		expect(audit[0]?.action).toBe("database.migration_verify.resolve_parked");
+		expect(JSON.parse(audit[0]?.detail_json ?? "{}")).toMatchObject({
+			from: MIGRATION_VERIFY_PARKED_STATUS,
+			to: "complete",
+			reason: "manual re-verify",
+		});
+		expect(fixture.published.at(-1)).toEqual({ state: "healthy", guidance: undefined });
+		expect(fixture.latches).toEqual([1]);
+		expect(fixture.settled).toEqual(["start", "settle"]);
+		await expect(reverifyParkedMigration({ actor: "operator", reason: "again" })).rejects.toMatchObject({
+			reason: "no_backup",
+		});
+	}, 60_000);
+
+	test("refuses every checkpoint state that is not parked", async () => {
+		await expect(reverifyParkedMigration({ actor: "operator", reason: "r" })).rejects.toMatchObject({
+			reason: "unavailable",
+		});
+		const missing = parkedFixture({ backup: false });
+		await registerFixture(missing);
+		await expect(reverifyParkedMigration({ actor: "operator", reason: "r" })).rejects.toMatchObject({
+			reason: "no_backup",
+		});
+		for (const [status, reason] of [
+			[null, "not_parked"],
+			["running", "not_parked"],
+			["complete", "not_parked"],
+			[MIGRATION_VERIFY_FAILED_STATUS, "failed_terminal"],
+		] as const) {
+			const fixture = parkedFixture({ status });
+			await registerFixture(fixture);
+			await expect(reverifyParkedMigration({ actor: "operator", reason: "r" })).rejects.toBeInstanceOf(
+				ParkedMigrationReverifyRefused,
+			);
+			await expect(reverifyParkedMigration({ actor: "operator", reason: "r" })).rejects.toMatchObject({ reason });
+			expect(existsSync(fixture.backupPath)).toBe(true);
+			expect(fixture.settled).toEqual([]);
+		}
+	}, 60_000);
+
+	test("runs once when invoked concurrently and the owner refuses a second resolution", async () => {
+		const fixture = parkedFixture();
+		await registerFixture(fixture);
+		const results = await Promise.allSettled([
+			reverifyParkedMigration({ actor: "operator", reason: "first" }),
+			reverifyParkedMigration({ actor: "operator", reason: "second" }),
+		]);
+		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+		const rejected = results.find((result) => result.status === "rejected");
+		expect(rejected?.status === "rejected" ? rejected.reason : null).toMatchObject({ reason: "in_progress" });
+		expect(auditRows(fixture)).toHaveLength(1);
+		const check = await runMigrationIntegrityVerify({ owner: fixture.owner, attemptDeadlineMs: 60_000 });
+		if (check.check === undefined) throw new Error("full check did not complete");
+		await expect(
+			resolveParkedMigrationVerify(fixture.owner, fixture.key, "complete", check.check, "operator", "replay"),
+		).rejects.toThrow("not parked");
+		expect(auditRows(fixture)).toHaveLength(1);
+	}, 60_000);
+
+	test("records a real integrity failure as terminal failed and keeps the backup", async () => {
+		const fixture = parkedFixture({ corruptIndex: true });
+		await registerFixture(fixture);
+		const result = await reverifyParkedMigration({ actor: "operator", reason: "manual re-verify" });
+		expect(result.status).toBe("failed");
+		expect(result.checkpointStatus).toBe(MIGRATION_VERIFY_FAILED_STATUS);
+		expect((await readMigrationVerifyCheckpoint(fixture.owner, fixture.key)).status).toBe(
+			MIGRATION_VERIFY_FAILED_STATUS,
+		);
+		expect(readMigrationVerifySidecarStatus(fixture.backupPath)).toBe(MIGRATION_VERIFY_FAILED_STATUS);
+		expect(existsSync(fixture.backupPath)).toBe(true);
+		expect(fixture.writeBlocks).toEqual([1]);
+		expect(fixture.published.at(-1)?.state).toBe("corrupt");
+		expect(auditRows(fixture)).toHaveLength(1);
+		await expect(reverifyParkedMigration({ actor: "operator", reason: "r" })).rejects.toMatchObject({
+			reason: "failed_terminal",
+		});
+	}, 60_000);
+
+	test("stays parked when the full check misses its deadline or the daemon shuts down", async () => {
+		const fixture = parkedFixture();
+		let cancelled = 0;
+		const blocking = new Proxy(fixture.owner, {
+			get(target, property, receiver) {
+				if (property !== "submit") return Reflect.get(target, property, receiver);
+				return (request: Parameters<DbOwnerClient["submit"]>[0], options: Parameters<DbOwnerClient["submit"]>[1]) => {
+					if (options.operation !== "integrity.migration-verify.global") return target.submit(request, options);
+					let reject: (error: Error) => void = () => {};
+					const result = new Promise<never>((_resolve, fail) => {
+						reject = fail;
+					});
+					return {
+						job: { enqueuedAt: Date.now() },
+						result,
+						metrics: Promise.resolve(undefined),
+						cancel: () => {
+							cancelled += 1;
+							reject(new DbOwnerDeadlineError("integrity-job"));
+						},
+					};
+				};
+			},
+		});
+		await registerFixture(fixture, blocking);
+		const pending = reverifyParkedMigration({ actor: "operator", reason: "manual re-verify" });
+		await Bun.sleep(50);
+		cancelParkedMigrationReverify();
+		const result = await pending;
+		expect(cancelled).toBe(1);
+		expect(result).toMatchObject({ status: "incomplete", checkpointStatus: MIGRATION_VERIFY_PARKED_STATUS });
+		expect((await readMigrationVerifyCheckpoint(fixture.owner, fixture.key)).status).toBe(
+			MIGRATION_VERIFY_PARKED_STATUS,
+		);
+		expect(existsSync(fixture.backupPath)).toBe(true);
+		expect(readMigrationVerifySidecarStatus(fixture.backupPath)).toBe(MIGRATION_VERIFY_PARKED_STATUS);
+		expect(auditRows(fixture)).toHaveLength(0);
+		expect(fixture.settled).toEqual(["start", "settle"]);
+	}, 60_000);
 });

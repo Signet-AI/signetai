@@ -133,6 +133,7 @@ let latestStatus: DatabaseIntegrityStatus = {
 type GlobalIntegrityState = "healthy" | "corrupt" | "unavailable" | "degraded";
 let globalIntegrityState: GlobalIntegrityState | null = null;
 let globalIntegrityMessage: string | null = null;
+let globalIntegrityGuidance: string | null = null;
 let incrementalIntegrityState: DatabaseIntegrityState = "unknown";
 let incrementalIntegrityMessage: string | null = null;
 let globalQuickCheck: IntegrityCheckStatus = UNKNOWN_CHECK;
@@ -147,7 +148,7 @@ function integrityVerdict(): Pick<DatabaseIntegrityStatus, "state" | "integrity"
 		state,
 		integrity: globalWins ? globalIntegrityMessage : incrementalIntegrityMessage,
 		quickCheck: globalWins ? globalQuickCheck : incrementalQuickCheck,
-		repairGuidance: state === "corrupt" ? REPAIR_GUIDANCE : null,
+		repairGuidance: state === "corrupt" ? REPAIR_GUIDANCE : globalWins ? globalIntegrityGuidance : null,
 	};
 }
 
@@ -172,6 +173,7 @@ function mergeIntegrityState(
 export function resetGlobalIntegrityLatch(): void {
 	globalIntegrityState = null;
 	globalIntegrityMessage = null;
+	globalIntegrityGuidance = null;
 	globalQuickCheck = UNKNOWN_CHECK;
 }
 
@@ -274,11 +276,13 @@ export function publishDatabaseIntegrityStatus(
 	state: "healthy" | GlobalIntegrityState,
 	messages: readonly string[] = [],
 	owner?: DbOwnerClient,
+	repairGuidance: string | null = null,
 ): void {
 	const shouldReplaceLatch =
 		globalIntegrityState === null || INTEGRITY_STATE_SEVERITY[state] >= INTEGRITY_STATE_SEVERITY[globalIntegrityState];
 	if (shouldReplaceLatch) {
 		globalIntegrityState = state;
+		globalIntegrityGuidance = repairGuidance;
 		globalQuickCheck =
 			state === "healthy"
 				? { ok: true, messages: [] }

@@ -76,6 +76,7 @@ export interface RequestBodies {
 	readonly ApiKeyCreateBody: Wire.ApiKeyCreateBody;
 	readonly BackfillHintsBody: Wire.BackfillHintsBody;
 	readonly CheckFtsBody: Wire.CheckFtsBody;
+	readonly MigrationVerifyBody: Wire.MigrationVerifyBody;
 	readonly ReembedBody: Wire.ReembedBody;
 	readonly ReembedMigrationBody: Wire.ReembedMigrationBody;
 	readonly VectorRepairBody: Wire.VectorRepairBody;
