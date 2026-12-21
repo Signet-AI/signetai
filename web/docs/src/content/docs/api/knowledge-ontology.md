@@ -1101,13 +1101,13 @@ operations in order. Each operation is atomic, but the request as a whole is
 not: a failed operation does not stop later ones.
 
 Response: `{ "ok", "items": [...], "agentId" }`, plus `error`, `retryFrom`,
-and `retryable` when set. Each item has `index`, `ok`, and `proposal` and
-`result`, or `error` (with `retryable` when a retry may succeed).
+`retryable`, and `outcomeUnknown` when set. Each item has `index`, `ok`, and
+`proposal` and `result`, or `error` (with `retryable` when a retry may succeed).
 
 | Status | When |
 |--------|------|
 | `200` | At least one operation applied |
-| `400` | Validation failed, or no operation applied (`error: "No ontology operations applied"`) |
+| `400` | Validation failed, no operation applied (`error: "No ontology operations applied"`), or the outcome of a write is unknown (`outcomeUnknown`) |
 | `403` | Agent scope conflict, or no `passId` without an admin target |
 | `404` | `passId` is not a running pass of the agent |
 | `503` | A write transaction failed after earlier ones committed; `retryable: true` and `retryFrom` |
@@ -1118,6 +1118,13 @@ response's `items` cover the prefix; an item there with `ok: false` and
 `attention:$<index>` reference to a committed flag with
 `attention:<uuid>`, using that flag item's `result.attentionId`, and subtract
 `retryFrom` from references to flags that are retried.
+
+When the daemon cannot confirm whether a write committed, for example because
+the database owner restarted before replying, the response has
+`retryable: false` and `outcomeUnknown`, the indexes whose outcome is unknown.
+`items` still covers the confirmed prefix. Check the graph (for example with
+`search_entities` or the proposals list) before sending those operations
+again.
 
 **Provenance by operation.** Content operations (claims, entities, entity
 aliases including `archive_entity_alias`, links) need exact-quote evidence
