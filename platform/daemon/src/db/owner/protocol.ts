@@ -623,6 +623,10 @@ export type DbOwnerRequest =
 	| { readonly kind: "dreaming_review_due"; readonly input: DbOwnerDreamingReviewDue }
 	| { readonly kind: "dreaming_evidence_classify"; readonly input: DbOwnerDreamingEvidenceClassify }
 	| {
+			readonly kind: "dreaming_operations_step";
+			readonly input: import("../../dreaming/operations/operations").DreamingOperationsStep;
+	  }
+	| {
 			readonly kind: "dreaming_evidence_manual_requeue";
 			readonly input: {
 				readonly agentId: string;

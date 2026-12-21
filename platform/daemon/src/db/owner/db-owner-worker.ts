@@ -1808,6 +1808,11 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "dreaming_pass_finalize") return executeDreamingPassFinalize(job.request, context);
 		if (job.request.kind === "dreaming_review_due") return await executeDreamingReviewDue(job.request);
 		if (job.request.kind === "dreaming_evidence_classify") return await executeDreamingEvidenceClassify(job.request);
+		if (job.request.kind === "dreaming_operations_step") {
+			const { runDreamingOperationsStep } = await import("../../dreaming/operations/operations");
+			const { getDbAccessor } = await import("./accessor");
+			return await runDreamingOperationsStep(getDbAccessor(), job.request.input);
+		}
 		if (job.request.kind === "dreaming_evidence_manual_requeue") {
 			if (job.lane !== "write") throw new Error("Manual requeue requires the write lane");
 			const input = job.request.input;

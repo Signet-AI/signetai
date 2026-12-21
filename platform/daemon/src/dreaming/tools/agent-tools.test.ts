@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { createDreamingAgentTools } from "./agent-tools";
 import { runDreamingAgentPass, getDreamingToolCalls } from "../passes/dreaming";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -464,33 +464,25 @@ describe("dreaming-agent-tools", () => {
 	}, 30000);
 
 	it("preserves a retry boundary through the Pi capability after a writer failure (#1414)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		for (let index = 0; index < 25; index += 1) {
 			insertEpisodicMemory(`m-capability-1414-${index}`, `Capability retry evidence ${index}.`);
 		}
-		const owner = await getDbOwnerForAccessor(base);
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: async (fn) => {
-				const committed = await ownerReadOne<{ n: number }>(
-					owner,
-					"SELECT COUNT(*) AS n FROM entities WHERE agent_id='owner' AND name LIKE 'Capability retry entity %'",
-					[],
-					{ operation: "test.capability.writer-boundary" },
-				);
-				if (committed?.n === 20) throw new Error("injected capability writer rejection");
-				return enqueue((db) => {
-					const clock = spyOn(performance, "now").mockReturnValue(0);
-					try {
-						return fn(db);
-					} finally {
-						clock.mockRestore();
-					}
-				});
-			},
-		};
+		const accessor = getDbAccessor();
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = owner.submit;
+		spyOn(owner, "submit").mockImplementation((request, options) => {
+			if (options.operation !== "dreaming.operations.write") return submit(request, options);
+			const committed = accessor.withReadDb((db) =>
+				db
+					.prepare(
+						"SELECT COUNT(*) AS n FROM entities WHERE agent_id='owner' AND name LIKE 'Capability retry entity %'",
+					)
+					.get(),
+			);
+			if (typeof committed === "object" && committed !== null && "n" in committed && committed.n === 20)
+				throw new Error("injected capability writer rejection");
+			return submit(request, options);
+		});
 		const tools = createDreamingAgentTools({ accessor, agentId: "owner", allowedAgentIds: ["owner"], actor: "owner" });
 		const result = readResult(
 			await findTool(tools, "apply_ontology_ops").execute(

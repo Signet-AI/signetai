@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, type DbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { applyOntologyProposal, getOntologyProposal, rejectOntologyProposal } from "../../ontology/proposals/proposals";
 import { applyDreamingOperations, type DreamingOperationRequest } from "./operations";
 
@@ -64,13 +65,27 @@ describe("dreaming operations", () => {
 		});
 	}
 
-	function withFixedBatchClock<T>(write: () => T): T {
-		const clock = spyOn(performance, "now").mockReturnValue(0);
-		try {
-			return write();
-		} finally {
-			clock.mockRestore();
-		}
+	async function rejectWriteStepsWhen(
+		reject: () => boolean,
+		message: string,
+	): Promise<{ readonly writes: () => number; readonly restore: () => void }> {
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		let writes = 0;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			if (options.operation !== "dreaming.operations.write") return submit(request, options);
+			if (reject()) throw new Error(message);
+			writes += 1;
+			return submit(request, options);
+		});
+		return { writes: () => writes, restore: () => spy.mockRestore() };
+	}
+
+	function proposalCount(): number {
+		const row = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT COUNT(*) AS count FROM ontology_proposals").get(),
+		);
+		return typeof row === "object" && row !== null && "count" in row && typeof row.count === "number" ? row.count : 0;
 	}
 
 	function flag(operation: Record<string, unknown>): DreamingOperationRequest {
@@ -482,20 +497,10 @@ describe("dreaming operations", () => {
 	});
 
 	it("bounds large apply requests across yielding writer transactions (#1337)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		for (let index = 0; index < 25; index += 1) {
 			insertEpisodicMemory(`m-1337-${index}`, `Evidence for operation ${index}.`);
 		}
-		let transactions = 0;
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: (fn) => {
-				transactions++;
-				return enqueue(fn);
-			},
-		};
+		const transactions = await rejectWriteStepsWhen(() => false, "unused");
 		let eventLoopTicks = 0;
 		const timer = setInterval(() => {
 			eventLoopTicks += 1;
@@ -503,7 +508,7 @@ describe("dreaming operations", () => {
 		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
 		try {
 			result = await applyDreamingOperations({
-				accessor,
+				accessor: getDbAccessor(),
 				agentId: "agent-a",
 				actor: "dreaming",
 				operations: Array.from({ length: 25 }, (_, index) => ({
@@ -526,7 +531,7 @@ describe("dreaming operations", () => {
 		expect(result.ok).toBe(true);
 		expect(result.items).toHaveLength(25);
 		expect(result.items.map((item) => item.index)).toEqual(Array.from({ length: 25 }, (_, index) => index));
-		expect(transactions).toBeGreaterThanOrEqual(3);
+		expect(transactions.writes()).toBe(25);
 		expect(eventLoopTicks).toBeGreaterThan(0);
 		expect(
 			getDbAccessor().withReadDb((db) =>
@@ -535,31 +540,74 @@ describe("dreaming operations", () => {
 		).toEqual({ c: 25 });
 	});
 
+	it("keeps interactive owner reads and the event loop responsive while a large apply request runs", async () => {
+		const turns = Array.from(
+			{ length: 24_000 },
+			(_, index) => `User: turn ${index} asks about the release plan.\nAssistant: reply ${index} covers the plan.\n`,
+		);
+		const quote = "reply 23999 covers the plan.";
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					`INSERT INTO session_transcripts (session_key, agent_id, content, created_at, updated_at, completed_at)
+					 VALUES ('large-session', 'agent-a', ?, datetime('now'), datetime('now'), datetime('now'))`,
+				)
+				.run(turns.join("")),
+		);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const pending = applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: Array.from({ length: 40 }, (_, index) => ({
+				operation: "create_entity",
+				payload: { name: `Large pass entity ${index}`, type: "project" },
+				evidence: [{ source_ref: "transcript:large-session", quote }],
+			})),
+		});
+		let settled = false;
+		void pending.finally(() => {
+			settled = true;
+		});
+		let lastTick = performance.now();
+		let maxLoopGapMs = 0;
+		const ticker = setInterval(() => {
+			const now = performance.now();
+			maxLoopGapMs = Math.max(maxLoopGapMs, now - lastTick);
+			lastTick = now;
+		}, 5);
+		const readLatenciesMs: number[] = [];
+		try {
+			while (!settled) {
+				const started = performance.now();
+				await owner.submit(
+					{ kind: "query", statement: { sql: "SELECT 1 AS one", result: "get", readonly: true } },
+					{ operation: "test.interactive-read", lane: "read", deadlineMs: 30_000 },
+				).result;
+				readLatenciesMs.push(performance.now() - started);
+				await Bun.sleep(20);
+			}
+		} finally {
+			clearInterval(ticker);
+		}
+		const result = await pending;
+
+		expect(result.ok).toBe(true);
+		expect(result.items.filter((item) => item.ok)).toHaveLength(40);
+		expect(readLatenciesMs.length).toBeGreaterThan(5);
+		expect(Math.max(...readLatenciesMs)).toBeLessThan(500);
+		expect(maxLoopGapMs).toBeLessThan(250);
+	}, 120_000);
+
 	it("reports a committed prefix and retries only its suffix after a writer-batch rejection (#1414)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		for (let index = 0; index < 25; index += 1) {
 			insertEpisodicMemory(`m-1414-${index}`, `Evidence for retry operation ${index}.`);
 		}
 		let committedPrefix = 0;
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: (fn) => {
-				const committed = base.withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM ontology_proposals").get());
-				if (
-					committed !== null &&
-					typeof committed === "object" &&
-					"count" in committed &&
-					typeof committed.count === "number" &&
-					committed.count > 0
-				) {
-					committedPrefix = committed.count;
-					return Promise.reject(new Error("injected writer rejection"));
-				}
-				return enqueue((db) => withFixedBatchClock(() => fn(db)));
-			},
-		};
+		const rejection = await rejectWriteStepsWhen(() => {
+			committedPrefix = proposalCount();
+			return committedPrefix >= 12;
+		}, "injected writer rejection");
 		const operations: DreamingOperationRequest[] = Array.from({ length: 25 }, (_, index) => ({
 			operation: "create_entity",
 			payload: { name: `Issue 1414 entity ${index}`, type: "project" },
@@ -573,7 +621,13 @@ describe("dreaming operations", () => {
 			],
 		}));
 
-		const partial = await applyDreamingOperations({ accessor, agentId: "agent-a", actor: "dreaming", operations });
+		const partial = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations,
+		});
+		rejection.restore();
 		expect(partial.error).toContain("injected");
 		expect(partial.ok).toBe(false);
 		expect(partial.retryable).toBe(true);
@@ -608,28 +662,11 @@ describe("dreaming operations", () => {
 	});
 
 	it("retries a suffix-local attention flag/archive pair without leaving an orphan (#1414)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		insertEntity("e-1414-husk", "Retry Husk", "retry husk");
 		for (let index = 0; index < 20; index += 1) {
 			insertEpisodicMemory(`m-1414-suffix-${index}`, `Evidence for suffix retry ${index}.`);
 		}
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: (fn) => {
-				const committed = base.withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM ontology_proposals").get());
-				if (
-					committed !== null &&
-					typeof committed === "object" &&
-					"count" in committed &&
-					typeof committed.count === "number" &&
-					committed.count >= 20
-				)
-					return Promise.reject(new Error("injected suffix writer rejection"));
-				return enqueue((db) => withFixedBatchClock(() => fn(db)));
-			},
-		};
+		const rejection = await rejectWriteStepsWhen(() => proposalCount() >= 20, "injected suffix writer rejection");
 		const operations: DreamingOperationRequest[] = Array.from({ length: 20 }, (_, index) => ({
 			operation: "create_entity",
 			payload: { name: `Issue 1414 prefix entity ${index}`, type: "project" },
@@ -654,7 +691,13 @@ describe("dreaming operations", () => {
 			},
 		);
 
-		const partial = await applyDreamingOperations({ accessor, agentId: "agent-a", actor: "dreaming", operations });
+		const partial = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations,
+		});
+		rejection.restore();
 		expect(partial.error).toContain("injected");
 		expect(partial.ok).toBe(false);
 		expect(partial.retryable).toBe(true);
@@ -699,28 +742,11 @@ describe("dreaming operations", () => {
 	});
 
 	it("accepts an in-range retained attention coordinate after suffix retry without orphaning the flag (#1414)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		insertEntity("e-1414-in-range-husk", "In-range Retry Husk", "in-range retry husk");
 		for (let index = 0; index < 100; index += 1) {
 			insertEpisodicMemory(`m-1414-in-range-${index}`, `Evidence for in-range retry ${index}.`);
 		}
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: (fn) => {
-				const committed = base.withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM ontology_proposals").get());
-				if (
-					committed !== null &&
-					typeof committed === "object" &&
-					"count" in committed &&
-					typeof committed.count === "number" &&
-					committed.count >= 10
-				)
-					return Promise.reject(new Error("injected in-range writer rejection"));
-				return enqueue((db) => withFixedBatchClock(() => fn(db)));
-			},
-		};
+		const rejection = await rejectWriteStepsWhen(() => proposalCount() >= 10, "injected in-range writer rejection");
 		const operations: DreamingOperationRequest[] = Array.from({ length: 100 }, (_, index) => {
 			if (index === 20) {
 				return flag({
@@ -749,7 +775,13 @@ describe("dreaming operations", () => {
 			};
 		});
 
-		const partial = await applyDreamingOperations({ accessor, agentId: "agent-a", actor: "dreaming", operations });
+		const partial = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations,
+		});
+		rejection.restore();
 		expect(partial.error).toContain("injected");
 		expect(partial.ok).toBe(false);
 		expect(partial.retryable).toBe(true);
