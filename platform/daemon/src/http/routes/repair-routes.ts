@@ -7,6 +7,7 @@ import { getDreamingWorkerAgentIds } from "../../dreaming/passes/worker";
 import { type AuthConfig, requirePermission } from "../../auth";
 import type { ReadDb, WriteDb } from "../../db/owner/accessor";
 import { type DbAccessor, getDbAccessor } from "../../db/owner/accessor.js";
+import { isDbOwnerUnavailable } from "../../db/owner/client";
 import { fetchEmbedding } from "../../inference/embeddings/fetch.js";
 import { loadMemoryConfig } from "../../config/memory-config.js";
 import { clusterEntities } from "../../ontology/graph/community-detection.js";
@@ -594,16 +595,23 @@ export function registerRepairRoutes(
 				return respondRepair(c, { ...result, outcome: { status: "failed", code: "integrity_failed", reason } }, 422);
 			return respondRepair(c, { ...result, outcome: { status: "unavailable", reason, retryAfterMs: 1000 } });
 		} catch (error) {
-			if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
-			const body = { error: error.message, reason: error.reason };
-			if (error.reason === "unavailable")
+			if (
+				isDbOwnerUnavailable(error) ||
+				(error instanceof ParkedMigrationReverifyRefused && error.reason === "unavailable")
+			)
 				return respondRepair(c, {
-					...body,
+					error: error.message,
+					reason: "unavailable",
 					outcome: { status: "unavailable", reason: error.message, retryAfterMs: 1000 },
 				});
+			if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
 			return respondRepair(
 				c,
-				{ ...body, outcome: { status: "refused", kind: "conflict", reason: error.message } },
+				{
+					error: error.message,
+					reason: error.reason,
+					outcome: { status: "refused", kind: "conflict", reason: error.message },
+				},
 				error.reason === "no_backup" ? 404 : undefined,
 			);
 		}
