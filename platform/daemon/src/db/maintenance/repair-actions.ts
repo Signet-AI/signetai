@@ -1,5 +1,7 @@
 import type { OperationOutcome } from "@signet/core-binding";
 import { QUEUE_BATCH } from "../../runtime/operator/queue-batch";
+import { linkMemoryToEntities, previewMemoryEntityLinks } from "../../recall/graph/inline-entity-linker.js";
+import { countUnhinted, countUnlinked, enqueueHintBatch, unlinkedMemories } from "./repair-selection";
 import {
 	memoriesFtsNeedsTokenizerRepair,
 	readMemoriesFtsIndexRowCount,
@@ -3568,4 +3570,66 @@ export async function pruneTerminalJobs(
 		preview: dryRun ? result.preview : undefined,
 		totalMatching: dryRun ? result.totalMatching : undefined,
 	};
+}
+
+export interface EntityLinkBatch {
+	readonly processed: number;
+	readonly linked: number;
+	readonly entities: number;
+	readonly aspects: number;
+	readonly attributes: number;
+	readonly memories: number;
+	readonly cursor: string;
+	readonly remaining: number;
+}
+
+export async function relinkEntityBatch(
+	accessor: DbAccessor,
+	request: { readonly agentId: string; readonly batchSize: number; readonly cursor: string; readonly dryRun: boolean },
+): Promise<EntityLinkBatch> {
+	const { agentId, batchSize, cursor, dryRun } = request;
+	return await withRepairWriteTx(
+		accessor,
+		(db) => {
+			const batch = unlinkedMemories(db, agentId, cursor, batchSize);
+			const totals = { linked: 0, entities: 0, aspects: 0, attributes: 0, memories: 0 };
+			for (const memory of batch) {
+				const result = dryRun
+					? previewMemoryEntityLinks(db, memory.id, memory.content, agentId)
+					: linkMemoryToEntities(db, memory.id, memory.content, agentId);
+				totals.linked += result.linked;
+				totals.entities += result.entityIds.length;
+				totals.aspects += result.aspects;
+				totals.attributes += result.attributes;
+				if (result.linked > 0) totals.memories += 1;
+			}
+			const next = batch.at(-1)?.id ?? cursor;
+			return {
+				...totals,
+				processed: batch.length,
+				cursor: next,
+				remaining: dryRun ? countUnlinked(db, agentId) : countUnlinked(db, agentId, next),
+			};
+		},
+		dryRun ? "db:repair.relink-entities.preview" : "db:repair.relink-entities.write",
+	);
+}
+
+export async function backfillHintBatch(
+	accessor: DbAccessor,
+	request: { readonly batchSize: number; readonly cursor: string },
+): Promise<{
+	readonly enqueued: number;
+	readonly processed: number;
+	readonly cursor: string;
+	readonly remaining: number;
+}> {
+	return await withRepairWriteTx(
+		accessor,
+		(db) => {
+			const batch = enqueueHintBatch(db, request.cursor, request.batchSize);
+			return { ...batch, remaining: countUnhinted(db, batch.cursor) };
+		},
+		"db:repair.backfill-hints.enqueue",
+	);
 }

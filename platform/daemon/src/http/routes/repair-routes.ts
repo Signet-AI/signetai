@@ -20,6 +20,7 @@ import {
 	forgetDeadMemories,
 	getDedupStats,
 	getEmbeddingGapStats,
+	backfillHintBatch,
 	integrityCheck,
 	pruneChunkGroupEntities,
 	pruneGenericEntities,
@@ -27,20 +28,13 @@ import {
 	type RepairContext,
 	type RepairResult,
 	rebuildDerivedIndexes,
+	relinkEntityBatch,
 	reembedMissingMemories,
 	reembedModelMigration,
 	releaseStaleLeases,
 	requeueDeadJobs,
 	resyncVectorIndex,
 } from "../../db/maintenance/repair-actions.js";
-import {
-	type MemoryRow,
-	countUnhinted,
-	countUnlinked,
-	enqueueHintBatch,
-	unlinkedMemories,
-} from "../../db/maintenance/repair-selection";
-import { linkMemoryToEntities, previewMemoryEntityLinks } from "../../recall/graph/inline-entity-linker.js";
 import {
 	ALL_AGENTS_SCOPE,
 	decodeRepairCursor,
@@ -474,73 +468,41 @@ export function registerRepairRoutes(
 		const decoded = readCursor(c, "relink-entities", agentId, body.cursor);
 		if (decoded instanceof Response) return decoded;
 		const cursor = decoded.key ?? "";
-		const db = accessor();
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const batch: readonly MemoryRow[] = db.withReadDb(
-			(read: ReadDb) => unlinkedMemories(read, agentId, cursor, batchSize),
-			"db:repair.relink-entities.select",
-		);
-		const nextKey = batch.at(-1)?.id ?? cursor;
-		const next = nextKey ? encodeRepairCursor("relink-entities", agentId, nextKey) : null;
-		const totals = { linked: 0, entities: 0, aspects: 0, attributes: 0, memories: 0 };
-		const add = (result: ReturnType<typeof linkMemoryToEntities>): void => {
-			totals.linked += result.linked;
-			totals.entities += result.entityIds.length;
-			totals.aspects += result.aspects;
-			totals.attributes += result.attributes;
-			if (result.linked > 0) totals.memories += 1;
+		const batch = await relinkEntityBatch(accessor(), { agentId, batchSize, cursor, dryRun: body.dryRun === true });
+		const next = batch.cursor ? encodeRepairCursor("relink-entities", agentId, batch.cursor) : null;
+		const counts = {
+			processed: batch.processed,
+			linked: batch.linked,
+			entities: batch.entities,
+			aspects: batch.aspects,
+			attributes: batch.attributes,
 		};
 		if (body.dryRun === true) {
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			const unlinked: number = db.withReadDb((read: ReadDb) => {
-				for (const memory of batch) add(previewMemoryEntityLinks(read, memory.id, memory.content, agentId));
-				return countUnlinked(read, agentId);
-			}, "db:repair.relink-entities.preview");
-			const projectedRemaining = Math.max(0, unlinked - totals.memories);
+			const projectedRemaining = Math.max(0, batch.remaining - batch.memories);
 			return json(c, {
 				action: "relink-entities",
 				dryRun: true,
-				processed: batch.length,
-				linked: totals.linked,
-				entities: totals.entities,
-				aspects: totals.aspects,
-				attributes: totals.attributes,
-				remaining: unlinked,
+				...counts,
+				remaining: batch.remaining,
 				projectedRemaining,
 				cursor: next,
 				affected: 0,
-				complete: batch.length < batchSize,
-				message: `dry run: ${totals.linked} link(s) would be added across ${totals.memories} memories; ${projectedRemaining} would remain unlinked`,
+				complete: batch.processed < batchSize,
+				message: `dry run: ${batch.linked} link(s) would be added across ${batch.memories} memories; ${projectedRemaining} would remain unlinked`,
 			});
 		}
-		for (const memory of batch) {
-			add(
-				// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-				db.withWriteTx(
-					(write: WriteDb) => linkMemoryToEntities(write, memory.id, memory.content, agentId),
-					"db:repair.relink-entities.write",
-				),
-			);
-		}
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const remaining: number = db.withReadDb(
-			(read: ReadDb) => countUnlinked(read, agentId, nextKey),
-			"db:repair.relink-entities.remaining",
-		);
 		return json(c, {
 			action: "relink-entities",
 			dryRun: false,
-			processed: batch.length,
-			linked: totals.linked,
-			entities: totals.entities,
-			aspects: totals.aspects,
-			attributes: totals.attributes,
-			remaining,
+			...counts,
+			remaining: batch.remaining,
 			cursor: next,
-			affected: totals.memories,
-			complete: remaining === 0,
+			affected: batch.memories,
+			complete: batch.remaining === 0,
 			message:
-				remaining > 0 ? `${remaining} memories still need linking — call again with cursor` : "all memories visited",
+				batch.remaining > 0
+					? `${batch.remaining} memories still need linking — call again with cursor`
+					: "all memories visited",
 		});
 	});
 
@@ -550,17 +512,8 @@ export function registerRepairRoutes(
 		const body = await decodeBody(c, "BackfillHintsBody");
 		const decoded = readCursor(c, "backfill-hints", ALL_AGENTS_SCOPE, body.cursor);
 		if (decoded instanceof Response) return decoded;
-		const db = accessor();
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-		const batch: ReturnType<typeof enqueueHintBatch> = db.withWriteTx(
-			(write: WriteDb) => enqueueHintBatch(write, decoded.key ?? "", body.batchSize ?? 50),
-			"db:repair.backfill-hints.enqueue",
-		);
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const remaining: number = db.withReadDb(
-			(read: ReadDb) => countUnhinted(read, batch.cursor),
-			"db:repair.backfill-hints.remaining",
-		);
+		const batch = await backfillHintBatch(accessor(), { batchSize: body.batchSize ?? 50, cursor: decoded.key ?? "" });
+		const remaining = batch.remaining;
 		return json(c, {
 			action: "backfill-hints",
 			enqueued: batch.enqueued,
