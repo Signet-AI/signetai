@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import { setSecretKeyringForTests } from "@signet/core";
-import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +16,7 @@ import {
 	getLlmConcurrencyStatus,
 	withLlmConcurrency,
 } from "./provider";
-import { invalidateSecretsCache } from "../../secrets/secrets";
+import { invalidateSecretsCache, putSecret } from "../../secrets/secrets";
 import { openRuntimeConfig, reloadRuntimeConfig } from "../../config/runtime-config-store";
 
 const originalFetch = globalThis.fetch;
@@ -1989,6 +1988,53 @@ describe("InferenceRouter ChatGPT account models", () => {
 		});
 	});
 
+	it("keeps a model rejection block when the provider rotates the sign-in tokens", async () => {
+		const originalWebSocket = globalThis.WebSocket;
+		class RefusedWebSocket {
+			constructor() {
+				throw new Error("websocket refused in test");
+			}
+		}
+		Object.defineProperty(globalThis, "WebSocket", { value: RefusedWebSocket, configurable: true, writable: true });
+		try {
+			await withChatgptAccount("account-rotates-tokens", listed, async (dir) => {
+				globalThis.fetch = mock((input: string | URL | Request) => {
+					const url = String(input instanceof Request ? input.url : input);
+					if (url.includes("/codex/models")) return listed();
+					return Promise.resolve(
+						new Response(
+							JSON.stringify({
+								error: {
+									message: "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
+								},
+							}),
+							{ status: 400, headers: { "content-type": "application/json" } },
+						),
+					);
+				}) as unknown as typeof fetch;
+				const router = getOrCreateInferenceRouter(dir);
+				await router.execute({ operation: "interactive", explicitTargets: ["chatgpt/rejected"] }, "Hi", {
+					maxTokens: 8,
+					timeoutMs: 5000,
+				});
+				const blocked = await router.status(true);
+				expect(blocked.ok && blocked.value.runtimeSnapshot.targets["chatgpt/rejected"]?.available).toBe(false);
+				await storeOAuthCredentials("openai-codex", {
+					refresh: "refresh-rotated-by-provider",
+					access: chatgptToken("account-rotates-tokens"),
+					expires: Date.now() + 60 * 60_000,
+				});
+				const rotated = await router.status(true);
+				expect(rotated.ok && rotated.value.runtimeSnapshot.targets["chatgpt/rejected"]?.available).toBe(false);
+				expect(rotated.ok && rotated.value.recentFailures["chatgpt/rejected"]?.error).toContain(
+					"model is not supported",
+				);
+			});
+		} finally {
+			Object.defineProperty(globalThis, "WebSocket", { value: originalWebSocket, configurable: true, writable: true });
+		}
+	});
+
 	it("keeps targets usable and reports an unverified model list when the account list is unavailable", async () => {
 		await withChatgptAccount(
 			"account-list-unavailable",
@@ -2137,35 +2183,88 @@ ${account ? "      account: gateway\n" : ""}      models:
 		}
 	});
 
-	it("releases an authentication block when the account's API key is replaced", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "signet-router-auth-rotated-"));
-		process.env.SIGNET_ROUTER_TEST_GATEWAY_KEY = "revoked-gateway-key";
+	async function withGatewaySecret(
+		run: (dir: string, keyringReads: () => number, used: readonly (string | null)[]) => Promise<void>,
+	): Promise<void> {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-gateway-secret-"));
+		let keyringValue: string | undefined;
+		let reads = 0;
+		setSecretKeyringForTests({
+			platform: process.platform,
+			service: "inference-router-test",
+			account: dir,
+			get: async () => {
+				reads += 1;
+				return keyringValue === undefined ? { state: "missing" } : { state: "found", value: keyringValue };
+			},
+			set: async (value) => {
+				keyringValue = value;
+				return { state: "found", value };
+			},
+		});
 		try {
 			writeRejectionConfig(dir, "retired-model", true);
-			globalThis.fetch = mock((input: string | URL | Request) => {
-				const url = String(input);
+			process.env.SIGNET_PATH = dir;
+			invalidateSecretsCache();
+			await putSecret("SIGNET_ROUTER_TEST_GATEWAY_KEY", "revoked-gateway-key");
+			const used: (string | null)[] = [];
+			globalThis.fetch = mock((input: string | URL | Request, init?: RequestInit) => {
+				const url = String(input instanceof Request ? input.url : input);
 				if (url.endsWith("/models")) {
 					return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
 				}
 				if (url.startsWith("http://127.0.0.1:1234")) {
-					return Promise.resolve(
-						new Response(JSON.stringify({ error: { message: "Unauthorized: invalid api key" } }), { status: 401 }),
+					const authorization = (input instanceof Request ? input.headers : new Headers(init?.headers)).get(
+						"authorization",
 					);
+					used.push(authorization);
+					if (authorization === "Bearer revoked-gateway-key") {
+						return Promise.resolve(
+							new Response(JSON.stringify({ error: { message: "Unauthorized: invalid api key" } }), { status: 401 }),
+						);
+					}
+					return Promise.resolve(openAiSseResponse("primary answer"));
 				}
 				return Promise.resolve(openAiSseResponse("fallback answer"));
 			}) as unknown as typeof fetch;
-			const router = await rejectPrimary(dir);
-			expect((await primaryState(router, true)).available).toBe(false);
-			process.env.SIGNET_ROUTER_TEST_GATEWAY_KEY = "rotated-gateway-key";
-			expect(await primaryState(router, true)).toEqual({ available: true, failure: undefined });
-			const status = await router.status();
-			const fingerprint = createHash("sha256").update("rotated-gateway-key").digest("hex");
-			expect(JSON.stringify(status)).not.toContain(fingerprint);
-			expect(JSON.stringify(status)).not.toContain("rotated-gateway-key");
+			await run(dir, () => reads, used);
 		} finally {
-			Reflect.deleteProperty(process.env, "SIGNET_ROUTER_TEST_GATEWAY_KEY");
+			setSecretKeyringForTests(null);
 			rmSync(dir, { recursive: true, force: true });
 		}
+	}
+
+	it("releases an authentication block when the account's secret is replaced through the daemon", async () => {
+		await withGatewaySecret(async (dir, _reads, used) => {
+			const router = await rejectPrimary(dir);
+			expect((await primaryState(router, true)).available).toBe(false);
+			await putSecret("SIGNET_ROUTER_TEST_GATEWAY_KEY", "rotated-gateway-key");
+			const result = await router.execute({ operation: "interactive" }, "Answer", { maxTokens: 16, timeoutMs: 1000 });
+			expect(result.ok && result.value.text).toBe("primary answer");
+			expect(used.at(-1)).toBe("Bearer rotated-gateway-key");
+			expect(JSON.stringify(await router.status())).not.toContain("rotated-gateway-key");
+		});
+	});
+
+	it("keeps an authentication block when only the process environment key changes", async () => {
+		await withGatewaySecret(async (dir) => {
+			const router = await rejectPrimary(dir);
+			process.env.SIGNET_ROUTER_TEST_GATEWAY_KEY = "environment-gateway-key";
+			try {
+				expect((await primaryState(router, true)).available).toBe(false);
+			} finally {
+				Reflect.deleteProperty(process.env, "SIGNET_ROUTER_TEST_GATEWAY_KEY");
+			}
+		});
+	});
+
+	it("does not read the secret store to check a blocked target during a snapshot rebuild", async () => {
+		await withGatewaySecret(async (dir, reads) => {
+			const router = await rejectPrimary(dir);
+			const before = reads();
+			expect((await primaryState(router, true)).available).toBe(false);
+			expect(reads() - before).toBe(0);
+		});
 	});
 
 	it("releases an accountless target's block when all credentials are invalidated", async () => {
