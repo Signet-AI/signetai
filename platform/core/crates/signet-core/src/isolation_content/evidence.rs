@@ -1452,7 +1452,7 @@ pub fn recheck_export_rows_in_tx(
         let found = live_rows(
             tx,
             &format!(
-                "SELECT m.id,m.agent_id,m.compartment_id,m.visibility,m.project FROM memories m WHERE m.id IN (SELECT value FROM json_each(?)) AND m.is_deleted=0{}",
+                "SELECT m.id,m.agent_id,m.compartment_id,m.visibility,m.project FROM json_each(?) ids JOIN memories m ON m.id=ids.value WHERE m.is_deleted=0{}",
                 memory_filter.sql
             ),
             &ids,
@@ -1478,7 +1478,7 @@ pub fn recheck_export_rows_in_tx(
         let found = live_rows(
             tx,
             &format!(
-                "SELECT e.id,e.agent_id,e.compartment_id FROM entities e WHERE e.id IN (SELECT value FROM json_each(?)){}",
+                "SELECT e.id,e.agent_id,e.compartment_id FROM json_each(?) ids JOIN entities e ON e.id=ids.value{}",
                 entity_filter.sql
             ),
             &ids,
@@ -1503,7 +1503,7 @@ pub fn recheck_export_rows_in_tx(
         let found = live_rows(
             tx,
             &format!(
-                "SELECT r.id,r.source_entity_id,r.target_entity_id FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id WHERE r.id IN (SELECT value FROM json_each(?)){}{}",
+                "SELECT r.id,r.source_entity_id,r.target_entity_id FROM json_each(?) ids JOIN relations r ON r.id=ids.value JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id{}{}",
                 entity_filter.sql, target_filter.sql
             ),
             &ids,
