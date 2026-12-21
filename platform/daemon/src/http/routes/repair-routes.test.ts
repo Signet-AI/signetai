@@ -17,6 +17,7 @@ import { encodeRepairCursor } from "../../db/maintenance/repair-cursor";
 import { registerRepairRoutes } from "./repair-routes";
 import { createDbOwnerClient, DbOwnerDiedError, type DbOwnerClient } from "../../db/owner/client";
 import { registerParkedMigrationReverify } from "../../db/integrity/migration-verify";
+import { registerDaemonLifecycle } from "../../runtime/shutdown/lifecycle";
 
 let db: Database;
 let accessor: DbAccessor;
@@ -548,6 +549,33 @@ describe("POST /api/troubleshoot/exec output framing", () => {
 					spawnedChild.kill("SIGTERM");
 				});
 			}
+		}
+	});
+});
+
+describe("POST /api/troubleshoot/exec daemon lifecycle (#1797)", () => {
+	it("hands restart to the daemon lifecycle owner instead of signalling itself on a timer", async () => {
+		const requests: string[] = [];
+		registerDaemonLifecycle((action, reason) => {
+			requests.push(`${action}:${reason}`);
+			return { accepted: true, action, mode: "replacement" };
+		});
+		const kill = spyOn(process, "kill").mockImplementation(() => true);
+		try {
+			const response = await makeApp({ resolveExecutable: () => null }).request("/api/troubleshoot/exec", {
+				method: "POST",
+				headers: requestHeaders(),
+				body: JSON.stringify({ key: "daemon-restart" }),
+			});
+			const body = await response.text();
+			await new Promise((resolve) => setTimeout(resolve, 2500));
+			expect(response.status).toBe(200);
+			expect(requests).toEqual(["restart:troubleshoot:restart"]);
+			expect(body).toContain('"type":"accepted"');
+			expect(body).not.toContain('"type":"exit"');
+			expect(kill.mock.calls.filter(([pid]) => pid === process.pid)).toEqual([]);
+		} finally {
+			kill.mockRestore();
 		}
 	});
 });
