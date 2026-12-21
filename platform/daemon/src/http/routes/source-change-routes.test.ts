@@ -176,6 +176,22 @@ test("moving an Obsidian source re-roots it instead of adding a second source (#
 	expect(vaults[0]?.id).toBe(body.source.id);
 });
 
+test.each([
+	["missing", 400],
+	["vault-b", 409],
+] as const)("a folder move to %s is refused before the source is removed", async (folder: string, status: number) => {
+	const id = await created("obsidian", { root: join(dir, "vault-a"), name: "Notes" });
+	if (status === 409) await created("obsidian", { root: join(dir, "vault-b") });
+	const before = stored(id);
+	const response = await send("PATCH", `/api/sources/${id}`, { root: join(dir, folder) });
+	expect(response.status).toBe(status);
+	expect(stored(id)).toMatchObject({ generation: before?.generation, root: before?.root, name: "Notes" });
+	const listed: { readonly sources: readonly { readonly id: string }[] } = await (
+		await send("GET", "/api/sources")
+	).json();
+	expect(listed.sources.some((source) => source.id === id)).toBe(true);
+});
+
 test("a PATCH whose body arrives after the source was deleted does not recreate it", async () => {
 	const id = await created("discord", discordSettings);
 	const routes = app();

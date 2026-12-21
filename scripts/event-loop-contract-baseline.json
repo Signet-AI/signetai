@@ -3919,6 +3919,13 @@
       "siteToken": "db:sources.snapshot.export.read"
     },
     {
+      "path": "sources/lifecycle/update.ts",
+      "line": 121,
+      "api": "statSync",
+      "source": "if (!statSync(realpathSync(resolved)).isDirectory())",
+      "category": "hot-path"
+    },
+    {
       "path": "sources/providers/discord/desktop-cache-source.ts",
       "line": 221,
       "api": "lstatSync",
