@@ -622,6 +622,8 @@ export {
 	parseRoutingTargetRef,
 	isLocalInferenceEndpoint,
 	routingTargetLocality,
+	classifyRoutingTarget,
+	type RoutingTargetClass,
 	routingTelemetryAttribution,
 	parseRoutingConfig,
 	validateRoutingReferences,

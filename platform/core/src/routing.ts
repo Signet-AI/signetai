@@ -458,27 +458,23 @@ function asRoutingCostTier(value: unknown): RoutingCostTier | undefined {
 		: undefined;
 }
 
-function inferTargetKind(executor: string): RoutingTargetKind {
-	if (executor === "ollama" || executor === "llama-cpp" || executor === "openai-compatible" || executor === "command") {
-		return executor === "openai-compatible" ? "gateway" : "local";
+export interface RoutingTargetClass {
+	readonly kind: RoutingTargetKind;
+	readonly privacy: RoutingPrivacyTier;
+}
+
+export function classifyRoutingTarget(executor: string, endpoint: string | undefined): RoutingTargetClass {
+	if (executor === "ollama" || executor === "llama-cpp") return { kind: "local", privacy: "local_only" };
+	if (executor === "command") return { kind: "local", privacy: "remote_ok" };
+	if (executor === "openai-compatible") {
+		return isLocalInferenceEndpoint(endpoint)
+			? { kind: "local", privacy: "local_only" }
+			: { kind: "gateway", privacy: "remote_ok" };
 	}
 	if (executor === "acpx" || executor === "claude-code" || executor === "codex" || executor === "opencode") {
-		return "subscription_session";
+		return { kind: "subscription_session", privacy: "restricted_remote" };
 	}
-	return "api";
-}
-
-function inferLegacyTargetKind(executor: string, endpoint: string | undefined): RoutingTargetKind {
-	if (executor === "openai-compatible" && isLocalInferenceEndpoint(endpoint)) return "local";
-	return inferTargetKind(executor);
-}
-
-function inferTargetPrivacy(executor: string, endpoint?: string): RoutingPrivacyTier {
-	if (executor === "openai-compatible" && isLocalInferenceEndpoint(endpoint)) return "local_only";
-	if (executor === "ollama" || executor === "llama-cpp") return "local_only";
-	if (executor === "acpx" || executor === "claude-code" || executor === "codex" || executor === "opencode")
-		return "restricted_remote";
-	return "remote_ok";
+	return { kind: "api", privacy: "remote_ok" };
 }
 
 function mergeUnique(base: readonly string[], extra: readonly string[]): readonly string[] {
@@ -830,33 +826,32 @@ export function parseLocalThinkingConfig(raw: unknown): RoutingLocalThinkingConf
 	};
 }
 
-function parseTargetConfig(raw: unknown): RoutingTargetConfig | null {
-	if (!isRecord(raw)) return null;
+function parseTargetConfig(raw: unknown): RoutingTargetConfig | string {
+	if (!isRecord(raw)) return "must be a mapping";
 	const executor = asString(raw.executor);
-	if (!executor || !ROUTING_EXECUTOR_PATTERN.test(executor)) return null;
+	if (!executor || !ROUTING_EXECUTOR_PATTERN.test(executor)) return `has an invalid executor "${String(raw.executor)}"`;
 	const modelsRaw = isRecord(raw.models) ? raw.models : null;
-	if (!modelsRaw) return null;
+	if (!modelsRaw) return "has no models";
 	const models: Record<string, RoutingModelConfig> = {};
 	for (const [modelId, modelRaw] of Object.entries(modelsRaw)) {
 		const parsed = parseModelConfig(modelRaw);
 		if (parsed) models[modelId] = parsed;
 	}
-	if (Object.keys(models).length === 0) return null;
+	if (Object.keys(models).length === 0) return "has no valid model (each needs a model name)";
 	const acpx = executor === "acpx" ? parseAcpxConfig(raw) : undefined;
-	if (executor === "acpx" && !acpx) return null;
+	if (executor === "acpx" && !acpx) return "uses executor acpx without an acpx.agent";
 	const openrouterParsed = executor === "openrouter" ? parseOpenRouterConfig(raw) : undefined;
-	if (openrouterParsed === null) return null;
+	if (openrouterParsed === null) return "has an invalid openrouter config";
 	const openrouter = openrouterParsed ?? undefined;
 	const thinking = LOCAL_THINKING_EXECUTORS.has(executor) ? parseLocalThinkingConfig(raw.thinking) : undefined;
 	const endpoint = asString(raw.endpoint ?? raw.baseUrl ?? raw.base_url);
+	const classified = classifyRoutingTarget(executor, endpoint);
+	const kind = asString(raw.kind);
 	return {
-		kind: (() => {
-			const parsed = asString(raw.kind);
-			if (parsed && (ROUTING_TARGET_KINDS as readonly string[]).includes(parsed)) {
-				return parsed as RoutingTargetKind;
-			}
-			return inferTargetKind(executor);
-		})(),
+		kind:
+			kind && (ROUTING_TARGET_KINDS as readonly string[]).includes(kind)
+				? (kind as RoutingTargetKind)
+				: classified.kind,
 		executor: executor as RoutingExecutorKind,
 		account: asString(raw.account),
 		endpoint,
@@ -864,7 +859,7 @@ function parseTargetConfig(raw: unknown): RoutingTargetConfig | null {
 		acpx,
 		openrouter,
 		...(thinking ? { thinking } : {}),
-		privacy: asRoutingPrivacyTier(raw.privacy, inferTargetPrivacy(executor, endpoint)),
+		privacy: asRoutingPrivacyTier(raw.privacy, classified.privacy),
 		models,
 	};
 }
@@ -991,7 +986,7 @@ export function validateRoutingReferences(config: RoutingConfig): readonly Routi
 			if (!binding) continue;
 			const field = `workloads.${name}`;
 			if (binding.policy) missingPolicy(`${field}.policy`, binding.policy, "warning");
-			if (binding.target) missingTarget(`${field}.target`, binding.target, "warning");
+			if (binding.target) missingTarget(`${field}.target`, binding.target, "error");
 			if (binding.taskClass) missingTaskClass(`${field}.taskClass`, binding.taskClass);
 		}
 	}
@@ -1062,22 +1057,16 @@ export function parseRoutingConfig(raw: unknown): RouterResult<RoutingConfig> {
 	if (targetsRaw) {
 		for (const [targetId, targetRaw] of Object.entries(targetsRaw)) {
 			const parsed = parseTargetConfig(targetRaw);
-			if (parsed) {
+			if (typeof parsed !== "string") {
 				targets[targetId] = parsed;
 				continue;
 			}
-			if (
-				isRecord(targetRaw) &&
-				asString(targetRaw.executor) === "openrouter" &&
-				parseOpenRouterConfig(targetRaw) === null
-			) {
-				invalidTargetIssues.push({
-					severity: "error",
-					field: `targets.${targetId}.openrouter`,
-					ref: targetId,
-					message: `Target "${targetId}" has an invalid openrouter config; the routing config fails and every routed call returns invalid-config until it is fixed.`,
-				});
-			}
+			invalidTargetIssues.push({
+				severity: "error",
+				field: parsed.includes("openrouter") ? `targets.${targetId}.openrouter` : `targets.${targetId}`,
+				ref: targetId,
+				message: `Target "${targetId}" ${parsed}; the routing config fails and every routed call returns invalid-config until it is fixed.`,
+			});
 		}
 	}
 
@@ -1436,7 +1425,7 @@ function buildCandidateTrace(
 	const reasons: string[] = [];
 	let score = 0;
 	const requiredPrivacy = request.privacy ?? config.taskClasses[classification.taskClass]?.privacy ?? "remote_ok";
-	const targetPrivacy = target.privacy ?? inferTargetPrivacy(target.executor, target.endpoint);
+	const targetPrivacy = target.privacy ?? classifyRoutingTarget(target.executor, target.endpoint).privacy;
 	if (privacyRank(targetPrivacy) < privacyRank(requiredPrivacy)) {
 		blockedBy.push(`privacy gate (${requiredPrivacy})`);
 	}
@@ -1449,10 +1438,8 @@ function buildCandidateTrace(
 	) {
 		blockedBy.push("tool-use required");
 	}
-	if (
-		(request.requireStreaming ?? config.taskClasses[classification.taskClass]?.streamingPreferred) &&
-		model.streaming !== true
-	) {
+	const streamingPreferred = config.taskClasses[classification.taskClass]?.streamingPreferred === true;
+	if (request.requireStreaming && model.streaming !== true) {
 		blockedBy.push("streaming required");
 	}
 	if (
@@ -1526,6 +1513,10 @@ function buildCandidateTrace(
 	if (runtime.accountState === "ready") {
 		score += 6;
 		reasons.push("account ready");
+	}
+	if (streamingPreferred && model.streaming === true) {
+		score += 6;
+		reasons.push("streaming preferred");
 	}
 
 	return {
