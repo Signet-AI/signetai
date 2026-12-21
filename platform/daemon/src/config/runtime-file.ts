@@ -1,10 +1,11 @@
 import { open, lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
 import { resolveAgentConfigFile } from "@signet/core";
 import { parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
 import { loadMemoryConfigFromText } from "./memory-config";
+import { reloadRuntimeConfig } from "./runtime-config-store";
 import { constants } from "node:fs";
 const MAX_CONFIG_BYTES = 1_048_576;
 export async function readRuntimeConfigFile(agentsDir: string, refuseSymlinks = false) {
@@ -37,6 +38,7 @@ export async function publishRuntimeConfigFile(file: string, text: string): Prom
 	});
 	if (info?.isSymbolicLink()) throw new IdentityError(409, "config_symlink");
 	await atomicPrivateWrite(file, text);
+	reloadRuntimeConfig(dirname(file));
 }
 
 export type AuthSetting = "mode" | "trustedProxies";
