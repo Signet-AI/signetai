@@ -1,14 +1,8 @@
 import "../../../../../tests/support/connector-safety.js";
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import * as realOs from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-mock.module("node:os", () => ({
-	...realOs,
-	default: { ...realOs, homedir: () => process.env.HOME ?? realOs.homedir() },
-	homedir: () => process.env.HOME ?? realOs.homedir(),
-}));
 
 const { projectHarnessIdentities } = await import("./projection");
 
@@ -28,7 +22,7 @@ function connect(...harnesses: readonly string[]): void {
 }
 
 beforeEach(() => {
-	root = mkdtempSync(join(realOs.tmpdir(), "signet-projection-"));
+	root = mkdtempSync(join(tmpdir(), "signet-projection-"));
 	home = join(root, "home");
 	workspace = join(root, "custom-workspace");
 	mkdirSync(workspace, { recursive: true });
@@ -44,10 +38,6 @@ afterEach(() => {
 	for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
 	Object.assign(process.env, saved);
 	rmSync(root, { recursive: true, force: true });
-});
-
-afterAll(() => {
-	mock.restore();
 });
 
 describe("projectHarnessIdentities", () => {

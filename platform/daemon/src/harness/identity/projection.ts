@@ -8,8 +8,7 @@ import {
 	readConnectedHarnesses,
 	renderIdentity,
 } from "@signet/connector-base";
-import { identityModeManagesFiles, loadIdentityMode, localAllReadScope } from "@signet/core";
-import { requestMemoryHead } from "../../dreaming/head/head";
+import { identityModeManagesFiles, loadIdentityMode } from "@signet/core";
 import { writeFileIfChangedAsync } from "../../sources/providers/filesystem/file-sync";
 import { createHarnessConnector } from "../install/registry";
 
@@ -75,15 +74,4 @@ export async function projectHarnessIdentities(
 			written.push(target);
 	}
 	return { written, removed, userOwned };
-}
-
-export async function inspectGeneratedMemory(content: string): Promise<boolean> {
-	return (
-		await requestMemoryHead<{ generated: boolean }>({
-			readScope: localAllReadScope({ kind: "own", agentId: "default" }),
-			action: "inspect",
-			agentId: "default",
-			content,
-		})
-	).generated;
 }

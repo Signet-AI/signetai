@@ -160,7 +160,8 @@ import {
 	reloadAuthority,
 } from "./auth/organization-mode-transition";
 import { cancelRemoteAccess, teardownRemoteExposure } from "./http/server/remote-access";
-import { inspectGeneratedMemory, projectHarnessIdentities } from "./harness/identity/projection";
+import { inspectGeneratedMemory } from "./harness/identity/generated-memory";
+import { projectHarnessIdentities } from "./harness/identity/projection";
 import { syncAgentWorkspaces } from "./harness/identity/sync";
 import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger";
 import { admitImport } from "./sources/imports/inbox";

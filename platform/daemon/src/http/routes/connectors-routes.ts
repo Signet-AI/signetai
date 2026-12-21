@@ -1,7 +1,8 @@
 import { loadConfiguredHarnesses } from "@signet/core";
 import type { Hono } from "hono";
 import { enumerateHarnessConnectors, inspectHarnessConnector } from "../../harness/health/health.js";
-import { inspectGeneratedMemory, projectHarnessIdentities } from "../../harness/identity/projection.js";
+import { inspectGeneratedMemory } from "../../harness/identity/generated-memory.js";
+import { projectHarnessIdentities } from "../../harness/identity/projection.js";
 import { logger } from "../../runtime/logging/logger.js";
 import { AGENTS_DIR, harnessLastSeen } from "./state.js";
 
