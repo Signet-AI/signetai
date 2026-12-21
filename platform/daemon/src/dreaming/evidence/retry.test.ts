@@ -26,7 +26,7 @@ beforeEach(() => {
 		).run(`pass-${label}`, label);
 		if (label === null)
 			db.query(
-				"INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,source_id,content,agent_id,compartment_id,captured_at,updated_at) VALUES('same','hash','file','s','t','src','repaired','alice',?,'2026-01-01','2026-01-01')",
+				"INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,source_id,content,agent_id,compartment_id,captured_at,ended_at,updated_at) VALUES('same','hash','file','s','t','src','repaired','alice',?,'2026-01-01','2026-01-01','2026-01-01')",
 			).run(label);
 	}
 });

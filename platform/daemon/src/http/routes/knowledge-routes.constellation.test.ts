@@ -49,8 +49,8 @@ async function seedEpisodicSources(count: number): Promise<void> {
 	await runWriteTxAsync(getDbAccessor(), (db) => {
 		const insert = db.prepare(
 			`INSERT INTO memory_artifacts
-			 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, content, updated_at, is_deleted)
-			 VALUES ('default', ?, ?, 'transcript', ?, ?, '2026-09-23T12:00:00.000Z', ?, '2026-09-23T12:00:00.000Z', 0)`,
+			 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, ended_at, content, updated_at, is_deleted)
+			 VALUES ('default', ?, ?, 'transcript', ?, ?, '2026-09-23T12:00:00.000Z', '2026-09-23T12:00:00.000Z', ?, '2026-09-23T12:00:00.000Z', 0)`,
 		);
 		for (let index = 0; index < count; index++) {
 			const id = String(index).padStart(64, "0");

@@ -9,7 +9,7 @@ import { commitCuratedMemoryHeadInDb, executeMemoryHead } from "../head/owner";
 import { MEMORY_HEAD_MAX_TOKENS, type MemoryHeadCommitInput, type MemoryHeadCommitter } from "../head/head";
 import { countTokens } from "../../recall/text/tokenizer";
 import { finalizeDreamingPassInDb } from "./dreaming";
-import { getDreamingCapability } from "../operations/capabilities";
+import { getDreamingCapability, searchDreamingEvidenceInDb } from "../operations/capabilities";
 
 const quote = "Acme moved to edge runtime in Q2.";
 
@@ -125,6 +125,48 @@ describe("content pass memory-head fence", () => {
 
 		expect(result).toMatchObject({ ok: false, code: "STALE_HEAD" });
 		expect(head().isCurrent).toBe(0);
+	});
+
+	it("refuses an unfinished artifact as evidence and as head support until it ends", () => {
+		const first = "User: Acme moved to edge runtime.";
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"INSERT INTO session_transcripts (agent_id, session_key, content, created_at) VALUES ('agent-a', 'live-session', ?, datetime('now'))",
+			).run(first);
+			db.prepare(
+				`INSERT INTO memory_artifacts
+				 (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token, captured_at, content, updated_at)
+				 VALUES ('agent-a', 'live.md', 'sha', 'transcript', 'live-session', 'live-session', 'token', datetime('now'), ?, datetime('now'))`,
+			).run(first);
+		});
+		start("pass-live");
+		const read = () =>
+			getDbAccessor().withReadDb((db) =>
+				searchDreamingEvidenceInDb(db, { agentId: "agent-a", passId: "pass-live", sourceRef: "artifact:live.md" }),
+			);
+		expect(read()).toMatchObject({ ok: false });
+
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE memory_artifacts SET content = ?, source_sha256 = 'sha2' WHERE source_path = 'live.md'").run(
+				`${first}\nUser: Correction, Acme stayed on the old runtime.`,
+			);
+		});
+		const cite = {
+			entryId: "live",
+			text: "Acme moved to edge runtime.",
+			support: [{ source_ref: "artifact:live.md", quote: first }],
+		};
+		expect(
+			getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-live", [cite]))),
+		).toMatchObject({ ok: false, code: "INVALID_PROVENANCE" });
+
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE memory_artifacts SET ended_at = datetime('now') WHERE source_path = 'live.md'").run();
+		});
+		expect(read()).toMatchObject({ ok: true });
+		expect(
+			getDbAccessor().withWriteTx((db) => commitCuratedMemoryHeadInDb(db, input("pass-live", [cite]))),
+		).toMatchObject({ ok: true, code: "COMMITTED" });
 	});
 
 	it("does not let a caller-supplied pass id absorb writes made outside the pass", async () => {
