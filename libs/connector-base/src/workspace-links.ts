@@ -55,11 +55,18 @@ export function removeSkillLinks(home: string): string[] {
 	return [...prune(home, workspace, null), ...(real ? prune(inner, skills, null) : [])];
 }
 
+function points(path: string): string | null {
+	if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+	return resolve(dirname(path), readlinkSync(path));
+}
+
 export function linkSkills(basePath: string, home: string): SymlinkResult {
 	const result: SymlinkResult = { created: [], skipped: [], errors: [] };
-	const source = join(basePath, "skills");
+	const source = resolve(basePath, "skills");
 	const target = join(home, "skills");
 	if (!directory(source)) return result;
+	const linked = points(target);
+	if (linked !== null && linked !== source && skills(linked)) unlinkSync(target);
 	const current = lstatSync(target, { throwIfNoEntry: false });
 	if (!current) {
 		link(source, target, result);
@@ -69,6 +76,7 @@ export function linkSkills(basePath: string, home: string): SymlinkResult {
 		result.skipped.push(target);
 		return result;
 	}
+	prune(target, (dir) => dir !== source && skills(dir), null);
 	for (const name of entries(source)) {
 		const path = join(target, name);
 		if (!directory(join(source, name)) || lstatSync(path, { throwIfNoEntry: false })) continue;
