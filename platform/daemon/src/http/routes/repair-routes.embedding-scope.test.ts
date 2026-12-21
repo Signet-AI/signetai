@@ -236,4 +236,40 @@ describe("scoped vector repair routes", () => {
 			error: "global vector reconciliation is not exposed; provide one resolved agentId",
 		});
 	});
+
+	it("returns 200 with a partial outcome while vector repair is still running", async () => {
+		environment.db.exec(
+			"DROP TABLE IF EXISTS vec_embeddings; CREATE TABLE vec_embeddings (id TEXT PRIMARY KEY, embedding BLOB NOT NULL)",
+		);
+		const now = new Date().toISOString();
+		for (const suffix of ["1", "2", "3"]) {
+			environment.db
+				.prepare(
+					`INSERT INTO memories (id, content, content_hash, agent_id, type, created_at, updated_at, updated_by)
+					 VALUES (?, ?, ?, 'agent-b', 'fact', ?, ?, 'test')`,
+				)
+				.run(`memory-running-${suffix}`, `running ${suffix}`, `running-hash-${suffix}`, now, now);
+			environment.db
+				.prepare(
+					`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
+					 VALUES (?, ?, ?, 3, 'memory', ?, ?, ?, 'agent-b')`,
+				)
+				.run(
+					`embedding-running-${suffix}`,
+					`running-hash-${suffix}`,
+					Buffer.from(new Float32Array([1, 2, 3]).buffer),
+					`memory-running-${suffix}`,
+					`running ${suffix}`,
+					now,
+				);
+		}
+		const response = await environment.app.request("/api/repair/resync-vec", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ agentId: "agent-b", batchSize: 1, maxBatches: 1 }),
+		});
+		const body = await response.json();
+		expect(body).toMatchObject({ status: "running", success: false, outcome: { status: "partial" } });
+		expect(response.status).toBe(200);
+	});
 });
