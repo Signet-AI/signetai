@@ -469,6 +469,12 @@ Destructive entity and memory repairs act on one agent, resolved like the other
 agent-scoped routes, and never touch pinned rows. Send `"scope": "all"` (without
 `agentId`) to run the repair once per agent.
 
+**Resumable cursors.** relink-entities, backfill-hints, re-embed-migration, and
+prune-generic-entities return an opaque `cursor` string. Send it back unchanged
+to the same route for the same agent. A cursor issued for another agent or
+another repair, or one that is not a cursor the daemon issued, returns `400`
+with `outcome: { "status": "invalid", "field": "cursor" }` and changes nothing.
+
 ### POST /api/repair/requeue-dead
 
 Return up to 50 dead memory jobs to `pending`.
@@ -610,7 +616,7 @@ from the configured embedding target, for one agent.
 | `batchSize` | integer | `50` | 1–500. |
 | `dryRun` | boolean | `false` | Report the selection without embedding. |
 | `all` | boolean | `false` | Select memories even when their metadata matches the target. |
-| `cursor` | string | none | Continue after this memory id. A clean batch returns `details.cursor`; a batch with failures returns the cursor it was given. |
+| `cursor` | string | none | Opaque resume cursor from a previous response. A clean batch returns `details.cursor`; a batch with failures returns the cursor it was given. |
 
 `dryRun: true` returns `totalMatching` and `details`: `selected`,
 `selectedThisBatch`, `agentId`, `sources` (source model and dimensions;
@@ -752,8 +758,8 @@ content, for one agent. Does not create entities and is not gated.
 }
 ```
 
-Memories are visited in id order. Each response returns `cursor` (the last
-memory visited), `affected` (memories that gained links), and `complete`. A live
+Memories are visited in id order. Each response returns an opaque `cursor`
+(past the last memory visited), `affected` (memories that gained links), and `complete`. A live
 call reports `remaining` as the number of unlinked memories after `cursor`;
 send `cursor` back to continue until `complete` is `true`. A dry run reports
 `remaining` as all unlinked memories and `projectedRemaining` as the number
@@ -771,10 +777,11 @@ Delete non-concrete, unpinned entities for one agent. Dry run is the default.
 | `dryRun` | boolean | `true` | |
 | `candidateLimit` | number | `100` | Matching entities per request; 1–500. `batchSize` is accepted as a fallback. |
 | `inspectionLimit` | number | `max(1000, candidateLimit × 10)` | Inspected entities per request; 1–5000. |
-| `cursor` | object | | Pass back the `details.cursor` from the previous response. |
+| `cursor` | string | | Pass back the opaque `details.cursor` from the previous response. |
 
 Each request also stops after 5 seconds of scanning. A cursor for a different
-agent or scan generation restarts the scan; a malformed cursor returns `400`.
+agent or repair, or a malformed one, returns `400`. A cursor from an older scan
+generation restarts the scan.
 
 **Partial response**
 
@@ -792,7 +799,7 @@ agent or scan generation restarts the scan; a malformed cursor returns `400`.
     "inspected": 1000,
     "matched": 0,
     "remaining": "unknown",
-    "cursor": { "updatedAt": "2026-05-11T18:00:00.000Z", "id": "ent-123", "agentId": "default", "scanGeneration": 4 },
+    "cursor": "eyJ2IjoxLCJrIjoicHJ1bmUtZ2VuZXJpYy1lbnRpdGllcyIs...",
     "reason": "inspection_limit"
   }
 }

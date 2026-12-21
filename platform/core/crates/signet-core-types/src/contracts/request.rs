@@ -2,22 +2,6 @@ use super::operation::RepairTarget;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct GenericEntityCursorBody {
-    #[schemars(length(min = 1))]
-    pub updated_at: String,
-    #[schemars(length(min = 1))]
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    #[schemars(length(min = 1))]
-    pub agent_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub scan_generation: Option<u64>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CheckFtsBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -216,7 +200,8 @@ pub struct PruneGenericEntitiesBody {
     pub inspection_limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
-    pub cursor: Option<GenericEntityCursorBody>,
+    #[schemars(length(min = 1))]
+    pub cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub dry_run: Option<bool>,

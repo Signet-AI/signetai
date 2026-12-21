@@ -9,6 +9,7 @@ import { loadMemoryConfig } from "../../config/memory-config";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { resetPressureState } from "../../telemetry/pressure/system-pressure";
 import { registerQueueDiagnosticsRoutes } from "./queue-diagnostics";
+import { encodeRepairCursor } from "../../db/maintenance/repair-cursor";
 import { registerRepairRoutes } from "./repair-routes";
 
 let db: Database;
@@ -207,20 +208,21 @@ describe("resumable repairs", () => {
 			remaining: number;
 			complete: boolean;
 		};
-		expect(first).toMatchObject({ processed: 1, cursor: "m-1", remaining: 1, complete: false });
+		expect(first).toMatchObject({ processed: 1, remaining: 1, complete: false });
+		expect(first.cursor).not.toBe("m-1");
 		const second = await post("/api/repair/relink-entities", {
 			agentId: "agent-a",
 			batchSize: 1,
 			cursor: first.cursor,
 		});
-		expect(await second.json()).toMatchObject({ processed: 1, cursor: "m-2", remaining: 0, complete: true });
+		expect(await second.json()).toMatchObject({ processed: 1, remaining: 0, complete: true });
 	});
 
 	it("backfill-hints enqueues one active job per memory and reports what remains", async () => {
 		seedMemory("h-1", "default", "first memory");
 		seedMemory("h-2", "default", "second memory");
 		const first = await post("/api/repair/backfill-hints", { batchSize: 1 });
-		expect(await first.json()).toMatchObject({ enqueued: 1, remaining: 1, cursor: "h-1", complete: false });
+		expect(await first.json()).toMatchObject({ enqueued: 1, remaining: 1, complete: false });
 		const again = await post("/api/repair/backfill-hints", { batchSize: 2 });
 		expect(await again.json()).toMatchObject({ enqueued: 1, remaining: 0, complete: true });
 		const jobs = db
@@ -230,5 +232,79 @@ describe("resumable repairs", () => {
 			{ memory_id: "h-1", n: 1 },
 			{ memory_id: "h-2", n: 1 },
 		]);
+	});
+});
+
+describe("resumable repair cursors are bound to their agent and repair", () => {
+	async function relink(body: Record<string, unknown>): Promise<Response> {
+		return await post("/api/repair/relink-entities", { batchSize: 1, ...body });
+	}
+
+	it("rejects another agent's relink cursor instead of reporting completion", async () => {
+		seedMemory("a1", "agent-a", "nothing to link for a1");
+		seedMemory("a2", "agent-a", "nothing to link for a2");
+		seedMemory("z1", "agent-b", "nothing to link for z1");
+		const issued = (await (await relink({ agentId: "agent-b" })).json()) as { cursor: string };
+		const foreign = await relink({ agentId: "agent-a", cursor: issued.cursor });
+		expect(foreign.status).toBe(400);
+		expect(await foreign.json()).toMatchObject({ outcome: { status: "invalid", field: "cursor" } });
+		const raw = await relink({ agentId: "agent-a", cursor: "z1" });
+		expect(raw.status).toBe(400);
+	});
+
+	it("rejects a cursor issued by a different repair", async () => {
+		seedMemory("h-1", "default", "hint me");
+		const hints = (await (await post("/api/repair/backfill-hints", { batchSize: 1 })).json()) as { cursor: string };
+		const crossKind = await relink({ agentId: "default", cursor: hints.cursor });
+		expect(crossKind.status).toBe(400);
+		expect(await crossKind.json()).toMatchObject({ outcome: { status: "invalid", field: "cursor" } });
+		for (const path of ["/api/repair/re-embed-migration", "/api/repair/prune-generic-entities"]) {
+			const response = await post(path, { agentId: "default", cursor: hints.cursor, dryRun: true });
+			expect(response.status).toBe(400);
+		}
+	});
+
+	it("rejects malformed cursors on every resumable repair", async () => {
+		for (const path of [
+			"/api/repair/relink-entities",
+			"/api/repair/backfill-hints",
+			"/api/repair/re-embed-migration",
+			"/api/repair/prune-generic-entities",
+		]) {
+			const response = await post(path, { cursor: "not-a-cursor" });
+			expect(response.status, path).toBe(400);
+			expect(await response.json()).toMatchObject({ outcome: { status: "invalid", field: "cursor" } });
+		}
+	});
+
+	it("rejects another agent's re-embed-migration cursor", async () => {
+		const foreign = encodeRepairCursor("re-embed-migration", "agent-b", "z1");
+		const response = await post("/api/repair/re-embed-migration", {
+			agentId: "agent-a",
+			cursor: foreign,
+			dryRun: true,
+		});
+		expect(response.status).toBe(400);
+	});
+
+	it("still completes a multi-page resume for the issuing agent", async () => {
+		seedMemory("a1", "agent-a", "nothing to link for a1");
+		seedMemory("a2", "agent-a", "nothing to link for a2");
+		seedMemory("a3", "agent-a", "nothing to link for a3");
+		seedMemory("z1", "agent-b", "nothing to link for z1");
+		let cursor: string | undefined;
+		let pages = 0;
+		for (;;) {
+			const page = (await (await relink({ agentId: "agent-a", ...(cursor ? { cursor } : {}) })).json()) as {
+				cursor: string;
+				complete: boolean;
+				processed: number;
+			};
+			pages += 1;
+			cursor = page.cursor;
+			if (page.complete) break;
+			expect(pages).toBeLessThan(5);
+		}
+		expect(pages).toBe(3);
 	});
 });
