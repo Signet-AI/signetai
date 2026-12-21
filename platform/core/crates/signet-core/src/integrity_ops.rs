@@ -416,14 +416,14 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
         let mut skipped = false;
         let mut scanned = false;
         let mut failed = false;
+        let chunkable = kind == "table"
+            && !sql.contains("CREATE VIRTUAL TABLE")
+            && name != "core_request_results";
         let checked = (|| -> Result<()> {
+            let mut full = false;
             if kind == "table" && sql.contains("USING FTS5") {
                 skipped = true;
-            } else if kind == "table"
-                && !sql.contains("CREATE VIRTUAL TABLE")
-                && name != "telemetry_events"
-                && name != "core_request_results"
-            {
+            } else if chunkable {
                 let large = if cp.object_cursor == cursor {
                     true
                 } else {
@@ -534,19 +534,33 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                         }
                     }
                 } else {
-                    let result = tx.integrity_check(
-                        &IntegrityCheckMode::Table,
-                        Some(&name),
-                        &request.limits,
-                    )?;
-                    failed = !result.ok;
-                    if failed {
-                        messages.extend(result.messages);
-                    }
+                    full = true;
                 }
             } else if kind == "table" {
+                full = true;
+            }
+            if full {
+                let budget = if chunkable {
+                    MaintenanceBudget {
+                        deadline_ms: (request.limits.deadline_ms / 2).max(1),
+                        max_work_units: (request.limits.max_work_units / 2).max(1),
+                        ..request.limits.clone()
+                    }
+                } else {
+                    request.limits.clone()
+                };
                 let result =
-                    tx.integrity_check(&IntegrityCheckMode::Table, Some(&name), &request.limits)?;
+                    match tx.integrity_check(&IntegrityCheckMode::Table, Some(&name), &budget) {
+                        Ok(result) => result,
+                        Err(Error::Deadline | Error::LimitExceeded(_)) if chunkable => {
+                            cp.object_cursor = cursor.clone();
+                            cp.object_rowid = None;
+                            phase = IntegrityPhase::TimedOut;
+                            finished = false;
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    };
                 failed = !result.ok;
                 messages.extend(
                     result
