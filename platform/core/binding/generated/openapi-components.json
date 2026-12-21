@@ -1646,6 +1646,19 @@
       "title": "MigrationResult",
       "type": "object"
     },
+    "MigrationVerifyBody": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "title": "MigrationVerifyBody",
+      "type": "object"
+    },
     "OfflineExportCloseRequest": {
       "additionalProperties": false,
       "properties": {

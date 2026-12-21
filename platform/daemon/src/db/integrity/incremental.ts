@@ -5,6 +5,8 @@ import type {
 	IntegrityCheckpointGetResponse,
 	IntegrityCheckpointAttemptResponse,
 	IntegrityCheckpointTerminalResponse,
+	IntegrityCheckpointResolveParkedResponse,
+	IntegrityCheckResponse,
 	IntegrityStepResponse,
 } from "@signet/core-binding";
 import { MAINTENANCE_CAPS } from "@signet/core-binding";
@@ -285,6 +287,35 @@ export async function markMigrationVerifyTerminal(
 			},
 		}),
 		"integrity.checkpointTerminal",
+		"maintenance",
+		{ deadlineMs },
+	);
+}
+export async function resolveParkedMigrationVerify(
+	owner: DbOwnerClient,
+	key: string,
+	status: "complete" | typeof MIGRATION_VERIFY_FAILED_STATUS,
+	verification: IntegrityCheckResponse,
+	actor: string,
+	reason: string,
+	deadlineMs = 5_000,
+): Promise<IntegrityCheckpointResolveParkedResponse> {
+	return await runOwnerJob<IntegrityCheckpointResolveParkedResponse>(
+		owner,
+		maintenanceOwnerRequest({
+			op: "integrity.checkpointResolveParked",
+			payload: {
+				requestId: randomUUID(),
+				now: new Date().toISOString(),
+				principal: INTEGRITY_PRINCIPAL,
+				checkpointKey: checkpointKey(key),
+				actor,
+				reason,
+				status,
+				verification,
+			},
+		}),
+		"integrity.checkpointResolveParked",
 		"maintenance",
 		{ deadlineMs },
 	);

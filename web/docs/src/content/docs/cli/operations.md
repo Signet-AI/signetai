@@ -228,6 +228,26 @@ signet repair queue requeue --tables capture --apply
 
 See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
 
+## `signet repair migration-verify`
+
+After an upgrade migrates the database, the daemon keeps a rollback backup (`signet.db.bak-v<version>-<stamp>`) until a full integrity check of the migrated database passes. If eight automatic attempts cannot finish, verification is parked: `/health` reports `degraded:integrity-unverified`, the backup stays on disk, and FTS startup recovery and the next migration wait for it. This command re-runs the full check once for a parked backup.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--reason <text>` | `manual migration verification` | Reason recorded in the audit log. |
+| `--json` | off | Print the daemon response as JSON. |
+
+- When the check passes, the daemon records the parked-to-complete change in the audit log, deletes the backup with its cursor and verdict files, and reports healthy. FTS startup recovery runs on the next daemon start.
+- When the check finds corruption, the database is marked failed, writes are blocked, and the backup is kept. Restore from a verified backup.
+- When the check cannot finish within its deadline, verification stays parked. Run the command again later.
+- The command refuses a backup that is not parked: a pending verification (the daemon handles it), a completed or failed one, or no backup at all. Only one manual verification runs at a time.
+
+The check takes the database owner for its whole run, up to 15 minutes on a large database, so other database work waits. The command exits `0` when verification passes, `1` for a failed, incomplete, or refused verification, and `5` when the CLI cannot reach the daemon. Authentication and permission errors use the [standard exit codes](/cli/environment/#exit-codes).
+
+```bash
+signet repair migration-verify
+```
+
 ## `signet update`
 
 | Command | What it does |

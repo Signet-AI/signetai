@@ -12,6 +12,8 @@ import type { DbAccessor, ReadAdmissionOptions, ReadDb, WriteDb } from "../../db
 import { resetPressureState } from "../../telemetry/pressure/system-pressure";
 import { encodeRepairCursor } from "../../db/maintenance/repair-cursor";
 import { registerRepairRoutes } from "./repair-routes";
+import type { DbOwnerClient } from "../../db/owner/client";
+import { registerParkedMigrationReverify } from "../../db/integrity/migration-verify";
 
 let db: Database;
 let accessor: DbAccessor;
@@ -212,6 +214,92 @@ describe("retired semantic repair routes", () => {
 		});
 
 		expect(response.status).toBe(404);
+	});
+});
+
+describe("POST /api/repair/migration-verify", () => {
+	const backupPath = "/tmp/signet-repair-route/memory.db.bak-v175-1";
+	function fakeOwner(status: string, events: string[]): DbOwnerClient {
+		const respond = (op: string): unknown => {
+			events.push(op);
+			if (op === "integrity.checkpointGet") return { checkpoint: { attemptCount: 8, status } };
+			if (op === "integrity.check")
+				return { ok: true, checked: 1, messages: ["ok"], phase: "complete", schemaVersion: 1 };
+			if (op === "integrity.checkpointResolveParked")
+				return { checkpoint: { status: "complete" }, auditId: "integrity:route" };
+			throw new Error(`unexpected ${op}`);
+		};
+		const owner: Pick<DbOwnerClient, "submit"> = {
+			submit: <Result>(request: Parameters<DbOwnerClient["submit"]>[0]) => {
+				const op = request.kind === "integrity" ? request.command.op : request.kind;
+				const job = { id: op, enqueuedAt: Date.now() };
+				return {
+					job,
+					result: Promise.resolve().then(() => respond(op) as Result),
+					metrics: Promise.resolve(undefined),
+					cancel: () => {},
+				} as unknown as ReturnType<DbOwnerClient["submit"]>;
+			},
+		};
+		return owner as DbOwnerClient;
+	}
+	function register(status: string, events: string[], pending: { current: string | null }): void {
+		registerParkedMigrationReverify({
+			owner: fakeOwner(status, events),
+			pendingBackupPath: () => pending.current,
+			databaseSizeBytes: async () => 0,
+			pruneBackup: () => {
+				events.push("prune");
+				pending.current = null;
+			},
+		});
+	}
+	afterEach(() => registerParkedMigrationReverify(null));
+
+	async function post(): Promise<Response> {
+		return await makeApp().request("/api/repair/migration-verify", { method: "POST", headers: requestHeaders() });
+	}
+
+	it("reports 503 before integrity maintenance registers the operation", async () => {
+		const response = await post();
+		expect(response.status).toBe(503);
+		expect(await response.json()).toMatchObject({ reason: "unavailable" });
+	});
+
+	it("maps refusals to 404 and 409 without running a check", async () => {
+		const events: string[] = [];
+		register("degraded:integrity-unverified", events, { current: null });
+		expect((await post()).status).toBe(404);
+		for (const [status, reason] of [
+			["running", "not_parked"],
+			["complete", "not_parked"],
+			["failed:integrity-unverified", "failed_terminal"],
+		] as const) {
+			register(status, events, { current: backupPath });
+			const response = await post();
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({ reason });
+		}
+		expect(events.filter((event) => event !== "integrity.checkpointGet")).toEqual([]);
+	});
+
+	it("returns the passing operation result with 200", async () => {
+		const events: string[] = [];
+		register("degraded:integrity-unverified", events, { current: backupPath });
+		const response = await post();
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			status: "pass",
+			checkpointStatus: "complete",
+			auditId: "integrity:route",
+			migrationBackupPending: false,
+		});
+		expect(events).toEqual([
+			"integrity.checkpointGet",
+			"integrity.check",
+			"integrity.checkpointResolveParked",
+			"prune",
+		]);
 	});
 });
 

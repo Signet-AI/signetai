@@ -51,6 +51,7 @@ export type MemoriesFtsIntegrity = { memoryCount: number, indexedCount: number, 
 export type MemoriesFtsState = { memoryCount: number, indexedCount: number, };
 export type MigrateResult = { fromVersion: number, toVersion: number, applied: Array<number>, repairedVersions: Array<number>, };
 export type MigrationResult = { migrated: boolean, fromSchema: SchemaType, toSchema: SchemaType, memoriesMigrated: number, errors: Array<string>, };
+export type MigrationVerifyBody = { reason?: string, };
 export type OfflineExportCloseRequest = { clientNonce?: string | null, scope: MaintenanceScope, snapshotId: string, };
 export type OfflineExportCloseResponse = { closed: boolean, };
 export type OfflineExportOpenRequest = { clientNonce?: string | null, now: string, scope: MaintenanceScope, budget: MaintenanceBudget, };

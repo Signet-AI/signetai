@@ -37,10 +37,10 @@ function retryAfterMs(outcome: OperationOutcome): number | undefined {
 	return undefined;
 }
 
-function send(c: Context, outcome: OperationOutcome, body: object): Response {
+function send(c: Context, outcome: OperationOutcome, body: object, status = outcomeStatus(outcome)): Response {
 	const retry = retryAfterMs(outcome);
 	if (retry !== undefined) c.header("Retry-After", String(Math.max(1, Math.ceil(retry / 1000))));
-	return c.json({ ...body, outcome }, outcomeStatus(outcome));
+	return c.json({ ...body, outcome }, status);
 }
 
 export function respondOutcome<T extends object>(
@@ -58,6 +58,7 @@ export function respondInvalid(c: Context, field: string, reason: string): Respo
 export function respondRepair<T extends { readonly outcome: OperationOutcome }>(
 	c: Context,
 	result: T & Settled<T>,
+	status?: 404 | 422,
 ): Response {
-	return send(c, result.outcome, { ...result, success: result.outcome.status === "completed" });
+	return send(c, result.outcome, { ...result, success: result.outcome.status === "completed" }, status);
 }
