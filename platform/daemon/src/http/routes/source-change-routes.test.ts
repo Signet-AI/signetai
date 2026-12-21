@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -179,9 +179,11 @@ test("moving an Obsidian source re-roots it instead of adding a second source (#
 test.each([
 	["missing", 400],
 	["vault-b", 409],
+	["link-b", 409],
 ] as const)("a folder move to %s is refused before the source is removed", async (folder: string, status: number) => {
 	const id = await created("obsidian", { root: join(dir, "vault-a"), name: "Notes" });
 	if (status === 409) await created("obsidian", { root: join(dir, "vault-b") });
+	if (folder === "link-b") symlinkSync(join(dir, "vault-b"), join(dir, "link-b"));
 	const before = stored(id);
 	const response = await send("PATCH", `/api/sources/${id}`, { root: join(dir, folder) });
 	expect(response.status).toBe(status);
