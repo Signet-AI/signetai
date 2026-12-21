@@ -1,4 +1,5 @@
 import { coreCall, userVisibility } from "@signet/core-binding";
+import { rollbackActiveTransaction } from "@signet/core";
 import { settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
 import {
 	publicUrlChangeSql,
@@ -692,7 +693,7 @@ export function executeOperatorJob(db: WriteDb, request: OperatorRequest): unkno
 		db.exec("COMMIT");
 		return result;
 	} catch (error) {
-		db.exec("ROLLBACK");
+		rollbackActiveTransaction(db);
 		throw error;
 	}
 }

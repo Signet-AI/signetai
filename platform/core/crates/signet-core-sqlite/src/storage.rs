@@ -113,6 +113,10 @@ fn parent_process() -> Option<u32> {
     }
 }
 
+pub fn owner_orphaned() -> bool {
+    OWNER_ORPHANED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 fn orphaned_from(expected: u32) -> bool {
     if parent_process() == Some(expected) {
         return false;

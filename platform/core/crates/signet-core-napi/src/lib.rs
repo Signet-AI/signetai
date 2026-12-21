@@ -508,6 +508,11 @@ fn make_row(
 }
 
 #[napi]
+pub fn owner_orphaned() -> bool {
+    signet_core_sqlite::storage::owner_orphaned()
+}
+
+#[napi]
 pub fn latest_schema_version() -> u32 {
     signet_core_sqlite::instance::latest_version()
 }
