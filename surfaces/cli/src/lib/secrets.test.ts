@@ -535,6 +535,7 @@ describe("secret operations and the workspace owner", () => {
 				const path = new URL(request.url).pathname;
 				if (path === "/health/live") return Response.json({ status: "ok" });
 				if (path === "/health") return Response.json({ status: "healthy", agentsDir: servedWorkspace });
+				if (!path.startsWith("/api/")) return new Response(null, { status: 204 });
 				requests.push({ method: request.method, path, body: await request.text() });
 				return accept
 					? Response.json({ success: true, secrets: ["FROM_DAEMON"] })
@@ -657,5 +658,98 @@ describe("secret operations and the workspace owner", () => {
 		const put = await runCli(writerScript, "http://127.0.0.1:9", ["POST", "/api/secrets/CLI_KEY", "cli-value"]);
 		expect(put.result.ok).toBe(true);
 		expect(put.local).toEqual(["CLI_KEY"]);
+	});
+
+	function writeCommandScript(path: string): void {
+		writeFileSync(
+			path,
+			[
+				'import { writeFileSync } from "node:fs";',
+				'import { Command } from "commander";',
+				'import { listLocalSecretNames, setSecretKeyringAdapterForTests } from "@signet/core";',
+				'import { registerSecretCommands } from "../commands/secret.js";',
+				'import { createDaemonClient } from "./daemon.js";',
+				'import { registerOrganizationTarget } from "./organization-target.js";',
+				'import { createDaemonWorkspaceProbe, createOfflineSecretApiCall, createSecretCommandApiCall } from "./secrets.js";',
+				'const state = { state: "unavailable", backend: "absent" };',
+				'setSecretKeyringAdapterForTests({ platform: "test", service: "test", account: "test", async get() { return state; }, async set() { return state; } });',
+				"const agentsDir = process.env.SIGNET_PATH ?? '';",
+				"process.on('exit', (code) => writeFileSync(process.env.SIGNET_TEST_RESULT ?? '', JSON.stringify({ code, local: listLocalSecretNames() })));",
+				"const client = createDaemonClient(9, agentsDir);",
+				"const program = new Command();",
+				"registerOrganizationTarget(program);",
+				"registerSecretCommands(program, { ensureDaemonForSecrets: async () => true, secretApiCall: createSecretCommandApiCall({ daemonApiCall: client.secretApiCall, offlineApiCall: createOfflineSecretApiCall(), daemonWorkspace: createDaemonWorkspaceProbe(client.fetchDaemonResult), agentsDir }) });",
+				"await program.parseAsync(process.argv.slice(2), { from: 'user' });",
+				"process.exit(0);",
+			].join("\n"),
+			"utf-8",
+		);
+	}
+
+	function runCommand(
+		script: string,
+		env: Record<string, string>,
+		args: readonly string[],
+	): Promise<{ readonly code: number; readonly local: readonly string[] }> {
+		const result = join(workspace, "command-result.json");
+		return new Promise((resolve, reject) => {
+			const childEnv: Record<string, string | undefined> = {
+				...process.env,
+				SIGNET_PATH: workspace,
+				SIGNET_TEST_RESULT: result,
+				...env,
+			};
+			if (!("SIGNET_API_KEY" in env)) delete childEnv.SIGNET_API_KEY;
+			const child = spawn(process.execPath, [script, ...args], { env: childEnv, stdio: ["pipe", "ignore", "ignore"] });
+			child.stdin.end("y\n");
+			child.once("error", reject);
+			child.once("exit", () => resolve(JSON.parse(readFileSync(result, "utf8"))));
+		});
+	}
+
+	test("sends --org secret commands to the organization even when no local daemon owns the workspace", async () => {
+		prepare("org");
+		writeCommandScript(writerScript);
+		const org = fakeDaemon(workspace);
+		try {
+			const env = { SIGNET_DAEMON_URL: org.url, SIGNET_API_KEY: "fixture" };
+			const put = await runCommand(writerScript, env, ["--org", "secret", "put", "ORG_ONLY_TEST", "fixture"]);
+			expect(put).toEqual({ code: 0, local: [] });
+			const removed = await runCommand(writerScript, env, ["--org", "secret", "delete", "ORG_ONLY_TEST"]);
+			expect(removed).toEqual({ code: 0, local: [] });
+			const list = await runCommand(writerScript, env, ["--org", "secret", "list"]);
+			expect(list).toEqual({ code: 0, local: [] });
+			expect(org.requests.map((request) => [request.method, request.path])).toEqual([
+				["POST", "/api/secrets/ORG_ONLY_TEST"],
+				["DELETE", "/api/secrets/ORG_ONLY_TEST"],
+				["GET", "/api/secrets"],
+			]);
+			expect(existsSync(join(workspace, ".secrets", "secrets.enc"))).toBe(false);
+		} finally {
+			org.stop();
+		}
+	});
+
+	test("checks the workspace of a daemon selected with SIGNET_DAEMON_URL", async () => {
+		const { other } = prepare("explicit");
+		writeCommandScript(writerScript);
+		const foreign = fakeDaemon(other);
+		const own = fakeDaemon(workspace);
+		try {
+			const refused = await runCommand(writerScript, { SIGNET_DAEMON_URL: foreign.url }, [
+				"secret",
+				"put",
+				"CLI_KEY",
+				"v",
+			]);
+			expect(refused).toEqual({ code: 1, local: [] });
+			expect(foreign.requests).toEqual([]);
+			const routed = await runCommand(writerScript, { SIGNET_DAEMON_URL: own.url }, ["secret", "put", "CLI_KEY", "v"]);
+			expect(routed).toEqual({ code: 0, local: [] });
+			expect(own.requests.map((request) => [request.method, request.path])).toEqual([["POST", "/api/secrets/CLI_KEY"]]);
+		} finally {
+			foreign.stop();
+			own.stop();
+		}
 	});
 });

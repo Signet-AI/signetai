@@ -19,6 +19,7 @@ import {
 	releaseSingleInstanceLock,
 } from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 import type { DaemonFetchResult } from "./daemon.js";
+import { cliLocalWorkspace, cliTarget } from "./organization-target.js";
 
 function errorResponse(error: string): { readonly ok: false; readonly data: { readonly error: string } } {
 	return { ok: false, data: { error } };
@@ -147,27 +148,32 @@ export function createSecretCommandApiCall(options: SecretCommandApiOptions): Da
 		options.claimWorkspace ?? ((create: boolean) => claimWorkspaceOwner(options.agentsDir, create));
 
 	return async (method, path, body, timeoutMs) => {
-		const read = isLocalSecretRead(method, path);
-		const claim = claimWorkspace(!read);
-		if (!claim.owned) {
-			if (read) {
-				claim.release();
-				return options.offlineApiCall(method, path, body, timeoutMs);
-			}
-			try {
-				return await options.offlineApiCall(method, path, body, timeoutMs);
-			} finally {
-				claim.release();
-			}
-		}
+		const target = selectedSecretTarget();
+		if (target === "remote") return options.daemonApiCall(method, path, body, timeoutMs);
 
-		if (read) {
-			let keyring: SecretKeyringResult | null = null;
-			try {
-				keyring = await readKeyring();
-			} catch {}
-			if (keyring !== null && isUnavailableKeyring(keyring)) {
-				return options.offlineApiCall(method, path, body, timeoutMs);
+		if (target === "implicit") {
+			const read = isLocalSecretRead(method, path);
+			const claim = claimWorkspace(!read);
+			if (!claim.owned) {
+				if (read) {
+					claim.release();
+					return options.offlineApiCall(method, path, body, timeoutMs);
+				}
+				try {
+					return await options.offlineApiCall(method, path, body, timeoutMs);
+				} finally {
+					claim.release();
+				}
+			}
+
+			if (read) {
+				let keyring: SecretKeyringResult | null = null;
+				try {
+					keyring = await readKeyring();
+				} catch {}
+				if (keyring !== null && isUnavailableKeyring(keyring)) {
+					return options.offlineApiCall(method, path, body, timeoutMs);
+				}
 			}
 		}
 
@@ -175,11 +181,19 @@ export function createSecretCommandApiCall(options: SecretCommandApiOptions): Da
 		const reported = await options.daemonWorkspace();
 		if (reported === null || canonicalWorkspace(reported) !== workspace) {
 			return errorResponse(
-				`Workspace ${workspace} is owned by a running Signet daemon, but the daemon this CLI reached ${
+				`Secret operations for workspace ${workspace} need the daemon that serves it, but the daemon this CLI reached ${
 					reported === null ? "did not report a workspace" : `serves ${canonicalWorkspace(reported)}`
-				}. Set SIGNET_DAEMON_URL to the daemon for ${workspace}, or stop that daemon to change secrets offline.`,
+				}. Set SIGNET_DAEMON_URL to the daemon for ${workspace}${
+					target === "implicit" ? ", or stop the running daemon to change secrets offline" : ""
+				}.`,
 			);
 		}
 		return options.daemonApiCall(method, path, body, timeoutMs);
 	};
+}
+
+function selectedSecretTarget(): "implicit" | "explicit" | "remote" {
+	const target = cliTarget();
+	if (target === undefined || cliLocalWorkspace(target)) return "implicit";
+	return target.remote ? "remote" : "explicit";
 }
