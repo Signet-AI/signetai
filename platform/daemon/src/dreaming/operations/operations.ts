@@ -27,6 +27,7 @@ import { findUnresolvedRelativeTime, findUntimedIsoDate } from "../passes/claim-
 import {
 	type DreamingAttention,
 	dreamingAttentionReceiptInDb,
+	dreamingAttentionVisibleInDb,
 	enqueueDreamingAttentionInTx,
 	getDreamingAttentionById,
 	getDreamingAttentionByIdInDb,
@@ -273,23 +274,16 @@ function reconciledItemInDb(
 	const operation = params.operations[entry.index];
 	if (operation?.operation === FLAG_OP || entry.decline === true) {
 		const subjectRef = operation === undefined ? null : stringField(operation.payload, "subjectRef");
-		const receipt =
+		const subject =
 			entry.decline === true && entry.attentionId !== null
-				? dreamingAttentionReceiptInDb(db, params.agentId, { id: entry.attentionId })
-				: subjectRef === null
-					? null
-					: dreamingAttentionReceiptInDb(db, params.agentId, {
-							kind: "hygiene",
-							subjectRef,
-							compartmentId: scope.compartmentId,
-						});
+				? { id: entry.attentionId }
+				: { kind: "hygiene" as const, subjectRef: subjectRef ?? "" };
+		const receipt = dreamingAttentionReceiptInDb(db, params.agentId, writeId, subject);
 		if (receipt === null) return "not_applied";
-		if (receipt.writeId !== writeId) return "unknown";
-		if (entry.decline === true) return { index: entry.index, ok: true, result: { attentionId: receipt.id } };
-		return getDreamingAttentionByIdInDb(db, { agentId: params.agentId, id: receipt.id, readScope: scope.readScope }) ===
-			null
-			? "unknown"
-			: { index: entry.index, ok: true, result: { attentionId: receipt.id } };
+		if (!receipt.ours) return "unknown";
+		return dreamingAttentionVisibleInDb(db, params.agentId, receipt.id, scope.readScope)
+			? { index: entry.index, ok: true, result: { attentionId: receipt.id } }
+			: "unknown";
 	}
 	const proposal = ontologyProposalVisibilityInDb(db, writeId, params.agentId, scope.readScope);
 	if (proposal === "hidden") return "unknown";
@@ -308,6 +302,7 @@ function reconciledItemInDb(
 		operation: entry.input.operation,
 		payload: entry.input.payload,
 		evidence: entry.input.evidence ?? [],
+		anyCompartment: true,
 	});
 	if (existingId === null) return "not_applied";
 	if (ontologyProposalVisibilityInDb(db, existingId, params.agentId, scope.readScope) === "hidden") return "unknown";
@@ -1107,13 +1102,14 @@ function existingReviewProposalId(
 		readonly payload: Readonly<Record<string, unknown>>;
 		readonly evidence: readonly unknown[];
 		readonly passId?: string;
+		readonly anyCompartment?: boolean;
 	},
 ): string | null {
 	const row = db
 		.prepare(
 			`SELECT id FROM ontology_proposals
 			 WHERE agent_id = ? AND operation = ? AND status IN ('pending', 'applied', 'rejected')
-			   AND payload = ? AND evidence = ? AND compartment_id IS ?
+			   AND payload = ? AND evidence = ? AND (? = 1 OR compartment_id IS ?)
 			 ORDER BY updated_at DESC LIMIT 1`,
 		)
 		.get(
@@ -1121,6 +1117,7 @@ function existingReviewProposalId(
 			params.operation,
 			JSON.stringify(params.payload),
 			JSON.stringify(params.evidence),
+			params.anyCompartment === true ? 1 : 0,
 			operationPartitionInDb(db, params.agentId, params.passId).compartmentId,
 		) as { id?: unknown } | undefined;
 	return typeof row?.id === "string" ? row.id : null;
