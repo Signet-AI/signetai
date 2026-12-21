@@ -22,3 +22,10 @@ is unset.
 
 When the wire contract changes, add a new version instead of rewriting vectors
 that released native clients may still use.
+
+`recall-main-golden.json` is a separate fixture: `platform/core/src/recall.test.ts`
+checks that `formatRecallText()` keeps unattributed local recall output
+byte-identical to the recorded cases.
+
+The recall route itself is documented in the
+[Recall and search API](https://docs.signetai.sh/api/memory/recall-search/#post-apimemoryrecall).

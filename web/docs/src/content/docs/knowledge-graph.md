@@ -15,7 +15,7 @@ This page is the implementation reference. For the model behind it, see
 
 ## Core Tables
 
-The base schema comes from migration `019-knowledge-structure.ts` and later
+The base schema comes from migration `v019_knowledge_structure.rs` and later
 migrations in `platform/core/crates/signet-core/src/migrations/`.
 
 ### `entities`

@@ -2,8 +2,9 @@
 
 One judge implementation, `ModelJudge` in `index.ts`, serves every model.
 `createJudge(modelAlias)` resolves the alias through `src/utils/models.ts` and
-calls the shared client in `src/utils/llm.ts`, so OpenAI, Anthropic, Google, and
-Z.ai (GLM) judges share one request path and one usage record.
+calls the shared client in `src/utils/llm.ts`, so OpenAI, Anthropic, Google,
+Z.ai (GLM), OpenRouter (`openrouter:`), and local OpenAI-compatible (`local:`)
+judges share one request path and one usage record.
 
 ## Interface
 
@@ -22,7 +23,8 @@ interface Judge {
   `{ score: 0|1, label, explanation, usage }`.
 - `generate()` is used by benchmark protocols that own their own judge prompts
   (BEAM's rubric and event-equivalence judges).
-- `getModel()` is used by the optional LLM retrieval-relevance diagnostic.
+- `getModel()` is used for retrieval metrics when the dataset does not mark
+  relevant sessions: the judge model rates each retrieved item.
 
 Use these helpers from `./base.ts`:
 
@@ -35,6 +37,8 @@ Use these helpers from `./base.ts`:
 Add an entry to `MODEL_CONFIGS` in `src/utils/models.ts`. A new provider also
 needs a case in `getLanguageModel()` and a credential in `src/utils/config.ts`.
 A missing credential fails when the judge is created, before any run phase.
+Choosing a judge for a run is documented in
+[Benchmarks](https://docs.signetai.sh/benchmarking/#models).
 
 ## Provider-specific prompts
 

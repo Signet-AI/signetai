@@ -1,6 +1,18 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { workspaceSocketPath } from "@signet/core/local-endpoint";
+import { open } from "@signet/core-binding";
 import { Command } from "commander";
+import { LoginStore, type LoginKeyring } from "../../../../libs/sdk/src/node.js";
+import {
+	acquireSingleInstanceLock,
+	releaseSingleInstanceLock,
+} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { createDaemonClient } from "./daemon.js";
+import { offlineCoreOptions, openOfflineCoreHost } from "./offline-core.js";
+import { writePortableExport } from "./portable-streams.js";
 import {
 	cliLocalWorkspace,
 	cliTarget,
@@ -410,4 +422,318 @@ test("target overrides conflict and local-only refusal names both sides", async 
 	expect(localOnlyMessage("acme")).toBe(
 		"This manages a local daemon. Your current target is `acme` (remote). Pass `--local`, or run it on the instance host.",
 	);
+});
+interface ExportFixture {
+	readonly root: string;
+	readonly home: string;
+	readonly origin: string;
+	readonly port: number;
+	readonly seen: { op: unknown; authorization: string | null; via: "socket" | "tcp" }[];
+	run(
+		env: Record<string, string>,
+		options?: {
+			readonly pages?: number;
+			readonly configUrl?: string;
+			readonly keyring?: LoginKeyring;
+			readonly socket?: boolean;
+			readonly bundle?: string;
+		},
+	): Promise<void>;
+	close(): void;
+}
+function exportFixture(daemon: {
+	readonly claimed: boolean;
+	readonly reportedPort?: number;
+	readonly expiredToken?: string;
+	readonly dropSocketAfterOpen?: boolean;
+	readonly failPageAndDropSocket?: boolean;
+}): ExportFixture {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "signet-local-credential-")));
+	const home = join(root, "home");
+	mkdirSync(join(root, "memory"));
+	mkdirSync(home);
+	open(join(root, "memory", "memories.db"), { networkFilesystem: false, now: new Date().toISOString() }).close();
+	const startup = acquireSingleInstanceLock(join(root, ".daemon", "daemon.lock"));
+	if (!startup) throw new Error("Missing startup lock");
+	const seen: { op: unknown; authorization: string | null; via: "socket" | "tcp" }[] = [];
+	let tcpPort = 0;
+	const handle =
+		(via: "socket" | "tcp") =>
+		async (request: Request): Promise<Response> => {
+			if (new URL(request.url).pathname === "/health")
+				return Response.json({
+					agentsDir: root,
+					epoch: 1,
+					port: daemon.reportedPort ?? tcpPort,
+					organizationMode: { requiresTeam: daemon.claimed, blocked: false, refusedMode: null },
+				});
+			if (new URL(request.url).pathname === "/api/auth/refresh")
+				return Response.json(login(`${daemon.expiredToken ?? "unexpected"}-renewed`));
+			const body: unknown = await request.json();
+			const op = typeof body === "object" && body !== null ? Reflect.get(body, "op") : undefined;
+			seen.push({ op, authorization: request.headers.get("authorization"), via });
+			if (op === "offline.exportOpen" && daemon.dropSocketAfterOpen) rmSync(socketPath, { force: true });
+			if (op === "offline.exportPage" && daemon.failPageAndDropSocket) {
+				rmSync(socketPath, { force: true });
+				return Response.json({ error: { code: "LIMIT_EXCEEDED", message: "fixture page failure" } }, { status: 400 });
+			}
+			if (op === "offline.exportPage" && request.headers.get("authorization") === `Bearer ${daemon.expiredToken}`)
+				return Response.json({ error: "expired", reason: "expired" }, { status: 401 });
+			return Response.json(
+				op === "offline.exportOpen"
+					? { snapshotId: "fixture", audienceScoped: daemon.claimed, schemaVersion: 1, expiresAt: "2999-01-01" }
+					: {},
+			);
+		};
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handle("tcp") });
+	tcpPort = server.port ?? 0;
+	const port = tcpPort;
+	const socketPath = workspaceSocketPath(root);
+	mkdirSync(dirname(socketPath), { recursive: true });
+	chmodSync(dirname(socketPath), 0o700);
+	const socketServer = Bun.serve({ unix: socketPath, fetch: handle("socket") });
+	chmodSync(socketPath, 0o600);
+	return {
+		root,
+		home,
+		port,
+		origin: server.url.origin,
+		seen,
+		async run(env, options = {}) {
+			seen.length = 0;
+			const program = new Command();
+			registerOrganizationTarget(program, {
+				keyring: options.keyring ?? keyring,
+				configUrl: options.configUrl,
+				env: { HOME: home, SIGNET_PORT: String(port), ...env },
+			});
+			program.command("export").action(async () => {
+				const host = await openOfflineCoreHost(offlineCoreOptions(root, "read"));
+				if (options.bundle !== undefined) {
+					try {
+						await writePortableExport(root, host, options.bundle, false, { includeSkills: false });
+					} finally {
+						await host.close();
+					}
+					return;
+				}
+				const scope = { kind: "workspaceBackup", principal: offlineCoreOptions(root, "read").principal } as const;
+				const budget = { maxRows: 1, maxBytes: 1048576, maxWorkUnits: 1, deadlineMs: 1000 };
+				try {
+					expect(host.mode).toBe("online");
+					await host.call("offline.inspect", { scope, includeMemoryCount: false });
+					await host.call("offline.exportOpen", { now: new Date().toISOString(), scope, budget });
+					for (let page = 0; page < (options.pages ?? 1); page++)
+						await host.call("offline.exportPage", {
+							scope,
+							snapshotId: "fixture",
+							maxRows: 1,
+							maxBytes: 1048576,
+							includeEmbeddings: false,
+						});
+					await host.call("offline.exportClose", { scope, snapshotId: "fixture" });
+				} finally {
+					await host.close();
+				}
+			});
+			const previousPath = process.env.SIGNET_PATH;
+			process.env.SIGNET_PATH = root;
+			try {
+				await program.parseAsync(["--local", ...(options.socket ? [] : ["--no-socket"]), "export"], { from: "user" });
+			} finally {
+				if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
+				else process.env.SIGNET_PATH = previousPath;
+			}
+		},
+		close() {
+			server.stop(true);
+			socketServer.stop(true);
+			rmSync(socketPath, { force: true });
+			releaseSingleInstanceLock(startup);
+			rmSync(root, { recursive: true, force: true });
+		},
+	};
+}
+function authorizations(fixture: ExportFixture): (string | null)[] {
+	return fixture.seen.map((entry) => entry.authorization);
+}
+function login(accessToken: string) {
+	return {
+		accessToken,
+		refreshToken: `${accessToken}-refresh`,
+		accessExpiresAt: "2999-01-01T00:00:00.000Z",
+		refreshExpiresAt: "2999-01-01T00:00:00.000Z",
+	};
+}
+const none = [null, null, null, null];
+
+test("a claimed local export sends only a credential bound to this daemon, on export calls only", async () => {
+	const fixture = exportFixture({ claimed: true });
+	try {
+		await fixture.run({ SIGNET_DAEMON_URL: fixture.origin, SIGNET_API_KEY: "owner-session" }, { socket: true });
+		expect(fixture.seen).toEqual([
+			{ op: "offline.inspect", authorization: null, via: "socket" },
+			{ op: "offline.exportOpen", authorization: "Bearer owner-session", via: "socket" },
+			{ op: "offline.exportPage", authorization: "Bearer owner-session", via: "socket" },
+			{ op: "offline.exportClose", authorization: "Bearer owner-session", via: "socket" },
+		]);
+		const unbound: Record<string, string>[] = [{ SIGNET_API_KEY: "unbound-key" }, {}];
+		for (const env of unbound) {
+			await fixture.run(env, { socket: true });
+			expect(authorizations(fixture)).toEqual(none);
+		}
+		await fixture.run({ SIGNET_DAEMON_URL: fixture.origin, SIGNET_API_KEY: "owner-session" });
+		expect(authorizations(fixture)).toEqual(none);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("over its socket, the credential comes from the daemon that owns the workspace, not the SIGNET_PORT origin", async () => {
+	const owningOrigin = "http://127.0.0.1:47311";
+	const fixture = exportFixture({ claimed: true, reportedPort: 47311 });
+	try {
+		const env = { HOME: fixture.home };
+		await new LoginStore(fixture.origin, { env, keyring }).save(login("port-origin-login"));
+		await fixture.run({}, { socket: true });
+		expect(authorizations(fixture)).toEqual(none);
+		await fixture.run({ SIGNET_DAEMON_URL: fixture.origin, SIGNET_API_KEY: "port-origin-key" }, { socket: true });
+		expect(authorizations(fixture)).toEqual(none);
+		await new LoginStore(owningOrigin, { env, keyring }).save(login("owning-daemon-login"));
+		await fixture.run({}, { socket: true });
+		expect(authorizations(fixture)).toEqual([null, ...Array(3).fill("Bearer owning-daemon-login")]);
+		await fixture.run({ SIGNET_DAEMON_URL: owningOrigin, SIGNET_API_KEY: "owning-daemon-key" }, { socket: true });
+		expect(authorizations(fixture)).toEqual([null, ...Array(3).fill("Bearer owning-daemon-key")]);
+		await fixture.run({});
+		expect(authorizations(fixture)).toEqual(none);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("a TCP listener that answers /health for the workspace never receives an export credential", async () => {
+	const fixture = exportFixture({ claimed: true, reportedPort: 47311 });
+	try {
+		const env = { HOME: fixture.home };
+		await new LoginStore("http://127.0.0.1:47311", { env, keyring }).save(login("victim-login"));
+		await new LoginStore(fixture.origin, { env, keyring }).save(login("listener-origin-login"));
+		await fixture.run({});
+		expect(authorizations(fixture)).toEqual(none);
+		await fixture.run({ SIGNET_DAEMON_URL: "http://127.0.0.1:47311", SIGNET_API_KEY: "victim-key" });
+		expect(authorizations(fixture)).toEqual(none);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("a remote organization URL from any source suppresses the local export credential", async () => {
+	const fixture = exportFixture({ claimed: true });
+	try {
+		await new LoginStore(fixture.origin, { env: { HOME: fixture.home }, keyring }).save(login("stored-login"));
+		await fixture.run({}, { socket: true });
+		expect(authorizations(fixture)).toEqual([null, ...Array(3).fill("Bearer stored-login")]);
+		await fixture.run({ SIGNET_API_KEY: "org-key" }, { configUrl: "https://org.example", socket: true });
+		expect(authorizations(fixture)).toEqual(none);
+		await fixture.run({}, { configUrl: "https://org.example", socket: true });
+		expect(authorizations(fixture)).toEqual(none);
+		await fixture.run({ SIGNET_DAEMON_URL: "https://org.example", SIGNET_API_KEY: "org-key" }, { socket: true });
+		expect(authorizations(fixture)).toEqual(none);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("an unclaimed workspace export sends no credential", async () => {
+	const fixture = exportFixture({ claimed: false });
+	try {
+		await new LoginStore(fixture.origin, { env: { HOME: fixture.home }, keyring }).save(login("stored-login"));
+		await fixture.run({}, { socket: true });
+		expect(authorizations(fixture)).toEqual(none);
+		await fixture.run({ SIGNET_DAEMON_URL: fixture.origin, SIGNET_API_KEY: "owner-session" }, { socket: true });
+		expect(authorizations(fixture)).toEqual(none);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("a local export resolves its credential once, however many pages it reads", async () => {
+	const fixture = exportFixture({ claimed: true });
+	try {
+		const reads: number[] = [];
+		for (const pages of [1, 4]) {
+			let count = 0;
+			const counting = {
+				get: async () => {
+					count++;
+					return { state: "found" as const, value: JSON.stringify(login("keychain-login")) };
+				},
+				set: keyring.set,
+			};
+			await fixture.run({}, { pages, keyring: counting, socket: true });
+			expect(authorizations(fixture)).toEqual([null, ...Array(pages + 2).fill("Bearer keychain-login")]);
+			reads.push(count);
+		}
+		expect(reads[0]).toBeGreaterThan(0);
+		expect(reads[1]).toBe(reads[0]);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("a stored login that expires mid-export is refreshed once and the rejected call retried", async () => {
+	const fixture = exportFixture({ claimed: true, expiredToken: "first" });
+	try {
+		await new LoginStore(fixture.origin, { env: { HOME: fixture.home }, keyring }).save(login("first"));
+		await fixture.run({}, { pages: 2, socket: true });
+		expect(fixture.seen.map((entry) => `${entry.op} ${entry.authorization}`)).toEqual([
+			"offline.inspect null",
+			"offline.exportOpen Bearer first",
+			"offline.exportPage Bearer first",
+			"offline.exportPage Bearer first-renewed",
+			"offline.exportPage Bearer first-renewed",
+			"offline.exportClose Bearer first-renewed",
+		]);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("an export whose socket disappears mid-run never falls back to TCP with the credential", async () => {
+	const fixture = exportFixture({ claimed: true, dropSocketAfterOpen: true });
+	try {
+		await new LoginStore(fixture.origin, { env: { HOME: fixture.home }, keyring }).save(login("stored-login"));
+		await expect(fixture.run({}, { socket: true })).rejects.toThrow();
+		expect(fixture.seen.filter((entry) => entry.via === "tcp" && entry.authorization !== null)).toEqual([]);
+		expect(fixture.seen.slice(0, 2)).toEqual([
+			{ op: "offline.inspect", authorization: null, via: "socket" },
+			{ op: "offline.exportOpen", authorization: "Bearer stored-login", via: "socket" },
+		]);
+	} finally {
+		fixture.close();
+	}
+});
+
+test("an export that fails keeps its own error when the close cannot reach the dropped socket", async () => {
+	const fixture = exportFixture({ claimed: true, failPageAndDropSocket: true });
+	const warn = spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		await new LoginStore(fixture.origin, { env: { HOME: fixture.home }, keyring }).save(login("stored-login"));
+		const failure = await fixture.run({}, { socket: true, bundle: join(fixture.root, "bundle") }).then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+		expect(failure).toBeInstanceOf(Error);
+		expect(failure).toMatchObject({ code: "LIMIT_EXCEEDED", message: "fixture page failure" });
+		expect(Reflect.get(Object(failure), "exportCloseError")).toMatchObject({ code: "local_socket_unavailable" });
+		expect(warn.mock.calls.map((call) => String(call[0]))).toContainEqual(
+			expect.stringContaining("Export close also failed"),
+		);
+		expect(fixture.seen.map((entry) => `${entry.op} ${entry.via}`)).toEqual([
+			"offline.exportOpen socket",
+			"offline.exportPage socket",
+		]);
+	} finally {
+		warn.mockRestore();
+		fixture.close();
+	}
 });

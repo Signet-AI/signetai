@@ -8,19 +8,24 @@ store feeds; `fts_writer.rs` and `compartments.rs` journal and move rows. Schema
 installation: `migrations/v177_classifications.rs`; atomic transitions:
 `isolation_classifications.rs`. `platform/core/src/compartment-shards.ts` only wraps
 these operations for TypeScript callers.
+The daemon schedules transitions (`memory/classifications/owner.ts`) and vector
+rebuilds (`embeddings/vectors/projection-owner.ts`).
+
+## Shared indexes leak ranking
 
 A SQL visibility condition on a shared FTS index does not isolate BM25 scores:
 hidden documents still change corpus statistics. A join after a shared vec0 KNN
 search is also too late: hidden vectors already consumed the global top-k. Both
 can change visible ranks and result counts without returning hidden text.
 
-The base indexes therefore contain only unclassified rows. Each nonempty set of
+The base indexes therefore hold only unclassified rows. Each nonempty set of
 classifications has its own FTS and vector shards. A read searches the base plus
 only the compartments the reader can access and merges scores as-is. Never
-replace this with a shared index and a final authorization filter. FTS moves use
-conditional old/new triggers; each classification batch commits vector moves,
-row labels, and derived copies together. Repair and embedding-profile rotation must
-preserve the same partition rather than rebuilding every row into the base.
+replace this with a shared index and a final authorization filter. Repair and
+embedding-profile rotation must keep the same partition rather than rebuilding
+every row into the base.
+
+## A row missing from the base projection may be classified
 
 Because a classified vector lives only in its compartment's shard, a row absent
 from the base projection is not necessarily missing. Every "which vectors still
@@ -28,6 +33,8 @@ need projecting" check, including the owner's backfill probe, must use the
 compartment-aware predicate (`missing_vector_predicate` in `fts_writer.rs`); a
 base-only check reports every classified row as missing forever and turns the
 backfill into an endless corpus scan.
+
+## Each embedding store feeds one projection
 
 Each embedding store feeds exactly one projection. `ActiveIndex` in
 `isolation_index_profile.rs` derives the pairing from `embedding_index_state`: the
@@ -38,70 +45,75 @@ so a corrupt profile fails writes and searches for the same reason, and
 other store's projection. Repair derives its store from the same pairing and
 ignores the request's store.
 
+## Classification never builds the vector projection
+
 Whether the vector admission projection is ready decides whether recall is
-hybrid or keyword-only for every reader. Its readiness is instance maintenance:
-`platform/daemon/src/embeddings/vectors/projection-maintenance.ts` runs its
-first pass as soon as the DB owner has initialized a writable database, then
-every ten seconds. Classifications right after boot wait only for that first
-pass, not for the deferred post-ready runtime. A classification fence
-never builds, resets, or steps a projection that is not ready; it reports
-`waiting-vector-projection` and waits. If an audience-restricted action could
-build it, an outsider would see their recall switch from keyword to hybrid at
-the moment of a classification they cannot read.
+hybrid or keyword-only for every reader. Readiness is instance maintenance:
+`platform/daemon/src/embeddings/vectors/projection-maintenance.ts` runs its first
+pass once the DB owner has a writable database, then every ten seconds. A
+classification fence never builds, resets, or steps a projection that is not
+ready; it reports `waiting-vector-projection` and waits. If an
+audience-restricted action could build it, an outsider would see their recall
+switch from keyword to hybrid at the moment of a classification they cannot
+read.
 
-`platform/daemon/src/recall/scope/read-scope.ts` hides matching content immediately while an
-apply job is pending or running. Until its batches move those rows, the base
-index can still include their BM25 corpus statistics and vec0 top-k candidates.
-This temporary ranking-statistics window closes when the job completes; the
-steady-state non-interference guarantee does not describe that transition.
-If a job exhausts its batch retries after applying an assignment, the read
-restriction remains until the classification is retried or removed, rather than
-re-exposing unmoved evidence. A failed job no longer holds the agent's queue.
+## Pending classifications hide content before rows move
 
-Keyword admission partitions are journaled by schema triggers, not by the
-connection wrapper (`installFtsAdmissionTriggers`, installed by migration 190
-and re-checked when a writer opens). Offline CLI writers open the database
-directly, so a wrapper-only journal would let their rows go silently unindexed.
-The triggers record each changed row in `fts_shard_dirty` and its admission
+The in-flight read restriction (`inFlightClassification*` in
+`platform/core/src/read-scope.ts`, built in
+`platform/core/crates/signet-core/src/read_scope.rs`) hides matching content as
+soon as an apply job is pending or running. Index isolation between
+classifications holds once the job completes and its batches have moved the
+rows. While they move, base BM25 statistics and vec0 top-k can still include
+unmoved rows. A job that exhausts its batch retries after applying an assignment keeps the read
+restriction until the classification is retried or removed, rather than
+re-exposing unmoved evidence. It no longer holds the agent’s queue.
+
+## Keyword admission is journaled by schema triggers
+
+Keyword admission partitions are journaled by triggers
+(`installFtsAdmissionTriggers`, installed by migration 190 and re-checked when a
+writer opens), not by the connection wrapper. Offline CLI writers open the
+database directly, so a wrapper-only journal would let their rows go silently
+unindexed. The triggers record changed rows in `fts_shard_dirty` and their
 partition in `fts_shard_pending`; readers of that partition fail with
-`fts_shard_repair_pending` and the owner's repair worker drains the backlog in
-bounded batches after it starts. A migration that rebuilds a keyword source
-table must reinstall these triggers. The pending-job lookup they evaluate per row
-must stay on `idx_org_jobs_classification_target`; a scan of `org_jobs` makes
-every write cost grow with the classification queue.
+`fts_shard_repair_pending` until the owner's repair worker drains the backlog in bounded batches.
 
-The same core owner runs an indexed, bounded scan for rows with multiple
-published memberships left by the old SQLite null-miss bug. The repair worker
-journals those rows and reconstructs their membership from evidence; it never
-chooses one conflicting partition as authority. The scan's cursor and completion
-live in an `fts_shard_repairs` row keyed `<base>:duplicate_scan`, written in the
-same transaction as the batch it covers. An interrupted scan resumes from its
-cursor, and a completed scan never reruns, so a database copied from a build
-that predates the marker is scanned once. That is sound only while nothing
-creates new duplicates. Every journaled write removes all of the row's live
-memberships before it admits one, so a write to an affected row also repairs
-it. A fence that rebuilds a row enrolls the row's live partition in its cohort,
-and publication retires that partition. Code that adds rows to
-`fts_shard_repairs` must keep `base` filters on every query of that table.
-Classification fences do not run this cross-agent maintenance scan.
+- A migration that rebuilds a keyword source table must reinstall these triggers.
+- The per-row pending-job lookup must stay on `idx_org_jobs_classification_target`.
+  A scan of `org_jobs` makes every write cost grow with the classification queue.
 
-The SQLite bundled with Bun 1.4 (3.53.x) fails to compile a write whose
-trigger program writes an FTS5 table when two things are true: another
-connection changed the schema since this connection last read it, and this
+## Duplicate memberships are repaired once, from evidence
+
+Rows with more than one published membership, left by an old SQLite null-miss
+bug, are found by a bounded scan whose cursor and completion live in the
+`fts_shard_repairs` row keyed `<base>:duplicate_scan`, written in the same
+transaction as the batch it covers. An interrupted scan resumes at its cursor;
+classification fences never run this cross-agent maintenance scan. The repair worker rebuilds membership from
+evidence and never picks one conflicting partition as authority. A completed
+scan never reruns, which is sound only while nothing creates new duplicates:
+every journaled write removes all of a row's live memberships before admitting
+one, and a fence that rebuilds a row enrolls and then retires its live
+partition. Code that adds rows to `fts_shard_repairs` must keep `base` filters on
+every query of that table.
+
+## FTS5 trigger writes fail on a stale schema in SQLite 3.53
+
+The bundled SQLite (3.53.x; see `docs/sqlite-query-compatibility.md`) fails to
+compile a write whose trigger program writes an FTS5 table when another
+connection changed the schema since this connection last read it and this
 connection has not yet connected that FTS5 table. Connecting it runs FTS5's
-config query, which resets the stale schema in the middle of the outer compile,
-and the prepare fails with `no such table: <target>` instead of retrying. An
-`ALTER TABLE ... ADD COLUMN` migration disconnects every virtual table on the
-migrating connection, and FTS shard creation changes the schema at runtime, so
-any daemon writer can hit this after an upgrade or after another connection
-admits a shard. `withFtsAdmissionWrites` therefore runs a schema-cookie read
-before it compiles any write, on every compile entry point the driver exposes
-(`exec`, `run`, `prepare`, `query`), and synchronizes every statement execution
-method, including statements returned by chained methods such as `as()`. A new
-entry point the proxy does not intercept bypasses both. Inside `BEGIN
-IMMEDIATE` that read cannot race another writer; an autocommit write keeps a
-window between the read and the compile. SQLite 3.54.1 does not reproduce the
-failure.
+config query, which resets the stale schema mid-compile, and the prepare fails
+with `no such table: <target>` instead of retrying. `ALTER TABLE ... ADD COLUMN`
+migrations and runtime shard creation both change the schema, so any daemon
+writer can hit this after an upgrade or after another connection admits a
+shard.
+
+`withFtsAdmissionWrites` therefore reads the schema before it compiles any write
+on every compile entry point (`exec`, `run`, `prepare`, `query`) and synchronizes
+admission on execution, including statements returned by chained methods. A
+new entry point the proxy does not intercept bypasses both. SQLite 3.54.1 does
+not reproduce the stale-schema failure.
 
 Each synchronized write first reads the connection's data and schema versions to
 decide whether the vector admission writers need rebinding. Outside a caller's
@@ -115,41 +127,36 @@ locked` and the request answered 500. Inside a caller's transaction the wrapper
 still uses a savepoint, and a deferred caller transaction that reads before it
 writes has the same exposure.
 
-The journal triggers make compiling a keyword write cost more than running
-it (about 0.5 ms for a memory insert under Bun 1.4), so the wrapper keeps each
-write statement it compiles and hands the same compiled statement to later
-`prepare` and `query` calls on that connection. The admission step keeps its
-own statements per connection the same way, and so do the classification
-lookups that decide a write's compartment. A reused statement still runs
-the schema-cookie read first, and SQLite recompiles it from the reloaded schema
-when another connection changed it. Bun keeps the previous bindings when a
-statement runs with no arguments and `as()` changes the row class of the
-statement itself, so such a call uses a statement of its own.
 
-On the accessor's write connection the wrapper compiles its statements outside
-the accessor's borrow tracking, so they survive the end of a write callback.
-What the caller received is a handle the accessor still ends with the callback;
-a retained handle throws afterwards. The cache holds at most 128 statements per
-kind, finalizes what it evicts, and finalizes the rest when the connection
-closes. Bun resets a statement after `run`, `get`, `all` and `values`, and the
-wrapper drains `iterate`, so a kept statement holds no cursor or lock between
-callbacks. Bun has no way to clear bindings, and SQLite keeps its own copy of
-every bound string, so a kept statement would hold its last arguments until its
-next call; a 250 MiB transcript bound by the session write and its admission
-insert stayed resident that way. A kept statement whose last call bound more
-than 64 KiB is therefore finalized and dropped from the cache after that call,
-and the next call compiles it again. Smaller bindings stay; they are
-unreachable because a call with no arguments uses a fresh statement.
+## Write statements are cached per connection, with bounded bindings
 
-The migration runner and the CLI's offline writers use raw connections. That
-is safe only because no other connection changes the schema while they run.
-The daemon migrates on a fresh connection inside the DB owner's `initialize`
-job. The owner's own connection is idle behind that serialized job and is
-rewrapped afterwards. The CLI's offline writers refuse to run while a daemon
-owns the workspace (`vector`, `import`), stop it first (`migrate`), or create
-the database before the daemon starts (`setup`). Setup does not itself check
-for a daemon that is already running against an existing workspace. A path
-that lets a raw writer overlap another schema-changing connection must wrap it.
+The journal triggers make compiling a keyword write cost more than running it,
+so the wrapper keeps each compiled write statement per connection (at most 128,
+finalized on eviction and on close) and drains `iterate`, so a kept statement
+holds no cursor or lock between callbacks. The admission statements and
+classification lookups also reuse statements per connection. The core binding's `Statement`
+(`platform/core/binding/index.ts`) follows Bun's API: a call with no arguments
+reuses the previous bindings, and `as()` changes the row class of the statement
+itself. Such calls therefore get a statement of their own.
+
+A kept statement holds its last bound values until its next call. A statement
+whose last call bound more than 64 KiB is finalized and dropped from the cache
+after that call, so a large transcript binding does not stay resident.
+
+On the accessor's write connection the wrapper compiles outside the accessor's
+borrow tracking, so cached statements survive a write callback. The handle the
+caller received still ends with the callback and throws if retained.
+
+## Raw writers must not overlap a schema-changing connection
+
+The migration runner and the CLI's offline writers use unwrapped connections.
+That is safe only because no other connection changes the schema while they
+run. The daemon migrates inside the DB owner's serialized `initialize` job and
+wraps the owner connection afterwards
+(`platform/daemon/src/db/owner/db-owner-worker.ts`). A path that lets a raw
+writer overlap another schema-changing connection must wrap it.
+
+## Admission tables must be dropped through the owner
 
 Each `fts_shard_keys` row owns a virtual table named `<base>__admission_<id>`,
 and key ids are reused once the highest key is gone. Removing keys outside
@@ -160,13 +167,15 @@ every keyword write with `table ... already exists`. Agent purge
 of its generic `agent_id` sweep and drops the agent's partitions through the
 owner.
 
+## Creating partitions gets slower as partitions accumulate
+
 Every distinct admission fingerprint (agent, visibility, project, compartments,
-in-flight jobs) creates one of those tables with its FTS5 shadow tables.
-SQLite's DDL scans the whole schema, and the new schema makes every cached
-statement on the connection recompile, so creating a partition costs time that
-grows with the partitions already present: about 2 ms at 500 and 12 ms at 2,500
-under Bun 1.4, against 0.6 and 4.5 ms for bare FTS5 tables. A write batch that
-introduces N new fingerprints therefore costs O(N²): 2,500 memories in 2,500
-distinct projects took 16 s, against 0.6 s in one project. Writes into existing
-partitions do not pay it. A fixture that needs many rows should not give each
-row its own project unless partition creation is what it measures.
+in-flight jobs) creates one admission table plus its FTS5 shadow tables. DDL
+scans the whole schema and makes every cached statement on the connection
+recompile, so creating a partition costs time that grows with the partitions
+already present, and a batch that introduces N new fingerprints costs O(N²). In the Bun 1.4
+measurement, 2,500 memories in distinct projects took 16 s versus 0.6 s in
+one project.
+Writes into existing partitions do not pay it. A test fixture that needs many
+rows should not give each row its own project unless partition creation is what
+it measures.

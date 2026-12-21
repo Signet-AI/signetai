@@ -220,7 +220,9 @@ test.each([true, false])(
 						const page = maintenanceCall(handle, op, payload);
 						return pages === 1 ? { ...page, complete: false, nextCursor: "restart-cursor" } : page;
 					}
-					return maintenanceCall(handle, op, payload);
+					const result = maintenanceCall(handle, op, payload);
+					if (op === "offline.exportClose" && pages === 2) throw new Error("owner connection lost during close");
+					return result;
 				},
 			};
 			const output = join(root, json ? "bundle.json" : "bundle");
@@ -235,6 +237,7 @@ test.each([true, false])(
 				.map((line) => JSON.parse(line).id)
 				.sort();
 			expect(ids).toEqual(["restart-a", "restart-b"]);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("Export close also failed: owner connection lost"));
 			expect(warn).toHaveBeenCalledWith("export restarted: permissions changed during export (1/2)");
 		} finally {
 			warn.mockRestore();

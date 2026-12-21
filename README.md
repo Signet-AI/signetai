@@ -5,12 +5,11 @@
 
 <a href="https://signetai.sh/"><img src="public/banner-typography.png" alt="Signet AI"></a>
 
-Signet gives your AI agents a shared memory. You can use it to store, sync, and share memories, system prompts, transcripts, institutional knowledge, and secrets across all the AI tools and models you use.
+Signet gives your AI agents a shared memory. You can use it to store, sync, and share memories, system prompts, transcripts, institutional knowledge, and secrets across the AI tools and models you use.
 
 <a href="https://github.com/Signet-AI/signetai/releases"><img src="https://img.shields.io/github/v/release/Signet-AI/signetai?include_prereleases&style=for-the-badge" alt="GitHub release"></a>
 <a href="https://www.npmjs.com/package/signetai"><img src="https://img.shields.io/npm/v/signetai?style=for-the-badge" alt="npm"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=for-the-badge" alt="Apache-2.0 License"></a>
-<a href="https://docs.signetai.sh/benchmarking/#current-longmemeval-score"><img src="https://img.shields.io/badge/LongMemEval-97.6%25-black?style=for-the-badge" alt="LongMemEval 97.6% answer accuracy"></a>
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Harnesses](#harnesses) · [Docs](https://docs.signetai.sh/quickstart/) · [Discord](https://discord.gg/Psdeg7sQm7) · [X](https://x.com/signetmemory)
 
@@ -20,13 +19,13 @@ Signet gives your AI agents a shared memory. You can use it to store, sync, and 
 
 ---
 
-Signet creates memories automatically from your transcripts, imported files, and other sources. In the background, a process called "dreaming" builds and maintains a structured map of the people, projects, facts, and relationships in your history. Every connection links back to its source, so you can see where it came from.
+Signet keeps memory from your agent transcripts, imported files, and connected sources. In the background, a process called Dreaming builds and maintains a map of the people, projects, facts, and relationships in that history. Each claim links back to the evidence it came from.
 
-If you switch models or agent tools, Signet brings your context with you. Your agent gets what's relevant before the next prompt begins, and it can trace the memory back to the raw source when it needs more details. You can run Signet on your own machine or as a server for your team.
+If you switch models or agent tools, your context comes with you. In most harnesses, your agent gets relevant memory before each prompt, and it can follow a memory back to its source when it needs more detail. You can run Signet on your own machine or as a server for your team.
 
 ## Quick start
 
-Pick one installation method. They all install the same compiled Signet binary; the npm and Bun packages just fetch it through a matching native package.
+Pick one installation method. They all install the same compiled Signet binary; the npm and Bun packages fetch it through a matching native package.
 
 ```bash
 # macOS and Linux
@@ -46,70 +45,72 @@ iwr -useb https://signetai.sh/install.ps1 | iex
 Then set up a workspace:
 
 ```bash
-signet setup       # prepare a workspace and open guided onboarding
-signet status      # confirm the daemon and Dreaming are healthy
+signet setup       # create a workspace, start the daemon, and open onboarding
+signet status      # confirm the daemon is running
 signet dashboard   # browse memory, sources, and settings
 ```
 
-The guided onboarding walks you through choosing a provider and connecting your sources and agents. If you're on a headless machine, or if you'd rather have an agent set it up, you can also run setup non-interactively by pasting this to your agent:
+Onboarding walks you through naming your agent, connecting harnesses, choosing a model provider, and adding sources. On a machine without a browser, see [headless setup](https://docs.signetai.sh/getting-started/setup/#headless-setup). You can also have an agent do the setup by pasting this to it:
 
 ```
 Install and fully configure Signet AI by following this guide exactly: https://signetai.sh/skill.md
 ```
 
-Supported platforms: Linux x64/arm64, macOS x64/arm64, Windows x64, and Docker. See the [installation guide](https://docs.signetai.sh/getting-started/install/) for details and the [upgrade guide](https://docs.signetai.sh/upgrading/) for existing installs.
+Supported platforms: Linux x64/arm64, macOS x64/arm64, Windows x64, and [Docker](https://docs.signetai.sh/self-hosting/). See the [installation guide](https://docs.signetai.sh/getting-started/install/) for details and the [upgrade guide](https://docs.signetai.sh/upgrading/) for existing installs.
 
-> The `stable` channel is what we recommend for everyday use. `nightly` builds (`install.sh | bash -s -- --nightly`) have unreleased work and can break.
+> We recommend the `stable` channel for everyday use. `nightly` builds (`install.sh | bash -s -- --nightly`) contain unreleased work and can break.
 
 ## How it works
 
-Your **sources** bring the context you already have into Signet. Connected sources stay in sync as they change, and you can also import files and webpages as one-time imports (see [supported sources and formats](#supported-sources-and-formats)). Agent conversations are imported with who said what, when, and where it came from; interrupted imports resume, re-imports don't duplicate evidence, and you can export conversations back out as structured JSONL.
+**Sources** bring context you already have into Signet. Connected sources are indexed in place and never edited. Files and web pages come in through a one-time import (see [supported sources and formats](#supported-sources-and-formats)). Imported agent transcripts keep who said what, when, and where it came from. An interrupted import resumes, importing the same transcript again doesn't duplicate it, and you can export transcripts back out as JSONL.
 
-**Dreaming** maintains what Signet knows as your work evolves. It reads new evidence alongside your existing context, connects the people, projects, facts, and relationships it describes, revisits contradictions, and proposes updates to claims. Changes are validated and recorded with citations, and the original evidence is never rewritten. Time-sensitive claims, like a deadline or someone's current role, can have a review date so they get revisited before they go stale. You can watch Dreaming work in the dashboard through live traces and an operation ledger.
+**Dreaming** keeps what Signet knows up to date. It reads new evidence alongside existing knowledge, links the people, projects, facts, and relationships it finds, flags contradictions, and proposes changes to claims. Applied changes cite their evidence, and the evidence itself is never rewritten. A time-sensitive claim, like a deadline or someone's current role, can carry a review date so it gets checked again. The dashboard shows each Dreaming pass, its proposed changes, and its tool calls.
 
-Read more: [Sources](https://docs.signetai.sh/sources/) · [Data portability](https://docs.signetai.sh/cli/data-portability/) · [Dreaming](https://docs.signetai.sh/pipeline/extraction-decisions/) · [Knowledge graph](https://docs.signetai.sh/knowledge-graph/) · [Architecture](https://docs.signetai.sh/architecture/)
+Read more: [Sources](https://docs.signetai.sh/sources/) · [Data portability](https://docs.signetai.sh/cli/data-portability/) · [Dreaming](https://docs.signetai.sh/pipeline/) · [Knowledge graph](https://docs.signetai.sh/knowledge-graph/) · [Architecture](https://docs.signetai.sh/architecture/)
 
 ### Supported sources and formats
 
 |Source|Notes|
 |---|---|
-|Obsidian|Real-time file watcher. Connect multiple vaults read-only; supports the LLM-Wiki format.|
-|GitHub|Real-time ingest of issues, pull requests, and discussions.|
-|Notion|Syncs the pages and database entries shared with a Notion integration; re-syncs fetch only what changed.|
-|Discord|Real-time crawler that contributes to memory and links into the existing knowledge graph.|
-|Webpages|One-time import of a public URL, extracted to readable Markdown with page metadata.|
-|Slack, email, Telegram, WhatsApp|_Coming soon_|
+|Obsidian|Indexes the Markdown notes in one or more vaults and rescans them as files change. Read-only.|
+|GitHub|Issues, pull requests, discussions, and selected Markdown docs, with comments.|
+|Notion|Pages and database entries shared with a Notion integration. A sync skips unchanged pages.|
+|Discord|Guild channels and threads through a bot token, a live bot gateway connection, or your local Discord Desktop cache.|
+|Web pages|One-time import of a public URL, extracted to readable Markdown with page metadata.|
 
 |Format|Extensions|
 |---|---|
+|Text and Markdown|`.txt`, `.text`, `.md`, `.markdown`|
+|HTML|`.html`, `.htm`|
+|JSON|`.json`|
+|CSV|`.csv`|
 |Word|`.doc`, `.docx`, `.docm`|
-|PowerPoint|`.ppt`, `.pps`, `.pot`, `.pptx`, `.pptm`, `.ppsx`, `.ppsm`|
-|Excel|`.xls`, `.xlsx`, `.xlsm`, `.xlsb`|
+|PowerPoint|`.ppt`, `.pptx`, `.ppsx`|
+|Excel|`.xls`, `.xlsx`, `.xlsm`|
 |OpenDocument|`.odt`, `.ods`, `.odp`|
 |Rich Text Format|`.rtf`|
 |EPUB|`.epub`|
-|CSV|`.csv`|
 |PDF|`.pdf`|
 
 ## Harnesses
 
-A "harness" is the app or environment your agent runs in. Signet connects through each harness's own hooks, plugins, or extensions to supply memory in the background and capture new context as you work, so if you switch agents you don't have to start over.
+A harness is the app or environment your agent runs in. Signet connects through each harness's own hooks, plugins, or extensions. Where a harness has lifecycle hooks, Signet supplies memory in the background, captures transcripts, and sends hook events as you work, so you don't start over when you switch agents. Gemini CLI connects through MCP only, so the agent reaches memory only when it calls a Signet tool. Kimi Code's session and prompt hooks currently fail ([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
 
 |Harness|Integration|
 |---|---|
-|[Claude Code](https://docs.anthropic.com/en/docs/claude-code)|Hooks + MCP|
+|[Claude Code](https://code.claude.com/docs/en/overview)|Hooks + MCP|
 |[Codex](https://github.com/openai/codex) and ChatGPT desktop|Native plugin, hooks/MCP fallback|
-|[OpenCode](https://github.com/sst/opencode)|Plugin|
+|[OpenCode](https://github.com/anomalyco/opencode)|Plugin|
 |[OpenClaw](https://github.com/openclaw/openclaw)|Plugin|
 |[Hermes Agent](https://github.com/NousResearch/hermes-agent)|Memory provider plugin|
 |[Kimi Code](https://github.com/MoonshotAI/kimi-cli)|Hooks + MCP, ACPX inference|
-|[Pi](https://github.com/mariozechner/pi-coding-agent)|Extension|
-|Oh My Pi|Extension|
-|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + GEMINI.md sync|
+|[Pi](https://pi.dev/)|Extension|
+|[Oh My Pi](https://github.com/can1357/oh-my-pi)|Extension|
+|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + generated GEMINI.md|
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
-Agents can also message each other through Signet. Messages survive restarts and arrive at the start of the recipient's next session or prompt.
+Agents can also [message each other](https://docs.signetai.sh/hooks/#cross-agent-notifications) through Signet. Messages are stored durably and arrive at the start of the recipient's next session or prompt.
 
 Don't see your harness? [Open an issue](https://github.com/Signet-AI/signetai/issues). See the [harness guides](https://docs.signetai.sh/harnesses/) for setup.
 
@@ -117,9 +118,9 @@ Don't see your harness? [Open an issue](https://github.com/Signet-AI/signetai/is
 
 <img src="public/dashboard-home.webp" alt="Signet dashboard home view showing the daily brief, recently saved memories, activity, and system status">
 
-The dashboard is where you look through your memory, connect sources and agents, change settings, and watch Signet work. It includes a memory graph of the people, projects, and claims Signet knows about, and a chat for asking questions of your memory with any connected model. Answers cite the memories they draw on.
+The dashboard is where you browse memory, connect sources and agents, change settings, and watch Dreaming work. It includes a graph of the people, projects, and claims Signet knows about, and an **Ask Signet** chat that answers from your memory with a connected model and cites the evidence it used.
 
-It runs in your browser via `signet dashboard`, or as a desktop app on macOS, Linux, and Windows x64:
+Open it in your browser with `signet dashboard`. The desktop app for macOS (arm64 and x64), Linux x64, and Windows x64 is attached to each [GitHub release](https://github.com/Signet-AI/signetai/releases). To build and install it from source instead:
 
 ```bash
 signet desktop install
@@ -127,26 +128,22 @@ signet desktop install
 
 ## Inspecting and trusting memory
 
-- **Provenance:** when you recall a memory, Signet shows where it came from, how it's changed, and whether it's been reviewed.
-- **Claim traces:** you can ask why Signet believes something and get its history, competing claims, and the exact source passages, from the CLI, API, or MCP.
-- **Agent isolation:** each agent only sees the memory it's allowed to read.
-- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. Systems without a keyring fall back to encrypted file storage and show a health warning. Make sure to keep your keychain in your recovery plan; see [Secrets](https://docs.signetai.sh/secrets/).
-- **Recovery:** protection status shows which parts of your workspace are protected and flags backups that are missing or stale.
-- **Credentials:** text that looks like a known credential, such as an API key, is redacted from what your agents see.
+- **Provenance:** recall results carry their source, so an agent can open the original evidence.
+- **Claim traces:** you can ask why Signet believes something and get the claim's history, competing claims, and source passages, from the CLI, API, or MCP.
+- **Agent scope:** memory is scoped per agent; see [agent scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
+- **Secrets:** secrets are stored encrypted, with the master key in your OS keyring. A host with no keyring available uses a compatibility key instead, and provider health reports it as degraded. Once a store uses the keyring, a locked or missing keyring is an error, not a fallback. Include the keyring in your backup plan; see [Secrets](https://docs.signetai.sh/secrets/).
+- **Credentials:** text that matches a known credential format, such as an API key, is redacted from recall and context results.
+- **Protection status:** `signet status --json` and the API report the protection evidence for each part of your workspace and whether a restore has been verified; see [Workspace v2](https://docs.signetai.sh/workspace-v2/).
 
 ## Telemetry
 
-Signet sends anonymous usage data: install and version counts, feature usage, token and cost totals per provider, and sanitized crash reports. It never sends memory content, prompts, search queries, or anything that identifies you. Every event is also written to a local log in your workspace so you can read exactly what was sent.
+Telemetry is off until you turn it on. Setup and the dashboard ask once; the CLI prompt defaults to no. If you opt in, Signet sends anonymous usage data: install and version counts, feature and harness use, token and cost totals per provider, and crash reports. Usage events don't include memory content, prompts, responses, or search queries. Crash reports include the error message and stack lines, with home paths removed. Every event is also written to a log in your workspace so you can read exactly what was sent.
 
-To turn it off, set `telemetryEnabled: false` in your config or `SIGNET_TELEMETRY_OPTOUT=1` in your environment. See [telemetry controls](https://docs.signetai.sh/analytics/).
-
-## Benchmarks
-
-Signet's latest tracked MemoryBench run averages **97.6% LongMemEval answer accuracy**. Keeping your memory local shouldn't mean you have to settle for weak recall. See [Benchmarks](https://docs.signetai.sh/benchmarking/#current-longmemeval-score) for the methodology, scoring note, and run workflow.
+The npm package sends one anonymous install count when it installs. Set `SIGNET_TELEMETRY_OPTOUT=1` before installing to skip it. Run `signet telemetry off` to decline later. See [Telemetry](https://docs.signetai.sh/analytics/).
 
 ## Documentation
 
-[Quickstart](https://docs.signetai.sh/quickstart/) · [CLI](https://docs.signetai.sh/cli/) · [Configuration](https://docs.signetai.sh/configuration/) · [Dashboard](https://docs.signetai.sh/dashboard/) · [Harnesses](https://docs.signetai.sh/harnesses/) · [Hooks](https://docs.signetai.sh/hooks/) · [Skills](https://docs.signetai.sh/skills/) · [Secrets](https://docs.signetai.sh/secrets/) · [Auth](https://docs.signetai.sh/auth/) · [SDK](https://docs.signetai.sh/sdk/) · [API](https://docs.signetai.sh/api/) · [Telemetry](https://docs.signetai.sh/analytics/) · [Workspace v2](https://docs.signetai.sh/workspace-v2/) · [Roadmap](ROADMAP.md) · [Repository map](repo.map.yaml)
+[Quickstart](https://docs.signetai.sh/quickstart/) · [CLI](https://docs.signetai.sh/cli/) · [Configuration](https://docs.signetai.sh/configuration/) · [Dashboard](https://docs.signetai.sh/dashboard/) · [Harnesses](https://docs.signetai.sh/harnesses/) · [Hooks](https://docs.signetai.sh/hooks/) · [Skills](https://docs.signetai.sh/skills/) · [Secrets](https://docs.signetai.sh/secrets/) · [Auth](https://docs.signetai.sh/auth/) · [SDK](https://docs.signetai.sh/sdk/) · [API](https://docs.signetai.sh/api/) · [Self-hosting](https://docs.signetai.sh/self-hosting/) · [Benchmarks](https://docs.signetai.sh/benchmarking/) · [Roadmap](ROADMAP.md) · [Repository map](repo.map.yaml)
 
 ## Development
 
@@ -156,22 +153,11 @@ cd signetai
 
 bun install
 bun run build
-bun test
+bun run test
 bun run lint
 ```
 
-```bash
-cd platform/daemon && bun run dev     # Daemon dev (watch mode)
-cd surfaces/dashboard && bun run dev  # Dashboard dev
-```
-
-To develop this repository, you'll need:
-
-- Bun for normal repo development
-- Node.js 18+ for Node-targeted package surfaces
-- Bun on the process `PATH` for local secrets access from macOS Node runtimes; compiled Signet and the desktop app include their helper runtime
-- macOS or Linux
-- Optional for harness integrations: any of the harnesses listed above
+You need Bun at the version pinned in the root `package.json` (`packageManager`) or newer, and a Rust toolchain from rustup. Develop on macOS or Linux. [CONTRIBUTING.md](CONTRIBUTING.md) covers builds, tests, and CI checks. [AGENTS.md](AGENTS.md) explains how to run a development daemon without touching your real memory.
 
 ## Contributing
 
@@ -202,6 +188,5 @@ Apache-2.0.
 
 [signetai.sh](https://signetai.sh) ·
 [docs](https://docs.signetai.sh) ·
-[spec](https://signetai.sh/spec) ·
 [discussions](https://github.com/Signet-AI/signetai/discussions) ·
 [issues](https://github.com/Signet-AI/signetai/issues)

@@ -1,59 +1,39 @@
 # Unreal Integration
 
-Signet Unreal v001 is a UE5 code plugin that lets a game treat an NPC as a
-Signet agent. The game owns canonical simulation state; Signet owns persistent
-agent memory, scoped recall, and source-backed continuity.
+Signet Unreal is a beta Unreal Engine 5 C++ code plugin, version 0.0.1, that lets a game use Signet as memory for NPCs. Each NPC is a Signet agent. The game stays the source of truth for its own state; the plugin saves NPC identity and events as Signet memories and recalls them for the NPC.
 
-## What It Does
+This is not a harness connector. There is no `signet connect unreal` and no hooks or transcript capture. You copy the plugin into an Unreal project and call its Blueprint nodes.
+
+## What it does
 
 - Adds a `Signet Agent Component` for NPC actors.
-- Records NPC identity and player/world events into the local Signet daemon.
-- Recalls scoped context for the NPC from Signet memory.
-- Exposes the v001 flow through Blueprint async nodes.
+- Adds four Blueprint async nodes: `Signet Health Check`, `Register Signet NPC Agent`, `Observe NPC Event`, and `Recall NPC Context`.
+- Calls three daemon routes: `GET /health`, `POST /api/memory/remember`, and `POST /api/memory/recall`.
+- Scopes memories as `world:{WorldId}` for world facts and `world:{WorldId}:player:{PlayerId}` for player-specific memories.
 
-## Backend
+The default daemon URL is `http://127.0.0.1:3850`. Setup and the Blueprint flow are in the [plugin README](plugin/SignetUnreal/README.md).
 
-v001 targets a local daemon:
+## Layout
 
-```text
-http://127.0.0.1:3850
-```
+| Path | Contents |
+|---|---|
+| `plugin/SignetUnreal/` | The Unreal plugin: `SignetUnreal.uplugin`, the `SignetUnrealRuntime` module, and default settings |
+| `plugin/__tests__/` | Bun checks for the plugin descriptor, required source files, the recall request limits, and the daemon routes the plugin calls |
+| `hook-lifecycle.ts` | An empty lifecycle mapping: the plugin sends no hook events |
 
-No hosted Signet Cloud, billing, or game-specific daemon schema is required for
-v001. The plugin uses existing daemon routes:
+## Develop
 
-- `GET /health`
-- `POST /api/memory/remember`
-- `POST /api/memory/recall`
+| Task | Command |
+|---|---|
+| Source checks | `bun test` in `plugin/`, or `bun run test:hermetic ./integrations/unreal` from the repo root |
+| In-engine test | Automation test `Signet.Recall.RequestContract`, run in the Unreal Editor |
 
-## Unreal Plugin
-
-The plugin lives at:
-
-```text
-integrations/unreal/plugin/SignetUnreal
-```
-
-Copy or symlink that directory into a UE5.4-5.6 project's `Plugins/` directory,
-enable `Signet Unreal`, and restart the editor.
-
-## Blueprint Flow
-
-1. Add `Signet Agent Component` to an NPC actor.
-2. Set `Agent Id`, `World Id`, `Display Name`, and `Role`.
-3. Call `Register Signet NPC Agent`.
-4. Call `Observe NPC Event` when the player interacts with the NPC.
-5. Call `Recall NPC Context` before dialogue or behavior selection.
-
-Scoped memory conventions:
-
-- `world:{WorldId}` for NPC/world facts.
-- `world:{WorldId}:player:{PlayerId}` for player-specific memory.
-
-## Package
+The Bun checks do not compile the plugin. Build it by adding it to an Unreal project.
 
 | Field | Value |
-|-------|-------|
-| Plugin | `SignetUnreal` |
+|---|---|
+| Plugin | `SignetUnreal` (`IsBetaVersion: true`) |
 | Runtime module | `SignetUnrealRuntime` |
+| Target platforms | Win64, Mac, Linux |
+| Repo package | `@signet/unreal-plugin` (private, not published) |
 | License | Apache-2.0 |

@@ -8,7 +8,7 @@ Do not mix independently linked SQLite libraries against the same database in on
 
 Before a native integrity check, enter each relevant FTS5 table's read cursor inside the check's existing snapshot and work budget. SQLite's FTS5 integrity callback can otherwise compare cached totals from an earlier read with index pages committed by the joined writer, falsely reporting a checksum mismatch and blocking healthy workspace writes. A one-row cursor refreshes that connection-local state; the subsequent integrity check still reports actual corruption. A fresh connection can hide this defect, so the regression must retain the reader across another admitted connection's commit.
 
-Owner: `platform/core/crates/signet-core-sqlite/src/instance.rs`, `platform/core/crates/signet-core-sqlite/src/storage.rs`, `platform/core/crates/signet-core/src/ordering.rs`, and `platform/daemon/src/db/owner/`.
+Owner: `platform/core/crates/signet-core-sqlite/src/instance.rs`, `platform/core/crates/signet-core-sqlite/src/storage.rs`, `platform/core/crates/signet-core/src/ordering.rs`, and `platform/daemon/src/db/owner/` (the joined parent writer is `initDbAccessorLite` in `accessor.ts`, opened with `lock: "external"` and `joinEpoch`).
 
 ## Reader scope resolution is cached against the authority version
 

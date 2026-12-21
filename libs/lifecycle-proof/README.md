@@ -20,3 +20,12 @@ The contract covers:
 `LIFECYCLE_INVARIANTS` is the canonical list. Keep adapters observational and
 reuse the existing lifecycle owners. Do not add a second queue or recovery
 runtime to satisfy this contract.
+
+The package is private to this repository and is not published. The daemon's
+hook routes and synthesis worker and the Pi extension base use it. Run its
+tests from the package directory:
+
+```bash
+bun test
+bun run typecheck
+```

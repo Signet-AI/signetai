@@ -1,6 +1,7 @@
 import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { authCookieNames } from "@signet/core/auth-cookies";
@@ -956,6 +957,109 @@ describe("organization credential boundary", () => {
 		const res = await app.request("/private", { headers: { authorization: `Bearer ${session.accessToken}` } });
 		expect(res.status).toBe(401);
 		expect(await res.json()).toMatchObject({ reason: "device_revoked" });
+	});
+	test("the local socket authenticates a presented credential and fails closed on a bad one", async () => {
+		const { bindLocalEndpoint } = await import("../http/server/local-endpoint");
+		const { id } = await import("./organization-store");
+		const member = id("usr");
+		await organizationWrite([
+			statement("INSERT INTO users (id,username,display_name,role) VALUES (?,'member','Member','member')", [member]),
+		]);
+		const memberSession = await issueSession(member, "cli");
+		const revokedSession = await issueSession(userId, "cli");
+		await organizationWrite([
+			statement("UPDATE auth_sessions SET revoked_at = ?,revoked_reason = 'revoked' WHERE id = ?", [
+				new Date().toISOString(),
+				revokedSession.sessionId,
+			]),
+		]);
+		app.get("/api/socket-principal", (c) => {
+			const p = c.get("principal");
+			return c.json({ kind: p.kind, userId: p.userId, role: p.role, credential: p.credential.kind });
+		});
+		const { createKey, revokeKey } = await import("./organization-operations");
+		app.post("/api/test-key", async (c) =>
+			c.json(
+				await createKey(
+					c.get("principal"),
+					{ name: "socket", permissions: ["recall"], expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
+					false,
+				),
+			),
+		);
+		app.post("/api/test-key/:id/revoke", async (c) => c.json(await revokeKey(c.get("principal"), c.req.param("id"))));
+		const keyFor = async (bearer: string) => {
+			const created = await app.request("/api/test-key", {
+				method: "POST",
+				headers: { authorization: `Bearer ${bearer}` },
+			});
+			expect(created.status).toBe(200);
+			const body: { key: { id: string }; secret: string } = await created.json();
+			return body;
+		};
+		const ownerKey = await keyFor(token);
+		const revokedKey = await keyFor(token);
+		expect(
+			(
+				await app.request(`/api/test-key/${revokedKey.key.id}/revoke`, {
+					method: "POST",
+					headers: { authorization: `Bearer ${token}` },
+				})
+			).status,
+		).toBe(200);
+		const path = join(dir, "s", "daemon.sock");
+		const endpoint = await bindLocalEndpoint(path, (request, env) => app.fetch(request, env));
+		const get = (authorization?: string) =>
+			new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+				const req = httpRequest(
+					{
+						socketPath: path,
+						path: "/api/socket-principal",
+						headers: authorization ? { authorization } : {},
+					},
+					(res) => {
+						let text = "";
+						res.setEncoding("utf8");
+						res.on("data", (chunk: string) => {
+							text += chunk;
+						});
+						res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(text) }));
+					},
+				);
+				req.on("error", reject);
+				req.end();
+			});
+		try {
+			expect(await get()).toEqual({
+				status: 200,
+				body: { kind: "local", userId: null, role: "admin", credential: "local" },
+			});
+			expect(await get(`Bearer ${token}`)).toEqual({
+				status: 200,
+				body: { kind: "user", userId, role: "admin", credential: "session" },
+			});
+			expect(await get(`Bearer ${memberSession.accessToken}`)).toEqual({
+				status: 200,
+				body: { kind: "user", userId: member, role: "member", credential: "session" },
+			});
+			expect(await get(`Bearer ${ownerKey.secret}`)).toMatchObject({
+				status: 200,
+				body: { kind: "user", userId, credential: "api_key" },
+			});
+			for (const [authorization, reason] of [
+				[`Bearer ${revokedSession.accessToken}`, "revoked"],
+				[`Bearer ${revokedKey.secret}`, "revoked"],
+				["Bearer sig_ses_forged", "invalid_credential"],
+				["Bearer not-a-signet-credential", "legacy_token"],
+				["Basic b3duZXI6cGFzc3dvcmQ=", "missing_credential"],
+			] as const) {
+				const refused = await get(authorization);
+				expect(refused.status).toBe(401);
+				expect(refused.body).toMatchObject({ reason });
+			}
+		} finally {
+			await endpoint.close();
+		}
 	});
 	test("claim consumes the setup token atomically", async () => {
 		expect(await ensureSetupToken()).toBeNull();

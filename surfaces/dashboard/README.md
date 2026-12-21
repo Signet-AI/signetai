@@ -2,7 +2,9 @@
 
 Web dashboard for Signet: React 19, Vite, shadcn/ui, Tailwind v4, and
 `next-themes`. Pages are hash routes handled in `src/lib/view-context.tsx`.
-User documentation lives at https://docs.signetai.sh/dashboard/.
+User documentation lives at [Dashboard](https://docs.signetai.sh/dashboard/).
+This is a private workspace package; the daemon and desktop app ship its
+build output.
 
 ## Build contract (do not change without updating the daemon + Electron)
 
@@ -30,9 +32,12 @@ sandboxed Electron renderer works offline.
 ## Graph layout
 
 The constellation's force layout runs in `src/lib/graph-worker.ts`. Its forces
-come from the Rust crate `signet-app-model` in `surfaces/app`, compiled to
-`src/lib/graph-layout.wasm` (gitignored) by `bun run build:graph-layout`, which
-every dashboard build and dev server runs first. The wasm reproduces
+come from the Rust crate `signet-app-model` in `surfaces/app`. The
+`signet-graph-layout-wasm` crate wraps it, and `bun run build:graph-layout`
+compiles that crate with `cargo` to `src/lib/graph-layout.wasm` (gitignored).
+Every dashboard build and dev server runs this step first, so you need a Rust
+toolchain from rustup; the script adds the `wasm32-unknown-unknown` target when
+it is missing. The wasm reproduces
 `d3-force` bit for bit; `src/lib/graph-layout-kernel.test.ts` checks that
 against `d3-force` step by step. If the wasm fails to load, the worker lays out
 with `d3-force` and the canvas reports `data-layout-engine="d3"`.
@@ -44,14 +49,15 @@ bun install
 bun run dev                 # Vite dev server (proxies /api, /health, /memory to the daemon)
 bun run build               # graph layout wasm, tsc --noEmit, vite build → build/index.html
 bun run build:graph-layout  # compile surfaces/app to src/lib/graph-layout.wasm
-bun run typecheck  # tsc --noEmit
-bun run preview    # serve the production build
+bun run typecheck           # tsc --noEmit
+bun run test                # bun test (run build:graph-layout first; the kernel test needs the wasm)
+bun run preview             # serve the production build
 ```
 
 `bun run dev` serves the frontend on its own and proxies `/api`, `/health`, and
 `/memory` to `SIGNET_DAEMON_URL`, or `http://127.0.0.1:3850` when it is unset.
-Start a disposable daemon and point `SIGNET_DAEMON_URL` at it when you need
-live data.
+Port 3850 is usually your real daemon. Start a disposable daemon (see the root
+`AGENTS.md`) and point `SIGNET_DAEMON_URL` at it when you need live data.
 
 ## Onboarding preview
 

@@ -78,4 +78,4 @@ The legacy `expand` recall parameter is still accepted but does not attach whole
 
 ## Markdown artifacts
 
-Markdown transcript, summary, and compaction artifacts from earlier versions remain readable for provenance. The `compaction-complete` hook can still write a compaction artifact. The mid-session `session-checkpoint-extract` endpoint records a continuity checkpoint but does not create a summary job or deliver an intermediate transcript to Dreaming.
+Markdown transcript, summary, and compaction artifacts from earlier versions remain readable for provenance. The `compaction-complete` hook can still write a compaction artifact. The mid-session `session-checkpoint-extract` endpoint records a continuity checkpoint but does not create a summary job or deliver an intermediate transcript to Dreaming. A checkpoint that carries a transcript, inline or as an upload, updates the session's stored transcript without completing it; see [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract).

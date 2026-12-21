@@ -24,6 +24,8 @@ Once an organization is claimed, including by `signet org convert`, the daemon s
 
 In `local` mode, only the `login` limiter applies. See [Rate limits](#rate-limits).
 
+Hook `transcriptPath` and `transcript_path` fields are accepted only in `local` mode. `hybrid` and `team` modes refuse them even over loopback or the private local socket, regardless of credentials. Send transcript text inline or use the [session-end upload flow](/api/sessions-hooks/) instead.
+
 ### Open routes
 
 These routes answer without a credential in every mode:
@@ -51,11 +53,6 @@ Organization roles and their permissions are in [Roles and scopes](#roles-and-sc
 A connector key is bound to one agent. A request that names a different agent in its body, query, session key, or `x-signet-agent-id` header is refused, not redirected; conflicting agent fields return `400 agent_conflict`. A credential limited to projects must write into one of them: a credential with one project uses it by default, a credential with several gets `403 project is required for this credential` when a request names none, and a project outside its list gets `403 project_not_permitted`.
 
 Authentication failures return `401 { error, reason }` with `WWW-Authenticate: Bearer`. Authorization failures return `403 { error, reason, required? }`. A write to a destination whose classifications you cannot read returns `403` with reason `classified_destination`, even if you can act as its agent. Signet refuses the write before capturing content or looking for duplicates. `whoami.effectiveAccess` remains a boolean: local mode, trusted loopback access, or a valid authenticated credential makes it `true`. The additive `whoami.accessMode` field distinguishes `open`, `authenticated`, and `none`.
-
-Hook `transcriptPath` and `transcript_path` fields are accepted only in
-`local` mode. `hybrid` and `team` modes refuse them even over loopback or the
-private local socket, regardless of credentials. Send transcript bytes inline
-or use the [session-end upload flow](/api/sessions-hooks/) instead.
 
 ## Your profile and personal agent
 
@@ -120,7 +117,7 @@ Local mode answers only programs on this machine that connect to it directly. A 
 
 `network.mode: tailscale` (a direct tailnet bind without HTTPS) behaves differently by auth mode:
 
-- In `team` mode, the daemon listens on loopback plus the addresses it finds in the tailnet ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. It never binds `0.0.0.0` or a LAN address. If no tailnet address exists at startup it stays on loopback; restart after Tailscale connects. This works for the CLI and connectors over HTTP; use `tailscale serve` for browsers and the desktop app.
+- In `team` mode, the daemon accepts the non-loopback bind. Check `binding.addresses` in `GET /health` after every restart to see which addresses it actually bound. This works for the CLI and connectors over HTTP; use `tailscale serve` for browsers and the desktop app.
 - In `local` and `hybrid` modes the daemon refuses any non-loopback bind, from `network.mode: tailscale` or from `SIGNET_BIND`. Reaching Signet from other devices uses team mode or `signet remote enable`. It listens on `127.0.0.1` and logs a warning.
 
 In team mode an explicit `SIGNET_BIND` is used as given. The same rule applies while the daemon runs: when `auth.mode` changes, the daemon closes every listener the new mode does not allow before the new mode takes effect. `/health` reports `binding: { addresses, status, reason }`, where `addresses` are the listeners actually bound (`unbound` lists any the plan wanted but could not bind) and `status` is `loopback`, `tailnet`, `open`, `unavailable`, or `refused` (reason `auth_mode_local` or `auth_mode_hybrid`).
@@ -160,7 +157,7 @@ auth:
 | `login.sso.enabled`, `login.saml.enabled` | `false` | Parsed but unused. OIDC sign-in is configured in organization settings; SAML login is not implemented. |
 | `rateLimits.<name>.windowMs`, `rateLimits.<name>.max` | See [Rate limits](#rate-limits) | Must be positive. Unknown limiter names are ignored. |
 
-`auth.mode` defaults to `local` when omitted. With `auth.mode: team`, `network.mode: tailscale` binds loopback and the machine's tailnet addresses only; see [Tailscale serve and network binding](#tailscale-serve-and-network-binding).
+`auth.mode` defaults to `local` when omitted. For how `network.mode: tailscale` behaves in each mode, see [Tailscale serve and network binding](#tailscale-serve-and-network-binding).
 
 The older `auth.adminUser.username` and `auth.adminUser.passwordHash` keys are still read as a fallback for the `login.password` keys.
 

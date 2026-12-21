@@ -1,133 +1,131 @@
 ---
 title: "DB owner protocol"
-description: "Contributor reference for the daemon-to-database-owner job and wire contract."
+description: "How the daemon talks to the process that owns the workspace database: jobs, limits, wire messages, failure, and migration startup."
 ---
 
-This page documents the daemon-to-owner contract. The executable protocol types live in `platform/daemon/src/db/owner/protocol.ts`; the daemon client and owner runtime are in `db/owner/client.ts` and `db/owner/db-owner-worker.ts`. Only the owner imports SQLite and executes synchronous SQL.
+The daemon sends database work as jobs to one child process, the DB owner, which holds the workspace file lock, opens the database through the Rust core binding, and runs each job. If the owner is down, the job fails; nothing runs it somewhere else. The move to the owner is not complete: the daemon still has a transitional parent connection, and code that uses it runs SQLite on the daemon's own thread (see [Ownership and epochs](#ownership-and-epochs)).
 
-## Job envelope
+The code lives in `platform/daemon/src/db/owner/`:
 
-A job carries an identifier, operation, lane, workload class, enqueue time, absolute deadline, estimated work units, cancellation state, and a request. The excerpt below shows common SQL request shapes; the complete request union and field types are defined in `db/owner/protocol.ts`.
+- `protocol.ts`: job, request, command, and event types, and the admission limits;
+- `client.ts`: `DbOwnerClient`, the supervisor the daemon uses;
+- `db-owner-worker.ts`: the owner process;
+- `line-buffer.ts`: message framing.
 
-```ts
-{
-  id: string,
-  operation: string,
-  lane: "read" | "write" | "maintenance" | "verify",
-  workloadClass: "foreground" | "maintenance",
-  enqueuedAt: number,
-  deadlineAt: number,
-  estimatedWorkUnits: number,
-  cancellation: "pending" | "requested" | "started",
-  request: {
-    kind: "query",
-    statement: {
-      sql: string,
-      params?: Array<string | number | boolean | null | { type: "bytes", base64: string }>,
-      result: "all" | "get" | "run",
-      maxResultBytes?: number,
-      readonly?: boolean,
-      transactional?: boolean,
-      requireChanges?: boolean
-    }
-  } | {
-    kind: "transaction",
-    transaction: {
-      statements: Array<DbOwnerStatement>
-    }
-  } | {
-    kind: "batch",
-    statements: Array<{
-      sql: string,
-      params?: Array<string | number | boolean | null | { type: "bytes", base64: string }>,
-      result: "run",
-      requireChanges?: boolean
-    }>,
-    requireChanges?: boolean
-  } | {
-    kind: "recall",
-    payload: {
-      params: unknown,
-      config: unknown,
-      agentId?: string,
-      query?: string,
-      queryEmbedding?: number[] | null
-    }
-  } | {
-    kind: "vacuum_conversion"
-  } | {
-    kind: "sleep",
-    durationMs: number
-  }
-}
-```
+`protocol.ts` is the authority for every type named on this page.
 
-`enqueuedAt` and `deadlineAt` use Unix milliseconds. `deadlineAt` is an absolute deadline, so queue wait and execution consume the same budget. Each workload class has an independent bounded admission queue of 64 pending jobs, so foreground work retains capacity while maintenance is saturated. A full queue rejects a submission with `DB_OWNER_QUEUE_FULL`. The daemon's query, batch, and maintenance helpers wait for admission within the job's own deadline instead of failing at once; callers that schedule their own backoff, such as migration integrity verification, opt out with `admission: "reject"`. The owner scheduler prioritizes foreground jobs and forces a maintenance turn after a bounded foreground burst; it never preempts synchronous work already running. Each job is also limited to 10,000 estimated work units and a 60-second deadline for read/write jobs. Maintenance and verification jobs may use a 15-minute deadline for bounded operations such as the one-time VACUUM conversion. `maxResultBytes` is bounded at 1 MiB. A result above that limit is rejected with `DB_OWNER_RESULT_TOO_LARGE`; callers must page the SQL query or select fewer columns. The owner never emits an unbounded result line. `estimatedWorkUnits` is admission and telemetry metadata, not permission to exceed the deadline. The `sleep` request exists only for lifecycle and deadline tests and is not a production database operation.
+## Ownership and epochs
 
-Reads that can queue behind other jobs, such as the knowledge-graph reads behind the Dreaming tools, submit `DB_OWNER_READ_DEADLINE_MS` (15 seconds). The owner runs a single-row lookup in milliseconds, but the deadline starts at enqueue, so a shorter budget would reject the read before the owner reached it.
+The owner holds the workspace file lock and advances a durable owner epoch when it starts. Writes check that epoch inside their transaction, so a stale owner cannot commit after a replacement takes over. The daemon process still has a transitional writer connection of its own. It joins the current owner's epoch instead of taking a second lock, cannot write while the owner is unavailable, and rejoins after a replacement. That parent writer is debt, not a fallback. Offline CLI maintenance takes the same file lock and never races a live daemon. See `docs/rust-core-sqlite-boundary.md` in the repository for the reasoning.
+
+## Jobs
+
+A job (`DbOwnerJob`) carries:
+
+| Field | Meaning |
+|---|---|
+| `id`, `operation` | Job identifier and a label used in logs and telemetry. |
+| `lane` | `read`, `write`, `maintenance`, or `verify`. |
+| `workloadClass` | `foreground` or `maintenance`. Each class has its own queue. |
+| `enqueuedAt`, `deadlineAt` | Unix milliseconds. The deadline is absolute, so queue wait and execution share one budget, except for the large-message admission wait described under [Cancellation and failure](#cancellation-and-failure). |
+| `estimatedWorkUnits` | Admission and telemetry metadata. It never extends the deadline. |
+| `cancellation` | `pending`, `requested`, or `started`. |
+| `request` | What to run. |
+| `writePrincipal` | Optional. The principal a write is attributed to. |
+
+Requests come in two kinds. Generic SQL requests are `query` (one statement returning `all`, `get`, or `run`), `transaction` (up to 128 statements, applied atomically), and `batch` (only `run` statements, rolled back together on failure). Most daemon work uses typed requests instead, such as `recall`, `vector_search`, `session_transcript_write`, `source_purge`, `dreaming_pass_finalize`, or `vacuum_conversion`. A typed request names one owner-side operation, so its SQL lives in an owner module rather than in a route. `sleep` exists only for lifecycle tests.
+
+Statement rules:
+
+- A `run` statement is wrapped in `BEGIN IMMEDIATE` and `COMMIT` unless it sets `transactional: false`.
+- In a `transaction` or `batch`, `requireChanges` fails the request and rolls it back when that statement changes no rows. A `batch` also takes a request-level `requireChanges` for every statement. A standalone `query` ignores the field.
+- A read-only query on the `read` lane runs on a read-only connection inside the same owner process. There is no separate reader process.
+
+## Limits and scheduling
+
+| Limit | Value |
+|---|---|
+| Pending jobs per workload class | 64 |
+| Estimated work units per job | 10,000 |
+| Deadline, `read` and `write` lanes | 60 seconds |
+| Deadline, `maintenance` and `verify` lanes | 15 minutes |
+| Result size (`maxResultBytes`) | 1 MiB |
+| Statements per transaction | 128 |
+
+A full queue rejects a submission with `DB_OWNER_QUEUE_FULL`. The daemon's query, batch, and maintenance helpers wait for admission within the job's own deadline instead of failing at once. Callers that schedule their own backoff, such as migration integrity verification, pass `admission: "reject"`. A result over the size limit fails with `DB_OWNER_RESULT_TOO_LARGE`; page the query or select fewer columns.
+
+Reads that can queue behind other work, such as the graph reads behind the Dreaming tools, use `DB_OWNER_READ_DEADLINE_MS` (15 seconds). The read itself is fast, but its deadline starts at enqueue.
+
+The owner drains its queues one job at a time. Foreground jobs go first, and after a bounded foreground burst a maintenance job gets a turn. Nothing preempts synchronous work that is already running.
 
 ## Wire messages
 
-Messages are newline-delimited JSON over the owner's stdin/stdout. Each frame is limited to 64 MiB of UTF-8 bytes, including fragmented frames. A message longer than one part (4 Mi UTF-16 code units of serialized JSON) is sent as consecutive part frames, each prefixed with U+001E, followed by a U+001D frame; the peer reassembles them before parsing, up to 512 MiB per message. Senders produce part frames one at a time instead of holding a second copy of the message. The daemon serializes a request whose strings exceed one part in its content compute worker thread, receives the UTF-8 bytes back without a copy, and writes the part frames, split at character boundaries, one per event-loop turn. Other messages wait until the last frame is written, and the request's deadline covers the serialization and writing time. A multi-part write that the owner interrupts after its first frame fails the job with `DbOwnerDiedError` instead of redispatching it. The daemon admits multi-part requests within a 128 Mi-character budget, first in first out: a request that would exceed it while another multi-part request is unsettled waits, with its deadline paused, and once any request waits every later multi-part request queues behind it instead of overtaking it. Concurrent large captures are therefore queued rather than refused, the owner reassembles a bounded amount at once, and a waiting request starts as soon as the requests ahead of it settle. A single request larger than the budget is sent alone when it reaches the head of the queue. A sender refuses a larger message before writing it: a request fails as its own job with `DB_OWNER_FRAME_TOO_LARGE`, and an owner result is replaced by that failure. If the owner nevertheless receives an oversized or interrupted message, it discards it, fails the job named at its start with `DB_OWNER_FRAME_TOO_LARGE` or `DB_OWNER_FRAME_INVALID`, and keeps serving. Oversized or malformed output from the owner is a protocol violation: the daemon retires the connection and reaps the child before replacement startup. This transport cap does not increase the smaller per-job result limits. The daemon sends:
+Messages are newline-delimited JSON on the owner's stdin and stdout.
 
-- `{"type":"submit","job": ...}`
-- `{"type":"cancel","jobId": ...}`
-- `{"type":"shutdown"}`
+The daemon sends:
+
+| Command | Purpose |
+|---|---|
+| `submit` | Queue a job. |
+| `cancel` | Cancel a job by ID. |
+| `set_write_blocked` | Refuse write jobs with `DB_OWNER_WRITES_BLOCKED` while database integrity is unresolved. |
+| `retire_writes` | Mark this owner's epoch stale after another owner took over; later writes fail with `STALE_EPOCH`. |
+| `shutdown` | Close and exit. |
 
 The owner sends:
 
-- `{"type":"ready","pid": ...}` when the worker process starts. This is transport readiness, not database readiness; database initialization is a separate owner job/result.
-- `{"type":"started","jobId": ...,"workloadClass": ...}` when a job begins execution.
-- `{"type":"result","jobId": ...,"outcome":"completed","result": ...}`
-- `{"type":"result","jobId": ...,"outcome":"cancelled"}`
-- `{"type":"result","jobId": ...,"outcome":"timed_out"}`
-- `{"type":"result","jobId": ...,"outcome":"failed","error":{"name": ...,"message": ...}}`
-- `{"type":"fatal","error":{"name": ...,"message": ...}}` when construction or protocol handling fails.
+| Event | Meaning |
+|---|---|
+| `ready` | The process started. This is transport readiness, not database readiness. |
+| `started` | A job began executing. |
+| `migration_progress` | Sequenced progress from a running migration. |
+| `migrations_complete` | Migrations finished for the initialization job. |
+| `result` | A job ended with outcome `completed`, `cancelled`, `timed_out`, or `failed`, plus a result or a serialized error. |
+| `fatal` | Construction or protocol handling failed. |
 
-`owner_died` is a daemon-observed outcome. The owner cannot report it after its process exits. The client rejects every pending handle with `DbOwnerDiedError`, marks health as `dead`, and starts a new owner on the next submission. It never falls back to the daemon's legacy SQLite accessor.
+`owner_died` is a fifth outcome that only the daemon can observe, because a dead owner cannot report it.
 
-## Execution and cancellation
+### Framing
 
-`transcript_capture_transition` completes, fails, or recovers capture jobs in the owner. Completion and terminal failure settle upload storage and its receipt in the same transaction; a failed settlement cannot publish a completed job. Recovery and the upload sweep settle old terminal uploads in bounded batches.
+A single frame is at most 64 MiB of UTF-8. A message longer than 4 Mi characters of serialized JSON is split into part frames, each prefixed with U+001E and followed by a U+001D end frame. The receiver reassembles up to 512 MiB per message. The daemon serializes large requests in its content compute worker thread and writes one part per event-loop turn. It admits multi-part requests first in first out within a 128 Mi-character budget, so concurrent large captures queue instead of failing. A sender refuses an oversized message before writing it, and the job fails with `DB_OWNER_FRAME_TOO_LARGE`. If the owner receives an oversized or broken message anyway, it fails the job named at its start with `DB_OWNER_FRAME_TOO_LARGE` or `DB_OWNER_FRAME_INVALID` and keeps serving. Malformed output from the owner is a protocol violation: the daemon retires that owner and starts a new one. Framing limits never raise the per-job result limit.
 
-The single owner process serially drains bounded foreground and maintenance queues. It prioritizes foreground jobs and admits a maintenance turn after a bounded foreground burst; no job preempts synchronous work already running. Read-only statements use read-only SQLite connections within that same process, not a separate reader process. A `run` statement is wrapped in `BEGIN IMMEDIATE`/`COMMIT` unless `transactional: false` is explicit. A transaction request wraps all of its statements atomically. A `batch` contains only `run` statements and also rolls back on failure; `requireChanges` is a fail-closed zero-change precondition.
+## Cancellation and failure
 
-A queued cancellation is removed from the client pending map, clears its deadline timer, and is removed from the owner's queue before execution. A cancellation received while synchronous native SQLite work is running is best effort because the owner cannot observe stdin until that call returns. A deadline rejects the caller and sends cancellation when dispatched. The owner drops a still-queued job. An executing operation has a 1-second grace period to finish cooperatively before the supervisor retires the process.
+- Cancelling a queued job removes it from the client and from the owner's queue.
+- A cancel that arrives while native SQLite work is running is best effort. The owner cannot read stdin until that call returns.
+- When a deadline passes, the caller's handle is rejected at once and a cancel is sent. The supervisor keeps watching the job after the caller stops waiting. The exception is a large request waiting for multi-part admission: its timer stops while it waits and restarts with the full duration when it is admitted, so it can outlive its original deadline ([#2524](https://github.com/Signet-AI/signetai/issues/2524)).
+- If a running job has not returned 1 second after its hard deadline, the supervisor fences that owner generation, sends SIGKILL, reaps it, and fails its dispatched jobs with `owner_retired`. It then starts and initializes one replacement. Jobs that were never dispatched can still run on the replacement within their original deadlines.
+- If the owner exits, every pending handle is rejected with `DbOwnerDiedError` and health becomes `dead`. The next submission starts a new owner.
 
-Construction failure, malformed protocol input, owner exit, deadline abandonment, and job failure are observable through the health state or the rejected handle. Expiry immediately rejects the caller and requests cooperative cancellation. If an executing job has still not returned 1 second after its hard deadline, the supervisor fences that owner generation, SIGKILLs it, and fails dispatched requests with `owner_retired`. It reaps the old child before starting and initializing one replacement. Requests never dispatched to the old owner may run on the replacement within their original deadlines. Health remains degraded until database readiness is restored. No dispatched job is replayed; an interrupted SQLite transaction rolls back, while an already committed write can have an unknown outcome to its caller. Owner unavailability, including retirement, returns HTTP 503 with a retryable error code and `Retry-After` rather than an internal error.
+No dispatched job is replayed. An interrupted transaction rolls back; a write that committed just before the owner died can have an unknown outcome for its caller. When the owner is unavailable, HTTP routes return 503 with the error `code`, a `retryable` flag, and `Retry-After`, not a 500.
 
 ## Client surface
 
-`DbOwnerClient` is the only daemon-facing interface:
+`DbOwnerClient` is the daemon's only interface to the owner:
 
-- `start()` starts the worker process and waits for its `ready` transport event; it does not establish database readiness.
-- `initialize(agentsDir?)` submits the initialization job and waits for its result. A completed result establishes database readiness.
-- `submit(request, options)` returns a serializable job envelope and a typed result handle.
-- `awaitResult(handle, timeoutMs?)` awaits a result and cancels on the optional caller timeout.
+- `start()` launches the process and waits for `ready`.
+- `initialize(agentsDir?)` runs the initialization job, including migrations. Its success establishes database readiness.
+- `submit(request, options)` returns the job envelope and a typed result handle.
+- `awaitResult(handle, timeoutMs?)` waits for a result and cancels on the optional timeout.
 - `cancel(jobId)` requests cancellation.
-- `health()` returns owner state, PID, generation, total and per-class queue counts, active job/class, oldest pending ages, and last error without touching SQLite. Deadline expiry rejects the handle and sends cancellation when dispatched. A separate supervisor watchdog retains the executing job until completion or hard-deadline retirement, even after its caller has stopped waiting.
-- `close()` sends shutdown and is idempotent.
+- `health()` reports state, PID, generation, queue counts per class, the active job, oldest pending ages, and the last error, without touching SQLite.
+- `setWriteBlocked(blocked)` and `retireWrites()` send the matching commands.
+- `close()` sends `shutdown`. Calling it again does nothing.
 
-No callback receives a database handle. No synchronous SQLite symbol is exported by the client or the recall seam. The owner module is the sanctioned synchronous site.
+No callback ever receives a database handle, and the client exports no synchronous SQLite function.
 
 ## Migration startup
 
-The daemon binds its diagnostic HTTP surface before database initialization. While migrations run, `/health` and `/api/status` report `migrating`, `db: false`, and `dbOwner.migration` with the current version, name, phase, and completed database-operation count. This is observed work, not a row count or percentage. Until startup finishes, `/health` and `/health/ready` return 503 with that body, so a client that treats a successful `/health` as a serving daemon never sees application routes refuse it; `/health/live` and `/api/status` return 200. Application work is unavailable: supplied credentials receive 503 without database-backed authentication, while missing credentials on protected team requests still receive the canonical 401 response. The diagnostic status contains no corpus content.
+The daemon starts its HTTP server before the database is ready. While migrations run, `/health` and `/api/status` report `migrating`, `db: false`, and `dbOwner.migration` with the current version, name, phase, and completed operation count. That count is observed work, not a percentage. `/health` and `/health/ready` return 503 until startup finishes; `/health/live` and `/api/status` return 200. Application routes are unavailable during this time. See [Health and status](/api/health-status/) for the response shapes.
 
-The migration owner sends sequenced progress after completed database operations, throttled to one update per 250 ms plus phase transitions. These are not timer-only keepalives: a blocked native call cannot renew its own lease. Increasing progress suspends the ordinary 60-second initialization budget; that unchanged budget starts after migrations finish. Thirty seconds without new progress retires the owner once with `DB_OWNER_MIGRATION_STALLED`, preserves the backup, and fails startup instead of restarting automatically. A single native statement must finish within that observation window; longer backfills need bounded operations between progress updates.
+The owner sends `migration_progress` after completed database operations, at most once per 250 ms plus phase changes. While progress keeps increasing, the ordinary 60-second initialization budget is paused; it starts once migrations finish. Thirty seconds without new progress retires the owner with `DB_OWNER_MIGRATION_STALLED`, keeps the backup, and fails startup instead of retrying. A single native statement must therefore finish within 30 seconds; a longer backfill needs bounded steps that report progress between them.
 
-The pre-migration backup uses the same progress supervision: it reports copied bytes only after each chunk and resume cursor are durable. During `Pre-migration backup`, `completedOperations` is the copied-byte offset. Slow but advancing copies can exceed the ordinary initialization budget; a copy or flush that makes no progress for 30 seconds still fails closed. Offline callers without a supervisor retain their absolute backup deadlines.
+The pre-migration backup is supervised the same way. During the `Pre-migration backup` phase, `completedOperations` is the number of bytes copied and made durable so far.
 
-Core binding migration callbacks also report `maxQueryRows`, the largest materialized query result observed within the current migration. It resets for each version and excludes streaming reads; it measures peak result rows, not total migrated rows, bytes, or a completion percentage. No SQL or corpus values are included.
+Each migration version commits atomically. Restart skips committed versions and repeats an interrupted one.
 
-Migration transactions remain atomic. Restart skips committed migration versions; an interrupted version rolls back and repeats. Backup-copy checkpoints retain their existing resume behavior. The aggregate repair markers are not row-level resume cursors.
+## FTS maintenance
 
-## Session transcript writes
+`db/maintenance/maintenance.ts` owns full-text repair and backfill. Startup creates only the FTS schema and triggers. Backfill then runs as keyset-paginated chunks on the maintenance lane. Each chunk advances a `db_owner_maintenance_checkpoints` row in the same batch that inserts its rows, so an owner crash resumes from the checkpoint. A backfill call also has a wall-clock budget, a work-unit budget, and an `AbortSignal`. When a budget runs out, it returns `running` with the checkpoint for a later call.
 
-Async transcript upserts and live appends submit `session_transcript_write` on the foreground write lane. The payload carries the resolved agent, exact session key, transcript text, project, and an optional `append` flag; it never carries a callback or an abort signal. The owner calls the canonical `writeSessionTranscriptRow` inside one transaction. When `append` or `preserveExistingContent` is set, that transaction first reads the existing content. Append writes concatenate the new text without text deduplication; live hooks deduplicate structured records before they request an append. Non-append writes that preserve existing content merge it with the incoming text, skipping identical or contained text. The result is `written`, `skipped`, or `conflict`. Cancellation stays on the client, and an unavailable owner never falls back to a daemon-side write.
-
-## FTS and Dreaming maintenance
-
-`db/maintenance/maintenance.ts` owns bounded FTS repair and backfill. Startup creates only the canonical FTS schema and triggers, then submits keyset-paginated chunks to the maintenance lane. Each chunk uses a durable `db_owner_maintenance_checkpoints` row and one atomic batch that advances the cursor and inserts the matching anti-join rows. The checkpoint is the resume contract after an owner crash. Tokenizer rebuilds recreate the schema in the owner before chunking; they never perform a full synchronous backfill on the daemon event loop. A backfill invocation also has a total wall-clock budget, total estimated work-unit budget, and cooperative `AbortSignal`; when any budget is exhausted it returns `running` with the durable checkpoint for a later invocation.
-
-The maintenance lane publishes the queue-pressure gate used by scheduled Dreaming sweeps and autonomous pipeline maintenance. Dreaming pass lifecycle rows and retention/repair admission are submitted through that lane, while queue depth, oldest pending age, recent dead rate, and stale leases are evaluated in the owner before work starts. Manual Dreaming work, pipeline scheduling/retry behavior, retention lifecycle, and existing evidence ordering remain unchanged; queue pressure only defers scheduled work.
+The maintenance lane also feeds the queue-pressure gate. Scheduled Dreaming sweeps and autonomous maintenance check queue depth, oldest pending age, dead-job rate, and stale leases before starting, and defer under pressure. Manual Dreaming runs are not deferred.

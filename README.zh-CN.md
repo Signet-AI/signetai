@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=f9a88c41b8b40a7c81790ee9b3f9ba75a5da27b2 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **防骗警示：Signet 没有任何代币或加密货币。** 任何使用 Signet 之名的代币或加密货币都与本项目无关。请不要以为购买它们就是在支持 Signet。
 
@@ -6,12 +6,11 @@
 
 <a href="https://signetai.sh/"><img src="public/banner-typography.png" alt="Signet AI"></a>
 
-Signet 为你的 AI 智能体提供共享记忆。你可以用它跨所有在用的 AI 工具和模型存储、同步并共享记忆、系统提示词、对话记录、机构知识和机密信息。
+Signet 为你的 AI 智能体提供共享记忆。你可以用它在所用的 AI 工具和模型之间存储、同步并共享记忆、系统提示词、对话记录、机构知识和机密信息。
 
 <a href="https://github.com/Signet-AI/signetai/releases"><img src="https://img.shields.io/github/v/release/Signet-AI/signetai?include_prereleases&style=for-the-badge" alt="GitHub 发布"></a>
 <a href="https://www.npmjs.com/package/signetai"><img src="https://img.shields.io/npm/v/signetai?style=for-the-badge" alt="npm"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=for-the-badge" alt="Apache-2.0 许可证"></a>
-<a href="https://docs.signetai.sh/benchmarking/#current-longmemeval-score"><img src="https://img.shields.io/badge/LongMemEval-97.6%25-black?style=for-the-badge" alt="LongMemEval 97.6% 回答准确率"></a>
 
 [快速开始](#快速开始) · [工作原理](#工作原理) · [Harnesses](#harnesses) · [文档](https://docs.signetai.sh/quickstart/) · [Discord](https://discord.gg/Psdeg7sQm7) · [X](https://x.com/signetmemory)
 
@@ -23,13 +22,13 @@ Signet 为你的 AI 智能体提供共享记忆。你可以用它跨所有在用
 
 ---
 
-Signet 会自动从你的对话记录、导入的文件及其他来源中创建记忆。在后台，一个名为 “Dreaming” 的过程会构建并持续维护一张结构化地图，涵盖你历史中的人物、项目、事实与关系。每一条关联都可追溯至其来源，让你清楚它从何而来。
+Signet 会保存来自智能体对话记录、导入文件和已连接来源的记忆。在后台，一个名为 Dreaming 的过程会构建并维护一张地图，涵盖这些历史中的人物、项目、事实与关系。每一条论断都链接到它所依据的证据。
 
-切换模型或智能体工具时，Signet 会带着你的上下文一起迁移。在下一个提示开始之前，你的智能体就已拿到相关内容，并在需要更多细节时将记忆追溯到原始来源。你可以在自己的机器上运行 Signet，也可以将其作为团队的服务器运行。
+切换模型或智能体工具时，你的上下文会随之迁移。在大多数 harness 中，智能体会在每次提示之前获得相关记忆，需要更多细节时还能把记忆追溯到其来源。你可以在自己的机器上运行 Signet，也可以将其作为团队的服务器运行。
 
 ## 快速开始
 
-任选一种安装方式即可。它们安装的都是同一个编译好的 Signet 二进制文件；npm 和 Bun 包只是通过对应的原生包来获取它。
+任选一种安装方式。它们安装的都是同一个编译好的 Signet 二进制文件；npm 和 Bun 软件包通过对应平台的原生软件包获取它。
 
 ```bash
 # macOS and Linux
@@ -40,79 +39,81 @@ npm install -g signetai
 bun add -g signetai
 ```
 
-在 Windows x64 上，请在 PowerShell 中运行以下命令，然后打开一个新窗口以获取更新后的 `PATH`：
+在 Windows x64 上，请在 PowerShell 中运行以下命令，然后打开一个新窗口，使更新后的 `PATH` 生效：
 
 ```powershell
 iwr -useb https://signetai.sh/install.ps1 | iex
 ```
 
-然后设置一个工作区：
+接着设置工作区：
 
 ```bash
-signet setup       # prepare a workspace and open guided onboarding
-signet status      # confirm the daemon and Dreaming are healthy
+signet setup       # create a workspace, start the daemon, and open onboarding
+signet status      # confirm the daemon is running
 signet dashboard   # browse memory, sources, and settings
 ```
 
-引导式上手流程会带你选择提供商，并连接你的来源和智能体。如果你在无头（headless）机器上，或者更愿意让智能体代为完成配置，也可以把下面这段话粘贴给智能体，以非交互方式运行安装：
+引导流程会依次带你为智能体命名、连接 harness、选择模型提供方并添加来源。在没有浏览器的机器上，请参阅[无界面设置](https://docs.signetai.sh/getting-started/setup/#headless-setup)。你也可以把下面这段话粘贴给智能体，让它替你完成设置：
 
 ```
 Install and fully configure Signet AI by following this guide exactly: https://signetai.sh/skill.md
 ```
 
-支持的平台：Linux x64/arm64、macOS x64/arm64、Windows x64 和 Docker。详情请参阅[安装指南](https://docs.signetai.sh/getting-started/install/)，已有安装请参阅[升级指南](https://docs.signetai.sh/upgrading/)。
+支持的平台：Linux x64/arm64、macOS x64/arm64、Windows x64 以及 [Docker](https://docs.signetai.sh/self-hosting/)。详情请参阅[安装指南](https://docs.signetai.sh/getting-started/install/)；已有安装请参阅[升级指南](https://docs.signetai.sh/upgrading/)。
 
-> 日常使用我们推荐 `stable` 通道。`nightly` 构建（`install.sh | bash -s -- --nightly`）包含未发布的改动，可能会出问题。
+> 日常使用推荐 `stable` 渠道。`nightly` 构建（`install.sh | bash -s -- --nightly`）包含尚未发布的改动，可能不稳定。
 
 ## 工作原理
 
-你的**来源**会把已有的上下文引入 Signet。已连接的来源会随其变化保持同步，你也可以将文件和网页作为一次性导入（参见[支持的来源与格式](#支持的来源与格式)）。导入智能体对话时会保留谁在何时说了什么以及内容来自哪里；中断的导入可以续传，重复导入不会产生重复证据，你还可以将对话以结构化的 JSONL 格式重新导出。
+**来源**会把你已有的上下文引入 Signet。已连接的来源在原处建立索引，绝不会被修改。文件和网页通过一次性导入添加（参见[支持的来源与格式](#支持的来源与格式)）。导入的智能体对话记录会保留谁在何时说了什么以及内容来自哪里。中断的导入可以续传，重复导入同一对话记录不会产生重复，你还可以将对话记录导出为 JSONL。
 
-**Dreaming** 会在你的工作不断推进的过程中维护 Signet 所知晓的内容。它会将新证据与现有上下文放在一起阅读，关联其中描述的人物、项目、事实和关系，重新审视矛盾之处，并对论断提出更新建议。所有变更都会经过校验并附带引用记录，原始证据绝不会被改写。具有时效性的论断（例如截止日期或某人的现任职位）可以设置复查日期，以免在过时之前得不到重新审视。你可以在仪表盘中通过实时追踪和操作台账观察 Dreaming 的工作。
+**Dreaming** 让 Signet 所知的内容保持最新。它会结合已有知识阅读新证据，关联其中的人物、项目、事实与关系，标记矛盾，并对论断提出修改。已应用的修改会引用其证据，证据本身绝不会被改写。时效性论断（比如截止日期或某人当前的职位）可以设置复核日期，以便再次核查。仪表盘会显示每一次 Dreaming 运行、它提出的修改以及工具调用。
 
-延伸阅读：[来源](https://docs.signetai.sh/sources/) · [数据可移植性](https://docs.signetai.sh/cli/data-portability/) · [Dreaming](https://docs.signetai.sh/pipeline/extraction-decisions/) · [知识图谱](https://docs.signetai.sh/knowledge-graph/) · [架构](https://docs.signetai.sh/architecture/)
+了解更多：[来源](https://docs.signetai.sh/sources/) · [数据可移植性](https://docs.signetai.sh/cli/data-portability/) · [Dreaming](https://docs.signetai.sh/pipeline/) · [知识图谱](https://docs.signetai.sh/knowledge-graph/) · [架构](https://docs.signetai.sh/architecture/)
 
 ### 支持的来源与格式
 
 |来源|说明|
 |---|---|
-|Obsidian|实时文件监视。可以只读方式连接多个 vault；支持 LLM-Wiki 格式。|
-|GitHub|实时摄取 issue、pull request 和 discussion。|
-|Notion|同步与 Notion 集成共享的页面和数据库条目；重新同步时只获取有变化的内容。|
-|Discord|实时爬虫，为记忆贡献内容并链接到现有知识图谱。|
-|网页|一次性导入公开 URL，提取为附带页面元数据的可读 Markdown。|
-|Slack、电子邮件、Telegram、WhatsApp|_即将支持_|
+|Obsidian|为一个或多个仓库中的 Markdown 笔记建立索引，并在文件变化时重新扫描。只读。|
+|GitHub|Issue、Pull Request、Discussion 以及选定的 Markdown 文档，包括评论。|
+|Notion|与 Notion 集成共享的页面和数据库条目。同步时会跳过未改动的页面。|
+|Discord|通过机器人令牌、持续连接的机器人网关或本地 Discord 桌面版缓存获取服务器频道和话题。|
+|网页|一次性导入公开 URL，提取为带页面元数据的可读 Markdown。|
 
 |格式|扩展名|
 |---|---|
+|文本和 Markdown|`.txt`, `.text`, `.md`, `.markdown`|
+|HTML|`.html`, `.htm`|
+|JSON|`.json`|
+|CSV|`.csv`|
 |Word|`.doc`, `.docx`, `.docm`|
-|PowerPoint|`.ppt`, `.pps`, `.pot`, `.pptx`, `.pptm`, `.ppsx`, `.ppsm`|
-|Excel|`.xls`, `.xlsx`, `.xlsm`, `.xlsb`|
+|PowerPoint|`.ppt`, `.pptx`, `.ppsx`|
+|Excel|`.xls`, `.xlsx`, `.xlsm`|
 |OpenDocument|`.odt`, `.ods`, `.odp`|
 |富文本格式|`.rtf`|
 |EPUB|`.epub`|
-|CSV|`.csv`|
 |PDF|`.pdf`|
 
 ## Harnesses
 
-所谓 “harness”，是指你的智能体运行时所处的应用或环境。Signet 通过各 harness 自带的 hooks、插件或扩展进行接入，在后台提供记忆，并在你工作的同时捕获新的上下文；这样一来，即使更换智能体，也不必从零开始。
+harness 是你的智能体运行所在的应用或环境。Signet 通过各 harness 自带的 hooks、插件或扩展接入。对于具备生命周期 hooks 的 harness，你工作时，它会在后台提供记忆、采集对话记录并发送 hook 事件，因此更换智能体时不必从零开始。Gemini CLI 只通过 MCP 接入，因此智能体只有在调用 Signet 工具时才会访问记忆。Kimi Code 的会话和提示 hooks 目前会失败（[#2350](https://github.com/Signet-AI/signetai/issues/2350)）。
 
 |Harness|集成方式|
 |---|---|
-|[Claude Code](https://docs.anthropic.com/en/docs/claude-code)|Hooks + MCP|
+|[Claude Code](https://code.claude.com/docs/en/overview)|Hooks + MCP|
 |[Codex](https://github.com/openai/codex) 和 ChatGPT 桌面版|原生插件，hooks/MCP 兜底|
-|[OpenCode](https://github.com/sst/opencode)|插件|
+|[OpenCode](https://github.com/anomalyco/opencode)|插件|
 |[OpenClaw](https://github.com/openclaw/openclaw)|插件|
 |[Hermes Agent](https://github.com/NousResearch/hermes-agent)|记忆提供方插件|
 |[Kimi Code](https://github.com/MoonshotAI/kimi-cli)|Hooks + MCP，ACPX 推理|
-|[Pi](https://github.com/mariozechner/pi-coding-agent)|扩展|
-|Oh My Pi|扩展|
-|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + GEMINI.md 同步|
+|[Pi](https://pi.dev/)|扩展|
+|[Oh My Pi](https://github.com/can1357/oh-my-pi)|扩展|
+|[Gemini CLI](https://github.com/google-gemini/gemini-cli)|MCP + 生成的 GEMINI.md|
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
-智能体之间也可以通过 Signet 互发消息。消息在重启后依然保留，并会在接收方下一次会话或提示开始时送达。
+智能体之间也可以通过 Signet [互发消息](https://docs.signetai.sh/hooks/#cross-agent-notifications)。消息会持久保存，并在接收方下一次会话或提示开始时送达。
 
 没看到你使用的 harness？欢迎[提交 issue](https://github.com/Signet-AI/signetai/issues)。配置方法请参阅 [harness 指南](https://docs.signetai.sh/harnesses/)。
 
@@ -120,9 +121,9 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 <img src="public/dashboard-home.webp" alt="Signet 仪表盘主页视图，展示每日简报、最近保存的记忆、活动与系统状态">
 
-仪表盘是你浏览记忆、连接来源和智能体、修改设置并观察 Signet 工作的地方。它包含一张记忆图谱，展示 Signet 所知晓的人物、项目和论断，还有一个聊天窗口，可以用任何已连接的模型向你的记忆提问。回答会引用它们所依据的记忆。
+在仪表盘中，你可以浏览记忆、连接来源和智能体、修改设置，并观察 Dreaming 的工作过程。它包含一张展示 Signet 所知人物、项目和论断的图谱，以及一个 **Ask Signet** 聊天窗口：它使用已连接的模型基于你的记忆作答，并引用所用的证据。
 
-你可以通过 `signet dashboard` 在浏览器中运行它，也可以在 macOS、Linux 和 Windows x64 上作为桌面应用运行：
+在浏览器中用 `signet dashboard` 打开它。适用于 macOS（arm64 和 x64）、Linux x64 和 Windows x64 的桌面应用附在每个 [GitHub 发布](https://github.com/Signet-AI/signetai/releases)中。如需改为从源码构建并安装：
 
 ```bash
 signet desktop install
@@ -130,26 +131,22 @@ signet desktop install
 
 ## 检查与信任记忆
 
-- **溯源：**当你召回一条记忆时，Signet 会显示它来自哪里、发生过怎样的变化，以及是否经过复核。
-- **论断追溯：**你可以通过 CLI、API 或 MCP 询问 Signet 为什么相信某个说法，并获得它的演变历史、与之相悖的论断，以及确切的原文出处段落。
-- **智能体隔离：**每个智能体只能看到自己被允许读取的记忆。
-- **机密信息：**机密信息以加密方式存储，主密钥保存在操作系统的钥匙串（keyring）中。没有钥匙串的系统会回退到加密文件存储，并显示健康警告。请务必将你的钥匙串纳入恢复计划；参见[机密信息](https://docs.signetai.sh/secrets/)。
-- **恢复：**保护状态会显示工作区中的哪些部分受到保护，并标记缺失或过期的备份。
-- **凭据：**看起来像是已知凭据（例如 API 密钥）的文本会被脱敏处理，不会出现在智能体看到的内容中。
+- **溯源：**召回结果附带其来源，智能体可以打开原始证据。
+- **论断追溯：**你可以通过 CLI、API 或 MCP 询问 Signet 为什么相信某个说法，并获得该论断的历史、相互竞争的论断以及来源段落。
+- **智能体范围：**记忆按智能体划分范围；参见[智能体范围](https://docs.signetai.sh/knowledge-graph/#agent-scope)。
+- **机密信息：**机密信息以加密方式存储，主密钥保存在操作系统的钥匙串（keyring）中。在没有可用钥匙串的主机上，Signet 会改用兼容密钥，提供方健康状态会将其报告为 degraded；已使用钥匙串的存储在钥匙串被锁定或缺失时会报错，而不会回退。请把钥匙串纳入你的备份计划；参见[机密信息](https://docs.signetai.sh/secrets/)。
+- **凭据：**与已知凭据格式匹配的文本（例如 API 密钥）会在召回和上下文结果中被遮盖。
+- **保护状态：**`signet status --json` 和 API 会报告工作区各部分的保护依据，以及恢复是否已验证；参见 [Workspace v2](https://docs.signetai.sh/workspace-v2/)。
 
 ## 遥测
 
-Signet 会发送匿名使用数据：安装量和版本统计、功能使用情况、各提供商的 token 与费用总计，以及经过脱敏处理的崩溃报告。它绝不会发送记忆内容、提示词、搜索查询或任何能识别你身份的信息。每个事件还会写入工作区中的本地日志，你可以据此查看实际发送了什么。
+在你开启之前，遥测一直处于关闭状态。设置流程和仪表盘只会询问一次；CLI 提示默认选“否”。如果你同意，Signet 会发送匿名使用数据：安装与版本计数、功能和 harness 使用情况、各提供方的 token 与费用合计，以及崩溃报告。使用事件不包含记忆内容、提示词、回复或搜索查询。崩溃报告包含错误消息和堆栈行，其中的主目录路径已被移除。每个事件还会写入工作区中的日志，方便你确切查看发送了什么。
 
-要关闭遥测，请在配置中设置 `telemetryEnabled: false`，或在环境中设置 `SIGNET_TELEMETRY_OPTOUT=1`。参见[遥测控制](https://docs.signetai.sh/analytics/)。
-
-## 基准测试
-
-Signet 最近一次纳入统计的 MemoryBench 运行平均取得 **97.6% 的 LongMemEval 回答准确率**。把记忆留在本地，不应该意味着你必须在召回效果上妥协。方法论、评分说明与运行流程请参阅[基准测试](https://docs.signetai.sh/benchmarking/#current-longmemeval-score)。
+npm 软件包在安装时会发送一次匿名安装计数。安装前设置 `SIGNET_TELEMETRY_OPTOUT=1` 即可跳过。之后如需拒绝，请运行 `signet telemetry off`。参见[遥测](https://docs.signetai.sh/analytics/)。
 
 ## 文档
 
-[快速上手](https://docs.signetai.sh/quickstart/) · [CLI](https://docs.signetai.sh/cli/) · [配置](https://docs.signetai.sh/configuration/) · [仪表盘](https://docs.signetai.sh/dashboard/) · [Harnesses](https://docs.signetai.sh/harnesses/) · [Hooks](https://docs.signetai.sh/hooks/) · [Skills](https://docs.signetai.sh/skills/) · [机密信息](https://docs.signetai.sh/secrets/) · [认证](https://docs.signetai.sh/auth/) · [SDK](https://docs.signetai.sh/sdk/) · [API](https://docs.signetai.sh/api/) · [遥测](https://docs.signetai.sh/analytics/) · [Workspace v2](https://docs.signetai.sh/workspace-v2/) · [路线图](ROADMAP.md) · [仓库结构图](repo.map.yaml)
+[快速上手](https://docs.signetai.sh/quickstart/) · [CLI](https://docs.signetai.sh/cli/) · [配置](https://docs.signetai.sh/configuration/) · [仪表盘](https://docs.signetai.sh/dashboard/) · [Harnesses](https://docs.signetai.sh/harnesses/) · [Hooks](https://docs.signetai.sh/hooks/) · [Skills](https://docs.signetai.sh/skills/) · [机密信息](https://docs.signetai.sh/secrets/) · [认证](https://docs.signetai.sh/auth/) · [SDK](https://docs.signetai.sh/sdk/) · [API](https://docs.signetai.sh/api/) · [自托管](https://docs.signetai.sh/self-hosting/) · [基准测试](https://docs.signetai.sh/benchmarking/) · [路线图](ROADMAP.md) · [仓库结构图](repo.map.yaml)
 
 ## 开发
 
@@ -159,22 +156,11 @@ cd signetai
 
 bun install
 bun run build
-bun test
+bun run test
 bun run lint
 ```
 
-```bash
-cd platform/daemon && bun run dev     # Daemon dev (watch mode)
-cd surfaces/dashboard && bun run dev  # Dashboard dev
-```
-
-开发本仓库需要：
-
-- Bun，用于常规仓库开发
-- Node.js 18+，用于面向 Node 的软件包组件
-- 进程 `PATH` 中需要有 Bun，以便 macOS 上的 Node 运行时访问本地机密信息；编译版 Signet 和桌面应用已内置相应的辅助运行时
-- macOS 或 Linux
-- 可选（用于 harness 集成）：上述任意一种 harness
+你需要根目录 `package.json` 中 `packageManager` 所固定的 Bun 版本或更新版本，以及通过 rustup 安装的 Rust 工具链。请在 macOS 或 Linux 上进行开发。构建、测试和 CI 检查见 [CONTRIBUTING.md](CONTRIBUTING.md)；如何在不触碰真实记忆的情况下运行开发用守护进程，见 [AGENTS.md](AGENTS.md)。
 
 ## 参与贡献
 
@@ -205,6 +191,5 @@ Apache-2.0。
 
 [signetai.sh](https://signetai.sh) ·
 [文档](https://docs.signetai.sh) ·
-[规范](https://signetai.sh/spec) ·
 [讨论区](https://github.com/Signet-AI/signetai/discussions) ·
 [Issues](https://github.com/Signet-AI/signetai/issues)

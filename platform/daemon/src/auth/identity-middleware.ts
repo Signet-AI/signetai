@@ -222,7 +222,7 @@ export function createIdentityMiddleware(config: AuthConfig, secret: Buffer | nu
 		const bearer = c.req.header("authorization");
 		const cookie = !bearer && cookieSuffix ? getCookie(c, authCookies(c).session) : undefined;
 		const token = bearer?.startsWith("Bearer ") ? bearer.slice(7) : cookie;
-		const osIdentity = host;
+		const osIdentity = bearer === undefined && cookie === undefined ? host : undefined;
 		if (!token && !osIdentity) {
 			c.set("auth", { authenticated: false, claims: null });
 			if (open || unprotected) return next();

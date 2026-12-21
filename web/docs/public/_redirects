@@ -11,3 +11,11 @@
 /configuration/security-lifecycle  /configuration/hooks/  301
 /configuration/files-integrations/  /configuration/workspace-identity/  301
 /configuration/files-integrations  /configuration/workspace-identity/  301
+/api/route-inventory/  /api/  301
+/api/route-inventory  /api/  301
+/architecture/data-lifecycle/  /architecture/packages-data-flow/  301
+/architecture/data-lifecycle  /architecture/packages-data-flow/  301
+/architecture/interfaces-agents/  /architecture/packages-data-flow/  301
+/architecture/interfaces-agents  /architecture/packages-data-flow/  301
+/architecture/platform-services/  /architecture/packages-data-flow/  301
+/architecture/platform-services  /architecture/packages-data-flow/  301
