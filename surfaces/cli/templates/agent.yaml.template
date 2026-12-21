@@ -34,7 +34,6 @@ memory:
       enabled: true
     autonomous:
       enabled: true
-      allowUpdateDelete: true
       maintenanceMode: execute
     semanticContradictionEnabled: true
 hooks:
@@ -45,7 +44,6 @@ hooks:
     sessionContinuityEntryMaxTokens: 250
     includeIdentity: true
     includeRecentContext: true
-    recencyBias: 0.7
   preCompaction:
     summaryGuidelines: |
       Summarize this session focusing on:

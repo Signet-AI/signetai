@@ -120,8 +120,8 @@ describe("loadDreamingConfig", () => {
 		).toEqual(["DREAMING.md", "(no path)"]);
 	});
 
-	it("defaults dreaming off and preserves an explicit enable", () => {
-		expect(loadDreamingConfig({}).enabled).toBe(false);
+	it("defaults dreaming on and preserves an explicit choice (#2193)", () => {
+		expect(loadDreamingConfig({}).enabled).toBe(true);
 		expect(loadDreamingConfig({ memory: { dreaming: { enabled: true } } }).enabled).toBe(true);
 	});
 
@@ -630,7 +630,6 @@ network:
 		expect(cfg.pipelineV2.reranker.enabled).toBe(true);
 		expect(cfg.pipelineV2.graph.enabled).toBe(true);
 		expect(cfg.pipelineV2.autonomous.enabled).toBe(true);
-		expect(cfg.pipelineV2.autonomous.allowUpdateDelete).toBe(true);
 		expect(cfg.pipelineV2.autonomous.maintenanceMode).toBe("execute");
 	});
 
@@ -657,11 +656,9 @@ network:
 		expect(cfg.pipelineV2.enabled).toBe(true);
 		expect(cfg.pipelineV2.shadowMode).toBe(true);
 		expect(cfg.pipelineV2.graph.enabled).toBe(true);
-		expect(cfg.pipelineV2.autonomous.allowUpdateDelete).toBe(DEFAULT_PIPELINE_V2.autonomous.allowUpdateDelete);
 		expect(cfg.pipelineV2.autonomous.enabled).toBe(DEFAULT_PIPELINE_V2.autonomous.enabled);
 		expect(cfg.pipelineV2.mutationsFrozen).toBe(DEFAULT_PIPELINE_V2.mutationsFrozen);
 		expect(cfg.pipelineV2.autonomous.frozen).toBe(DEFAULT_PIPELINE_V2.autonomous.frozen);
-		expect(cfg.pipelineV2.extraction.minConfidence).toBe(0.82);
 	});
 
 	it("rejects retired memory-pipeline routing keys instead of applying a local fallback", () => {
@@ -715,7 +712,6 @@ describe("loadPipelineConfig", () => {
 
 		expect(result.extraction.strength).toBe("high");
 		expect(result.extraction.timeout).toBe(30000);
-		expect(result.extraction.minConfidence).toBe(0.8);
 		expect(result.extraction).not.toHaveProperty("provider");
 		expect(result.extraction).not.toHaveProperty("model");
 		expect(result).not.toHaveProperty("synthesis");
@@ -775,46 +771,6 @@ describe("loadPipelineConfig", () => {
 		}
 	});
 
-	it("loads explicit Claude Code API key env inheritance and budget controls", () => {
-		const result = loadPipelineConfig({
-			memory: {
-				pipelineV2: {
-					claudeCode: {
-						allowApiKeyEnv: true,
-						maxBudgetUsd: 0.5,
-						cooldownMs: 120000,
-					},
-				},
-			},
-		});
-
-		expect(result.claudeCode.allowApiKeyEnv).toBe(true);
-		expect(result.claudeCode.maxBudgetUsd).toBe(0.5);
-		expect(result.claudeCode.cooldownMs).toBe(120000);
-	});
-
-	it("maps legacy Claude Code billingMode to API key env inheritance", () => {
-		const result = loadPipelineConfig({
-			memory: {
-				pipelineV2: {
-					claudeCode: {
-						billingMode: "api-key",
-					},
-				},
-			},
-		});
-
-		expect(result.claudeCode.allowApiKeyEnv).toBe(true);
-	});
-
-	it("defaults Claude Code background calls to strip ambient Anthropic env without a spend cap", () => {
-		const result = loadPipelineConfig({});
-
-		expect(result.claudeCode.allowApiKeyEnv).toBe(false);
-		expect(result.claudeCode.maxBudgetUsd).toBeUndefined();
-		expect(result.claudeCode.cooldownMs).toBeGreaterThan(0);
-	});
-
 	it("rejects flat extraction model routing", () => {
 		expect(() => loadPipelineConfig({ memory: { pipelineV2: { extractionModel: "qwen3:8b" } } })).toThrow("is retired");
 	});
@@ -836,7 +792,6 @@ describe("loadPipelineConfig", () => {
 
 		expect(result.enabled).toBe(true);
 		expect(result.shadowMode).toBe(true);
-		expect(result.autonomous.allowUpdateDelete).toBe(true);
 		expect(result.graph.enabled).toBe(true);
 		expect(result.autonomous.enabled).toBe(true);
 		expect(result.mutationsFrozen).toBe(true);
@@ -856,7 +811,6 @@ describe("loadPipelineConfig", () => {
 		expect(result.enabled).toBe(true);
 		expect(result.mutationsFrozen).toBe(true);
 		expect(result.shadowMode).toBe(DEFAULT_PIPELINE_V2.shadowMode);
-		expect(result.autonomous.allowUpdateDelete).toBe(DEFAULT_PIPELINE_V2.autonomous.allowUpdateDelete);
 		expect(result.graph.enabled).toBe(DEFAULT_PIPELINE_V2.graph.enabled);
 		expect(result.autonomous.enabled).toBe(DEFAULT_PIPELINE_V2.autonomous.enabled);
 		expect(result.autonomous.frozen).toBe(DEFAULT_PIPELINE_V2.autonomous.frozen);
@@ -903,13 +857,11 @@ describe("loadPipelineConfig", () => {
 		});
 
 		expect(result.feedback.enabled).toBe(true);
-		expect(result.feedback.ftsWeightDelta).toBe(0.04);
 		expect(result.feedback.maxAspectWeight).toBe(1);
 		expect(result.feedback.minAspectWeight).toBe(0);
 		expect(result.feedback.decayEnabled).toBe(false);
 		expect(result.feedback.decayRate).toBe(0.02);
 		expect(result.feedback.staleDays).toBe(30);
-		expect(result.feedback.decayIntervalSessions).toBe(25);
 	});
 
 	it("treats non-boolean truthy values as defaults (not coerced)", () => {
@@ -941,7 +893,6 @@ describe("loadPipelineConfig", () => {
 		expect(result.worker.maxRetries).toBe(1);
 		expect(result.extraction.timeout).toBe(300000);
 		expect(result.worker.leaseTimeoutMs).toBe(10000);
-		expect(result.extraction.minConfidence).toBe(1);
 	});
 
 	it("uses defaults for non-number numeric fields", () => {
@@ -959,7 +910,6 @@ describe("loadPipelineConfig", () => {
 		expect(result.worker.maxRetries).toBe(DEFAULT_PIPELINE_V2.worker.maxRetries);
 		expect(result.extraction.timeout).toBe(DEFAULT_PIPELINE_V2.extraction.timeout);
 		expect(result.worker.leaseTimeoutMs).toBe(DEFAULT_PIPELINE_V2.worker.leaseTimeoutMs);
-		expect(result.extraction.minConfidence).toBe(DEFAULT_PIPELINE_V2.extraction.minConfidence);
 	});
 
 	it("accepts valid numeric values within range (flat keys)", () => {
@@ -977,7 +927,6 @@ describe("loadPipelineConfig", () => {
 		expect(result.worker.maxRetries).toBe(5);
 		expect(result.extraction.timeout).toBe(60000);
 		expect(result.worker.leaseTimeoutMs).toBe(120000);
-		expect(result.extraction.minConfidence).toBe(0.55);
 	});
 
 	it("treats empty rateLimit objects as unconfigured", () => {
@@ -1305,7 +1254,6 @@ describe("loadPipelineConfig", () => {
 		expect(result.graph.enabled).toBe(false);
 		expect(result.reranker.enabled).toBe(false);
 		expect(result.autonomous.enabled).toBe(false);
-		expect(result.autonomous.allowUpdateDelete).toBe(false);
 		expect(result.autonomous.maintenanceMode).toBe("observe");
 	});
 
@@ -1333,7 +1281,6 @@ describe("loadPipelineConfig", () => {
 
 		expect(result.enabled).toBe(true);
 		expect(result.extraction.timeout).toBe(30000);
-		expect(result.extraction.minConfidence).toBe(0.8);
 		expect(result.graph.enabled).toBe(true);
 		expect(result.graph.boostWeight).toBe(0.3);
 		expect(result.reranker.enabled).toBe(true);
@@ -1341,7 +1288,6 @@ describe("loadPipelineConfig", () => {
 		expect(result.reranker.useExtractionModel).toBe(true);
 		expect(result.reranker.topN).toBe(10);
 		expect(result.autonomous.enabled).toBe(true);
-		expect(result.autonomous.allowUpdateDelete).toBe(true);
 		expect(result.autonomous.maintenanceIntervalMs).toBe(60000);
 		expect(result.autonomous.maintenanceMode).toBe("execute");
 	});
@@ -1365,5 +1311,42 @@ describe("loadPipelineConfig", () => {
 		expect(result.reranker.enabled).toBe(true);
 		expect(result.reranker.model).toBe("nested-model");
 		expect(result.reranker.useExtractionModel).toBe(true);
+	});
+});
+
+describe("config normalization is total", () => {
+	const previous = process.env.SIGNET_MAX_LLM_CONCURRENCY;
+	afterEach(() => {
+		if (previous === undefined) delete process.env.SIGNET_MAX_LLM_CONCURRENCY;
+		else process.env.SIGNET_MAX_LLM_CONCURRENCY = previous;
+	});
+
+	it("applies the LLM concurrency override without a pipelineV2 block (#2354)", () => {
+		process.env.SIGNET_MAX_LLM_CONCURRENCY = "7";
+		expect(loadPipelineConfig({}).worker.maxLlmConcurrency).toBe(7);
+		expect(loadPipelineConfig({ memory: { pipelineV2: {} } }).worker.maxLlmConcurrency).toBe(7);
+	});
+
+	it("treats a missing section like an empty one", () => {
+		expect(loadPipelineConfig({})).toEqual(loadPipelineConfig({ memory: { pipelineV2: {} } }));
+		expect(loadDreamingConfig({})).toEqual(loadDreamingConfig({ memory: { dreaming: {} } }));
+	});
+
+	it("applies embedding overrides when the provider is omitted (#2364)", () => {
+		const agentsDir = makeTempAgentsDir();
+		writeFileSync(join(agentsDir, "agent.yaml"), "embedding:\n  model: custom-embed\n  dimensions: 384\n");
+		const { embedding } = loadMemoryConfig(agentsDir);
+		expect(embedding.provider).toBe("native");
+		expect(embedding.model).toBe("custom-embed");
+		expect(embedding.dimensions).toBe(384);
+	});
+
+	it("reads health.queue thresholds (#2447)", () => {
+		const config = loadPipelineConfig({ memory: { pipelineV2: { health: { queue: { memoryDeadWarn: 1 } } } } });
+		expect(config.health.queue.memoryDeadWarn).toBe(1);
+		expect(config.health.queue.memoryDeadFail).toBe(500);
+		expect(() =>
+			loadPipelineConfig({ memory: { pipelineV2: { health: { queue: { memoryDeadWarn: "x" } } } } }),
+		).toThrow("memory.pipelineV2.health.queue.memoryDeadWarn");
 	});
 });

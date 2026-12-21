@@ -1,5 +1,5 @@
 import { isWorkspacePrivatePath } from "@signet/core";
-import { readRuntimeConfig } from "../../config/memory-config";
+import { readRuntimeConfig, warnIgnoredKeys } from "../../config/memory-config";
 import { logger } from "../../runtime/logging/logger";
 
 export const DEFAULT_SESSION_START_MAX_INJECT_TOKENS = 12_000;
@@ -7,41 +7,37 @@ export const DEFAULT_SESSION_CONTINUITY_MAX_ENTRIES = 15;
 export const DEFAULT_SESSION_CONTINUITY_MAX_TOKENS = 3_000;
 export const DEFAULT_SESSION_CONTINUITY_ENTRY_MAX_TOKENS = 250;
 
-export interface HooksConfig {
-	sessionStart?: SessionStartHooksConfig;
-	userPromptSubmit?: UserPromptSubmitHooksConfig;
-	preCompaction?: PreCompactionHooksConfig;
-	contextProfiles?: Record<string, ContextBudgetProfileConfig>;
-	harnessProfiles?: Record<string, string>;
-	defaultContextProfile?: string;
-}
-
 export interface SessionStartHooksConfig {
-	recallLimit?: number;
-	candidatePoolLimit?: number;
-	includeIdentity?: boolean;
-	includeRecentContext?: boolean;
-	recencyBias?: number;
-	query?: string;
-	maxInjectTokens?: number;
-	sessionContinuityMaxEntries?: number;
-	sessionContinuityMaxTokens?: number;
-	sessionContinuityEntryMaxTokens?: number;
-	maxInjectChars?: number;
+	readonly recallLimit: number;
+	readonly candidatePoolLimit: number;
+	readonly includeIdentity: boolean;
+	readonly includeRecentContext: boolean;
+	readonly maxInjectTokens: number;
+	readonly sessionContinuityMaxEntries: number;
+	readonly sessionContinuityMaxTokens: number;
+	readonly sessionContinuityEntryMaxTokens: number;
 }
 
 export interface UserPromptSubmitHooksConfig {
-	enabled?: boolean;
-	recallLimit?: number;
-	maxInjectChars?: number;
-	minScore?: number;
+	readonly enabled: boolean;
+	readonly recallLimit: number;
+	readonly maxInjectChars: number;
+	readonly minScore: number;
 }
 
 export interface PreCompactionHooksConfig {
-	summaryGuidelines?: string;
-	includeRecentMemories?: boolean;
-	memoryLimit?: number;
-	maxSummaryChars?: number;
+	readonly summaryGuidelines: string;
+	readonly includeRecentMemories: boolean;
+	readonly memoryLimit: number;
+}
+
+export interface HooksConfig {
+	readonly sessionStart: SessionStartHooksConfig;
+	readonly userPromptSubmit: UserPromptSubmitHooksConfig;
+	readonly preCompaction: PreCompactionHooksConfig;
+	readonly contextProfiles: Readonly<Record<string, ContextBudgetProfileConfig>>;
+	readonly harnessProfiles: Readonly<Record<string, string>>;
+	readonly defaultContextProfile?: string;
 }
 
 export interface ContextIdentityFileConfig {
@@ -60,18 +56,57 @@ export interface ContextIdentityConfig {
 }
 
 export interface ContextBudgetProfileConfig {
-	sessionStart?: SessionStartHooksConfig;
-	userPromptSubmit?: UserPromptSubmitHooksConfig;
-	identity?: ContextIdentityConfig;
+	readonly sessionStart: SessionStartHooksConfig;
+	readonly userPromptSubmit: UserPromptSubmitHooksConfig;
+	readonly identity?: ContextIdentityConfig;
 }
 
 export interface ResolvedHooksConfig {
-	profileName?: string;
-	sessionStart?: SessionStartHooksConfig;
-	userPromptSubmit?: UserPromptSubmitHooksConfig;
-	preCompaction?: PreCompactionHooksConfig;
-	identity?: ContextIdentityConfig;
+	readonly profileName?: string;
+	readonly sessionStart: SessionStartHooksConfig;
+	readonly userPromptSubmit: UserPromptSubmitHooksConfig;
+	readonly preCompaction: PreCompactionHooksConfig;
+	readonly identity?: ContextIdentityConfig;
 }
+
+export const DEFAULT_HOOKS_CONFIG: HooksConfig = {
+	sessionStart: {
+		recallLimit: 50,
+		candidatePoolLimit: 100,
+		includeIdentity: true,
+		includeRecentContext: true,
+		maxInjectTokens: DEFAULT_SESSION_START_MAX_INJECT_TOKENS,
+		sessionContinuityMaxEntries: DEFAULT_SESSION_CONTINUITY_MAX_ENTRIES,
+		sessionContinuityMaxTokens: DEFAULT_SESSION_CONTINUITY_MAX_TOKENS,
+		sessionContinuityEntryMaxTokens: DEFAULT_SESSION_CONTINUITY_ENTRY_MAX_TOKENS,
+	},
+	userPromptSubmit: {
+		enabled: true,
+		recallLimit: 10,
+		maxInjectChars: 500,
+		minScore: 0.8,
+	},
+	preCompaction: {
+		summaryGuidelines: `Summarize this session focusing on:
+- Key decisions made
+- Important information learned
+- User preferences discovered
+- Open threads or todos
+- Any errors or issues encountered
+
+Keep the summary concise but complete. Use first person from the agent's perspective.`,
+		includeRecentMemories: true,
+		memoryLimit: 5,
+	},
+	contextProfiles: {},
+	harnessProfiles: {},
+};
+
+const IGNORED_HOOKS_KEYS = [
+	["sessionStart", "recencyBias"],
+	["sessionStart", "query"],
+	["preCompaction", "maxSummaryChars"],
+] as const;
 const KNOWN_HOOKS_KEYS: ReadonlySet<keyof HooksConfig> = new Set<keyof HooksConfig>([
 	"sessionStart",
 	"userPromptSubmit",
@@ -108,43 +143,49 @@ function readBoolean(value: unknown): boolean | undefined {
 	return undefined;
 }
 
-function readSessionStartConfig(value: unknown): SessionStartHooksConfig | undefined {
+function readSessionStartConfig(value: unknown, base: SessionStartHooksConfig): SessionStartHooksConfig {
 	const record = readRecord(value);
-	if (Object.keys(record).length === 0) return undefined;
+	const maxInjectChars = readNumber(record.maxInjectChars);
+	const maxInjectTokens = readNumber(record.maxInjectTokens);
+	if (maxInjectChars !== undefined && maxInjectTokens === undefined) {
+		logger.warn(
+			"hooks",
+			"hooks.sessionStart.maxInjectChars is deprecated — migrating to maxInjectTokens automatically. Rename it in agent.yaml to silence this warning.",
+			{ maxInjectChars, derivedTokens: Math.round(maxInjectChars / 4) },
+		);
+	}
+	const tokens = maxInjectTokens ?? (maxInjectChars === undefined ? undefined : Math.round(maxInjectChars / 4));
 	return {
-		recallLimit: readNumber(record.recallLimit),
-		candidatePoolLimit: readNumber(record.candidatePoolLimit),
-		includeIdentity: readBoolean(record.includeIdentity),
-		includeRecentContext: readBoolean(record.includeRecentContext),
-		recencyBias: readNumber(record.recencyBias),
-		query: readString(record.query),
-		maxInjectTokens: readNumber(record.maxInjectTokens),
-		sessionContinuityMaxEntries: readNumber(record.sessionContinuityMaxEntries),
-		sessionContinuityMaxTokens: readNumber(record.sessionContinuityMaxTokens),
-		sessionContinuityEntryMaxTokens: readNumber(record.sessionContinuityEntryMaxTokens),
-		maxInjectChars: readNumber(record.maxInjectChars),
+		recallLimit: readNumber(record.recallLimit) ?? base.recallLimit,
+		candidatePoolLimit: readNumber(record.candidatePoolLimit) ?? base.candidatePoolLimit,
+		includeIdentity: readBoolean(record.includeIdentity) ?? base.includeIdentity,
+		includeRecentContext: readBoolean(record.includeRecentContext) ?? base.includeRecentContext,
+		maxInjectTokens: tokens === undefined ? base.maxInjectTokens : Math.max(1, tokens),
+		sessionContinuityMaxEntries: readNumber(record.sessionContinuityMaxEntries) ?? base.sessionContinuityMaxEntries,
+		sessionContinuityMaxTokens: readNumber(record.sessionContinuityMaxTokens) ?? base.sessionContinuityMaxTokens,
+		sessionContinuityEntryMaxTokens:
+			readNumber(record.sessionContinuityEntryMaxTokens) ?? base.sessionContinuityEntryMaxTokens,
 	};
 }
 
-function readUserPromptSubmitConfig(value: unknown): UserPromptSubmitHooksConfig | undefined {
+function readUserPromptSubmitConfig(value: unknown, base: UserPromptSubmitHooksConfig): UserPromptSubmitHooksConfig {
 	const record = readRecord(value);
-	if (Object.keys(record).length === 0) return undefined;
+	const minScore = readNumber(record.minScore);
 	return {
-		enabled: readBoolean(record.enabled),
-		recallLimit: readNumber(record.recallLimit),
-		maxInjectChars: readNumber(record.maxInjectChars),
-		minScore: readNumber(record.minScore),
+		enabled: readBoolean(record.enabled) ?? base.enabled,
+		recallLimit: readNumber(record.recallLimit) ?? base.recallLimit,
+		maxInjectChars: readNumber(record.maxInjectChars) ?? base.maxInjectChars,
+		minScore: minScore === undefined ? base.minScore : Math.max(0, Math.min(1, minScore)),
 	};
 }
 
-function readPreCompactionConfig(value: unknown): PreCompactionHooksConfig | undefined {
+function readPreCompactionConfig(value: unknown, base: PreCompactionHooksConfig): PreCompactionHooksConfig {
 	const record = readRecord(value);
-	if (Object.keys(record).length === 0) return undefined;
+	const memoryLimit = readNumber(record.memoryLimit);
 	return {
-		summaryGuidelines: readString(record.summaryGuidelines),
-		includeRecentMemories: readBoolean(record.includeRecentMemories),
-		memoryLimit: readNumber(record.memoryLimit),
-		maxSummaryChars: readNumber(record.maxSummaryChars),
+		summaryGuidelines: readString(record.summaryGuidelines) ?? base.summaryGuidelines,
+		includeRecentMemories: readBoolean(record.includeRecentMemories) ?? base.includeRecentMemories,
+		memoryLimit: memoryLimit === undefined ? base.memoryLimit : Math.max(0, Math.min(50, Math.trunc(memoryLimit))),
 	};
 }
 
@@ -224,33 +265,34 @@ function readIdentityConfig(value: unknown): ContextIdentityConfig | undefined {
 	};
 }
 
-function readContextProfileConfig(value: unknown): ContextBudgetProfileConfig | undefined {
+function readContextProfileConfig(value: unknown, base: HooksConfig): ContextBudgetProfileConfig | undefined {
 	const record = readRecord(value);
 	if (Object.keys(record).length === 0) return undefined;
+	warnIgnoredKeys(record, "hooks.contextProfiles", IGNORED_HOOKS_KEYS);
 	return {
-		sessionStart: readSessionStartConfig(record.sessionStart),
-		userPromptSubmit: readUserPromptSubmitConfig(record.userPromptSubmit),
+		sessionStart: readSessionStartConfig(record.sessionStart, base.sessionStart),
+		userPromptSubmit: readUserPromptSubmitConfig(record.userPromptSubmit, base.userPromptSubmit),
 		identity: readIdentityConfig(record.identity),
 	};
 }
 
-function readContextProfiles(value: unknown): Record<string, ContextBudgetProfileConfig> | undefined {
+function readContextProfiles(value: unknown, base: HooksConfig): Record<string, ContextBudgetProfileConfig> {
 	const record = readRecord(value);
 	const profiles: Record<string, ContextBudgetProfileConfig> = {};
 	for (const [name, profileValue] of Object.entries(record)) {
 		const safeName = name.trim();
-		const profile = readContextProfileConfig(profileValue);
+		const profile = readContextProfileConfig(profileValue, base);
 		if (!safeName || !profile) continue;
 		profiles[safeName] = profile;
 	}
-	return Object.keys(profiles).length > 0 ? profiles : undefined;
+	return profiles;
 }
 
 function normalizeHarnessName(value: string): string {
 	return value.trim().toLowerCase();
 }
 
-function readHarnessProfiles(value: unknown): Record<string, string> | undefined {
+function readHarnessProfiles(value: unknown): Record<string, string> {
 	const record = readRecord(value);
 	const profiles: Record<string, string> = {};
 	for (const [harness, profile] of Object.entries(record)) {
@@ -258,96 +300,46 @@ function readHarnessProfiles(value: unknown): Record<string, string> | undefined
 		if (!profileName) continue;
 		profiles[normalizeHarnessName(harness)] = profileName;
 	}
-	return Object.keys(profiles).length > 0 ? profiles : undefined;
+	return profiles;
 }
 
-function mergeConfig<T extends object>(base: T | undefined, override: T | undefined): T | undefined {
-	const merged = { ...(base ?? {}) } as Record<string, unknown>;
-	for (const [key, value] of Object.entries(override ?? {})) {
-		if (value !== undefined) merged[key] = value;
+export function normalizeHooksConfig(yaml: Record<string, unknown>): HooksConfig {
+	const record = readRecord(yaml.hooks);
+	for (const key of Object.keys(record)) {
+		if (!KNOWN_HOOKS_KEYS.has(key as keyof HooksConfig)) {
+			logger.warn("hooks", `Unknown hooks config key: ${key} — check agent.yaml`);
+		}
 	}
-	return Object.keys(merged).length > 0 ? (merged as T) : undefined;
+	warnIgnoredKeys(record, "hooks", IGNORED_HOOKS_KEYS);
+	const d = DEFAULT_HOOKS_CONFIG;
+	const defaultContextProfile = readString(record.defaultContextProfile);
+	const global: HooksConfig = {
+		sessionStart: readSessionStartConfig(record.sessionStart, d.sessionStart),
+		userPromptSubmit: readUserPromptSubmitConfig(record.userPromptSubmit, d.userPromptSubmit),
+		preCompaction: readPreCompactionConfig(record.preCompaction, d.preCompaction),
+		contextProfiles: {},
+		harnessProfiles: readHarnessProfiles(record.harnessProfiles),
+		...(defaultContextProfile ? { defaultContextProfile } : {}),
+	};
+	return { ...global, contextProfiles: readContextProfiles(record.contextProfiles, global) };
 }
 
 export function loadHooksConfig(agentsDir: string): HooksConfig {
-	const parsed = readRuntimeConfig(agentsDir).yaml;
-
-	try {
-		const hooks = parsed.hooks;
-		if (!hooks || typeof hooks !== "object") {
-			return getDefaultHooksConfig();
-		}
-		const record = hooks as Record<string, unknown>;
-		for (const key of Object.keys(record)) {
-			if (!KNOWN_HOOKS_KEYS.has(key as keyof HooksConfig)) {
-				logger.warn("hooks", `Unknown hooks config key: ${key} — check agent.yaml`);
-			}
-		}
-		return {
-			sessionStart: readSessionStartConfig(record.sessionStart),
-			userPromptSubmit: readUserPromptSubmitConfig(record.userPromptSubmit),
-			preCompaction: readPreCompactionConfig(record.preCompaction),
-			contextProfiles: readContextProfiles(record.contextProfiles),
-			harnessProfiles: readHarnessProfiles(record.harnessProfiles),
-			defaultContextProfile: readString(record.defaultContextProfile),
-		};
-	} catch {
-		logger.warn("hooks", "Failed to load hooks config, using defaults");
-		return getDefaultHooksConfig();
-	}
-}
-
-export function getDefaultHooksConfig(): HooksConfig {
-	return {
-		sessionStart: {
-			recallLimit: 50,
-			candidatePoolLimit: 100,
-			includeIdentity: true,
-			includeRecentContext: true,
-			recencyBias: 0.7,
-			maxInjectTokens: DEFAULT_SESSION_START_MAX_INJECT_TOKENS,
-			sessionContinuityMaxEntries: DEFAULT_SESSION_CONTINUITY_MAX_ENTRIES,
-			sessionContinuityMaxTokens: DEFAULT_SESSION_CONTINUITY_MAX_TOKENS,
-			sessionContinuityEntryMaxTokens: DEFAULT_SESSION_CONTINUITY_ENTRY_MAX_TOKENS,
-		},
-		userPromptSubmit: {
-			enabled: true,
-			recallLimit: 10,
-			maxInjectChars: 500,
-			minScore: 0.8,
-		},
-		preCompaction: {
-			summaryGuidelines: `Summarize this session focusing on:
-- Key decisions made
-- Important information learned
-- User preferences discovered
-- Open threads or todos
-- Any errors or issues encountered
-
-Keep the summary concise but complete. Use first person from the agent's perspective.`,
-			includeRecentMemories: true,
-			memoryLimit: 5,
-		},
-	};
+	return normalizeHooksConfig(readRuntimeConfig(agentsDir).yaml);
 }
 
 export function resolveHooksConfigForHarness(config: HooksConfig, harness: string): ResolvedHooksConfig {
 	const normalizedHarness = normalizeHarnessName(harness);
-	const profileName = config.harnessProfiles?.[normalizedHarness] ?? config.defaultContextProfile;
-	const profile = profileName ? config.contextProfiles?.[profileName] : undefined;
+	const profileName = config.harnessProfiles[normalizedHarness] ?? config.defaultContextProfile;
+	const profile = profileName ? config.contextProfiles[profileName] : undefined;
 	if (profileName && !profile) {
 		logger.warn("hooks", `Context profile '${profileName}' for harness '${harness}' was not found`);
 	}
 	return {
 		profileName: profile ? profileName : undefined,
-		sessionStart: mergeConfig(config.sessionStart, profile?.sessionStart),
-		userPromptSubmit: mergeConfig(config.userPromptSubmit, profile?.userPromptSubmit),
+		sessionStart: profile?.sessionStart ?? config.sessionStart,
+		userPromptSubmit: profile?.userPromptSubmit ?? config.userPromptSubmit,
 		preCompaction: config.preCompaction,
 		identity: profile?.identity,
 	};
-}
-
-export function resolveUserPromptMinScore(value: number | undefined): number {
-	if (typeof value !== "number" || !Number.isFinite(value)) return 0.8;
-	return Math.max(0, Math.min(1, value));
 }

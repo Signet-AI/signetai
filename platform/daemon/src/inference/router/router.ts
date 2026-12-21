@@ -35,7 +35,6 @@ import {
 import { isOAuthProvider, resolveOAuthCredential } from "../providers/oauth";
 import { type ResolvedInferenceCredential, createRoutingProvider } from "./provider-factory";
 import { logger } from "../../runtime/logging/logger";
-import { loadMemoryConfig } from "../../config/memory-config";
 import { createDreamingAcpxMcpConfig } from "../../dreaming/tools/acpx-mcp";
 import { bindDreamingPassTools } from "../../dreaming/tools/pass-tools";
 import {
@@ -840,7 +839,6 @@ export class InferenceRouter {
 				modelId,
 				acpxHooks,
 				acpxExtraArgs,
-				claudeCode: loadMemoryConfig(this.agentsDir).pipelineV2.claudeCode,
 				resolveCredential: (candidateAccount) => this.resolveCredential(candidateAccount),
 			});
 		})();

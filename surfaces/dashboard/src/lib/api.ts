@@ -443,7 +443,6 @@ export interface DaemonStatus {
 		autonomous?: {
 			enabled?: boolean;
 			frozen?: boolean;
-			allowUpdateDelete?: boolean;
 			maintenanceMode?: "execute" | "observe";
 		};
 		extraction?: { provider?: string; model?: string };

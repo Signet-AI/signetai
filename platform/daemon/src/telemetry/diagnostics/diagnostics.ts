@@ -9,8 +9,8 @@ import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime"
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 
 import type { ReadDb } from "../../db/owner/accessor";
+import { DEFAULT_QUEUE_THRESHOLDS } from "../../config/memory-config";
 import {
-	DEFAULT_QUEUE_THRESHOLDS,
 	type OldestDeadJob,
 	type QueueCounts,
 	getQueueDiagnosticsSnapshot,

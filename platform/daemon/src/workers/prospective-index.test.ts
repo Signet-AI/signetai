@@ -8,6 +8,7 @@ import { type MigrationDb, runMigrations } from "../../../core/binding/test/migr
 import { DbWriteQueueFullError, type DbAccessor, type ReadDb, type WriteDb } from "../db/owner/accessor";
 import { DbOwnerDiedError } from "../db/owner/client";
 import { DEFAULT_PIPELINE_V2 } from "../config/memory-config";
+import { loadPipelineConfig } from "../config/memory-config";
 import { enqueueHintsJob, generateHints, HINTS_WORKER_STOP_GRACE_MS, startHintsWorker } from "./prospective-index";
 import type { LlmProvider } from "../inference/router/provider";
 
@@ -285,6 +286,23 @@ describe("prospective-index", () => {
 	});
 
 	describe("generateHints", () => {
+		it("requests the configured hints.maxTokens (#2365)", async () => {
+			const requested: (number | undefined)[] = [];
+			const provider = {
+				...cleanProvider(),
+				generate: async (prompt: string, opts?: { readonly maxTokens?: number }) => {
+					requested.push(opts?.maxTokens);
+					return cleanProvider().generate(prompt, opts);
+				},
+			};
+			await generateHints(
+				provider,
+				"test",
+				loadPipelineConfig({ memory: { pipelineV2: { hints: { maxTokens: 64 } } } }).hints,
+			);
+			expect(requested).toEqual([64]);
+		});
+
 		it("parses clean question-per-line output", async () => {
 			const hints = await generateHints(cleanProvider(), "test", HINTS_CFG);
 			expect(hints.length).toBe(5);

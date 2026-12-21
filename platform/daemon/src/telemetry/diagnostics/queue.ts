@@ -2,6 +2,7 @@ import { citedEvidenceReadScopeSql } from "./diagnostics";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
 import { tableExists } from "../../db/owner/helpers";
+import { DEFAULT_QUEUE_THRESHOLDS, type QueueThresholds } from "../../config/memory-config";
 
 export interface QueueCounts {
 	readonly pending: number;
@@ -297,30 +298,6 @@ export function getQueueDiagnosticsSnapshot(
 export function invalidateQueueDiagnosticsCache(): void {
 	queueSnapshotCache = new WeakMap();
 }
-
-export interface QueueThresholds {
-	readonly summaryDeadWarn: number;
-	readonly summaryDeadFail: number;
-	readonly summaryOldestPendingWarnSec: number;
-	readonly summaryOldestPendingFailSec: number;
-	readonly summaryOldestDeadWarnSec: number;
-	readonly memoryDeadWarn: number;
-	readonly memoryDeadFail: number;
-	readonly memoryOldestPendingWarnSec: number;
-	readonly memoryOldestPendingFailSec: number;
-}
-
-export const DEFAULT_QUEUE_THRESHOLDS: QueueThresholds = {
-	summaryDeadWarn: 50,
-	summaryDeadFail: 500,
-	summaryOldestPendingWarnSec: 300,
-	summaryOldestPendingFailSec: 1800,
-	summaryOldestDeadWarnSec: 86_400,
-	memoryDeadWarn: 50,
-	memoryDeadFail: 500,
-	memoryOldestPendingWarnSec: 300,
-	memoryOldestPendingFailSec: 1800,
-};
 
 export interface QueueScore {
 	readonly score: number;
