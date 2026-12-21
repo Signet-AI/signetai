@@ -1,3 +1,4 @@
+import type { OperationOutcome } from "@signet/core-binding";
 import {
 	memoriesFtsNeedsTokenizerRepair,
 	readMemoriesFtsIndexRowCount,
@@ -77,7 +78,7 @@ export interface RepairContext {
 
 export interface RepairResult {
 	readonly action: string;
-	readonly success: boolean;
+	readonly outcome: OperationOutcome;
 	readonly affected: number;
 	readonly message: string;
 	readonly preview?: readonly string[];
@@ -98,6 +99,23 @@ export interface JobFilterOptions {
 export interface RepairGateCheck {
 	readonly allowed: boolean;
 	readonly reason?: string;
+	readonly kind?: "cooldown" | "budget" | "policy";
+	readonly retryAfterMs?: number;
+}
+
+export const COMPLETED: OperationOutcome = { status: "completed" };
+
+export function refusal(gate: RepairGateCheck): OperationOutcome {
+	return {
+		status: "refused",
+		kind: gate.kind ?? "policy",
+		reason: gate.reason ?? "denied by policy gate",
+		...(gate.retryAfterMs === undefined ? {} : { retryAfterMs: gate.retryAfterMs }),
+	};
+}
+
+export function repairCompleted(result: RepairResult): boolean {
+	return result.outcome.status === "completed";
 }
 
 interface RateLimiterEntry {
@@ -126,6 +144,8 @@ export function createRateLimiter(): RateLimiter {
 				return {
 					allowed: false,
 					reason: `cooldown active, ${remainingMs}ms remaining`,
+					kind: "cooldown",
+					retryAfterMs: remainingMs,
 				};
 			}
 			const effectiveCount = now >= entry.hourResetAt ? 0 : entry.hourlyCount;
@@ -133,6 +153,8 @@ export function createRateLimiter(): RateLimiter {
 				return {
 					allowed: false,
 					reason: `hourly budget exhausted (${hourlyBudget} runs/hr)`,
+					kind: "budget",
+					retryAfterMs: entry.hourResetAt - now,
 				};
 			}
 
@@ -233,7 +255,12 @@ function rejectRetiredSummaryRepair(
 	options: { readonly tables?: readonly ("memory" | "summary" | "capture")[] },
 ): RepairResult | null {
 	if (!options.tables?.includes("summary")) return null;
-	return { action, success: false, affected: 0, message: RETIRED_SUMMARY_REPAIR_MESSAGE };
+	return {
+		action,
+		outcome: { status: "refused", kind: "retired", reason: RETIRED_SUMMARY_REPAIR_MESSAGE },
+		affected: 0,
+		message: RETIRED_SUMMARY_REPAIR_MESSAGE,
+	};
 }
 export async function requeueDeadJobs(
 	accessor: DbAccessor,
@@ -251,7 +278,7 @@ export async function requeueDeadJobs(
 
 	const gate = checkRepairGate(cfg, ctx, limiter, action, cfg.repair.requeueCooldownMs, cfg.repair.requeueHourlyBudget);
 	if (!gate.allowed) {
-		return { action, success: false, affected: 0, message: gate.reason ?? "denied by policy gate" };
+		return { action, outcome: refusal(gate), affected: 0, message: gate.reason ?? "denied by policy gate" };
 	}
 
 	const result = await withRepairWriteTx(
@@ -272,7 +299,7 @@ export async function requeueDeadJobs(
 	});
 	return {
 		action,
-		success: true,
+		outcome: COMPLETED,
 		affected: dryRun ? 0 : result.affected,
 		message:
 			capturesAffected === undefined
@@ -300,7 +327,7 @@ export async function releaseStaleLeases(
 	if (!gate.allowed) {
 		return {
 			action,
-			success: false,
+			outcome: refusal(gate),
 			affected: 0,
 			message: gate.reason ?? "denied by policy gate",
 		};
@@ -374,7 +401,7 @@ export async function releaseStaleLeases(
 
 	return {
 		action,
-		success: true,
+		outcome: COMPLETED,
 		affected: result.recovered.total,
 		message: result.msg,
 	};
@@ -396,7 +423,7 @@ export async function checkFtsConsistency(
 		if (isDbOwnerMaintenanceClosing()) {
 			return {
 				action,
-				success: false,
+				outcome: { status: "unavailable", reason: "DB owner maintenance is closing", retryAfterMs: 1000 },
 				affected: 0,
 				message: "DB owner maintenance is closing",
 			};
@@ -408,7 +435,7 @@ export async function checkFtsConsistency(
 	if (!gate.allowed) {
 		return {
 			action,
-			success: false,
+			outcome: refusal(gate),
 			affected: 0,
 			message: gate.reason ?? "denied by policy gate",
 		};
@@ -443,7 +470,7 @@ export async function checkFtsConsistency(
 		});
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: 0,
 			message: msg,
 		};
@@ -455,7 +482,7 @@ export async function checkFtsConsistency(
 				limiter.record(action);
 				return {
 					action,
-					success: true,
+					outcome: COMPLETED,
 					affected: 0,
 					message: "FTS rebuild already in progress",
 				};
@@ -502,7 +529,7 @@ export async function checkFtsConsistency(
 		});
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: 1,
 			message,
 		};
@@ -517,7 +544,7 @@ export async function checkFtsConsistency(
 				limiter.record(action);
 				return {
 					action,
-					success: true,
+					outcome: COMPLETED,
 					affected: 0,
 					message: "FTS rebuild already in progress",
 				};
@@ -581,7 +608,7 @@ export async function checkFtsConsistency(
 
 	return {
 		action,
-		success: true,
+		outcome: COMPLETED,
 		affected: rebuilt ? 1 : 0,
 		message,
 	};
@@ -598,7 +625,7 @@ export async function triggerRetentionSweep(
 	if (!gate.allowed) {
 		return {
 			action,
-			success: false,
+			outcome: refusal(gate),
 			affected: 0,
 			message: gate.reason ?? "denied by policy gate",
 		};
@@ -614,7 +641,7 @@ export async function triggerRetentionSweep(
 
 	return {
 		action,
-		success: true,
+		outcome: COMPLETED,
 		affected: 0,
 		message: "retention sweep triggered",
 	};
@@ -1115,10 +1142,9 @@ export async function reembedMissingMemories(
 	if (!Number.isFinite(batchSize) || batchSize <= 0 || !Number.isInteger(batchSize)) {
 		return {
 			action,
-			success: false,
+			outcome: { status: "invalid", field: "batchSize", reason: "must be a positive integer" },
 			affected: 0,
 			message: "batchSize must be a positive integer",
-			details: { invalidInput: true },
 		};
 	}
 	const effectiveCooldownMs = cfg.repair.reembedCooldownMs;
@@ -1127,7 +1153,7 @@ export async function reembedMissingMemories(
 	if (!gate.allowed) {
 		return {
 			action,
-			success: false,
+			outcome: refusal(gate),
 			affected: 0,
 			message: gate.reason ?? "denied by policy gate",
 		};
@@ -1147,7 +1173,7 @@ export async function reembedMissingMemories(
 		const initialStats = await getEmbeddingGapStats(accessor, normalizedAgentId);
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: 0,
 			message: `dry run: ${Math.min(normalizedBatchSize, initialStats.unembedded)} memories in this batch, ${initialStats.unembedded} total unembedded`,
 		};
@@ -1169,7 +1195,7 @@ export async function reembedMissingMemories(
 		if (checkpoint === null) {
 			return {
 				action,
-				success: false,
+				outcome: { status: "invalid", field: "operationId", reason: "not found" },
 				affected: 0,
 				message: `embedding repair operation ${checkpointId} was not found`,
 			};
@@ -1183,7 +1209,7 @@ export async function reembedMissingMemories(
 			});
 			return {
 				action,
-				success: false,
+				outcome: { status: "refused", kind: "conflict", reason: mismatch },
 				affected: 0,
 				message: mismatch,
 			};
@@ -1202,7 +1228,7 @@ export async function reembedMissingMemories(
 			});
 			return {
 				action,
-				success: false,
+				outcome: { status: "refused", kind: "conflict", reason: mismatch },
 				affected: 0,
 				message: mismatch,
 			};
@@ -1210,7 +1236,7 @@ export async function reembedMissingMemories(
 		if (checkpoint.status === "complete") {
 			return {
 				action,
-				success: true,
+				outcome: COMPLETED,
 				affected: checkpoint.written,
 				message: `embedding repair operation ${checkpointId} is already complete`,
 				details: { operationId: checkpointId, status: checkpoint.status, remaining: 0, batches: checkpoint.batches },
@@ -1219,7 +1245,11 @@ export async function reembedMissingMemories(
 		if (checkpoint.status === "failed") {
 			return {
 				action,
-				success: false,
+				outcome: {
+					status: "failed",
+					code: "repair_failed",
+					reason: checkpoint.lastError ?? `embedding repair operation ${checkpointId} failed`,
+				},
 				affected: checkpoint.written,
 				message: checkpoint.lastError ?? `embedding repair operation ${checkpointId} failed`,
 				details: { operationId: checkpointId, status: checkpoint.status, batches: checkpoint.batches },
@@ -1234,7 +1264,7 @@ export async function reembedMissingMemories(
 		}
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: 0,
 			message: "no unembedded memories found",
 			...(checkpointId === undefined
@@ -1252,7 +1282,11 @@ export async function reembedMissingMemories(
 	if (!admission.allowed || admission.lease === undefined) {
 		return {
 			action,
-			success: false,
+			outcome: {
+				status: "refused",
+				kind: admission.kind ?? "conflict",
+				reason: admission.reason ?? "embedding repair admission denied",
+			},
 			affected: 0,
 			message: admission.reason ?? "embedding repair admission denied",
 			...(checkpointId === undefined ? {} : { details: { operationId: checkpointId, status: "running" } }),
@@ -1320,7 +1354,11 @@ export async function reembedMissingMemories(
 		if (remaining > 0) {
 			return {
 				action,
-				success: false,
+				outcome: {
+					status: "refused",
+					kind: "cooldown",
+					reason: "no eligible unembedded memories; persisted retry backoff is still active",
+				},
 				affected: 0,
 				message: "no eligible unembedded memories; persisted retry backoff is still active",
 				...(checkpointId === undefined ? {} : { details: { operationId: checkpointId, status: "running", remaining } }),
@@ -1331,7 +1369,7 @@ export async function reembedMissingMemories(
 		}
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: 0,
 			message: "no unembedded memories found",
 			...(checkpointId === undefined
@@ -1420,13 +1458,12 @@ export async function reembedMissingMemories(
 
 	return {
 		action,
-		success:
-			operationStatus !== "failed" &&
-			crossAgentHashConflicts === 0 &&
-			failed === 0 &&
-			!outcome.cancelled &&
-			!outcome.timedOut &&
-			!outcome.byteLimitReached,
+		outcome:
+			operationStatus === "failed" || crossAgentHashConflicts > 0 || failed > 0
+				? { status: "failed", code: "repair_incomplete", reason: resultMessage }
+				: outcome.cancelled || outcome.timedOut || outcome.byteLimitReached
+					? { status: "partial", reason: resultMessage }
+					: COMPLETED,
 		affected: written,
 		message:
 			checkpointId === undefined ? resultMessage : `${resultMessage}; operation ${checkpointId} is ${operationStatus}`,
@@ -1456,17 +1493,27 @@ export async function reembedModelMigration(
 	agentId: string,
 	batchSize = DEFAULT_REEMBED_BATCH,
 	dryRun = false,
-	all = false,
+	selection: { readonly all?: boolean; readonly cursor?: string } = {},
 	readVecDimensions: (db: ReadDb) => number | null = readLiveVecDimensions,
 ): Promise<RepairResult> {
 	const action = "reembedModelMigration";
+	const all = selection.all === true;
 	const gate = checkRepairGate(cfg, ctx, limiter, action, 0, cfg.repair.reembedHourlyBudget);
-	if (!gate.allowed) return { action, success: false, affected: 0, message: gate.reason ?? "denied by policy gate" };
+	if (!gate.allowed)
+		return { action, outcome: refusal(gate), affected: 0, message: gate.reason ?? "denied by policy gate" };
 	const size =
 		Number.isFinite(batchSize) && batchSize > 0 ? Math.min(500, Math.floor(batchSize)) : DEFAULT_REEMBED_BATCH;
 	const { rows, totalMatching, sources, liveVecDimensions } = await accessor.withReadDbAsync(
 		async (db) => ({
-			rows: listEmbeddingMigrationRows(db, embeddingCfg.model, embeddingCfg.dimensions, all, size, agentId),
+			rows: listEmbeddingMigrationRows(
+				db,
+				embeddingCfg.model,
+				embeddingCfg.dimensions,
+				all,
+				size,
+				agentId,
+				selection.cursor,
+			),
 			totalMatching: countEmbeddingMigrationRows(db, embeddingCfg.model, embeddingCfg.dimensions, all, agentId),
 			sources: listEmbeddingMigrationSources(db, embeddingCfg.model, embeddingCfg.dimensions, all, agentId),
 			liveVecDimensions: readVecDimensions(db),
@@ -1489,7 +1536,7 @@ export async function reembedModelMigration(
 	if (dryRun)
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: 0,
 			message: `dry run: ${totalMatching} memories selected; ${rows.length} in the next batch`,
 			totalMatching,
@@ -1498,7 +1545,11 @@ export async function reembedModelMigration(
 	if (vecDimensionMismatch) {
 		return {
 			action,
-			success: false,
+			outcome: {
+				status: "failed",
+				code: "vector_dimension_mismatch",
+				reason: "restart the daemon to resize the vector index",
+			},
 			affected: 0,
 			message: `vector index is FLOAT[${liveVecDimensions}] but the configured target is FLOAT[${embeddingCfg.dimensions}]; restart the daemon to resize the vector index, then re-run the migration`,
 			totalMatching,
@@ -1657,7 +1708,7 @@ export async function reembedModelMigration(
 	if (profileChanged) {
 		return {
 			action,
-			success: false,
+			outcome: { status: "skipped", reason: "embedding profile changed during provider work" },
 			affected: written,
 			message: "embedding profile changed during provider work; skipped stale migration vectors",
 			totalMatching,
@@ -1678,13 +1729,21 @@ export async function reembedModelMigration(
 		}
 		limiter.record(action);
 	}
+	const clean = failed === 0 && contentChanged === 0 && ownershipChanged === 0 && crossAgentConflict === 0;
 	return {
 		action,
-		success: failed === 0 && contentChanged === 0 && ownershipChanged === 0 && crossAgentConflict === 0,
+		outcome: clean ? COMPLETED : { status: "failed", code: "repair_incomplete", reason: message },
 		affected: written,
 		message,
 		totalMatching,
-		details: { ...details, failed, contentChanged, ownershipChanged, crossAgentConflict },
+		details: {
+			...details,
+			failed,
+			contentChanged,
+			ownershipChanged,
+			crossAgentConflict,
+			cursor: clean ? (rows.at(-1)?.id ?? selection.cursor ?? null) : (selection.cursor ?? null),
+		},
 	};
 }
 export async function cleanOrphanedEmbeddings(
@@ -1702,7 +1761,7 @@ export async function cleanOrphanedEmbeddings(
 	if (!gate.allowed) {
 		return {
 			action,
-			success: false,
+			outcome: refusal(gate),
 			affected: 0,
 			message: gate.reason ?? "denied by policy gate",
 			operation: "clean-orphans",
@@ -1725,10 +1784,10 @@ export async function cleanOrphanedEmbeddings(
 		batchSize: maxBatch,
 		...options,
 	});
-	if (!result.success && result.failed > 0 && options?.throwOnFailure !== false) {
+	if (result.outcome.status === "failed" && result.failed > 0 && options?.throwOnFailure !== false) {
 		throw new Error("failed to reconcile vec_embeddings before orphan cleanup");
 	}
-	if (result.success && result.status === "complete") limiter.record(action);
+	if (repairCompleted(result)) limiter.record(action);
 	logger.info("pipeline", "repair: cleaned orphaned embeddings", {
 		affected: result.affected,
 		processed: result.processed,
@@ -1754,7 +1813,7 @@ export async function resyncVectorIndex(
 	if (!gate.allowed) {
 		return {
 			action,
-			success: false,
+			outcome: refusal(gate),
 			affected: 0,
 			message: gate.reason ?? "denied by policy gate",
 			operation: "resync",
@@ -1776,7 +1835,7 @@ export async function resyncVectorIndex(
 		agentId: normalizeRepairAgentId(agentId),
 		...options,
 	});
-	if (result.success && result.status === "complete") limiter.record(action);
+	if (repairCompleted(result)) limiter.record(action);
 	logger.info("pipeline", "repair: resynced vec index", {
 		affected: result.affected,
 		processed: result.processed,
@@ -1795,7 +1854,7 @@ export interface DedupStats {
 	readonly totalActive: number;
 }
 
-export async function getDedupStats(accessor: DbAccessor): Promise<DedupStats> {
+export async function getDedupStats(accessor: DbAccessor, agentId: string): Promise<DedupStats> {
 	return await accessor.withReadDbAsync(
 		async (db) => {
 			const row = db
@@ -1806,13 +1865,18 @@ export async function getDedupStats(accessor: DbAccessor): Promise<DedupStats> {
 					FROM memories
 					WHERE is_deleted = 0 AND pinned = 0 AND manual_override = 0
 					  AND content_hash IS NOT NULL
-					GROUP BY content_hash
+					  AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
+					GROUP BY content_hash, COALESCE(scope, '__NULL__'), project, visibility, compartment_id
 					HAVING COUNT(*) > 1
 				 )`,
 				)
-				.get() as { clusters: number; excess_total: number } | undefined;
+				.get(agentId) as { clusters: number; excess_total: number } | undefined;
 
-			const totalRow = db.prepare("SELECT COUNT(*) AS n FROM memories WHERE is_deleted = 0").get() as { n: number };
+			const totalRow = db
+				.prepare(
+					"SELECT COUNT(*) AS n FROM memories WHERE is_deleted = 0 AND COALESCE(NULLIF(agent_id, ''), 'default') = ?",
+				)
+				.get(agentId) as { n: number };
 
 			return {
 				exactClusters: row?.clusters ?? 0,
@@ -1967,11 +2031,12 @@ export async function deduplicateMemories(
 	cfg: PipelineV2Config,
 	ctx: RepairContext,
 	limiter: RateLimiter,
-	options?: {
-		batchSize?: number;
-		semanticThreshold?: number;
-		dryRun?: boolean;
-		semanticEnabled?: boolean;
+	options: {
+		readonly agentId: string;
+		readonly batchSize?: number;
+		readonly semanticThreshold?: number;
+		readonly dryRun?: boolean;
+		readonly semanticEnabled?: boolean;
 	},
 ): Promise<DedupResult> {
 	const action = "deduplicateMemories";
@@ -1980,17 +2045,17 @@ export async function deduplicateMemories(
 	if (!gate.allowed) {
 		return {
 			action,
-			success: false,
+			outcome: refusal(gate),
 			affected: 0,
 			clusters: 0,
 			message: gate.reason ?? "denied by policy gate",
 		};
 	}
 
-	const batchSize = options?.batchSize ?? cfg.repair.dedupBatchSize;
-	const semanticThreshold = options?.semanticThreshold ?? cfg.repair.dedupSemanticThreshold;
-	const dryRun = options?.dryRun ?? false;
-	const semanticEnabled = options?.semanticEnabled ?? false;
+	const batchSize = options.batchSize ?? cfg.repair.dedupBatchSize;
+	const semanticThreshold = options.semanticThreshold ?? cfg.repair.dedupSemanticThreshold;
+	const dryRun = options.dryRun ?? false;
+	const semanticEnabled = options.semanticEnabled ?? false;
 	const hashClusters = await accessor.withReadDbAsync(
 		async (db) => {
 			return db
@@ -1999,6 +2064,7 @@ export async function deduplicateMemories(
 				 FROM memories
 				 WHERE is_deleted = 0 AND pinned = 0 AND manual_override = 0
 				   AND content_hash IS NOT NULL
+				   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
 				 GROUP BY content_hash, scope_key, agent_id, project, visibility, compartment_id
 				 HAVING COUNT(*) > 1
 				 ORDER BY cnt DESC
@@ -2012,7 +2078,7 @@ export async function deduplicateMemories(
 					visibility: string | null;
 					compartment_id: number | null;
 					cnt: number;
-				}>(batchSize);
+				}>(options.agentId, batchSize);
 		},
 		{ siteToken: "db:repair.exact-duplicate-candidates.read" },
 	);
@@ -2021,7 +2087,7 @@ export async function deduplicateMemories(
 		const totalExcess = hashClusters.reduce((sum, c) => sum + c.cnt - 1, 0);
 		let semanticClusterCount = 0;
 		if (semanticEnabled) {
-			const semanticClusters = await findSemanticDuplicates(accessor, semanticThreshold, batchSize);
+			const semanticClusters = await findSemanticDuplicates(accessor, options.agentId, semanticThreshold, batchSize);
 			semanticClusterCount = semanticClusters.length;
 		}
 		limiter.record(action);
@@ -2031,7 +2097,7 @@ export async function deduplicateMemories(
 		}
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: 0,
 			clusters: hashClusters.length + semanticClusterCount,
 			message: `dry run: ${parts.join(", ")}`,
@@ -2077,7 +2143,12 @@ export async function deduplicateMemories(
 		}
 	}
 	if (semanticEnabled && totalClusters < batchSize) {
-		const semanticClusters = await findSemanticDuplicates(accessor, semanticThreshold, batchSize - totalClusters);
+		const semanticClusters = await findSemanticDuplicates(
+			accessor,
+			options.agentId,
+			semanticThreshold,
+			batchSize - totalClusters,
+		);
 
 		for (const cluster of semanticClusters) {
 			const removed = await withRepairWriteTx(
@@ -2120,7 +2191,7 @@ export async function deduplicateMemories(
 
 	return {
 		action,
-		success: true,
+		outcome: COMPLETED,
 		affected: totalRemoved,
 		clusters: totalClusters,
 		message: msg,
@@ -2134,6 +2205,7 @@ interface SemanticCandidate {
 
 async function findSemanticDuplicates(
 	accessor: DbAccessor,
+	agentId: string,
 	threshold: number,
 	maxClusters: number,
 ): Promise<Array<Array<{ id: string }>>> {
@@ -2148,10 +2220,11 @@ async function findSemanticDuplicates(
 				 FROM memories m
 				 JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
 				 WHERE m.is_deleted = 0 AND m.pinned = 0 AND m.manual_override = 0
+				   AND COALESCE(NULLIF(m.agent_id, ''), 'default') = ?
 				 ORDER BY m.created_at ASC
 				 LIMIT 500`,
 				)
-				.all() as Array<{ id: string; embedding_id: string }>;
+				.all(agentId) as Array<{ id: string; embedding_id: string }>;
 		},
 		{ siteToken: "db:repair.semantic-duplicates.candidates.read" },
 	);
@@ -2203,31 +2276,47 @@ async function findSemanticDuplicates(
 
 	return clusters;
 }
+export function combineRepairResults(action: string, results: readonly RepairResult[]): RepairResult {
+	return {
+		action,
+		outcome: results.find((result) => !repairCompleted(result))?.outcome ?? COMPLETED,
+		affected: results.reduce((total, result) => total + result.affected, 0),
+		message: results.map((result) => result.message).join("; "),
+		details: { agents: results.length },
+	};
+}
+
 export async function pruneChunkGroupEntities(
 	accessor: DbAccessor,
 	cfg: PipelineV2Config,
 	ctx: RepairContext,
 	limiter: RateLimiter,
-	options?: { batchSize?: number; dryRun?: boolean },
+	options: { readonly agentId: string; readonly batchSize?: number; readonly dryRun?: boolean },
 ): Promise<RepairResult> {
 	const action = "pruneChunkGroupEntities";
 	const gate = checkRepairGate(cfg, ctx, limiter, action, 60_000, 5);
 	if (!gate.allowed) {
-		return { action, success: false, affected: 0, message: gate.reason ?? "denied" };
+		return { action, outcome: refusal(gate), affected: 0, message: gate.reason ?? "denied by policy gate" };
 	}
 
-	const batchSize = options?.batchSize ?? 500;
+	const batchSize = options.batchSize ?? 500;
 
 	const total = await accessor.withReadDbAsync(
 		async (db) =>
-			(db.prepare("SELECT COUNT(*) as n FROM entities WHERE entity_type = 'chunk_group'").get() as { n: number }).n,
+			(
+				db
+					.prepare(
+						"SELECT COUNT(*) as n FROM entities WHERE entity_type = 'chunk_group' AND agent_id = ? AND COALESCE(pinned, 0) = 0",
+					)
+					.get(options.agentId) as { n: number }
+			).n,
 		{ siteToken: "db:repair.chunk-group-count.read" },
 	);
 
-	if (options?.dryRun) {
+	if (options.dryRun) {
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: total,
 			message: `dry-run: would delete ${total} chunk_group entities`,
 		};
@@ -2236,9 +2325,11 @@ export async function pruneChunkGroupEntities(
 	const affected = await withRepairWriteTx(
 		accessor,
 		(db) => {
-			const ids = db.prepare("SELECT id FROM entities WHERE entity_type = 'chunk_group' LIMIT ?").all(batchSize) as {
-				id: string;
-			}[];
+			const ids = db
+				.prepare(
+					"SELECT id FROM entities WHERE entity_type = 'chunk_group' AND agent_id = ? AND COALESCE(pinned, 0) = 0 LIMIT ?",
+				)
+				.all(options.agentId, batchSize) as { id: string }[];
 			if (ids.length === 0) return 0;
 			const placeholders = ids.map(() => "?").join(",");
 			db.prepare(`DELETE FROM entities WHERE id IN (${placeholders})`).run(...ids.map((r) => r.id));
@@ -2250,23 +2341,28 @@ export async function pruneChunkGroupEntities(
 
 	limiter.record(action);
 	logger.info("pipeline", "repair: pruned chunk_group entities", { affected, actor: ctx.actor });
-	return { action, success: true, affected, message: `deleted ${affected} chunk_group entities` };
+	return { action, outcome: COMPLETED, affected, message: `deleted ${affected} chunk_group entities` };
 }
 export async function pruneSingletonExtractedEntities(
 	accessor: DbAccessor,
 	cfg: PipelineV2Config,
 	ctx: RepairContext,
 	limiter: RateLimiter,
-	options?: { batchSize?: number; dryRun?: boolean; maxMentions?: number },
+	options: {
+		readonly agentId: string;
+		readonly batchSize?: number;
+		readonly dryRun?: boolean;
+		readonly maxMentions?: number;
+	},
 ): Promise<RepairResult> {
 	const action = "pruneSingletonExtractedEntities";
 	const gate = checkRepairGate(cfg, ctx, limiter, action, 60_000, 10);
 	if (!gate.allowed) {
-		return { action, success: false, affected: 0, message: gate.reason ?? "denied" };
+		return { action, outcome: refusal(gate), affected: 0, message: gate.reason ?? "denied by policy gate" };
 	}
 
-	const batchSize = options?.batchSize ?? 200;
-	const maxMentions = options?.maxMentions ?? 1;
+	const batchSize = options.batchSize ?? 200;
+	const maxMentions = options.maxMentions ?? 1;
 
 	const candidates = await accessor.withReadDbAsync(
 		async (db) =>
@@ -2274,6 +2370,8 @@ export async function pruneSingletonExtractedEntities(
 				.prepare(
 					`SELECT e.id FROM entities e
 				 WHERE e.entity_type = 'extracted'
+				   AND e.agent_id = ?
+				   AND COALESCE(e.pinned, 0) = 0
 				   AND e.mentions <= ?
 				   AND NOT EXISTS (SELECT 1 FROM entity_aspects WHERE entity_id = e.id LIMIT 1)
 				   AND NOT EXISTS (
@@ -2293,21 +2391,21 @@ export async function pruneSingletonExtractedEntities(
 				   )
 				 LIMIT ?`,
 				)
-				.all(maxMentions, batchSize) as { id: string }[],
+				.all(options.agentId, maxMentions, batchSize) as { id: string }[],
 		{ siteToken: "db:repair.singleton-entity-candidates.read" },
 	);
 
-	if (options?.dryRun) {
+	if (options.dryRun) {
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: candidates.length,
 			message: `dry-run: would delete ${candidates.length} singleton extracted entities`,
 		};
 	}
 
 	if (candidates.length === 0) {
-		return { action, success: true, affected: 0, message: "no singleton extracted entities found" };
+		return { action, outcome: COMPLETED, affected: 0, message: "no singleton extracted entities found" };
 	}
 
 	const affected = await withRepairWriteTx(
@@ -2333,7 +2431,7 @@ export async function pruneSingletonExtractedEntities(
 	});
 	return {
 		action,
-		success: true,
+		outcome: COMPLETED,
 		affected,
 		message: `deleted ${affected} singleton extracted entities`,
 	};
@@ -2359,7 +2457,7 @@ export interface PruneGenericEntitiesOptions {
 	readonly candidateLimit?: number;
 	readonly inspectionLimit?: number;
 	readonly dryRun?: boolean;
-	readonly agentId?: string;
+	readonly agentId: string;
 	readonly cursor?: GenericEntityCursor;
 	readonly deadlineAt?: number;
 	readonly signal?: AbortSignal;
@@ -2476,12 +2574,12 @@ export async function pruneGenericEntities(
 	cfg: PipelineV2Config,
 	ctx: RepairContext,
 	limiter: RateLimiter,
-	options?: PruneGenericEntitiesOptions,
+	options: PruneGenericEntitiesOptions,
 ): Promise<RepairResult> {
 	const action = "pruneGenericEntities";
 	const gate = checkRepairGate(cfg, ctx, limiter, action, 60_000, 10);
 	if (!gate.allowed) {
-		return { action, success: false, affected: 0, message: gate.reason ?? "denied" };
+		return { action, outcome: refusal(gate), affected: 0, message: gate.reason ?? "denied by policy gate" };
 	}
 
 	const candidateLimitInput = options?.candidateLimit ?? options?.batchSize ?? 100;
@@ -2496,7 +2594,7 @@ export async function pruneGenericEntities(
 	const inspectionLimit = Number.isFinite(inspectionLimitInput)
 		? Math.max(1, Math.min(Math.floor(inspectionLimitInput), GENERIC_ENTITY_MAX_INSPECTION_LIMIT))
 		: defaultInspectionLimit;
-	const agentId = options?.agentId ?? "default";
+	const agentId = options.agentId;
 	const scanStartedAt = performance.now();
 	const defaultDeadlineAt = scanStartedAt + GENERIC_ENTITY_MAX_SCAN_DURATION_MS;
 	const deadlineAt =
@@ -2507,10 +2605,9 @@ export async function pruneGenericEntities(
 	if (normalizedCursor === null) {
 		return {
 			action,
-			success: false,
+			outcome: { status: "invalid", field: "cursor", reason: "must include non-empty updatedAt and id strings" },
 			affected: 0,
 			message: "cursor must include non-empty updatedAt and id strings",
-			details: { invalidInput: true },
 		};
 	}
 
@@ -2681,7 +2778,7 @@ export async function pruneGenericEntities(
 			.join(", ");
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: candidates.length,
 			message: `dry-run: would delete ${candidates.length} generic/non-concrete entities${preview ? `: ${preview}` : ""}${partialSuffix}`,
 			details: scanDetails(),
@@ -2691,9 +2788,10 @@ export async function pruneGenericEntities(
 	if (options?.signal?.aborted || isSystemPressureHigh()) {
 		stopReason = options?.signal?.aborted ? "cancelled" : "pressure";
 		complete = false;
+		cursor = normalizedCursor;
 		return {
 			action,
-			success: true,
+			outcome: { status: "partial", reason: `stopped before persistence (${stopReason})` },
 			affected: 0,
 			message: `partial scan stopped before persistence (${stopReason}); no changes applied`,
 			details: scanDetails(),
@@ -2703,7 +2801,7 @@ export async function pruneGenericEntities(
 	if (candidates.length === 0) {
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: 0,
 			message: `no generic/non-concrete entities found${partialSuffix}`,
 			details: scanDetails(),
@@ -2771,7 +2869,7 @@ export async function pruneGenericEntities(
 			complete = false;
 			return {
 				action,
-				success: true,
+				outcome: COMPLETED,
 				affected: 0,
 				message: "partial scan stopped before persistence (cancelled); no changes applied",
 				details: scanDetails(),
@@ -2785,7 +2883,7 @@ export async function pruneGenericEntities(
 		complete = false;
 		return {
 			action,
-			success: true,
+			outcome: COMPLETED,
 			affected: 0,
 			message: "partial scan changed before persistence; no changes applied",
 			details: scanDetails(),
@@ -2801,7 +2899,7 @@ export async function pruneGenericEntities(
 	});
 	return {
 		action,
-		success: true,
+		outcome: COMPLETED,
 		affected,
 		message: `deleted ${affected} generic/non-concrete entities${skippedChanged > 0 ? `; skipped ${skippedChanged} changed before deletion` : ""}${partialSuffix}`,
 		details: { ...scanDetails(), skippedChanged },
@@ -2825,7 +2923,7 @@ export interface DeadMemoryOpts {
 	readonly maxAccessDays?: number;
 	readonly limit?: number;
 }
-export function findDeadMemories(db: ReadDb, opts: DeadMemoryOpts = {}): DeadMemory[] {
+export function findDeadMemories(db: ReadDb, agentId: string, opts: DeadMemoryOpts = {}): DeadMemory[] {
 	const maxConf = opts.maxConfidence ?? DEAD_MEMORY_DEFAULT_CONFIDENCE;
 	const maxDays = opts.maxAccessDays ?? DEAD_MEMORY_DEFAULT_ACCESS_DAYS;
 	const limit = opts.limit ?? 200;
@@ -2835,6 +2933,8 @@ export function findDeadMemories(db: ReadDb, opts: DeadMemoryOpts = {}): DeadMem
 			`SELECT id, content, confidence, last_accessed, importance
 			 FROM memories
 			 WHERE is_deleted = 0
+			   AND pinned = 0
+			   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
 			   AND importance <= 0.8
 			   AND (
 			     confidence < ?
@@ -2844,7 +2944,7 @@ export function findDeadMemories(db: ReadDb, opts: DeadMemoryOpts = {}): DeadMem
 			 ORDER BY confidence ASC, last_accessed ASC NULLS FIRST
 			 LIMIT ?`,
 		)
-		.all(maxConf, maxDays, maxDays, limit) as Array<{
+		.all(agentId, maxConf, maxDays, maxDays, limit) as Array<{
 		id: string;
 		content: string;
 		confidence: number;
@@ -2864,16 +2964,22 @@ export function findDeadMemories(db: ReadDb, opts: DeadMemoryOpts = {}): DeadMem
 		return { ...row, reason };
 	});
 }
-export async function forgetDeadMemories(accessor: DbAccessor, ids: readonly string[]): Promise<number> {
+export async function forgetDeadMemories(
+	accessor: DbAccessor,
+	agentId: string,
+	ids: readonly string[],
+): Promise<number> {
 	if (ids.length === 0) return 0;
 	const now = new Date().toISOString();
 	return await withRepairWriteTx(
 		accessor,
 		(db) => {
-			const stmt = db.prepare("UPDATE memories SET is_deleted = 1, deleted_at = ? WHERE id = ? AND is_deleted = 0");
+			const stmt = db.prepare(
+				"UPDATE memories SET is_deleted = 1, deleted_at = ? WHERE id = ? AND is_deleted = 0 AND pinned = 0 AND COALESCE(NULLIF(agent_id, ''), 'default') = ?",
+			);
 			let total = 0;
 			for (const id of ids) {
-				total += countChanges(stmt.run(now, id));
+				total += countChanges(stmt.run(now, id, agentId));
 			}
 			writeRepairAudit(
 				db,
@@ -3373,7 +3479,7 @@ export async function cancelObsoleteJobs(
 	if (!gate.allowed) {
 		return {
 			action,
-			success: false,
+			outcome: refusal(gate),
 			affected: 0,
 			message: gate.reason ?? "denied by policy gate",
 		};
@@ -3397,7 +3503,7 @@ export async function cancelObsoleteJobs(
 
 	return {
 		action,
-		success: true,
+		outcome: COMPLETED,
 		affected: dryRun ? 0 : result.affected,
 		message: dryRun
 			? `dry-run: ${result.totalMatching} job(s) match cancel filter; preview shows ${result.preview.length}`
@@ -3429,7 +3535,7 @@ export async function pruneTerminalJobs(
 	if (!gate.allowed) {
 		return {
 			action,
-			success: false,
+			outcome: refusal(gate),
 			affected: 0,
 			message: gate.reason ?? "denied by policy gate",
 		};
@@ -3453,7 +3559,7 @@ export async function pruneTerminalJobs(
 
 	return {
 		action,
-		success: true,
+		outcome: COMPLETED,
 		affected: dryRun ? 0 : result.affected,
 		message: dryRun
 			? `dry-run: ${result.totalMatching} job(s) match prune filter; preview shows ${result.preview.length}`

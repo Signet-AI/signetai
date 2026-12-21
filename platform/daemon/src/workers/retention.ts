@@ -52,6 +52,20 @@ export interface RetentionConfig {
 	readonly telemetryRetentionMs?: number;
 }
 
+export function retentionPurged(result: RetentionSweepResult): number {
+	return (
+		result.graphLinksPurged +
+		result.embeddingsPurged +
+		result.tombstonesPurged +
+		result.historyPurged +
+		result.completedJobsPurged +
+		result.deadJobsPurged +
+		result.completedTranscriptCaptureJobsPurged +
+		result.deadTranscriptCaptureJobsPurged +
+		result.sessionRecallEventsPurged
+	);
+}
+
 export const DEFAULT_RETENTION: RetentionConfig = {
 	intervalMs: 6 * 60 * 60 * 1000,
 	tombstoneRetentionMs: 30 * 24 * 60 * 60 * 1000,
@@ -430,16 +444,7 @@ export function startRetentionWorker(
 
 	async function doSweep(): Promise<RetentionSweepResult> {
 		const result = await runRetentionSweepOnce(accessor, normalizedCfg, ownerMaintenance);
-		const total =
-			result.graphLinksPurged +
-			result.embeddingsPurged +
-			result.tombstonesPurged +
-			result.historyPurged +
-			result.completedJobsPurged +
-			result.deadJobsPurged +
-			result.completedTranscriptCaptureJobsPurged +
-			result.deadTranscriptCaptureJobsPurged +
-			result.sessionRecallEventsPurged;
+		const total = retentionPurged(result);
 
 		if (total > 0) {
 			logger.info("retention", "Sweep completed", { ...result });

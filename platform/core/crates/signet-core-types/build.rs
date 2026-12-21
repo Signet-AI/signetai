@@ -3,7 +3,7 @@
 use std::{env, fs, path::Path};
 use syn::{Item, Meta, Token, Visibility, punctuated::Punctuated};
 
-fn visit(directory: &Path, modules: &[String], declarations: &mut Vec<String>) {
+fn visit(directory: &Path, root: &str, modules: &[String], declarations: &mut Vec<String>) {
     let mut paths: Vec<_> = fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -13,7 +13,7 @@ fn visit(directory: &Path, modules: &[String], declarations: &mut Vec<String>) {
         if path.is_dir() {
             let mut next = modules.to_vec();
             next.push(path.file_name().unwrap().to_str().unwrap().to_owned());
-            visit(&path, &next, declarations);
+            visit(&path, root, &next, declarations);
             continue;
         }
         if path.extension().is_none_or(|extension| extension != "rs") {
@@ -51,7 +51,8 @@ fn visit(directory: &Path, modules: &[String], declarations: &mut Vec<String>) {
                 });
             if serializable {
                 declarations.push(format!(
-                    "register::<signet_core::{}::{}>(&mut output);",
+                    "register::<{}::{}::{}>(&mut output);",
+                    root,
                     module.join("::"),
                     name
                 ));
@@ -62,7 +63,18 @@ fn visit(directory: &Path, modules: &[String], declarations: &mut Vec<String>) {
 
 fn main() {
     let mut declarations = Vec::new();
-    visit(Path::new("../signet-core/src"), &[], &mut declarations);
+    visit(
+        Path::new("../signet-core/src"),
+        "signet_core",
+        &[],
+        &mut declarations,
+    );
+    visit(
+        Path::new("src/contracts"),
+        "crate::contracts",
+        &[],
+        &mut declarations,
+    );
     let output = format!(
         "fn generated() -> Output {{ let mut output = Output::default(); {} output }}",
         declarations.join("\n")

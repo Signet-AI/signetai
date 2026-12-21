@@ -23,6 +23,9 @@ function makeAccessor(database: Database): DbAccessor {
 		withReadDbAsync<T>(fn: (readDb: ReadDb) => T | Promise<T>, _options?: ReadAdmissionOptions): Promise<T> {
 			return Promise.resolve(fn(database as unknown as ReadDb));
 		},
+		withWriteTxAsync<T>(fn: (writeDb: WriteDb) => T): Promise<T> {
+			return Promise.resolve(this.withWriteTx(fn));
+		},
 		withWriteTx<T>(fn: (writeDb: WriteDb) => T): T {
 			database.exec("BEGIN IMMEDIATE");
 			try {
@@ -365,6 +368,6 @@ describe("POST /api/repair/re-embed", () => {
 		});
 
 		expect(response.status).toBe(400);
-		expect(await response.json()).toEqual({ error: "batchSize must be a positive integer" });
+		expect(await response.json()).toMatchObject({ outcome: { status: "invalid", field: "batchSize" } });
 	});
 });

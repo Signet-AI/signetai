@@ -636,13 +636,20 @@ export function startHintsWorker(deps: {
 	};
 }
 
-export function enqueueHintsJob(db: WriteDb, memoryId: string, content: string): void {
+export function enqueueHintsJob(db: WriteDb, memoryId: string, content: string): boolean {
 	const id = crypto.randomUUID();
 	const now = new Date().toISOString();
 	const payload = JSON.stringify({ memoryId, content } satisfies HintPayload);
-	db.prepare(
-		`INSERT INTO memory_jobs
-		 (id, memory_id, job_type, status, payload, attempts, max_attempts, created_at, updated_at)
-		 VALUES (?, ?, 'prospective_index', 'pending', ?, 0, 3, ?, ?)`,
-	).run(id, memoryId, payload, now, now);
+	const result = db
+		.prepare(
+			`INSERT INTO memory_jobs
+			 (id, memory_id, job_type, status, payload, attempts, max_attempts, created_at, updated_at)
+			 SELECT ?, ?, 'prospective_index', 'pending', ?, 0, 3, ?, ?
+			 WHERE NOT EXISTS (
+			   SELECT 1 FROM memory_jobs
+			    WHERE memory_id = ? AND job_type = 'prospective_index' AND status IN ('pending', 'leased')
+			 )`,
+		)
+		.run(id, memoryId, payload, now, now, memoryId);
+	return result.changes > 0;
 }

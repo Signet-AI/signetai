@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod contracts;
+
 use schemars::JsonSchema;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
