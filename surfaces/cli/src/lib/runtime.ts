@@ -2394,21 +2394,23 @@ export async function startDaemon(
 	return false;
 }
 
-export async function stopDaemon(agentsDir: string = AGENTS_DIR): Promise<boolean> {
-	if (process.platform === "darwin") {
-		const migration = resolveLaunchdDaemonMigration(agentsDir);
-		if (migration.action === "migrate") {
-			const legacyBootout = spawnSync("launchctl", buildLaunchdDaemonStopArgs(LAUNCHD_DAEMON_LABEL), {
-				stdio: "ignore",
-				timeout: 5000,
-			});
-			if (didLaunchdDaemonStart(legacyBootout)) rmSync(migration.legacyPlistPath, { force: true });
-		}
-		spawnSync("launchctl", buildLaunchdDaemonStopArgs(launchdDaemonLabel(agentsDir)), {
-			stdio: "ignore",
-			timeout: 5000,
-		});
+export function stopLaunchdDaemon(
+	agentsDir: string,
+	launchctl: (args: readonly string[]) => Parameters<typeof didLaunchdDaemonStart>[0] = (args) =>
+		spawnSync("launchctl", [...args], { stdio: "ignore", timeout: 5000 }),
+	home?: string,
+): void {
+	const migration = resolveLaunchdDaemonMigration(agentsDir, home);
+	if (migration.action === "migrate") {
+		const legacyBootout = launchctl(buildLaunchdDaemonStopArgs(LAUNCHD_DAEMON_LABEL));
+		if (didLaunchdDaemonStart(legacyBootout)) rmSync(migration.legacyPlistPath, { force: true });
 	}
+	launchctl(buildLaunchdDaemonStopArgs(launchdDaemonLabel(agentsDir)));
+	rmSync(launchdDaemonPlistPath(agentsDir, home), { force: true });
+}
+
+export async function stopDaemon(agentsDir: string = AGENTS_DIR): Promise<boolean> {
+	if (process.platform === "darwin") stopLaunchdDaemon(agentsDir);
 
 	const pids = new Set<number>();
 	const managed = readManagedDaemonPid(agentsDir);
