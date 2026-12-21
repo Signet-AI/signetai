@@ -28,7 +28,6 @@ export interface TranscriptFileCheckpoint {
 export interface TranscriptFileBatch {
 	readonly done: boolean;
 	readonly checkpoint: TranscriptFileCheckpoint | null;
-	readonly missing?: true;
 }
 
 const BATCH_BYTES = 4 * 1024 * 1024;
@@ -295,7 +294,7 @@ export async function redactTranscriptFileBatch(input: {
 				if (missing(error)) return null;
 				throw error;
 			});
-			if (!source) return { done: true, checkpoint: input.checkpoint, missing: true };
+			if (!source) return { done: true, checkpoint: input.checkpoint };
 			try {
 				const stat = await source.stat();
 				if (!stat.isFile()) throw new Error("Transcript cleanup target is not a regular file");

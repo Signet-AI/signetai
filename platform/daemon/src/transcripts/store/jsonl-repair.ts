@@ -1,4 +1,5 @@
-import { type FileHandle, open, rename, rm, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { open, rename, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { attemptAsync } from "@signet/core";
@@ -9,6 +10,8 @@ import {
 	parseCanonicalRecord,
 	serializeRecord,
 } from "./jsonl";
+import { BufferedFileWriter, type ByteLine, byteLines, syncDirectory, verbatim } from "./jsonl-bytes";
+import { type EvidenceEntry, type EvidenceOwner, RepairEvidenceWriter } from "./repair-evidence";
 
 export interface CanonicalRepairCounts {
 	readonly rejoined: number;
@@ -27,30 +30,9 @@ interface Counts {
 	firstUnrecoverableLine: number | null;
 }
 
-interface Line {
-	readonly number: number;
-	readonly offset: number;
-	readonly raw: Buffer;
-	readonly terminator: Buffer;
-	readonly text: string;
-}
-
-interface Owner {
-	readonly agentId: string | null;
-	readonly sessionKey: string | null;
-	readonly sessionId: string | null;
-}
-
-interface Evidence {
-	readonly offset: number;
-	readonly bytes: Buffer;
-	readonly reason: "rejoined" | "separated" | "fragment";
-	readonly owner: Owner;
-}
-
 interface Resolved {
 	readonly out: Buffer[];
-	readonly evidence: Evidence[];
+	readonly evidence: EvidenceEntry[];
 	readonly next: number;
 }
 
@@ -62,8 +44,6 @@ interface Rejoined {
 const RECORD_START = '{"schema":"signet.transcript.v1"';
 const RECORD_START_BYTES = Buffer.from(RECORD_START);
 const NEWLINE = Buffer.from("\n");
-const NONE = Buffer.alloc(0);
-const READ_CHUNK_BYTES = 1 << 20;
 const WRITE_CHUNK_BYTES = 1 << 20;
 const MAX_RUN_LINES = 256;
 const MAX_PIECES = 64;
@@ -72,16 +52,6 @@ const YIELD_EVERY = 64;
 const SINGLE: readonly string[] = ["\u2028", "\u2029"];
 const PAIRED: readonly string[] = [...SINGLE, "\u2028\u2028", "\u2028\u2029", "\u2029\u2028", "\u2029\u2029"];
 const decoder = new TextDecoder("utf-8");
-
-const REPAIR_EVIDENCE_SUFFIX = ".repair-evidence";
-
-export function canonicalRepairEvidencePath(path: string): string {
-	return `${path}${REPAIR_EVIDENCE_SUFFIX}`;
-}
-
-export function isCanonicalRepairEvidencePath(path: string): boolean {
-	return path.endsWith(`transcript.jsonl${REPAIR_EVIDENCE_SUFFIX}`);
-}
 
 export function needsCanonicalRepair(counts: CanonicalRepairCounts): boolean {
 	return counts.rejoined + counts.separated + counts.preservedFragments > 0;
@@ -107,144 +77,47 @@ export async function rewriteCanonicalTranscript(path: string): Promise<Canonica
 	const original = await stat(path);
 	const tmpPath = `${path}.repair-tmp`;
 	await rm(tmpPath, { force: true });
-	const handle = await open(tmpPath, "wx", 0o600);
+	const output = new BufferedFileWriter(await open(tmpPath, "wx", 0o600), WRITE_CHUNK_BYTES);
+	const evidence = await RepairEvidenceWriter.open(path);
+	const hash = createHash("sha256");
 	const counts = emptyCounts();
-	const evidence: string[] = [];
-	const at = new Date().toISOString();
 	let renamed = false;
-	let pending: Buffer[] = [];
-	let pendingBytes = 0;
-	const flush = async (): Promise<void> => {
-		await writeAll(handle, Buffer.concat(pending));
-		pending = [];
-		pendingBytes = 0;
-	};
 	try {
 		await repairLines(
 			path,
 			counts,
-			async (bytes) => {
-				pending.push(bytes);
-				pendingBytes += bytes.length;
-				if (pendingBytes >= WRITE_CHUNK_BYTES) await flush();
-			},
-			async (entry) => {
-				evidence.push(evidenceLine(entry, at));
-			},
+			(bytes) => output.write(bytes),
+			(entry) => evidence.add(entry),
+			hash,
 		);
 		if (!needsCanonicalRepair({ ...counts, evidencePath: null })) return { ...counts, evidencePath: null };
-		await flush();
-		await handle.chmod(original.mode & 0o7777);
-		const created = await handle.stat();
-		if (created.uid !== original.uid || created.gid !== original.gid) await handle.chown(original.uid, original.gid);
-		await handle.sync();
-		await handle.close();
-		const evidencePath = canonicalRepairEvidencePath(path);
-		await appendEvidence(evidencePath, evidence);
+		await output.flush();
+		await output.handle.chmod(original.mode & 0o7777);
+		const created = await output.handle.stat();
+		if (created.uid !== original.uid || created.gid !== original.gid)
+			await output.handle.chown(original.uid, original.gid);
+		await output.handle.sync();
+		await output.handle.close();
+		const evidencePath = await evidence.publish(hash.digest("hex"));
 		await rename(tmpPath, path);
 		renamed = true;
 		await syncDirectory(dirname(path));
 		return { ...counts, evidencePath };
 	} finally {
-		await attemptAsync(() => handle.close());
+		await evidence.discard();
+		await attemptAsync(() => output.handle.close());
 		if (!renamed) await rm(tmpPath, { force: true });
 	}
-}
-
-async function writeAll(handle: FileHandle, bytes: Buffer): Promise<void> {
-	let written = 0;
-	while (written < bytes.length) {
-		const result = await handle.write(bytes, written, bytes.length - written);
-		if (result.bytesWritten === 0) throw new Error("Canonical transcript repair write made no progress");
-		written += result.bytesWritten;
-	}
-}
-
-async function appendEvidence(path: string, lines: readonly string[]): Promise<void> {
-	const handle = await open(path, "a", 0o600);
-	try {
-		await writeAll(handle, Buffer.from(lines.join(""), "utf8"));
-		await handle.sync();
-	} finally {
-		await handle.close();
-	}
-	await syncDirectory(dirname(path));
-}
-
-async function syncDirectory(path: string): Promise<void> {
-	if (process.platform === "win32") return;
-	const handle = await open(path, "r");
-	try {
-		await handle.sync();
-	} finally {
-		await handle.close();
-	}
-}
-
-function evidenceLine(entry: Evidence, at: string): string {
-	return `${JSON.stringify({
-		agent_id: entry.owner.agentId,
-		session_key: entry.owner.sessionKey,
-		session_id: entry.owner.sessionId,
-		offset: entry.offset,
-		length: entry.bytes.length,
-		reason: entry.reason,
-		repaired_at: at,
-		bytes: entry.bytes.toString("base64"),
-	})}\n`;
-}
-
-async function* fileLines(path: string): AsyncGenerator<Line> {
-	const handle = await open(path, "r");
-	const chunk = Buffer.alloc(READ_CHUNK_BYTES);
-	let parts: Buffer[] = [];
-	let lineStart = 0;
-	let position = 0;
-	let number = 0;
-	const line = (raw: Buffer, terminator: Buffer): Line => {
-		const text = decoder.decode(raw);
-		return {
-			number: ++number,
-			offset: lineStart,
-			raw,
-			terminator,
-			text: text.endsWith("\r") ? text.slice(0, -1) : text,
-		};
-	};
-	try {
-		for (;;) {
-			const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
-			if (bytesRead === 0) break;
-			let start = 0;
-			let newline = chunk.subarray(0, bytesRead).indexOf(0x0a);
-			while (newline !== -1) {
-				const raw = Buffer.concat([...parts, chunk.subarray(start, newline)]);
-				parts = [];
-				yield line(raw, NEWLINE);
-				lineStart = position + newline + 1;
-				start = newline + 1;
-				newline = chunk.subarray(0, bytesRead).indexOf(0x0a, start);
-			}
-			if (start < bytesRead) parts.push(Buffer.from(chunk.subarray(start, bytesRead)));
-			position += bytesRead;
-		}
-		if (parts.length > 0) yield line(Buffer.concat(parts), NONE);
-	} finally {
-		await handle.close();
-	}
-}
-
-function verbatim(line: Line): Buffer {
-	return Buffer.concat([line.raw, line.terminator]);
 }
 
 async function repairLines(
 	path: string,
 	counts: Counts,
 	emit: (bytes: Buffer) => Promise<void>,
-	preserve: (entry: Evidence) => Promise<void>,
+	preserve: (entry: EvidenceEntry) => Promise<void>,
+	hash?: ReturnType<typeof createHash>,
 ): Promise<void> {
-	let run: Line[] = [];
+	let run: ByteLine[] = [];
 	const flush = async (): Promise<void> => {
 		let index = 0;
 		while (index < run.length) {
@@ -255,7 +128,7 @@ async function repairLines(
 		}
 		run = [];
 	};
-	for await (const line of fileLines(path)) {
+	for await (const line of byteLines(path, hash)) {
 		if ((run.length === 0 && line.text.trim().length === 0) || parseCanonicalRecord(line.text)) {
 			await flush();
 			await emit(verbatim(line));
@@ -267,11 +140,11 @@ async function repairLines(
 	await flush();
 }
 
-function span(lines: readonly Line[]): Buffer {
+function span(lines: readonly ByteLine[]): Buffer {
 	return Buffer.concat(lines.flatMap((line) => [line.raw, line.terminator]));
 }
 
-function recordOwner(record: CanonicalTranscriptRecord): Owner {
+function recordOwner(record: CanonicalTranscriptRecord): EvidenceOwner {
 	return { agentId: record.agent_id, sessionKey: record.session_key, sessionId: record.session_id };
 }
 
@@ -279,7 +152,7 @@ function encoded(record: CanonicalTranscriptRecord): Buffer {
 	return Buffer.from(`${serializeRecord(record)}\n`, "utf8");
 }
 
-async function resolveAt(run: readonly Line[], index: number, counts: Counts): Promise<Resolved> {
+async function resolveAt(run: readonly ByteLine[], index: number, counts: Counts): Promise<Resolved> {
 	const line = run[index];
 	if (!line) return { out: [], evidence: [], next: index + 1 };
 	const joined = await rejoin(
@@ -322,7 +195,7 @@ function verified(text: string): CanonicalTranscriptRecord | null {
 	return record && isVerifiedCanonicalRecord(record) ? record : null;
 }
 
-async function separate(run: readonly Line[], index: number, counts: Counts): Promise<Resolved | null> {
+async function separate(run: readonly ByteLine[], index: number, counts: Counts): Promise<Resolved | null> {
 	const line = run[index];
 	if (!line) return null;
 	const starts = recordStarts(line.raw);
@@ -330,7 +203,7 @@ async function separate(run: readonly Line[], index: number, counts: Counts): Pr
 	if (first === undefined || (first === 0 && starts.length === 1)) return null;
 	const bounds = first > 0 ? [0, ...starts] : starts;
 	const out: Buffer[] = [];
-	const evidence: Evidence[] = [];
+	const evidence: EvidenceEntry[] = [];
 	let separated = 0;
 	let rejoined = 0;
 	let fragments = 0;

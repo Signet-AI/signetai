@@ -3099,13 +3099,23 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 			.map((line) => JSON.parse(line) as { readonly session_key: string; readonly content: string });
 	}
 
+	function evidenceFiles(path: string): string[] {
+		const dir = dirname(path);
+		return syncFs
+			.readdirSync(dir)
+			.filter((name) => /^transcript\.jsonl\.repair-[0-9a-f]{64}$/.test(name))
+			.map((name) => join(dir, name));
+	}
+
 	function evidence(path: string): Array<{
 		readonly reason: string;
 		readonly sessionKey: string | null;
 		readonly offset: number;
 		readonly bytes: Buffer;
 	}> {
-		return readFileSync(`${path}.repair-evidence`, "utf8")
+		return evidenceFiles(path)
+			.map((file) => readFileSync(file, "utf8"))
+			.join("")
 			.trimEnd()
 			.split("\n")
 			.map((line) => {
@@ -3271,7 +3281,7 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 			["fragment", null],
 			["separated", "third-session"],
 		]);
-		expect(statSync(`${path}.repair-evidence`).mode & 0o777).toBe(0o600);
+		expect(evidenceFiles(path).map((file) => statSync(file).mode & 0o777)).toEqual([0o600]);
 	});
 
 	test("repair copies untouched lines byte for byte", async () => {
