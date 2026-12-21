@@ -15,3 +15,11 @@ Source chunks and native memory artifacts join recall as synthetic rows, not `me
 Why: a source row that cannot satisfy a filter must not be returned as if it did.
 
 Owner: `platform/daemon/src/recall/search/memory-search.ts`.
+
+## An owner recall never holds its read snapshot across a provider wait
+
+The recall owner job runs `hybridRecall` inside one scoped read session: consecutive reads share a read transaction, and each scope token resolves once per transaction. Any wait on something outside the database (query embedding, LLM reranker or summary, cross-encoder) goes through `withoutReadSnapshot`, which ends that transaction first; reads while such a wait is pending commit when they return, and the next read after it opens a new transaction with fresh scope resolution. So reads in one contiguous phase see one snapshot, and a change committed during a provider wait is visible to the reads after it.
+
+Why: a read transaction pins its WAL snapshot. Held across a slow or hung provider, it makes every `wal_checkpoint(TRUNCATE)` report busy and lets the WAL grow until the job's deadline replaces the worker. A new external call inside recall that is awaited without `withoutReadSnapshot` brings that back.
+
+Owner: `withoutReadSnapshot` and `withScopedReadSessionAsync` in `platform/daemon/src/db/owner/accessor.ts`; call sites in `platform/daemon/src/recall/search/memory-search.ts`.
