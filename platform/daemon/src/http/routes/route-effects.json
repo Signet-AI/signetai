@@ -50,16 +50,10 @@
 		"PUT /api/classifications/:id/${audienceOp}": "records"
 	},
 	"http/routes/connectors-routes.ts": {
-		"DELETE /api/connectors/:id": "host",
-		"GET /api/connectors": "host",
-		"GET /api/connectors/:id": "host",
-		"GET /api/connectors/:id/health": "host",
+		"ALL /api/connectors": "records",
+		"ALL /api/connectors/*": "records",
 		"GET /api/harnesses": "host",
 		"GET /api/harnesses/:id/health": "host",
-		"POST /api/connectors": "host",
-		"POST /api/connectors/:id/sync": "host",
-		"POST /api/connectors/:id/sync/full": "host",
-		"POST /api/connectors/resync": "host",
 		"POST /api/harnesses/regenerate": "host"
 	},
 	"http/routes/core-maintenance.ts": {

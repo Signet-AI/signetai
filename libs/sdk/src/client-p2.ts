@@ -17,13 +17,6 @@ import type {
 	AgentPresenceUpdateResponse,
 	AspectAttributesResponse,
 	CompactionCompleteResponse,
-	ConnectorCreateResponse,
-	ConnectorDeleteResponse,
-	ConnectorHealthResponse,
-	ConnectorListResponse,
-	ConnectorRecord,
-	ConnectorResyncResponse,
-	ConnectorSyncResponse,
 	ConstellationResponse,
 	ContinuityLatestResponse,
 	ContinuityResponse,
@@ -229,42 +222,6 @@ export class SignetClientP2 {
 		control?: RequestControl,
 	): Promise<SynthesisRequestResponse> {
 		return this.transport.post<SynthesisRequestResponse>("/api/hooks/synthesis", opts ?? {}, control);
-	}
-	async listConnectors(control?: RequestControl): Promise<ConnectorListResponse> {
-		return this.transport.get<ConnectorListResponse>("/api/connectors", undefined, control);
-	}
-	async createConnector(
-		opts: {
-			readonly provider: "filesystem" | "github-docs" | "gdrive";
-			readonly displayName?: string;
-			readonly settings?: Record<string, unknown>;
-		},
-		control?: RequestControl,
-	): Promise<ConnectorCreateResponse> {
-		return this.transport.post<ConnectorCreateResponse>("/api/connectors", opts, control);
-	}
-	async getConnector(id: string, control?: RequestControl): Promise<ConnectorRecord> {
-		return this.transport.get<ConnectorRecord>(`/api/connectors/${id}`, undefined, control);
-	}
-	async syncConnector(id: string, control?: RequestControl): Promise<ConnectorSyncResponse> {
-		return this.transport.post<ConnectorSyncResponse>(`/api/connectors/${id}/sync`, {}, control);
-	}
-	async resyncAllConnectors(control?: RequestControl): Promise<ConnectorResyncResponse> {
-		return this.transport.post<ConnectorResyncResponse>("/api/connectors/resync", {}, control);
-	}
-	async fullSyncConnector(id: string, control?: RequestControl): Promise<ConnectorSyncResponse> {
-		return this.transport.post<ConnectorSyncResponse>(`/api/connectors/${id}/sync/full?confirm=true`, {}, control);
-	}
-	async deleteConnector(
-		id: string,
-		opts?: { readonly cascade?: boolean },
-		control?: RequestControl,
-	): Promise<ConnectorDeleteResponse> {
-		const cascade = opts?.cascade ? "?cascade=true" : "";
-		return this.transport.del<ConnectorDeleteResponse>(`/api/connectors/${id}${cascade}`, {}, control);
-	}
-	async getConnectorHealth(id: string, control?: RequestControl): Promise<ConnectorHealthResponse> {
-		return this.transport.get<ConnectorHealthResponse>(`/api/connectors/${id}/health`, undefined, control);
 	}
 	async getUsageCounters(control?: RequestControl): Promise<UsageCountersResponse> {
 		return this.transport.get<UsageCountersResponse>("/api/analytics/usage", undefined, control);

@@ -92,11 +92,10 @@ native `EventSource` with headers, so auth is pumped manually).
 | `getConstellationOverlay` | GET | `/api/knowledge/constellation` | Force-graph overlay data |
 | `getPredictor*` | GET | (predictor slices/runs) | ML predictor panels |
 
-### 1.5 Sources & connectors
+### 1.5 Sources
 | Fn | Method | Path | Purpose |
 |---|---|---|---|
 | `getSources` | GET | `/api/sources` | Connected sources list |
-| `getConnectors` | GET | `/api/connectors` | Connector list |
 | `pickSourceDirectory` | POST | `/api/sources/pick-directory` | Native folder picker (desktop) |
 | `addObsidianSource` | POST | `/api/sources/obsidian` | Add Obsidian vault |
 | `addDiscordSource` | POST | `/api/sources/discord` | Add Discord source |
@@ -105,8 +104,6 @@ native `EventSource` with headers, so auth is pumped manually).
 | `removeSource` | DELETE | `/api/sources/{id}` | Disconnect source |
 | `getSourceSnapshot` | GET | `/api/sources/{id}/snapshot` | Source snapshot/export |
 | `importSourceSnapshot` | POST | `/api/sources/{id}/snapshot/import` | Re-import snapshot |
-| `syncConnector` / `syncConnectorFull` | POST | `/api/connectors/{id}/sync(/full)` | Trigger connector sync |
-| `resyncConnectors` | POST | `/api/connectors/resync` | Bulk resync |
 
 ### 1.6 Secrets (incl. 1Password)
 | Fn | Method | Path | Purpose |

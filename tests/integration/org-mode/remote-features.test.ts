@@ -21,7 +21,6 @@ interface FeatureCase {
 
 test("all twelve remote host features enforce the complete operator-controlled lifecycle", async () => {
 	const host = await HostFixture.create();
-	let connectorId: string | undefined;
 	try {
 		const admin = host.identity.user("audra");
 		const member = host.identity.user("bob");
@@ -50,27 +49,11 @@ test("all twelve remote host features enforce the complete operator-controlled l
 		expect(keyIdentity.permissions).toContain("admin");
 		await mkdir(join(host.daemon.home, ".codex"), { recursive: true });
 		await writeFile(join(host.daemon.home, ".codex/config.toml"), 'model = "host-fixture"\n');
-		const connectorRoot = join(host.daemon.root, "remote-connector");
-		await mkdir(connectorRoot);
-		connectorId = text(
-			success(
-				await host.local("/api/connectors", "POST", { provider: "filesystem", settings: { rootPath: connectorRoot } }),
-				"remote connector fixture",
-			).id,
-		);
 		const readback = (reply: Reply) => {
 			expect(reply.status, JSON.stringify(reply.body)).toBe(200);
 			return record(reply.body);
 		};
 		const featureCases: FeatureCase[] = [
-			{
-				name: "sources.filesystem",
-				path: "/api/connectors",
-				verify: async (reply) => {
-					const value = readback(reply);
-					expect(rows(value.connectors).some((row) => row.id === connectorId)).toBe(true);
-				},
-			},
 			{
 				name: "git.sync",
 				path: "/api/git/config",
@@ -158,9 +141,9 @@ test("all twelve remote host features enforce the complete operator-controlled l
 				},
 			},
 		];
-		for (const kind of ["github", "discord"] as const)
+		for (const kind of ["obsidian", "github", "discord"] as const)
 			featureCases.push({
-				name: `sources.${kind}`,
+				name: kind === "obsidian" ? "sources.filesystem" : `sources.${kind}`,
 				path: `/api/sources/${kind}`,
 				method: "POST",
 				body: { ...(await sourceBody(host, kind)), agentId: admin.agentId },
@@ -257,10 +240,6 @@ test("all twelve remote host features enforce the complete operator-controlled l
 			expect(JSON.stringify(audit.body), `${entry.name} audit visibility`).toContain(entry.name);
 		console.info("REMOTE_FEATURE_LIFECYCLES_PROVEN", JSON.stringify(featureCases.map((entry) => entry.name).sort()));
 	} finally {
-		try {
-			if (connectorId) success(await host.local(`/api/connectors/${connectorId}`, "DELETE"), "remote connector undo");
-		} finally {
-			await host.dispose();
-		}
+		await host.dispose();
 	}
 }, 60_000);

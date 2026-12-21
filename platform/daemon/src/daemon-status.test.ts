@@ -10,7 +10,6 @@ import { createDbOwnerClient, type DbOwnerClient } from "./db/owner/client";
 let app: Hono;
 let dir = "";
 let prev: string | undefined;
-let countConnectorsActive: (connectors: readonly { readonly status: string }[]) => number;
 const originalSpawn = Bun.spawn;
 const originalWhich = Bun.which;
 
@@ -48,7 +47,6 @@ describe("daemon status contract", () => {
 		await initTestDbAccessor(join(dir, "memory", "memories.db"), { agentsDir: dir });
 		state.reloadAuthState(dir);
 		app = daemon.app;
-		countConnectorsActive = daemon.countConnectorsActive;
 	});
 
 	afterAll(async () => {
@@ -537,10 +535,6 @@ describe("daemon status contract", () => {
 		expect(
 			source.slice(workerStart, source.indexOf("setDreamingWorker(dreamingWorkerHandle)", workerStart)),
 		).not.toContain("memoryCfg.dreaming.enabled");
-	});
-
-	it("counts non-errored connectors as active for heartbeat telemetry", () => {
-		expect(countConnectorsActive([{ status: "idle" }, { status: "syncing" }, { status: "error" }])).toBe(2);
 	});
 });
 

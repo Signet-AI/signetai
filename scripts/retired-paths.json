@@ -1138,5 +1138,20 @@
 		"path": "platform/daemon/src/db/owner/test-support/joined-accessor.ts",
 		"reason": "Merged into platform/daemon/test-support/joined-accessor.ts outside the production import graph.",
 		"retiredIn": "2026-12-10"
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/filesystem/connector.ts",
+		"reason": "The /api/connectors filesystem document connector duplicated Sources without a lifecycle; index folders as Sources.",
+		"retiredIn": "2026-12-20"
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/filesystem/connector-registry.ts",
+		"reason": "The connectors table registry belonged to the retired /api/connectors subsystem; Sources own ingestion.",
+		"retiredIn": "2026-12-20"
+	},
+	{
+		"path": "platform/core/src/connector-types.ts",
+		"reason": "Connector runtime types belonged to the retired /api/connectors subsystem; Sources own ingestion.",
+		"retiredIn": "2026-12-20"
 	}
 ]

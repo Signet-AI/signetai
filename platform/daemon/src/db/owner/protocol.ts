@@ -437,12 +437,6 @@ export type DbOwnerRequest =
 	  }
 	| { readonly kind: "auth_observations"; readonly observations: readonly AuthObservation[] }
 	| {
-			readonly kind: "filesystem_document_write";
-			readonly input: Parameters<
-				typeof import("../../embeddings/vectors/projection-owner").writeFilesystemDocumentInTx
-			>[1];
-	  }
-	| {
 			readonly kind: "session_checkpoint_write";
 			readonly input: import("../../sessions/checkpoints").WriteCheckpointParams;
 			readonly maxPerSession: number;

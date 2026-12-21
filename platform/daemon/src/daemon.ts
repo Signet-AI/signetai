@@ -532,10 +532,6 @@ async function ownerQueuePressureSnapshot(owner: DbOwnerClient): Promise<QueuePr
 	};
 }
 
-export function countConnectorsActive(connectors: readonly { readonly status: string }[]): number {
-	return connectors.filter((cn) => cn.status !== "error").length;
-}
-
 export const app = new Hono();
 export const daemonMigrationControl = new MigrationControlBoundary(`daemon:${process.pid}:${randomUUID()}`);
 
@@ -704,7 +700,7 @@ function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | u
 				try {
 					const liveCfg = loadMemoryConfig(AGENTS_DIR);
 					const owner = daemonDbOwner();
-					const [memoryRow, connectors, queue] = await Promise.all([
+					const [memoryRow, queue] = await Promise.all([
 						dbOwnerQuery<{ readonly cnt?: number } | null>(
 							ownerStatement(
 								"SELECT COUNT(*) as cnt FROM memories WHERE is_deleted = 0 OR is_deleted IS NULL",
@@ -712,10 +708,6 @@ function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | u
 								"get",
 							),
 							{ operation: "heartbeat.memory-count", lane: "read", deadlineMs: 5_000 },
-						),
-						dbOwnerQuery<readonly { readonly status: string }[]>(
-							ownerStatement("SELECT * FROM connectors ORDER BY created_at DESC", [], "all"),
-							{ operation: "heartbeat.list-connectors", lane: "read", deadlineMs: 5_000 },
 						),
 						ownerQueuePressureSnapshot(owner),
 					]);
@@ -761,7 +753,6 @@ function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | u
 						version: CURRENT_VERSION,
 						platform: process.platform,
 						memoryCount,
-						connectorsActive: countConnectorsActive(connectors),
 						pipelineMode: readPipelineMode(liveCfg.pipelineV2),
 						extractionProvider: providerRuntimeResolution.extraction.effective,
 						embeddingProvider: liveCfg.embedding.provider,
