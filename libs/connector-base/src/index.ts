@@ -155,7 +155,10 @@ export abstract class BaseConnector {
 	}
 	abstract install(basePath: string): Promise<InstallResult>;
 	protected abstract removeSignatures(basePath: string): Promise<UninstallResult>;
-	async uninstall(basePath: string): Promise<UninstallResult> {
+	uninstall(basePath: string): Promise<UninstallResult> {
+		return InstallLedger.exclusive(expandHome(basePath), this.ledgerKey(), () => this.replay(basePath));
+	}
+	private async replay(basePath: string): Promise<UninstallResult> {
 		const ledger = this.ledger(basePath);
 		const known = ledger.paths();
 		const replay = ledger.uninstall();
