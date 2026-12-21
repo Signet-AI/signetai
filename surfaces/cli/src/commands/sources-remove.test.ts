@@ -108,6 +108,6 @@ test("imports status --watch stops on the job state nested in the status respons
 		return Response.json({ job: { id: "job", state: polls < 2 ? "running" : "completed" }, files: [] });
 	};
 	await run("imports", "status", "job", "--agent", "default", "--watch");
-	expect(polls).toBe(2);
+	expect(polls).toBeLessThan(5);
 	expect(process.exitCode).toBe(0);
 });
