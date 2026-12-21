@@ -100,10 +100,10 @@ Expand **Sources** and choose **Connect a source** to open **Add a source**. It 
 
 Expand a source row to see its path, health, artifact and chunk counts, indexing progress, and last index time. Each row has:
 
-- **Re-index**, which sends the source's main settings again and queues indexing. It works for Obsidian, web, GitHub, and Notion sources. For Discord it currently resets channel filters, `since`, sync mode, and limits to defaults, and fails for desktop-cache sources ([#2337](https://github.com/Signet-AI/signetai/issues/2337)); re-add those from the CLI instead. Imported files show the button too, but it fails with "re-index not supported for import" ([#2321](https://github.com/Signet-AI/signetai/issues/2321)).
+- **Re-index**, which queues indexing with the source's stored settings. It is shown only for sources the daemon can re-index; imported files don't have it.
 - **Snapshot**, which downloads the source's artifacts as a JSON file.
-- **Remove**, which asks you to confirm with **Remove source**, then asks the daemon to purge the source. The row disappears even when the daemon is still cleaning up ([#2339](https://github.com/Signet-AI/signetai/issues/2339)); see [Removing a source](/sources/#removing-a-source).
-- **Copy path**, and for Obsidian, **Choose vault folder**. Choosing a different folder currently adds a second Obsidian source and leaves the original connected ([#2338](https://github.com/Signet-AI/signetai/issues/2338)); remove the old one if you meant to replace it.
+- **Remove**, which asks you to confirm with **Remove source**, then asks the daemon to purge the source. When the daemon is still cleaning up, the row says so and stays until the next refresh; see [Removing a source](/sources/#removing-a-source).
+- **Copy path**, and for Obsidian, **Choose vault folder**. Choosing a different folder moves the source: Signet removes the old folder's index and indexes the new folder under the same name and excludes.
 
 The connect forms cover the common case only. Discord filters, sync modes, cache paths, GitHub resource types, and item limits are set from the CLI or the API; see [Sources](/sources/) and the [Discord source API](/api/documents-sources/#post-api-sources-discord).
 

@@ -126,7 +126,7 @@ signet sources imports status <job-id> --agent <id> --watch
 | Command | What it does |
 |---|---|
 | `signet sources imports list` | List import jobs. |
-| `signet sources imports status <jobId>` | Show one job. `--watch` polls every half second, but it does not detect when the job finishes: it stops after 120 polls and reports failure ([#2411](https://github.com/Signet-AI/signetai/issues/2411)). Run `status` without `--watch` to check a job. |
+| `signet sources imports status <jobId>` | Show one job. `--watch` polls every half second and stops when the job is `completed`, `completed_with_rejections`, `cancelled`, or `failed`, or after 120 polls. |
 | `signet sources imports pause <jobId>` | Pause it. |
 | `signet sources imports resume <jobId>` | Resume it. |
 | `signet sources imports retry <jobId>` | Retry it. |

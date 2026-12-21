@@ -171,7 +171,7 @@ without turning it into saved memories. Source kinds are `obsidian`,
 | `POST /api/sources/discord` | `connectors`; also `admin` when `syncMode` is `desktop-cache` or `desktopCachePath` is set. |
 | `POST /api/sources/github`, `notion`, `web` | `connectors` |
 | `GET /api/sources/:sourceId/snapshot`, `POST /api/sources/:sourceId/snapshot/import` | `connectors` |
-| `DELETE /api/sources/:sourceId` | `connectors` |
+| `DELETE /api/sources/:sourceId`, `PATCH /api/sources/:sourceId`, `POST /api/sources/:sourceId/reindex` | `connectors`; a `PATCH` that sets an Obsidian `root` or a Discord `desktopCachePath` also needs `admin` and runs only on the instance host. |
 | `POST /api/sources/import` | `documents`; the `paths` field also requires `admin`. |
 | `/api/sources/imports` and everything below it | `modify` |
 
@@ -220,13 +220,16 @@ or update a source and queue an index job. They return `202`:
 When an index job for the source is already queued or running, `job` is that
 job. The source ID is derived from the request, so posting the same root,
 guild set, repo set, `tokenRef`, or URL again updates the existing source.
+Updates merge with the stored settings first and then validate the result, the
+same way for every kind: omitted fields keep their stored values.
 Validation failures return `400` with an `error` message and do not change the
 source config. Indexing runs after the response, so fetch and sync failures do
 not appear in it.
 
 The `source` object has `id`, `kind`, `name`, `root`, `enabled`, `mode`,
 `createdAt`, `updatedAt`, `lastIndexedAt`, `excludeGlobs`, `providerSettings`,
-and, when recorded, `agentId` and
+`capabilities` (`{ "reindex": boolean, "move": boolean }`), and, when
+recorded, `agentId` and
 `authorUserId`. Outside organization mode it also has `generation`.
 
 ### GET /api/sources
@@ -314,16 +317,16 @@ Return one source, its stats, and its health diagnostics.
 |-----------------|------|
 | `unhealthy` | `permission.status` is `denied`. |
 | `degraded` | Source failures, partial or stale Discord checkpoints, deleted artifacts, or orphan chunks. |
-| `empty` | No artifacts and no chunks were counted. A count that fails or times out also reads as zero, so `empty` does not prove the source has no data ([#2512](https://github.com/Signet-AI/signetai/issues/2512)). |
+| `empty` | Every evidence count was read and found nothing: no artifacts, no chunks, and for `import` sources no imported conversations. |
 | `healthy` | None of the above. |
-| `unknown` | Diagnostics failed; `error` explains why and the counts are placeholders. |
+| `unknown` | A count or diagnostic could not be read; `error` explains why and the counts are placeholders. `stats.error` is set when the artifact and chunk counts failed. |
 
 - `checkpoints` and `latestCheckpointAt` are populated only for Discord. A
   checkpoint is stale when it is more than 60 seconds older than the source's
   `lastIndexedAt`.
-- Discord failure artifacts are counted in `failures` but do not make a
-  Discord source `degraded`
-  ([#2331](https://github.com/Signet-AI/signetai/issues/2331)).
+- `failures` counts recorded fetch failures for every kind, including Discord.
+- `importedConversations` is present for `import` sources and counts the
+  live conversations the source owns, up to 10,000.
 - `permission` applies to Obsidian and Discord sources. On macOS, a path
   blocked by privacy protection gives `{ "status": "denied", "issues": [{
   "path": "...", "guidance": "..." }] }`; the guidance names Full Disk Access
@@ -450,7 +453,7 @@ reference.
 | `docPaths` | string[] | `README.md`, `CHANGELOG.md` | Relative Markdown file paths or Markdown globs only. |
 | `maxItemsPerRepo` | integer | `500` | 1 to 10000. |
 
-When updating an existing source, omitted fields keep their stored values. Enabling `discussions` still needs `tokenRef` in the request, even when one is stored ([#2521](https://github.com/Signet-AI/signetai/issues/2521)).
+When updating an existing source, omitted fields keep their stored values, including a stored `tokenRef` used for `discussions`.
 
 **Response**: `202`, see [Add-source response](#add-source-response).
 
@@ -516,27 +519,28 @@ embeddings for it. Source files are not modified.
 
 **Response**
 
+Every success response carries `removal`: `removed`, `pending`, or
+`cleanup_pending`.
+
 `200` when the config and source-owned data are removed:
 
 ```json
-{ "source": { "id": "obsidian:abc123", "kind": "obsidian" }, "purged": 150 }
+{ "source": { "id": "obsidian:abc123", "kind": "obsidian" }, "purged": 150, "removal": "removed" }
 ```
 
-`purged` is the number of rows removed.
+`purged` is the number of rows removed. For an `import` source this includes
+the retained original in managed import storage and its admission record.
 
-`202` with `pending: true` when a cleanup step failed after the deletion was
-recorded. The source stays configured but is hidden from `GET /api/sources`.
-Retry the same `DELETE`, or restart the daemon, which retries recorded
-deletions:
+`202` with `pending: true` and `removal: "pending"` when a cleanup step failed
+after the deletion was recorded. The source stays configured but is hidden from
+`GET /api/sources`. Retry the same `DELETE`, or restart the daemon, which
+retries recorded deletions.
 
-```json
-{ "source": { "id": "obsidian:abc123" }, "purged": 0, "pending": true }
-```
-
-`200` with `cleanupPending: true` when the deletion completed but a cancelled
-index run for the source is still finishing, or the deletion record could not
-be cleared. The daemon finishes cleanup in the background or after restart.
-Until the index run finishes, other changes to the same source return `409`.
+`200` with `cleanupPending: true` and `removal: "cleanup_pending"` when the
+deletion completed but a cancelled index run for the source is still finishing,
+or the deletion record could not be cleared. The daemon finishes cleanup in the
+background or after restart. Until the index run finishes, other changes to the
+same source return `409`.
 
 **Errors**
 
@@ -546,6 +550,31 @@ Until the index run finishes, other changes to the same source return `409`.
 | `404` | Source not found for the caller's agent. |
 | `409` | A deletion or another operation is in progress for the source. |
 | `500` | The deletion could not be recorded. |
+
+### PATCH /api/sources/:sourceId
+
+Change a source's settings. The body takes the same fields as the kind's add
+route (for example `name`, `channelFilter`, `resourceTypes`, `maxPages`).
+Omitted fields keep their stored values; the merged settings are validated
+before anything is saved. Unknown fields and wrong types return `400`.
+
+Changing a field the source ID is derived from (guild IDs, sync mode, repos,
+`tokenRef` for Notion, or the URL) returns `409`; add a new source instead.
+For an Obsidian source, a new `root` moves the source: the old source is
+removed through `DELETE /api/sources/:sourceId` and the new folder is added
+with the old name and excludes. The response then includes `previous`, the
+removal response for the old source.
+
+**Response**: `202`, see [Add-source response](#add-source-response).
+`import` sources cannot be changed (`400`).
+
+### POST /api/sources/:sourceId/reindex
+
+Queue indexing with the source's stored settings. Takes no body.
+
+**Response**: `202`, see [Add-source response](#add-source-response).
+Returns `409` for kinds that cannot be re-indexed (`capabilities.reindex` is
+`false`, which today means `import`).
 
 ### GET /api/sources/:sourceId/snapshot
 
