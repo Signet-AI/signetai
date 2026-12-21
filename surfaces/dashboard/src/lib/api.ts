@@ -632,6 +632,7 @@ export interface SourceHealth {
 	importExtraction?: {
 		documentEntityId: string | null;
 	};
+	importedConversations?: number;
 	permission?: {
 		status: "clear" | "denied";
 		issues: Array<{ path: string; guidance: string }>;

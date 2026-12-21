@@ -317,7 +317,14 @@ export function HomeSourceRow({ source, onMutate }: { source: SignetSource; onMu
 						))}
 					</div>
 				)}
-				{source.kind === "import" && <ImportExtractionSummary extraction={source.health?.importExtraction} />}
+				{source.kind === "import" &&
+					(source.health?.importedConversations ? (
+						<span className="text-meta tabular-nums text-muted-foreground">
+							{source.health.importedConversations} imported conversations
+						</span>
+					) : (
+						<ImportExtractionSummary extraction={source.health?.importExtraction} />
+					))}
 
 				<div className="mt-2 flex items-center justify-between gap-2">
 					{error ? (
