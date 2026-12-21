@@ -18,6 +18,6 @@ const daemonTypecheckWorkflow = readFileSync(
 test("keeps daemon production typecheck scoped without weakening the shared strictness", () => {
 	expect(rootConfig.compilerOptions?.noUncheckedIndexedAccess).toBe(true);
 	expect(daemonConfig.compilerOptions?.noUncheckedIndexedAccess).toBe(false);
-	expect(daemonTypecheckWorkflow).toContain("npx tsc --noEmit");
+	expect(daemonTypecheckWorkflow).toContain("bun check --no-pretty");
 	expect(daemonTypecheckWorkflow).not.toContain("continue-on-error");
 });
