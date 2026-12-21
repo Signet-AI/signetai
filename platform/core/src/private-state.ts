@@ -15,7 +15,13 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { UnsafeAclError, windowsAcl, invalidatePrivate, rememberDirectoryMutation } from "./private-state/windows-acl";
+import {
+	AclChangedError,
+	UnsafeAclError,
+	windowsAcl,
+	invalidatePrivate,
+	rememberDirectoryMutation,
+} from "./private-state/windows-acl";
 import { parseOwner, ownerAlive, processOwner, processStart, type ProcessOwner } from "./private-state/process-owner";
 
 export { parseOwner, ownerAlive, processOwner, type ProcessOwner };
@@ -201,6 +207,8 @@ async function readPrivateOnce(path: string, maxBytes: number, allowSymlink: boo
 			} catch (error) {
 				if (error instanceof UnsafeAclError)
 					throw new PrivateFileError("Unsafe permissions on credential file", { cause: error });
+				if (error instanceof AclChangedError)
+					throw new PrivateFileChangedError("Credential changed while verifying permissions", { cause: error });
 				throw error;
 			}
 			if (!allowSymlink && (await lstat(path)).isSymbolicLink())

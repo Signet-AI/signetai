@@ -53,9 +53,12 @@ test("a reader racing an atomic replacement returns a complete value", async () 
 	await atomicPrivateWrite(path, "generation-0", false);
 	let writing = true;
 	const writer = (async () => {
-		for (let generation = 1; generation <= 400; generation++)
-			await atomicPrivateWrite(path, `generation-${generation}`, false);
-		writing = false;
+		try {
+			for (let generation = 1; generation <= 400; generation++)
+				await atomicPrivateWrite(path, `generation-${generation}`, false);
+		} finally {
+			writing = false;
+		}
 	})();
 	const failures: unknown[] = [];
 	const reads: Array<string | null> = [];
@@ -68,7 +71,8 @@ test("a reader racing an atomic replacement returns a complete value", async () 
 			}
 		}
 	};
-	await Promise.all([writer, reader(), reader(), reader()]);
+	await Promise.allSettled([writer, reader(), reader(), reader()]);
+	await writer;
 	expect(failures).toEqual([]);
 	expect(reads.length).toBeGreaterThan(0);
 	for (const value of reads) expect(value).toMatch(/^generation-\d+$/);

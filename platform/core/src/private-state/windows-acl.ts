@@ -3,6 +3,7 @@ import { attempt } from "../attempt";
 import { type ChildProcessWithoutNullStreams, spawnHidden } from "../child-process";
 
 export class UnsafeAclError extends Error {}
+export class AclChangedError extends Error {}
 const cache = new Map<string, string>();
 async function fingerprint(path: string): Promise<string> {
 	const info = await stat(path);
@@ -141,7 +142,7 @@ export async function windowsAcl(
 		before = await fingerprint(path);
 	}
 	await verify(path, directory, false, allowSymlink);
-	if (before !== (await fingerprint(path))) throw new Error("Private state changed during ACL verification");
+	if (before !== (await fingerprint(path))) throw new AclChangedError("Private state changed during ACL verification");
 	cache.set(key, before);
 	if (cache.size > 512) {
 		const first = cache.keys().next().value;
