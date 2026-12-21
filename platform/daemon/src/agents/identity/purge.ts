@@ -4,6 +4,7 @@ import { invalidateAgentScopeCache } from "./agent-id";
 import { IdentityError } from "../../auth/organization-store";
 import type { Principal } from "../../auth/principal";
 import type { OperatorActor } from "../../runtime/operator/job-contract";
+import { RetainedUnattributedTally } from "../../transcripts/store/lifecycle";
 import { purgeSessionTranscript } from "../../transcripts/store/purge";
 import { logger } from "../../runtime/logging/logger";
 import { reconcileAgentSources } from "../../auth/agent-access";
@@ -26,7 +27,7 @@ export async function startAgentPurge(p: Principal, agentId: string, headerAgent
 }
 async function run(actor: OperatorActor, jobId: string, agentId: string) {
 	const deadline = Date.now() + 60_000;
-	const retainedUnattributed = { units: 0, bytes: 0 };
+	const retained = new RetainedUnattributedTally();
 	const completed = await attemptAsync(async () => {
 		for (;;) {
 			if (Date.now() >= deadline) throw new Error("deadline_exceeded");
@@ -44,10 +45,16 @@ async function run(actor: OperatorActor, jobId: string, agentId: string) {
 				deadline,
 			);
 			if (!removed) throw new Error("transcript_purge_incomplete");
-			retainedUnattributed.units += removed.retainedUnattributed;
-			retainedUnattributed.bytes += removed.retainedUnattributedBytes;
+			retained.record(agentId, removed.retainedUnattributedFiles);
 		}
-		await operatorRequest({ op: "agent-purge", stage: "finish", actor, jobId, runtimeId: "", retainedUnattributed });
+		await operatorRequest({
+			op: "agent-purge",
+			stage: "finish",
+			actor,
+			jobId,
+			runtimeId: "",
+			retainedUnattributed: retained.report(),
+		});
 		invalidateAgentScopeCache(agentId);
 		return true;
 	});
