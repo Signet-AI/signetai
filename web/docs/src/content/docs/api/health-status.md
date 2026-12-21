@@ -403,10 +403,10 @@ In organization mode returns `403` with `reason: "org_policy"`.
 
 | Field | Type | Description |
 |---|---|---|
-| `action` | string, required | `requeue`, `cancel`, or `prune` (case-insensitive). |
+| `action` | string, required | `requeue`, `cancel`, or `prune`. |
 | `dryRun` | boolean | Default `true`. Only `false` applies changes. |
-| `ids` | string[] | Limit to these job IDs. To target specific jobs, send a nonempty array of valid IDs ([#2513](https://github.com/Signet-AI/signetai/issues/2513)). |
-| `tables` | string[] | `memory` and/or `capture`; default `memory`, also used when the array has no recognized value. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
+| `ids` | string[] | Limit to these job IDs: 1–500 non-empty strings. An empty array returns `400`; omit the field to select every matching job. |
+| `tables` | string[] | `memory` and/or `capture`; default `memory`. An empty array or unknown value returns `400`. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
 | `olderThanMs` | number > 0 | Only rows created more than this long ago. Default 30 days for `cancel`. `prune` ignores it and uses `retentionMs`. For captures, compared with the capture's last update time. |
 | `errorPattern` | string | SQL `LIKE` pattern matched anywhere in the job error; `%` and `_` are wildcards. |
 | `retentionMs` | number > 0 | `prune` age window; default 90 days. |
