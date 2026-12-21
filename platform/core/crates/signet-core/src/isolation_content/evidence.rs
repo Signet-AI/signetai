@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use super::credentials::redact_credentials;
 use super::named::scoped;
 use super::{Reader, count, decode, decode_one, limited, object, predicate, query};
@@ -1398,20 +1396,19 @@ fn changed() -> Error {
     Error::AuthorityChanged
 }
 
-fn row_index(found: &Rows) -> HashMap<&str, usize> {
-    let mut rows = HashMap::with_capacity(found.len());
-    for index in 0..found.len() {
-        if let Some(id) = found.value(index, "id").and_then(Value::as_str) {
-            rows.entry(id).or_insert(index);
-        }
+fn recheck_batch(
+    tx: &mut Tx<'_>,
+    sql: &str,
+    expected: &impl serde::Serialize,
+    params: &[Value],
+) -> Result<()> {
+    let mut args = vec![super::json_text(expected)?];
+    args.extend_from_slice(params);
+    let result = query(tx, sql, &args)?;
+    if result.first("changed").and_then(Value::as_i64) != Some(0) {
+        return Err(changed());
     }
-    rows
-}
-
-fn live_rows(tx: &mut Tx<'_>, sql: &str, ids: &[String], live: &Live) -> Result<Rows> {
-    let mut args: Vec<Value> = vec![super::json_text(&ids)?];
-    args.extend(live.params.iter().cloned());
-    query(tx, sql, &args)
+    Ok(())
 }
 
 pub fn recheck_export_rows_in_tx(
@@ -1447,86 +1444,71 @@ pub fn recheck_export_rows_in_tx(
         return Err(changed());
     }
     let memory_filter = live_filter(scope, "m")?;
+    let memory_sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM jsonb_each(?) expected WHERE NOT EXISTS(
+            SELECT 1 FROM memories m WHERE m.id=json_extract(expected.value,'$[0]') AND m.is_deleted=0{}
+            AND (CASE WHEN typeof(m.agent_id)='text' THEN m.agent_id END) IS json_extract(expected.value,'$[1]')
+            AND (CASE WHEN typeof(m.compartment_id)='integer' THEN m.compartment_id END) IS json_extract(expected.value,'$[2]')
+            AND (CASE WHEN typeof(m.visibility)='text' THEN m.visibility END) IS json_extract(expected.value,'$[3]')
+            AND (CASE WHEN typeof(m.project)='text' THEN m.project END) IS json_extract(expected.value,'$[4]')
+        )) AS changed",
+        memory_filter.sql
+    );
     for batch in memories.chunks(MAX_EXPORT_RECHECK_BATCH) {
-        let ids: Vec<String> = batch.iter().map(|m| m.id.clone()).collect();
-        let found = live_rows(
-            tx,
-            &format!(
-                "SELECT m.id,m.agent_id,m.compartment_id,m.visibility,m.project FROM json_each(?) ids JOIN memories m ON m.id=ids.value WHERE m.is_deleted=0{}",
-                memory_filter.sql
-            ),
-            &ids,
-            &memory_filter,
-        )?;
-        let rows = row_index(&found);
-        for memory in batch {
-            let index = *rows.get(memory.id.as_str()).ok_or_else(changed)?;
-            let text = |column: &str| found.value(index, column).and_then(Value::as_str);
-            let same = text("agent_id") == memory.agent_id.as_deref()
-                && found.value(index, "compartment_id").and_then(Value::as_i64)
-                    == memory.compartment_id
-                && text("visibility") == memory.visibility.as_ref().map(visibility_name)
-                && text("project") == memory.project.as_deref();
-            if !same {
-                return Err(changed());
-            }
-        }
+        let expected: Vec<_> = batch
+            .iter()
+            .map(|m| {
+                (
+                    m.id.as_str(),
+                    m.agent_id.as_deref(),
+                    m.compartment_id,
+                    m.visibility.as_ref().map(visibility_name),
+                    m.project.as_deref(),
+                )
+            })
+            .collect();
+        recheck_batch(tx, &memory_sql, &expected, &memory_filter.params)?;
     }
     let entity_filter = live_filter(scope, "e")?;
+    let entity_sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM jsonb_each(?) expected WHERE NOT EXISTS(
+            SELECT 1 FROM entities e WHERE e.id=json_extract(expected.value,'$[0]'){}
+            AND (CASE WHEN typeof(e.agent_id)='text' THEN e.agent_id END) IS json_extract(expected.value,'$[1]')
+            AND (CASE WHEN typeof(e.compartment_id)='integer' THEN e.compartment_id END) IS json_extract(expected.value,'$[2]')
+        )) AS changed",
+        entity_filter.sql
+    );
     for batch in entities.chunks(MAX_EXPORT_RECHECK_BATCH) {
-        let ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
-        let found = live_rows(
-            tx,
-            &format!(
-                "SELECT e.id,e.agent_id,e.compartment_id FROM json_each(?) ids JOIN entities e ON e.id=ids.value{}",
-                entity_filter.sql
-            ),
-            &ids,
-            &entity_filter,
-        )?;
-        let rows = row_index(&found);
-        for entity in batch {
-            let index = *rows.get(entity.id.as_str()).ok_or_else(changed)?;
-            if found.value(index, "agent_id").and_then(Value::as_str) != entity.agent_id.as_deref()
-                || found.value(index, "compartment_id").and_then(Value::as_i64)
-                    != entity.compartment_id
-            {
-                return Err(changed());
-            }
-        }
+        let expected: Vec<_> = batch
+            .iter()
+            .map(|e| (e.id.as_str(), e.agent_id.as_deref(), e.compartment_id))
+            .collect();
+        recheck_batch(tx, &entity_sql, &expected, &entity_filter.params)?;
     }
     let target_filter = live_filter(scope, "t")?;
+    let relation_sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM jsonb_each(?) expected WHERE NOT EXISTS(
+            SELECT 1 FROM relations r JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id
+            WHERE r.id=json_extract(expected.value,'$[0]'){}{}
+            AND +r.source_entity_id IS json_extract(expected.value,'$[1]')
+            AND +r.target_entity_id IS json_extract(expected.value,'$[2]')
+        )) AS changed",
+        entity_filter.sql, target_filter.sql
+    );
+    let mut params = entity_filter.params;
+    params.extend(target_filter.params);
     for batch in relations.chunks(MAX_EXPORT_RECHECK_BATCH) {
-        let ids: Vec<String> = batch.iter().map(|r| r.id.clone()).collect();
-        let mut params = entity_filter.params.clone();
-        params.extend(target_filter.params.iter().cloned());
-        let found = live_rows(
-            tx,
-            &format!(
-                "SELECT r.id,r.source_entity_id,r.target_entity_id FROM json_each(?) ids JOIN relations r ON r.id=ids.value JOIN entities e ON e.id=r.source_entity_id JOIN entities t ON t.id=r.target_entity_id{}{}",
-                entity_filter.sql, target_filter.sql
-            ),
-            &ids,
-            &Live {
-                sql: String::new(),
-                params,
-            },
-        )?;
-        let rows = row_index(&found);
-        for relation in batch {
-            let index = *rows.get(relation.id.as_str()).ok_or_else(changed)?;
-            if found
-                .value(index, "source_entity_id")
-                .and_then(Value::as_str)
-                != Some(relation.source_entity_id.as_str())
-                || found
-                    .value(index, "target_entity_id")
-                    .and_then(Value::as_str)
-                    != Some(relation.target_entity_id.as_str())
-            {
-                return Err(changed());
-            }
-        }
+        let expected: Vec<_> = batch
+            .iter()
+            .map(|r| {
+                (
+                    r.id.as_str(),
+                    r.source_entity_id.as_str(),
+                    r.target_entity_id.as_str(),
+                )
+            })
+            .collect();
+        recheck_batch(tx, &relation_sql, &expected, &params)?;
     }
     Ok(())
 }

@@ -893,6 +893,15 @@ describe("pinned export pages recheck live authority (7.1 item 7)", () => {
 			expect(code(() => export_.next())).not.toBe("ok");
 		});
 
+	test("moving a pinned row out of the session filter ends the export", () => {
+		const { handle, db } = workspace({ claimed: true });
+		run(db, "UPDATE memories SET source_id='session:one' WHERE id IN ('m-a1','m-a3')");
+		const export_ = pages(handle, { ...agentScope, sessionKey: "one" });
+		expect(export_.next()).toEqual(["m-a1"]);
+		run(db, "UPDATE memories SET source_id='session:two' WHERE id='m-a3'");
+		expect(code(() => export_.next())).toBe("AUTHORITY_CHANGED");
+	});
+
 	test("an unrelated agent's change leaves the export running", () => {
 		const { handle, db } = workspace({ claimed: true });
 		for (const scope of [audience, agentScope]) {

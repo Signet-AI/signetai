@@ -508,6 +508,52 @@ test("export totals have no cap across memories, entities and relations", () => 
 	assert.equal(existsSync(scratch), false);
 });
 
+const liveRowChanges = [
+	["unchanged page", "", ""],
+	["deleted memory", "", "DELETE FROM memories WHERE id='m'"],
+	["memory agent", "", "UPDATE memories SET agent_id='other' WHERE id='m'"],
+	["memory compartment", "", "UPDATE memories SET compartment_id=901 WHERE id='m'"],
+	["memory visibility", "", "UPDATE memories SET visibility='private' WHERE id='m'"],
+	["memory project NULL to empty text", "", "UPDATE memories SET project='' WHERE id='m'"],
+	[
+		"memory project empty text to NULL",
+		"UPDATE memories SET project='' WHERE id='m'",
+		"UPDATE memories SET project=NULL WHERE id='m'",
+	],
+	["entity agent", "", "UPDATE entities SET agent_id='other' WHERE id='e1'"],
+	["entity compartment", "", "UPDATE entities SET compartment_id=901 WHERE id='e1'"],
+	["relation source", "", "UPDATE relations SET source_entity_id='e3' WHERE id='r'"],
+	["relation target", "", "UPDATE relations SET target_entity_id='e3' WHERE id='r'"],
+];
+for (const [name, setup, change] of liveRowChanges) {
+	test(`pinned export rechecks live rows: ${name}`, () => {
+		const { core } = fixture();
+		const db = core.connection();
+		db.exec(`INSERT INTO compartments(id,key) VALUES(901,'classified');
+			INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('m','evidence','default','now','now');
+			INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at) VALUES
+			('e1','E1','concept','default','now','now'),('e2','E2','concept','default','now','now'),('e3','E3','concept','default','now','now');
+			INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,created_at) VALUES('r','e1','e2','knows','now');`);
+		if (setup) db.exec(setup);
+		const { snapshotId } = begin(core);
+		if (change) db.exec(change);
+		const read = () =>
+			maintenanceCall(core, "offline.exportPage", {
+				scope,
+				snapshotId,
+				maxRows: 10,
+				maxBytes: 1048576,
+				includeEmbeddings: false,
+			});
+		if (change) assert.throws(read, { code: "AUTHORITY_CHANGED" });
+		else
+			assert.deepEqual(
+				read().rows.map(({ row }) => row.id),
+				["m", "e1", "e2", "e3", "r"],
+			);
+	});
+}
+
 test("an export page after an authority change fails and drops the resource", () => {
 	const { core } = fixture();
 	const db = core.connection();
