@@ -171,7 +171,7 @@ describe("Docker build pipeline regression guard", () => {
 		expect(desktopTypecheck).toBeDefined();
 		if (!desktopTypecheck) return;
 		expect(desktopTypecheck).toStartWith("bun run build:tray");
-		expect(desktopTypecheck).toContain("tsc -p tsconfig.json --noEmit");
+		expect(desktopTypecheck).toContain("bun check -p tsconfig.json");
 	});
 
 	it("keeps Electron Builder from auto-publishing during explicit release builds", () => {
@@ -189,13 +189,13 @@ describe("Docker build pipeline regression guard", () => {
 		expect(desktopHomepage).toBe("https://signetai.sh");
 	});
 
-	it("keeps the core optional native package available to the SDK bundle", () => {
+	it("materializes core platform packages before the SDK bundle", () => {
 		const install = "RUN bun install --frozen-lockfile --ignore-scripts --filter '@signet/core'";
 		const installIndex = dockerfile.indexOf(install);
 		const depsBuildIndex = dockerfile.indexOf("RUN bun run build:deps");
 
 		expect(installIndex).toBeGreaterThanOrEqual(0);
-		expect(dockerfile).toContain("RUN test -e platform/core/node_modules/better-sqlite3");
+		expect(dockerfile).not.toContain("better-sqlite3");
 		expect(installIndex).toBeLessThan(depsBuildIndex);
 	});
 
