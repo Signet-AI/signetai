@@ -1,5 +1,5 @@
 export { captureRemoteSessionEnd } from "./capture";
-import { removeSkillLinks, removeWorkspaceLinks } from "./workspace-links";
+import { linkSkills, removeSkillLinks, removeWorkspaceLinks } from "./workspace-links";
 import { cliFromMcp, resolveSignetCliCommand } from "./launcher";
 import type { ResolvedCommand } from "./config";
 import { randomBytes } from "node:crypto";
@@ -96,7 +96,7 @@ export abstract class BaseConnector {
 		return symlinkSkills(sourceDir, targetDir, options);
 	}
 	protected linkWorkspaceSkills(basePath: string, home: string): SymlinkResult {
-		return symlinkSkills(join(basePath, "skills"), join(home, "skills"));
+		return linkSkills(basePath, home);
 	}
 	protected pruneWorkspaceLinks(home: string): string[] {
 		return removeWorkspaceLinks(home);

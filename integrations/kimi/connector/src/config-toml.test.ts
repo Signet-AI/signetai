@@ -9,6 +9,7 @@ import {
 	readlinkSync,
 	rmSync,
 	symlinkSync,
+	chmodSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -422,40 +423,91 @@ describe("removeSignetKimiHookBlocks", () => {
 	});
 });
 
+function linkWorkspace(): string {
+	const path = join(tempHome, "workspace");
+	for (const dir of ["skills/alpha", "memory", ".secrets", ".git"]) mkdirSync(join(path, dir), { recursive: true });
+	writeFileSync(join(path, "agent.yaml"), "name: test\n");
+	writeFileSync(join(path, "AGENTS.md"), "# agents\n");
+	return path;
+}
+
+function gone(path: string): boolean {
+	return lstatSync(path, { throwIfNoEntry: false }) === undefined;
+}
+
 describe("KimiConnector workspace links", () => {
-	function workspace(): string {
-		const root = join(tempHome, "workspace");
-		for (const dir of ["skills/alpha", "memory", ".secrets", ".git"]) mkdirSync(join(root, dir), { recursive: true });
-		writeFileSync(join(root, "agent.yaml"), "name: test\n");
-		return root;
-	}
+	test("links the workspace skills directory and removes it on uninstall", async () => {
+		const ws = linkWorkspace();
+		await connector().install(ws);
 
-	test("links only skills into the Kimi home and removes them on uninstall", async () => {
-		const root = workspace();
-		const c = connector();
-		await c.install(root);
+		expect(readdirSync(kimiDir).filter((name) => lstatSync(join(kimiDir, name)).isSymbolicLink())).toEqual(["skills"]);
+		expect(readlinkSync(join(kimiDir, "skills"))).toBe(join(ws, "skills"));
 
-		expect(readdirSync(kimiDir).filter((name) => lstatSync(join(kimiDir, name)).isSymbolicLink())).toEqual([]);
-		expect(readlinkSync(join(kimiDir, "skills", "alpha"))).toBe(join(root, "skills", "alpha"));
+		await connector().uninstall();
 
-		await c.uninstall();
-
-		expect(existsSync(join(kimiDir, "skills", "alpha"))).toBe(false);
-		expect(lstatSync(join(kimiDir, "skills")).isDirectory()).toBe(true);
+		expect(gone(join(kimiDir, "skills"))).toBe(true);
 	});
 
-	test("removes workspace links left by earlier installs and keeps unrelated links", async () => {
-		const root = workspace();
+	test("links each skill, including linked skills, into an existing skills directory", async () => {
+		const ws = linkWorkspace();
+		const vendor = join(tempHome, "vendor", "beta");
+		mkdirSync(vendor, { recursive: true });
+		writeFileSync(join(vendor, "SKILL.md"), "# beta\n");
+		symlinkSync(vendor, join(ws, "skills", "beta"));
+		mkdirSync(join(kimiDir, "skills", "mine"), { recursive: true });
+
+		await connector().install(ws);
+
+		expect(readlinkSync(join(kimiDir, "skills", "alpha"))).toBe(join(ws, "skills", "alpha"));
+		expect(readlinkSync(join(kimiDir, "skills", "beta"))).toBe(join(ws, "skills", "beta"));
+		expect(existsSync(join(kimiDir, "skills", "beta", "SKILL.md"))).toBe(true);
+
+		await connector().uninstall();
+
+		expect(gone(join(kimiDir, "skills", "alpha"))).toBe(true);
+		expect(gone(join(kimiDir, "skills", "beta"))).toBe(true);
+		expect(lstatSync(join(kimiDir, "skills", "mine")).isDirectory()).toBe(true);
+	});
+
+	test("removes workspace directory links from earlier installs and keeps everything else", async () => {
+		const ws = linkWorkspace();
 		const other = join(tempHome, "other");
 		mkdirSync(other);
-		for (const name of ["memory", ".secrets", ".git", "skills"]) symlinkSync(join(root, name), join(kimiDir, name));
+		for (const name of ["memory", ".secrets", ".git", "skills", "AGENTS.md"])
+			symlinkSync(join(ws, name), join(kimiDir, name));
 		symlinkSync(other, join(kimiDir, "notes"));
 
-		await connector().install(root);
+		await connector().install(ws);
 
-		for (const name of ["memory", ".secrets", ".git"])
-			expect(lstatSync(join(kimiDir, name), { throwIfNoEntry: false })).toBeUndefined();
-		expect(lstatSync(join(kimiDir, "skills")).isDirectory()).toBe(true);
+		for (const name of ["memory", ".secrets", ".git"]) expect(gone(join(kimiDir, name))).toBe(true);
+		expect(readlinkSync(join(kimiDir, "skills"))).toBe(join(ws, "skills"));
+		expect(readlinkSync(join(kimiDir, "AGENTS.md"))).toBe(join(ws, "AGENTS.md"));
 		expect(readlinkSync(join(kimiDir, "notes"))).toBe(other);
+	});
+
+	test("cleans a Kimi home that is itself a symlink", async () => {
+		const ws = linkWorkspace();
+		const real = join(tempHome, "real-home");
+		rmSync(kimiDir, { recursive: true, force: true });
+		mkdirSync(real);
+		symlinkSync(real, kimiDir);
+		symlinkSync(join(ws, "memory"), join(real, "memory"));
+
+		await connector().install(ws);
+
+		expect(gone(join(real, "memory"))).toBe(true);
+	});
+
+	test.skipIf(process.getuid?.() === 0)("uninstall succeeds when the skills directory is unreadable", async () => {
+		const ws = linkWorkspace();
+		mkdirSync(join(kimiDir, "skills"));
+		await connector().install(ws);
+		chmodSync(join(kimiDir, "skills"), 0o000);
+		try {
+			await connector().uninstall();
+		} finally {
+			chmodSync(join(kimiDir, "skills"), 0o755);
+		}
+		expect(lstatSync(join(kimiDir, "skills")).isDirectory()).toBe(true);
 	});
 });

@@ -51,7 +51,7 @@ command = 'signet'
 args = ['connector', 'mcp', 'codex']
 ```
 
-4. Links each workspace skill into `$CODEX_HOME/skills/<name>`. An existing `skills` directory is kept.
+4. Links `$CODEX_HOME/skills` to `<workspace>/skills`. If `$CODEX_HOME/skills` is already a directory, Signet links each workspace skill into it instead and keeps your own entries.
 
 In both modes, install removes links an earlier version created in `$CODEX_HOME` for other workspace directories. The MCP server is `signet connector mcp codex`, which proxies to the daemon's `/mcp` endpoint with the credential stored for Codex. The launcher may be an absolute path or a Node or Bun invocation instead of `signet`; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers). On Windows, Signet also writes a `signet-codex-hook-<hash>.cmd` wrapper under `.tmp/signet-plugin-marketplace/runtime/` and points `commandWindows` at it.
 
@@ -118,7 +118,7 @@ Disconnect:
 - removes `[marketplaces.signet-local]`, `[plugins."signet@signet-local"]`, `[mcp_servers.signet]`, and Signet's hook trust entries from `config.toml`;
 - removes Signet's entries from `hooks.json`, and deletes the file if nothing else remains;
 - deletes `.tmp/signet-plugin-marketplace/`;
-- removes the skill links in `$CODEX_HOME/skills` that point into the workspace, and any links an earlier version created in `$CODEX_HOME` for other workspace directories;
+- removes the `skills` link, or the skill links inside `$CODEX_HOME/skills`, that point into the workspace, and any links an earlier version created in `$CODEX_HOME` for other workspace directories;
 - deletes the stored Codex connector key, if there is one, and requests its revocation.
 
 It keeps Codex's own memory files, any session evidence still waiting to upload (pass `--purge-outbox` to delete it), and everything already in Signet.

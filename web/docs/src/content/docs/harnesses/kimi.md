@@ -41,7 +41,7 @@ Set the same variable for `signet connect` that Kimi uses, or the connector writ
 |---|---|
 | `config.toml` | Adds three `[[hooks]]` entries, each after a `# Signet lifecycle hook (managed by signet)` comment. |
 | `mcp.json` | Sets `mcpServers.signet`. |
-| `skills/<name>` | One symlink per workspace skill, pointing at `<workspace>/skills/<name>`. An existing `skills` directory is kept. Install also removes links an earlier version created for other workspace directories. |
+| `skills` | A symlink to `<workspace>/skills`. If `skills` is already a directory, Signet links each workspace skill into it instead and keeps your own entries. Install also removes links an earlier version created for other workspace directories. |
 
 The connector also removes a legacy `<!-- SIGNET:START -->` … `<!-- SIGNET:END -->` block from `<workspace>/AGENTS.md`, if present.
 
