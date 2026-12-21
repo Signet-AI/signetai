@@ -21,6 +21,7 @@ import {
 	configureLlmConcurrency,
 	createAcpxProvider,
 	getLlmConcurrencyStatus,
+	InferenceRunError,
 	waitForAcpxCleanup,
 	withLlmConcurrency,
 } from "./provider";
@@ -692,6 +693,79 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'
 		totalDurationMs: null,
 		accountingProvenance: "provider_reported",
 	};
+
+	it("keeps the token usage a failed ACPX run reported", async () => {
+		const result =
+			'{"jsonrpc":"2.0","id":1,"result":{"stopReason":"refusal","usage":{"inputTokens":1200,"outputTokens":340,"cachedReadTokens":5000,"cachedWriteTokens":60,"totalTokens":6600}}}';
+		const failure = async (format: "json" | "quiet", script: string): Promise<unknown> => {
+			const root = join(tmpdir(), `signet-acpx-failed-usage-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+			mkdirSync(root, { recursive: true });
+			const bin = join(root, "fake-acpx-failed-usage.sh");
+			writeFileSync(bin, `#!/usr/bin/env bash\ncat >/dev/null\n${script}\n`);
+			chmodSync(bin, 0o755);
+			try {
+				return await createAcpxProvider({ agent: "codex", bin, format, hooks: "disabled" })
+					.generate("hello", { timeoutMs: 2000 })
+					.then(
+						() => new Error("ACPX fixture did not fail"),
+						(error: unknown) => error,
+					);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		};
+		const json = await failure("json", `printf '%s\\n' '${result}'\nexit 1`);
+		expect(json).toBeInstanceOf(InferenceRunError);
+		expect(json instanceof InferenceRunError ? json.usage : null).toEqual(reported);
+		const quiet = await failure(
+			"quiet",
+			"printf '[acpx] tokens: input=1200 output=340 cache_read=5000 cache_write=60 total=6600\\n' >&2\nexit 1",
+		);
+		expect(quiet instanceof InferenceRunError ? quiet.usage : null).toEqual(reported);
+	});
+
+	it("adds the usage of empty ACPX attempts to the attempt that answers", async () => {
+		const root = join(tmpdir(), `signet-acpx-empty-usage-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(root, { recursive: true });
+		const bin = join(root, "fake-acpx-empty-then-answer.sh");
+		const countPath = join(root, "count.txt");
+		writeFileSync(
+			bin,
+			`#!/usr/bin/env bash
+count=0
+[[ -f ${JSON.stringify(countPath)} ]] && count=$(cat ${JSON.stringify(countPath)})
+count=$((count + 1))
+printf '%s' "$count" > ${JSON.stringify(countPath)}
+cat >/dev/null
+if [[ "$count" -eq 1 ]]; then
+  printf '  \\n'
+  printf '[acpx] tokens: input=1000 output=0 total=1000\\n' >&2
+else
+  printf 'recovered answer\\n'
+  printf '[acpx] tokens: input=200 output=340 total=540\\n' >&2
+fi
+`,
+		);
+		chmodSync(bin, 0o755);
+		try {
+			const provider = createAcpxProvider({
+				agent: "codex",
+				bin,
+				mode: "session",
+				session: "persistent-background",
+				permissions: "deny-all",
+				hooks: "disabled",
+				allowedTools: [],
+				emptyResponseRetries: 1,
+			});
+			if (!provider.generateWithUsage) throw new Error("ACPX provider does not report usage");
+			const result = await provider.generateWithUsage("retry me", { timeoutMs: 5000 });
+			expect(result.text).toBe("recovered answer");
+			expect(result.usage).toMatchObject({ inputTokens: 1200, outputTokens: 340, totalTokens: 1540 });
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 
 	it("returns the token usage a quiet ACPX run reports on stderr", async () => {
 		expect(
