@@ -1219,6 +1219,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "maxFullCheckWorkUnits": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "maxImportChunkRows": {
           "format": "uint",
           "minimum": 0,
@@ -1270,6 +1275,7 @@
         "maxBudgetBytes",
         "maxPageBytes",
         "maxWorkUnits",
+        "maxFullCheckWorkUnits",
         "maxDeadlineMs",
         "maxLogChunkBytes",
         "maxTelemetryPending",

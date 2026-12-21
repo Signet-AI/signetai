@@ -9,6 +9,7 @@ pub const MAX_PAGE_BYTES: u64 = 1024 * 1024;
 pub const MAX_WORK_UNITS: u64 = 100_000;
 pub const MAX_DEADLINE_MS: u64 = 30_000;
 pub const MAX_FULL_CHECK_DEADLINE_MS: u64 = 900_000;
+pub const MAX_FULL_CHECK_WORK_UNITS: u64 = MAX_FULL_CHECK_DEADLINE_MS * 10_000;
 pub const MAX_LOG_CHUNK_BYTES: usize = 64 * 1024;
 pub const MAX_TELEMETRY_PENDING: u32 = 5_000;
 pub const MAX_TELEMETRY_CLAIM: u32 = 500;
@@ -923,6 +924,7 @@ pub struct MaintenanceCaps {
     pub max_budget_bytes: u64,
     pub max_page_bytes: u64,
     pub max_work_units: u64,
+    pub max_full_check_work_units: u64,
     pub max_deadline_ms: u64,
     pub max_log_chunk_bytes: usize,
     pub max_telemetry_pending: u32,
@@ -942,6 +944,7 @@ pub fn caps() -> MaintenanceCaps {
         max_budget_bytes: MAX_BUDGET_BYTES,
         max_page_bytes: MAX_PAGE_BYTES,
         max_work_units: MAX_WORK_UNITS,
+        max_full_check_work_units: MAX_FULL_CHECK_WORK_UNITS,
         max_deadline_ms: MAX_DEADLINE_MS,
         max_log_chunk_bytes: MAX_LOG_CHUNK_BYTES,
         max_telemetry_pending: MAX_TELEMETRY_PENDING,
@@ -964,24 +967,24 @@ impl Default for MaintenanceBudget {
 
 impl MaintenanceBudget {
     pub fn validate(&self) -> crate::Result<()> {
-        self.validate_deadline(MAX_DEADLINE_MS)
+        self.validate_caps(MAX_DEADLINE_MS, MAX_WORK_UNITS)
     }
 
     pub fn validate_check(&self, mode: &IntegrityCheckMode) -> crate::Result<()> {
-        self.validate_deadline(if matches!(mode, IntegrityCheckMode::Full) {
-            MAX_FULL_CHECK_DEADLINE_MS
+        if matches!(mode, IntegrityCheckMode::Full) {
+            self.validate_caps(MAX_FULL_CHECK_DEADLINE_MS, MAX_FULL_CHECK_WORK_UNITS)
         } else {
-            MAX_DEADLINE_MS
-        })
+            self.validate_caps(MAX_DEADLINE_MS, MAX_WORK_UNITS)
+        }
     }
 
-    fn validate_deadline(&self, deadline: u64) -> crate::Result<()> {
+    fn validate_caps(&self, deadline: u64, work_units: u64) -> crate::Result<()> {
         if self.max_rows == 0
             || self.max_rows > MAX_BUDGET_ROWS
             || self.max_bytes == 0
             || self.max_bytes > MAX_BUDGET_BYTES
             || self.max_work_units == 0
-            || self.max_work_units > MAX_WORK_UNITS
+            || self.max_work_units > work_units
             || self.deadline_ms == 0
             || self.deadline_ms > deadline
         {
