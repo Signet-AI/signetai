@@ -1,6 +1,16 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KimiConnector, buildKimiHookEntries, removeSignetKimiHookBlocks } from "./index.js";
@@ -409,5 +419,43 @@ describe("removeSignetKimiHookBlocks", () => {
 		expect(cleaned).not.toContain("Signet lifecycle hook");
 		expect(cleaned).toContain("model = 'kimi-k2.7'");
 		expect(cleaned).toContain("echo keep-me");
+	});
+});
+
+describe("KimiConnector workspace links", () => {
+	function workspace(): string {
+		const root = join(tempHome, "workspace");
+		for (const dir of ["skills/alpha", "memory", ".secrets", ".git"]) mkdirSync(join(root, dir), { recursive: true });
+		writeFileSync(join(root, "agent.yaml"), "name: test\n");
+		return root;
+	}
+
+	test("links only skills into the Kimi home and removes them on uninstall", async () => {
+		const root = workspace();
+		const c = connector();
+		await c.install(root);
+
+		expect(readdirSync(kimiDir).filter((name) => lstatSync(join(kimiDir, name)).isSymbolicLink())).toEqual([]);
+		expect(readlinkSync(join(kimiDir, "skills", "alpha"))).toBe(join(root, "skills", "alpha"));
+
+		await c.uninstall();
+
+		expect(existsSync(join(kimiDir, "skills", "alpha"))).toBe(false);
+		expect(lstatSync(join(kimiDir, "skills")).isDirectory()).toBe(true);
+	});
+
+	test("removes workspace links left by earlier installs and keeps unrelated links", async () => {
+		const root = workspace();
+		const other = join(tempHome, "other");
+		mkdirSync(other);
+		for (const name of ["memory", ".secrets", ".git", "skills"]) symlinkSync(join(root, name), join(kimiDir, name));
+		symlinkSync(other, join(kimiDir, "notes"));
+
+		await connector().install(root);
+
+		for (const name of ["memory", ".secrets", ".git"])
+			expect(lstatSync(join(kimiDir, name), { throwIfNoEntry: false })).toBeUndefined();
+		expect(lstatSync(join(kimiDir, "skills")).isDirectory()).toBe(true);
+		expect(readlinkSync(join(kimiDir, "notes"))).toBe(other);
 	});
 });

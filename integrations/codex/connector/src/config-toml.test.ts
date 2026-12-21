@@ -2,7 +2,19 @@ import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { isJsonObject } from "@signet/connector-base";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1793,5 +1805,53 @@ describe("CodexConnector.isInstalled", () => {
 			}),
 		);
 		expect(connector().isInstalled()).toBe(false);
+	});
+});
+
+describe("CodexConnector workspace links", () => {
+	function workspace(): string {
+		const root = join(tempHome, "workspace");
+		for (const dir of ["skills/alpha", "memory", ".secrets", ".git"]) mkdirSync(join(root, dir), { recursive: true });
+		writeFileSync(join(root, "agent.yaml"), "name: test\n");
+		return root;
+	}
+
+	test("links only skills into the Codex home and removes them on uninstall", async () => {
+		const root = workspace();
+		const c = connector();
+		await c.install(root);
+
+		expect(readdirSync(codexDir).filter((name) => lstatSync(join(codexDir, name)).isSymbolicLink())).toEqual([]);
+		expect(readlinkSync(join(codexDir, "skills", "alpha"))).toBe(join(root, "skills", "alpha"));
+
+		await c.uninstall();
+
+		expect(existsSync(join(codexDir, "skills", "alpha"))).toBe(false);
+		expect(lstatSync(join(codexDir, "skills")).isDirectory()).toBe(true);
+	});
+
+	test("removes workspace links left by earlier installs and keeps unrelated links", async () => {
+		const root = workspace();
+		const other = join(tempHome, "other");
+		mkdirSync(other);
+		for (const name of ["memory", ".secrets", ".git", "skills"]) symlinkSync(join(root, name), join(codexDir, name));
+		symlinkSync(other, join(codexDir, "notes"));
+
+		await connector().install(root);
+
+		for (const name of ["memory", ".secrets", ".git"])
+			expect(lstatSync(join(codexDir, name), { throwIfNoEntry: false })).toBeUndefined();
+		expect(lstatSync(join(codexDir, "skills")).isDirectory()).toBe(true);
+		expect(readlinkSync(join(codexDir, "notes"))).toBe(other);
+	});
+
+	test("native plugin install also removes workspace links left by earlier installs", async () => {
+		const root = workspace();
+		for (const name of ["memory", ".secrets"]) symlinkSync(join(root, name), join(codexDir, name));
+
+		await nativePluginConnector().install(root);
+
+		for (const name of ["memory", ".secrets"])
+			expect(lstatSync(join(codexDir, name), { throwIfNoEntry: false })).toBeUndefined();
 	});
 });

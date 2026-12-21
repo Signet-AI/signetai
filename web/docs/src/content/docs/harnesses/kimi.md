@@ -41,7 +41,7 @@ Set the same variable for `signet connect` that Kimi uses, or the connector writ
 |---|---|
 | `config.toml` | Adds three `[[hooks]]` entries, each after a `# Signet lifecycle hook (managed by signet)` comment. |
 | `mcp.json` | Sets `mcpServers.signet`. |
-| `skills` | A symlink to `<workspace>/skills`. Setup also creates other symlinks into the workspace. |
+| `skills/<name>` | One symlink per workspace skill, pointing at `<workspace>/skills/<name>`. An existing `skills` directory is kept. Install also removes links an earlier version created for other workspace directories. |
 
 The connector also removes a legacy `<!-- SIGNET:START -->` … `<!-- SIGNET:END -->` block from `<workspace>/AGENTS.md`, if present.
 
@@ -104,7 +104,7 @@ Signet can also use Kimi as an ACPX agent for its own background model calls. Th
 signet disconnect kimi
 ```
 
-Disconnect removes the Signet `[[hooks]]` blocks from `config.toml`, `mcpServers.signet` from `mcp.json`, and `skills` from the Kimi home. Other symlinks that setup created in the Kimi home stay, and a `skills` entry is deleted whether or not Signet created it ([#2485](https://github.com/Signet-AI/signetai/issues/2485)). Captured session evidence stays. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
+Disconnect removes the Signet `[[hooks]]` blocks from `config.toml`, `mcpServers.signet` from `mcp.json`, and the skill links that point into the workspace. Your own files and links in the Kimi home, including a `skills` directory, stay. Captured session evidence stays. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
 
 ## Troubleshooting
 
@@ -113,5 +113,3 @@ Disconnect removes the Signet `[[hooks]]` blocks from `config.toml`, `mcpServers
 **The hooks went to the wrong Kimi home.** The connector picks the home from `KIMI_SHARE_DIR`, `KIMI_CODE_HOME`, and which of `~/.kimi` and `~/.kimi-code` exist. Disconnect, set the variable Kimi uses, and connect again.
 
 **Signet hooks come back after you disconnect.** `signet sync` reinstalls every harness listed under `harnesses` in `agent.yaml`. Remove `kimi` from that list.
-
-**Disconnect fails on `skills`.** If `skills` in the Kimi home is a real directory, disconnect cannot remove it and stops with an error ([#2485](https://github.com/Signet-AI/signetai/issues/2485)). Move that directory aside and run the command again.
