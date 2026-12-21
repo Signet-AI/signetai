@@ -138,7 +138,13 @@ pub(crate) fn missing_trigger(rows: &Rows) -> Option<String> {
 }
 
 fn verify(db: &mut dyn Connection) -> Result<Option<String>> {
-    Ok(missing_trigger(&db.query(TRIGGERS_SQL, Params::None)?))
+    if let Some(missing) = missing_trigger(&db.query(TRIGGERS_SQL, Params::None)?) {
+        return Ok(Some(missing));
+    }
+    Ok(db
+        .query("SELECT 1 FROM authority_version WHERE id = 1", Params::None)?
+        .is_empty()
+        .then(|| "row \"authority_version\" 1".to_owned()))
 }
 
 pub(super) fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {

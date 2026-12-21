@@ -103,6 +103,23 @@ for (const [label, replacement] of [
 		}
 	});
 
+test("a deleted authority version row is restored with a fresh value", () => {
+	const db = createMigrationDb();
+	try {
+		db.migrate({ now: "2026-12-20T00:00:00.000Z" });
+		const before = db.prepare("SELECT id,version FROM authority_version").all();
+		db.exec("DELETE FROM authority_version WHERE id = 1");
+		expect(hasPendingMigrations(db)).toBe(true);
+		expect(db.migrate({ now: "2026-12-20T00:00:00.000Z" }).repairedVersions).toEqual([201]);
+		const after = db.prepare("SELECT id,version FROM authority_version").all();
+		expect(after).toEqual([{ id: 1, version: expect.any(Number) }]);
+		expect(after).not.toEqual(before);
+		expect(hasPendingMigrations(db)).toBe(false);
+	} finally {
+		db.close();
+	}
+});
+
 test("fresh databases include the authority version", () => {
 	const db = createMigrationDb();
 	try {
