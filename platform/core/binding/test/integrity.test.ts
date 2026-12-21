@@ -536,7 +536,11 @@ describe("Rust integrity operation owner", () => {
 		key: string,
 		cursor: string,
 		payload: Readonly<Record<string, unknown>>,
-	): { readonly last: IntegrityStepResponse | undefined; readonly failures: readonly string[] } {
+	): {
+		readonly last: IntegrityStepResponse | undefined;
+		readonly failures: readonly string[];
+		readonly messages: readonly string[];
+	} {
 		handle
 			.connection()
 			.prepare(
@@ -545,19 +549,82 @@ describe("Rust integrity operation owner", () => {
 			.run(key, cursor);
 		let last: IntegrityStepResponse | undefined;
 		const failures: string[] = [];
-		for (let i = 0; i < 60 && last?.hasMore !== false; i++) {
+		const messages: string[] = [];
+		for (let i = 0; i < 400 && last?.hasMore !== false; i++) {
 			try {
 				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
 					checkpointKey: key,
 					scope,
 					...payload,
 				});
+				messages.push(...last.messages);
 			} catch (error) {
 				failures.push(error instanceof Error ? error.message : String(error));
 			}
 		}
-		return { last, failures };
+		return { last, failures, messages };
 	}
+
+	it("detects telemetry index corruption that a 100,001-row table hides from the full check", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100001) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event-'||(i%17),printf('2026-12-%02dT%05d',1+i%28,i),'{}','fixed' FROM n",
+			);
+		corrupt(handle);
+		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
+		const { last, failures } = sweepFrom(handle, "telemetry.reviewer", String.fromCharCode(0xfffe), {
+			limits: budget,
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 1, unverifiedIndexes: [] });
+		expect(last?.messages.join(" ")).toContain("fixture_telemetry_mismatch");
+		expect(last?.messages[0]).toMatch(
+			/[1-9]\d* rows missing index entries, [1-9]\d* index entries without a matching row/,
+		);
+		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
+	}, 120_000);
+
+	it("cross-checks expression, descending, partial and collated indexes without false findings", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"CREATE TABLE zzzz_shapes(a TEXT, b INTEGER, c TEXT, d TEXT NOT NULL DEFAULT (datetime('now'))); CREATE INDEX zzzz_shapes_created ON zzzz_shapes(d DESC); CREATE INDEX zzzz_shapes_expr ON zzzz_shapes(lower(a), b DESC); CREATE INDEX zzzz_shapes_partial ON zzzz_shapes(c) WHERE c IS NOT NULL; CREATE INDEX zzzz_shapes_nocase ON zzzz_shapes(a COLLATE NOCASE); CREATE UNIQUE INDEX zzzz_shapes_unique ON zzzz_shapes(b, c); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO zzzz_shapes(a,b,c) SELECT CASE WHEN i%7=0 THEN NULL ELSE 'Name'||(i%11) END, CASE WHEN i%5=0 THEN NULL ELSE i%13 END, CASE WHEN i%3=0 THEN NULL ELSE 'c'||i END FROM n",
+			);
+		const { last, failures } = sweepFrom(handle, "shapes.clean", "zzzz", {
+			largeTableRows: 10,
+			scanChunkRows: 64,
+			limits: { ...budget, maxRows: 64 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+		expect(last?.checkpoint.scannedTables).toBe(1);
+	}, 60_000);
+
+	it("finds missing and orphaned index entries on any chunk-read table", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"CREATE TABLE zzzz_swap(a TEXT, b TEXT); CREATE INDEX zzzz_swap_a ON zzzz_swap(a); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300) INSERT INTO zzzz_swap SELECT 'a'||i, 'b'||i FROM n; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE TABLE zzzz_swap(b TEXT, a TEXT)' WHERE name='zzzz_swap'; PRAGMA writable_schema=RESET",
+			);
+		const { last, failures, messages } = sweepFrom(handle, "swap.corrupt", "zzzz", {
+			largeTableRows: 10,
+			scanChunkRows: 64,
+			limits: { ...budget, maxRows: 64 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 1 });
+		const cp = handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", {
+			principal,
+			checkpointKey: "swap.corrupt",
+		}).checkpoint;
+		expect(cp).toMatchObject({ failedTables: 1, scannedTables: 0 });
+		expect(messages[0]).toContain("300 rows missing index entries, 300 index entries without a matching row");
+		expect(messages.join(" ")).toContain("zzzz_swap_a");
+	}, 60_000);
 
 	it("advances a telemetry table too large for one slice through durable rowid chunks", () => {
 		const handle = fixture();

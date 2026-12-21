@@ -16,6 +16,7 @@ pub mod storage;
 pub use error::{Error, Result};
 pub use storage::{Changes, Connection, Params, Rows, Value};
 pub mod cli_telemetry;
+mod integrity_index;
 pub mod integrity_ops;
 pub mod maintenance_contract;
 pub mod offline_inspect;

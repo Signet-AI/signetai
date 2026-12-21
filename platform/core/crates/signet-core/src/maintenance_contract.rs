@@ -698,6 +698,8 @@ pub struct IntegrityStepResponse {
     pub remaining: u64,
     pub has_more: bool,
     pub schema_version: u32,
+    #[serde(default)]
+    pub unverified_indexes: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

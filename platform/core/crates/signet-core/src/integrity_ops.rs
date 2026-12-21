@@ -1,4 +1,9 @@
-use crate::{Error, Params, Result, Rows, Value, executor::Tx, maintenance_contract::*};
+use crate::{
+    Error, Params, Result, Rows, Value,
+    executor::Tx,
+    integrity_index::{self, ChunkState},
+    maintenance_contract::*,
+};
 
 const TABLE: &str = "db_integrity_checkpoints";
 const TELEMETRY_CURSOR: &str = "\u{ffff}:telemetry_integrity";
@@ -446,12 +451,26 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
         status: IntegrityCheckpointStatus::Running,
     };
     let mut cp = read(tx, &request.checkpoint_key)?.unwrap_or_else(initial);
+    let sweep_degraded = matches!(
+        cp.status,
+        IntegrityCheckpointStatus::DegradedIntegrityUnverified
+    ) && !request
+        .checkpoint_key
+        .starts_with(MIGRATION_VERIFY_CHECKPOINT_PREFIX);
     if cp.schema_version != i64::from(schema_version)
         || matches!(cp.status, IntegrityCheckpointStatus::Complete)
+        || (sweep_degraded
+            && remaining(tx, &cp.cursor).map_err(|error| stage(error, "remaining frontier"))? == 0)
     {
         cp = initial();
     }
-    if !matches!(cp.status, IntegrityCheckpointStatus::Running) {
+    if !matches!(cp.status, IntegrityCheckpointStatus::Running)
+        && !(sweep_degraded
+            && matches!(
+                cp.status,
+                IntegrityCheckpointStatus::DegradedIntegrityUnverified
+            ))
+    {
         return Err(Error::Invalid(
             "Terminal checkpoint cannot run an integrity sweep".into(),
         ));
@@ -469,6 +488,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
     let mut messages = Vec::new();
     let mut scanned_rows = 0;
     let mut scanned_bytes = 0;
+    let mut unverified_indexes: Vec<String> = Vec::new();
     if !rows.is_empty() {
         let name = text(&rows, "name")?;
         let kind = text(&rows, "type")?;
@@ -490,7 +510,8 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
             if kind == "table" && sql.contains("USING FTS5") {
                 skipped = true;
             } else if chunkable {
-                let large = if cp.object_cursor == cursor {
+                let resumed = ChunkState::decode(&cp.object_cursor, &cursor);
+                let large = if resumed.is_some() {
                     true
                 } else {
                     let probe_budget = MaintenanceBudget {
@@ -536,6 +557,32 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                     if sql.contains("WITHOUT ROWID") || alias.is_none() {
                         skipped = true;
                     } else if let Some(alias) = alias {
+                        let mut state = resumed.unwrap_or_default();
+                        let (plans, unverified) = integrity_index::plans(tx, &name, alias)?;
+                        if let Some(index) = state.index {
+                            let plan = plans.get(index).ok_or_else(|| {
+                                Error::Invalid("Integrity index cursor is out of range".into())
+                            })?;
+                            let page = scan_chunk_rows.min(request.limits.max_rows);
+                            let done = integrity_index::page_index(tx, plan, page, &mut state)?;
+                            scanned = true;
+                            if done {
+                                state.index = (index + 1 < plans.len()).then_some(index + 1);
+                            }
+                            if state.index.is_some() {
+                                finished = false;
+                                cp.object_cursor = state.encode(&cursor)?;
+                                cp.object_rowid = None;
+                            } else {
+                                failed = state.problems() > 0;
+                                messages.extend(integrity_index::finish_findings(&plans, &state));
+                                unverified_indexes.extend(unverified);
+                            }
+                            return Ok(());
+                        }
+                        let chunk_limit = (scan_chunk_rows.min(request.limits.max_rows)
+                            / u32::try_from(plans.len() + 1).unwrap_or(u32::MAX))
+                        .max(1);
                         let width = declared
                             .iter()
                             .map(|c| format!("coalesce(length(CAST({} AS BLOB)),0)", identifier(c)))
@@ -551,7 +598,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                         if let Some(value) = after {
                             values.push(value.into());
                         }
-                        values.push(i64::from(scan_chunk_rows.min(request.limits.max_rows)).into());
+                        values.push(i64::from(chunk_limit).into());
                         let chunks = tx.query(&format!("SELECT CAST({alias} AS TEXT) AS r, {width} AS w FROM {} {where_clause} ORDER BY {alias} LIMIT ?",identifier(&name)), Params::Positional(&values));
                         match chunks {
                             Ok(chunks) => {
@@ -580,12 +627,28 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                                         .map(str::to_owned);
                                 }
                                 scanned = true;
-                                finished = scanned_rows == chunks.len() as u64
-                                    && chunks.len()
-                                        < scan_chunk_rows.min(request.limits.max_rows) as usize;
-                                if !finished {
-                                    cp.object_cursor = cursor.clone();
-                                    cp.object_rowid = last;
+                                if let Some(last) = last.as_deref()
+                                    && scanned_rows > 0
+                                {
+                                    integrity_index::probe_rows(
+                                        tx, &plans, after, last, &mut state,
+                                    )?;
+                                }
+                                let rows_done = scanned_rows == chunks.len() as u64
+                                    && chunks.len() < chunk_limit as usize;
+                                if rows_done && !plans.is_empty() {
+                                    state.index = Some(0);
+                                    state.key = None;
+                                }
+                                finished = rows_done && plans.is_empty();
+                                if finished {
+                                    failed = state.problems() > 0;
+                                    messages
+                                        .extend(integrity_index::finish_findings(&plans, &state));
+                                    unverified_indexes.extend(unverified);
+                                } else {
+                                    cp.object_cursor = state.encode(&cursor)?;
+                                    cp.object_rowid = if rows_done { None } else { last };
                                 }
                             }
                             Err(Error::Sqlite { code, message }) => {
@@ -668,11 +731,14 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
             cp.skipped_tables += u64::from(skipped);
             cp.failed_tables += u64::from(failed);
             cp.scanned_tables += u64::from(scanned && !failed);
+            if !unverified_indexes.is_empty() {
+                cp.status = IntegrityCheckpointStatus::DegradedIntegrityUnverified;
+            }
         }
     }
     let remaining =
         remaining(tx, &cp.cursor).map_err(|error| stage(error, "remaining frontier"))?;
-    if remaining == 0 {
+    if remaining == 0 && matches!(cp.status, IntegrityCheckpointStatus::Running) {
         cp.status = IntegrityCheckpointStatus::Complete;
     }
     let (pages, bytes) = tx
@@ -698,6 +764,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
         remaining,
         has_more: remaining > 0,
         schema_version,
+        unverified_indexes,
     };
     Ok(Some(StepScan {
         expected,

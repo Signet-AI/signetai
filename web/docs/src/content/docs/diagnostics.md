@@ -87,8 +87,9 @@ The daemon checks the database in the background; it does not block readiness wh
 - About 30 seconds after startup, the daemon starts an incremental sweep of the database schema objects. Each slice checks up to 8 objects within a 5-second budget. Slices repeat every second until the sweep completes, and back off up to 30 seconds after a timeout.
 - The sweep saves its position. A schema change restarts it from the beginning.
 - FTS5 virtual tables cannot be checked this way. They are reported as `unverifiable` and do not mark the database unhealthy.
-- Tables over 100,000 rows, and any table whose full check does not fit in one slice, are read in bounded rowid chunks across slices instead. Chunked reads catch unreadable rows but do not verify the table's b-tree structure or indexes; `quickCheck.messages` says how many tables were covered this way.
-- If the `telemetry_events` table fails its full check, the daemon rebuilds that table's indexes and checks it again. A chunk-read `telemetry_events` table gets no index check or rebuild.
+- Tables over 100,000 rows, and any table whose full check does not fit in one slice, are checked in bounded batches across slices instead: rows are read in rowid chunks, every row is looked up in each of the table's indexes, and every index entry is matched back to its row. Batches do not check b-tree page structure; `quickCheck.messages` says how many tables were covered this way.
+- An index that cannot be checked with bounded lookups leaves integrity `degraded` with the index named, instead of `healthy`.
+- If the `telemetry_events` table fails its full check, the daemon rebuilds that table's indexes and checks it again. When `telemetry_events` is too large for a full check, an index mismatch is reported as `corrupt` and is not rebuilt automatically, because a rebuild of that size does not fit a maintenance slice.
 - Pipeline workers wait for the first slice. FTS startup recovery waits until a full sweep finishes without failures and no migration backup is pending.
 - After a migration, the daemon keeps the rollback backup until a full integrity check passes. If eight attempts cannot finish, verification parks and `repairGuidance` names `signet repair migration-verify`. See [`signet repair migration-verify`](/cli/operations/#signet-repair-migration-verify).
 
