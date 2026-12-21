@@ -25,12 +25,45 @@ import {
 	connectorRegistryKey,
 	resolveInstallApiKey,
 } from "@signet/connector-base";
-import { expandHome } from "@signet/core";
-import { resolveHome, resolveRepo } from "./home.js";
-
-export { resolveHome, resolveRepo } from "./home.js";
+import { execFileSyncHidden, expandHome } from "@signet/core";
 import { NodeTransport, resolveTarget } from "@signet/sdk/node";
 import { SignetApiError } from "@signet/sdk";
+
+function hermesUserHome(env: NodeJS.ProcessEnv): string {
+	return env.HOME?.trim() || homedir();
+}
+
+export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
+	return env.HERMES_HOME?.trim() || join(hermesUserHome(env), ".hermes");
+}
+
+export function resolveRepo(env: NodeJS.ProcessEnv = process.env): string | null {
+	const configured = env.HERMES_REPO?.trim();
+	if (configured && existsSync(join(configured, "plugins", "memory"))) return configured;
+	const home = hermesUserHome(env);
+	const hermesHome = resolveHome(env);
+	const candidates = [
+		hermesHome,
+		join(hermesHome, "hermes-agent"),
+		join(home, "hermes-agent"),
+		join(home, ".local", "share", "hermes-agent"),
+		join(home, "src", "hermes-agent"),
+		"/opt/hermes-agent",
+	];
+	const found = candidates.find((base) => existsSync(join(base, "plugins", "memory")));
+	if (found) return found;
+	try {
+		const binary = execFileSyncHidden("which", ["hermes"], {
+			encoding: "utf-8",
+			stdio: ["ignore", "pipe", "ignore"],
+			timeout: 3000,
+		}).trim();
+		const repo = binary ? dirname(realpathSync(binary)) : "";
+		return repo && existsSync(join(repo, "plugins", "memory")) ? repo : null;
+	} catch {
+		return null;
+	}
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 function getPluginSourceDir(): string {

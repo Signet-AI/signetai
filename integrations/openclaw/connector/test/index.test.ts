@@ -8,11 +8,13 @@ import {
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
+	readlinkSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connectHarness } from "@signet/connector-base";
 import { OpenClawConnector } from "../src/index";
 import { ConnectorRegistry, writeKeyFile } from "../../../../libs/sdk/src/node";
 
@@ -814,4 +816,52 @@ describe("OpenClaw install ledger", () => {
 			expect(readFileSync(configPath, "utf-8")).toBe(original);
 		},
 	);
+});
+
+describe("OpenClaw plugin package step", () => {
+	it("connect installs the plugin package and links it into OpenClaw", async () => {
+		const workspace = join(tmpRoot, "workspace");
+		const pkg = join(tmpRoot, "global", "@signetai", "signet-memory-openclaw");
+		mkdirSync(join(pkg, "dist"), { recursive: true });
+		writeFileSync(join(pkg, "dist", "index.js"), "export default {};\n");
+		mkdirSync(workspace, { recursive: true });
+		const configPath = join(tmpRoot, ".openclaw", "openclaw.json");
+		mkdirSync(join(tmpRoot, ".openclaw"), { recursive: true });
+		writeFileSync(configPath, "{}\n");
+		process.env.OPENCLAW_CONFIG_PATH = configPath;
+		const requested: string[] = [];
+		const connector = new OpenClawConnector({
+			version: "9.9.9",
+			configureWorkspace: false,
+			pluginPackage: (_basePath, version) => {
+				requested.push(version);
+				return pkg;
+			},
+		});
+
+		await connectHarness(connector, workspace);
+
+		expect(requested).toEqual(["9.9.9"]);
+		expect(readlinkSync(join(tmpRoot, ".openclaw", "extensions", "signet-memory-openclaw"))).toBe(pkg);
+		expect(JSON.parse(readFileSync(configPath, "utf-8")).plugins.load.paths).toContain(join(pkg, ".."));
+	});
+
+	it("connect fails and removes what it wrote when the plugin package cannot be installed", async () => {
+		const workspace = join(tmpRoot, "workspace");
+		mkdirSync(workspace, { recursive: true });
+		const configPath = join(tmpRoot, ".openclaw", "openclaw.json");
+		mkdirSync(join(tmpRoot, ".openclaw"), { recursive: true });
+		writeFileSync(configPath, "{}\n");
+		process.env.OPENCLAW_CONFIG_PATH = configPath;
+		const connector = new OpenClawConnector({
+			version: "9.9.9",
+			configureWorkspace: false,
+			pluginPackage: () => undefined,
+		});
+
+		await expect(connectHarness(connector, workspace)).rejects.toThrow(/plugin-package/);
+
+		expect(readFileSync(configPath, "utf-8")).toBe("{}\n");
+		expect(existsSync(join(workspace, "hooks", "agent-memory", "handler.js"))).toBe(false);
+	});
 });

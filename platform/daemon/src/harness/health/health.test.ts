@@ -24,7 +24,7 @@ class Connector {
  isInstalled() { return true; }
  async inspectHealth() { await new Promise((resolve) => setTimeout(resolve, 300)); return {status:"healthy",message:"Probe passed"}; }
 }
-console.log("SIGNET_HEALTH_RESULT " + JSON.stringify(await inspectRegisteredConnector(workerData.id, async () => Connector, true, null, new Date().toISOString())));
+console.log("SIGNET_HEALTH_RESULT " + JSON.stringify(await inspectRegisteredConnector(workerData.id, async () => new Connector(), true, null, new Date().toISOString())));
 `,
 	);
 	const spawnCount = () => (existsSync(spawns) ? readFileSync(spawns, "utf8").trim().split("\n").length : 0);
@@ -74,7 +74,7 @@ class Connector {
  isInstalled() { return true; }
  async inspectHealth() { if (workerData.id === "pending") await new Promise(() => {}); return {status:"healthy",message:"Probe passed"}; }
 }
-console.log("SIGNET_HEALTH_RESULT " + JSON.stringify(await inspectRegisteredConnector(workerData.id, async () => Connector, true, null, new Date().toISOString())));
+console.log("SIGNET_HEALTH_RESULT " + JSON.stringify(await inspectRegisteredConnector(workerData.id, async () => new Connector(), true, null, new Date().toISOString())));
 
 `,
 	);
