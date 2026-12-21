@@ -76,6 +76,10 @@ export class OpenCodeConnector extends BaseConnector {
 	readonly name = "OpenCode";
 	readonly harnessId = "opencode";
 
+	installHome(): string {
+		return this.getOpenCodePath();
+	}
+
 	getIconAsset(): string {
 		return "opencode.svg";
 	}

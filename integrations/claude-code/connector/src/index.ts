@@ -221,6 +221,10 @@ export class ClaudeCodeConnector extends BaseConnector {
 	readonly name = "Claude Code";
 	readonly harnessId = "claude-code";
 
+	installHome(): string {
+		return resolveHome();
+	}
+
 	getIconAsset(): string {
 		return "claude.svg";
 	}

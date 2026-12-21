@@ -125,17 +125,28 @@ export abstract class BaseConnector {
 	protected ledger(basePath: string): InstallLedger {
 		return InstallLedger.open(expandHome(basePath), this.ledgerKey());
 	}
-	transact<T>(basePath: string, run: () => Promise<T>): Promise<T> {
+	installHome(): string {
+		return dirname(this.getConfigPath());
+	}
+	transact<T>(basePath: string, run: (notes: readonly string[]) => Promise<T>): Promise<T> {
 		const workspace = expandHome(basePath);
+		const home = this.installHome();
 		return InstallLedger.transaction(
 			workspace,
 			this.ledgerKey(),
 			[...this.getInstallPaths(), join(workspace, "AGENTS.md")],
 			async () => {
-				const previous = InstallLedger.current(this.ledgerKey());
-				if (previous !== null && previous !== workspace) await this.uninstall(previous);
-				const result = await run();
-				InstallLedger.claim(this.ledgerKey(), workspace);
+				const previous = InstallLedger.current(this.ledgerKey(), home);
+				const notes: string[] = [];
+				if (previous.kind === "found" && previous.workspace !== workspace) await this.uninstall(previous.workspace);
+				if (previous.kind === "unknown") {
+					await preserving(this.ledger(workspace).paths(), () => this.removeSignatures(workspace));
+					notes.push(
+						`Signet could not read the previous install record (${previous.reason}); removed earlier Signet entries by signature`,
+					);
+				}
+				const result = await run(notes);
+				InstallLedger.claim(this.ledgerKey(), home, workspace);
 				return result;
 			},
 		);
@@ -164,7 +175,7 @@ export abstract class BaseConnector {
 		const workspace = expandHome(basePath);
 		return InstallLedger.exclusive(workspace, this.ledgerKey(), async () => {
 			const result = await this.replay(workspace);
-			InstallLedger.vacate(this.ledgerKey(), workspace);
+			InstallLedger.vacate(this.ledgerKey(), this.installHome(), workspace);
 			return result;
 		});
 	}

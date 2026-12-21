@@ -1206,6 +1206,10 @@ export class CodexConnector extends BaseConnector {
 	readonly name = "Codex";
 	readonly harnessId = "codex";
 
+	installHome(): string {
+		return this.getCodexHome();
+	}
+
 	getIconAsset(): string {
 		return "openai.svg";
 	}

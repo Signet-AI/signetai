@@ -78,6 +78,10 @@ export class ForgeConnector extends BaseConnector {
 	readonly name = "ForgeCode";
 	readonly harnessId = "forge";
 
+	installHome(): string {
+		return this.getForgeHome();
+	}
+
 	getIconAsset(): string {
 		return "forge.svg";
 	}
