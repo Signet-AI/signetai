@@ -398,8 +398,10 @@ export function startDreamingWorker(
 	let scanCursor = 0;
 	const stopController = new AbortController();
 	let schedulerGeneration = 0;
-	const publish = (generation: number, next: DreamingSchedulerStatus): boolean => {
+	let checkAuthority: { readonly generation: number; readonly open: () => boolean } | null = null;
+	const publish = (generation: number, next: DreamingSchedulerStatus, checkOwned = true): boolean => {
 		if (stopped || generation !== schedulerGeneration) return false;
+		if (checkOwned && checkAuthority?.generation === generation && !checkAuthority.open()) return false;
 		scheduler = next;
 		return true;
 	};
@@ -934,19 +936,25 @@ export function startDreamingWorker(
 		return first;
 	}
 
-	async function inferenceReady(agentId = defaultAgentId, generation = schedulerGeneration): Promise<boolean> {
+	async function inferenceReady(agentId = defaultAgentId, checkGeneration?: number): Promise<boolean> {
 		if (agentId !== defaultAgentId) return !options.inferenceAvailable || (await options.inferenceAvailable(agentId));
+		const generation = checkGeneration ?? schedulerGeneration;
+		const checkOwned = checkGeneration !== undefined;
 		if (!options.inferenceAvailable || (await options.inferenceAvailable(agentId))) {
 			if (
 				scheduler.reason === "inference_unavailable" &&
-				publish(generation, { status: "idle", reason: null, checkedAt: new Date().toISOString() })
+				publish(generation, { status: "idle", reason: null, checkedAt: new Date().toISOString() }, checkOwned)
 			)
 				logger.info("dreaming-worker", "Inference provider available; Dreaming resumes");
 			return true;
 		}
 		const entering = scheduler.reason !== "inference_unavailable";
 		if (
-			!publish(generation, { status: "blocked", reason: "inference_unavailable", checkedAt: new Date().toISOString() })
+			!publish(
+				generation,
+				{ status: "blocked", reason: "inference_unavailable", checkedAt: new Date().toISOString() },
+				checkOwned,
+			)
 		)
 			return false;
 		if (entering) {
@@ -996,16 +1004,20 @@ export function startDreamingWorker(
 		const signal = AbortSignal.any([stopController.signal, AbortSignal.timeout(deadlineMs)]);
 		const expired = (): boolean => stopped || Date.now() >= deadlineAt;
 		const budget = (): DreamingOwnerBudget => ({ deadlineMs: Math.max(1, deadlineAt - Date.now()), signal });
+		let finished = false;
+		checkAuthority = { generation, open: () => !finished && !expired() };
 		let deferred: boolean;
 		try {
 			deferred = await runCheck(lane, generation, budget, expired);
 		} catch (error) {
 			if (!expired()) throw error;
 			deferred = true;
+		} finally {
+			finished = true;
 		}
 		if (
 			!deferred ||
-			!publish(generation, { status: "deferred", reason: "check_deadline", checkedAt: new Date().toISOString() })
+			!publish(generation, { status: "deferred", reason: "check_deadline", checkedAt: new Date().toISOString() }, false)
 		)
 			return;
 		logger.warn("dreaming-worker", "Dreaming check reached its deadline; no pass started", {
