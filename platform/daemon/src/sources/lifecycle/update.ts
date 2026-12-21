@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import {
 	type AddDiscordSourceInput,
@@ -100,6 +101,35 @@ export function upsertSource(
 
 export function movesSource(source: SignetSourceEntry, change: SourceChange): boolean {
 	return change.kind === "obsidian" && change.input.root !== undefined && sourceIdFor(change) !== source.id;
+}
+
+export type SourceMoveTarget =
+	| { readonly ok: true; readonly id: string }
+	| { readonly ok: false; readonly status: 400 | 409; readonly error: string };
+
+export function validateSourceMove(
+	source: SignetSourceEntry,
+	change: SourceChange,
+	agentsDir: string,
+): SourceMoveTarget {
+	if (change.kind !== "obsidian" || source.kind !== "obsidian")
+		return { ok: false, status: 400, error: `${source.kind} sources cannot be moved` };
+	const root = change.input.root?.trim();
+	if (!root) return { ok: false, status: 400, error: "Obsidian vault path is required" };
+	const resolved = resolve(root);
+	try {
+		if (!statSync(realpathSync(resolved)).isDirectory())
+			return { ok: false, status: 400, error: `Obsidian vault path must be a directory: ${resolved}` };
+	} catch (error) {
+		const code: unknown = error instanceof Error ? Reflect.get(error, "code") : undefined;
+		const reason = code === "ENOENT" ? "does not exist" : "is not accessible";
+		return { ok: false, status: 400, error: `Obsidian vault path ${reason}: ${resolved}` };
+	}
+	const id = sourceIdFor({ kind: "obsidian", input: { root: resolved } });
+	if (id === undefined) return { ok: false, status: 400, error: "Obsidian vault path is required" };
+	if (loadSourcesConfig(agentsDir).sources.some((entry) => entry.id === id))
+		return { ok: false, status: 409, error: "Another source already indexes that folder" };
+	return { ok: true, id };
 }
 
 export function sourceChangeHostPath(change: SourceChange): string | undefined {

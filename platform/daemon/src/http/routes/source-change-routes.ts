@@ -10,8 +10,8 @@ import {
 	type SourceChange,
 	sourceCapabilities,
 	sourceChangeHostPath,
-	sourceIdFor,
 	updateSource,
+	validateSourceMove,
 } from "../../sources/lifecycle/update";
 import { requireLocalHost } from "../server/host-route-guard";
 import { jsonBody } from "../server/request-body";
@@ -121,11 +121,13 @@ export function registerSourceChangeRoutes(app: Hono, deps: SourceChangeRouteDep
 		identity: SourceWriteIdentity,
 		decoded: SourceChange,
 	): Promise<Response> => {
+		const destination = validateSourceMove(source, decoded, deps.agentsDir);
+		if (!destination.ok) return c.json({ error: destination.error }, destination.status);
 		const stale = unchanged(c, source, identity);
 		if (stale) return stale;
 		const previous = await deps.remove(c);
 		if (previous.status !== 200 && previous.status !== 202) return previous;
-		const release = await deps.lease(c, sourceIdFor(decoded));
+		const release = await deps.lease(c, destination.id);
 		if (typeof release !== "function") return release;
 		try {
 			const result = moveSource(source, decoded, identity, deps.agentsDir);
