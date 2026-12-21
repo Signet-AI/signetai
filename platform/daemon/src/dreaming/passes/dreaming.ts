@@ -915,7 +915,6 @@ export async function recordDreamingFailure(
 	accessor: DbAccessor,
 	scopes: readonly string[],
 	compartmentId: number | null = null,
-	budget?: DreamingOwnerBudget,
 ): Promise<void> {
 	const unique = [...new Set(scopes)];
 	await ownerTransaction(
@@ -932,7 +931,7 @@ export async function recordDreamingFailure(
 				[scope, compartmentId],
 			),
 		),
-		budgetedOwnerOptions(30_000, unique.length, budget),
+		{ deadlineMs: 30_000, estimatedWorkUnits: unique.length },
 	);
 }
 const EVIDENCE_WATERMARK_FLOOR_MS = Date.parse(EPISODIC_CAPTURED_AT_FLOOR);
