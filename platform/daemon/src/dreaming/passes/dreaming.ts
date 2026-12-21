@@ -740,8 +740,6 @@ function resetDreamingTokens(
 		(agent_id, compartment_id, consecutive_failures, last_failure_at, last_pass_at, evidence_cursor, last_pass_id, last_pass_mode)
 		VALUES (?, ?, 0, NULL, ?, ?, ?, ?)
 		ON CONFLICT(agent_id, COALESCE(compartment_id,0)) DO UPDATE SET
-			consecutive_failures = CASE WHEN julianday(dreaming_state.last_failure_at) > julianday(excluded.last_pass_at) THEN dreaming_state.consecutive_failures ELSE 0 END,
-			last_failure_at = CASE WHEN julianday(dreaming_state.last_failure_at) > julianday(excluded.last_pass_at) THEN dreaming_state.last_failure_at ELSE NULL END,
 			last_pass_at = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) OR excluded.last_pass_at IS NULL THEN dreaming_state.last_pass_at ELSE excluded.last_pass_at END,
 			evidence_cursor = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) THEN dreaming_state.evidence_cursor ELSE excluded.evidence_cursor END,
 			last_pass_id = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) THEN dreaming_state.last_pass_id ELSE excluded.last_pass_id END,
@@ -754,6 +752,20 @@ function resetDreamingTokens(
 		passId,
 		mode,
 	);
+}
+
+const CLEAR_DREAMING_FAILURES_SQL = `UPDATE dreaming_state SET consecutive_failures = 0, last_failure_at = NULL, updated_at = datetime('now')
+	WHERE agent_id = ? AND compartment_id IS ? AND (consecutive_failures > 0 OR last_failure_at IS NOT NULL)
+	AND (last_failure_at IS NULL OR julianday(last_failure_at) <= (SELECT julianday(started_at) FROM dreaming_passes WHERE id = ?))`;
+
+function clearDreamingFailuresInTx(
+	db: WriteDb,
+	scopes: readonly string[],
+	passId: string,
+	compartmentId: number | null,
+): void {
+	const clear = db.prepare(CLEAR_DREAMING_FAILURES_SQL);
+	for (const scope of new Set(scopes)) clear.run(scope, compartmentId, passId);
 }
 
 export async function recordDreamingFailure(
@@ -1997,7 +2009,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 									 (agent_id, compartment_id, consecutive_failures, last_failure_at, last_pass_at, evidence_cursor, last_pass_id, last_pass_mode)
 									 VALUES (?, ?, 0, NULL, ?, NULL, ?, ?)
 									 ON CONFLICT(agent_id, COALESCE(compartment_id,0)) DO UPDATE SET
-									   consecutive_failures = 0, last_failure_at = NULL, last_pass_at = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) THEN dreaming_state.last_pass_at ELSE excluded.last_pass_at END,
+									   last_pass_at = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) THEN dreaming_state.last_pass_at ELSE excluded.last_pass_at END,
 									   evidence_cursor = NULL, last_pass_id = excluded.last_pass_id,
 									   last_pass_mode = excluded.last_pass_mode, updated_at = datetime('now')`,
 								[scope, compartmentId, cutoff, passId, mode],
@@ -2006,6 +2018,8 @@ ${JSON.stringify(liveOptions.userRequest)}
 					}
 				}
 			}
+			for (const scope of new Set(scopes))
+				statements.push(ownerRunStatement(CLEAR_DREAMING_FAILURES_SQL, [scope, compartmentId, passId]));
 			await ownerTransaction(await getDbOwnerForAccessor(accessor), "dreaming.pass.complete-no-work", statements, {
 				deadlineMs: 30_000,
 				estimatedWorkUnits: statements.length,
@@ -2554,6 +2568,7 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		}
 		resolveImportedSourceAttentionInTx(db, input.passId, input.scopes);
 	}
+	clearDreamingFailuresInTx(db, input.scopes, input.passId, partition.compartmentId);
 	if (
 		dreamingModeAdvancesEvidence(
 			input.mode as DreamingMode,

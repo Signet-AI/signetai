@@ -330,6 +330,28 @@ export function createAgentScopeSnapshot(
 		return await pending;
 	};
 }
+async function hasScopedAttention(
+	owner: Awaited<ReturnType<typeof getDbOwnerForAccessor>>,
+	scopes: readonly string[],
+	compartmentId: number | null,
+	kinds: readonly string[],
+): Promise<boolean> {
+	return (
+		await Promise.all(
+			scopes.map(
+				async (scope) =>
+					(await ownerQueryOne<{ present: number }>(
+						owner,
+						"pipeline/dreaming-worker.scoped-attention",
+						`SELECT 1 AS present FROM dreaming_attention WHERE agent_id = ? AND compartment_id IS ?
+			AND resolved_at IS NULL AND kind IN (${kinds.map(() => "?").join(",")}) LIMIT 1`,
+						[scope, compartmentId, ...kinds],
+					)) !== undefined,
+			),
+		)
+	).some(Boolean);
+}
+
 export async function selectDreamingCheckMode(
 	accessor: DbAccessor,
 	scopes: readonly string[],
@@ -338,24 +360,9 @@ export async function selectDreamingCheckMode(
 	compartmentId: number | null = null,
 ): Promise<DreamingMode> {
 	const owner = ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor));
-	const attention = async (kinds: readonly string[]): Promise<boolean> =>
-		(
-			await Promise.all(
-				scopes.map(
-					async (scope) =>
-						(await ownerQueryOne<{ present: number }>(
-							owner,
-							"pipeline/dreaming-worker.scoped-attention",
-							`SELECT 1 AS present FROM dreaming_attention WHERE agent_id = ? AND compartment_id IS ?
-			AND resolved_at IS NULL AND kind IN (${kinds.map(() => "?").join(",")}) LIMIT 1`,
-							[scope, compartmentId, ...kinds],
-						)) !== undefined,
-				),
-			)
-		).some(Boolean);
 	const [hygiene, content, backlogs] = await Promise.all([
-		attention(["hygiene"]),
-		attention(DREAMING_CONTENT_ATTENTION_KINDS),
+		hasScopedAttention(owner, scopes, compartmentId, ["hygiene"]),
+		hasScopedAttention(owner, scopes, compartmentId, DREAMING_CONTENT_ATTENTION_KINDS),
 		Promise.all(scopes.map((scope) => hasDreamingEpisodicBacklog(accessor, scope, ownerMaintenance, compartmentId))),
 	]);
 	return selectDreamingPassMode(lastScheduled, hygiene, backlogs.some(Boolean), content);
@@ -716,8 +723,9 @@ export function startDreamingWorker(
 	}
 
 	async function hasContentWork(scope: string, compartmentId: number | null): Promise<boolean> {
-		const [work] = await measureScopeWork([scope], compartmentId);
-		return work !== undefined && (work.tokens > 0 || work.attention);
+		if (await hasDreamingEpisodicBacklog(accessor, scope, options.ownerMaintenance, compartmentId)) return true;
+		const owner = options.ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor));
+		return await hasScopedAttention(owner, [scope], compartmentId, DREAMING_CONTENT_ATTENTION_KINDS);
 	}
 
 	async function startIncrementalPasses(
