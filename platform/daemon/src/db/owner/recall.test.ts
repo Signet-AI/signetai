@@ -1,5 +1,6 @@
 import { prepareVectorFixtureFile } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { afterAll, beforeAll, afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { isolationCall, isolationCommand, maintenanceCall, migrate, open } from "@signet/core-binding";
 import { syncEmbeddingCompartment } from "@signet/core";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -78,6 +79,50 @@ function comparable(response: RecallResponse): unknown {
 			hasSupplementary: response.meta.hasSupplementary,
 			noHits: response.meta.noHits,
 		},
+	};
+}
+
+const scopeCallLogEntry = z.union([
+	z.object({ connection: z.number(), reader: z.unknown(), slots: z.array(z.unknown()) }),
+	z.object({ connection: z.number(), tx: z.enum(["BEGIN", "COMMIT", "ROLLBACK"]) }),
+	z.object({
+		content: z.object({ op: z.string(), base: z.string().optional(), shards: z.string().optional() }),
+	}),
+]);
+
+function readScopeCallLog(log: string): {
+	readonly calls: number;
+	readonly connections: number;
+	readonly tokens: readonly string[];
+	readonly phases: readonly (readonly string[])[];
+	readonly reads: readonly string[];
+} {
+	const entries = readFileSync(log, "utf8")
+		.split("\n")
+		.filter((line) => line.length > 0)
+		.map((line) => scopeCallLogEntry.parse(JSON.parse(line)));
+	const calls = entries.flatMap((entry) => ("slots" in entry ? [entry] : []));
+	const tokenOf = (call: (typeof calls)[number]) => call.slots.map((slot) => JSON.stringify([call.reader, slot]));
+	const sessions = new Set(calls.map((call) => call.connection));
+	const phases: string[][] = [];
+	let open: string[] | null = null;
+	for (const entry of entries) {
+		if ("tx" in entry && sessions.has(entry.connection)) {
+			open = entry.tx === "BEGIN" ? [] : null;
+			if (open !== null) phases.push(open);
+		} else if ("slots" in entry) {
+			if (open === null) phases.push(tokenOf(entry));
+			else open.push(...tokenOf(entry));
+		}
+	}
+	return {
+		calls: calls.length,
+		connections: sessions.size,
+		tokens: calls.flatMap(tokenOf),
+		phases: phases.filter((phase) => phase.length > 0),
+		reads: entries.flatMap((entry) =>
+			"content" in entry ? [[entry.content.op, entry.content.base ?? entry.content.shards].join(":")] : [],
+		),
 	};
 }
 
@@ -232,30 +277,7 @@ describe("DB owner recall lane", () => {
 				cfg,
 				{ queryEmbedding: null },
 			);
-			const entries = readFileSync(log, "utf8")
-				.split("\n")
-				.filter((line) => line.length > 0)
-				.map((line) =>
-					z
-						.union([
-							z.object({ connection: z.number(), reader: z.unknown(), slots: z.array(z.unknown()) }),
-							z.object({
-								content: z.object({ op: z.string(), base: z.string().optional(), shards: z.string().optional() }),
-							}),
-						])
-						.parse(JSON.parse(line)),
-				);
-			const calls = entries.flatMap((entry) => ("slots" in entry ? [entry] : []));
-			const tokens = calls.flatMap((call) => call.slots.map((slot) => JSON.stringify([call.reader, slot])));
-			return {
-				ids: response.results.map((row) => row.id).sort(),
-				calls: calls.length,
-				connections: new Set(calls.map((call) => call.connection)).size,
-				tokens,
-				reads: entries.flatMap((entry) =>
-					"content" in entry ? [[entry.content.op, entry.content.base ?? entry.content.shards].join(":")] : [],
-				),
-			};
+			return { ids: response.results.map((row) => row.id).sort(), ...readScopeCallLog(log) };
 		};
 		try {
 			await client.initialize(directory ?? undefined);
@@ -265,6 +287,7 @@ describe("DB owner recall lane", () => {
 			expect(first.tokens.length).toBe(new Set(first.tokens).size);
 			expect(first.calls).toBeLessThanOrEqual(first.tokens.length);
 			expect(first.connections).toBe(1);
+			expect(first.phases).toEqual([first.tokens]);
 			expect(first.reads).toContain("fts_candidates:entities_fts");
 			expect(first.reads).not.toContain("shards:entities_fts");
 			const other = await recall("agent-b");
@@ -281,6 +304,88 @@ describe("DB owner recall lane", () => {
 			await client.close();
 		}
 	});
+
+	test("an owner recall ends its read snapshot before it waits on the embedding provider", async () => {
+		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-snapshot-"));
+		previousSignetPath = process.env.SIGNET_PATH;
+		mkdirSync(join(directory, "memory"), { recursive: true });
+		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallSnapshotTest\n");
+		process.env.SIGNET_PATH = directory;
+		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
+		initDbAccessor(databasePath);
+		seedFacts();
+		getDbAccessor().withWriteTx((db) => db.exec("CREATE TABLE checkpoint_probe (value TEXT)"));
+		let requested: () => void = () => undefined;
+		const request = new Promise<void>((resolve) => {
+			requested = resolve;
+		});
+		const server = Bun.serve({
+			port: 0,
+			fetch: async () => {
+				requested();
+				await Bun.sleep(3_000);
+				return Response.json({ embedding: [1, 0, 0] });
+			},
+		});
+		stopInferenceServer = () => server.stop(true);
+		const raw = testConfig(directory);
+		const cfg: ResolvedMemoryConfig = {
+			...raw,
+			embedding: {
+				...raw.embedding,
+				provider: "ollama",
+				model: "fake",
+				dimensions: 3,
+				base_url: `http://127.0.0.1:${server.port}`,
+			},
+		};
+		await closeDbAccessor();
+		const log = join(directory, "scope-calls.jsonl");
+		writeFileSync(log, "");
+		const previousLog = process.env.SIGNET_TEST_SCOPE_CALL_LOG;
+		process.env.SIGNET_TEST_SCOPE_CALL_LOG = log;
+		const client = createDbOwnerClient({
+			dbPath: databasePath,
+			workerRole: "recall",
+			workerPath: join(import.meta.dir, "..", "..", "..", "test-support", "scope-call-log-worker.ts"),
+		});
+		const params = {
+			query: "owner recall fixture",
+			keywordQuery: "owner recall fixture",
+			limit: 5,
+			agentId: "agent-a",
+			readScope: localTestReadScope("agent-a"),
+			readPolicy: "isolated" as const,
+			trackRecallAccess: false,
+			claimRecallResults: false,
+		};
+		try {
+			await client.initialize(directory ?? undefined);
+			await hybridRecallThroughDbOwner(client, params, cfg, { queryEmbedding: null });
+			writeFileSync(log, "");
+			const pending = hybridRecallThroughDbOwner(client, params, cfg);
+			await request;
+			await Bun.sleep(1_000);
+			const outside = new Database(databasePath);
+			outside.exec("PRAGMA busy_timeout = 5000");
+			outside.exec("INSERT INTO checkpoint_probe VALUES ('committed while recall waits')");
+			outside.exec("PRAGMA busy_timeout = 0");
+			const checkpoint = outside.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+			outside.close();
+			const response = await pending;
+			expect(checkpoint).toEqual(expect.objectContaining({ busy: 0 }));
+			expect(response.results.map((row) => row.id)).toContain("owner-fact-a");
+			const job = readScopeCallLog(log);
+			expect(job.connections).toBe(1);
+			expect(job.phases.length).toBeGreaterThan(0);
+			for (const phase of job.phases) expect(phase.length).toBe(new Set(phase).size);
+		} finally {
+			if (previousLog === undefined) delete process.env.SIGNET_TEST_SCOPE_CALL_LOG;
+			else process.env.SIGNET_TEST_SCOPE_CALL_LOG = previousLog;
+			await client.close();
+		}
+	}, 30_000);
 
 	test("admission-sharded recall inside the recall owner reads content natively", async () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-admission-"));

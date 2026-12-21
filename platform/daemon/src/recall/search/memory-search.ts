@@ -17,7 +17,7 @@ import {
 import type { FtsBase, MemorySearchFilters, SearchCompleteness, SearchDegradation } from "@signet/core-binding";
 import { expandScopeSlots, scopeSlotSql, type ScopeSlot } from "../../db/owner/statement-scope";
 import { normalizeAndHashContent } from "../text/content-normalization";
-import { getDbAccessor, getDbAccessorPath, runWriteTxAsync } from "../../db/owner/accessor";
+import { getDbAccessor, getDbAccessorPath, runWriteTxAsync, withoutReadSnapshot } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerContentRead, type ContentReadOf } from "../scope/content-read";
 import { scopeReader } from "../scope/read-scope";
@@ -2283,7 +2283,9 @@ async function scopedHybridRecall(
 	const crossEncoderRuntime = nativeRerankRuntime(cfg.pipelineV2.reranker);
 	const scoreWithCrossEncoder = createCrossEncoderScoreMemo({
 		score: (rerankQuery, documents, deadlineAt) =>
-			nativeRerank(crossEncoderModelId, rerankQuery, documents, crossEncoderRuntime, deadlineAt),
+			withoutReadSnapshot(() =>
+				nativeRerank(crossEncoderModelId, rerankQuery, documents, crossEncoderRuntime, deadlineAt),
+			),
 		activeDevice: nativeRerankActiveDevice,
 		requestedDevice: crossEncoderRuntime.device,
 	});
@@ -2516,6 +2518,7 @@ async function scopedHybridRecall(
 		cfg.search.temporal_prior_enabled && !params.since && !params.until && hasFreshnessIntent(params.query);
 
 	const keywordQuery = sanitizeFtsQuery((params.keywordQuery ?? query).trim());
+	let queryVecSettled = false;
 	const queryVecPromise = (() => {
 		const embeddingStart = performance.now();
 		let promise: Promise<number[] | null>;
@@ -2527,6 +2530,7 @@ async function scopedHybridRecall(
 			promise = Promise.reject(e);
 		}
 		const timed = promise.finally(() => {
+			queryVecSettled = true;
 			timings.record("query_embedding_total", embeddingStart);
 		});
 		timed.catch(() => undefined);
@@ -2733,7 +2737,9 @@ async function scopedHybridRecall(
 	embeddingProfileKnown.catch(() => undefined);
 	let queryVecF32: Float32Array | null = null;
 	try {
-		const queryVec = await timings.timeAsync("query_embedding_wait", () => queryVecPromise);
+		const queryVec = await timings.timeAsync("query_embedding_wait", () =>
+			queryVecSettled ? queryVecPromise : withoutReadSnapshot(() => queryVecPromise),
+		);
 		if (queryVec) queryVecF32 = new Float32Array(queryVec);
 	} catch (e) {
 		logger.warn("memory", "Embedding failed", { error: String(e) });
@@ -3264,12 +3270,16 @@ async function scopedHybridRecall(
 							outcome,
 						})
 					: blend;
-			const reranked = await rerank(query, candidates, provider, {
-				topN: cfg.pipelineV2.reranker.topN,
-				timeoutMs: cfg.pipelineV2.reranker.timeoutMs,
-				model: cfg.pipelineV2.reranker.model,
-				throwOnError: cfg.pipelineV2.reranker.useExtractionModel,
-			});
+			const reranking = () =>
+				rerank(query, candidates, provider, {
+					topN: cfg.pipelineV2.reranker.topN,
+					timeoutMs: cfg.pipelineV2.reranker.timeoutMs,
+					model: cfg.pipelineV2.reranker.model,
+					throwOnError: cfg.pipelineV2.reranker.useExtractionModel,
+				});
+			const reranked = await (cfg.pipelineV2.reranker.useExtractionModel
+				? withoutReadSnapshot(reranking)
+				: reranking());
 			const rerankedMap = new Map(reranked.map((row) => [row.id, row.score]));
 			if (outcome.kind === "cross-encoder") {
 				const device = nativeRerankActiveDevice();
@@ -3834,7 +3844,9 @@ async function scopedHybridRecall(
 		const llmSummaryStart = performance.now();
 		try {
 			const summCandidates = results.slice(0, 12).map((r) => ({ id: r.id, content: r.content, score: r.score }));
-			const s = await summarizeRecallWithLlm(getLlmProvider(), query, summCandidates, summarizeLeft);
+			const s = await withoutReadSnapshot(() =>
+				summarizeRecallWithLlm(getLlmProvider(), query, summCandidates, summarizeLeft),
+			);
 			if (s) recallSummary = redactCredentials(s);
 		} catch (e) {
 			checkRecallCancellation(execution);
