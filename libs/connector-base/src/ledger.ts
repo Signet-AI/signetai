@@ -38,7 +38,7 @@ export interface LedgerWriteOptions {
 	readonly mode?: number;
 	readonly write?: (path: string, content: string | Uint8Array) => void;
 	readonly backup?: (prior: Buffer) => string | Uint8Array;
-	readonly owned?: (prior: Buffer) => boolean;
+	readonly signet?: readonly string[];
 }
 
 export type LinkOutcome = "linked" | "conflict";
@@ -189,7 +189,7 @@ export class InstallLedger {
 		const prior =
 			entry?.kind === "file" && current !== null && digest(current) === entry.hash
 				? entry.prior
-				: current === null || options.owned?.(current)
+				: current === null || this.generated(current, bytes, options.signet)
 					? null
 					: this.backup(options.backup ? Buffer.from(options.backup(current)) : current);
 		this.directory(dirname(path));
@@ -347,6 +347,10 @@ export class InstallLedger {
 			this.record({ kind: "dir", path: dir });
 			if (lstat(dir) === null) mkdirSync(dir);
 		}
+	}
+
+	private generated(current: Buffer, next: Buffer, markers: readonly string[] | undefined): boolean {
+		return markers !== undefined && (current.equals(next) || markers.some((marker) => current.includes(marker)));
 	}
 
 	private find(path: string): Entry | undefined {

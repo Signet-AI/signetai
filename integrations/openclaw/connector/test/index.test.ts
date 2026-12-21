@@ -865,3 +865,18 @@ describe("OpenClaw plugin package step", () => {
 		expect(existsSync(join(workspace, "hooks", "agent-memory", "handler.js"))).toBe(false);
 	});
 });
+
+describe("OpenClaw user hook files", () => {
+	it("restores a user's own hook file on disconnect", async () => {
+		const workspace = join(tmpRoot, "agents");
+		const handler = join(workspace, "hooks", "agent-memory", "handler.js");
+		mkdirSync(join(handler, ".."), { recursive: true });
+		writeFileSync(handler, "export default async () => 'mine';\n");
+		process.env.OPENCLAW_CONFIG_PATH = join(tmpRoot, "openclaw.json");
+		writeFileSync(process.env.OPENCLAW_CONFIG_PATH, "{}\n");
+		const connector = new OpenClawConnector();
+		await connector.install(workspace, { configureWorkspace: false, runtimePath: "legacy" });
+		await connector.uninstall(workspace);
+		expect(readFileSync(handler, "utf-8")).toBe("export default async () => 'mine';\n");
+	});
+});

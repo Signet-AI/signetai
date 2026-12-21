@@ -102,7 +102,7 @@ export class PiConnector extends BaseConnector {
 		if (
 			ledger.write(targetPath, managedContent, {
 				mode: 0o600,
-				owned: (prior) => prior.toString("utf-8").includes(PI_MANAGED_MARKER),
+				signet: [PI_MANAGED_MARKER],
 			})
 		) {
 			filesWritten.push(targetPath);
