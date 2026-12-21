@@ -1,5 +1,5 @@
 import "../../../../../tests/support/connector-safety.js";
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	lstatSync,
 	mkdirSync,
@@ -10,7 +10,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import * as realOs from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	connectHarness,
@@ -20,12 +20,6 @@ import {
 	forgetConnection,
 	recordConnection,
 } from "@signet/connector-base";
-
-mock.module("node:os", () => ({
-	...realOs,
-	default: { ...realOs, homedir: () => process.env.HOME ?? realOs.homedir() },
-	homedir: () => process.env.HOME ?? realOs.homedir(),
-}));
 
 const { HARNESS_INSTALLERS, createHarnessConnector } = await import("./registry");
 
@@ -63,7 +57,7 @@ function snapshot(dir: string): Record<string, string> {
 }
 
 beforeEach(() => {
-	root = mkdtempSync(join(realOs.tmpdir(), "signet-ledger-class-"));
+	root = mkdtempSync(join(tmpdir(), "signet-ledger-class-"));
 	home = join(root, "home");
 	workspace = join(root, "workspace");
 	for (const [path, content] of Object.entries(USER_FILES)) {
@@ -89,10 +83,6 @@ afterEach(() => {
 	for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
 	Object.assign(process.env, saved);
 	rmSync(root, { recursive: true, force: true });
-});
-
-afterAll(() => {
-	mock.restore();
 });
 
 const harnesses = Object.keys(HARNESS_INSTALLERS).filter((id) => id !== "hermes-agent");

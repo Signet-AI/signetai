@@ -1,17 +1,11 @@
 import "../../../../tests/support/connector-safety.js";
-import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import * as realOs from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isJsonObject, parseHookCommand } from "@signet/connector-base";
 import { Command, type Option } from "commander";
 import { registerHookCommands } from "./hook.js";
-
-mock.module("node:os", () => ({
-	...realOs,
-	default: { ...realOs, homedir: () => process.env.HOME ?? realOs.homedir() },
-	homedir: () => process.env.HOME ?? realOs.homedir(),
-}));
 
 const { createHarnessConnector } = await import("../../../../platform/daemon/src/harness/install/registry.js");
 
@@ -19,7 +13,7 @@ const saved = { ...process.env };
 let root = "";
 
 beforeEach(() => {
-	root = mkdtempSync(join(realOs.tmpdir(), "signet-hook-commands-"));
+	root = mkdtempSync(join(tmpdir(), "signet-hook-commands-"));
 	mkdirSync(join(root, "workspace"), { recursive: true });
 	writeFileSync(join(root, "workspace", "agent.yaml"), "name: test\n");
 	writeFileSync(join(root, "workspace", "AGENTS.md"), "# agents\n");
@@ -34,10 +28,6 @@ afterEach(() => {
 	for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
 	Object.assign(process.env, saved);
 	rmSync(root, { recursive: true, force: true });
-});
-
-afterAll(() => {
-	mock.restore();
 });
 
 function jsonCommands(path: string): string[] {
