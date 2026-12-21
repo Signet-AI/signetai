@@ -3920,9 +3920,9 @@
     },
     {
       "path": "sources/lifecycle/update.ts",
-      "line": 121,
+      "line": 133,
       "api": "statSync",
-      "source": "if (!statSync(realpathSync(resolved)).isDirectory())",
+      "source": "if (!statSync(canonical).isDirectory())",
       "category": "hot-path"
     },
     {
