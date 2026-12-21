@@ -1120,8 +1120,9 @@ response's `items` cover the prefix; an item there with `ok: false` and
 `retryFrom` from references to flags that are retried.
 
 When the daemon loses a write's reply, for example because the database owner
-restarted, it reads the operation's identity back and reports it as applied or
-not applied. Only if that readback also fails is the response
+restarted, it reads the operation's identity back under the request's scope
+and reports it as applied or not applied. Only if that readback fails, or the
+written record is no longer visible in the request's scope, is the response
 `retryable: false` with `outcomeUnknown`, the indexes whose outcome is unknown.
 `items` still covers the confirmed prefix. Check the graph (for example with
 `search_entities` or the proposals list) before sending those operations
