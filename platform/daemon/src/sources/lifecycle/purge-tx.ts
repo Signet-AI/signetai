@@ -212,6 +212,15 @@ export function purgeColdEvidenceInTx(db: WriteDb, sourceId: string, agentId?: s
 		.run(sourceId, sourceId, ...(agentId === undefined ? [] : [agentId]), ...read.args).changes;
 }
 
+export function importedConversationCountStatement(sourceId: string, agentId: string, limit: number) {
+	return {
+		sql: "SELECT COUNT(*) AS n FROM (SELECT 1 FROM transcript_import_conversations WHERE agent_id = ? AND owner_source_id = ? AND state != 'removed' LIMIT ?)",
+		params: [agentId, sourceId, limit],
+		result: "get",
+		readonly: true,
+	} as const;
+}
+
 export interface PurgeSourceOwnedRowsInput {
 	readonly sourceId: string;
 	readonly agentId?: string;
