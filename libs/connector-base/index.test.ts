@@ -71,7 +71,7 @@ class TestConnector extends BaseConnector {
 		return { success: true, message: "ok", filesWritten: [] };
 	}
 
-	async uninstall(): Promise<UninstallResult> {
+	protected async removeSignatures(): Promise<UninstallResult> {
 		return { filesRemoved: [] };
 	}
 

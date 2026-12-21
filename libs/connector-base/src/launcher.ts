@@ -16,7 +16,7 @@ export function renderCommand(launcher: ResolvedCommand): string {
 	return [launcher.command, ...launcher.args].map((arg) => quoteCommandArg(arg)).join(" ");
 }
 
-export function parseHookLauncher(command: string): ResolvedCommand | undefined {
+function tokenize(command: string): string[] | undefined {
 	const clean = command
 		.trim()
 		.replace(
@@ -46,11 +46,6 @@ export function parseHookLauncher(command: string): ResolvedCommand | undefined 
 			continue;
 		}
 		if (!quote && /\s/.test(char)) {
-			if (started && value === "hook") {
-				const executable = args.shift();
-				const launcher = executable ? { command: executable, args } : undefined;
-				return isSignetCliLauncher(launcher) ? launcher : undefined;
-			}
 			if (started) args.push(value);
 			value = "";
 			started = false;
@@ -59,7 +54,75 @@ export function parseHookLauncher(command: string): ResolvedCommand | undefined 
 		value += char;
 		started = true;
 	}
-	return undefined;
+	if (quote) return undefined;
+	if (started) args.push(value);
+	return args;
+}
+
+export interface ParsedHookCommand {
+	readonly launcher: ResolvedCommand;
+	readonly args: readonly string[];
+}
+
+export function parseHookCommand(command: string): ParsedHookCommand | undefined {
+	const tokens = tokenize(command);
+	const index = tokens?.indexOf("hook") ?? -1;
+	if (!tokens || index < 1) return undefined;
+	const [executable, ...rest] = tokens.slice(0, index);
+	const launcher = executable ? { command: executable, args: rest } : undefined;
+	return launcher && isSignetCliLauncher(launcher) ? { launcher, args: tokens.slice(index + 1) } : undefined;
+}
+
+export function parseHookLauncher(command: string): ResolvedCommand | undefined {
+	return parseHookCommand(command)?.launcher;
+}
+
+export const HOOK_EVENTS = [
+	"session-start",
+	"user-prompt-submit",
+	"notifications",
+	"wake",
+	"session-end",
+	"stop",
+	"pre-compaction",
+	"compaction-complete",
+	"remember",
+	"recall",
+] as const;
+
+export type HookEvent = (typeof HOOK_EVENTS)[number];
+
+export type HookOutput = "codex-json" | "hook-json";
+
+export function buildHookCommand(
+	launcher: ResolvedCommand,
+	event: HookEvent,
+	harness: string,
+	options: { readonly output?: HookOutput; readonly args?: readonly string[] } = {},
+	platform: NodeJS.Platform = process.platform,
+): string {
+	return [
+		launcher.command,
+		...launcher.args,
+		"hook",
+		event,
+		"-H",
+		harness,
+		...(options.args ?? []),
+		...(options.output ? [`--${options.output}`] : []),
+	]
+		.map((arg) => quoteCommandArg(arg, platform))
+		.join(" ");
+}
+
+export function isSignetHookCommand(command: string, harness: string): boolean {
+	const parsed = parseHookCommand(command);
+	return (
+		parsed !== undefined &&
+		HOOK_EVENTS.some((event) => event === parsed.args[0]) &&
+		(parsed.args[1] === "-H" || parsed.args[1] === "--harness") &&
+		parsed.args[2] === harness
+	);
 }
 
 export function isSignetCliLauncher(launcher: ResolvedCommand | undefined): boolean {

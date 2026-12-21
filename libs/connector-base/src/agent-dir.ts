@@ -16,7 +16,11 @@ export interface AgentDir {
 	readonly resolveExtensionsDir: (env?: NodeJS.ProcessEnv) => string;
 	readonly listAgentDirCandidates: (env?: NodeJS.ProcessEnv) => readonly string[];
 	readonly hasSetup: (env?: NodeJS.ProcessEnv) => boolean;
-	readonly writeConfiguredAgentDir: (pathValue: string, env?: NodeJS.ProcessEnv) => string;
+	readonly writeConfiguredAgentDir: (
+		pathValue: string,
+		env?: NodeJS.ProcessEnv,
+		save?: (path: string, text: string) => void,
+	) => string;
 	readonly clearConfiguredAgentDir: (env?: NodeJS.ProcessEnv) => void;
 }
 
@@ -82,14 +86,20 @@ export function createAgentDir(config: AgentDirConfig): AgentDir {
 	const hasSetup = (env: NodeJS.ProcessEnv = process.env): boolean =>
 		listAgentDirCandidates(env).some((agentDir) => existsSync(agentDir));
 
-	const writeConfiguredAgentDir = (pathValue: string, env: NodeJS.ProcessEnv = process.env): string => {
+	const writeConfiguredAgentDir = (
+		pathValue: string,
+		env: NodeJS.ProcessEnv = process.env,
+		save: (path: string, text: string) => void = (path, text) => {
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(path, text);
+		},
+	): string => {
 		const agentDir = normalizePath(pathValue, env, config.legacyTildeExpansion);
 		const configPath = getConfigPath(env);
-		if (readConfiguredAgentDir(env) === agentDir) return configPath;
-		mkdirSync(dirname(configPath), { recursive: true });
-		writeFileSync(
+		const current = readConfiguredAgentDir(env) === agentDir ? readFileSync(configPath, "utf8") : null;
+		save(
 			configPath,
-			`${JSON.stringify({ version: 1, agentDir, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+			current ?? `${JSON.stringify({ version: 1, agentDir, updatedAt: new Date().toISOString() }, null, 2)}\n`,
 		);
 		return configPath;
 	};
