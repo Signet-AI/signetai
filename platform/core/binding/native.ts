@@ -47,6 +47,7 @@ export interface NativeHandle {
 interface Addon {
 	readonly NativeHandle: new (request: Uint8Array) => NativeHandle;
 	latestSchemaVersion(): number;
+	ownerOrphaned(): boolean;
 	migrationCatalog(): Uint8Array;
 	detectSchemaType(columns: readonly string[]): Uint8Array;
 	migrate(request: Uint8Array): Uint8Array;
@@ -60,6 +61,8 @@ function isAddon(value: unknown): value is Addon {
 		typeof value.NativeHandle === "function" &&
 		"latestSchemaVersion" in value &&
 		typeof value.latestSchemaVersion === "function" &&
+		"ownerOrphaned" in value &&
+		typeof value.ownerOrphaned === "function" &&
 		"migrate" in value &&
 		typeof value.migrate === "function" &&
 		"pure" in value &&

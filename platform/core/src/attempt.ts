@@ -13,3 +13,12 @@ export async function attemptAsync<T>(fn: () => Promise<T>): Promise<T | undefin
 		return undefined;
 	}
 }
+
+export interface RollbackTarget {
+	readonly inTransaction?: boolean;
+	exec(sql: string): unknown;
+}
+
+export function rollbackActiveTransaction(db: RollbackTarget): void {
+	if (db.inTransaction !== false) attempt(() => db.exec("ROLLBACK"));
+}

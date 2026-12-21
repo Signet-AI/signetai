@@ -43,6 +43,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
+	rollbackActiveTransaction,
 	activeVectorProjectionTable,
 	withFtsAdmissionWrites,
 	resolveSqliteJournalConfig,
@@ -1805,9 +1806,7 @@ export function backfillVecEmbeddings(
 				try {
 					db.exec("COMMIT");
 				} catch (commitError) {
-					try {
-						db.exec("ROLLBACK");
-					} catch {}
+					rollbackActiveTransaction(db);
 					throw commitError;
 				}
 				lastId = batchLastId;
@@ -1815,9 +1814,7 @@ export function backfillVecEmbeddings(
 				stopForBudget(e, Math.max(1, rows.length - processedRows));
 				break;
 			}
-			try {
-				db.exec("ROLLBACK");
-			} catch {}
+			rollbackActiveTransaction(db);
 			throw e;
 		}
 		if (sliced) {
@@ -2220,7 +2217,7 @@ function createAccessor(
 				writeConn.exec("COMMIT");
 				return result;
 			} catch (err) {
-				writeConn.exec("ROLLBACK");
+				rollbackActiveTransaction(writeConn);
 				throw err;
 			}
 		}, meta);

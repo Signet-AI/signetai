@@ -1,7 +1,8 @@
 import { migrate } from "@signet/core-binding";
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,4 +39,160 @@ describe("DB owner parent binding", () => {
 			rmSync(directory, { recursive: true, force: true });
 		}
 	}, 60_000);
+
+	async function orphanScenario(
+		jobId: string,
+		request: unknown,
+		options: { readonly warm?: unknown; readonly holdWriteLock: boolean },
+	): Promise<{
+		readonly result: Record<string, unknown> | undefined;
+		readonly workerExited: boolean;
+		readonly dbPath: string;
+	}> {
+		const directory = mkdtempSync(join(tmpdir(), "owner-orphan-job-"));
+		const dbPath = join(directory, "memory.db");
+		const releaseFile = join(directory, "release-parent");
+		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
+		const parent = spawn(
+			process.execPath,
+			[
+				join(import.meta.dir, "../../../test-support/orphan-parent.ts"),
+				join(import.meta.dir, "db-owner-worker.ts"),
+				dbPath,
+				releaseFile,
+			],
+			{ stdio: ["pipe", "pipe", "inherit"], detached: true },
+		);
+		const parentExited = new Promise<void>((resolve) => parent.once("exit", () => resolve()));
+		const events: Record<string, unknown>[] = [];
+		let buffered = "";
+		parent.stdout?.on("data", (chunk: Buffer) => {
+			buffered += chunk.toString("utf8");
+			let newline = buffered.indexOf("\n");
+			while (newline !== -1) {
+				events.push(JSON.parse(buffered.slice(0, newline)) as Record<string, unknown>);
+				buffered = buffered.slice(newline + 1);
+				newline = buffered.indexOf("\n");
+			}
+		});
+		const waitFor = async (predicate: () => boolean, timeoutMs: number): Promise<boolean> => {
+			const deadline = Date.now() + timeoutMs;
+			while (!predicate() && Date.now() < deadline) await Bun.sleep(10);
+			return predicate();
+		};
+		const submit = (id: string, lane: string, body: unknown): void => {
+			const now = Date.now();
+			parent.stdin?.write(
+				`${JSON.stringify({
+					type: "submit",
+					job: {
+						id,
+						operation: id,
+						lane,
+						workloadClass: lane === "write" ? "foreground" : "maintenance",
+						enqueuedAt: now,
+						deadlineAt: now + 60_000,
+						estimatedWorkUnits: 1,
+						cancellation: "pending",
+						request: body,
+					},
+				})}\n`,
+			);
+		};
+		const resultFor = (id: string) => events.find((event) => event.type === "result" && event.jobId === id);
+		const alive = (pid: number): boolean => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		let workerPid = 0;
+		let lock: Database | undefined;
+		try {
+			expect(await waitFor(() => events.some((event) => event.type === "ready"), 30_000)).toBe(true);
+			workerPid = Number(events.find((event) => event.type === "ready")?.pid);
+			submit("initialize", "maintenance", { kind: "initialize", agentsDir: directory });
+			expect(await waitFor(() => resultFor("initialize") !== undefined, 30_000)).toBe(true);
+			expect(resultFor("initialize")).toMatchObject({ outcome: "completed" });
+			if (options.warm !== undefined) {
+				submit("warm", "write", options.warm);
+				expect(await waitFor(() => resultFor("warm") !== undefined, 30_000)).toBe(true);
+				expect(resultFor("warm")).toMatchObject({ outcome: "completed" });
+			}
+			if (options.holdWriteLock) {
+				lock = new Database(dbPath);
+				lock.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+			}
+			submit(jobId, "write", request);
+			await Bun.sleep(300);
+			writeFileSync(releaseFile, "");
+			await parentExited;
+			if (lock !== undefined) {
+				lock.exec("ROLLBACK");
+				lock.close();
+				lock = undefined;
+			}
+			await waitFor(() => resultFor(jobId) !== undefined, 30_000);
+			const workerExited = await waitFor(() => !alive(workerPid), 10_000);
+			return { result: resultFor(jobId), workerExited, dbPath };
+		} finally {
+			lock?.close();
+			for (const target of [parent.pid === undefined ? 0 : -parent.pid, workerPid]) {
+				if (target === 0) continue;
+				try {
+					process.kill(target, "SIGKILL");
+				} catch {}
+			}
+			await waitFor(() => workerPid === 0 || !alive(workerPid), 10_000);
+			rmSync(directory, { recursive: true, force: true });
+		}
+	}
+
+	test("an owner whose parent dies mid-job reports OWNER_ORPHANED for that job and exits", async () => {
+		const outcome = await orphanScenario(
+			"orphaned-write",
+			{
+				kind: "transaction",
+				transaction: {
+					statements: [
+						{ sql: "CREATE TABLE orphan_fixture(x INTEGER)", result: "run" },
+						{
+							sql: "INSERT INTO orphan_fixture WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000000) SELECT i FROM n",
+							result: "run",
+						},
+					],
+				},
+			},
+			{ holdWriteLock: false },
+		);
+		expect(outcome.result).toMatchObject({
+			outcome: "failed",
+			error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },
+		});
+		expect(outcome.workerExited).toBe(true);
+	}, 120_000);
+
+	test("an orphaned transcript write reports OWNER_ORPHANED instead of the rollback error", async () => {
+		const transcript = (sessionKey: string) => ({
+			kind: "session_transcript_write",
+			input: {
+				agentId: "agent-a",
+				sessionKey,
+				harness: "orphan",
+				project: "project-a",
+				transcript: `User: ${sessionKey} evidence`,
+			},
+		});
+		const outcome = await orphanScenario("orphaned-transcript", transcript("orphaned"), {
+			warm: transcript("warm"),
+			holdWriteLock: true,
+		});
+		expect(outcome.result).toMatchObject({
+			outcome: "failed",
+			error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },
+		});
+		expect(outcome.workerExited).toBe(true);
+	}, 120_000);
 });
