@@ -2394,6 +2394,39 @@ describe("transcript capture worker", () => {
 		).toBe(0);
 	});
 
+	it("requeues a dead capture only for its own agent and then captures it", async () => {
+		expect(await prompt("scoped-dead", "Stored opening turn.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const dead = await prompt("scoped-dead", "Died before the fix.");
+		if (!dead) throw new Error("Prompt evidence was not admitted");
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE transcript_capture_jobs SET status = 'dead', attempts = max_attempts WHERE id = ?").run(dead);
+		});
+		const ctx = { reason: "test", actor: "operator", actorType: "operator" as const };
+		const requeue = (agentId: string) =>
+			getDbAccessor().withWriteTx((db) =>
+				requeueDeadJobsInTx(db, ctx, {
+					tables: ["capture"],
+					readScope: { reach: { kind: "own", agentId }, projects: null, compartments: "all" },
+				}),
+			);
+		const status = () =>
+			getDbAccessor().withReadDb(
+				(db) => db.prepare("SELECT status FROM transcript_capture_jobs WHERE id = ?").get(dead) as { status: string },
+			);
+		expect(requeue("agent-b").affected).toBe(0);
+		expect(status()).toEqual({ status: "dead" });
+		expect(requeue("agent-a").affected).toBe(1);
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const stored = getDbAccessor().withReadDb(
+			(db) =>
+				db
+					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?")
+					.get("scoped-dead") as { content: string },
+		);
+		expect(stored.content).toContain("Died before the fix.");
+	});
+
 	it("counts captures still waiting after two minutes only in sessions the reader can see", async () => {
 		const { countWaitingTranscriptCaptures } = await import("./worker");
 		expect(await prompt("waiting-stored", "Stored opening turn.")).toBeTruthy();

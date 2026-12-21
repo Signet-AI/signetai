@@ -1496,6 +1496,33 @@ describe("showStatus readiness labeling", () => {
 		}
 	});
 
+	it("names the operator retry for dead transcript captures", async () => {
+		const root = mkdtempSync(join(tmpdir(), "health-status-dead-capture-"));
+		try {
+			const base = runningDaemonDeps(root, {
+				status: "healthy",
+				detail: "/health responded",
+				url: "http://127.0.0.1:3850",
+				listenerPresent: true,
+				processPid: 42,
+				stalePid: null,
+			});
+			const daemon = await base.getDaemonStatus();
+			const output = await captureStatus({
+				...base,
+				getDaemonStatus: async () => ({
+					...daemon,
+					transcripts: { pending: 0, failed: 0, dead: 5, quarantined: 0 },
+				}),
+			});
+			expect(output).toContain("(5 failed/dead)");
+			expect(output).toContain("Dead captures ran out of attempts");
+			expect(output).toContain("signet repair queue requeue --tables capture --apply");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("labels a missing captured-session count as unavailable", async () => {
 		const root = mkdtempSync(join(tmpdir(), "health-status-sessions-"));
 		try {

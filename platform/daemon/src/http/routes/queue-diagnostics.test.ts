@@ -210,8 +210,48 @@ describe("POST /api/diagnostics/queue/repair", () => {
 		const body = (await capture.json()) as { success: boolean; affected: number; message: string };
 		expect(capture.status, body.message).toBe(200);
 		expect(body).toMatchObject({ success: true, affected: 1 });
-		expect(body.message).toContain("1 quarantined transcript capture(s)");
+		expect(body.message).toContain("1 quarantined or dead transcript capture(s)");
 		expect(status()).toEqual({ status: "pending", attempts: 0, error: null });
+	});
+
+	it("requeues a dead transcript capture and reopens its hook receipt", async () => {
+		const at = "2026-06-20T10:00:00.000Z";
+		env.db
+			.prepare(
+				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript,
+					captured_at, status, attempts, max_attempts, created_at, updated_at, error)
+				 VALUES ('tcj_dead', 'default', 'codex', 's', 's', 'User: x', ?, 'dead', 5, 5, ?, ?, 'Invalid canonical transcript JSONL record')`,
+			)
+			.run(at, at, at);
+		env.db
+			.prepare(
+				`INSERT INTO hook_transcript_receipts (id, agent_id, principal_id, credential_kind, credential_id, harness,
+					session_key, sha256, size_bytes, result_json)
+				 VALUES ('upload-dead', 'default', 'p', 'local', 'c', 'codex', 's', 'sha', 7, ?)`,
+			)
+			.run(
+				JSON.stringify({ memoriesSaved: 0, queued: false, captureFailed: true, transcriptCaptureJobId: "tcj_dead" }),
+			);
+		const res = await env.app.request("/api/diagnostics/queue/repair", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ action: "requeue", tables: ["capture"], dryRun: false }),
+		});
+		const body = (await res.json()) as { success: boolean; affected: number; message: string };
+		expect(res.status, body.message).toBe(200);
+		expect(body).toMatchObject({ success: true, affected: 1 });
+		expect(body.message).toContain("1 quarantined or dead transcript capture(s)");
+		expect(
+			env.db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = 'tcj_dead'").get(),
+		).toEqual({ status: "pending", attempts: 0, error: null });
+		const receipt = env.db
+			.prepare("SELECT result_json FROM hook_transcript_receipts WHERE id = 'upload-dead'")
+			.get() as { result_json: string };
+		expect(JSON.parse(receipt.result_json)).toEqual({
+			memoriesSaved: 0,
+			queued: true,
+			transcriptCaptureJobId: "tcj_dead",
+		});
 	});
 
 	it("rejects invalid action with 400", async () => {
