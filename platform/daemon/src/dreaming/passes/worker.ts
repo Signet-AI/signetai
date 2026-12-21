@@ -33,6 +33,7 @@ import {
 	selectDreamingPassMode,
 } from "./dreaming";
 import { DREAMING_CONTENT_ATTENTION_KINDS } from "./attention";
+import { DreamingInferenceError } from "./usage";
 import { autoRequeueRepairedDreamingEvidence, type DreamingEvidenceRetryPolicy } from "../evidence/retry";
 import { compactDreamingHistory, type DreamingHistoryCompleter, narrowDreamingPassScopeKey } from "./history";
 import type { PiAgentRetryPolicy } from "../../inference/providers/pi-agent-protocol";
@@ -429,12 +430,12 @@ export function startDreamingWorker(
 					},
 				);
 				if (!result.ok) {
-					throw routedFailure(result.error);
+					throw new DreamingInferenceError(routedFailure(result.error).message, result.attempts);
 				}
 				return {
 					summary: `Dreaming agent completed through ${result.value.decision.targetRef}`,
 					attribution: result.value.attribution,
-					usage: result.value.attempts.find((attempt) => attempt.ok)?.usage ?? null,
+					attempts: result.value.attempts,
 				};
 			},
 		};

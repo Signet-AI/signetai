@@ -57,4 +57,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(super::v204_relabel_admission::ARTIFACTS),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 205,
+        name: "Dreaming pass inference targets",
+        up: super::v205_dreaming_pass_inference_targets::up,
+        artifacts: Some(super::v205_dreaming_pass_inference_targets::ARTIFACTS),
+        foreign_keys_off: false,
+    },
 ];

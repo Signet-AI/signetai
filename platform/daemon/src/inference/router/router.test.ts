@@ -813,6 +813,182 @@ printf 'never reached\\n'
 		}
 	});
 
+	it("bills only metered calls and names the account that served each attempt", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-billing-"));
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		process.env.OPENAI_API_KEY = "test-billing-key";
+		let chatRequests = 0;
+		let rejectSubscription = false;
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch(request: Request) {
+				if (request.method !== "POST") return new Response("not found", { status: 404 });
+				chatRequests++;
+				if (rejectSubscription && chatRequests === 1)
+					return Response.json(
+						{ error: { message: "The model is not supported when using Codex with a ChatGPT account." } },
+						{ status: 400 },
+					);
+				return openAiSseResponse("agent completed", { prompt_tokens: 100_000, completion_tokens: 10_000 });
+			},
+		});
+		const endpoint = `http://127.0.0.1:${server.port}/v1`;
+		writeFileSync(
+			join(dir, "agent.yaml"),
+			`inference:
+  defaultPolicy: billing
+  accounts:
+    plan:
+      kind: subscription_session
+      providerFamily: deepseek
+      credentialRef: OPENAI_API_KEY
+    metered:
+      kind: api
+      providerFamily: deepseek
+      credentialRef: OPENAI_API_KEY
+  targets:
+    plan:
+      executor: openai-compatible
+      account: plan
+      endpoint: ${endpoint}
+      models:
+        default:
+          model: deepseek-flash
+    metered:
+      executor: openai-compatible
+      account: metered
+      endpoint: ${endpoint}
+      models:
+        default:
+          model: deepseek-flash
+  policies:
+    billing:
+      mode: automatic
+      defaultTargets:
+        - plan/default
+      fallbackTargets:
+        - metered/default
+  workloads:
+    memoryExtraction:
+      policy: billing
+`,
+		);
+		try {
+			const router = getOrCreateInferenceRouter(dir);
+			const served = await router.runAgent(
+				{ operation: "memory_extraction", promptPreview: "subscription billing" },
+				"Use the supplied daemon tools.",
+				[],
+				{ timeoutMs: 5_000 },
+			);
+			expect(served.ok).toBe(true);
+			if (!served.ok) return;
+			const [subscription] = served.value.attempts;
+			expect(subscription).toMatchObject({
+				targetRef: "plan/default",
+				account: "plan",
+				kind: "subscription_session",
+				ok: true,
+				billedCost: 0,
+			});
+			expect(subscription?.usage?.totalCost).toBeGreaterThan(0);
+
+			chatRequests = 0;
+			rejectSubscription = true;
+			const fellBack = await router.runAgent(
+				{ operation: "memory_extraction", promptPreview: "subscription fallback" },
+				"Use the supplied daemon tools.",
+				[],
+				{ timeoutMs: 5_000 },
+			);
+			expect(fellBack.ok).toBe(true);
+			if (!fellBack.ok) return;
+			const [rejected, metered] = fellBack.value.attempts;
+			expect(rejected).toMatchObject({
+				targetRef: "plan/default",
+				account: "plan",
+				kind: "subscription_session",
+				ok: false,
+			});
+			expect(rejected?.billedCost ?? 0).toBe(0);
+			expect(metered).toMatchObject({ targetRef: "metered/default", account: "metered", kind: "api", ok: true });
+			expect(metered?.usage?.totalCost).toBeGreaterThan(0);
+			expect(metered?.billedCost).toBe(metered?.usage?.totalCost ?? null);
+		} finally {
+			server.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("reports usage a Pi agent session spent before it failed", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-failed-usage-"));
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		process.env.OPENAI_API_KEY = "test-billing-key";
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch(request: Request) {
+				if (request.method !== "POST") return new Response("not found", { status: 404 });
+				const chunks = [
+					`data: ${JSON.stringify({ choices: [{ delta: { content: "partial" } }] })}\n\n`,
+					`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5_000, completion_tokens: 200 } })}\n\n`,
+					`data: ${JSON.stringify({ error: { message: "upstream failed after usage" } })}\n\n`,
+				];
+				return new Response(chunks.join(""), { status: 200, headers: { "content-type": "text/event-stream" } });
+			},
+		});
+		writeFileSync(
+			join(dir, "agent.yaml"),
+			`inference:
+  defaultPolicy: metered
+  accounts:
+    metered:
+      kind: api
+      providerFamily: deepseek
+      credentialRef: OPENAI_API_KEY
+  targets:
+    metered:
+      executor: openai-compatible
+      account: metered
+      endpoint: http://127.0.0.1:${server.port}/v1
+      models:
+        default:
+          model: deepseek-flash
+  policies:
+    metered:
+      mode: strict
+      defaultTargets:
+        - metered/default
+  workloads:
+    memoryExtraction:
+      policy: metered
+`,
+		);
+		try {
+			const result = await getOrCreateInferenceRouter(dir).runAgent(
+				{ operation: "memory_extraction", promptPreview: "failed usage" },
+				"Use the supplied daemon tools.",
+				[],
+				{ timeoutMs: 5_000 },
+			);
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.attempts).toEqual([
+				expect.objectContaining({
+					targetRef: "metered/default",
+					account: "metered",
+					kind: "api",
+					ok: false,
+					usage: expect.objectContaining({ inputTokens: 5_000, outputTokens: 200 }),
+				}),
+			]);
+		} finally {
+			server.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps the Pi agent permit until timeout abort cleanup settles (#1333)", async () => {
 		const originalLimit = getLlmConcurrencyStatus().limit;
 		let settleAbort: (() => void) | undefined;

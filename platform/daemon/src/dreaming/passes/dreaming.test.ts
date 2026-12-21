@@ -11,6 +11,7 @@ import type { DbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { runDbOwnerDomainOperation } from "../../db/owner/runtime";
 import type { DreamingAgentExecutor } from "./dreaming";
 import { DEFAULT_DREAMING_POLICIES } from "./policies";
+import { DreamingInferenceError } from "./usage";
 import { executeMemoryHead } from "../head/owner";
 import { type TelemetryCollector, type TelemetryEvent, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { countTokens, resetTokenizerStats, tokenizerStats } from "../../recall/text/tokenizer";
@@ -2818,16 +2819,22 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 				async run() {
 					return {
 						summary: "Reviewed the deployment",
-						usage: {
-							inputTokens: 9_000,
-							outputTokens: 600,
-							cacheReadTokens: 150_000,
-							cacheCreationTokens: 4_000,
-							totalTokens: 163_600,
-							totalCost: null,
-							totalDurationMs: 10,
-							peakContextTokens: 93_000,
-						},
+						attempts: [
+							{
+								targetRef: "local/default",
+								ok: true,
+								usage: {
+									inputTokens: 9_000,
+									outputTokens: 600,
+									cacheReadTokens: 150_000,
+									cacheCreationTokens: 4_000,
+									totalTokens: 163_600,
+									totalCost: null,
+									totalDurationMs: 10,
+									peakContextTokens: 93_000,
+								},
+							},
+						],
 					};
 				},
 			},
@@ -2842,6 +2849,217 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		});
 		const [listed] = await getDreamingPasses(accessor, AGENT, 1);
 		expect(listed?.tokensPeakContext).toBe(93_000);
+	});
+
+	const spentUsage = (inputTokens: number, outputTokens: number, cacheReadTokens: number, totalCost: number) => ({
+		inputTokens,
+		outputTokens,
+		cacheReadTokens,
+		cacheCreationTokens: 0,
+		totalTokens: inputTokens + outputTokens + cacheReadTokens,
+		totalCost,
+		totalDurationMs: 10,
+	});
+	const storedUsage = (passId: string) =>
+		db
+			.prepare(
+				"SELECT status, tokens_consumed, tokens_input, tokens_output, tokens_cache_read, tokens_cost, inference_targets_json FROM dreaming_passes WHERE id = ?",
+			)
+			.get(passId) as {
+			status: string;
+			tokens_consumed: number | null;
+			tokens_input: number | null;
+			tokens_output: number | null;
+			tokens_cache_read: number | null;
+			tokens_cost: number | null;
+			inference_targets_json: string | null;
+		};
+	const latestPassId = () =>
+		(db.prepare("SELECT id FROM dreaming_passes ORDER BY rowid DESC LIMIT 1").get() as { id: string }).id;
+
+	it("records usage spent by a content pass that fails finalization", async () => {
+		seedTranscript(db, "usage-failed", "A deploy discussion that the pass reads before failing.");
+		await expect(
+			runDreamingAgentPass(
+				accessor,
+				{
+					async run() {
+						return {
+							summary: "Ended without a head commit",
+							attempts: [
+								{
+									targetRef: "paid/default",
+									account: "openai-key",
+									kind: "api",
+									ok: true,
+									usage: spentUsage(1_200, 300, 4_000, 0.05),
+									billedCost: 0.05,
+								},
+							],
+						};
+					},
+				},
+				defaultCfg(),
+				"/tmp",
+				AGENT,
+				[AGENT],
+				"incremental-content",
+			),
+		).rejects.toThrow("Content pass finalization requires a successful memory-head commit");
+		const passId = latestPassId();
+		expect(storedUsage(passId)).toEqual({
+			status: "failed",
+			tokens_consumed: 5_500,
+			tokens_input: 1_200,
+			tokens_output: 300,
+			tokens_cache_read: 4_000,
+			tokens_cost: 0.05,
+			inference_targets_json: JSON.stringify([
+				{ targetRef: "paid/default", account: "openai-key", kind: "api", ok: true, tokens: 5_500, cost: 0.05 },
+			]),
+		});
+		const [listed] = await getDreamingPasses(accessor, AGENT, 1);
+		expect(listed?.tokensCost).toBe(0.05);
+		expect(listed?.inferenceTargets).toEqual([
+			{ targetRef: "paid/default", account: "openai-key", kind: "api", ok: true, tokens: 5_500, cost: 0.05 },
+		]);
+	});
+
+	it("records usage spent before every inference target failed", async () => {
+		seedTranscript(db, "usage-inference-failed", "A deploy discussion that the provider never finished.");
+		await expect(
+			runDreamingAgentPass(
+				accessor,
+				{
+					async run() {
+						throw new DreamingInferenceError("All routed agent targets failed.", [
+							{
+								targetRef: "paid/default",
+								account: "openai-key",
+								kind: "api",
+								ok: false,
+								usage: spentUsage(800, 50, 0, 0.002),
+								billedCost: 0.002,
+							},
+						]);
+					},
+				},
+				defaultCfg(),
+				"/tmp",
+				AGENT,
+				[AGENT],
+				"incremental-content",
+			),
+		).rejects.toThrow("All routed agent targets failed.");
+		expect(storedUsage(latestPassId())).toMatchObject({
+			status: "failed",
+			tokens_consumed: 850,
+			tokens_input: 800,
+			tokens_output: 50,
+			tokens_cost: 0.002,
+		});
+	});
+
+	it("bills nothing for a pass served by a subscription account", async () => {
+		seedSummary(db, "subscription-pass", "The deployment review is deferred pending an owner.", 10);
+		const result = await runDreamingAgentPass(
+			accessor,
+			{
+				async run() {
+					return {
+						summary: "Dreaming agent completed through chatgpt-dreaming/default",
+						attempts: [
+							{
+								targetRef: "chatgpt-dreaming/default",
+								account: "chatgpt",
+								kind: "subscription_session",
+								ok: true,
+								usage: spentUsage(44_366, 5_063, 463_232, 0.0908),
+								billedCost: 0,
+							},
+						],
+					};
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT],
+			"incremental",
+		);
+		expect(storedUsage(result.passId)).toEqual({
+			status: "completed",
+			tokens_consumed: 512_661,
+			tokens_input: 44_366,
+			tokens_output: 5_063,
+			tokens_cache_read: 463_232,
+			tokens_cost: 0,
+			inference_targets_json: JSON.stringify([
+				{
+					targetRef: "chatgpt-dreaming/default",
+					account: "chatgpt",
+					kind: "subscription_session",
+					ok: true,
+					tokens: 512_661,
+					cost: 0,
+				},
+			]),
+		});
+	});
+
+	it("bills only the metered calls of a pass that fell back from a subscription", async () => {
+		seedSummary(db, "fallback-pass", "The deployment review is deferred pending an owner.", 10);
+		const result = await runDreamingAgentPass(
+			accessor,
+			{
+				async run() {
+					return {
+						summary: "Dreaming agent completed through paid/default",
+						attempts: [
+							{
+								targetRef: "chatgpt-dreaming/default",
+								account: "chatgpt",
+								kind: "subscription_session",
+								ok: false,
+								usage: spentUsage(3_000, 0, 0, 0.0075),
+								billedCost: 0,
+							},
+							{
+								targetRef: "paid/default",
+								account: "openai-key",
+								kind: "api",
+								ok: true,
+								usage: spentUsage(2_000, 500, 0, 0.004),
+								billedCost: 0.004,
+							},
+						],
+					};
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT],
+			"incremental",
+		);
+		const stored = storedUsage(result.passId);
+		expect(stored).toMatchObject({
+			status: "completed",
+			tokens_consumed: 5_500,
+			tokens_input: 5_000,
+			tokens_cost: 0.004,
+		});
+		expect(JSON.parse(stored.inference_targets_json ?? "null")).toEqual([
+			{
+				targetRef: "chatgpt-dreaming/default",
+				account: "chatgpt",
+				kind: "subscription_session",
+				ok: false,
+				tokens: 3_000,
+				cost: 0,
+			},
+			{ targetRef: "paid/default", account: "openai-key", kind: "api", ok: true, tokens: 2_500, cost: 0.004 },
+		]);
 	});
 
 	it("carries compacted pass history into a later pass", async () => {
