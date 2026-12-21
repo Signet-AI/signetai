@@ -356,6 +356,7 @@ import {
 	deliveredOffsetForSource,
 	evidenceContentSha256,
 	failedOperationEvidence,
+	heldDreamingEvidenceSummary,
 	recordDreamingEvidenceConsumptionInTx,
 	resolveImportedSourceAttentionInTx,
 	SEEN_IMPORTED_SOURCE_ATTENTION_SQL,
@@ -2081,7 +2082,6 @@ async function executeDreamingAgentPass(
 	let applied = 0;
 	let failed = 0;
 	let attempts: readonly DreamingInferenceAttempt[] = [];
-	let unconfirmed = 0;
 	try {
 		const historyScopes = liveOptions?.userRequest !== undefined ? [agentId] : scopes;
 		await ownerTransaction(
@@ -2301,7 +2301,6 @@ ${JSON.stringify(liveOptions.userRequest)}
 				applied += result.items.filter((item) => item.ok).length;
 				failed += result.items.filter((item) => !item.ok).length;
 				if (!result.ok && result.items.length === 0) failed++;
-				unconfirmed += result.outcomeUnknown?.length ?? 0;
 				await recordDreamingOperationEffects(accessor, scopeId, effects, result, operations, retirementCandidates);
 				retirementCandidates = new Map();
 				await resolveRequeuedDreamingEvidence(accessor, scopeId, passId, result, operations);
@@ -2425,11 +2424,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 					: `Content pass finalization requires a successful memory-head commit: memory_head_commit was rejected (${rejection.code}): ${rejection.error}`,
 			);
 		}
-		const reported = executorResult.summary?.trim() || "Agentic Dreaming pass completed";
-		const summary =
-			unconfirmed === 0
-				? reported
-				: `${reported}\n\n${unconfirmed} ontology operation(s) have an unconfirmed outcome; their evidence was left for a later pass.`;
+		const summary = executorResult.summary?.trim() || "Agentic Dreaming pass completed";
 		const attribution = executorResult.attribution ?? null;
 		const usage = spent.usage;
 		const tokensConsumed = usage?.totalTokens ?? null;
@@ -2753,6 +2748,8 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		manifest.memoryHead = memoryHeadResult;
 		db.prepare("UPDATE dreaming_passes SET runbook_json = ? WHERE id = ?").run(JSON.stringify(manifest), input.passId);
 	}
+	const failedEvidence = failedOperationEvidence(db, input.passId, input.agentId, input.scopes);
+	const heldEvidenceNote = heldDreamingEvidenceSummary(failedEvidence);
 	if (input.mode !== "incremental-hygiene") {
 		const runbook = db
 			.prepare("SELECT runbook_json AS runbookJson FROM dreaming_passes WHERE id = ?")
@@ -2765,7 +2762,6 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 			parsedRunbook = null;
 		}
 		const runbookDeferred = parsedRunbook === null ? null : deferredEvidenceKeys(parsedRunbook, input.agentId);
-		const failedEvidence = failedOperationEvidence(db, input.passId, input.agentId, input.scopes);
 		const deferredEvidence =
 			runbookDeferred === null ? null : new Set([...runbookDeferred, ...failedEvidence.sources, ...peerHeldEvidence]);
 		const reviewedExcludedEvidence =
@@ -2826,7 +2822,7 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		input.applied,
 		0,
 		input.failed,
-		input.summary,
+		heldEvidenceNote === null ? input.summary : `${input.summary}\n\n${heldEvidenceNote}`,
 		input.passId,
 	);
 	releaseDreamingEvidenceLeasesInTx(db, input.passId);
