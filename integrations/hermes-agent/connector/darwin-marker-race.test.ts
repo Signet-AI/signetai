@@ -5,6 +5,8 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+await import("@signet/core");
+
 const fs = await import("node:fs");
 const childProcess = await import("node:child_process");
 const realFs = { ...fs };
