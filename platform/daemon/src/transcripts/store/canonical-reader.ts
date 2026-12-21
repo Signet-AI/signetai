@@ -47,6 +47,10 @@ function isTranscriptRole(value: unknown): value is TranscriptRole {
 	return value === "user" || value === "assistant" || value === "unknown";
 }
 
+function optionalText(value: unknown): boolean {
+	return value === undefined || value === null || typeof value === "string";
+}
+
 function isCanonicalRecord(value: unknown): value is CanonicalTranscriptRecord {
 	if (typeof value !== "object" || value === null) return false;
 	const record: Partial<Record<keyof CanonicalTranscriptRecord, unknown>> = value;
@@ -55,7 +59,9 @@ function isCanonicalRecord(value: unknown): value is CanonicalTranscriptRecord {
 		typeof record.content === "string" &&
 		isTranscriptRole(record.role) &&
 		typeof record.agent_id === "string" &&
-		typeof record.harness === "string"
+		typeof record.harness === "string" &&
+		optionalText(record.session_key) &&
+		optionalText(record.session_id)
 	);
 }
 

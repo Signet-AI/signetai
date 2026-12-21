@@ -147,14 +147,19 @@ export function scanByte(scan: Scan, byte: number): void {
 }
 
 function usable(scan: Scan, index: number): string | null {
-	const text = scan.texts[index];
+	const text = scan.texts[index]?.trim();
 	return scan.root === 1 && scan.kinds[index] === TEXT && text ? text : null;
+}
+
+function sessionField(scan: Scan): number {
+	const kind = scan.kinds[1];
+	return kind === ABSENT || kind === NULLISH || (kind === TEXT && usable(scan, 1) === null) ? 2 : 1;
 }
 
 export function attribute(scan: Scan, agentId: string, sessionKeys: readonly string[]): "owned" | "retained" | "other" {
 	const agent = usable(scan, 0);
 	if (agent !== null && agent !== agentId) return "other";
-	const session = usable(scan, scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1);
+	const session = usable(scan, sessionField(scan));
 	if (agent === null || session === null) return "retained";
 	return sessionKeys.includes(session) ? "owned" : "other";
 }

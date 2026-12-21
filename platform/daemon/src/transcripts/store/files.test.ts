@@ -641,3 +641,14 @@ test("retained bytes count only units naming no agent, or the purging agent with
 	expect(checkpoint?.retained).toBe(reported.length);
 	expect(checkpoint?.retainedBytes).toBe(reported.join("").length);
 });
+
+test("purge trims owner values the way the reader does", async () => {
+	const padded = `${JSON.stringify({ agent_id: ` ${AGENT} `, session_key: ` ${KEY} `, content: "padded owner" })}\n`;
+	const blankKey = `${JSON.stringify({ agent_id: AGENT, session_key: "  ", session_id: KEY, content: "blank key" })}\n`;
+	const kept = `${JSON.stringify({ agent_id: ` ${AGENT} `, session_key: " other ", content: "padded other" })}\n`;
+	writeFileSync(path, padded + blankKey + kept);
+	const checkpoint = await drain();
+	expect(readFileSync(path, "utf8")).toBe(kept);
+	expect(checkpoint?.records).toBe(2);
+	expect(checkpoint?.retained).toBe(0);
+});
