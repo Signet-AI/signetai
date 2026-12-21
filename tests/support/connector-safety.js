@@ -10,15 +10,19 @@ const python = join(import.meta.dir, "python");
 function record(value) {
 	return typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value)) : {};
 }
+function prepend(entry, value, separator) {
+	if (value === undefined || value === "") return entry;
+	return value.startsWith(entry) ? value : `${entry}${separator}${value}`;
+}
 export function guardedTestEnvironment(value = process.env) {
 	const env = Object.fromEntries(Object.entries(record(value)).filter((entry) => typeof entry[1] === "string"));
 	return {
 		...env,
 		SIGNET_TEST_BLOCKED_FETCHES: journal,
 		PYTHONDONTWRITEBYTECODE: "1",
-		BUN_OPTIONS: `--preload=${preload} ${env.BUN_OPTIONS ?? ""}`,
-		NODE_OPTIONS: `--require ${preload} ${env.NODE_OPTIONS ?? ""}`,
-		PYTHONPATH: `${python}${env.PYTHONPATH ? delimiter + env.PYTHONPATH : ""}`,
+		BUN_OPTIONS: prepend(`--preload=${preload}`, env.BUN_OPTIONS, " "),
+		NODE_OPTIONS: prepend(`--require ${preload}`, env.NODE_OPTIONS, " "),
+		PYTHONPATH: prepend(python, env.PYTHONPATH, delimiter),
 	};
 }
 Object.assign(process.env, guardedTestEnvironment());

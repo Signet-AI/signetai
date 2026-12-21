@@ -35,6 +35,19 @@ afterEach(() => {
 	process.exitCode = 0;
 });
 
+function withoutDaemonNetwork(): () => void {
+	const fetch = globalThis.fetch;
+	globalThis.fetch = Object.assign(
+		async () => {
+			throw new Error("health fixture has no daemon endpoint");
+		},
+		{ preconnect: () => undefined },
+	);
+	return () => {
+		globalThis.fetch = fetch;
+	};
+}
+
 function depsFor(basePath: string) {
 	return {
 		agentsDir: basePath,
@@ -361,6 +374,7 @@ describe("protection availability", () => {
 	it("keeps daemon inspection errors separate from protection failures", async () => {
 		const root = mkdtempSync(join(tmpdir(), "health-status-error-"));
 		const oldLog = console.log;
+		const restoreFetch = withoutDaemonNetwork();
 		const lines: string[] = [];
 		try {
 			const deps = {
@@ -387,6 +401,7 @@ describe("protection availability", () => {
 			}
 		} finally {
 			console.log = oldLog;
+			restoreFetch();
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
@@ -398,6 +413,7 @@ describe("protection availability", () => {
 	])("limits protection text to a running daemon for $name", async ({ running, owned }) => {
 		const root = mkdtempSync(join(tmpdir(), "health-protection-text-"));
 		const oldLog = console.log;
+		const restoreFetch = withoutDaemonNetwork();
 		const lines: string[] = [];
 		try {
 			const deps = depsFor(root);
@@ -420,6 +436,7 @@ describe("protection availability", () => {
 			}
 		} finally {
 			console.log = oldLog;
+			restoreFetch();
 			rmSync(root, { recursive: true, force: true });
 		}
 	});

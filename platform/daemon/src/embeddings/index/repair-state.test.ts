@@ -143,7 +143,7 @@ describe("embedding repair state", () => {
 			},
 		};
 
-		expect(
+		await expect(
 			finishEmbeddingRepairLease(
 				flakyAccessor,
 				lease,
