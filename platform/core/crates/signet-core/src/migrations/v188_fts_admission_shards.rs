@@ -16,7 +16,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_fts_shard_members_partition",
         "idx_fts_shard_members_row",
     ],
-    triggers: &[],
+    verify: None,
     columns: &[],
 };
 

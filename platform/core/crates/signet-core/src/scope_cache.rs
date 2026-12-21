@@ -5,13 +5,11 @@ use chrono::{DateTime, FixedOffset};
 use crate::executor::Tx;
 use crate::isolation_contract::ReaderInput;
 use crate::isolation_scope::ReadScope;
-use crate::migrations::AUTHORITY_TRIGGERS;
+use crate::migrations::{AUTHORITY_TRIGGERS_SQL, missing_authority_trigger};
 use crate::{Error, Params, Result, Value};
 
 const CAPACITY: usize = 64;
 const VERSION_SQL: &str = "SELECT version,(SELECT schema_version FROM pragma_schema_version) AS schema_version FROM authority_version WHERE id=1";
-const TRIGGERS_SQL: &str =
-    "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'authority_version_*'";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Validity {
@@ -68,15 +66,10 @@ fn triggers_intact(tx: &mut Tx<'_>, database: &str, schema_version: i64) -> bool
     if let Some(intact) = known {
         return intact;
     }
-    let Ok(rows) = tx.query(TRIGGERS_SQL, Params::None) else {
+    let Ok(rows) = tx.query(AUTHORITY_TRIGGERS_SQL, Params::None) else {
         return false;
     };
-    let present = (0..rows.len())
-        .filter_map(|index| rows.value(index, "name").and_then(Value::as_str))
-        .collect::<Vec<_>>();
-    let intact = AUTHORITY_TRIGGERS
-        .iter()
-        .all(|trigger| present.contains(trigger));
+    let intact = missing_authority_trigger(&rows).is_none();
     if let Ok(mut schemas) = SCHEMAS.lock() {
         schemas.retain(|(held, _, _)| held != database);
         if schemas.len() >= CAPACITY {

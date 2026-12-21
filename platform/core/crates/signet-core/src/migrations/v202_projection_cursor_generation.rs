@@ -2,7 +2,7 @@ use crate::{Connection, Result};
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     tables: &[],
     indexes: &[],
-    triggers: &[],
+    verify: None,
     columns: &[super::ColumnArtifact {
         table: "embedding_index_state",
         column: "projection_cursor_generation",

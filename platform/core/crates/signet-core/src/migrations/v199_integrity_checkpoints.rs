@@ -13,7 +13,7 @@ pub const ARTIFACTS: Artifacts = Artifacts {
         "idx_recovery_dreaming_id",
         "idx_recovery_acp_id",
     ],
-    triggers: &[],
+    verify: None,
     columns: &[
         ColumnArtifact {
             table: "db_integrity_checkpoints",

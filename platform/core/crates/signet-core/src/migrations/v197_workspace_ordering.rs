@@ -4,7 +4,7 @@ use crate::{Connection, Result};
 pub(super) const ARTIFACTS: Artifacts = Artifacts {
     tables: &["core_owner", "core_request_results"],
     indexes: &["idx_core_request_results_committed_at"],
-    triggers: &[],
+    verify: None,
     columns: &[],
 };
 

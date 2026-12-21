@@ -12,7 +12,9 @@ mod v200_capture_job_lifecycle;
 mod v201_authority_version;
 mod v202_projection_cursor_generation;
 
-pub(crate) use v201_authority_version::TRIGGERS as AUTHORITY_TRIGGERS;
+pub(crate) use v201_authority_version::{
+    TRIGGERS_SQL as AUTHORITY_TRIGGERS_SQL, missing_trigger as missing_authority_trigger,
+};
 
 #[derive(serde::Serialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
@@ -111,6 +113,7 @@ pub struct Context {
 }
 
 pub type Up = fn(&mut dyn Connection, &Context) -> Result<()>;
+pub type Verify = fn(&mut dyn Connection) -> Result<Option<String>>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ColumnArtifact {
@@ -123,7 +126,7 @@ pub struct ColumnArtifact {
 pub struct Artifacts {
     pub tables: &'static [&'static str],
     pub indexes: &'static [&'static str],
-    pub triggers: &'static [&'static str],
+    pub verify: Option<Verify>,
     pub columns: &'static [ColumnArtifact],
 }
 

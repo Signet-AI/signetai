@@ -14,7 +14,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "classification_access_version",
     ],
     indexes: &[],
-    triggers: &[],
+    verify: None,
     columns: &[super::ColumnArtifact {
         table: "memories",
         column: "compartment_id",

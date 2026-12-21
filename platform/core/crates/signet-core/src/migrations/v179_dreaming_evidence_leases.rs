@@ -51,7 +51,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_memory_head_revision_entries_partition",
         "idx_memory_head_publications_partition",
     ],
-    triggers: &[],
+    verify: None,
     columns: &[
         super::ColumnArtifact {
             table: "memory_entity_mentions",

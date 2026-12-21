@@ -3,7 +3,7 @@ use crate::{Connection, Result};
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     tables: &[],
     indexes: &[],
-    triggers: &[],
+    verify: None,
     columns: &[super::ColumnArtifact {
         table: "hook_transcript_heads",
         column: "ever_finalized",

@@ -8,7 +8,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["memories", "conversations", "embeddings"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -26,7 +26,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 "memory_entity_mentions",
             ],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -45,7 +45,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "memory_history",
                 column: "actor_type",
@@ -61,7 +61,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "entities",
                 column: "canonical_name",
@@ -77,7 +77,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "memories",
                 column: "idempotency_key",
@@ -93,7 +93,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["documents", "document_memories", "connectors"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -112,7 +112,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["summary_jobs"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -124,7 +124,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["umap_cache"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -136,7 +136,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["session_scores"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -148,7 +148,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["scheduled_tasks", "task_runs"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -160,7 +160,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "memories",
@@ -183,7 +183,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["telemetry_events"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -195,7 +195,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["session_memories"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "session_scores",
@@ -218,7 +218,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["session_checkpoints"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -230,7 +230,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "scheduled_tasks",
                 column: "skill_name",
@@ -246,7 +246,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["skill_meta"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -263,7 +263,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 "task_meta",
             ],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "entities",
                 column: "agent_id",
@@ -279,7 +279,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "session_memories",
@@ -312,7 +312,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "session_checkpoints",
                 column: "focal_entity_ids",
@@ -328,7 +328,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "entities",
@@ -365,7 +365,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "session_memories",
                 column: "agent_relevance_score",
@@ -416,7 +416,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "entity_dependencies",
@@ -439,7 +439,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "embeddings",
                 column: "vector",
@@ -455,7 +455,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "memories",
                 column: "scope",
@@ -485,7 +485,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "entity_dependencies",
                 column: "confidence",
@@ -501,7 +501,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["entity_communities"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "entities",
                 column: "community_id",
@@ -517,7 +517,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["memory_hints"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -536,7 +536,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["session_transcripts"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -554,7 +554,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 "path_feedback_sessions",
             ],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "session_memories",
                 column: "path_json",
@@ -570,7 +570,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "session_memories",
                 column: "agent_id",
@@ -586,7 +586,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["agents"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "memories",
@@ -609,7 +609,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "session_summaries",
@@ -637,7 +637,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["session_transcripts_fts", "memory_md_heads"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "session_transcripts",
@@ -679,7 +679,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["memory_thread_heads"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -691,7 +691,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["session_extract_cursors"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -703,7 +703,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["entity_dependency_history"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -719,7 +719,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 "memory_artifacts_fts",
             ],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "summary_jobs",
@@ -764,7 +764,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["skill_invocations"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -776,7 +776,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["task_scope_hints"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -788,7 +788,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["dreaming_state", "dreaming_passes"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -821,7 +821,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "entity_attributes",
                 column: "claim_key",
@@ -837,7 +837,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "entity_attributes",
                 column: "group_key",
@@ -853,7 +853,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "memory_artifacts",
                 column: "source_mtime_ms",
@@ -869,7 +869,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "memory_artifacts",
@@ -899,7 +899,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "entities",
@@ -932,7 +932,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "embeddings",
                 column: "agent_id",
@@ -948,7 +948,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["memory_search_telemetry"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -960,7 +960,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["ontology_proposals"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "entity_attributes",
@@ -993,7 +993,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["daily_reflections"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1005,7 +1005,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["daily_reflections"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1017,7 +1017,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "entities",
@@ -1060,7 +1060,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["epistemic_assertions"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1072,7 +1072,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "memories",
@@ -1095,7 +1095,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["session_context_epochs", "session_recall_events"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1107,7 +1107,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["aggregate_memory_sources"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1119,7 +1119,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "memory_artifacts",
@@ -1157,7 +1157,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["temporal_edges"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1169,7 +1169,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["entity_aliases"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1181,7 +1181,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["api_keys"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1193,7 +1193,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["transcript_capture_jobs"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1205,7 +1205,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "documents",
@@ -1228,7 +1228,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["aggregate_evidence_sources"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1240,7 +1240,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "skill_invocations",
@@ -1267,7 +1267,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 "entity_dependencies",
             ],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "documents",
@@ -1305,7 +1305,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["legacy_markdown_imports", "legacy_markdown_chunks"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1317,7 +1317,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["entity_dependencies"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1329,7 +1329,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "summary_jobs",
                 column: "content_hash",
@@ -1345,7 +1345,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "summary_jobs",
                 column: "boundary_reason",
@@ -1361,7 +1361,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["transcript_recovery_files"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1373,7 +1373,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["job_cancellations"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1385,7 +1385,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["job_archive"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1397,7 +1397,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["embedding_index_state"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1409,7 +1409,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &["embeddings_staging"],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[],
         }),
         foreign_keys_off: false,
@@ -1421,7 +1421,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[ColumnArtifact {
                 table: "dreaming_state",
                 column: "evidence_cursor",
@@ -1437,7 +1437,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(Artifacts {
             tables: &[],
             indexes: &[],
-            triggers: &[],
+            verify: None,
             columns: &[
                 ColumnArtifact {
                     table: "memories",

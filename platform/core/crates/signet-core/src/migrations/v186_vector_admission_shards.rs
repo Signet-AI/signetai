@@ -17,7 +17,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_vector_shard_members_embedding",
         "idx_vector_shard_recall_scope",
     ],
-    triggers: &[],
+    verify: None,
     columns: &[
         super::ColumnArtifact {
             table: "vector_shard_keys",

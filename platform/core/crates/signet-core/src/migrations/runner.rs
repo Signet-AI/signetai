@@ -78,13 +78,11 @@ fn applied_versions(db: &mut dyn Connection) -> Result<BTreeSet<u32>> {
 struct Schema {
     tables: BTreeSet<String>,
     indexes: BTreeSet<String>,
-    triggers: BTreeSet<String>,
 }
 fn schema(db: &mut dyn Connection) -> Result<Schema> {
     Ok(Schema {
         tables: helpers::names(db, "SELECT name FROM sqlite_master WHERE type='table'")?,
         indexes: helpers::names(db, "SELECT name FROM sqlite_master WHERE type='index'")?,
-        triggers: helpers::names(db, "SELECT name FROM sqlite_master WHERE type='trigger'")?,
     })
 }
 fn missing_artifact(
@@ -125,12 +123,10 @@ fn missing_artifact(
             return Ok(Some(format!("index \"{index}\"")));
         }
     }
-    for trigger in artifacts.triggers {
-        if !schema.triggers.contains(*trigger) {
-            return Ok(Some(format!("trigger \"{trigger}\"")));
-        }
+    match artifacts.verify {
+        Some(verify) => verify(db),
+        None => Ok(None),
     }
-    Ok(None)
 }
 fn phantoms(db: &mut dyn Connection, applied: &BTreeSet<u32>) -> Result<Vec<u32>> {
     let schema = schema(db)?;

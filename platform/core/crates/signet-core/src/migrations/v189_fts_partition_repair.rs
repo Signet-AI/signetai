@@ -3,7 +3,7 @@ use crate::{Connection, Result};
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     tables: &["fts_shard_pending", "fts_shard_pending_rows"],
     indexes: &["idx_fts_shard_pending_admission"],
-    triggers: &[],
+    verify: None,
     columns: &[],
 };
 

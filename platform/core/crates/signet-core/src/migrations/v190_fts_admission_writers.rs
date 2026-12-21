@@ -6,7 +6,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_org_jobs_classification_target",
         "idx_fts_shard_pending_rows_agent",
     ],
-    triggers: &[],
+    verify: None,
     columns: &[],
 };
 

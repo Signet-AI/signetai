@@ -5,7 +5,9 @@ const up = migrationAt(201);
 
 function triggers(db: ReturnType<typeof createMigrationDb>): unknown[] {
 	return db
-		.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'authority_version_*' ORDER BY name")
+		.prepare(
+			"SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger' AND name GLOB 'authority_version_*' ORDER BY name",
+		)
 		.all();
 }
 
@@ -80,6 +82,26 @@ test("a dropped authority version trigger is repaired", () => {
 		db.close();
 	}
 });
+
+for (const [label, replacement] of [
+	["another body", "AFTER DELETE ON group_members BEGIN SELECT 1; END"],
+	["another table", "AFTER DELETE ON groups BEGIN UPDATE authority_version SET version = random() WHERE id = 1; END"],
+] as const)
+	test(`an authority version trigger with ${label} is repaired`, () => {
+		const db = createMigrationDb();
+		try {
+			db.migrate({ now: "2026-12-20T00:00:00.000Z" });
+			const installed = triggers(db);
+			db.exec("DROP TRIGGER authority_version_group_members_delete");
+			db.exec(`CREATE TRIGGER authority_version_group_members_delete ${replacement}`);
+			expect(hasPendingMigrations(db)).toBe(true);
+			expect(db.migrate({ now: "2026-12-20T00:00:00.000Z" }).repairedVersions).toEqual([201]);
+			expect(triggers(db)).toEqual(installed);
+			expect(hasPendingMigrations(db)).toBe(false);
+		} finally {
+			db.close();
+		}
+	});
 
 test("fresh databases include the authority version", () => {
 	const db = createMigrationDb();

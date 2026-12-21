@@ -1,51 +1,20 @@
-use super::{Artifacts, Context};
-use crate::{Connection, Result};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
-pub(crate) const TRIGGERS: &[&str] = &[
-    "authority_version_agents_insert",
-    "authority_version_agents_delete",
-    "authority_version_agents_update",
-    "authority_version_api_keys_insert",
-    "authority_version_api_keys_delete",
-    "authority_version_api_keys_update",
-    "authority_version_auth_sessions_insert",
-    "authority_version_auth_sessions_delete",
-    "authority_version_auth_sessions_update",
-    "authority_version_classification_assignments_insert",
-    "authority_version_classification_assignments_delete",
-    "authority_version_classification_assignments_update",
-    "authority_version_classification_audience_insert",
-    "authority_version_classification_audience_delete",
-    "authority_version_classification_audience_update",
-    "authority_version_compartment_members_insert",
-    "authority_version_compartment_members_delete",
-    "authority_version_compartment_members_update",
-    "authority_version_compartments_insert",
-    "authority_version_compartments_delete",
-    "authority_version_compartments_update",
-    "authority_version_devices_insert",
-    "authority_version_devices_delete",
-    "authority_version_devices_update",
-    "authority_version_group_members_insert",
-    "authority_version_group_members_delete",
-    "authority_version_group_members_update",
-    "authority_version_org_jobs_insert",
-    "authority_version_org_jobs_delete",
-    "authority_version_org_jobs_update",
-    "authority_version_organization_insert",
-    "authority_version_organization_delete",
-    "authority_version_organization_update",
-    "authority_version_users_insert",
-    "authority_version_users_delete",
-    "authority_version_users_update",
-];
+use super::{Artifacts, Context};
+use crate::{Connection, Params, Result, Rows};
+
+pub(crate) const TRIGGERS_SQL: &str =
+    "SELECT name, sql FROM sqlite_schema WHERE type='trigger' AND name GLOB 'authority_version_*'";
 
 pub(super) const ARTIFACTS: Artifacts = Artifacts {
     tables: &["authority_version"],
     indexes: &[],
-    triggers: TRIGGERS,
+    verify: Some(verify),
     columns: &[],
 };
+
+const BUMP: &str = "BEGIN UPDATE authority_version SET version = random() WHERE id = 1; END";
 
 const AUTHORITY_COLUMNS: &[(&str, &[&str])] = &[
     (
@@ -111,24 +80,74 @@ const AUTHORITY_COLUMNS: &[(&str, &[&str])] = &[
     ("users", &["compliance", "id", "role", "status"]),
 ];
 
+fn definitions() -> &'static [(String, String)] {
+    static DEFINITIONS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    DEFINITIONS.get_or_init(|| {
+        AUTHORITY_COLUMNS
+            .iter()
+            .flat_map(|(table, columns)| {
+                let changed = columns
+                    .iter()
+                    .map(|column| format!("OLD.{column} IS NOT NEW.{column}"))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                [
+                    ("insert", format!("AFTER INSERT ON {table} {BUMP}")),
+                    ("delete", format!("AFTER DELETE ON {table} {BUMP}")),
+                    (
+                        "update",
+                        format!(
+                            "AFTER UPDATE OF {} ON {table} WHEN {changed} {BUMP}",
+                            columns.join(", ")
+                        ),
+                    ),
+                ]
+                .map(|(event, body)| {
+                    let name = format!("authority_version_{table}_{event}");
+                    let sql = format!("CREATE TRIGGER {name} {body}");
+                    (name, sql)
+                })
+            })
+            .collect()
+    })
+}
+
+fn normalized(sql: &str) -> String {
+    sql.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+pub(crate) fn missing_trigger(rows: &Rows) -> Option<String> {
+    let held = (0..rows.len())
+        .filter_map(|index| {
+            Some((
+                rows.value(index, "name")?.as_str()?,
+                normalized(rows.value(index, "sql")?.as_str()?),
+            ))
+        })
+        .collect::<BTreeMap<_, _>>();
+    definitions()
+        .iter()
+        .find_map(|(name, sql)| match held.get(name.as_str()) {
+            None => Some(format!("trigger \"{name}\"")),
+            Some(found) if *found != normalized(sql) => Some(format!("trigger \"{name}\" body")),
+            Some(_) => None,
+        })
+}
+
+fn verify(db: &mut dyn Connection) -> Result<Option<String>> {
+    Ok(missing_trigger(&db.query(TRIGGERS_SQL, Params::None)?))
+}
+
 pub(super) fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS authority_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
          INSERT OR IGNORE INTO authority_version (id, version) VALUES (1, random());",
     )?;
-    let bump = "BEGIN UPDATE authority_version SET version = random() WHERE id = 1; END";
-    for (table, columns) in AUTHORITY_COLUMNS {
-        let changed = columns
-            .iter()
-            .map(|column| format!("OLD.{column} IS NOT NEW.{column}"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        conn.execute_batch(&format!(
-            "CREATE TRIGGER IF NOT EXISTS authority_version_{table}_insert AFTER INSERT ON {table} {bump};
-             CREATE TRIGGER IF NOT EXISTS authority_version_{table}_delete AFTER DELETE ON {table} {bump};
-             CREATE TRIGGER IF NOT EXISTS authority_version_{table}_update AFTER UPDATE OF {} ON {table} WHEN {changed} {bump};",
-            columns.join(", ")
-        ))?;
+    for (name, sql) in definitions() {
+        conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {sql};"))?;
     }
     Ok(())
 }

@@ -3,7 +3,7 @@ use crate::{Connection, Result};
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     tables: &["groups", "group_members", "users"],
     indexes: &[],
-    triggers: &[],
+    verify: None,
     columns: &[],
 };
 

@@ -14,7 +14,7 @@ struct Parent {
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
     tables: &["legacy_child_scope_repairs"],
     indexes: &[],
-    triggers: &[],
+    verify: None,
     columns: &[
         super::ColumnArtifact {
             table: "legacy_child_scope_repairs",

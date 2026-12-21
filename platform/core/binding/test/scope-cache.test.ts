@@ -276,16 +276,28 @@ describe("authority version cache", () => {
 		expect(predicate(db, sessionReader)).not.toEqual(before);
 	});
 
-	test("a missing authority trigger disables the cache", () => {
-		const { db, other } = workspace();
-		other.exec("DROP TRIGGER authority_version_group_members_delete");
-		const before = predicate(db, sessionReader);
-		expect(predicate(db, sessionReader)).toEqual(before);
-		const was = version(db);
-		other.exec("DELETE FROM group_members WHERE user_id='u1' AND group_id='g1'");
-		expect(version(db)).toEqual(was);
-		expect(predicate(db, sessionReader)).not.toEqual(before);
-	});
+	for (const [label, replacement] of [
+		["a missing authority trigger", null],
+		[
+			"an authority trigger with another body",
+			"CREATE TRIGGER authority_version_group_members_delete AFTER DELETE ON group_members BEGIN SELECT 1; END",
+		],
+		[
+			"an authority trigger on another table",
+			"CREATE TRIGGER authority_version_group_members_delete AFTER DELETE ON groups BEGIN UPDATE authority_version SET version = random() WHERE id = 1; END",
+		],
+	] as const)
+		test(`${label} disables the cache`, () => {
+			const { db, other } = workspace();
+			other.exec("DROP TRIGGER authority_version_group_members_delete");
+			if (replacement !== null) other.exec(replacement);
+			const before = predicate(db, sessionReader);
+			expect(predicate(db, sessionReader)).toEqual(before);
+			const was = version(db);
+			other.exec("DELETE FROM group_members WHERE user_id='u1' AND group_id='g1'");
+			expect(version(db)).toEqual(was);
+			expect(predicate(db, sessionReader)).not.toEqual(before);
+		});
 
 	test("a cached session refuses at its expiry", () => {
 		const { db } = workspace();

@@ -16,7 +16,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_hook_transcript_receipt_session",
         "idx_hook_transcript_upload_job",
     ],
-    triggers: &[],
+    verify: None,
     columns: &[
         super::ColumnArtifact {
             table: "hook_transcript_uploads",
