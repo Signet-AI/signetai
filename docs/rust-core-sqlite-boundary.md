@@ -18,4 +18,6 @@ Why: every scoped statement resolves its reader, and each search's own access-tr
 
 Traps: a change that makes resolution read a new table or column must ship a migration adding it to the triggers, and a new expiry check must go through `expired_in`. A migration that rebuilds one of these tables drops its triggers. Migration 201 verifies its triggers by name and normalized SQL and its version row, so the runner re-runs it whenever a trigger is missing, has another body or sits on another table, or the row is gone, including after it repairs a dropped authority table; the re-run drops and re-creates every trigger and inserts a fresh random version. The cache refuses to serve or store while a trigger is missing or differs, checked once per database and schema version, and without the row it resolves uncached. `scope-cache.test.ts` fails when the triggers on a fresh database stop matching its table list, and `201-authority-version.test.ts` drops each authority table, rewrites a trigger and deletes the row, and checks that repair restores each.
 
+A later migration that renames or drops a column referenced by a migration-201 authority trigger must also re-create the affected triggers, because the 201 repair re-creates them from 201's definitions.
+
 Owner: `platform/core/crates/signet-core/src/scope_cache.rs` and `migrations/v201_authority_version.rs`.
