@@ -147,7 +147,7 @@ Inspects and controls inference routing. `signet inference` is an alias. `pin` a
 |---|---|
 | `signet route list` | Inference config and runtime state. |
 | `signet route status` | Target health and workload bindings. |
-| `signet route doctor` | Broken targets, unavailable bindings, and config warnings. |
+| `signet route doctor` | Broken targets (including models the signed-in account rejects), recent target failures, unavailable bindings, and config warnings. |
 | `signet route explain <prompt>` | Dry-run a routing decision. |
 | `signet route test <prompt>` | Send a real prompt through the router. |
 | `signet route pin <targetRef>` | Pin an agent and task class to a target in `agent.yaml`. |
