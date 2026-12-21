@@ -672,7 +672,6 @@ describe("manual verification of a parked migration checkpoint", () => {
 		for (const [status, reason] of [
 			[null, "not_parked"],
 			["running", "not_parked"],
-			["complete", "not_parked"],
 			[MIGRATION_VERIFY_FAILED_STATUS, "failed_terminal"],
 		] as const) {
 			const fixture = parkedFixture({ status });
@@ -697,12 +696,34 @@ describe("manual verification of a parked migration checkpoint", () => {
 		const rejected = results.find((result) => result.status === "rejected");
 		expect(rejected?.status === "rejected" ? rejected.reason : null).toMatchObject({ reason: "in_progress" });
 		expect(auditRows(fixture)).toHaveLength(1);
-		const check = await runMigrationIntegrityVerify({ owner: fixture.owner, attemptDeadlineMs: 60_000 });
-		if (check.check === undefined) throw new Error("full check did not complete");
 		await expect(
-			resolveParkedMigrationVerify(fixture.owner, fixture.key, "complete", check.check, "operator", "replay"),
+			resolveParkedMigrationVerify(fixture.owner, fixture.key, {
+				requestId: "replay-after-resolution",
+				actor: "operator",
+				reason: "replay",
+				deadlineMs: 60_000,
+			}),
 		).rejects.toThrow("not parked");
 		expect(auditRows(fixture)).toHaveLength(1);
+	}, 60_000);
+
+	test("finishes the side effects of a resolution whose owner commit outlived the caller", async () => {
+		const fixture = parkedFixture();
+		await registerFixture(fixture);
+		await resolveParkedMigrationVerify(fixture.owner, fixture.key, {
+			requestId: "interrupted",
+			actor: "operator",
+			reason: "interrupted",
+			deadlineMs: 60_000,
+		});
+		expect(existsSync(fixture.backupPath)).toBe(true);
+		expect(readMigrationVerifySidecarStatus(fixture.backupPath)).toBe(MIGRATION_VERIFY_PARKED_STATUS);
+		const result = await reverifyParkedMigration({ actor: "operator", reason: "finish" });
+		expect(result).toMatchObject({ status: "pass", checkpointStatus: "complete", migrationBackupPending: false });
+		expect(existsSync(fixture.backupPath)).toBe(false);
+		expect(existsSync(`${fixture.backupPath}.verdict.json`)).toBe(false);
+		expect(auditRows(fixture)).toHaveLength(1);
+		expect(fixture.settled).toEqual([]);
 	}, 60_000);
 
 	test("records a real integrity failure as terminal failed and keeps the backup", async () => {
@@ -731,7 +752,7 @@ describe("manual verification of a parked migration checkpoint", () => {
 			get(target, property, receiver) {
 				if (property !== "submit") return Reflect.get(target, property, receiver);
 				return (request: Parameters<DbOwnerClient["submit"]>[0], options: Parameters<DbOwnerClient["submit"]>[1]) => {
-					if (options.operation !== "integrity.migration-verify.global") return target.submit(request, options);
+					if (options.operation !== "integrity.checkpointResolveParked") return target.submit(request, options);
 					let reject: (error: Error) => void = () => {};
 					const result = new Promise<never>((_resolve, fail) => {
 						reject = fail;

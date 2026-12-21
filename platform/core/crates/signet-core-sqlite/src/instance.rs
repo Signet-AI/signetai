@@ -463,6 +463,7 @@ impl Instance {
                     ));
                 }
                 request.principal.require_workspace()?;
+                request.budget.validate_check(&IntegrityCheckMode::Full)?;
                 time::OffsetDateTime::parse(
                     &request.now,
                     &time::format_description::well_known::Rfc3339,
@@ -475,11 +476,7 @@ impl Instance {
                     op,
                     fingerprint,
                     &request.now,
-                    |tx| {
-                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-                            signet_core::integrity_ops::checkpoint_resolve_parked(tx, &request)
-                        })
-                    },
+                    |tx| signet_core::integrity_ops::checkpoint_resolve_parked(tx, &request),
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }

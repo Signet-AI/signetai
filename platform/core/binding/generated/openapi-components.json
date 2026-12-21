@@ -791,6 +791,9 @@
         "actor": {
           "type": "string"
         },
+        "budget": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
         "checkpointKey": {
           "type": "string"
         },
@@ -805,12 +808,6 @@
         },
         "requestId": {
           "type": "string"
-        },
-        "status": {
-          "$ref": "#/components/schemas/IntegrityCheckpointStatus"
-        },
-        "verification": {
-          "$ref": "#/components/schemas/IntegrityCheckResponse"
         }
       },
       "required": [
@@ -820,8 +817,7 @@
         "checkpointKey",
         "actor",
         "reason",
-        "status",
-        "verification"
+        "budget"
       ],
       "title": "IntegrityCheckpointResolveParkedRequest",
       "type": "object"
@@ -830,15 +826,30 @@
       "additionalProperties": false,
       "properties": {
         "auditId": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checked": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "checkpoint": {
           "$ref": "#/components/schemas/IntegrityCheckpoint"
+        },
+        "messages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
         "checkpoint",
-        "auditId"
+        "messages",
+        "checked"
       ],
       "title": "IntegrityCheckpointResolveParkedResponse",
       "type": "object"

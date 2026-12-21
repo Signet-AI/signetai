@@ -2,6 +2,7 @@ import type { DbOwnerClient } from "../owner/client";
 import { DB_OWNER_MAX_MAINTENANCE_DEADLINE_MS } from "../owner/protocol";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import {
 	incrementMigrationVerifyAttempt,
@@ -71,13 +72,11 @@ export interface MigrationVerifyResult {
 	readonly messages: readonly string[];
 	readonly elapsedMs: number;
 	readonly attemptDeadlineMs: number;
-	readonly check?: IntegrityCheckResponse;
 }
 
 export interface MigrationVerifyOptions {
 	readonly owner: DbOwnerClient;
 	readonly attemptDeadlineMs?: number;
-	readonly signal?: AbortSignal;
 	readonly onProgress?: (result: MigrationVerifyResult) => void | Promise<void>;
 	readonly onWorkerSettled?: () => void | Promise<void>;
 	readonly onAdmissionFailure?: (error: unknown) => void;
@@ -129,7 +128,6 @@ export async function runMigrationIntegrityVerify(options: MigrationVerifyOption
 				deadlineMs: attemptDeadlineMs,
 				estimatedWorkUnits: 64,
 				admission: "reject",
-				signal: options.signal,
 				onOwnerJobSettled: options.onWorkerSettled,
 				onOwnerJobAdmissionFailure: (error): void => {
 					admitted = false;
@@ -144,7 +142,6 @@ export async function runMigrationIntegrityVerify(options: MigrationVerifyOption
 			messages,
 			elapsedMs: Date.now() - startedAt,
 			attemptDeadlineMs,
-			check: checked,
 		};
 		await options.onProgress?.(result);
 		return result;
@@ -506,83 +503,80 @@ export async function reverifyParkedMigration(
 				"failed_terminal",
 				"Migration verification found corruption; this state is terminal. Restore the database from a verified backup.",
 			);
-		if (checkpoint.status !== MIGRATION_VERIFY_PARKED_STATUS)
+		if (checkpoint.status !== MIGRATION_VERIFY_PARKED_STATUS && checkpoint.status !== "complete")
 			throw new ParkedMigrationReverifyRefused(
 				"not_parked",
 				checkpoint.status === "running"
 					? "Migration verification is still pending; the daemon verifies it automatically"
 					: `Migration verification is ${checkpoint.status}, not parked`,
 			);
-		runtime.onStart?.();
-		try {
-			const attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(await runtime.databaseSizeBytes());
-			const result = await runMigrationIntegrityVerify({
-				owner: runtime.owner,
-				attemptDeadlineMs,
-				signal: controller.signal,
-			});
-			const effects: MigrationVerifyOutcomeEffects = {
-				backupPath,
-				pruneBackup: () => runtime.pruneBackup(backupPath),
-				publishStatus: runtime.publishStatus,
-				armWriteBlock: runtime.armWriteBlock,
-				resetGlobalLatch: runtime.resetGlobalLatch,
-				log: runtime.log,
-			};
-			const outcome = (
-				status: ParkedMigrationReverifyResult["status"],
-				checkpointStatus: string,
-				auditId: string | null,
-			): ParkedMigrationReverifyResult => {
-				const pending = runtime.pendingBackupPath() !== null;
-				return {
-					status,
-					checkpointKey: key,
-					checkpointStatus,
-					backup: basename(backupPath),
-					messages: result.messages,
-					elapsedMs: result.elapsedMs,
-					attemptDeadlineMs,
-					auditId,
-					migrationBackupPending: pending,
-					ftsStartupRecovery: status === "pass" && !pending ? "next_start" : "blocked",
-				};
-			};
-			const check = result.check;
-			if (result.phase === "incomplete" || check === undefined) {
-				runtime.log?.("Manual migration verification incomplete; checkpoint stays parked", {
-					messages: result.messages,
-					elapsedMs: result.elapsedMs,
-				});
-				return outcome("incomplete", MIGRATION_VERIFY_PARKED_STATUS, null);
+		const actor = request.actor.trim().slice(0, 200) || "operator";
+		const reason = request.reason.trim().slice(0, 2000) || "manual migration verification";
+		const requestId = randomUUID();
+		const effects: MigrationVerifyOutcomeEffects = {
+			backupPath,
+			pruneBackup: () => runtime.pruneBackup(backupPath),
+			publishStatus: runtime.publishStatus,
+			armWriteBlock: runtime.armWriteBlock,
+			resetGlobalLatch: runtime.resetGlobalLatch,
+			log: runtime.log,
+		};
+		const startedAt = Date.now();
+		let attemptDeadlineMs = 0;
+		let messages: readonly string[] = [];
+		let status: string = checkpoint.status;
+		let auditId: string | null = null;
+		if (checkpoint.status === MIGRATION_VERIFY_PARKED_STATUS) {
+			runtime.onStart?.();
+			try {
+				attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(await runtime.databaseSizeBytes());
+				try {
+					const resolved = await resolveParkedMigrationVerify(runtime.owner, key, {
+						requestId,
+						actor,
+						reason,
+						deadlineMs: attemptDeadlineMs,
+						signal: controller.signal,
+					});
+					status = resolved.checkpoint.status;
+					messages = resolved.messages;
+					auditId = resolved.auditId ?? null;
+				} catch (error) {
+					messages = [error instanceof Error ? error.message : String(error)];
+					status = (await readMigrationVerifyCheckpoint(runtime.owner, key, 5_000)).status;
+					if (status !== MIGRATION_VERIFY_PARKED_STATUS) auditId = `integrity:${requestId}`;
+				}
+			} finally {
+				runtime.onSettle?.();
 			}
-			const actor = request.actor.trim().slice(0, 200) || "operator";
-			const reason = request.reason.trim().slice(0, 2000) || "manual migration verification";
-			let auditId: string | null = null;
-			if (result.phase === "pass") {
-				await completeMigrationVerifyPass(
-					effects,
-					async () => {
-						auditId = (await resolveParkedMigrationVerify(runtime.owner, key, "complete", check, actor, reason))
-							.auditId;
-					},
-					result,
-				);
-				return outcome("pass", "complete", auditId);
-			}
-			await recordMigrationVerifyFailure(
-				effects,
-				async () => {
-					auditId = (
-						await resolveParkedMigrationVerify(runtime.owner, key, MIGRATION_VERIFY_FAILED_STATUS, check, actor, reason)
-					).auditId;
-				},
-				result,
-			);
-			return outcome("failed", MIGRATION_VERIFY_FAILED_STATUS, auditId);
-		} finally {
-			runtime.onSettle?.();
 		}
+		const result: MigrationVerifyResult = {
+			phase: status === "complete" ? "pass" : status === MIGRATION_VERIFY_FAILED_STATUS ? "failed" : "incomplete",
+			admitted: true,
+			messages,
+			elapsedMs: Date.now() - startedAt,
+			attemptDeadlineMs,
+		};
+		if (result.phase === "pass") await completeMigrationVerifyPass(effects, async () => {}, result);
+		else if (result.phase === "failed") await recordMigrationVerifyFailure(effects, async () => {}, result);
+		else
+			runtime.log?.("Manual migration verification incomplete; checkpoint stays parked", {
+				messages,
+				elapsedMs: result.elapsedMs,
+			});
+		const pending = runtime.pendingBackupPath() !== null;
+		return {
+			status: result.phase,
+			checkpointKey: key,
+			checkpointStatus: status,
+			backup: basename(backupPath),
+			messages,
+			elapsedMs: result.elapsedMs,
+			attemptDeadlineMs,
+			auditId,
+			migrationBackupPending: pending,
+			ftsStartupRecovery: result.phase === "pass" && !pending ? "next_start" : "blocked",
+		};
 	} finally {
 		parkedReverifyInFlight = null;
 	}

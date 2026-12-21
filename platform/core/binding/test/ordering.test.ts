@@ -400,12 +400,7 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 				checkpointKey: "database.migration-verify:ordering.db.bak-v1-1",
 				actor: "ordering.test",
 				reason: "Resolve parked fixture",
-				status: "complete",
-				verification: handle.call("integrity.check", {
-					principal,
-					mode: "full",
-					budget: { maxRows: 100_000, maxBytes: 1024 * 1024 * 1024, maxWorkUnits: 100_000, deadlineMs: 30_000 },
-				}),
+				budget: { maxRows: 100_000, maxBytes: 1024 * 1024 * 1024, maxWorkUnits: 100_000, deadlineMs: 30_000 },
 			};
 		},
 		"integrity.telemetryRepair": () => {

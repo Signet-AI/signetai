@@ -6,7 +6,6 @@ import type {
 	IntegrityCheckpointAttemptResponse,
 	IntegrityCheckpointTerminalResponse,
 	IntegrityCheckpointResolveParkedResponse,
-	IntegrityCheckResponse,
 	IntegrityStepResponse,
 } from "@signet/core-binding";
 import { MAINTENANCE_CAPS } from "@signet/core-binding";
@@ -305,32 +304,44 @@ export async function markMigrationVerifyTerminal(
 		{ deadlineMs },
 	);
 }
+export const PARKED_RESOLUTION_COMMIT_MS = 5_000;
+
 export async function resolveParkedMigrationVerify(
 	owner: DbOwnerClient,
 	key: string,
-	status: "complete" | typeof MIGRATION_VERIFY_FAILED_STATUS,
-	verification: IntegrityCheckResponse,
-	actor: string,
-	reason: string,
-	deadlineMs = 5_000,
+	request: {
+		readonly requestId: string;
+		readonly actor: string;
+		readonly reason: string;
+		readonly deadlineMs: number;
+		readonly signal?: AbortSignal;
+	},
 ): Promise<IntegrityCheckpointResolveParkedResponse> {
 	return await runOwnerJob<IntegrityCheckpointResolveParkedResponse>(
 		owner,
 		maintenanceOwnerRequest({
 			op: "integrity.checkpointResolveParked",
 			payload: {
-				requestId: randomUUID(),
+				requestId: request.requestId,
 				now: new Date().toISOString(),
 				principal: INTEGRITY_PRINCIPAL,
 				checkpointKey: checkpointKey(key),
-				actor,
-				reason,
-				status,
-				verification,
+				actor: request.actor,
+				reason: request.reason,
+				budget: {
+					...fullIntegrityBudget(Math.max(1_000, request.deadlineMs - PARKED_RESOLUTION_COMMIT_MS)),
+					maxRows: MAINTENANCE_CAPS.maxBudgetRows,
+				},
 			},
 		}),
 		"integrity.checkpointResolveParked",
 		"maintenance",
-		{ deadlineMs },
+		{
+			deadlineMs: request.deadlineMs,
+			estimatedWorkUnits: 64,
+			admission: "reject",
+			signal: request.signal,
+			waitForOwnerCompletionOnDeadline: true,
+		},
 	);
 }
