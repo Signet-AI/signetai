@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CURRENT_CONFIG_VERSION } from "@signet/core";
@@ -338,6 +338,23 @@ describe("migrateAgentConfig document runner", () => {
 			expect(() => migrateAgentConfig(dir)).toThrow(/rename it to .*agent\.yaml/);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects duplicate non-version keys without rewriting the file", () => {
+		for (const text of [
+			"configVersion: 8\nagent:\n  name: a\nagent:\n  name: b\n",
+			"configVersion: 1\nconfigVersion: 2\nmemory:\n  pipelineV2:\n    enabled: true\n    enabled: false\n",
+		]) {
+			const dir = setupDir();
+			try {
+				writeFileSync(join(dir, "agent.yaml"), text);
+				expect(() => migrateAgentConfig(dir)).toThrow(/duplicate key (agent|memory\.pipelineV2\.enabled)/);
+				expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(text);
+				expect(readdirSync(dir).filter((name) => name.includes(".bak") || name.includes(".tmp"))).toEqual([]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
 		}
 	});
 });
