@@ -1,7 +1,5 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { execFileSyncHidden } from "./child-process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { parseSimpleYaml } from "./yaml";
 export function resolveAgentBasePath(agentName: string, workspaceDir: string): string {
 	if (agentName === "default") return workspaceDir;

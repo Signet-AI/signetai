@@ -3,7 +3,6 @@ import { resolveHome as resolveClaudeHome } from "@signet/connector-claude-code"
 import { resolveHome as resolveCodexHome } from "@signet/connector-codex";
 import { resolveHome as resolveHermesHome } from "@signet/connector-hermes-agent";
 
-import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import {
 	DEFAULT_OBSIDIAN_EXCLUDE_GLOBS,

@@ -86,13 +86,11 @@ export function detectExistingSetup(basePath: string): SetupDetection {
 			openclaw:
 				existsSync(join(home, ".openclaw", "openclaw.json")) || existsSync(join(home, ".clawdbot", "clawdbot.json")),
 			opencode: existsSync(join(resolveOpenCodeHome(), "config.json")),
-			forge:
-				existsSync(join(resolveForgeHome(), ".mcp.json")) || existsSync(join(resolveForgeHome(), ".forge.toml")),
+			forge: existsSync(join(resolveForgeHome(), ".mcp.json")) || existsSync(join(resolveForgeHome(), ".forge.toml")),
 			codex:
 				existsSync(join(resolveCodexHome(), "config.toml")) ||
 				existsSync(join(home, ".config", "signet", "bin", "codex")),
-			kimi:
-				existsSync(join(resolveKimiHome(), "config.toml")) || isBinaryOnPath("kimi"),
+			kimi: existsSync(join(resolveKimiHome(), "config.toml")) || isBinaryOnPath("kimi"),
 			museCode: new MuseCodeConnector().isDetected() || isBinaryOnPath("muse"),
 			ohMyPi: hasOhMyPiSetup(),
 			pi: hasPiSetup(),
