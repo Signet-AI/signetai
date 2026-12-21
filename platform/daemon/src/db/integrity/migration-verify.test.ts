@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { migrate, openConnection } from "@signet/core-binding";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRetainedMigrationVerifyStatus } from "./migration-startup";
 import { readMigrationVerifySidecarStatus, MIGRATION_VERIFY_FAILED_STATUS } from "./migration-verify";
 import type { DbOwnerClient } from "../owner/client";
-import { DbOwnerAdmissionError, DbOwnerDeadlineError } from "../owner/client";
+import { createDbOwnerClient, DbOwnerAdmissionError, DbOwnerDeadlineError } from "../owner/client";
 import { DB_OWNER_MAX_MAINTENANCE_DEADLINE_MS } from "../owner/protocol";
 import {
 	MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS,
@@ -167,6 +168,26 @@ describe("migration integrity verify gate", () => {
 		await Bun.sleep(0);
 		expect(settled).toEqual([true]);
 	});
+
+	test("completes a full check whose work exceeds a per-slice budget against the real owner", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "migration-verify-owner-"));
+		const path = join(directory, "memory.db");
+		const now = new Date().toISOString();
+		migrate(path, { networkFilesystem: false, now });
+		const database = openConnection(path, { repair: true, networkFilesystem: false, lock: "external", now });
+		database.exec(
+			"CREATE TABLE heavy(a TEXT,b TEXT,c TEXT); CREATE INDEX heavy_a ON heavy(a); CREATE INDEX heavy_b ON heavy(b,a); CREATE INDEX heavy_c ON heavy(c,b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<600000) INSERT INTO heavy SELECT 'a'||i,'b'||(i%97),'c'||(i%13) FROM n",
+		);
+		database.close();
+		const realOwner = createDbOwnerClient({ dbPath: path });
+		try {
+			const result = await runMigrationIntegrityVerify({ owner: realOwner, attemptDeadlineMs: 120_000 });
+			expect(result).toMatchObject({ phase: "pass", admitted: true, messages: ["ok"] });
+		} finally {
+			await realOwner.close();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	}, 120_000);
 
 	test("scopes checkpoint state to the backup generation", () => {
 		expect(migrationVerifyCheckpointKey("/tmp/memories.db.bak-v151-1234")).toBe(
