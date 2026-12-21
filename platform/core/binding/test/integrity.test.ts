@@ -3,6 +3,7 @@ import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	MAINTENANCE_CAPS,
 	open,
 	type CoreHandle,
 	type IntegrityCheckResponse,
@@ -469,6 +470,26 @@ describe("Rust integrity operation owner", () => {
 		expect(
 			handle.connection().query("SELECT count(*) n FROM core_request_results WHERE request_id='repair-rollback'").get(),
 		).toEqual({ n: 0 });
+	});
+
+	it("admits the full-check work cap only for full checks", () => {
+		const handle = fixture();
+		const fullBudget = { ...budget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits };
+		expect(MAINTENANCE_CAPS.maxFullCheckWorkUnits).toBeGreaterThan(MAINTENANCE_CAPS.maxWorkUnits);
+		expect(
+			handle.call<IntegrityCheckResponse>("integrity.check", { principal, mode: "full", budget: fullBudget }),
+		).toMatchObject({
+			ok: true,
+			phase: "complete",
+		});
+		expect(() => handle.call("integrity.check", { principal, mode: "quick", budget: fullBudget })).toThrow("caps");
+		expect(() =>
+			handle.call("integrity.check", {
+				principal,
+				mode: "full",
+				budget: { ...fullBudget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits + 1 },
+			}),
+		).toThrow("caps");
 	});
 
 	function sweepFrom(

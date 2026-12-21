@@ -28,7 +28,11 @@ export const integrityBudget = (deadlineMs: number, maxRows = MAINTENANCE_CAPS.m
 	deadlineMs: Math.min(MAINTENANCE_CAPS.maxDeadlineMs, deadlineMs),
 });
 
-export const fullIntegrityBudget = (deadlineMs: number) => ({ ...integrityBudget(1), deadlineMs });
+export const fullIntegrityBudget = (deadlineMs: number) => ({
+	...integrityBudget(1),
+	maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits,
+	deadlineMs,
+});
 
 export type IncrementalIntegrityPhase = "running" | "complete" | "cancelled" | "timed_out" | "unavailable" | "degraded";
 export function nextIncrementalIntegrityRetryDelay(phase: IncrementalIntegrityPhase, previousDelayMs: number): number {
