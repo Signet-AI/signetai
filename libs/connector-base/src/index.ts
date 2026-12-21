@@ -132,7 +132,13 @@ export abstract class BaseConnector {
 			workspace,
 			this.ledgerKey(),
 			[...this.getInstallPaths(), join(workspace, "AGENTS.md")],
-			run,
+			async () => {
+				const previous = InstallLedger.current(this.ledgerKey());
+				if (previous !== null && previous !== workspace) await this.uninstall(previous);
+				const result = await run();
+				InstallLedger.claim(this.ledgerKey(), workspace);
+				return result;
+			},
 		);
 	}
 	protected linkWorkspaceSkills(ledger: InstallLedger, basePath: string, home: string): readonly string[] {
@@ -156,7 +162,12 @@ export abstract class BaseConnector {
 	abstract install(basePath: string): Promise<InstallResult>;
 	protected abstract removeSignatures(basePath: string): Promise<UninstallResult>;
 	uninstall(basePath: string): Promise<UninstallResult> {
-		return InstallLedger.exclusive(expandHome(basePath), this.ledgerKey(), () => this.replay(basePath));
+		const workspace = expandHome(basePath);
+		return InstallLedger.exclusive(workspace, this.ledgerKey(), async () => {
+			const result = await this.replay(workspace);
+			InstallLedger.vacate(this.ledgerKey(), workspace);
+			return result;
+		});
 	}
 	private async replay(basePath: string): Promise<UninstallResult> {
 		const ledger = this.ledger(basePath);

@@ -1,5 +1,6 @@
 import {
 	lstatSync,
+	mkdirSync,
 	readFileSync,
 	readdirSync,
 	readlinkSync,
@@ -8,6 +9,7 @@ import {
 	symlinkSync,
 	unlinkSync,
 } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { atomicWriteText } from "./files";
 import { denied } from "./workspace-links";
 
@@ -18,7 +20,7 @@ interface Undo {
 	readonly existed: boolean;
 }
 
-const active = new Map<string, Undo[]>();
+const flow = new AsyncLocalStorage<Undo[]>();
 
 function stat(path: string): ReturnType<typeof lstatSync> | undefined {
 	return lstatSync(path, { throwIfNoEntry: false });
@@ -34,8 +36,8 @@ function snapshot(path: string): Undo {
 	};
 }
 
-export function capture(ledgerFile: string, path: string): void {
-	const undo = active.get(ledgerFile);
+export function capture(path: string): void {
+	const undo = flow.getStore();
 	if (!undo || undo.some((item) => item.path === path)) return;
 	undo.push(snapshot(path));
 }
@@ -79,22 +81,24 @@ function rollback(undo: readonly Undo[]): void {
 			continue;
 		}
 		if (item.bytes !== null) atomicWriteText(item.path, item.bytes);
+		else if (stat(item.path) === undefined) mkdirSync(item.path);
 	}
 }
 
-export async function transaction<T>(ledgerFile: string, track: readonly string[], run: () => Promise<T>): Promise<T> {
-	if (active.has(ledgerFile)) return run();
+export function inTransaction(): boolean {
+	return flow.getStore() !== undefined;
+}
+
+export async function transaction<T>(track: readonly string[], run: () => Promise<T>): Promise<T> {
+	if (inTransaction()) return run();
 	const undo: Undo[] = [];
-	active.set(ledgerFile, undo);
-	capture(ledgerFile, ledgerFile);
-	for (const path of track) capture(ledgerFile, path);
-	try {
-		return await run();
-	} catch (error) {
-		active.delete(ledgerFile);
-		rollback(undo);
-		throw error;
-	} finally {
-		active.delete(ledgerFile);
-	}
+	return flow.run(undo, async () => {
+		for (const path of track) capture(path);
+		try {
+			return await run();
+		} catch (error) {
+			rollback(undo);
+			throw error;
+		}
+	});
 }
