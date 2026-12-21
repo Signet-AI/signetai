@@ -5,7 +5,7 @@ import { attempt } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import type { CanonicalTranscriptRecord, TranscriptRole } from "./jsonl";
 
-export interface ByteLine {
+interface ByteLine {
 	readonly number: number;
 	readonly offset: number;
 	readonly raw: Buffer;
@@ -102,7 +102,7 @@ function unitBytes(unit: CanonicalUnit): Buffer {
 	return unit.terminator.length === 0 ? unit.body : Buffer.concat([unit.body, unit.terminator]);
 }
 
-export function byteLine(number: number, offset: number, raw: Buffer, terminator: Buffer): ByteLine {
+function byteLine(number: number, offset: number, raw: Buffer, terminator: Buffer): ByteLine {
 	const crlf = terminator.length > 0 && raw.at(-1) === 0x0d;
 	const body = crlf ? raw.subarray(0, -1) : raw;
 	return { number, offset, raw: body, terminator: crlf ? CRLF : terminator, text: decoder.decode(body) };
@@ -284,7 +284,7 @@ function resolve(segments: readonly Segment[]): CanonicalUnit[] {
 	return units;
 }
 
-export class CanonicalUnitParser {
+class CanonicalUnitParser {
 	private run: Segment[] = [];
 	private runBytes = 0;
 

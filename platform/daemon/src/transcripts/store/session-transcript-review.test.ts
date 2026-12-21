@@ -1595,7 +1595,7 @@ test("record timestamps reject pre-watermark replay even when content has change
 	expect(readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8")).not.toContain("old changed content");
 });
 
-test("deleting a session removes its pieces of split and glued records and ownerless fragments", async () => {
+test("deleting a session removes its pieces of split and glued records and reports kept ownerless fragments", async () => {
 	const at = "2020-01-01T00:00:00.000Z";
 	const separated = "before\u2028middle\u2029after";
 	await upsertSessionTranscriptAsync("purged", "User: purged private quokka", "codex", null, "review", at);
@@ -1634,7 +1634,10 @@ test("deleting a session removes its pieces of split and glued records and owner
 	for (let i = 0; result.status === "pending" && i < 20; i++)
 		result = await deleteSessionTranscript({ agentId: "review", sessionKey: "purged", hard: false, changedBy: "test" });
 	expect(result.status).toBe("complete");
-	expect(readFileSync(path, "utf8")).toBe(`${keptOne}\r\n${keptTwo}\n${keptThree}\n`);
+	if (result.status !== "complete") return;
+	expect(result.retainedUnattributed).toBe(1);
+	expect(result.retainedUnattributedBytes).toBe(ownerless.length);
+	expect(readFileSync(path, "utf8")).toBe(`${keptOne}\r\n${ownerless}${keptTwo}\n${keptThree}\n`);
 	expect(await read()).toEqual(["kept", "kept", "kept"]);
 	expect(statSync(path).mode & 0o777).toBe(0o640);
 });

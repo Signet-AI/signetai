@@ -550,6 +550,8 @@ function deletionResult(
 		lifecycleIntentSeq: row.lifecycle_intent_seq,
 		counts,
 		retainedPinned: counts.retainedPinned ?? 0,
+		retainedUnattributed: counts.retainedUnattributed ?? 0,
+		retainedUnattributedBytes: counts.retainedUnattributedBytes ?? 0,
 		generation: row.receipt_generation,
 		bypassed: row.blocked === 1 && row.ended === 0,
 	};
@@ -954,6 +956,8 @@ function fileCheckpoint(value: string | null): TranscriptFileCheckpoint | null {
 		line: "line" in parsed && typeof parsed.line === "string" ? parsed.line : null,
 		prefixCount: "prefixCount" in parsed && typeof parsed.prefixCount === "number" ? parsed.prefixCount : 0,
 		prefixHash: "prefixHash" in parsed && typeof parsed.prefixHash === "string" ? parsed.prefixHash : "0".repeat(64),
+		retained: "retained" in parsed && typeof parsed.retained === "number" ? parsed.retained : 0,
+		retainedBytes: "retainedBytes" in parsed && typeof parsed.retainedBytes === "number" ? parsed.retainedBytes : 0,
 	};
 }
 
@@ -1123,6 +1127,12 @@ export async function deleteSessionTranscriptOwned(
 					const counts = deletionCounts(row.counts);
 					counts.records = (counts.records ?? 0) + (result.checkpoint?.records ?? 0);
 					counts.filePathsCleaned = (counts.filePathsCleaned ?? 0) + 1;
+					const retained = result.checkpoint?.retained ?? 0;
+					if (retained > 0) {
+						counts.retainedUnattributed = (counts.retainedUnattributed ?? 0) + retained;
+						counts.retainedUnattributedBytes =
+							(counts.retainedUnattributedBytes ?? 0) + (result.checkpoint?.retainedBytes ?? 0);
+					}
 					db.prepare("UPDATE session_transcript_deletions SET counts = ? WHERE agent_id = ? AND session_key = ?").run(
 						JSON.stringify(counts),
 						input.agentId,
