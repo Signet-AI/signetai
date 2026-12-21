@@ -1197,7 +1197,7 @@ fn prepare(
         options.require_workspace_lock,
     )?;
     if options.bind_to_parent {
-        conn.bind_maintenance_to_parent();
+        conn.bind_maintenance_to_parent()?;
     }
     if let Some(epoch) = options.join_epoch {
         signet_core::ordering::check_epoch(&mut conn, epoch)?;

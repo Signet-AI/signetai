@@ -140,8 +140,14 @@ pub struct Sqlite {
 unsafe impl Send for Sqlite {}
 
 impl Sqlite {
-    pub(crate) fn bind_maintenance_to_parent(&mut self) {
+    pub(crate) fn bind_maintenance_to_parent(&mut self) -> Result<()> {
         self.parent = parent_process();
+        if let Some(parent) = self.parent {
+            self.db
+                .commit_hook(Some(move || parent_process() != Some(parent)))
+                .map_err(sqlite_error)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn with_maintenance_budget<R>(
