@@ -2535,7 +2535,7 @@ process.stdin.on("data", (chunk) => {
 			).result;
 			expect(journal).toEqual({ journal_mode: "delete" });
 			blocker = new Database(database.path);
-			blocker.exec("BEGIN");
+			blocker.exec("PRAGMA busy_timeout=5000; BEGIN");
 			blocker.prepare("SELECT id FROM memories").all();
 			const write = client.submit<{ readonly changes: number }>(
 				{
