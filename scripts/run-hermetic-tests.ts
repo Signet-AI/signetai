@@ -138,7 +138,15 @@ function run(): number {
 	try {
 		const result = spawnSync(
 			process.execPath,
-			["test", "--preload", HERMETIC_TEST_GUARD, "--preload", DASHBOARD_BROWSER_MODULES, ...process.argv.slice(2)],
+			[
+				"test",
+				"--isolate=modules",
+				"--preload",
+				HERMETIC_TEST_GUARD,
+				"--preload",
+				DASHBOARD_BROWSER_MODULES,
+				...process.argv.slice(2),
+			],
 			{
 				cwd: join(import.meta.dir, ".."),
 				env: buildHermeticEnvironment(process.env, root),
