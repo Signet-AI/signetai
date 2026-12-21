@@ -208,7 +208,7 @@ function boundedScanCoverage(scannedObjects: number): string[] {
 	if (scannedObjects === 0) return [];
 	const tables = scannedObjects === 1 ? "1 large table was" : `${scannedObjects} large tables were`;
 	return [
-		`${tables} read in bounded rowid chunks instead of quick_check; their b-tree structure and indexes were not verified`,
+		`${tables} verified in bounded rowid and index batches instead of quick_check; rows and index entries were cross-checked, but b-tree page structure was not`,
 	];
 }
 

@@ -50,6 +50,7 @@ export interface IncrementalIntegrityProgress extends DatabaseIntegrityProgress 
 	readonly scannedObjects: number;
 	readonly remainingObjects: number;
 	readonly lastObject: string | null;
+	readonly unverifiedIndexes: readonly string[];
 }
 export interface IncrementalIntegrityResult extends IncrementalIntegrityProgress {
 	readonly errors: readonly string[];
@@ -70,6 +71,7 @@ export interface IncrementalIntegrityOptions {
 		readonly type: "table" | "index" | "view" | "trigger";
 	}) => void | Promise<void>;
 }
+const unverifiedBySweep = new Map<string, Set<string>>();
 function bounded(value: number | undefined, fallback: number, maximum: number): number {
 	if (value === undefined) return fallback;
 	if (!Number.isFinite(value) || value < 1) throw new RangeError("integrity budget must be positive");
@@ -80,8 +82,10 @@ function checkpointKey(value = "database.quick-check"): string {
 	return value;
 }
 function objectFromCursor(
-	cursor: string,
+	encoded: string,
 ): { readonly name: string; readonly type: "table" | "index" | "view" | "trigger" } | null {
+	const separator = encoded.indexOf("\u001f");
+	const cursor = separator === -1 ? encoded : encoded.slice(0, separator);
 	if (cursor === "\uffff:telemetry_integrity") return { name: "telemetry_events", type: "table" };
 	const at = cursor.lastIndexOf(":");
 	const type = cursor.slice(at + 1);
@@ -123,6 +127,7 @@ export async function runIncrementalDatabaseIntegrityCheck(
 	let phase: IncrementalIntegrityPhase = "running";
 	let reason: string | null = null;
 	const errors: string[] = [];
+	let unverifiedIndexes = unverifiedBySweep.get(key) ?? new Set<string>();
 	const jobOptions = (): DbOwnerMaintenanceOptions => ({
 		deadlineMs: Math.max(1, Math.min(ownerDeadlineMs, runBudgetMs - (Date.now() - started))),
 		signal: options.signal,
@@ -144,6 +149,7 @@ export async function runIncrementalDatabaseIntegrityCheck(
 			scannedObjects: cp?.scannedTables ?? 0,
 			remainingObjects: remaining,
 			lastObject: object === null ? null : `${object.type}:${object.name}`,
+			unverifiedIndexes: [...unverifiedIndexes],
 			databasePagesObserved: cp?.pagesChecked ?? 0,
 			databaseBytesObserved: cp?.bytesChecked ?? 0,
 			elapsedMs: Date.now() - started,
@@ -161,6 +167,10 @@ export async function runIncrementalDatabaseIntegrityCheck(
 	};
 	try {
 		if (!options.signal?.aborted) cp = await getCheckpoint(options.owner, key, jobOptions());
+		if (cp === undefined || cp.status === "complete" || (cp.cursor === "" && cp.objectCursor === "")) {
+			unverifiedIndexes = new Set<string>();
+		}
+		unverifiedBySweep.set(key, unverifiedIndexes);
 		await emit();
 		for (let i = 0; i < slices; i++) {
 			if (options.signal?.aborted) {
@@ -208,10 +218,14 @@ export async function runIncrementalDatabaseIntegrityCheck(
 			for (const message of result.messages) errors.push(`${object?.name ?? "database"}: ${message}`);
 			if (result.phase === "timed_out" || result.phase === "cancelled" || result.phase === "unavailable")
 				phase = result.phase;
+			for (const name of result.unverifiedIndexes ?? []) unverifiedIndexes.add(name);
 			if (result.status === "complete") phase = "complete";
-			else if (result.status !== "running") {
+			else if (result.status !== "running" && !result.hasMore) {
 				phase = "degraded";
-				reason = result.status;
+				reason =
+					unverifiedIndexes.size > 0
+						? `${result.status}: indexes not verifiable with bounded probes: ${[...unverifiedIndexes].join(", ")}`
+						: result.status;
 			}
 			await emit();
 			if (!result.hasMore || phase !== "running") break;

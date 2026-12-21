@@ -110,7 +110,7 @@ above for earlier responses). The `status` field carries the result:
 | `repairGuidance` | Operator guidance, or `null`. |
 | `ownerState`, `ownerGeneration` | The `dbOwner.state` and `dbOwner.generation` from the same snapshot, or `null` when no owner is registered. |
 | `ftsVerification` | `pending`, `complete`, or `unverifiable`. |
-| `incrementalProgress` | Incremental check progress, including `skippedObjects` and `scannedObjects`, or `null`. |
+| `incrementalProgress` | Incremental check progress, including `skippedObjects`, `scannedObjects`, and `unverifiedIndexes` (indexes that could not be checked with bounded lookups in the current sweep), or `null`. |
 
 **`eventLoop`**
 

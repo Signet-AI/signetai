@@ -1031,6 +1031,13 @@
         },
         "status": {
           "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "unverifiedIndexes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

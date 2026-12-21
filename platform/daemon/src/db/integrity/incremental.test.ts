@@ -522,7 +522,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			runBudgetMs: 60_000,
 			ownerDeadlineMs: 5_000,
 			largeTableRows: 1_000,
-			scanChunkRows: 400,
+			scanChunkRows: 1_200,
 		};
 
 		const results = [];
@@ -533,25 +533,32 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			if (result.phase === "complete") break;
 		}
 
+		const tableCursor = (step: IntegrityStepResponse): string =>
+			(step.checkpoint.objectCursor || step.cursor).split("\u001f")[0] ?? "";
 		const midTable = statements.find((step) => step.checkpoint.objectCursor === "history:table");
 		expect(midTable?.remaining).toBeGreaterThan(0);
 		expect(midTable?.checkpoint.scannedTables).toBe(0);
 		const final = results.at(-1);
 		expect(final).toMatchObject({ phase: "complete", failedObjects: 0, scannedObjects: 1, remainingObjects: 0 });
-		const scans = statements.filter(
-			(step) => (step.checkpoint.objectCursor || step.cursor) === "history:table" && step.scannedRows > 0,
-		);
+		const scans = statements.filter((step) => tableCursor(step) === "history:table" && step.scannedRows > 0);
 		expect(scans.length).toBe(Math.ceil(4801 / 400));
+		expect(scans.filter((step) => step.checkpoint.objectCursor === "history:table")).toHaveLength(
+			Math.ceil(4801 / 400) - 1,
+		);
 		expect(scans.reduce((total, step) => total + step.scannedRows, 0)).toBe(4801);
 		expect(scans[0]?.scannedRows).toBe(400);
-		const resumeAfter = scans.slice(0, -1).map((step) => BigInt(step.checkpoint.objectRowid ?? "0"));
+		const resumeAfter = scans
+			.filter((step) => step.checkpoint.objectCursor === "history:table")
+			.map((step) => BigInt(step.checkpoint.objectRowid ?? "0"));
 		for (let index = 1; index < resumeAfter.length; index++)
 			expect(resumeAfter[index] ?? 0n).toBeGreaterThan(resumeAfter[index - 1] ?? 0n);
 		expect(resumeAfter.at(-1)).toBe(9007199254740993n);
 		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "healthy", phase: "complete" });
 		expect(getDatabaseIntegrityStatus().quickCheck).toMatchObject({
 			ok: true,
-			messages: [expect.stringContaining("1 large table was read in bounded rowid chunks instead of quick_check")],
+			messages: [
+				expect.stringContaining("1 large table was verified in bounded rowid and index batches instead of quick_check"),
+			],
 		});
 	}, 20_000);
 
