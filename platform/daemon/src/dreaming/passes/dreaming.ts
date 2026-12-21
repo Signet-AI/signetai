@@ -288,6 +288,7 @@ import {
 	type DreamingInferenceTarget,
 	type DreamingPassUsage,
 	dreamingPassUsage,
+	dreamingUsageCheckpoint,
 	inferenceTargetsJson,
 	parseDreamingInferenceTargets,
 } from "./usage";
@@ -661,6 +662,7 @@ export interface DreamingAgentExecutor {
 		readonly timeoutMs: number;
 		readonly maxTokens?: number;
 		readonly onEvent?: (event: unknown) => void;
+		readonly onUsage?: (attempts: readonly DreamingInferenceAttempt[]) => void;
 		readonly onSessionInfo?: (info: {
 			readonly sessionId?: string;
 			readonly model?: string;
@@ -681,6 +683,7 @@ export interface DreamingPassAttribution {
 }
 
 const DREAMING_WORKLOAD_CLASS = "memory_extraction";
+const DREAMING_USAGE_CHECKPOINT_MS = 15_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -940,13 +943,48 @@ export async function createDreamingPassThroughOwner(
 	}
 }
 
+function passUsageValues(spent: DreamingPassUsage): readonly (number | string | null)[] {
+	const usage = spent.usage;
+	return [
+		usage?.totalTokens ?? null,
+		usage?.inputTokens ?? null,
+		usage?.outputTokens ?? null,
+		usage?.cacheReadTokens ?? null,
+		usage?.cacheCreationTokens ?? null,
+		usage?.peakContextTokens ?? null,
+		usage?.totalCost ?? null,
+		inferenceTargetsJson(spent),
+	];
+}
+
+async function checkpointDreamingPassUsage(
+	accessor: DbAccessor,
+	passId: string,
+	spent: DreamingPassUsage,
+): Promise<void> {
+	await ownerTransaction(
+		await getDbOwnerForAccessor(accessor),
+		"dreaming.pass.usage-checkpoint",
+		[
+			ownerRunStatement(
+				`UPDATE dreaming_passes
+				 SET tokens_consumed = ?, tokens_input = ?, tokens_output = ?,
+				     tokens_cache_read = ?, tokens_cache_write = ?, tokens_peak_context = ?, tokens_cost = ?,
+				     inference_targets_json = ?
+				 WHERE id = ? AND status = 'running'`,
+				[...passUsageValues(spent), passId],
+			),
+		],
+		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
+	);
+}
+
 async function failDreamingPass(
 	accessor: DbAccessor,
 	passId: string,
 	error: string,
 	spent: DreamingPassUsage,
 ): Promise<void> {
-	const usage = spent.usage;
 	await ownerTransaction(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.pass.fail",
@@ -960,18 +998,7 @@ async function failDreamingPass(
 				     tokens_cache_read = ?, tokens_cache_write = ?, tokens_peak_context = ?, tokens_cost = ?,
 				     inference_targets_json = ?
 				 WHERE id = ?`,
-				[
-					error,
-					usage?.totalTokens ?? null,
-					usage?.inputTokens ?? null,
-					usage?.outputTokens ?? null,
-					usage?.cacheReadTokens ?? null,
-					usage?.cacheCreationTokens ?? null,
-					usage?.peakContextTokens ?? null,
-					usage?.totalCost ?? null,
-					inferenceTargetsJson(spent),
-					passId,
-				],
+				[error, ...passUsageValues(spent), passId],
 			),
 		],
 		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
@@ -2233,6 +2260,15 @@ ${JSON.stringify(liveOptions.userRequest)}
 			mode,
 			promptChars: passPrompt.length,
 		});
+		const usageCheckpoint = dreamingUsageCheckpoint(
+			(progress) => checkpointDreamingPassUsage(accessor, passId, progress),
+			DREAMING_USAGE_CHECKPOINT_MS,
+			(error) =>
+				logger.warn("dreaming", "Could not checkpoint Dreaming pass usage", {
+					passId,
+					error: error instanceof Error ? error.message : String(error),
+				}),
+		);
 		const executorResult = await executor
 			.run({
 				passId,
@@ -2249,12 +2285,17 @@ ${JSON.stringify(liveOptions.userRequest)}
 					}
 					publishDreamingAgentEvent(passId, event, live);
 				},
+				onUsage: (progress) => {
+					attempts = progress;
+					usageCheckpoint.update(progress);
+				},
 				onSessionInfo: (info) => publishDreamingSessionInfo(passId, info, live),
 			})
 			.catch((error: unknown) => {
 				if (error instanceof DreamingInferenceError) attempts = error.attempts;
 				throw error;
-			});
+			})
+			.finally(() => usageCheckpoint.close());
 		attempts = executorResult.attempts ?? [];
 		const spent = dreamingPassUsage(attempts);
 		if (mode === "incremental-content" && memoryHeadCommitInput === null) {
