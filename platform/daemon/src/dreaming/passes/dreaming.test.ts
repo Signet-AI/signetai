@@ -34,8 +34,8 @@ import {
 	getDreamingState,
 	getDreamingToolCalls,
 	hasDreamingEpisodicBacklog,
-	isDreamingHaltActive,
 	isDreamingScopeHalted,
+	readDreamingScheduleSnapshot,
 	recordDreamingFailure,
 	probeDreamingEpisodicBacklog,
 	probeDreamingEpisodicBacklogInDb,
@@ -45,7 +45,6 @@ import {
 	shouldTriggerDreaming,
 } from "./dreaming";
 import { dreamingEvidencePageChars, searchDreamingEvidenceInDb } from "../operations/capabilities";
-import { selectDreamingCheckMode } from "./worker";
 import {
 	enqueueDreamingAttentionInTx,
 	getDreamingAttention,
@@ -1226,11 +1225,15 @@ describe("Dreaming", () => {
 					reason: "token-threshold",
 				});
 
-				expect(await isDreamingHaltActive(accessor, "halted", storedMs + DREAMING_HALT_COOLDOWN_MS - 1)).toBe(true);
+				expect(
+					isDreamingScopeHalted(await getDreamingState(accessor, "halted"), storedMs + DREAMING_HALT_COOLDOWN_MS - 1),
+				).toBe(true);
 				expect(
 					await evaluateDreamingTrigger(accessor, cfg, "halted", backlog, storedMs + DREAMING_HALT_COOLDOWN_MS - 1),
 				).toEqual({ trigger: false });
-				expect(await isDreamingHaltActive(accessor, "halted", storedMs + DREAMING_HALT_COOLDOWN_MS)).toBe(false);
+				expect(
+					isDreamingScopeHalted(await getDreamingState(accessor, "halted"), storedMs + DREAMING_HALT_COOLDOWN_MS),
+				).toBe(false);
 				expect(
 					await evaluateDreamingTrigger(accessor, cfg, "halted", backlog, storedMs + DREAMING_HALT_COOLDOWN_MS),
 				).toEqual({
@@ -1254,13 +1257,13 @@ describe("Dreaming", () => {
 		});
 	}
 
-	it("isDreamingHaltActive reads the halt state through the accessor", async () => {
+	it("reads the halt state through the accessor", async () => {
 		for (let i = 0; i < DREAMING_FAILURE_HALT_THRESHOLD - 1; i += 1) {
 			await recordDreamingFailure(accessor, [AGENT]);
 		}
-		expect(await isDreamingHaltActive(accessor, AGENT)).toBe(false);
+		expect(isDreamingScopeHalted(await getDreamingState(accessor, AGENT))).toBe(false);
 		await recordDreamingFailure(accessor, [AGENT]);
-		expect(await isDreamingHaltActive(accessor, AGENT)).toBe(true);
+		expect(isDreamingScopeHalted(await getDreamingState(accessor, AGENT))).toBe(true);
 	});
 
 	it("schedules a near-term continuation only after the latest capped content delivery (#1430)", async () => {
@@ -1839,8 +1842,10 @@ describe("Dreaming", () => {
 			reason: "attention",
 		});
 
-		const hygieneMode = await selectDreamingCheckMode(accessor, [agentId], null);
-		expect(hygieneMode).toBe("incremental-hygiene");
+		expect(await readDreamingScheduleSnapshot(accessor, [{ agentId, compartmentId: null }])).toEqual([
+			expect.objectContaining({ hygieneAttention: true, contentAttention: false }),
+		]);
+		const hygieneMode = "incremental-hygiene" as const;
 		const attention = getDreamingAttentionSnapshots(accessor, agentId);
 		expect(attention).toHaveLength(1);
 		accessor.withWriteTx((tx) => resolveDreamingAttentionInTx(tx, agentId, "resolved-before-pass", attention));
@@ -1864,8 +1869,10 @@ describe("Dreaming", () => {
 			reason: "max-interval",
 		});
 
-		const contentMode = await selectDreamingCheckMode(accessor, [agentId], "hygiene");
-		expect(contentMode).toBe("incremental-content");
+		expect(await readDreamingScheduleSnapshot(accessor, [{ agentId, compartmentId: null }])).toEqual([
+			expect.objectContaining({ hygieneAttention: false }),
+		]);
+		const contentMode = "incremental-content" as const;
 
 		let surfacedRefs: string[] = [];
 		const result = await runDreamingAgentPass(

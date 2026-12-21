@@ -41,11 +41,10 @@ import { evidenceLeasedByOtherPasses, leaseDreamingEvidence } from "../evidence/
 import { DEFAULT_DREAMING_POLICIES } from "./policies";
 import {
 	type DreamingAgentExecutor,
-	type DreamingPassFocus,
-	dreamingFocusOfMode,
 	enqueueDreamingHygieneAttention,
 	getDreamingEpisodicTokenBacklog,
 	getDreamingWorkloadDiagnostics,
+	readDreamingScheduleSnapshot,
 } from "./dreaming";
 import {
 	AlreadyRunningError,
@@ -54,7 +53,6 @@ import {
 	getDreamingWorkerAgentIds,
 	getDreamingWorkerPartitions,
 	partitionDreamingScopes,
-	selectDreamingCheckMode,
 	shouldDeferDreamingSweep,
 	startDreamingWorker,
 	_testDreamingTriggerLogData,
@@ -85,6 +83,19 @@ function wrapDb(db: Database): DbAccessor {
 		close: () => {},
 	};
 	return accessor;
+}
+
+function countingAccessor(inner: DbAccessor, count: () => void): DbAccessor {
+	return new Proxy(inner, {
+		get(target, property, receiver) {
+			const value: unknown = Reflect.get(target, property, receiver);
+			if (typeof value !== "function" || property === "close") return value;
+			return (...args: unknown[]) => {
+				count();
+				return Reflect.apply(value, target, args);
+			};
+		},
+	});
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<void> {
@@ -1356,6 +1367,89 @@ describe("dreaming worker agent scope", () => {
 		expect(new Set(served.slice(3, 6))).toEqual(new Set(scopes));
 	});
 
+	it("keeps scheduled check database work independent of the number of agents", async () => {
+		const jobsPerCheck = async (agents: number): Promise<number> => {
+			db.close();
+			db = freshDatabase();
+			const insertAgent = db.prepare(
+				"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES (?, ?, 'now', 'now')",
+			);
+			const insertTranscript = db.prepare(
+				`INSERT INTO session_transcripts (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
+				 VALUES (?, ?, 'A tiny backlog.', 'pi', datetime('now'), datetime('now'), datetime('now'))`,
+			);
+			for (let index = 0; index < agents; index += 1) {
+				const id = `agent-${String(index).padStart(4, "0")}`;
+				insertAgent.run(id, id);
+				insertTranscript.run(`session-${id}`, id);
+			}
+			let calls = 0;
+			let checks = 0;
+			let atFirstCheck = -1;
+			const counted = countingAccessor(wrapDb(db), () => {
+				calls += 1;
+			});
+			const originalSetTimeout = globalThis.setTimeout;
+			globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+				if (timeout === 41) {
+					checks += 1;
+					if (checks === 2) atFirstCheck = calls;
+				}
+				return originalSetTimeout(handler, timeout, ...args);
+			}) as typeof setTimeout;
+			const worker = startDreamingWorker(counted, defaultCfg({ backfillOnFirstRun: false }), agentsDir, "default", {
+				checkIntervalMs: 41,
+			});
+			try {
+				await waitFor(() => atFirstCheck >= 0, 170_000);
+			} finally {
+				worker.stop();
+				globalThis.setTimeout = originalSetTimeout;
+				await worker.activePass?.catch(() => undefined);
+			}
+			return atFirstCheck;
+		};
+		const small = await jobsPerCheck(50);
+		const large = await jobsPerCheck(500);
+		expect(large).toBeLessThanOrEqual(small + 5);
+	}, 400_000);
+
+	it("leaves halted and backed-off scopes out of scheduled passes", async () => {
+		db.exec(`INSERT INTO dreaming_state (agent_id, consecutive_failures, last_failure_at) VALUES
+			('default', 5, strftime('%Y-%m-%d %H:%M:%f', 'now')),
+			('beta', 1, strftime('%Y-%m-%d %H:%M:%f', 'now'))`);
+		db.exec(`INSERT INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json) VALUES
+			('alpha-hygiene', 'alpha', 'hygiene', 'entity:alpha-husk', '{}'),
+			('beta-hygiene', 'beta', 'hygiene', 'entity:beta-husk', '{}')`);
+		const worker = startDreamingWorker(accessor, defaultCfg({ backfillOnFirstRun: false }), agentsDir, "default", {
+			checkIntervalMs: 20,
+			executorFactory: () => ({
+				async run() {
+					return { summary: "Inspected the husk" };
+				},
+			}),
+		});
+		try {
+			await waitFor(() => db.query("SELECT 1 FROM dreaming_passes WHERE status != 'running'").get() !== null, 3_000);
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+		expect(
+			db.query("SELECT agent_id, scope_key, mode, status FROM dreaming_passes ORDER BY rowid LIMIT 1").get(),
+		).toEqual({ agent_id: "alpha", scope_key: "alpha", mode: "incremental-hygiene", status: "completed" });
+		expect(
+			db
+				.query(
+					"SELECT agent_id, consecutive_failures FROM dreaming_state WHERE agent_id IN ('beta', 'default') ORDER BY agent_id",
+				)
+				.all(),
+		).toEqual([
+			{ agent_id: "beta", consecutive_failures: 1 },
+			{ agent_id: "default", consecutive_failures: 5 },
+		]);
+	});
+
 	it("labels scheduled trigger logs with the decision reason and count semantics", () => {
 		const exact = { kind: "exact", tokens: 42, hasBacklog: true, sourcesScanned: 5 } as const;
 		const partial = { kind: "indeterminate", tokenLowerBound: 12, hasBacklog: true, sourcesScanned: 50 } as const;
@@ -2145,59 +2239,88 @@ describe("dreaming worker agent scope", () => {
 		}
 	});
 
+	async function scheduledPasses(count: number, reopen: () => void): Promise<string[]> {
+		const worker = startDreamingWorker(
+			accessor,
+			defaultCfg({ tokenThreshold: 1, backfillOnFirstRun: false }),
+			agentsDir,
+			"default",
+			{
+				checkIntervalMs: 20,
+				executorFactory: (agentId) => ({
+					async run(input) {
+						reopen();
+						const commit = input.tools.find((tool) => tool.name === "memory_head_commit");
+						if (commit) await commit.execute("call", { agentId, entries: [] });
+						return { summary: "Served one scope" };
+					},
+				}),
+			},
+		);
+		const passes = (): string[] =>
+			(
+				db.query("SELECT agent_id, mode FROM dreaming_passes ORDER BY rowid").all() as Array<{
+					agent_id: string;
+					mode: string;
+				}>
+			).map((row) => `${row.agent_id}:${row.mode}`);
+		try {
+			await waitFor(() => passes().length >= count, 3_000);
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+		return passes().slice(0, count);
+	}
+
 	it("alternates hygiene and content runbooks across sweep checks (#1098)", async () => {
-		const now = new Date().toISOString();
-		db.prepare(
-			`INSERT INTO entities
-			 (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
-			 VALUES ('legacy-husk', 'Legacy Husk', 'legacy husk', 'project', 'default', 5, ?, ?)`,
-		).run(now, now);
-		db.prepare(
+		const seed = db.prepare(
 			`INSERT INTO session_transcripts
 			 (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
-			 VALUES ('sweep-evidence', 'default', 'New episodic evidence awaiting a content pass.', 'pi', datetime('now'), datetime('now'), datetime('now'))`,
-		).run();
-		await enqueueDreamingHygieneAttention(accessor, "default");
-
-		let focus: DreamingPassFocus | null = null;
-		const first = await selectDreamingCheckMode(accessor, ["default"], focus);
-		expect(first).toBe("incremental-hygiene");
-		focus = dreamingFocusOfMode(first) ?? focus;
-		const second = await selectDreamingCheckMode(accessor, ["default"], focus);
-		expect(second).toBe("incremental-content");
-		focus = dreamingFocusOfMode(second) ?? focus;
-		expect(await selectDreamingCheckMode(accessor, ["default"], focus)).toBe("incremental-hygiene");
+			 VALUES (?, 'default', 'New episodic evidence awaiting a content pass.', 'pi', datetime('now'), datetime('now'), datetime('now'))`,
+		);
+		let sequence = 0;
+		seed.run(`sweep-evidence-${sequence++}`);
+		const pending = db.prepare(
+			`INSERT OR IGNORE INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json)
+			 VALUES ('default-hygiene', 'default', 'hygiene', 'entity:husk', '{}')`,
+		);
+		pending.run();
+		expect(
+			await scheduledPasses(3, () => {
+				db.prepare("UPDATE dreaming_attention SET resolved_at = NULL, resolved_by_pass_id = NULL").run();
+				pending.run();
+				seed.run(`sweep-evidence-${sequence++}`);
+			}),
+		).toEqual(["default:incremental-hygiene", "default:incremental-content", "default:incremental-hygiene"]);
 	});
 
-	it("chooses scheduled attention and backlog from the exact compartment", async () => {
+	it("reads scheduled attention from the exact compartment", async () => {
 		db.exec("INSERT INTO classifications (id,name) VALUES ('cls_secret','Secret')");
 		db.exec("INSERT INTO compartments (id,key) VALUES (1,'cls_secret')");
 		db.exec("INSERT INTO compartment_members (compartment_id,classification_id) VALUES (1,'cls_secret')");
-		db.exec(`INSERT INTO session_transcripts (session_key,agent_id,content,harness,created_at,updated_at,completed_at)
-		VALUES ('public','default','Public queued evidence','pi','now','now','now')`);
 		db.exec(`INSERT INTO dreaming_attention (id,agent_id,kind,subject_ref,details_json,compartment_id)
 		VALUES ('secret-hygiene','default','hygiene','entity:secret','{}',1)`);
-		expect(await selectDreamingCheckMode(accessor, ["default"], null)).toBe("incremental-content");
-		expect(await selectDreamingCheckMode(accessor, ["default"], null, undefined, 1)).toBe("incremental-hygiene");
+		expect(
+			await readDreamingScheduleSnapshot(accessor, [
+				{ agentId: "default", compartmentId: null },
+				{ agentId: "default", compartmentId: 1 },
+			]),
+		).toEqual([
+			expect.objectContaining({ compartmentId: null, hygieneAttention: false }),
+			expect.objectContaining({ compartmentId: 1, hygieneAttention: true }),
+		]);
 	});
 
-	it("routes pending surprisal hints to a content pass without an evidence backlog", async () => {
-		db.prepare(
-			`INSERT INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json, priority)
-			 VALUES ('surprisal-hint', 'default', 'surprisal', 'memory:outlier', '{}', 90)`,
-		).run();
-
-		expect(await selectDreamingCheckMode(accessor, ["default"], null)).toBe("incremental-content");
-	});
-
-	it("routes pending temporal review attention to a content pass", async () => {
-		db.prepare(
-			`INSERT INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json, priority)
-			 VALUES ('review-hint', 'default', 'review_due', 'memory:temporal', '{}', 90)`,
-		).run();
-
-		expect(await selectDreamingCheckMode(accessor, ["default"], null)).toBe("incremental-content");
-	});
+	for (const kind of ["surprisal", "review_due"] as const) {
+		it(`routes pending ${kind} attention to a content pass without an evidence backlog`, async () => {
+			db.prepare(
+				`INSERT INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json, priority)
+				 VALUES ('content-hint', 'default', ?, 'memory:outlier', '{}', 90)`,
+			).run(kind);
+			expect(await scheduledPasses(1, () => undefined)).toEqual(["default:incremental-content"]);
+		});
+	}
 
 	it("seeds deterministic hygiene attention for legacy graph rows", async () => {
 		db.prepare(
