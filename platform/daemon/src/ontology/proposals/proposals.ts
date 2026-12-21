@@ -658,9 +658,15 @@ function getProposalInTx(db: ReadDb, id: string, agentId: string, readScope?: Re
 	return row ?? null;
 }
 
-export function getOntologyProposalInDb(db: ReadDb, id: string, agentId: string): OntologyProposal | null {
-	const row = getProposalInTx(db, id, agentId);
-	return row === null ? null : toProposal(row);
+export function ontologyProposalVisibilityInDb(
+	db: ReadDb,
+	id: string,
+	agentId: string,
+	readScope: ReadScope,
+): OntologyProposal | "hidden" | null {
+	if (getProposalInTx(db, id, agentId) === null) return null;
+	const row = getProposalInTx(db, id, agentId, readScope);
+	return row === null ? "hidden" : toProposal(row);
 }
 
 async function getProposalReadRow(
