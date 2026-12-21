@@ -1811,7 +1811,9 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "dreaming_operations_step") {
 			const { runDreamingOperationsStep } = await import("../../dreaming/operations/operations");
 			const { getDbAccessor } = await import("./accessor");
-			return await runDreamingOperationsStep(getDbAccessor(), job.request.input);
+			return await runDreamingOperationsStep(getDbAccessor(), job.request.input, () => {
+				context.committed = true;
+			});
 		}
 		if (job.request.kind === "dreaming_evidence_manual_requeue") {
 			if (job.lane !== "write") throw new Error("Manual requeue requires the write lane");

@@ -19,10 +19,15 @@ import {
 	type OntologyOperationInput,
 } from "../../ontology/proposals/proposals";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
-import { runWriteBatches } from "../../db/maintenance/yielding-writes";
 import { runDbOwnerDomainOperation } from "../../db/owner/runtime";
+import type { DbOwnerJobHandle, DbOwnerSubmitOptions } from "../../db/owner/client";
 import { findUnresolvedRelativeTime, findUntimedIsoDate } from "../passes/claim-relative-time";
-import { type DreamingAttention, enqueueDreamingAttentionInTx, getDreamingAttentionById } from "../passes/attention";
+import {
+	type DreamingAttention,
+	enqueueDreamingAttentionInTx,
+	getDreamingAttentionById,
+	getDreamingAttentionByIdInDb,
+} from "../passes/attention";
 import { createDreamingAgentEvidence, type DreamingAgentEvidence } from "../evidence/evidence";
 import {
 	DREAMING_HYGIENE_ARCHIVE_OPERATIONS,
@@ -55,6 +60,7 @@ export interface ApplyDreamingOperationsResult {
 	readonly error?: string;
 	readonly retryFrom?: number;
 	readonly retryable?: boolean;
+	readonly outcomeUnknown?: readonly number[];
 }
 
 export interface ApplyDreamingOperationsParams {
@@ -154,6 +160,7 @@ export type ValidatedDreamingOperation = {
 	readonly decline?: boolean;
 	readonly reviewOnly?: boolean;
 	readonly retryError?: string;
+	readonly awaitingFlag?: { readonly flagIndex: number; readonly payload: Readonly<Record<string, unknown>> };
 };
 
 function semanticDuplicateIds(
@@ -187,72 +194,95 @@ function asStringRecord(value: unknown): Readonly<Record<string, string>> | unde
 	}
 	return Object.keys(record).length > 0 ? record : undefined;
 }
-async function mintFlags(accessor: DbAccessor, request: DreamingOperationsRequest): Promise<readonly IndexedMessage[]> {
-	const flagged = request.operations.flatMap((operation, index) =>
-		operation.operation === FLAG_OP ? [{ index, operation }] : [],
-	);
-	const result = await runWriteBatches(
-		accessor,
-		flagged,
-		(db, entry) => {
-			const partition = operationPartitionInDb(db, request.agentId, request.passId);
-			preflightOperationInTx(db, { ...request, accessor }, partition, entry.operation);
-			const subjectRef =
-				typeof entry.operation.payload.subjectRef === "string" ? entry.operation.payload.subjectRef.trim() : "";
-			if (!subjectRef) return { index: entry.index, attentionId: null };
-			const priority =
-				typeof entry.operation.payload.priority === "number" ? entry.operation.payload.priority : undefined;
+function mintFlagsInTx(
+	db: WriteDb,
+	params: ApplyDreamingOperationsParams,
+	readScope: ReadScope,
+	entries: readonly ValidatedDreamingOperation[],
+): readonly ValidatedDreamingOperation[] {
+	const partition = operationPartitionInDb(db, params.agentId, params.passId);
+	const minted = new Map<number, string>();
+	return entries.map((entry) => {
+		const operation = params.operations[entry.index];
+		if (operation === undefined) throw new Error(`operation ${entry.index} is missing`);
+		if (operation.operation === FLAG_OP && entry.retryError === undefined) {
+			preflightOperationInTx(db, params, partition, operation);
+			const subjectRef = stringField(operation.payload, "subjectRef");
+			if (subjectRef === null) return entry;
+			const priority = typeof operation.payload.priority === "number" ? operation.payload.priority : undefined;
 			const attentionId = enqueueDreamingAttentionInTx(db, {
-				agentId: request.agentId,
+				agentId: params.agentId,
 				kind: "hygiene",
 				compartmentId: partition.compartmentId,
-				passId: request.passId,
+				passId: params.passId,
 				subjectRef,
-				details: asStringRecord(entry.operation.payload.details),
+				details: asStringRecord(operation.payload.details),
 				priority,
 			});
-			return { index: entry.index, attentionId };
-		},
-		{
-			label: "dreaming attention flags",
-			maxPerTx: DREAMING_MAX_OPERATIONS_PER_REQUEST,
-		},
-	);
-	if (result.stopped === "failed") throw new Error(result.error ?? "Dreaming attention flag write failed");
-	return result.items.flatMap((entry) =>
-		entry.attentionId === null ? [] : [[entry.index, entry.attentionId] as const],
-	);
+			minted.set(entry.index, attentionId);
+			return { ...entry, attentionId };
+		}
+		if (entry.awaitingFlag === undefined) return entry;
+		const attentionId = minted.get(entry.awaitingFlag.flagIndex);
+		const attention =
+			attentionId === undefined
+				? null
+				: getDreamingAttentionByIdInDb(db, { agentId: params.agentId, id: attentionId, readScope });
+		const resolved =
+			attention === null
+				? null
+				: attentionProvenanceFor(params.accessor, params.agentId, operation, attention, readScope);
+		if (resolved === null) throw new Error(HYGIENE_PROVENANCE_ERROR);
+		return {
+			index: entry.index,
+			input: operationInput(operation, entry.awaitingFlag.payload, resolved.provenance),
+			attentionId: resolved.attentionId,
+		};
+	});
 }
 
+function operationInput(
+	operation: DreamingOperationRequest,
+	payload: Readonly<Record<string, unknown>>,
+	provenance: DreamingOperationProvenance,
+): OntologyOperationInput {
+	return {
+		operation: operation.operation,
+		payload,
+		reason: operation.reason,
+		evidence: provenance.evidence,
+		confidence: operation.confidence,
+		risk: operation.risk ?? null,
+		sourceKind: provenance.sourceKind,
+		sourceId: provenance.sourceId,
+		sourcePath: provenance.sourcePath,
+		sourceRoot: provenance.sourceRoot,
+	};
+}
 function attentionProvenance(
 	accessor: DbAccessor,
 	agentId: string,
 	operation: DreamingOperationRequest,
-	mintedById: ReadonlyMap<number, string>,
-	operations: readonly DreamingOperationRequest[],
-	operationIndex: number,
 	readScope: ReadScope,
 ): { readonly provenance: DreamingOperationProvenance; readonly attentionId: string } | null {
 	const reference = operation.provenance?.trim();
-	if (!reference?.startsWith("attention:")) return null;
+	if (!reference?.startsWith("attention:") || /^attention:\$\d+$/.test(reference)) return null;
 	if (!DREAMING_HYGIENE_ARCHIVE_OPERATIONS.has(operation.operation)) return null;
+	const attentionId = reference.slice("attention:".length);
+	const attention = attentionId ? getDreamingAttentionById(accessor, { agentId, id: attentionId, readScope }) : null;
+	return attention === null ? null : attentionProvenanceFor(accessor, agentId, operation, attention, readScope);
+}
 
-	let attention: DreamingAttention | null = null;
-	const sameBatch = reference.match(/^attention:\$(\d+)$/);
-	if (sameBatch !== null) {
-		const flagIndex = sameBatchFlagIndex(accessor, agentId, operations, operationIndex, operation, readScope);
-		if (flagIndex === null) return null;
-		const attentionId = mintedById.get(flagIndex);
-		if (attentionId !== undefined)
-			attention = getDreamingAttentionById(accessor, { agentId, id: attentionId, readScope });
-	} else {
-		const attentionId = reference.slice("attention:".length);
-		if (attentionId) attention = getDreamingAttentionById(accessor, { agentId, id: attentionId, readScope });
-	}
-	if (attention === null || !attentionAuthorizesArchive(attention, operation)) return null;
-
+function attentionProvenanceFor(
+	accessor: DbAccessor,
+	agentId: string,
+	operation: DreamingOperationRequest,
+	attention: DreamingAttention,
+	readScope: ReadScope,
+): { readonly provenance: DreamingOperationProvenance; readonly attentionId: string } | null {
+	const reference = operation.provenance?.trim() ?? "";
+	if (!attentionAuthorizesArchive(attention, operation)) return null;
 	if (!hasExpectedAttentionTarget(accessor, agentId, operation, attention, readScope)) return null;
-
 	return {
 		provenance: {
 			evidence: [
@@ -891,17 +921,7 @@ function validateRequestBeforeWrites(
 				}
 				continue;
 			}
-			if (
-				attentionProvenance(
-					params.accessor,
-					params.agentId,
-					operation,
-					new Map(),
-					params.operations,
-					index,
-					readScope,
-				) === null
-			) {
+			if (attentionProvenance(params.accessor, params.agentId, operation, readScope) === null) {
 				return { error: hygieneProvenanceError(params.accessor, params.agentId, operation, readScope), next: index };
 			}
 			continue;
@@ -1229,25 +1249,40 @@ export async function applyDreamingOperations(
 	} catch (error) {
 		return { ok: false, items: [], error: errorMessage(error) };
 	}
-	const minted = await runStep(accessor, { kind: "flags", request }, () => mintFlags(accessor, request));
-
 	const validated: ValidatedDreamingOperation[] = [];
 	for (let from = 0; from < count; ) {
-		const step = { kind: "validate", request, scope, retries, minted, from } as const;
+		const step = { kind: "validate", request, scope, retries, from } as const;
 		const checked = await runStep(accessor, step, () => validateStep(accessor, step));
 		if (checked.error !== null) return { ok: false, items: [], error: checked.error };
 		validated.push(...checked.validated);
 		from = checked.next;
 	}
 
-	const items: DreamingOperationItem[] = [];
-	for (const [from, entry] of validated.entries()) {
-		const step = { kind: "write", request, entry } as const;
-		try {
-			items.push(await runStep(accessor, step, () => writeStep(accessor, step)));
-		} catch (error) {
-			return { ok: false, items, error: errorMessage(error), retryFrom: from, retryable: true };
+	const flagIndexes = validated.flatMap((entry) =>
+		request.operations[entry.index]?.operation === FLAG_OP && entry.retryError === undefined ? [entry.index] : [],
+	);
+	let entries: readonly ValidatedDreamingOperation[] = validated;
+	if (flagIndexes.length > 0) {
+		const step = { kind: "flags", request, scope, entries: validated } as const;
+		const flagged = await runWriteStep(accessor, step, () => flagsStep(accessor, step, noCommitSignal));
+		if (flagged.kind === "unknown") {
+			return { ok: false, items: [], error: flagged.error, retryable: false, outcomeUnknown: flagIndexes };
 		}
+		if (flagged.kind === "not_applied") return { ok: false, items: [], error: flagged.error };
+		entries = flagged.value;
+	}
+
+	const items: DreamingOperationItem[] = [];
+	for (const [from, entry] of entries.entries()) {
+		const step = { kind: "write", request, entry } as const;
+		const written = await runWriteStep(accessor, step, () => writeStep(accessor, step, noCommitSignal));
+		if (written.kind === "unknown") {
+			return { ok: false, items, error: written.error, retryable: false, outcomeUnknown: [entry.index] };
+		}
+		if (written.kind === "not_applied") {
+			return { ok: false, items, error: written.error, retryFrom: from, retryable: true };
+		}
+		items.push(written.value);
 	}
 	const ok = items.some((item) => item.ok);
 	return { ok, items, ...(ok ? {} : { error: "No ontology operations applied" }) };
@@ -1270,14 +1305,18 @@ export type DreamingOperationsStep =
 			readonly from: number;
 	  }
 	| { readonly kind: "preflight"; readonly request: DreamingOperationsRequest; readonly from: number }
-	| { readonly kind: "flags"; readonly request: DreamingOperationsRequest }
 	| {
 			readonly kind: "validate";
 			readonly request: DreamingOperationsRequest;
 			readonly scope: DreamingOperationsScope;
 			readonly retries: readonly IndexedMessage[];
-			readonly minted: readonly IndexedMessage[];
 			readonly from: number;
+	  }
+	| {
+			readonly kind: "flags";
+			readonly request: DreamingOperationsRequest;
+			readonly scope: DreamingOperationsScope;
+			readonly entries: readonly ValidatedDreamingOperation[];
 	  }
 	| {
 			readonly kind: "write";
@@ -1285,13 +1324,37 @@ export type DreamingOperationsStep =
 			readonly entry: ValidatedDreamingOperation;
 	  };
 
-export async function runDreamingOperationsStep(accessor: DbAccessor, step: DreamingOperationsStep): Promise<unknown> {
+type DreamingWriteOutcome<Value> =
+	| { readonly kind: "committed"; readonly value: Value }
+	| { readonly kind: "not_applied"; readonly error: string };
+
+type DreamingWriteStepResult<Value> =
+	| DreamingWriteOutcome<Value>
+	| { readonly kind: "unknown"; readonly error: string };
+
+const noCommitSignal = (): void => {};
+
+export async function runDreamingOperationsStep(
+	accessor: DbAccessor,
+	step: DreamingOperationsStep,
+	onCommit: () => void,
+): Promise<unknown> {
 	if (step.kind === "scope") return await resolveScopeStep(accessor, step.request);
 	if (step.kind === "check") return checkStep(accessor, step);
 	if (step.kind === "preflight") return await preflightStep(accessor, step);
-	if (step.kind === "flags") return await mintFlags(accessor, step.request);
 	if (step.kind === "validate") return validateStep(accessor, step);
-	return await writeStep(accessor, step);
+	if (step.kind === "flags") return await flagsStep(accessor, step, onCommit);
+	return await writeStep(accessor, step, onCommit);
+}
+
+function stepSubmitOptions(step: DreamingOperationsStep): DbOwnerSubmitOptions {
+	return {
+		operation: `dreaming.operations.${step.kind}`,
+		lane: "write",
+		workloadClass: "maintenance",
+		deadlineMs: DREAMING_STEP_DEADLINE_MS,
+		estimatedWorkUnits: step.request.operations.length,
+	};
 }
 
 async function runStep<Result>(
@@ -1301,18 +1364,48 @@ async function runStep<Result>(
 ): Promise<Result> {
 	return await runDbOwnerDomainOperation(accessor, {
 		runWithOwner: async (owner) =>
-			await owner.submit<Result>(
-				{ kind: "dreaming_operations_step", input: step },
-				{
-					operation: `dreaming.operations.${step.kind}`,
-					lane: "write",
-					workloadClass: "maintenance",
-					deadlineMs: DREAMING_STEP_DEADLINE_MS,
-					estimatedWorkUnits: step.request.operations.length,
-				},
-			).result,
+			await owner.submit<Result>({ kind: "dreaming_operations_step", input: step }, stepSubmitOptions(step)).result,
 		runInline: inline,
 	});
+}
+
+async function runWriteStep<Value>(
+	accessor: DbAccessor,
+	step: DreamingOperationsStep,
+	inline: () => Promise<DreamingWriteOutcome<Value>>,
+): Promise<DreamingWriteStepResult<Value>> {
+	return await runDbOwnerDomainOperation<DreamingWriteStepResult<Value>>(accessor, {
+		runWithOwner: async (owner) => {
+			let handle: DbOwnerJobHandle<DreamingWriteOutcome<Value>>;
+			try {
+				handle = owner.submit({ kind: "dreaming_operations_step", input: step }, stepSubmitOptions(step));
+			} catch (error) {
+				return { kind: "not_applied", error: errorMessage(error) };
+			}
+			try {
+				return await handle.result;
+			} catch (error) {
+				return { kind: "unknown", error: errorMessage(error) };
+			}
+		},
+		runInline: inline,
+	});
+}
+
+async function flagsStep(
+	accessor: DbAccessor,
+	step: Extract<DreamingOperationsStep, { readonly kind: "flags" }>,
+	onCommit: () => void,
+): Promise<DreamingWriteOutcome<readonly ValidatedDreamingOperation[]>> {
+	const params = { ...step.request, accessor };
+	let value: readonly ValidatedDreamingOperation[];
+	try {
+		value = await runWriteTxAsync(accessor, (db) => mintFlagsInTx(db, params, step.scope.readScope, step.entries));
+	} catch (error) {
+		return { kind: "not_applied", error: errorMessage(error) };
+	}
+	onCommit();
+	return { kind: "committed", value };
 }
 
 function errorMessage(error: unknown): string {
@@ -1368,7 +1461,6 @@ function validateStep(
 	const params = { ...step.request, accessor };
 	const { readScope, compartmentId } = step.scope;
 	const retries = new Map(step.retries);
-	const minted = new Map(step.minted);
 	const validated: ValidatedDreamingOperation[] = [];
 	const startedAt = performance.now();
 	for (let index = step.from; index < params.operations.length; index += 1) {
@@ -1378,7 +1470,7 @@ function validateStep(
 		if (retryError !== undefined) {
 			validated.push({ index, input: null, attentionId: null, retryError });
 		} else if (operation.operation === FLAG_OP) {
-			validated.push({ index, input: null, attentionId: minted.get(index) ?? null });
+			validated.push({ index, input: null, attentionId: null });
 		} else if (operation.operation === DECLINE_ATTENTION_OP) {
 			const attentionId = stringField(operation.payload, "attentionId");
 			if (attentionId === null) {
@@ -1386,7 +1478,7 @@ function validateStep(
 			}
 			validated.push({ index, input: null, attentionId, decline: true });
 		} else {
-			const entry = validateContentOperation(params, index, operation, readScope, compartmentId, minted);
+			const entry = validateContentOperation(params, index, operation, readScope, compartmentId);
 			if (typeof entry === "string") return { error: entry, validated: [], next: index };
 			validated.push(entry);
 		}
@@ -1401,29 +1493,24 @@ function validateContentOperation(
 	operation: DreamingOperationRequest,
 	readScope: ReadScope,
 	compartmentId: number | null,
-	minted: ReadonlyMap<number, string>,
 ): ValidatedDreamingOperation | string {
 	let provenance: DreamingOperationProvenance | null = null;
 	let attentionId: string | null = null;
+	let flagIndex: number | null = null;
 	if (isStructuralWithoutCitation(operation)) {
 		const structuralError = structuralProvenanceError(index, operation);
 		if (structuralError !== null) return structuralError;
 		provenance = structuralProvenance(params.passId);
 	} else if (DREAMING_HYGIENE_ARCHIVE_OPERATIONS.has(operation.operation)) {
-		const resolved = attentionProvenance(
-			params.accessor,
-			params.agentId,
-			operation,
-			minted,
-			params.operations,
-			index,
-			readScope,
-		);
+		flagIndex = sameBatchFlagIndex(params.accessor, params.agentId, params.operations, index, operation, readScope);
+		const resolved =
+			flagIndex === null ? attentionProvenance(params.accessor, params.agentId, operation, readScope) : null;
 		if (resolved !== null) {
 			provenance = resolved.provenance;
 			attentionId = resolved.attentionId;
 		}
-		if (provenance === null) return hygieneProvenanceError(params.accessor, params.agentId, operation, readScope);
+		if (provenance === null && flagIndex === null)
+			return hygieneProvenanceError(params.accessor, params.agentId, operation, readScope);
 	} else {
 		const evidenceResult = provenanceForEvidence(params.accessor, params.agentId, operation, readScope);
 		provenance = evidenceResult.provenance;
@@ -1437,20 +1524,13 @@ function validateContentOperation(
 		compartmentId,
 	);
 	if ("error" in applicator) return unresolvedTarget(index, operation.operation, applicator.error);
+	if (flagIndex !== null) {
+		return { index, input: null, attentionId: null, awaitingFlag: { flagIndex, payload: applicator.payload } };
+	}
+	if (provenance === null) return HYGIENE_PROVENANCE_ERROR;
 	return {
 		index,
-		input: {
-			operation: operation.operation,
-			payload: applicator.payload,
-			reason: operation.reason,
-			evidence: provenance.evidence,
-			confidence: operation.confidence,
-			risk: operation.risk ?? null,
-			sourceKind: provenance.sourceKind,
-			sourceId: provenance.sourceId,
-			sourcePath: provenance.sourcePath,
-			sourceRoot: provenance.sourceRoot,
-		},
+		input: operationInput(operation, applicator.payload, provenance),
 		attentionId,
 		reviewOnly: operation.risk === "review_required" && !DREAMING_HYGIENE_ARCHIVE_OPERATIONS.has(operation.operation),
 	};
@@ -1459,9 +1539,17 @@ function validateContentOperation(
 async function writeStep(
 	accessor: DbAccessor,
 	step: Extract<DreamingOperationsStep, { readonly kind: "write" }>,
-): Promise<DreamingOperationItem> {
+	onCommit: () => void,
+): Promise<DreamingWriteOutcome<DreamingOperationItem>> {
 	const params = { ...step.request, accessor };
-	return await runWriteTxAsync(accessor, (db) =>
-		withContentPassWrites(db, params.contentPassId, () => applyValidatedOperationInTx(db, step.entry, params)),
-	);
+	let value: DreamingOperationItem;
+	try {
+		value = await runWriteTxAsync(accessor, (db) =>
+			withContentPassWrites(db, params.contentPassId, () => applyValidatedOperationInTx(db, step.entry, params)),
+		);
+	} catch (error) {
+		return { kind: "not_applied", error: errorMessage(error) };
+	}
+	onCommit();
+	return { kind: "committed", value };
 }

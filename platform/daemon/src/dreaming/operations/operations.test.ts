@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { DbOwnerDiedError } from "../../db/owner/client";
 import { applyOntologyProposal, getOntologyProposal, rejectOntologyProposal } from "../../ontology/proposals/proposals";
 import { applyDreamingOperations, type DreamingOperationRequest } from "./operations";
 
@@ -598,6 +599,150 @@ describe("dreaming operations", () => {
 		expect(Math.max(...readLatenciesMs)).toBeLessThan(500);
 		expect(maxLoopGapMs).toBeLessThan(250);
 	}, 120_000);
+
+	it("reports a write that commits while its owner job is being cancelled as applied", async () => {
+		const turns = Array.from(
+			{ length: 380_000 },
+			(_, index) => `User: turn ${index} asks about the release plan.\nAssistant: reply ${index} covers the plan.\n`,
+		);
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					`INSERT INTO session_transcripts (session_key, agent_id, content, created_at, updated_at, completed_at)
+					 VALUES ('cancel-session', 'agent-a', ?, datetime('now'), datetime('now'), datetime('now'))`,
+				)
+				.run(turns.join("")),
+		);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		let cancelledWhileActive = false;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			const watch = setInterval(() => {
+				if (owner.health().activeJobId !== handle.job.id) return;
+				clearInterval(watch);
+				handle.cancel();
+				cancelledWhileActive = true;
+			}, 1);
+			void handle.result.then(
+				() => clearInterval(watch),
+				() => clearInterval(watch),
+			);
+			return handle;
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [
+					{
+						operation: "create_entity",
+						payload: { name: "Cancelled write entity", type: "project" },
+						evidence: [{ source_ref: "transcript:cancel-session", quote: "reply 379999 covers the plan." }],
+					},
+				],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(cancelledWhileActive).toBe(true);
+		expect(proposalCount()).toBe(1);
+		expect(result).toMatchObject({ ok: true, items: [{ index: 0, ok: true }] });
+		expect(result.retryable).toBeUndefined();
+		expect(result.retryFrom).toBeUndefined();
+	}, 120_000);
+
+	it("reports an unconfirmed write as an unknown, non-retryable outcome", async () => {
+		insertEpisodicMemory("m-unknown", "The owner reply was lost after the write.");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [
+					{
+						operation: "create_entity",
+						payload: { name: "Unconfirmed entity", type: "project" },
+						evidence: [{ source_ref: "memory:m-unknown", quote: "The owner reply was lost after the write." }],
+					},
+				],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(proposalCount()).toBe(1);
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
+		expect(result.retryFrom).toBeUndefined();
+	});
+
+	it("reports every minted flag when evidence is purged between validation and minting", async () => {
+		insertEntity("e-purge-husk", "Purge Husk", "purge husk");
+		insertEpisodicMemory("m-purged", "Purged evidence named the replacement project.");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			if (options.operation === "dreaming.operations.flags")
+				getDbAccessor().withWriteTx((db) =>
+					db.prepare("UPDATE memories SET is_deleted = 1 WHERE id = ?").run("m-purged"),
+				);
+			return submit(request, options);
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [
+					flag({ subjectRef: "entity:e-purge-husk", details: { entityId: "e-purge-husk" } }),
+					{
+						operation: "archive_entity",
+						payload: { target: "e-purge-husk", reason: "non-concrete" },
+						provenance: "attention:$0",
+					},
+					{
+						operation: "create_entity",
+						payload: { name: "Replacement project", type: "project" },
+						evidence: [{ source_ref: "memory:m-purged", quote: "Purged evidence named the replacement project." }],
+					},
+				],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		const attention = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT id FROM dreaming_attention WHERE agent_id = ?").all("agent-a"),
+		);
+		const reported = result.items.flatMap((item) => {
+			const value = item.result;
+			return typeof value === "object" && value !== null && "attentionId" in value ? [value.attentionId] : [];
+		});
+		expect(attention.map((row) => (row as { id: string }).id)).toEqual(reported);
+		expect(result.items.map((item) => [item.index, item.ok])).toEqual([
+			[0, true],
+			[1, true],
+			[2, false],
+		]);
+	});
 
 	it("reports a committed prefix and retries only its suffix after a writer-batch rejection (#1414)", async () => {
 		for (let index = 0; index < 25; index += 1) {

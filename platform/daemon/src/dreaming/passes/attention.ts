@@ -277,30 +277,35 @@ export function getDreamingAttentionById(
 	input: { readonly agentId: string; readonly id: string; readonly readScope?: ReadScope },
 ): DreamingAttention | null {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-	return accessor.withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-		const scope = attentionScope(input.readScope);
-		const row = prepareTypedStatement<{
-			id: string;
-			kind: DreamingAttentionKind;
-			subjectRef: string;
-			detailsJson: string;
-			priority: number;
-			createdAt: string;
-		}>(
-			db,
-			`SELECT id, kind, subject_ref AS subjectRef, details_json AS detailsJson, priority, created_at AS createdAt
-			FROM dreaming_attention WHERE id = ? AND agent_id = ? AND resolved_at IS NULL ${scope.sql}`,
-		).get(input.id, input.agentId, ...scope.args);
-		if (!row) return null;
-		return {
-			id: row.id,
-			kind: row.kind,
-			subjectRef: row.subjectRef,
-			details: parseDetails(row.detailsJson),
-			priority: row.priority,
-			createdAt: row.createdAt,
-		};
-	}, "db:dreaming.attention.by-id");
+	return accessor.withReadDb((db: ReadDb) => getDreamingAttentionByIdInDb(db, input), "db:dreaming.attention.by-id");
+}
+
+export function getDreamingAttentionByIdInDb(
+	db: ReadDb,
+	input: { readonly agentId: string; readonly id: string; readonly readScope?: ReadScope },
+): DreamingAttention | null {
+	const scope = attentionScope(input.readScope);
+	const row = prepareTypedStatement<{
+		id: string;
+		kind: DreamingAttentionKind;
+		subjectRef: string;
+		detailsJson: string;
+		priority: number;
+		createdAt: string;
+	}>(
+		db,
+		`SELECT id, kind, subject_ref AS subjectRef, details_json AS detailsJson, priority, created_at AS createdAt
+		FROM dreaming_attention WHERE id = ? AND agent_id = ? AND resolved_at IS NULL ${scope.sql}`,
+	).get(input.id, input.agentId, ...scope.args);
+	if (!row) return null;
+	return {
+		id: row.id,
+		kind: row.kind,
+		subjectRef: row.subjectRef,
+		details: parseDetails(row.detailsJson),
+		priority: row.priority,
+		createdAt: row.createdAt,
+	};
 }
 
 export function getDreamingAttentionSnapshots(
