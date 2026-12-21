@@ -2,13 +2,21 @@
 
 ## Batches are ordered, not atomic
 
-The daemon validates every input, evidence citation, and resolvable target before it writes anything. It then applies operations in input order through bounded, yielding write transactions, each operation under its own savepoint. An operation that fails is reported without blocking later operations.
+The daemon validates every input, evidence citation, and resolvable target before it writes anything. It then applies operations in input order, one write transaction and savepoint per operation. An operation that fails is reported without blocking later operations.
 
 The request as a whole is not one transaction. If a writer transaction fails after earlier ones committed, the response returns the committed items with `retryable` and `retryFrom`.
 
 Trap: callers resume from `retryFrom` with only the uncommitted suffix. Replaying the full request duplicates semantic writes.
 
-Why: one all-or-nothing transaction would hold the writer for the whole batch. Bounding each hold by operation count and elapsed time lets unrelated daemon work run between chunks.
+Why: one all-or-nothing transaction would hold the writer for the whole batch. Bounding each hold to one operation lets unrelated daemon work run between them.
+
+## Ontology writes run in the DB owner as bounded background steps
+
+`apply_ontology_ops` never touches SQLite from the daemon's event loop. The request is split into DB-owner jobs of the `maintenance` workload class: scope resolution, validation and preflight slices of about 50 ms (at least one operation each), flag minting, and one job per write. Interactive owner jobs such as prompt recall are scheduled ahead of maintenance jobs, so they wait for at most one step.
+
+Trap: citation checks render the whole cited source, so a single operation citing a multi-megabyte transcript can still take a few hundred milliseconds. That is the smallest unit the owner can interleave. Do not merge steps back into one job or move them onto the daemon loop: a 100-operation batch citing large transcripts blocked every hook for seconds when it ran there.
+
+Owner: `platform/daemon/src/dreaming/operations/operations.ts` (`applyDreamingOperations`, `runDreamingOperationsStep`), `platform/daemon/src/db/owner/db-owner-worker.ts`.
 
 Owner: `platform/daemon/src/dreaming/operations/operations.ts`, `surfaces/cli/src/commands/dream.ts`.
 
