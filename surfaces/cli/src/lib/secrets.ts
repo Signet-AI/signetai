@@ -1,4 +1,8 @@
+import { existsSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
+	attempt,
+	attemptAsync,
 	deleteLocalSecret,
 	execWithSecrets,
 	getSecretKeyring,
@@ -6,9 +10,15 @@ import {
 	normalizeSecretExecTimeoutMs,
 	parseLocalSecretName,
 	putLocalSecret,
+	resolveWorkspaceLayout,
 	type DaemonApiCall,
 	type SecretKeyringResult,
 } from "@signet/core";
+import {
+	acquireSingleInstanceLock,
+	releaseSingleInstanceLock,
+} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
+import type { DaemonFetchResult } from "./daemon.js";
 
 function errorResponse(error: string): { readonly ok: false; readonly data: { readonly error: string } } {
 	return { ok: false, data: { error } };
@@ -88,12 +98,39 @@ export function createOfflineSecretApiCall(): DaemonApiCall {
 	};
 }
 
+export type WorkspaceClaim = { readonly owned: true } | { readonly owned: false; readonly release: () => void };
+
 interface SecretCommandApiOptions {
 	readonly daemonApiCall: DaemonApiCall;
 	readonly offlineApiCall: DaemonApiCall;
-	readonly isDaemonRunning: () => Promise<boolean>;
+	readonly daemonWorkspace: () => Promise<string | null>;
 	readonly agentsDir: string;
+	readonly claimWorkspace?: (create: boolean) => WorkspaceClaim;
 	readonly readKeyring?: () => Promise<SecretKeyringResult>;
+}
+
+export function claimWorkspaceOwner(agentsDir: string, create: boolean): WorkspaceClaim {
+	const path = join(resolveWorkspaceLayout(resolve(agentsDir)).runtime, "daemon.lock");
+	if (!create && !existsSync(path)) return { owned: false, release: () => {} };
+	const lock = acquireSingleInstanceLock(path, { writeMetadata: false, create });
+	if (lock === null) return { owned: true };
+	return { owned: false, release: () => releaseSingleInstanceLock(lock) };
+}
+
+export function createDaemonWorkspaceProbe(
+	fetchDaemonResult: <T>(path: string, opts?: { timeout?: number }) => Promise<DaemonFetchResult<T>>,
+): () => Promise<string | null> {
+	return async () => {
+		const health = await attemptAsync(() =>
+			fetchDaemonResult<{ readonly agentsDir?: unknown }>("/health", { timeout: 2000 }),
+		);
+		if (!health?.ok || typeof health.data.agentsDir !== "string") return null;
+		return health.data.agentsDir;
+	};
+}
+
+function canonicalWorkspace(path: string): string {
+	return attempt(() => realpathSync(resolve(path))) ?? resolve(path);
 }
 
 function isLocalSecretRead(method: string, path: string): boolean {
@@ -103,19 +140,45 @@ function isLocalSecretRead(method: string, path: string): boolean {
 function isUnavailableKeyring(result: SecretKeyringResult): boolean {
 	return result.state === "unavailable" || result.state === "unsupported";
 }
+
 export function createSecretCommandApiCall(options: SecretCommandApiOptions): DaemonApiCall {
 	const readKeyring = options.readKeyring ?? (() => getSecretKeyring(`workspace:${options.agentsDir}`).get());
+	const claimWorkspace =
+		options.claimWorkspace ?? ((create: boolean) => claimWorkspaceOwner(options.agentsDir, create));
 
 	return async (method, path, body, timeoutMs) => {
-		if (!(await options.isDaemonRunning())) return options.offlineApiCall(method, path, body, timeoutMs);
-		if (!isLocalSecretRead(method, path)) return options.daemonApiCall(method, path, body, timeoutMs);
+		const read = isLocalSecretRead(method, path);
+		const claim = claimWorkspace(!read);
+		if (!claim.owned) {
+			if (read) {
+				claim.release();
+				return options.offlineApiCall(method, path, body, timeoutMs);
+			}
+			try {
+				return await options.offlineApiCall(method, path, body, timeoutMs);
+			} finally {
+				claim.release();
+			}
+		}
 
-		let keyring: SecretKeyringResult | null = null;
-		try {
-			keyring = await readKeyring();
-		} catch {}
-		if (keyring !== null && isUnavailableKeyring(keyring)) {
-			return options.offlineApiCall(method, path, body, timeoutMs);
+		if (read) {
+			let keyring: SecretKeyringResult | null = null;
+			try {
+				keyring = await readKeyring();
+			} catch {}
+			if (keyring !== null && isUnavailableKeyring(keyring)) {
+				return options.offlineApiCall(method, path, body, timeoutMs);
+			}
+		}
+
+		const workspace = canonicalWorkspace(options.agentsDir);
+		const reported = await options.daemonWorkspace();
+		if (reported === null || canonicalWorkspace(reported) !== workspace) {
+			return errorResponse(
+				`Workspace ${workspace} is owned by a running Signet daemon, but the daemon this CLI reached ${
+					reported === null ? "did not report a workspace" : `serves ${canonicalWorkspace(reported)}`
+				}. Set SIGNET_DAEMON_URL to the daemon for ${workspace}, or stop that daemon to change secrets offline.`,
+			);
 		}
 		return options.daemonApiCall(method, path, body, timeoutMs);
 	};
