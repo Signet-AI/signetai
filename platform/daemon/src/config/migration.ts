@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { CURRENT_CONFIG_VERSION, resolveAgentConfigFile } from "@signet/core";
-import { type Document, isMap, isPair, isScalar, parseDocument } from "yaml";
+import { type Document, isMap, isPair, isScalar, isSeq, parseDocument } from "yaml";
 import { logger } from "../runtime/logging/logger";
 
 type MigrationStep = (doc: Document.Parsed, mutations: string[], path: string) => void;
@@ -373,6 +373,21 @@ function stampCurrentVersion(doc: Document.Parsed): void {
 	doc.set("configVersion", CURRENT_CONFIG_VERSION);
 }
 
+function duplicateKeys(node: unknown, path: readonly string[], found: string[]): void {
+	if (isMap(node)) {
+		const seen = new Set<string>();
+		for (const pair of node.items) {
+			const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
+			const allowed = path.length === 0 && key === "configVersion";
+			if (seen.has(key) && !allowed) found.push([...path, key].join("."));
+			seen.add(key);
+			duplicateKeys(pair.value, [...path, key], found);
+		}
+	} else if (isSeq(node)) {
+		node.items.forEach((item, index) => duplicateKeys(item, [...path, String(index)], found));
+	}
+}
+
 export function migrateAgentConfig(workspace: string): void {
 	const path = resolveAgentConfigFile(workspace);
 	if (path === null) return;
@@ -380,6 +395,11 @@ export function migrateAgentConfig(workspace: string): void {
 	const doc = parseDocument(text, { uniqueKeys: false });
 	if (doc.errors.length > 0) throw new Error(`${path}: ${doc.errors[0]?.message ?? "invalid YAML"}`);
 	if (doc.contents !== null && !isMap(doc.contents)) throw new Error(`${path}: configuration must be a mapping`);
+	const duplicates: string[] = [];
+	duplicateKeys(doc.contents, [], duplicates);
+	if (duplicates.length > 0) {
+		throw new Error(`${path}: duplicate key ${duplicates.join(", ")}; remove the duplicate and restart`);
+	}
 	const versions = configVersions(doc);
 	const version = versions.length > 0 ? Math.min(...versions) : 0;
 	if (versions.length === 1 && version >= CURRENT_CONFIG_VERSION) return;
