@@ -1,5 +1,5 @@
-import { readFile, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
 	IDENTITY_FILES,
 	type IdentitySources,
@@ -70,6 +70,7 @@ export async function projectHarnessIdentities(
 			userOwned.push(target);
 			continue;
 		}
+		await mkdir(dirname(target), { recursive: true });
 		if (await writeFileIfChangedAsync(target, renderIdentity(workspace, sources, connector.identityFooter())))
 			written.push(target);
 	}

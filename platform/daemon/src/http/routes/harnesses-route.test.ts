@@ -46,3 +46,50 @@ const {logger} = await import(${JSON.stringify(join(import.meta.dir, "../../runt
 		rmSync(home, { recursive: true, force: true });
 	}
 }, 20_000);
+
+test("POST /api/harnesses/regenerate projects the configured workspace into connected harnesses", () => {
+	const home = mkdtempSync(join(tmpdir(), "signet-harness-regenerate-"));
+	const fixture = join(home, "proof.ts");
+	const workspace = join(home, "custom-workspace");
+	writeFileSync(
+		fixture,
+		`
+import { strict as assert } from "node:assert";
+import { existsSync, readFileSync } from "node:fs";
+import { Hono } from ${JSON.stringify(require.resolve("hono"))};
+import { registerConnectorRoutes } from ${JSON.stringify(join(import.meta.dir, "connectors-routes.ts"))};
+const app = new Hono();
+registerConnectorRoutes(app);
+const response = await app.request("/api/harnesses/regenerate", { method: "POST" });
+assert.equal(response.status, 200);
+const body = await response.json();
+assert.equal(body.success, true);
+const projected = readFileSync(${JSON.stringify(join(home, ".config", "opencode", "AGENTS.md"))}, "utf8");
+assert.ok(projected.includes("custom workspace instructions"));
+assert.ok(projected.includes(${JSON.stringify(join(workspace, "AGENTS.md"))}));
+assert.equal(existsSync(${JSON.stringify(join(home, ".gemini", "GEMINI.md"))}), false);
+console.log("regenerate route contract passed");
+const {logger} = await import(${JSON.stringify(join(import.meta.dir, "../../runtime/logging/logger.ts"))}); logger.shutdown();
+`,
+	);
+	try {
+		mkdirSync(workspace, { recursive: true });
+		mkdirSync(join(home, ".gemini"), { recursive: true });
+		mkdirSync(join(home, ".config", "signet"), { recursive: true });
+		writeFileSync(join(workspace, "agent.yaml"), "name: Example\nidentity:\n  mode: managed\n");
+		writeFileSync(join(workspace, "AGENTS.md"), "# custom workspace instructions\n");
+		writeFileSync(
+			join(home, ".config", "signet", "connectors.json"),
+			JSON.stringify({ opencode: { url: "http://127.0.0.1:9" } }),
+			{ mode: 0o600 },
+		);
+		const result = spawnSync(process.execPath, [fixture], {
+			env: { PATH: process.env.PATH, HOME: home, SIGNET_PATH: workspace },
+			encoding: "utf8",
+			timeout: 15_000,
+		});
+		expect(result.status, result.stdout + result.stderr).toBe(0);
+	} finally {
+		rmSync(home, { recursive: true, force: true });
+	}
+}, 20_000);
