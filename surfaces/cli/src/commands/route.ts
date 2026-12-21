@@ -59,7 +59,7 @@ interface RouteStatusResponse {
 	};
 	readonly modelAccess?: Record<
 		string,
-		{ readonly state: "verified" | "unsupported" | "unverified"; readonly model: string; readonly reason?: string }
+		{ readonly state: "listed" | "not_listed" | "unverified"; readonly model: string; readonly reason?: string }
 	>;
 	readonly recentFailures?: Record<string, { readonly at: string; readonly error: string }>;
 }
@@ -251,7 +251,7 @@ export function registerRouteCommands(program: Command, deps: RouteDeps): void {
 		.command("doctor")
 		.description("Diagnose broken route targets and workload bindings")
 		.action(async (options) => {
-			const status = await deps.fetchFromDaemon<RouteStatusResponse>("/api/inference/status");
+			const status = await deps.fetchFromDaemon<RouteStatusResponse>("/api/inference/status?refresh=1");
 			if (!status) {
 				console.error(chalk.red("Failed to get inference status from daemon"));
 				process.exit(1);
@@ -268,6 +268,11 @@ export function registerRouteCommands(program: Command, deps: RouteDeps): void {
 				];
 			});
 			for (const [targetRef, access] of Object.entries(status.modelAccess ?? {})) {
+				if (access.state === "not_listed") {
+					warnings.push(
+						`${targetRef}: model ${access.model} is not listed for the signed-in account; only a provider rejection blocks it`,
+					);
+				}
 				if (access.state !== "unverified") continue;
 				warnings.push(
 					`${targetRef}: model ${access.model} could not be checked against the signed-in account (${access.reason ?? "unknown reason"})`,

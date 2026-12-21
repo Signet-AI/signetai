@@ -348,44 +348,59 @@ describe("registerRouteCommands", () => {
 			accountState: "ready",
 			...(unavailableReason ? { unavailableReason } : {}),
 		});
+		const paths: string[] = [];
 		registerRouteCommands(program, {
 			AGENTS_DIR: dir,
-			fetchFromDaemon: async () => ({
-				enabled: true,
-				source: "explicit",
-				defaultAgentId: "default",
-				policies: [],
-				taskClasses: [],
-				targetRefs: ["chatgpt/default", "chatgpt/mini", "api/default"],
-				workloadBindings: {},
-				accounts: {},
-				targets: {},
-				agents: ["default"],
-				runtimeSnapshot: {
-					targets: {
-						"chatgpt/default": runtime(false, "model gpt-5.5 is not offered to the signed-in ChatGPT account"),
-						"chatgpt/mini": runtime(true),
-						"api/default": runtime(true),
+			fetchFromDaemon: async (path: string) => {
+				paths.push(path);
+				return {
+					enabled: true,
+					source: "explicit",
+					defaultAgentId: "default",
+					policies: [],
+					taskClasses: [],
+					targetRefs: ["chatgpt/default", "chatgpt/mini", "chatgpt/luna", "api/default"],
+					workloadBindings: {},
+					accounts: {},
+					targets: {},
+					agents: ["default"],
+					runtimeSnapshot: {
+						targets: {
+							"chatgpt/default": runtime(
+								false,
+								"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.",
+							),
+							"chatgpt/mini": runtime(true),
+							"chatgpt/luna": runtime(true),
+							"api/default": runtime(true),
+						},
 					},
-				},
-				modelAccess: {
-					"chatgpt/default": { state: "unsupported", model: "gpt-5.5", reason: "not offered" },
-					"chatgpt/mini": { state: "unverified", model: "gpt-6-luna", reason: "HTTP 503" },
-				},
-				recentFailures: {
-					"chatgpt/default": { at: "2026-12-20T21:10:00.000Z", error: "model rejected" },
-					"api/default": { at: "2026-12-20T21:15:00.000Z", error: "HTTP 500" },
-				},
-			}),
+					modelAccess: {
+						"chatgpt/default": { state: "not_listed", model: "gpt-5.5", reason: "not listed" },
+						"chatgpt/mini": { state: "not_listed", model: "gpt-6-mini", reason: "not listed" },
+						"chatgpt/luna": { state: "unverified", model: "gpt-6-luna", reason: "HTTP 503" },
+					},
+					recentFailures: {
+						"chatgpt/default": { at: "2026-12-20T21:10:00.000Z", error: "model rejected" },
+						"api/default": { at: "2026-12-20T21:15:00.000Z", error: "HTTP 500" },
+					},
+				};
+			},
 			secretApiCall: async () => ({ ok: false, data: null }),
 		});
 
 		try {
 			await program.parseAsync(["node", "test", "route", "doctor"]);
 			const output = lines.join("\n");
-			expect(output).toContain("chatgpt/default: model gpt-5.5 is not offered to the signed-in ChatGPT account");
+			expect(paths).toEqual(["/api/inference/status?refresh=1"]);
 			expect(output).toContain(
-				"chatgpt/mini: model gpt-6-luna could not be checked against the signed-in account (HTTP 503)",
+				"chatgpt/default: The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.",
+			);
+			expect(output).toContain(
+				"chatgpt/mini: model gpt-6-mini is not listed for the signed-in account; only a provider rejection blocks it",
+			);
+			expect(output).toContain(
+				"chatgpt/luna: model gpt-6-luna could not be checked against the signed-in account (HTTP 503)",
 			);
 			expect(output).toContain("api/default: last request failed at 2026-12-20T21:15:00.000Z: HTTP 500");
 			expect(output).not.toContain("chatgpt/default: last request failed");

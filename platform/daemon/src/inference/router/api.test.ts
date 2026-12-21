@@ -668,7 +668,7 @@ describe("inference catalog for a signed-in ChatGPT account", () => {
 		models: Response,
 	): Promise<{
 		readonly models: Record<string, Array<{ id: string }>>;
-		readonly modelAccess: Record<string, { state: string; reason?: string }>;
+		readonly modelAccess: Record<string, { state: string; reason?: string; models?: readonly string[] }>;
 	}> {
 		const root = mkdtempSync(join(tmpdir(), "signet-inference-chatgpt-catalog-"));
 		const previous = process.env.SIGNET_PATH;
@@ -717,15 +717,18 @@ describe("inference catalog for a signed-in ChatGPT account", () => {
 		}
 	}
 
-	it("offers only the models the signed-in account lists", async () => {
+	it("reports the signed-in account's model list without hiding catalog models", async () => {
 		const body = await catalogFor(
 			"catalog-verified-account",
 			new Response(
 				JSON.stringify({ models: [{ slug: "gpt-6-luna" }, { slug: "gpt-6-sol" }, { slug: "gpt-reserve" }] }),
 			),
 		);
-		expect(body.models["openai-codex"]?.map((model) => model.id).sort()).toEqual(["gpt-6-luna", "gpt-6-sol"]);
-		expect(body.modelAccess["openai-codex"]).toEqual({ state: "verified" });
+		expect(body.models["openai-codex"]?.map((model) => model.id)).toContain("gpt-6.2-sol");
+		expect(body.modelAccess["openai-codex"]).toEqual({
+			state: "listed",
+			models: ["gpt-6-luna", "gpt-6-sol", "gpt-reserve"],
+		});
 		expect(body.models.openrouter?.length).toBeGreaterThan(0);
 	});
 
