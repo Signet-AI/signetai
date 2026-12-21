@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { migrateEmbeddingBaseUrl, migrateInferenceProviders, migrateLegacyRoutingToRegistry } from "./migration";
+import { CURRENT_CONFIG_VERSION } from "@signet/core";
+import { loadMemoryConfig } from "./memory-config";
+import { migrateAgentConfig } from "./migration";
 
 function setupDir(): string {
 	const dir = mkdtempSync(join(tmpdir(), "signet-config-migration-"));
@@ -49,7 +51,7 @@ inference:
           model: claude-sonnet-4
 `,
 			);
-			migrateInferenceProviders(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("executor: acpx");
 			expect(after).not.toContain("executor: claude-code");
@@ -62,7 +64,7 @@ inference:
 			expect(after).toContain("executor: anthropic");
 			expect(after).toContain("# leading comment");
 			expect(after).toContain("# claude target");
-			expect(after).toMatch(/^configVersion: 3/m);
+			expect(after).toMatch(/^configVersion: 9/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -84,7 +86,7 @@ inference:
           model: opus
 `,
 			);
-			migrateInferenceProviders(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("executor: acpx");
 			expect(after.match(/acpx:/g)).toHaveLength(1);
@@ -94,7 +96,7 @@ inference:
 		}
 	});
 
-	it("leaves the command executor and legacy provider fields for manual reconfiguration", () => {
+	it("compiles legacy provider fields and leaves the command executor for the parser", () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -114,11 +116,12 @@ inference:
           model: x
 `,
 			);
-			migrateInferenceProviders(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("executor: command");
-			expect(after).toContain("provider: claude-code");
-			expect(after).toMatch(/^configVersion: 3/m);
+			expect(after).not.toContain("provider: claude-code");
+			expect(after).toMatch(/agent: claude\b/);
+			expect(after).toMatch(/^configVersion: 9/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -138,9 +141,9 @@ inference:
           model: opus
 `,
 			);
-			migrateInferenceProviders(dir);
+			migrateAgentConfig(dir);
 			const after1 = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			migrateInferenceProviders(dir);
+			migrateAgentConfig(dir);
 			const after2 = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after2).toBe(after1);
 		} finally {
@@ -160,7 +163,7 @@ inference:
       model: kimi-k2.5
 `,
 			);
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/executor: acpx/);
 			expect(after).toMatch(/agent: kimi/);
@@ -172,14 +175,14 @@ inference:
 
 	it("skips when there is no agent.yaml", () => {
 		const dir = setupDir();
-		expect(() => migrateInferenceProviders(dir)).not.toThrow();
+		expect(() => migrateAgentConfig(dir)).not.toThrow();
 	});
 
 	it("skips an unparseable file without throwing", () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(join(dir, "agent.yaml"), "inference:\n  [unterminated");
-			expect(() => migrateInferenceProviders(dir)).not.toThrow();
+			expect(() => migrateAgentConfig(dir)).toThrow();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -199,13 +202,13 @@ embedding:
   endpoint: http://127.0.0.1:11434
 `,
 			);
-			migrateEmbeddingBaseUrl(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("base_url: http://192.168.1.10:11434");
 			expect(after).not.toContain("baseUrl:");
 			expect(after).not.toContain("endpoint:");
 			expect(after).toContain("# preserve operator context");
-			expect(after).toMatch(/^configVersion: 8/m);
+			expect(after).toMatch(/^configVersion: 9/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -222,7 +225,7 @@ embedding:
   baseUrl: http://192.168.1.10:11434
 `,
 			);
-			migrateEmbeddingBaseUrl(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("base_url: http://127.0.0.1:11434");
 			expect(after).not.toContain("baseUrl:");
@@ -242,7 +245,7 @@ embedding:
     baseUrl: http://192.168.1.10:11434
 `,
 			);
-			migrateEmbeddingBaseUrl(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("memory:");
 			expect(after).toContain("embeddings:");
@@ -256,10 +259,83 @@ embedding:
 		const dir = setupDir();
 		try {
 			writeFileSync(join(dir, "agent.yaml"), "embedding:\n  baseUrl: http://192.168.1.10:11434\n");
-			migrateEmbeddingBaseUrl(dir);
+			migrateAgentConfig(dir);
 			const after1 = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			migrateEmbeddingBaseUrl(dir);
+			migrateAgentConfig(dir);
 			expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(after1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("migrateAgentConfig document runner", () => {
+	function migrate(text: string): { readonly dir: string; readonly after: string } {
+		const dir = setupDir();
+		writeFileSync(join(dir, "agent.yaml"), text);
+		migrateAgentConfig(dir);
+		return { dir, after: readFileSync(join(dir, "agent.yaml"), "utf-8") };
+	}
+
+	it("flips only the exact legacy default paths (#2168)", () => {
+		const { dir, after } = migrate(
+			"memory:\n  pipelineV2:\n    graph:\n      enabled: true\n    reranker:\n      enabled: true\n    autonomous:\n      enabled: false\n    hints:\n      enabled: false\n  dreaming:\n    enabled: false\n",
+		);
+		try {
+			const config = loadMemoryConfig(dir);
+			expect(config.pipelineV2.autonomous.enabled).toBe(true);
+			expect(config.pipelineV2.hints.enabled).toBe(false);
+			expect(config.dreaming.enabled).toBe(false);
+			expect(after).toMatch(new RegExp(`^configVersion: ${CURRENT_CONFIG_VERSION}$`, "m"));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("replaces an old configVersion instead of adding a duplicate key (#2387)", () => {
+		for (const text of [
+			"configVersion: 1\nagent:\n  name: test\n",
+			"configVersion: 2\nconfigVersion: 1\nagent:\n  name: test\n",
+		]) {
+			const { dir, after } = migrate(text);
+			try {
+				expect(after.match(/^configVersion:/gm)).toHaveLength(1);
+				expect(after).toMatch(new RegExp(`^configVersion: ${CURRENT_CONFIG_VERSION}$`, "m"));
+				expect(() => loadMemoryConfig(dir)).not.toThrow();
+				expect(readFileSync(join(dir, "agent.yaml.v1.bak"), "utf-8")).toBe(text);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}
+	});
+
+	it("leaves a current config untouched, including explicit disabled toggles", () => {
+		const text = `configVersion: ${CURRENT_CONFIG_VERSION}\nmemory:\n  pipelineV2:\n    graph:\n      enabled: false\n`;
+		const { dir, after } = migrate(text);
+		try {
+			expect(after).toBe(text);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("folds retired executors under the providers alias (#2376)", () => {
+		const { dir, after } = migrate(
+			"configVersion: 2\ninference:\n  providers:\n    old:\n      executor: codex\n      models:\n        default:\n          model: gpt-5\n",
+		);
+		try {
+			expect(after).toContain("executor: acpx");
+			expect(after).toMatch(/agent: codex\b/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses a retired config filename instead of migrating it (#2363)", () => {
+		const dir = setupDir();
+		try {
+			writeFileSync(join(dir, "AGENT.yaml"), "agent:\n  name: test\n");
+			expect(() => migrateAgentConfig(dir)).toThrow(/rename it to .*agent\.yaml/);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

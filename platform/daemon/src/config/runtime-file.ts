@@ -1,40 +1,32 @@
-import { type FileHandle, open, lstat } from "node:fs/promises";
+import { open, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
-import { PIPELINE_CONFIG_FILES } from "@signet/core";
+import { resolveAgentConfigFile } from "@signet/core";
 import { parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
 import { loadMemoryConfigFromText } from "./memory-config";
 import { constants } from "node:fs";
 const MAX_CONFIG_BYTES = 1_048_576;
 export async function readRuntimeConfigFile(agentsDir: string, refuseSymlinks = false) {
-	for (const name of PIPELINE_CONFIG_FILES) {
-		const file = join(agentsDir, name);
-		let handle: FileHandle;
-		try {
-			if (refuseSymlinks && (await lstat(file)).isSymbolicLink()) throw new IdentityError(409, "config_symlink");
-			handle = await open(file, refuseSymlinks ? constants.O_RDONLY | constants.O_NOFOLLOW : "r");
-		} catch (error) {
-			if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
-			throw error;
+	const file = resolveAgentConfigFile(agentsDir);
+	if (file === null) throw new IdentityError(404, "config_not_found", "No Signet config file found");
+	if (refuseSymlinks && (await lstat(file)).isSymbolicLink()) throw new IdentityError(409, "config_symlink");
+	const handle = await open(file, refuseSymlinks ? constants.O_RDONLY | constants.O_NOFOLLOW : "r");
+	try {
+		const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+		let offset = 0;
+		const deadline = Date.now() + 5000;
+		while (offset < buffer.length) {
+			if (Date.now() >= deadline) throw new IdentityError(503, "config_read_deadline");
+			const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+			if (!bytesRead) break;
+			offset += bytesRead;
 		}
-		try {
-			const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
-			let offset = 0;
-			const deadline = Date.now() + 5000;
-			while (offset < buffer.length) {
-				if (Date.now() >= deadline) throw new IdentityError(503, "config_read_deadline");
-				const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-				if (!bytesRead) break;
-				offset += bytesRead;
-			}
-			if (offset > MAX_CONFIG_BYTES) throw new IdentityError(413, "config_too_large");
-			return { file, text: buffer.subarray(0, offset).toString("utf8") };
-		} finally {
-			await handle.close();
-		}
+		if (offset > MAX_CONFIG_BYTES) throw new IdentityError(413, "config_too_large");
+		return { file, text: buffer.subarray(0, offset).toString("utf8") };
+	} finally {
+		await handle.close();
 	}
-	throw new IdentityError(404, "config_not_found", "No Signet config file found");
 }
 
 export async function publishRuntimeConfigFile(file: string, text: string): Promise<void> {

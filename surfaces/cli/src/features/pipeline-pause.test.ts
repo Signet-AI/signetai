@@ -50,16 +50,11 @@ describe("pipeline pause config", () => {
 		expect(next.paused).toBe(false);
 	});
 
-	it("reads fallback config files", () => {
+	it("refuses a retired config filename with a rename instruction", () => {
 		const dir = makeTempDir("signet-pipeline-pause-fallback-");
 		writeFileSync(join(dir, "AGENT.yaml"), "memory:\n  pipelineV2:\n    paused: true\n");
 
-		const state = readPipelinePauseState(dir);
-
-		expect(state.exists).toBe(true);
-		expect(state.enabled).toBe(true);
-		expect(state.paused).toBe(true);
-		expect(state.file?.endsWith("AGENT.yaml")).toBe(true);
+		expect(() => readPipelinePauseState(dir)).toThrow(/rename it to .*agent\.yaml/);
 	});
 
 	it("collects unique local ollama release targets", () => {

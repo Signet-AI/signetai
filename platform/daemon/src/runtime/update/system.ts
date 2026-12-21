@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parseDocument } from "yaml";
 import {
 	type PackageManagerFamily,
 	type SignetInstallMethod,
@@ -10,6 +11,7 @@ import {
 	type WorkspaceSourceRepoSyncResult,
 	detectSignetInstallations,
 	parseSimpleYaml,
+	resolveAgentConfigFile,
 	resolveGlobalPackagePath,
 	resolvePrimaryPackageManager,
 	syncWorkspaceSourceRepoAsync,
@@ -299,12 +301,10 @@ function loadUpdateConfig(): UpdateConfig {
 		channel: "stable" as const,
 	};
 
-	const paths = [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml")];
-
-	for (const p of paths) {
-		if (!existsSync(p)) continue;
+	const path = resolveAgentConfigFile(agentsDir);
+	if (path !== null) {
 		try {
-			const yaml = parseSimpleYaml(readFileSync(p, "utf-8"));
+			const yaml = parseSimpleYaml(readFileSync(path, "utf-8"));
 			const updates =
 				(yaml.updates as Record<string, unknown> | undefined) || (yaml.update as Record<string, unknown> | undefined);
 
@@ -330,51 +330,30 @@ function loadUpdateConfig(): UpdateConfig {
 					defaults.channel = channel;
 				}
 			}
-
-			break;
 		} catch {}
 	}
 
 	return defaults;
 }
 
-function formatUpdatesSection(config: UpdateConfig): string {
-	return `updates:\n  auto_install: ${config.autoInstall}\n  check_interval: ${config.checkInterval}\n  channel: ${config.channel}\n`;
-}
-
 export function persistUpdateConfig(config: UpdateConfig): boolean {
-	const paths = [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml")];
-
-	for (const p of paths) {
-		if (!existsSync(p)) continue;
-
-		try {
-			const current = readFileSync(p, "utf-8");
-			const updatesSection = formatUpdatesSection(config);
-			const updatesPattern = /^updates:\n(?:[ \t].*(?:\n|$))*/m;
-			const trimmedCurrent = current.trimEnd();
-
-			const updated = updatesPattern.test(current)
-				? current.replace(updatesPattern, updatesSection)
-				: trimmedCurrent
-					? `${trimmedCurrent}\n\n${updatesSection}`
-					: updatesSection;
-
-			if (updated !== current) {
-				writeFileSync(p, updated);
-			}
-
-			return true;
-		} catch (e) {
-			updateLogger.warn("system", "Failed to persist update config", {
-				path: p,
-				error: (e as Error).message,
-			});
-			return false;
-		}
+	try {
+		const path = resolveAgentConfigFile(agentsDir);
+		if (path === null) return false;
+		const document = parseDocument(readFileSync(path, "utf-8"));
+		document.set("updates", {
+			auto_install: config.autoInstall,
+			check_interval: config.checkInterval,
+			channel: config.channel,
+		});
+		writeFileSync(path, document.toString());
+		return true;
+	} catch (error) {
+		updateLogger.warn("system", "Failed to persist update config", {
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return false;
 	}
-
-	return false;
 }
 
 async function fetchStableFromGitHub(): Promise<{

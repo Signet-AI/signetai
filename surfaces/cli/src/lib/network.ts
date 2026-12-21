@@ -1,11 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import {
 	type NetworkMode,
 	networkModeFromBindHost,
 	normalizeLoopbackHost,
 	parseSimpleYaml,
 	readNetworkMode,
+	resolveAgentConfigFile,
 	resolveNetworkBinding,
 } from "@signet/core";
 
@@ -30,15 +30,13 @@ function readEnv(value: string | undefined): string | null {
 }
 
 export function readConfiguredNetworkMode(dir: string): NetworkMode {
-	for (const name of ["agent.yaml", "AGENT.yaml"]) {
-		const path = join(dir, name);
-		if (!existsSync(path)) continue;
-		try {
-			return readNetworkMode(parseSimpleYaml(readFileSync(path, "utf8")));
-		} catch {}
+	const path = resolveAgentConfigFile(dir);
+	if (path === null) return "localhost";
+	try {
+		return readNetworkMode(parseSimpleYaml(readFileSync(path, "utf8")));
+	} catch {
+		return "localhost";
 	}
-
-	return "localhost";
 }
 
 export function resolveDaemonNetwork(

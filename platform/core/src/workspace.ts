@@ -65,6 +65,17 @@ const defaultWorkspaceFileSystem: WorkspaceFileSystem = {
 export const WORKSPACE_ENV_KEYS = ["SIGNET_PATH", "SIGNET_WORKSPACE"] as const;
 
 const DEFAULT_AGENTS_DIRNAME = ".agents";
+export const AGENT_CONFIG_FILE = "agent.yaml";
+export const CURRENT_CONFIG_VERSION = 9;
+const RETIRED_AGENT_CONFIG_FILES = ["AGENT.yaml", "config.yaml"] as const;
+
+export function resolveAgentConfigFile(workspace: string): string | null {
+	const file = join(workspace, AGENT_CONFIG_FILE);
+	if (existsSync(file)) return file;
+	const retired = RETIRED_AGENT_CONFIG_FILES.map((name) => join(workspace, name)).find((path) => existsSync(path));
+	if (retired) throw new Error(`${retired} is no longer read; rename it to ${file}`);
+	return null;
+}
 
 export function normalizeWorkspacePath(pathValue: string, home = homedir()): string {
 	return resolve(expandHome(pathValue.trim(), home));
@@ -239,19 +250,24 @@ export function preflightWorkspace(options: ResolveWorkspacePathOptions = {}): W
 		return { ...resolution, status: "fresh", reasons };
 	}
 
-	const hasAgentConfig =
-		existsSync(join(resolution.path, "agent.yaml")) || existsSync(join(resolution.path, "config.yaml"));
+	let hasAgentConfig = false;
+	try {
+		hasAgentConfig = resolveAgentConfigFile(resolution.path) !== null;
+	} catch (error) {
+		reasons.push(error instanceof Error ? error.message : String(error));
+	}
 	const layout = resolveWorkspaceLayout(resolution.path);
 	const hasDatabase = existsSync(layout.database);
 	if (hasAgentConfig && hasDatabase) {
 		return { ...resolution, status: "ready", reasons };
 	}
 
-	if (!hasExplicitConfiguration && !hasAgentConfig && !hasDatabase) {
+	if (!hasExplicitConfiguration && !hasAgentConfig && !hasDatabase && reasons.length === 0) {
 		return { ...resolution, status: "fresh", reasons };
 	}
 
-	if (!hasAgentConfig) reasons.push("workspace configuration is missing (agent.yaml or config.yaml)");
+	if (!hasAgentConfig && reasons.length === 0)
+		reasons.push(`workspace configuration is missing (${AGENT_CONFIG_FILE})`);
 	if (!hasDatabase) reasons.push(`workspace database is missing (${layout.database})`);
 	return { ...resolution, status: "incomplete", reasons };
 }

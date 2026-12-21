@@ -31,6 +31,8 @@ import {
 	parseRoutingConfig,
 	parseRoutingTargetRef,
 	parseSimpleYaml,
+	AGENT_CONFIG_FILE,
+	resolveAgentConfigFile,
 	preflightWorkspace,
 	resolveDefaultBasePath,
 	resolveWorkspaceLayout,
@@ -50,15 +52,7 @@ import {
 import { bindWithRetry } from "./http/server/bind-with-retry";
 import { internalSelfHost, planDaemonListen, recordDaemonListen } from "./http/server/listen-plan";
 import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
-import {
-	migrateConfig,
-	migrateEmbeddingBaseUrl,
-	migrateInferenceProviders,
-	migrateLegacyRoutingToRegistry,
-	migrateRetiredExtractionWriterConfig,
-	migrateRetiredMemoryPipelineRoutingV9,
-	migrateSessionSynthesisRoute,
-} from "./config/migration";
+import { migrateAgentConfig } from "./config/migration";
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
 import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
 import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
@@ -1433,7 +1427,7 @@ function startFileWatcher() {
 	const handleFileChange = (path: string) => {
 		logger.info("watcher", "File changed", { path });
 		const base = basename(path);
-		const isRuntimeConfig = base === "agent.yaml" || base === "AGENT.yaml" || base === "config.yaml";
+		const isRuntimeConfig = base === AGENT_CONFIG_FILE;
 		if (isRuntimeConfig) {
 			try {
 				loadMemoryConfig(AGENTS_DIR);
@@ -1475,16 +1469,7 @@ function startFileWatcher() {
 				});
 		}
 
-		const SYNC_TRIGGER_FILES = [
-			"agent.yaml",
-			"AGENT.yaml",
-			"config.yaml",
-			"AGENTS.md",
-			"SOUL.md",
-			"IDENTITY.md",
-			"USER.md",
-			"MEMORY.md",
-		];
+		const SYNC_TRIGGER_FILES = [AGENT_CONFIG_FILE, "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "MEMORY.md"];
 		const normalizedForSync = path.replace(/\\/g, "/");
 		const isAgentSubdir = normalizedForSync.includes(`${AGENTS_DIR.replace(/\\/g, "/")}/agents/`);
 		if (SYNC_TRIGGER_FILES.some((f) => path.endsWith(f)) || isAgentSubdir) {
@@ -1506,15 +1491,12 @@ function startFileWatcher() {
 		}
 	};
 	watcher.on("change", handleFileChange);
-	configWatcher = watch(
-		["agent.yaml", "AGENT.yaml", "config.yaml"].map((name) => join(AGENTS_DIR, name)),
-		{
-			persistent: true,
-			ignoreInitial: true,
-			usePolling: true,
-			interval: 500,
-		},
-	);
+	configWatcher = watch(join(AGENTS_DIR, AGENT_CONFIG_FILE), {
+		persistent: true,
+		ignoreInitial: true,
+		usePolling: true,
+		interval: 500,
+	});
 	configWatcher.on("error", (error) =>
 		logger.error("watcher", "Config watcher error", error instanceof Error ? error : new Error(String(error))),
 	);
@@ -1657,19 +1639,17 @@ function executorForTargetRef(
 }
 
 async function syncAgentRoster(agentsDir: string): Promise<void> {
-	const paths = [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml")];
+	const path = resolveAgentConfigFile(agentsDir);
 	let roster: readonly AgentDefinition[] = [];
-	for (const p of paths) {
-		if (!existsSync(p)) continue;
+	if (path !== null) {
 		try {
-			const yaml = parseSimpleYaml(readFileSync(p, "utf-8")) as Record<string, unknown>;
+			const yaml = parseSimpleYaml(readFileSync(path, "utf-8")) as Record<string, unknown>;
 			const agents = yaml.agents as Record<string, unknown> | undefined;
 			const raw = agents?.roster;
 			if (Array.isArray(raw)) {
 				roster = raw as AgentDefinition[];
 			}
 		} catch {}
-		break;
 	}
 	if (roster.length === 0) return;
 
@@ -1701,30 +1681,23 @@ async function syncAgentRoster(agentsDir: string): Promise<void> {
 	logger.info("daemon", "Agent roster synced", { count: roster.length });
 }
 
-const INFERENCE_CONFIG_FILES = ["agent.yaml", "AGENT.yaml"] as const;
-
 function configuredInferenceMode(agentsDir: string): "local" | "remote" | "unknown" {
-	for (const name of INFERENCE_CONFIG_FILES) {
-		const path = join(agentsDir, name);
-		if (!existsSync(path)) continue;
-		try {
-			const routing = parseRoutingConfig(parseSimpleYaml(readFileSync(path, "utf-8")));
-			if (routing.ok && routing.value.enabled) {
-				const targets = configuredRoutingTargetRefs(routing.value).flatMap((ref) => {
-					const [targetId] = ref.split("/", 1);
-					const target = routing.value.targets[targetId];
-					return target ? [target] : [];
-				});
-				const localities = targets.map(routingTargetLocality);
-				if (localities.includes("remote")) return "remote";
-				if (localities.includes("unknown")) return "unknown";
-				return "local";
-			}
-		} catch {}
-		break;
+	const path = resolveAgentConfigFile(agentsDir);
+	if (path === null) return "unknown";
+	try {
+		const routing = parseRoutingConfig(parseSimpleYaml(readFileSync(path, "utf-8")));
+		if (!routing.ok || !routing.value.enabled) return "unknown";
+		const localities = configuredRoutingTargetRefs(routing.value).flatMap((ref) => {
+			const [targetId] = ref.split("/", 1);
+			const target = routing.value.targets[targetId];
+			return target ? [routingTargetLocality(target)] : [];
+		});
+		if (localities.includes("remote")) return "remote";
+		if (localities.includes("unknown")) return "unknown";
+		return "local";
+	} catch {
+		return "unknown";
 	}
-
-	return "unknown";
 }
 
 function buildTelemetryConfigSnapshot(agentsDir: string, memoryCfg: ResolvedMemoryConfig): TelemetryConfigSnapshot {
@@ -2379,13 +2352,7 @@ async function main() {
 	restartedHeartbeatPending = previousExit !== null && previousExit.classification !== "clean";
 	writeDaemonLifecycle(AGENTS_DIR, buildLifecycleRecord("starting"));
 	try {
-		migrateConfig(AGENTS_DIR);
-		migrateInferenceProviders(AGENTS_DIR);
-		migrateLegacyRoutingToRegistry(AGENTS_DIR);
-		migrateSessionSynthesisRoute(AGENTS_DIR);
-		migrateRetiredExtractionWriterConfig(AGENTS_DIR);
-		migrateEmbeddingBaseUrl(AGENTS_DIR);
-		migrateRetiredMemoryPipelineRoutingV9(AGENTS_DIR);
+		migrateAgentConfig(AGENTS_DIR);
 	} catch (err) {
 		logger.warn("config-migration", "Config migration failed; continuing startup", {
 			error: err instanceof Error ? err.message : String(err),

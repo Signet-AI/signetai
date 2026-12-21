@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { parseSimpleYaml } from "@signet/core";
+import { readFileSync } from "node:fs";
+import { parseSimpleYaml, resolveAgentConfigFile } from "@signet/core";
 import { logger } from "../runtime/logging/logger";
 
 let flags: Readonly<Record<string, boolean>> = {};
@@ -16,33 +15,30 @@ function parseBooleanFlag(value: unknown): boolean | null {
 }
 
 function loadFlags(agentsDir: string): Record<string, boolean> {
-	const paths = [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml")];
+	const path = resolveAgentConfigFile(agentsDir);
+	if (path === null) return {};
+	try {
+		const yaml = parseSimpleYaml(readFileSync(path, "utf-8"));
+		const features = yaml.features as Record<string, unknown> | undefined;
+		if (!features || typeof features !== "object") return {};
 
-	for (const p of paths) {
-		if (!existsSync(p)) continue;
-		try {
-			const yaml = parseSimpleYaml(readFileSync(p, "utf-8"));
-			const features = yaml.features as Record<string, unknown> | undefined;
-			if (!features || typeof features !== "object") continue;
-
-			const result: Record<string, boolean> = {};
-			for (const [key, val] of Object.entries(features)) {
-				const parsed = parseBooleanFlag(val);
-				if (parsed !== null) {
-					result[key] = parsed;
-				}
+		const result: Record<string, boolean> = {};
+		for (const [key, val] of Object.entries(features)) {
+			const parsed = parseBooleanFlag(val);
+			if (parsed !== null) {
+				result[key] = parsed;
 			}
+		}
 
-			logger.info("config", "Feature flags loaded", {
-				count: Object.keys(result).length,
-				flags: result,
-			});
+		logger.info("config", "Feature flags loaded", {
+			count: Object.keys(result).length,
+			flags: result,
+		});
 
-			return result;
-		} catch {}
+		return result;
+	} catch {
+		return {};
 	}
-
-	return {};
 }
 export function initFeatureFlags(agentsDir: string): void {
 	flags = loadFlags(agentsDir);

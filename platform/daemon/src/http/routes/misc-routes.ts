@@ -1,12 +1,6 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
-import {
-	findPipelineConfigFile,
-	PIPELINE_CONFIG_FILES,
-	parseSimpleYaml,
-	readPipelinePauseState,
-	resolveAgentMemoryPolicy,
-} from "@signet/core";
+import { join } from "node:path";
+import { parseSimpleYaml, resolveAgentMemoryPolicy } from "@signet/core";
 import type { Hono } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
 import type { AgentRemovalResult } from "../../agents/identity/removal.js";
@@ -21,6 +15,7 @@ import { DB_OWNER_READ_DEADLINE_MS, dbOwnerAgentRemove, dbOwnerQuery } from "../
 
 import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/logger.js";
 import { loadPipelineConfig } from "../../config/memory-config.js";
+import { livePauseState } from "../../config/active-config.js";
 import { jsonBody } from "../server/request-body";
 import { openBoundedSse } from "../server/sse-stream.js";
 import {
@@ -211,13 +206,8 @@ export function registerMiscRoutes(app: Hono): void {
 				} catch (error) {
 					return c.json({ error: error instanceof Error ? error.message : "Invalid memory pipeline config" }, 400);
 				}
-				const active = findPipelineConfigFile(AGENTS_DIR);
-				const rankOf = (name: string): number =>
-					PIPELINE_CONFIG_FILES.findIndex((candidate) => candidate.toLowerCase() === name.toLowerCase());
-				const rank = rankOf(file);
-				const activeRank = active === null ? -1 : rankOf(basename(active));
-				const selected = rank !== -1 && (activeRank === -1 || rank <= activeRank);
-				if (selected && paused !== readPipelinePauseState(AGENTS_DIR).paused) {
+				const live = await livePauseState(AGENTS_DIR, filePath);
+				if (live !== null && paused !== live) {
 					return c.json(
 						{
 							error:

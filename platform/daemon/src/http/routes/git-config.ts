@@ -1,7 +1,6 @@
 import { execFileSyncHidden as execFileSync } from "@signet/core";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { parseSimpleYaml, resolveDefaultBasePath } from "@signet/core";
+import { readFileSync } from "node:fs";
+import { parseSimpleYaml, resolveAgentConfigFile, resolveDefaultBasePath } from "@signet/core";
 
 export interface GitConfig {
 	enabled: boolean;
@@ -65,12 +64,10 @@ export function loadGitConfig(agentsDir = resolveAgentsDirForModuleInit()): GitC
 		branch: "",
 	};
 
-	const paths = [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml")];
-
-	for (const p of paths) {
-		if (!existsSync(p)) continue;
+	const path = resolveAgentConfigFile(agentsDir);
+	if (path !== null) {
 		try {
-			const yaml = parseSimpleYaml(readFileSync(p, "utf-8"));
+			const yaml = parseSimpleYaml(readFileSync(path, "utf-8"));
 			const git = yaml.git as Record<string, string | boolean> | undefined;
 			if (git) {
 				if (git.enabled !== undefined) defaults.enabled = git.enabled === "true" || git.enabled === true;
@@ -82,7 +79,6 @@ export function loadGitConfig(agentsDir = resolveAgentsDirForModuleInit()): GitC
 				if (git.remote) defaults.remote = git.remote as string;
 				if (git.branch) defaults.branch = git.branch as string;
 			}
-			break;
 		} catch {}
 	}
 

@@ -25,6 +25,8 @@ import {
 	parseRoutingConfig,
 	parseRoutingTargetRef,
 	parseYamlDocument,
+	AGENT_CONFIG_FILE,
+	resolveAgentConfigFile,
 	resolveAcpxModelSelection,
 	resolveRoutingDecision,
 	routingTelemetryAttribution,
@@ -295,16 +297,12 @@ function normalizePromptPreview(prompt: string): string {
 	return prompt.slice(0, 8000);
 }
 
-function inferenceConfigPaths(agentsDir: string): readonly string[] {
-	return [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml")];
-}
-
 function resolveForComparison(path: string): string {
 	return normalize(isAbsolute(path) ? path : resolve(path));
 }
 export function isInferenceRouterConfigPath(agentsDir: string, path: string): boolean {
 	const changedPath = resolveForComparison(path);
-	return inferenceConfigPaths(agentsDir).some((candidate) => resolveForComparison(candidate) === changedPath);
+	return resolveForComparison(join(agentsDir, AGENT_CONFIG_FILE)) === changedPath;
 }
 
 function defaultAgentIdForConfig(config: RoutingConfig): string {
@@ -556,27 +554,21 @@ export class InferenceRouter {
 		let raw: unknown = {};
 		let path: string | null = null;
 		let signature = "no-config";
-		for (const candidate of inferenceConfigPaths(this.agentsDir)) {
-			let stat: Awaited<ReturnType<typeof statAsync>>;
-			try {
-				stat = await statAsync(candidate);
-			} catch {
-				continue;
+		try {
+			path = resolveAgentConfigFile(this.agentsDir);
+			if (path !== null) {
+				const stat = await statAsync(path);
+				signature = `${path}:${stat.mtimeMs}:${stat.size}`;
+				raw = parseYamlDocument(await readFileAsync(path, "utf-8"));
 			}
-			path = candidate;
-			signature = `${candidate}:${stat.mtimeMs}:${stat.size}`;
-			try {
-				raw = parseYamlDocument(await readFileAsync(candidate, "utf-8"));
-			} catch (error) {
-				return {
-					ok: false,
-					error: {
-						code: "invalid-config",
-						message: `Failed to parse inference config: ${formatExecutionError(error)}`,
-					},
-				};
-			}
-			break;
+		} catch (error) {
+			return {
+				ok: false,
+				error: {
+					code: "invalid-config",
+					message: `Failed to parse inference config: ${formatExecutionError(error)}`,
+				},
+			};
 		}
 
 		const parsed = parseRoutingConfig(raw);

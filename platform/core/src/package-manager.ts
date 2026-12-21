@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSyncHidden } from "./child-process";
 import { inferPackageManagerFromExecutable } from "./package-manager-path";
+import { resolveAgentConfigFile } from "./workspace";
 import { parseSimpleYaml } from "./yaml";
 
 export type PackageManagerFamily = "bun" | "npm" | "pnpm" | "yarn";
@@ -94,27 +95,21 @@ function pickFirstAvailable(
 function readConfiguredPackageManager(agentsDir: string | undefined): PackageManagerFamily | null {
 	if (!agentsDir) return null;
 
-	const configPaths = [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml"), join(agentsDir, "config.yaml")];
-
-	for (const path of configPaths) {
-		if (!existsSync(path)) continue;
-		try {
-			const yaml = parseSimpleYaml(readFileSync(path, "utf-8"));
-			const install = yaml.install as Record<string, unknown> | undefined;
-			const source = install?.source;
-			if (source === "fallback") return null;
-
-			const configured =
-				normalizePackageManager(install?.primary_package_manager) ||
-				normalizePackageManager(install?.package_manager) ||
-				normalizePackageManager(yaml.primary_package_manager) ||
-				normalizePackageManager(yaml.package_manager);
-
-			if (configured) return configured;
-		} catch {}
+	const path = resolveAgentConfigFile(agentsDir);
+	if (path === null) return null;
+	try {
+		const yaml = parseSimpleYaml(readFileSync(path, "utf-8"));
+		const install = yaml.install as Record<string, unknown> | undefined;
+		if (install?.source === "fallback") return null;
+		return (
+			normalizePackageManager(install?.primary_package_manager) ||
+			normalizePackageManager(install?.package_manager) ||
+			normalizePackageManager(yaml.primary_package_manager) ||
+			normalizePackageManager(yaml.package_manager)
+		);
+	} catch {
+		return null;
 	}
-
-	return null;
 }
 
 export function resolvePrimaryPackageManager(options: ResolvePackageManagerOptions = {}): PackageManagerResolution {

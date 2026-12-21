@@ -408,7 +408,7 @@ network:
 	it("rejects retired memory.embeddings configuration with actionable guidance", () => {
 		const agentsDir = makeTempAgentsDir();
 		writeFileSync(
-			join(agentsDir, "AGENT.yaml"),
+			join(agentsDir, "agent.yaml"),
 			`memory:
   embeddings:
     provider: openai
@@ -425,7 +425,7 @@ network:
 	it("rejects retired top-level embeddings configuration with actionable guidance", () => {
 		const agentsDir = makeTempAgentsDir();
 		writeFileSync(
-			join(agentsDir, "config.yaml"),
+			join(agentsDir, "agent.yaml"),
 			`embeddings:
   provider: openai
   model: text-embedding-3-large

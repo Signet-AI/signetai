@@ -5,6 +5,7 @@ import { OpenClawConnector } from "@signet/connector-openclaw";
 import {
 	addObsidianSource,
 	buildAgentMemoryConfig,
+	CURRENT_CONFIG_VERSION,
 	disableGraphiqState,
 	formatYaml,
 	resolvePrimaryPackageManager,
@@ -73,6 +74,7 @@ export async function runDashboardSetupBootstrap(
 	writeFileSync(workspaceLayout.database, "", { flag: "wx", mode: 0o600 });
 	const config = {
 		version: 1,
+		configVersion: CURRENT_CONFIG_VERSION,
 		schema: "signet/v1",
 		...(options.organization ? { auth: { mode: "team" }, harnesses: [] } : {}),
 		capabilities: {
@@ -165,6 +167,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		const packageManager = resolvePrimaryPackageManager({ agentsDir: context.basePath, env: process.env });
 		const config: Record<string, unknown> = {
 			version: 1,
+			configVersion: CURRENT_CONFIG_VERSION,
 			schema: "signet/v1",
 			capabilities: {
 				memory: { enabled: true, autoInject: true, memoryHead: true },

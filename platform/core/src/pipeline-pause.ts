@@ -1,8 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolveAgentConfigFile } from "./workspace";
 import { formatYaml, parseSimpleYaml } from "./yaml";
-
-export const PIPELINE_CONFIG_FILES = ["agent.yaml", "AGENT.yaml", "config.yaml"] as const;
 
 export interface PipelinePauseState {
 	readonly file: string | null;
@@ -22,18 +20,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function findPipelineConfigFile(dir: string): string | null {
-	for (const name of PIPELINE_CONFIG_FILES) {
-		const file = join(dir, name);
-		if (existsSync(file)) {
-			return file;
-		}
-	}
-	return null;
-}
-
 function readCfg(dir: string): { readonly cfg: Record<string, unknown> | null; readonly file: string | null } {
-	const file = findPipelineConfigFile(dir);
+	const file = resolveAgentConfigFile(dir);
 	if (file === null) {
 		return { file: null, cfg: null };
 	}

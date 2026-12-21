@@ -1,178 +1,45 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { type Document, isMap, isPair, parseDocument } from "yaml";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { CURRENT_CONFIG_VERSION, resolveAgentConfigFile } from "@signet/core";
+import { type Document, isMap, isPair, isScalar, parseDocument } from "yaml";
 import { logger } from "../runtime/logging/logger";
-const FLIP_TRUE = [
-	"semanticContradictionEnabled",
-	"graphEnabled",
-	"rerankerEnabled",
-	"autonomousEnabled",
-	"allowUpdateDelete",
-	"rehearsal_enabled",
-	"agentFeedback",
+
+type MigrationStep = (doc: Document.Parsed, mutations: string[], path: string) => void;
+
+const LEGACY_DEFAULT_ON_PATHS = [
+	["memory", "pipelineV2", "semanticContradictionEnabled"],
+	["memory", "pipelineV2", "graphEnabled"],
+	["memory", "pipelineV2", "rerankerEnabled"],
+	["memory", "pipelineV2", "autonomousEnabled"],
+	["memory", "pipelineV2", "allowUpdateDelete"],
+	["memory", "pipelineV2", "graph", "enabled"],
+	["memory", "pipelineV2", "reranker", "enabled"],
+	["memory", "pipelineV2", "autonomous", "enabled"],
+	["search", "rehearsal_enabled"],
 ] as const;
-const NESTED_PARENTS = ["graph", "reranker", "autonomous", "predictor"] as const;
 
-function flip(text: string, key: string): string {
-	return text.replace(new RegExp(`^(\\s*${key}:\\s*)false(\\s*(?:#.*)?)$`, "m"), "$1true$2");
-}
-function flipNested(text: string, parent: string): string {
-	return text.replace(
-		new RegExp(`(^[ ]{2,}${parent}:\\s*(?:\\r?\\n)(?:\\s+\\w+:.*(?:\\r?\\n))*?\\s+enabled:\\s*)false`, "m"),
-		"$1true",
-	);
-}
-
-function flipTelemetryOff(text: string): string {
-	return text.replace(/^(\s*trainingTelemetry:\s*)true(\s*(?:#.*)?)$/m, "$1false$2");
-}
-
-export function migrateConfig(agentsDir: string): void {
-	const candidates = ["agent.yaml", "AGENT.yaml"];
-	let path: string | undefined;
-	for (const name of candidates) {
-		const p = join(agentsDir, name);
-		if (existsSync(p)) {
-			path = p;
-			break;
-		}
-	}
-	if (!path) return;
-
-	let text: string;
-	try {
-		text = readFileSync(path, "utf-8");
-	} catch {
-		return;
-	}
-	const vMatch = /^configVersion:\s*(\d+)/m.exec(text);
-	if (vMatch && Number(vMatch[1]) >= 2) return;
-
-	const mutations: string[] = [];
-
-	for (const key of FLIP_TRUE) {
-		const before = text;
-		text = flip(text, key);
-		if (text !== before) mutations.push(`${key}: false → true`);
-	}
-
-	for (const parent of NESTED_PARENTS) {
-		const before = text;
-		text = flipNested(text, parent);
-		if (text !== before) mutations.push(`${parent}.enabled: false → true`);
-	}
-
-	{
-		const before = text;
-		text = flipTelemetryOff(text);
-		if (text !== before) mutations.push("trainingTelemetry: true → false");
-	}
-	const eol = text.includes("\r\n") ? "\r\n" : "\n";
-	if (/^---(?:\r?\n|[ \t])/.test(text)) {
-		const nl = text.indexOf("\n");
-		text = `${text.slice(0, nl + 1)}configVersion: 2${eol}${text.slice(nl + 1)}`;
-	} else {
-		text = `configVersion: 2${eol}${text}`;
-	}
-	const tmp = `${path}.migration.tmp`;
-	writeFileSync(tmp, text, "utf-8");
-	renameSync(tmp, path);
-
-	if (mutations.length > 0) {
-		logger.info("config-migration", "Migrated config defaults", {
-			mutations,
-			file: path,
-		});
+function enableLegacyDefaults(doc: Document.Parsed, mutations: string[]): void {
+	for (const path of LEGACY_DEFAULT_ON_PATHS) {
+		if (doc.getIn(path) !== false) continue;
+		doc.setIn(path, true);
+		mutations.push(`${path.join(".")}: false → true`);
 	}
 }
 
-const EXECUTOR_AGENT_MAP: Readonly<Record<string, string>> = {
-	"claude-code": "claude",
-	codex: "codex",
-	opencode: "opencode",
-	kimi: "kimi",
-};
-
-function findConfigPath(agentsDir: string): string | undefined {
-	for (const name of ["agent.yaml", "AGENT.yaml"]) {
-		const p = join(agentsDir, name);
-		if (existsSync(p)) return p;
-	}
-	return undefined;
-}
-
-export function migrateInferenceProviders(agentsDir: string): void {
-	const path = findConfigPath(agentsDir);
-	if (!path) return;
-
-	let text: string;
-	try {
-		text = readFileSync(path, "utf-8");
-	} catch {
-		return;
-	}
-	const vMatch = /^configVersion:\s*(\d+)/m.exec(text);
-	if (vMatch && Number(vMatch[1]) >= 3) return;
-
-	const doc = parseDocument(text);
-	if (doc.errors.length > 0) {
-		logger.warn("config-migration", "Skipping inference migration: agent.yaml has parse errors", {
-			file: path,
-			errors: doc.errors.map((e) => e.message).slice(0, 3),
-		});
-		return;
-	}
-
-	const mutations: string[] = [];
-	const targets = doc.getIn(["inference", "targets"], true);
-	if (isMap(targets)) {
+function foldExecutors(doc: Document.Parsed, mutations: string[]): void {
+	for (const block of ["targets", "providers"]) {
+		const targets = doc.getIn(["inference", block], true);
+		if (!isMap(targets)) continue;
 		for (const pair of targets.items) {
-			if (!isPair(pair)) continue;
-			const targetName = String(pair.key);
+			if (!isPair(pair) || !isMap(pair.value)) continue;
 			const target = pair.value;
-			if (!isMap(target)) continue;
-			const execNode = target.get("executor", true);
-			const executor = execNode ? String(execNode) : undefined;
-			if (!executor) continue;
-			const agent = EXECUTOR_AGENT_MAP[executor];
+			const executor = String(target.get("executor") ?? "");
+			const agent = LEGACY_HARNESS_AGENT[executor];
 			if (!agent) continue;
-			if (!target.has("acpx")) {
-				target.set("acpx", doc.createNode({ agent }));
-			}
+			if (!target.has("acpx")) target.set("acpx", doc.createNode({ agent }));
 			target.set("executor", "acpx");
-			mutations.push(`inference.targets.${targetName}.executor: ${executor} → acpx (agent: ${agent})`);
+			mutations.push(`inference.${block}.${String(pair.key)}.executor: ${executor} → acpx (agent: ${agent})`);
 		}
 	}
-
-	if (mutations.length === 0) {
-		stampConfigVersion(doc, 3);
-		writeAtomic(path, doc.toString());
-		return;
-	}
-
-	stampConfigVersion(doc, 3);
-	writeAtomic(path, doc.toString());
-
-	logger.info("config-migration", "Migrated folded inference executors to acpx", {
-		mutations,
-		file: path,
-		note: "command executor and legacy pipelineV2.*.provider fields require manual reconfiguration (see https://docs.signetai.sh/upgrading/)",
-	});
-}
-
-function stampConfigVersion(doc: Document.Parsed, version: number): void {
-	const root = doc.contents;
-	if (isMap(root)) {
-		doc.set("configVersion", version);
-	} else {
-		doc.set("configVersion", version);
-	}
-}
-
-function writeAtomic(path: string, contents: string): void {
-	const tmp = `${path}.migration.tmp`;
-	writeFileSync(tmp, contents, "utf-8");
-	renameSync(tmp, path);
 }
 
 const LEGACY_FLAT_KEYS = [
@@ -213,29 +80,7 @@ function legacyExecutorFor(provider: string): { executor: string; acpxAgent?: st
 	return null;
 }
 
-export function migrateLegacyRoutingToRegistry(agentsDir: string): void {
-	const path = findConfigPath(agentsDir);
-	if (!path) return;
-
-	let text: string;
-	try {
-		text = readFileSync(path, "utf-8");
-	} catch {
-		return;
-	}
-
-	const vMatch = /^configVersion:\s*(\d+)/m.exec(text);
-	if (vMatch && Number(vMatch[1]) >= 5) return;
-
-	const doc = parseDocument(text);
-	if (doc.errors.length > 0) {
-		logger.warn("config-migration", "Skipping legacy-routing migration: agent.yaml has parse errors", {
-			file: path,
-			errors: doc.errors.map((e) => e.message).slice(0, 3),
-		});
-		return;
-	}
-
+function migrateLegacyRouting(doc: Document.Parsed, mutations: string[], path: string): void {
 	const pipeline = doc.getIn(["memory", "pipelineV2"], true);
 	const extraction = doc.getIn(["memory", "pipelineV2", "extraction"], true);
 	const synthesis = doc.getIn(["memory", "pipelineV2", "synthesis"], true);
@@ -247,13 +92,7 @@ export function migrateLegacyRoutingToRegistry(agentsDir: string): void {
 			["provider", "model", "endpoint", "baseUrl", "base_url"].some((key) => extraction.has(key))) ||
 		(isMap(synthesis) && ["provider", "model", "endpoint", "baseUrl", "base_url"].some((key) => synthesis.has(key)));
 
-	if (!hasNestedLegacyRouting && !hasLegacyFlatKeys && !hasSynthesisBlock) {
-		stampConfigVersion(doc, 5);
-		writeAtomic(path, doc.toString());
-		return;
-	}
-
-	const mutations: string[] = [];
+	if (!hasNestedLegacyRouting && !hasLegacyFlatKeys && !hasSynthesisBlock) return;
 
 	if (hasSynthesisBlock && isMap(pipeline)) {
 		pipeline.delete("synthesis");
@@ -400,64 +239,20 @@ export function migrateLegacyRoutingToRegistry(agentsDir: string): void {
 			mutations.push(`removed memory.pipelineV2.${key}`);
 		}
 	}
-
-	stampConfigVersion(doc, 5);
-	writeAtomic(path, doc.toString());
-
-	if (mutations.length > 0) {
-		logger.info("config-migration", "Migrated legacy routing fields to inference registry", {
-			mutations,
-			file: path,
-			note: "Routing now flows through inference.*; extraction tuning fields remain.",
-		});
+}
+function removeSessionSynthesisRoute(doc: Document.Parsed, mutations: string[]): void {
+	for (const [path, label] of [
+		[["inference", "workloads"], "sessionSynthesis"],
+		[["inference", "targets"], "legacy-synthesis"],
+		[["inference", "taskClasses"], "session_synthesis"],
+	] as const) {
+		const node = doc.getIn(path, true);
+		if (!isMap(node) || !node.has(label)) continue;
+		node.delete(label);
+		mutations.push(`removed ${path.join(".")}.${label}`);
 	}
 }
-export function migrateSessionSynthesisRoute(agentsDir: string): void {
-	const path = findConfigPath(agentsDir);
-	if (!path) return;
 
-	let text: string;
-	try {
-		text = readFileSync(path, "utf-8");
-	} catch {
-		return;
-	}
-
-	const vMatch = /^configVersion:\s*(\d+)/m.exec(text);
-	if (vMatch && Number(vMatch[1]) >= 6) return;
-
-	const doc = parseDocument(text);
-	if (doc.errors.length > 0) {
-		logger.warn("config-migration", "Skipping session-route migration: agent.yaml has parse errors", {
-			file: path,
-			errors: doc.errors.map((error) => error.message).slice(0, 3),
-		});
-		return;
-	}
-
-	const mutations: string[] = [];
-	const workloads = doc.getIn(["inference", "workloads"], true);
-	if (isMap(workloads) && workloads.has("sessionSynthesis")) {
-		workloads.delete("sessionSynthesis");
-		mutations.push("removed inference.workloads.sessionSynthesis");
-	}
-	const targets = doc.getIn(["inference", "targets"], true);
-	if (isMap(targets) && targets.has("legacy-synthesis")) {
-		targets.delete("legacy-synthesis");
-		mutations.push("removed inference.targets.legacy-synthesis");
-	}
-	const taskClasses = doc.getIn(["inference", "taskClasses"], true);
-	if (isMap(taskClasses) && taskClasses.has("session_synthesis")) {
-		taskClasses.delete("session_synthesis");
-		mutations.push("removed inference.taskClasses.session_synthesis");
-	}
-
-	stampConfigVersion(doc, 6);
-	writeAtomic(path, doc.toString());
-	if (mutations.length > 0) {
-		logger.info("config-migration", "Removed obsolete session synthesis route", { mutations, file: path });
-	}
-}
 const RETIRED_EXTRACTION_WRITER_KEYS = [
 	"writeGate",
 	"durability",
@@ -466,45 +261,6 @@ const RETIRED_EXTRACTION_WRITER_KEYS = [
 	"writeGateContinuityDiscount",
 ] as const;
 
-export function migrateRetiredExtractionWriterConfig(agentsDir: string): void {
-	const path = findConfigPath(agentsDir);
-	if (!path) return;
-
-	let text: string;
-	try {
-		text = readFileSync(path, "utf-8");
-	} catch {
-		return;
-	}
-
-	const vMatch = /^configVersion:\s*(\d+)/m.exec(text);
-	if (vMatch && Number(vMatch[1]) >= 7) return;
-
-	const doc = parseDocument(text);
-	if (doc.errors.length > 0) {
-		logger.warn("config-migration", "Skipping retired writer config migration: agent.yaml has parse errors", {
-			file: path,
-			errors: doc.errors.map((error) => error.message).slice(0, 3),
-		});
-		return;
-	}
-
-	const pipeline = doc.getIn(["memory", "pipelineV2"], true);
-	const mutations: string[] = [];
-	if (isMap(pipeline)) {
-		for (const key of RETIRED_EXTRACTION_WRITER_KEYS) {
-			if (!pipeline.has(key)) continue;
-			pipeline.delete(key);
-			mutations.push(`removed memory.pipelineV2.${key}`);
-		}
-	}
-
-	stampConfigVersion(doc, 7);
-	writeAtomic(path, doc.toString());
-	if (mutations.length > 0) {
-		logger.info("config-migration", "Removed retired extraction writer configuration", { mutations, file: path });
-	}
-}
 const RETIRED_MEMORY_ROUTING_KEYS = [
 	"allowRemoteProviders",
 	"extractionProvider",
@@ -561,100 +317,89 @@ function removeRetiredMemoryPipelineRouting(doc: Document.Parsed, mutations: str
 	}
 }
 
-function migrateV8(agentsDir: string): void {
-	const path = findConfigPath(agentsDir);
-	if (!path) return;
-
-	let text: string;
-	try {
-		text = readFileSync(path, "utf-8");
-	} catch {
-		return;
-	}
-
-	const vMatch = /^configVersion:\s*(\d+)/m.exec(text);
-	if (vMatch && Number(vMatch[1]) >= 8) return;
-
-	const doc = parseDocument(text);
-	if (doc.errors.length > 0) {
-		logger.warn("config-migration", "Skipping v8 config migration: agent.yaml has parse errors", {
+function migrateEmbeddingBaseUrl(doc: Document.Parsed, mutations: string[], path: string): void {
+	const block = doc.getIn(["embedding"], true);
+	if (!isMap(block) || !block.has("baseUrl")) return;
+	const alias = block.get("baseUrl", true);
+	if (!block.has("base_url")) {
+		block.set("base_url", alias);
+		mutations.push("embedding.baseUrl → base_url");
+	} else if (String(block.get("base_url")) !== String(alias)) {
+		logger.warn("config-migration", "Embedding config contains conflicting endpoint keys; keeping base_url", {
 			file: path,
-			errors: doc.errors.map((error) => error.message).slice(0, 3),
 		});
-		return;
 	}
-
-	const mutations: string[] = [];
-	for (const pathParts of [["embedding"]] as const) {
-		const block = doc.getIn(pathParts, true);
-		if (!isMap(block) || !block.has("baseUrl")) continue;
-
-		const alias = block.get("baseUrl", true);
-		if (!block.has("base_url")) {
-			block.set("base_url", alias);
-			mutations.push(`${pathParts.join(".")}.baseUrl → base_url`);
-		} else if (String(block.get("base_url")) !== String(alias)) {
-			logger.warn("config-migration", "Embedding config contains conflicting endpoint keys; keeping base_url", {
-				file: path,
-				path: pathParts.join("."),
-			});
-		}
-		block.delete("baseUrl");
-		block.delete("endpoint");
-	}
-
-	removeRetiredMemoryPipelineRouting(doc, mutations);
-
-	stampConfigVersion(doc, 8);
-	writeAtomic(path, doc.toString());
-	if (mutations.length > 0) {
-		logger.info("config-migration", "Applied v8 config migration", { mutations, file: path });
-	}
+	block.delete("baseUrl");
+	block.delete("endpoint");
 }
-export function migrateRetiredMemoryPipelineRoutingV9(agentsDir: string): void {
-	const path = findConfigPath(agentsDir);
-	if (!path) return;
 
-	let text: string;
-	try {
-		text = readFileSync(path, "utf-8");
-	} catch {
-		return;
-	}
-
-	const vMatch = /^configVersion:\s*(\d+)/m.exec(text);
-	if (vMatch && Number(vMatch[1]) >= 9) return;
-
-	const doc = parseDocument(text);
-	if (doc.errors.length > 0) {
-		logger.warn("config-migration", "Skipping v9 config migration: agent.yaml has parse errors", {
-			file: path,
-			errors: doc.errors.map((error) => error.message).slice(0, 3),
-		});
-		return;
-	}
-
-	const mutations: string[] = [];
+function removeRetiredPipelineKeys(doc: Document.Parsed, mutations: string[]): void {
 	removeRetiredMemoryPipelineRouting(doc, mutations);
 	const pipeline = doc.getIn(["memory", "pipelineV2"], true);
-	if (isMap(pipeline)) {
-		for (const key of RETIRED_EXTRACTION_WRITER_KEYS) {
-			if (!pipeline.has(key)) continue;
-			pipeline.delete(key);
-			mutations.push(`removed memory.pipelineV2.${key}`);
-		}
-	}
-	stampConfigVersion(doc, 9);
-	writeAtomic(path, doc.toString());
-	if (mutations.length > 0) {
-		logger.info("config-migration", "Applied v9 config migration", { mutations, file: path });
+	if (!isMap(pipeline)) return;
+	for (const key of RETIRED_EXTRACTION_WRITER_KEYS) {
+		if (!pipeline.has(key)) continue;
+		pipeline.delete(key);
+		mutations.push(`removed memory.pipelineV2.${key}`);
 	}
 }
 
-export function migrateEmbeddingBaseUrl(agentsDir: string): void {
-	migrateV8(agentsDir);
+const STEPS: readonly (readonly [number, MigrationStep])[] = [
+	[2, enableLegacyDefaults],
+	[3, foldExecutors],
+	[5, migrateLegacyRouting],
+	[6, removeSessionSynthesisRoute],
+	[8, migrateEmbeddingBaseUrl],
+	[9, removeRetiredPipelineKeys],
+];
+
+function isVersionPair(pair: unknown): boolean {
+	return isPair(pair) && isScalar(pair.key) && pair.key.value === "configVersion";
 }
 
-export function migrateRetiredMemoryPipelineRouting(agentsDir: string): void {
-	migrateV8(agentsDir);
+function configVersions(doc: Document.Parsed): readonly number[] {
+	if (!isMap(doc.contents)) return [];
+	return doc.contents.items.filter(isVersionPair).map((pair) => {
+		const value = isScalar(pair.value) ? Number(pair.value.value) : Number.NaN;
+		return Number.isInteger(value) ? value : 0;
+	});
+}
+
+function stampCurrentVersion(doc: Document.Parsed): void {
+	if (isMap(doc.contents)) {
+		const first = doc.contents.items.findIndex(isVersionPair);
+		doc.contents.items = doc.contents.items.filter((pair, index) => index === first || !isVersionPair(pair));
+	}
+	doc.set("configVersion", CURRENT_CONFIG_VERSION);
+}
+
+export function migrateAgentConfig(workspace: string): void {
+	const path = resolveAgentConfigFile(workspace);
+	if (path === null) return;
+	const text = readFileSync(path, "utf-8");
+	const doc = parseDocument(text, { uniqueKeys: false });
+	if (doc.errors.length > 0) throw new Error(`${path}: ${doc.errors[0]?.message ?? "invalid YAML"}`);
+	if (doc.contents !== null && !isMap(doc.contents)) throw new Error(`${path}: configuration must be a mapping`);
+	const versions = configVersions(doc);
+	const version = versions.length > 0 ? Math.min(...versions) : 0;
+	if (versions.length === 1 && version >= CURRENT_CONFIG_VERSION) return;
+	const mutations: string[] = [];
+	for (const [step, apply] of STEPS) {
+		if (version < step) apply(doc, mutations, path);
+	}
+	stampCurrentVersion(doc);
+	const tmp = `${path}.migration.tmp`;
+	for (const [file, content] of [
+		[`${path}.v${version}.bak`, text],
+		[tmp, doc.toString()],
+	]) {
+		writeFileSync(file, content, "utf-8");
+	}
+	renameSync(tmp, path);
+	logger.info("config-migration", "Migrated agent.yaml", {
+		file: path,
+		from: version,
+		to: CURRENT_CONFIG_VERSION,
+		mutations,
+	});
 }
