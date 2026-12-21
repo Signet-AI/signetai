@@ -1,4 +1,4 @@
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { attempt } from "@signet/core/attempt";
 import { spawnSyncHidden } from "@signet/core";
@@ -24,7 +24,7 @@ function resolveBunOnPath(env: NodeJS.ProcessEnv): string | null {
 			const candidate = join(directory, name);
 			const executable = attempt(() => {
 				accessSync(candidate, constants.X_OK);
-				return true;
+				return statSync(candidate).isFile();
 			});
 			if (executable) return candidate;
 		}
