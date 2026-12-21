@@ -560,10 +560,17 @@ before anything is saved. Unknown fields and wrong types return `400`.
 
 Changing a field the source ID is derived from (guild IDs, sync mode, repos,
 `tokenRef` for Notion, or the URL) returns `409`; add a new source instead.
-For an Obsidian source, a new `root` moves the source: the old source is
-removed through `DELETE /api/sources/:sourceId` and the new folder is added
-with the old name and excludes. The response then includes `previous`, the
-removal response for the old source.
+For an Obsidian source, a new `root` moves the source. The new folder is
+checked first: it must resolve to an existing directory (`400` otherwise),
+and no other source may already index it (`409`). Only then is the old source
+removed through `DELETE /api/sources/:sourceId` and the new folder added with
+the old name and excludes. The response then includes `previous`, the removal
+response for the old source. A rejected move leaves the source unchanged.
+
+The source is read again after the request body arrives and once more while
+the change holds the source's lock. If the source was removed in the
+meantime the route returns `404`; if it was removed and added again (a new
+generation) it returns `409`. Nothing is written in either case.
 
 **Response**: `202`, see [Add-source response](#add-source-response).
 `import` sources cannot be changed (`400`).
@@ -574,7 +581,8 @@ Queue indexing with the source's stored settings. Takes no body.
 
 **Response**: `202`, see [Add-source response](#add-source-response).
 Returns `409` for kinds that cannot be re-indexed (`capabilities.reindex` is
-`false`, which today means `import`).
+`false`, which today means `import`). Like `PATCH`, it returns `404` or `409`
+without writing when the source was removed or replaced while it waited.
 
 ### GET /api/sources/:sourceId/snapshot
 
