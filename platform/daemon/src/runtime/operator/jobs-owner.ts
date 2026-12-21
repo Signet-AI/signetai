@@ -1073,7 +1073,20 @@ function agentPurge(db: WriteDb, request: Extract<OperatorRequest, { op: "agent-
 	const plan = z.object({ agentId: z.string(), runtimeId: z.string() }).parse(JSON.parse(row.params_json));
 	const settle = (status: string, error: string | null) => {
 		const retainedUnattributed = z
-			.object({ units: z.number().int().nonnegative(), bytes: z.number().int().nonnegative() })
+			.object({
+				units: z.number().int().nonnegative(),
+				bytes: z.number().int().nonnegative(),
+				files: z
+					.array(
+						z.object({
+							agentId: z.string(),
+							path: z.string(),
+							units: z.number().int().nonnegative(),
+							bytes: z.number().int().nonnegative(),
+						}),
+					)
+					.max(1024),
+			})
 			.optional()
 			.parse(request.retainedUnattributed);
 		const progress = retainedUnattributed ? JSON.stringify({ retainedUnattributed }) : row.progress_json;

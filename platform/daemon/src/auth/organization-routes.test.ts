@@ -1,8 +1,8 @@
 import { initTestDbAccessor, restartTestDbAccessor } from "../../test-support/joined-accessor";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { Hono } from "hono";
 import { ownerRequestProfiling } from "../db/observability/request-profile";
 import { closeDbAccessor } from "../db/owner/accessor";
@@ -1478,6 +1478,74 @@ describe("organization HTTP flows", () => {
 		const events = (await (await call("/api/org/audit?action=agent.created")).json()).events;
 		expect(events.some((row: { target_id: string }) => row.target_id === agent.agentId)).toBe(true);
 		expect((await (await call("/api/org/audit?action=agent.purged")).json()).events.length).toBe(1);
+	});
+
+	async function seedSharedTranscript(
+		agentId: string,
+		speaker: string | null,
+	): Promise<{ fragment: string; path: string }> {
+		const { canonicalTranscriptPath } = await import("../transcripts/store/jsonl");
+		const now = new Date().toISOString();
+		for (const key of ["shared-one", "shared-two"])
+			await organizationWrite([
+				statement(
+					"INSERT INTO session_transcripts(agent_id,session_key,content,harness,created_at,speaker_user_id) VALUES (?,?,'shared transcript','codex',?,?)",
+					[agentId, key, now, speaker],
+				),
+			]);
+		const path = canonicalTranscriptPath(dir, "codex");
+		const fragment = '{"note":"no owner"}\n';
+		const record = (key: string) => `${JSON.stringify({ agent_id: agentId, session_key: key, content: key })}\n`;
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, `${record("shared-one")}${fragment}${record("shared-two")}`);
+		return { fragment, path };
+	}
+
+	async function settledJob(jobId: string): Promise<{ status: string; progress_json: string }> {
+		let job = await (await call(`/api/org/jobs/${jobId}`)).json();
+		for (let i = 0; job.status === "running" && i < 200; i++) {
+			await Bun.sleep(25);
+			job = await (await call(`/api/org/jobs/${jobId}`)).json();
+		}
+		return job;
+	}
+
+	test("agent purge reports a shared file's unattributed bytes once across two sessions", async () => {
+		await claim();
+		const group = await (await call("/api/org/groups", "POST", { name: "retained-team" })).json();
+		const agent = await (
+			await call("/api/agents", "POST", { name: "retained-target", kind: "team", ownerGroupId: group.id })
+		).json();
+		const { fragment, path } = await seedSharedTranscript(agent.agentId, null);
+		expect((await call(`/api/agents/${agent.agentId}`, "PATCH", { archived: true })).status).toBe(200);
+		const started = await (await call(`/api/org/agents/${agent.agentId}/purge`, "POST", {})).json();
+		const job = await settledJob(started.jobId);
+		expect(job.status).toBe("complete");
+		expect(readFileSync(path, "utf8")).toBe(fragment);
+		expect(JSON.parse(job.progress_json).retainedUnattributed).toEqual({
+			units: 1,
+			bytes: fragment.length,
+			files: [{ agentId: agent.agentId, path: relative(dir, path), units: 1, bytes: fragment.length }],
+		});
+	});
+
+	test("offboarding purge reports a shared file's unattributed bytes once across two sessions", async () => {
+		await claim();
+		const bob = await member("retained-bob");
+		const { fragment, path } = await seedSharedTranscript(bob.agentId, bob.userId);
+		await call(`/api/org/users/${bob.userId}/deactivate`, "POST", { mode: "purge" });
+		const purged = await (
+			await call(`/api/org/users/${bob.userId}/deactivate`, "POST", { mode: "purge", dryRun: false })
+		).json();
+		const job = await settledJob(purged.jobId);
+		expect(readFileSync(path, "utf8")).toBe(fragment);
+		const progress = JSON.parse(job.progress_json);
+		expect(progress.removed.session_transcripts).toBe(2);
+		expect(progress.retainedUnattributed).toEqual({
+			units: 1,
+			bytes: fragment.length,
+			files: [{ agentId: bob.agentId, path: relative(dir, path), units: 1, bytes: fragment.length }],
+		});
 	});
 
 	test("host bootstrap requires the setup nonce and preserves the checked public URL", async () => {
