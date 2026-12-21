@@ -107,6 +107,16 @@ export type SourceMoveTarget =
 	| { readonly ok: true; readonly id: string }
 	| { readonly ok: false; readonly status: 400 | 409; readonly error: string };
 
+function canonicalRoot(root: string): string | undefined {
+	try {
+		return realpathSync(resolve(root));
+	} catch (error) {
+		const code: unknown = error instanceof Error ? Reflect.get(error, "code") : undefined;
+		if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") return undefined;
+		throw error;
+	}
+}
+
 export function validateSourceMove(
 	source: SignetSourceEntry,
 	change: SourceChange,
@@ -117,8 +127,10 @@ export function validateSourceMove(
 	const root = change.input.root?.trim();
 	if (!root) return { ok: false, status: 400, error: "Obsidian vault path is required" };
 	const resolved = resolve(root);
+	let canonical: string;
 	try {
-		if (!statSync(realpathSync(resolved)).isDirectory())
+		canonical = realpathSync(resolved);
+		if (!statSync(canonical).isDirectory())
 			return { ok: false, status: 400, error: `Obsidian vault path must be a directory: ${resolved}` };
 	} catch (error) {
 		const code: unknown = error instanceof Error ? Reflect.get(error, "code") : undefined;
@@ -127,8 +139,12 @@ export function validateSourceMove(
 	}
 	const id = sourceIdFor({ kind: "obsidian", input: { root: resolved } });
 	if (id === undefined) return { ok: false, status: 400, error: "Obsidian vault path is required" };
-	if (loadSourcesConfig(agentsDir).sources.some((entry) => entry.id === id))
-		return { ok: false, status: 409, error: "Another source already indexes that folder" };
+	const occupied = loadSourcesConfig(agentsDir).sources.some(
+		(entry) =>
+			entry.id === id ||
+			(entry.kind === "obsidian" && entry.id !== source.id && canonicalRoot(entry.root) === canonical),
+	);
+	if (occupied) return { ok: false, status: 409, error: "Another source already indexes that folder" };
 	return { ok: true, id };
 }
 
