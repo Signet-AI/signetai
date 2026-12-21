@@ -300,7 +300,7 @@ async function getDaemonHealth(daemonUrl: string, signal?: AbortSignal): Promise
 	};
 }
 function staticFallback(reason: "offline" | "timeout" = "offline"): SessionStartResult | null {
-	const dir = process.env.SIGNET_PATH ?? resolveWorkspacePath().path;
+	const dir = resolveWorkspacePath().path;
 	const inject =
 		reason === "timeout"
 			? readStaticIdentity(dir, STATIC_IDENTITY_SESSION_START_TIMEOUT_STATUS)

@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { preflightWorkspace } from "@signet/core/workspace";
 import { redactCredentials } from "@signet/core/credential-detection";
-import { resolveDefaultBasePath } from "@signet/core/constants";
+import { resolveWorkspacePath } from "@signet/core/workspace";
 import { resolveWorkspaceLayout } from "@signet/core/workspace-layout";
 import { logger } from "../runtime/logging/logger.js";
 
@@ -50,7 +50,7 @@ const SENSITIVE_KEY_RE =
 	/(^|[_-])(api-key|apikey|auth-token|authorization|bearer|client-secret|credential|credentials|password|private-key|refresh-token|secret|secret-value|token|value)([_-]|$)/i;
 
 export function getDefaultPluginAuditPath(): string {
-	return join(resolveWorkspaceLayout(resolveDefaultBasePath()).runtime, "plugins", "audit-v1.ndjson");
+	return join(resolveWorkspaceLayout(resolveWorkspacePath().path).runtime, "plugins", "audit-v1.ndjson");
 }
 
 export function recordPluginAuditEvent(input: RecordPluginAuditEventInputV1, auditPath?: string | null): void {

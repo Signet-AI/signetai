@@ -1,7 +1,7 @@
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { randomUUID } from "node:crypto";
-import { attempt, resolveDefaultBasePath } from "@signet/core";
+import { attempt, resolveWorkspacePath } from "@signet/core";
 import type { Hono } from "hono";
 import { requirePermission } from "../../auth";
 import { getDbAccessor } from "../../db/owner/accessor";
@@ -21,7 +21,7 @@ const MAX_REFLECTION_LIMIT = 100;
 const MAX_REFLECTION_ANSWER_CHARS = 10_000;
 
 function getAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 type ReflectionRouteDeps = {

@@ -18,7 +18,7 @@ import {
 	readMcpLauncher,
 	withoutMcpServer,
 } from "@signet/connector-base";
-import { expandHome, hasValidIdentity, loadIdentityMode } from "@signet/core";
+import { expandHome, hasValidIdentity, loadIdentityMode, resolveWorkspacePath } from "@signet/core";
 
 type JsonObject = Record<string, unknown>;
 
@@ -90,7 +90,7 @@ export class GeminiConnector extends BaseConnector {
 		resolveSignetMcpCommand();
 		const filesWritten: string[] = [];
 		const configsPatched: string[] = [];
-		const expandedBasePath = expandHome(basePath || join(homedir(), ".agents"));
+		const expandedBasePath = expandHome(basePath || resolveWorkspacePath().path);
 
 		if (!hasValidIdentity(expandedBasePath)) {
 			return {

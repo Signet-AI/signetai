@@ -1,4 +1,4 @@
-import { attempt, spawnSyncHidden as spawnSync } from "@signet/core";
+import { attempt, spawnSyncHidden as spawnSync, resolveWorkspacePath } from "@signet/core";
 import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
 import {
@@ -1510,7 +1510,7 @@ export class CodexConnector extends BaseConnector {
 		const filesWritten: string[] = [];
 		const configsPatched: string[] = [];
 		const warnings: string[] = [];
-		const expandedBasePath = expandHome(basePath || join(homedir(), ".agents"));
+		const expandedBasePath = expandHome(basePath || resolveWorkspacePath().path);
 		const strippedAgentsPath = this.stripLegacySignetBlock(expandedBasePath);
 		if (strippedAgentsPath !== null) {
 			filesWritten.push(strippedAgentsPath);

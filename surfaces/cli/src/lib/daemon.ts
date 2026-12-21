@@ -3,7 +3,7 @@ import { atomicPrivateWrite, configDirectory, withFileLock } from "@signet/core/
 import { formatYaml } from "@signet/core";
 import { join } from "node:path";
 import { LOOPBACK_HOST, parseSimpleYaml, resolveSignetDaemonUrl } from "@signet/core";
-import { resolveDefaultBasePath } from "@signet/core";
+import { resolveWorkspacePath } from "@signet/core";
 import { selectLocalSocket, socketFetch } from "./socket-transport.js";
 import {
 	cliSocket,
@@ -136,7 +136,7 @@ export function createDaemonClient(
 	const localFetch = async (requestUrl: string, options: RequestInit, socketOnly = false): Promise<Response> => {
 		const target = cliTarget();
 		const socket = await selectLocalSocket(
-			cliWorkspace() ?? agentsDir ?? resolveDefaultBasePath(),
+			cliWorkspace() ?? agentsDir ?? resolveWorkspacePath().path,
 			target ? !target.remote && (cliLocalWorkspace(target) || typeof cliSocket() === "string") : localWorkspace,
 			cliSocket(),
 		);

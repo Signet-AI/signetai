@@ -32,7 +32,7 @@ import {
 	parseRoutingTargetRef,
 	AGENT_CONFIG_FILE,
 	preflightWorkspace,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolveWorkspaceLayout,
 	routingTargetLocality,
 	spawnHidden as spawn,
@@ -524,10 +524,10 @@ recallDbOwner = recallOwner;
 
 registerGlobalMiddleware(app);
 setGitMigrationControl(daemonMigrationControl);
-getOrCreateInferenceRouter(resolveDefaultBasePath());
+getOrCreateInferenceRouter(resolveWorkspacePath().path);
 
 mountHealthRoutes(app);
-mountProtectionRoutes(app, { workspacePath: process.env.SIGNET_PATH });
+mountProtectionRoutes(app, { workspacePath: AGENTS_DIR });
 mountMcpRoute(app);
 registerAuthRoutes(app);
 registerClassificationRoutes(app);

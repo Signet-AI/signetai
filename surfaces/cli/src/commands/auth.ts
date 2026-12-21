@@ -18,7 +18,7 @@ import {
 	type ResolvedTarget,
 } from "../../../../libs/sdk/src/node.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
-import { cliTarget, cliTransport } from "../lib/organization-target.js";
+import { cliTransportContext, cliTarget, cliTransport } from "../lib/organization-target.js";
 
 export interface AuthCommandDeps extends ResolveTargetOptions {
 	readonly print?: (value: string) => void;
@@ -95,10 +95,8 @@ export function reportCommandError(
 export async function authTransport(options: AuthOptions, deps: AuthCommandDeps = {}): Promise<NodeTransport> {
 	const selected = cliTransport();
 	if (selected) return selected;
-	return createCliNodeTransport(
-		cliTarget() ?? (await resolveTarget({ ...deps, flagUrl: options.url ?? deps.flagUrl })),
-		{ env: deps.env },
-	);
+	const target = cliTarget() ?? (await resolveTarget({ ...deps, flagUrl: options.url ?? deps.flagUrl }));
+	return createCliNodeTransport(target, cliTransportContext(target), { env: deps.env });
 }
 function loginTarget(options: AuthOptions, deps: AuthCommandDeps): { url: string; origin: string } {
 	const env = deps.env ?? process.env;
@@ -187,7 +185,9 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 							env: { ...(deps.env ?? process.env), SIGNET_API_KEY: undefined, SIGNET_API_KEY_FILE: undefined },
 						};
 						const resolved = await resolveTarget(loginOptions);
-						const authenticated = createCliNodeTransport(resolved, { env: loginOptions.env });
+						const authenticated = createCliNodeTransport(resolved, cliTransportContext(resolved), {
+							env: loginOptions.env,
+						});
 						await authenticated.flush();
 						const onboarding = await deps.afterLogin?.({
 							target: resolved,
@@ -229,9 +229,12 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 				try {
 					if (await store.load()) {
 						const target = await resolveTarget({ ...deps, flagUrl: location.url });
-						await createCliNodeTransport(target, { env: deps.env }).post("/api/auth/logout", {
-							all: opts.all === true,
-						});
+						await createCliNodeTransport(target, cliTransportContext(target), { env: deps.env }).post(
+							"/api/auth/logout",
+							{
+								all: opts.all === true,
+							},
+						);
 						revocationConfirmed = true;
 					}
 				} catch (error) {
@@ -253,7 +256,9 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 	options(program.command("whoami").description("Show the authenticated identity")).action(
 		action(async (opts) => {
 			const target = cliTarget() ?? (await resolveTarget({ ...deps, flagUrl: opts.url ?? deps.flagUrl }));
-			const identity = await (cliTransport() ?? createCliNodeTransport(target, { env: deps.env })).get<{
+			const identity = await (
+				cliTransport() ?? createCliNodeTransport(target, cliTransportContext(target), { env: deps.env })
+			).get<{
 				mode?: string;
 				authenticated?: boolean;
 			}>("/api/auth/whoami");

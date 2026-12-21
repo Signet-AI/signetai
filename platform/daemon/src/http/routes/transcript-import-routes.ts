@@ -16,7 +16,7 @@ import { resolveRouteReadScope } from "./read-scope";
 import { IdentityError } from "../../auth/organization-store";
 import { importPrincipal } from "../../memory/classifications/classifications";
 import { randomUUID } from "node:crypto";
-import { addImportedSource, loadSourcesConfig, resolveDefaultBasePath } from "@signet/core";
+import { addImportedSource, loadSourcesConfig, resolveWorkspacePath } from "@signet/core";
 import { type Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { type AuthMode, requirePermission, type TokenClaims } from "../../auth";
@@ -448,7 +448,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 			);
 			if (!file) return c.json({ error: "import is no longer staging" }, 409);
 			const importKey = `${upload.jobId}:${upload.fileId}:${upload.generation}`;
-			const sources = loadSourcesConfig(resolveDefaultBasePath()).sources;
+			const sources = loadSourcesConfig(resolveWorkspacePath().path).sources;
 			const replay = sources.find(
 				(source) =>
 					source.kind === "import" &&
@@ -462,11 +462,11 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 				principal: importPrincipal(c.get("principal")),
 				contentHash: file.content_hash,
 				newGeneration: file.state !== "ready" && file.duplicate_mode === "reimport",
-				workspaceRoot: resolveDefaultBasePath(),
+				workspaceRoot: resolveWorkspacePath().path,
 			});
 			const duplicate = identity.duplicate;
 			const sourceId = file.state === "ready" ? file.source_id : (replay?.id ?? identity.sourceId);
-			const releaseSourceMutation = leaseSourceMutation(sourceId, resolveDefaultBasePath());
+			const releaseSourceMutation = leaseSourceMutation(sourceId, resolveWorkspacePath().path);
 			if (typeof releaseSourceMutation !== "function") return c.json(releaseSourceMutation, 409);
 			try {
 				await bindTranscriptSource(upload, sourceId, duplicate?.id);
@@ -490,7 +490,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 						importKey,
 						sourceId,
 					},
-					resolveDefaultBasePath(),
+					resolveWorkspacePath().path,
 				);
 				if (!added.ok) return c.json({ error: added.error }, 400);
 				if (added.source.id !== sourceId) throw new Error("Imported Source identity changed during finalization");

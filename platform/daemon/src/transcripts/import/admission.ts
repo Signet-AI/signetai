@@ -1,6 +1,6 @@
 import { resolveImportSourceIdentity } from "../../sources/imports/source-identity";
 import { createHash, randomUUID } from "node:crypto";
-import { addImportedSource, resolveDefaultBasePath } from "@signet/core";
+import { addImportedSource, resolveWorkspacePath } from "@signet/core";
 import type { IsolationPrincipal } from "@signet/core-binding";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import {
@@ -64,7 +64,7 @@ export async function stageTranscriptImport(
 			jobId,
 			contentHash: sealed.content_hash,
 			newGeneration: input.duplicateMode === "reimport",
-			workspaceRoot: input.workspaceRoot ?? resolveDefaultBasePath(),
+			workspaceRoot: input.workspaceRoot ?? resolveWorkspacePath().path,
 		});
 		const duplicate = identity.duplicate;
 		const sourceId = identity.sourceId;
@@ -87,7 +87,7 @@ export async function stageTranscriptImport(
 				importKey: `${jobId}:${fileId}:0`,
 				sourceId,
 			},
-			input.workspaceRoot ?? resolveDefaultBasePath(),
+			input.workspaceRoot ?? resolveWorkspacePath().path,
 		);
 		if (!added.ok) throw new Error(added.error);
 		if (added.source.id !== sourceId) await bindTranscriptSource(scope, added.source.id);

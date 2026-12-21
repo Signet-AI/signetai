@@ -1,4 +1,10 @@
-import { attempt, attemptAsync, parseYamlDocument, spawnSyncHidden as spawnSync } from "@signet/core";
+import {
+	attempt,
+	attemptAsync,
+	parseYamlDocument,
+	spawnSyncHidden as spawnSync,
+	resolveWorkspacePath,
+} from "@signet/core";
 import { createHash } from "node:crypto";
 import {
 	type Dirent,
@@ -16,7 +22,6 @@ import {
 	realpathSync,
 	writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -1729,7 +1734,7 @@ export class HermesAgentConnector extends BaseConnector {
 		const filesWritten: string[] = [];
 		const configsPatched: string[] = [];
 		const warnings: string[] = auth.warning ? [auth.warning] : [];
-		const expandedBasePath = expandHome(basePath || join(homedir(), ".agents"));
+		const expandedBasePath = expandHome(basePath || resolveWorkspacePath().path);
 		const strippedAgentsPath = this.target?.profile ? null : this.stripLegacySignetBlock(expandedBasePath);
 		if (strippedAgentsPath !== null) {
 			filesWritten.push(strippedAgentsPath);

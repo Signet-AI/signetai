@@ -1,7 +1,7 @@
 import { withSessionArtifactLease, SessionArtifactLeaseTimeoutError } from "./artifact-lease";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { attemptAsync, resolveDefaultBasePath } from "@signet/core";
+import { attemptAsync, resolveWorkspacePath } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import {
 	rememberTranscriptLifecycleSequence,
@@ -559,7 +559,7 @@ export async function deleteSessionTranscript(
 				owner,
 				{
 					kind: "session_transcript_delete",
-					input: { ...input, basePath: resolveDefaultBasePath() },
+					input: { ...input, basePath: resolveWorkspacePath().path },
 				},
 				{ operation: "transcripts.delete", lane: "write", deadlineMs: 10_000, signal },
 			),

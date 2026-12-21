@@ -1,6 +1,5 @@
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { readStaticIdentity } from "@signet/core";
+import { readStaticIdentity, resolveWorkspacePath } from "@signet/core";
 import { MAX_STOP_REPLY_CHARS, readTurnContext, resolveTarget } from "@signet/sdk/node";
 import { emitLifecycleObservation } from "@signet/lifecycle-proof";
 import type { DaemonClient } from "./daemon-client.js";
@@ -62,7 +61,10 @@ export interface LifecycleDeps {
 }
 
 export function defaultStaticFallback(_reason: "offline" | "timeout"): string {
-	const signetPath = readTrimmedRuntimeEnv("SIGNET_PATH") ?? join(homedir(), ".agents");
+	const signetPath = resolveWorkspacePath({
+		env: { ...process.env, SIGNET_PATH: readTrimmedRuntimeEnv("SIGNET_PATH") },
+		strict: false,
+	}).path;
 	return readStaticIdentity(signetPath) ?? "";
 }
 

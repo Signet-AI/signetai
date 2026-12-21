@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { resolveDefaultBasePath, resolveWorkspaceLayout } from "@signet/core";
+import { resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { logger } from "../../runtime/logging/logger";
 import { handleSynthesisRequest } from "./request";
@@ -22,7 +22,7 @@ const DEFAULT_DEPS: SynthesisDeps = {
 };
 
 function getRuntimeDir(): string {
-	return resolveWorkspaceLayout(resolveDefaultBasePath()).runtime;
+	return resolveWorkspaceLayout(resolveWorkspacePath().path).runtime;
 }
 
 function normalizeAgentId(agentId?: string): string {

@@ -15,7 +15,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
 	getSkillsRunnerCommand,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolvePrimaryPackageManager,
 	spawnHidden as spawn,
 } from "@signet/core";
@@ -35,7 +35,7 @@ import {
 import { jsonBody } from "../server/request-body";
 
 function getAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 function getSkillsDir(): string {

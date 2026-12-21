@@ -4,7 +4,7 @@ import type { Agent, AgentConfig, AgentManifest } from "./types";
 import { parseManifest, generateManifest } from "./manifest";
 import { generateSoul } from "./soul";
 import { generateMemory } from "./memory";
-import { resolveDefaultBasePath } from "./constants";
+import { resolveWorkspacePath } from "./workspace";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -15,7 +15,7 @@ export class Signet {
 
 	constructor(config: AgentConfig = {}) {
 		this.config = {
-			basePath: config.basePath || resolveDefaultBasePath(),
+			basePath: config.basePath || resolveWorkspacePath().path,
 			autoSync: config.autoSync ?? true,
 			...config,
 		};
@@ -93,10 +93,10 @@ export class Signet {
 		return basePath;
 	}
 	static detect(basePath?: string): boolean {
-		const path = basePath || resolveDefaultBasePath();
+		const path = basePath || resolveWorkspacePath().path;
 		return existsSync(join(path, "agent.yaml"));
 	}
 	static getDefaultPath(): string {
-		return resolveDefaultBasePath();
+		return resolveWorkspacePath().path;
 	}
 }

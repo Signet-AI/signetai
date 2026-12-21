@@ -8,7 +8,7 @@ import {
 	attempt,
 	attemptAsync,
 	parseSimpleYaml,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolveWorkspaceLayout,
 	suggestUsername,
 	usernameProblem,
@@ -25,7 +25,7 @@ import {
 	writeKeyFile,
 } from "../../../../libs/sdk/src/node.js";
 import { connectorRegistryKey } from "@signet/connector-base";
-import { resolveCliTarget } from "../lib/organization-target.js";
+import { cliTransportContext, resolveCliTarget } from "../lib/organization-target.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
 import { readSecretFromStdin } from "../lib/stdin-secret.js";
 import { saveSnapshotProtection } from "../lib/workspace-protection.js";
@@ -184,8 +184,9 @@ function localOrigin(env: NodeJS.ProcessEnv): string {
 	return new URL(resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: env.SIGNET_PORT } })).origin;
 }
 
-async function socketTransport(token?: string): Promise<NodeTransport> {
-	return createCliNodeTransport(await resolveCliTarget({ local: true }), {
+async function socketTransport(workspace: string, token?: string): Promise<NodeTransport> {
+	const target = await resolveCliTarget({ local: true });
+	return createCliNodeTransport(target, cliTransportContext(target, workspace), {
 		timeoutMs: 300_000,
 		retries: 0,
 		...(token ? { headers: { "x-signet-conversion-token": token } } : {}),
@@ -325,7 +326,7 @@ async function waitForLabeling(
 	const print = deps.print ?? console.log;
 	let last = "";
 	for (;;) {
-		const client = await socketTransport((await readState(workspace))?.controlToken);
+		const client = await socketTransport(workspace, (await readState(workspace))?.controlToken);
 		const view = await attemptAsync(() => client.get<ConversionView>(`/api/org/convert/${encodeURIComponent(jobId)}`));
 		if (!view) return null;
 		const settled = view.phase === "complete" || view.labeling.done || (view.labeling.failed ?? 0) > 0;
@@ -349,11 +350,11 @@ function printModeSwitch(view: ConversionView, print: (line: string) => void): v
 export async function convertWorkspace(options: ConvertOptions, deps: ConvertDeps = {}): Promise<unknown> {
 	const env = deps.env ?? process.env;
 	const print = deps.print ?? console.log;
-	const workspace = options.path ?? resolveDefaultBasePath();
+	const workspace = options.path ?? resolveWorkspacePath().path;
 	const origin = localOrigin(env);
 	const url = resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: env.SIGNET_PORT } });
 	const state = await readState(workspace);
-	const host = await socketTransport(state?.controlToken);
+	const host = await socketTransport(workspace, state?.controlToken);
 	const current = (await host.get<{ conversion: ConversionView | null }>("/api/org/convert")).conversion;
 	if (options.status) {
 		if (!options.json) {
@@ -446,7 +447,7 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 			if (!revoked) print("Could not revoke the unstored credentials; rerun signet org convert to recover.");
 			throw error;
 		}
-		const control = await socketTransport(result.controlToken);
+		const control = await socketTransport(workspace, result.controlToken);
 		await control.post(`/api/org/convert/${encodeURIComponent(jobId)}/ack`, {
 			keyIds: stored.keyIds,
 			sessionStored: stored.sessionStored,
@@ -464,7 +465,7 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 			);
 		phase = "credentials_stored";
 	}
-	const control = await socketTransport((await readState(workspace))?.controlToken);
+	const control = await socketTransport(workspace, (await readState(workspace))?.controlToken);
 	if (phase === "credentials_stored" || phase === "files_relocated" || phase === "cutover") {
 		if (!options.json) print("Switching Signet to organization mode…");
 		await control.post(`/api/org/convert/${encodeURIComponent(jobId)}/cutover`, {});

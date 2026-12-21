@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { resolveWorkspacePath } from "@signet/core";
 import { join } from "node:path";
 
 interface Route {
@@ -76,7 +76,7 @@ function parseArgs(raw: string[]): ParsedArgs {
 	let port = 3850;
 	let writes = false;
 	let token: string | null = process.env.SIGNET_API_KEY?.trim() || null;
-	let agentsDir = process.env.SIGNET_PATH?.trim() || join(homedir(), ".agents");
+	let agentsDir = resolveWorkspacePath().path;
 
 	for (let i = 0; i < raw.length; i += 1) {
 		const arg = raw[i];

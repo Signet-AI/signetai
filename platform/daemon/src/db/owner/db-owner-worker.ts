@@ -1259,10 +1259,10 @@ export function runDbOwnerWorker(): void {
 		const config = payload.config as Parameters<typeof hybridRecall>[1];
 		const agentId = payload.agentId ?? (await import("../../agents/identity/agent-id")).resolveDaemonAgentId();
 		if (config.pipelineV2.reranker.enabled && config.pipelineV2.reranker.useExtractionModel) {
-			const { resolveDefaultBasePath } = await import("@signet/core");
+			const { resolveWorkspacePath } = await import("@signet/core");
 			const { getOrCreateInferenceRouter } = await import("../../inference/router/router");
 			const { initInferenceProviderResolver } = await import("../../inference/router/llm");
-			const router = getOrCreateInferenceRouter(resolveDefaultBasePath());
+			const router = getOrCreateInferenceRouter(resolveWorkspacePath().path);
 			initInferenceProviderResolver((workload) => {
 				switch (workload) {
 					case "memoryExtraction":

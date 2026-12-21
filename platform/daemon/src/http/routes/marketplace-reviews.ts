@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { resolveDefaultBasePath } from "@signet/core";
+import { resolveWorkspacePath } from "@signet/core";
 import type { Hono } from "hono";
 import { jsonBody } from "../server/request-body";
 
@@ -40,7 +40,7 @@ const DEFAULT_CONFIG: ReviewsSyncConfig = {
 };
 
 function getAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 function getMarketplaceDir(): string {
