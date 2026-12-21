@@ -104,7 +104,14 @@ async function syncGitHubSource(context: SourceProviderSyncContext): Promise<Sou
 		scanned++;
 		context.onProgress?.({ scanned, total: repos.length, indexed, currentPath: `github://${repo.fullName}` });
 		if (failures.length === failureCountBeforeRepo)
-			await purgeStaleGitHubArtifacts(context.source.id, agentId, syncStartedAt, seenPaths, repo.fullName);
+			await purgeStaleGitHubArtifacts(
+				context.source.id,
+				agentId,
+				syncStartedAt,
+				seenPaths,
+				repo.fullName,
+				context.shouldContinue,
+			);
 	}
 	if (context.shouldContinue()) await purgeStaleGitHubFailureArtifacts(context.source.id, agentId, syncStartedAt);
 	for (const failure of failures) {
@@ -464,6 +471,7 @@ async function purgeStaleGitHubArtifacts(
 	syncStartedAt: string,
 	seenPaths: ReadonlySet<string>,
 	repo: string,
+	fence: () => boolean,
 ): Promise<void> {
 	const repoPathPrefix = `github://${repo}/`;
 	const rows = await getDbAccessor().withReadDbAsync(
@@ -489,6 +497,7 @@ async function purgeStaleGitHubArtifacts(
 		agentId,
 		sourcePaths: rows.filter((row) => !seenPaths.has(row.source_path)).map((row) => row.source_path),
 		at: syncStartedAt,
+		fence,
 	});
 }
 

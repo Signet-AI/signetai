@@ -4059,7 +4059,7 @@
     },
     {
       "path": "sources/providers/github/provider.ts",
-      "line": 469,
+      "line": 477,
       "api": "withReadDbAsync",
       "source": "const rows = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -4067,7 +4067,7 @@
     },
     {
       "path": "sources/providers/github/provider.ts",
-      "line": 500,
+      "line": 509,
       "api": "withWriteTxAsync",
       "source": "await getDbAccessor().withWriteTxAsync(",
       "category": "hot-path",
