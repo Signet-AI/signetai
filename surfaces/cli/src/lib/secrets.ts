@@ -96,10 +96,8 @@ interface SecretCommandApiOptions {
 	readonly readKeyring?: () => Promise<SecretKeyringResult>;
 }
 
-function isLocalSecretOperation(method: string, path: string): boolean {
-	if (method === "GET" && path === "/api/secrets") return true;
-	if (method === "POST" && path === "/api/secrets/exec") return true;
-	return (method === "POST" || method === "DELETE") && /^\/api\/secrets\/[^/]+$/.test(path);
+function isLocalSecretRead(method: string, path: string): boolean {
+	return (method === "GET" && path === "/api/secrets") || (method === "POST" && path === "/api/secrets/exec");
 }
 
 function isUnavailableKeyring(result: SecretKeyringResult): boolean {
@@ -110,7 +108,7 @@ export function createSecretCommandApiCall(options: SecretCommandApiOptions): Da
 
 	return async (method, path, body, timeoutMs) => {
 		if (!(await options.isDaemonRunning())) return options.offlineApiCall(method, path, body, timeoutMs);
-		if (!isLocalSecretOperation(method, path)) return options.daemonApiCall(method, path, body, timeoutMs);
+		if (!isLocalSecretRead(method, path)) return options.daemonApiCall(method, path, body, timeoutMs);
 
 		let keyring: SecretKeyringResult | null = null;
 		try {

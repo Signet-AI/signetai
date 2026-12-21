@@ -3,7 +3,12 @@ import { setSecretKeyringForTests } from "@signet/core";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registerOAuthProviderForTests, resetOAuthStateForTests, storeOAuthCredentials } from "../providers/oauth";
+import {
+	registerOAuthProviderForTests,
+	resetOAuthStateForTests,
+	resolveOAuthCredential,
+	storeOAuthCredentials,
+} from "../providers/oauth";
 import {
 	PiAgentSessionTimeoutError,
 	getOrCreateInferenceRouter,
@@ -2372,16 +2377,49 @@ ${credentialRef ? "      account: gateway\n" : ""}      models:
 		);
 	});
 
+	it("releases a block on a user secret whose name looks like an OAuth session", async () => {
+		await withGatewaySecret(
+			async ({ dir, used }) => {
+				const router = await rejectPrimary(dir);
+				expect((await primaryState(router, true)).available).toBe(false);
+				await putSecret("SIGNET_OAUTH_USER_KEY", "rotated-gateway-key");
+				await expectPrimaryUses(router, used, "rotated-gateway-key");
+			},
+			{
+				credentialRef: "SIGNET_OAUTH_USER_KEY",
+				prepare: () => putSecret("SIGNET_OAUTH_USER_KEY", "revoked-gateway-key"),
+			},
+		);
+	});
+
 	it("keeps API account blocks and caches when an OAuth sign-in refreshes its tokens", async () => {
 		await withGatewaySecret(async ({ dir, probes }) => {
+			registerOAuthProviderForTests({
+				id: REVOKED_OAUTH_PROVIDER_ID,
+				name: "Rotating OAuth",
+				oauth: {
+					name: "Rotating OAuth",
+					async login() {
+						throw new Error("login not used");
+					},
+					async refresh(credentials) {
+						return { ...credentials, refresh: "refresh-rotated-by-provider", expires: Date.now() + 60 * 60_000 };
+					},
+					async toAuth(credentials) {
+						return { apiKey: credentials.access };
+					},
+				},
+			});
+			await storeOAuthCredentials(REVOKED_OAUTH_PROVIDER_ID, {
+				refresh: "refresh-original",
+				access: "access-original",
+				expires: Date.now() - 1,
+			});
 			const router = await rejectPrimary(dir);
 			expect((await primaryState(router, false)).available).toBe(false);
 			const before = probes();
-			await storeOAuthCredentials("openai-codex", {
-				refresh: "refresh-rotated-by-provider",
-				access: "access-rotated-by-provider",
-				expires: Date.now() + 60 * 60_000,
-			});
+			const refreshed = await resolveOAuthCredential(REVOKED_OAUTH_PROVIDER_ID);
+			expect(refreshed?.credentials.refresh).toBe("refresh-rotated-by-provider");
 			expect((await primaryState(router, false)).available).toBe(false);
 			expect(probes()).toBe(before);
 		});

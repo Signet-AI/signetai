@@ -9,18 +9,14 @@ import type {
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { resolveWorkspacePath } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
-import {
-	OAUTH_SESSION_SECRET_PREFIX,
-	deleteSecretFromActiveProvider,
-	getSecret,
-	putSecret,
-} from "../../secrets/secrets";
+import { deleteOAuthSessionSecret, getSecret, putOAuthSessionSecret } from "../../secrets/secrets";
 import { resolveOAuthDeviceId } from "./oauth-device-id";
 import { registerSignetOAuthFlows } from "./oauth-runtime";
 import { openBoundedSse, type BoundedSseProducer } from "../../http/server/sse-stream.js";
 
 registerSignetOAuthFlows();
 
+const OAUTH_SECRET_PREFIX = "SIGNET_OAUTH_";
 const OAUTH_SESSION_TTL_MS = 10 * 60_000;
 const MAX_ACTIVE_OAUTH_SESSIONS = 8;
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -108,7 +104,7 @@ function validateProviderId(providerId: string): string {
 
 function secretName(providerId: string): string {
 	const normalized = validateProviderId(providerId);
-	return `${OAUTH_SESSION_SECRET_PREFIX}${Buffer.from(normalized, "utf8").toString("hex").toUpperCase()}`;
+	return `${OAUTH_SECRET_PREFIX}${Buffer.from(normalized, "utf8").toString("hex").toUpperCase()}`;
 }
 
 function isOAuthCredentials(value: unknown): value is OAuthCredentials {
@@ -179,7 +175,7 @@ export async function storeOAuthCredentials(
 ): Promise<void> {
 	if (!oauthProvider(validateProviderId(providerId))) throw new Error(`Unknown OAuth provider: ${providerId}`);
 	if (!isOAuthCredentials(credentials)) throw new Error(`Invalid OAuth credentials for ${providerId}`);
-	await putSecret(
+	await putOAuthSessionSecret(
 		secretName(providerId),
 		JSON.stringify(credentials),
 		signal ? { allowInteraction: true, signal, onKeyringAuthorization } : undefined,
@@ -188,7 +184,7 @@ export async function storeOAuthCredentials(
 
 export async function disconnectOAuthProvider(providerId: string): Promise<boolean> {
 	if (!oauthProvider(validateProviderId(providerId))) throw new Error(`Unknown OAuth provider: ${providerId}`);
-	return deleteSecretFromActiveProvider(secretName(providerId));
+	return deleteOAuthSessionSecret(secretName(providerId));
 }
 
 export async function isOAuthProviderConnected(providerId: string): Promise<boolean> {
