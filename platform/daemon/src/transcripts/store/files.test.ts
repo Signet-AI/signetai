@@ -431,22 +431,38 @@ test("a BOM-prefixed record is purged by its session and kept otherwise", async 
 	expect(readFileSync(path, "utf8")).toBe(kept);
 });
 
-test("a line too large to verify is left untouched and reported", async () => {
-	const huge = `{"schema":"signet.transcript.v1","content":"${"z".repeat(12 * 1024 * 1024)}`;
+const LARGE = 5 * 1024 * 1024;
+
+test("a small owned record glued before a large record of another session is removed alone", async () => {
+	const other = canonical(AGENT, "other", 1, "o".repeat(LARGE));
+	writeFileSync(path, `${canonical(AGENT, KEY, 1, "target private quokka")}${other}\n`);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${other}\n`);
+});
+
+test("a large record of another session glued before an owned record is kept", async () => {
+	const other = canonical(AGENT, "other", 1, "o".repeat(LARGE));
+	writeFileSync(path, `${other}${canonical(AGENT, KEY, 1, "target private quokka")}\n`);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${other}\n`);
+});
+
+test("large unverifiable segments are attributed by their own top-level owner", async () => {
+	const torn = `{"schema":"signet.transcript.v1","agent_id":"${AGENT}","session_key":"other","content":"${"t".repeat(LARGE)}`;
+	const kept = JSON.stringify({ agent_id: AGENT, session_key: "other", content: "s".repeat(LARGE) });
+	const owned = JSON.stringify({ agent_id: AGENT, session_key: KEY, content: "private quokka" });
+	writeFileSync(path, `${torn}${canonical(AGENT, KEY, 1, "target private")}\n${kept}${owned}\n`);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${torn}\n${kept}\n`);
+});
+
+test("large bytes no record owns are removed and the purge completes", async () => {
+	const torn = `{"schema":"signet.transcript.v1","content":"${"z".repeat(12 * 1024 * 1024)}`;
 	const kept = `${canonical(AGENT, "other", 1, "neighbour")}\n`;
-	writeFileSync(path, `${huge}\n${kept}`);
-	const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
-	try {
-		await drain();
-		expect(
-			warn.mock.calls.some(
-				([, message]) => message === "Canonical transcript line too large to verify; left unchanged",
-			),
-		).toBe(true);
-	} finally {
-		warn.mockRestore();
-	}
-	expect(readFileSync(path, "utf8")).toBe(`${huge}\n${kept}`);
+	writeFileSync(path, `${torn}\n${kept}`);
+	const done = await drain();
+	expect(done?.ready).toBe(true);
+	expect(readFileSync(path, "utf8")).toBe(kept);
 });
 
 test("unreadable lines are reported once per file with a count", async () => {

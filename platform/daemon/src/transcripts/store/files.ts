@@ -1,19 +1,18 @@
 import { sessionKeyForms } from "../../sessions/end-state";
-import { logger } from "../../runtime/logging/logger";
 import { attempt } from "@signet/core";
 import { createHash } from "node:crypto";
-import { constants, type Stats } from "node:fs";
-import { type FileHandle, mkdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { parse } from "yaml";
 import {
 	openContainedTranscriptFile,
 	removeContainedTranscriptPath,
 	replaceContainedTranscriptFile,
 } from "../import/safe-fs";
-import { type ByteLine, byteLine, type CanonicalUnit, CanonicalUnitParser } from "./canonical-reader";
+import { type DamagedRange, type DamagedUnit, damagedRanges } from "./damage-map";
 import { withTranscriptFileLock, chainTranscriptRecord, TRANSCRIPT_PREFIX_SEED } from "./jsonl";
+import { feed, freshScan, NAMES, owns, type Scan, TEXT } from "./owner-scan";
 
 export interface TranscriptFileCheckpoint {
 	readonly inode: number;
@@ -34,30 +33,7 @@ export interface TranscriptFileBatch {
 }
 
 const BATCH_BYTES = 4 * 1024 * 1024;
-const MAX_TOKEN = 8192;
-const NAMES = ["agent_id", "session_key", "session_id", "source_sha256", "role"];
 const HASH = /^[0-9a-f]{64}$/;
-const NEWLINE_BYTES = Buffer.from("\n");
-const NO_BYTES = Buffer.alloc(0);
-const ABSENT = 0;
-const NULLISH = 1;
-const TEXT = 2;
-const OTHER = 3;
-
-interface Scan {
-	root: number;
-	depth: number;
-	inString: boolean;
-	escaped: boolean;
-	mode: number;
-	expectKey: boolean;
-	field: number;
-	pending: boolean;
-	token: string;
-	overflow: boolean;
-	kinds: number[];
-	texts: string[];
-}
 
 interface LineState {
 	readonly outStart: number;
@@ -68,333 +44,11 @@ function missing(error: unknown): boolean {
 	return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
-function freshScan(): Scan {
-	return {
-		root: 0,
-		depth: 0,
-		inString: false,
-		escaped: false,
-		mode: 0,
-		expectKey: false,
-		field: -1,
-		pending: false,
-		token: "",
-		overflow: false,
-		kinds: NAMES.map(() => ABSENT),
-		texts: NAMES.map(() => ""),
-	};
-}
-
-function settle(scan: Scan): void {
-	const parsed: unknown = scan.overflow
-		? null
-		: attempt(() => JSON.parse(Buffer.from(scan.token, "latin1").toString("utf8")));
-	if (scan.mode === 1) scan.field = typeof parsed === "string" ? NAMES.indexOf(parsed) : -1;
-	if (scan.mode === 2 && scan.field >= 0) {
-		scan.kinds[scan.field] = typeof parsed === "string" ? TEXT : OTHER;
-		scan.texts[scan.field] = typeof parsed === "string" ? parsed : "";
-	}
-	scan.mode = 0;
-	scan.token = "";
-	scan.overflow = false;
-}
-
-function capture(scan: Scan, byte: number): void {
-	if (scan.token.length >= MAX_TOKEN) scan.overflow = true;
-	else scan.token += String.fromCharCode(byte);
-}
-
-function feed(scan: Scan, bytes: Uint8Array, start: number, end: number): void {
-	for (let i = start; i < end; i++) {
-		const byte = bytes[i];
-		if (byte === undefined || scan.root === 2) return;
-		if (scan.inString) {
-			if (scan.mode !== 0) capture(scan, byte);
-			if (scan.escaped) scan.escaped = false;
-			else if (byte === 0x5c) scan.escaped = true;
-			else if (byte === 0x22) {
-				scan.inString = false;
-				if (scan.mode !== 0) settle(scan);
-			}
-			continue;
-		}
-		if (byte === 0x20 || byte === 0x09 || byte === 0x0d) continue;
-		if (scan.root === 0 && byte === 0xef) {
-			scan.root = -1;
-			continue;
-		}
-		if (scan.root === -1 && byte === 0xbb) {
-			scan.root = -2;
-			continue;
-		}
-		if (scan.root === -2 && byte === 0xbf) {
-			scan.root = 0;
-			continue;
-		}
-		if (scan.root <= 0) {
-			scan.root = scan.root === 0 && byte === 0x7b ? 1 : 2;
-			if (scan.root === 1) {
-				scan.depth = 1;
-				scan.expectKey = true;
-			}
-			continue;
-		}
-		if (byte === 0x22) {
-			scan.inString = true;
-			if (scan.depth === 1 && scan.expectKey) scan.mode = 1;
-			else if (scan.depth === 1 && scan.pending) {
-				scan.mode = 2;
-				scan.pending = false;
-			}
-			if (scan.mode !== 0) scan.token = '"';
-			continue;
-		}
-		if (byte === 0x7b || byte === 0x5b) {
-			if (scan.depth === 1 && scan.pending) {
-				scan.kinds[scan.field] = OTHER;
-				scan.pending = false;
-			}
-			scan.depth++;
-			continue;
-		}
-		if (byte === 0x7d || byte === 0x5d) {
-			scan.depth--;
-			continue;
-		}
-		if (scan.depth !== 1) continue;
-		if (byte === 0x3a) {
-			scan.expectKey = false;
-			scan.pending = scan.field >= 0;
-			continue;
-		}
-		if (byte === 0x2c) {
-			scan.expectKey = true;
-			scan.field = -1;
-			scan.pending = false;
-			continue;
-		}
-		if (scan.pending) {
-			scan.kinds[scan.field] = byte === 0x6e ? NULLISH : OTHER;
-			scan.pending = false;
-		}
-	}
-}
-
-function owns(scan: Scan, agentId: string, sessionKey: string): boolean {
-	if (scan.root !== 1 || scan.kinds[0] !== TEXT || scan.texts[0] !== agentId) return false;
-	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
-}
-
-function unattributed(scan: Scan): boolean {
-	if (scan.root !== 1 || scan.kinds[0] !== TEXT) return true;
-	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return scan.kinds[index] === ABSENT || scan.kinds[index] === NULLISH;
-}
-
-const EMPTY = 0;
-const OPEN = 1;
-const CLOSED = 2;
-const BAD = 3;
-
-interface Shape {
-	state: number;
-	depth: number;
-	inString: boolean;
-	escaped: boolean;
-	bom: number;
-}
-
-function freshShape(): Shape {
-	return { state: EMPTY, depth: 0, inString: false, escaped: false, bom: 0 };
-}
-
-function shapeFeed(shape: Shape, bytes: Uint8Array, start: number, end: number): void {
-	for (let i = start; i < end && shape.state !== BAD; i++) {
-		const byte = bytes[i];
-		if (shape.inString) {
-			if (shape.escaped) shape.escaped = false;
-			else if (byte === 0x5c) shape.escaped = true;
-			else if (byte === 0x22) shape.inString = false;
-			continue;
-		}
-		if (byte === 0x20 || byte === 0x09 || byte === 0x0d) continue;
-		if (shape.state === EMPTY) {
-			if (shape.bom === 0 && byte === 0xef) shape.bom = 1;
-			else if (shape.bom === 1 && byte === 0xbb) shape.bom = 2;
-			else if (shape.bom === 2 && byte === 0xbf) shape.bom = 0;
-			else if (shape.bom === 0 && byte === 0x7b) {
-				shape.state = OPEN;
-				shape.depth = 1;
-			} else shape.state = BAD;
-			continue;
-		}
-		if (shape.state === CLOSED) {
-			shape.state = BAD;
-			continue;
-		}
-		if (byte === 0x22) shape.inString = true;
-		else if (byte === 0x7b || byte === 0x5b) shape.depth++;
-		else if ((byte === 0x7d || byte === 0x5d) && --shape.depth === 0) shape.state = CLOSED;
-	}
-}
-
-interface DamagedUnit {
-	readonly offset: number;
-	readonly body: number;
-	readonly terminator: number;
-	readonly record: boolean;
-	readonly agentId: string | null;
-	readonly sessionKey: string | null;
-	readonly role: string;
-	readonly hash: string;
-}
-
-interface DamagedRange {
-	readonly start: number;
-	readonly end: number;
-	readonly units: readonly DamagedUnit[];
-}
-
 interface RangeRedaction {
 	readonly start: number;
 	readonly end: number;
 	readonly drops: readonly (readonly [number, number])[];
 	readonly owned: readonly DamagedUnit[];
-}
-
-const PRESCAN_CHUNK_BYTES = 1024 * 1024;
-const MAX_CANDIDATE_BYTES = 4 * 1024 * 1024;
-const MAX_DAMAGE_RUN_LINES = 256;
-const MAX_DAMAGE_RUN_BYTES = 16 * 1024 * 1024;
-const DAMAGE_CACHE_BYTES = 8 * 1024 * 1024;
-const damageCache = new Map<
-	string,
-	{ readonly key: string; readonly ranges: readonly DamagedRange[]; readonly bytes: number }
->();
-let damageCacheBytes = 0;
-
-function damagedUnit(item: CanonicalUnit): DamagedUnit | null {
-	if (item.kind === "blank") return null;
-	const placed = { offset: item.offset, body: item.body.length, terminator: item.terminator.length };
-	const record = item.record;
-	if (record)
-		return {
-			...placed,
-			record: true,
-			agentId: record.agent_id,
-			sessionKey: record.session_key ?? record.session_id,
-			role: record.role,
-			hash: record.source_sha256,
-		};
-	const owner = freshScan();
-	feed(owner, item.body, 0, item.body.length);
-	const text = (index: number): string | null => (owner.kinds[index] === TEXT ? (owner.texts[index] ?? null) : null);
-	return { ...placed, record: false, agentId: text(0), sessionKey: text(1) ?? text(2), role: "", hash: "" };
-}
-
-function cacheDamage(path: string, key: string, ranges: readonly DamagedRange[]): void {
-	const previous = damageCache.get(path);
-	if (previous) {
-		damageCache.delete(path);
-		damageCacheBytes -= previous.bytes;
-	}
-	let bytes = 64;
-	for (const range of ranges)
-		for (const item of range.units) bytes += 96 + (item.agentId?.length ?? 0) + (item.sessionKey?.length ?? 0);
-	if (bytes > DAMAGE_CACHE_BYTES) return;
-	for (const [entry, value] of damageCache) {
-		if (damageCacheBytes + bytes <= DAMAGE_CACHE_BYTES) break;
-		damageCache.delete(entry);
-		damageCacheBytes -= value.bytes;
-	}
-	damageCache.set(path, { key, ranges, bytes });
-	damageCacheBytes += bytes;
-}
-
-async function damagedRanges(path: string, source: FileHandle, stat: Stats): Promise<readonly DamagedRange[]> {
-	const key = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
-	const cached = damageCache.get(path);
-	if (cached?.key === key) return cached.ranges;
-	const ranges: DamagedRange[] = [];
-	let run: ByteLine[] = [];
-	let runBytes = 0;
-	const flushRun = (): void => {
-		const first = run[0];
-		const last = run.at(-1);
-		if (first && last) {
-			const parser = new CanonicalUnitParser();
-			const units = [...run.flatMap((line) => parser.push(line)), ...parser.end()].flatMap((item) => {
-				const damaged = damagedUnit(item);
-				return damaged ? [damaged] : [];
-			});
-			if (units.length > 0)
-				ranges.push({ start: first.offset, end: last.offset + last.raw.length + last.terminator.length, units });
-		}
-		run = [];
-		runBytes = 0;
-	};
-	let scan = freshScan();
-	let shape = freshShape();
-	let parts: Buffer[] | null = [];
-	let partsBytes = 0;
-	let lineStart = 0;
-	let number = 0;
-	let oversize = 0;
-	let firstOversize = 0;
-	const endLine = (terminator: Buffer): void => {
-		number++;
-		if (shape.state === CLOSED && !unattributed(scan)) flushRun();
-		else if (parts === null) {
-			flushRun();
-			if (oversize++ === 0) firstOversize = number;
-		} else if (shape.state !== EMPTY || run.length > 0) {
-			const line = byteLine(number, lineStart, Buffer.concat(parts), terminator);
-			run.push(line);
-			runBytes += line.raw.length;
-			if (run.length >= MAX_DAMAGE_RUN_LINES || runBytes >= MAX_DAMAGE_RUN_BYTES) flushRun();
-		}
-		scan = freshScan();
-		shape = freshShape();
-		parts = [];
-		partsBytes = 0;
-	};
-	const chunk = Buffer.alloc(Math.min(PRESCAN_CHUNK_BYTES, Math.max(1, stat.size)));
-	let position = 0;
-	for (;;) {
-		const { bytesRead } = await source.read(chunk, 0, chunk.length, position);
-		if (bytesRead === 0) break;
-		const read = chunk.subarray(0, bytesRead);
-		let start = 0;
-		for (;;) {
-			const newline = read.indexOf(0x0a, start);
-			const end = newline === -1 ? bytesRead : newline;
-			feed(scan, read, start, end);
-			shapeFeed(shape, read, start, end);
-			if (parts !== null && partsBytes + end - start > MAX_CANDIDATE_BYTES) parts = null;
-			if (parts !== null && end > start) {
-				parts.push(Buffer.from(read.subarray(start, end)));
-				partsBytes += end - start;
-			}
-			if (newline === -1) break;
-			endLine(NEWLINE_BYTES);
-			lineStart = position + newline + 1;
-			start = newline + 1;
-		}
-		position += bytesRead;
-		await yieldToEventLoop();
-	}
-	if (position > lineStart) endLine(NO_BYTES);
-	flushRun();
-	if (oversize > 0)
-		logger.warn("transcripts", "Canonical transcript line too large to verify; left unchanged", {
-			path,
-			lines: oversize,
-			firstLine: firstOversize,
-			limitBytes: MAX_CANDIDATE_BYTES,
-		});
-	cacheDamage(path, key, ranges);
-	return ranges;
 }
 
 function claims(unit: DamagedUnit, agentId: string, sessionKey: string): boolean {
