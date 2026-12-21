@@ -772,8 +772,46 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(getDatabaseIntegrityStatus()).toMatchObject({
 			state: "corrupt",
 			integrity: "global integrity failure",
-			quickCheck: quickCheckBefore,
+			quickCheck: { ok: false, messages: ["global integrity failure"] },
 		});
+		expect(quickCheckBefore.messages).not.toContain("global integrity failure");
 		publishDatabaseIntegrityStatus("healthy");
+	});
+
+	const progress = (phase: "running" | "complete" | "timed_out", failedObjects = 0) => ({
+		checkpointKey: "database.quick-check",
+		phase,
+		checkedObjects: 3,
+		skippedObjects: 0,
+		failedObjects,
+		remainingObjects: phase === "complete" ? 0 : 1,
+		lastObject: "table:gamma",
+		databasePagesObserved: 3,
+		databaseBytesObserved: 12_288,
+		elapsedMs: 4,
+		ownerQueueAdmissionMs: 0,
+		ownerExecutionMs: 1,
+		cancellationReason: null,
+		degradationReason: null,
+	});
+
+	it("never publishes healthy next to a stale failed quick check", () => {
+		resetGlobalIntegrityLatch();
+		updateDatabaseIntegrityStatus(progress("complete", 1), ["row 7 missing from index"]);
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "corrupt", quickCheck: { ok: false } });
+		updateDatabaseIntegrityStatus(progress("running"));
+		publishDatabaseIntegrityStatus("healthy");
+		const status = getDatabaseIntegrityStatus();
+		expect(status.state).toBe("healthy");
+		expect(status.quickCheck).toEqual({ ok: true, messages: [] });
+		expect(status.repairGuidance).toBeNull();
+	});
+
+	it("reports an operational timeout without repair guidance", () => {
+		resetGlobalIntegrityLatch();
+		updateDatabaseIntegrityStatus(progress("timed_out"));
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "unavailable", repairGuidance: null });
+		expect(getDatabaseIntegrityStatus().quickCheck.ok).toBe(false);
+		updateDatabaseIntegrityStatus(progress("complete"));
 	});
 });
