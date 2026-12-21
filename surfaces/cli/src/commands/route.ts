@@ -285,6 +285,7 @@ export function registerRouteCommands(program: Command, deps: RouteDeps): void {
 				issues,
 				warnings,
 			};
+			if (issues.length > 0) process.exitCode = 1;
 			if ((options as { json?: boolean }).json) {
 				console.log(JSON.stringify(summary, null, 2));
 				return;
@@ -304,7 +305,6 @@ export function registerRouteCommands(program: Command, deps: RouteDeps): void {
 				console.log(chalk.red(`  - ${issue}`));
 			}
 			console.log();
-			if (issues.length > 0) process.exitCode = 1;
 		});
 	withJson(doctorCmd);
 

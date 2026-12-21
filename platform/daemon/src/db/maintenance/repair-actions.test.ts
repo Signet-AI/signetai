@@ -351,13 +351,19 @@ describe("pruneGenericEntities", () => {
 				 VALUES (?, 'default', 'signet', ?, ?)`,
 			).run("ent-skill", now, "/skills/skill-creator/SKILL.md");
 
-			const dryRun = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, { dryRun: true });
-			expect(dryRun.success).toBe(true);
+			const dryRun = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
+				dryRun: true,
+			});
+			expect(dryRun.outcome.status).toBe("completed");
 			expect(dryRun.affected).toBe(1);
 			expect(dryRun.message).toContain("Sender");
 
-			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, { dryRun: false });
-			expect(result.success).toBe(true);
+			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
+				dryRun: false,
+			});
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(1);
 
 			const remaining = db.prepare("SELECT name FROM entities ORDER BY name").all() as Array<{ name: string }>;
@@ -395,14 +401,20 @@ describe("pruneGenericEntities", () => {
 				 VALUES ('default', 'ent-current', 'ent-project', 1, 'session-1', ?, ?)`,
 			).run(now, now);
 
-			const dryRun = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, { dryRun: true });
-			expect(dryRun.success).toBe(true);
+			const dryRun = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
+				dryRun: true,
+			});
+			expect(dryRun.outcome.status).toBe("completed");
 			expect(dryRun.affected).toBe(2);
 			expect(dryRun.message).toContain("Current");
 			expect(dryRun.message).toContain("**Status:**");
 
-			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, { dryRun: false });
-			expect(result.success).toBe(true);
+			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
+				dryRun: false,
+			});
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(2);
 			const remaining = db.prepare("SELECT name FROM entities ORDER BY name").all() as Array<{ name: string }>;
 			expect(remaining.map((row) => row.name)).toEqual(["Current Project", "Status Page"]);
@@ -437,10 +449,11 @@ describe("pruneGenericEntities", () => {
 			insert.run("ent-sender-old", "Sender", "sender", "person", 12, old, old);
 
 			const dryRun = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: true,
 				batchSize: 1,
 			});
-			expect(dryRun.success).toBe(true);
+			expect(dryRun.outcome.status).toBe("completed");
 			expect(dryRun.affected).toBe(1);
 			expect(dryRun.message).toContain("Sender");
 		} finally {
@@ -473,12 +486,13 @@ describe("pruneGenericEntities", () => {
 			}
 
 			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: true,
 				batchSize: 100,
 				inspectionLimit: 205,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(0);
 			expect(result.details).toMatchObject({
 				status: "partial",
@@ -531,12 +545,13 @@ describe("pruneGenericEntities", () => {
 			}
 
 			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: false,
 				candidateLimit: 100,
 				inspectionLimit: 500,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(0);
 			expect(result.details).toMatchObject({
 				status: "partial",
@@ -577,12 +592,13 @@ describe("pruneGenericEntities", () => {
 			const seenCursors = new Set<string>();
 			for (let pass = 0; pass < 20 && !complete; pass += 1) {
 				const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+					agentId: "default",
 					dryRun: true,
 					candidateLimit: 1,
 					inspectionLimit: 50,
 					cursor,
 				});
-				expect(result.success).toBe(true);
+				expect(result.outcome.status).toBe("completed");
 				const details = result.details as {
 					complete: boolean;
 					matched: number;
@@ -626,6 +642,7 @@ describe("pruneGenericEntities", () => {
 			}
 
 			const first = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: true,
 				candidateLimit: 100,
 				inspectionLimit: 50,
@@ -651,13 +668,14 @@ describe("pruneGenericEntities", () => {
 			expect(generationAfter.generation).toBeGreaterThan(generationBefore);
 
 			const resumed = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: true,
 				candidateLimit: 100,
 				inspectionLimit: 500,
 				cursor,
 			});
 
-			expect(resumed.success).toBe(true);
+			expect(resumed.outcome.status).toBe("completed");
 			expect(resumed.details).toMatchObject({
 				complete: true,
 				matched: 1,
@@ -693,13 +711,14 @@ describe("pruneGenericEntities", () => {
 			).run(now, now);
 
 			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: false,
 				candidateLimit: 1,
 				inspectionLimit: 10,
 				deadlineAt: performance.now() + 50,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(0);
 			expect(readCalls).toBe(1);
 			expect(result.details).toMatchObject({ status: "partial", complete: false, inspected: 0, reason: "deadline" });
@@ -726,14 +745,15 @@ describe("pruneGenericEntities", () => {
 			).run(now, now);
 
 			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: false,
 				candidateLimit: 1,
 				inspectionLimit: 10,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("partial");
 			expect(result.affected).toBe(0);
-			expect(result.details).toMatchObject({ complete: false, reason: "pressure" });
+			expect(result.details).toMatchObject({ complete: false, reason: "pressure", cursor: null });
 			expect(db.prepare("SELECT COUNT(*) AS count FROM entities WHERE id = 'ent-sender-final'").get()).toEqual({
 				count: 1,
 			});
@@ -765,12 +785,13 @@ describe("pruneGenericEntities", () => {
 			}
 
 			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: false,
 				candidateLimit: 200,
 				inspectionLimit: 250,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("partial");
 			expect(result.affected).toBe(0);
 			expect(readCalls).toBe(1);
 			expect(result.details).toMatchObject({
@@ -778,6 +799,7 @@ describe("pruneGenericEntities", () => {
 				complete: false,
 				inspected: 100,
 				reason: "pressure",
+				cursor: null,
 			});
 			expect((db.prepare("SELECT COUNT(*) AS count FROM entities").get() as { count: number }).count).toBe(250);
 		} finally {
@@ -810,16 +832,17 @@ describe("pruneGenericEntities", () => {
 			}
 
 			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: false,
 				batchSize: 1,
 				inspectionLimit: 500,
 				signal: controller.signal,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("partial");
 			expect(result.affected).toBe(0);
 			expect(readCalls).toBe(1);
-			expect(result.details).toMatchObject({ status: "partial", complete: false, reason: "cancelled" });
+			expect(result.details).toMatchObject({ status: "partial", complete: false, reason: "cancelled", cursor: null });
 			expect(db.prepare("SELECT COUNT(*) AS count FROM entities WHERE id = 'ent-sender'").get()).toEqual({ count: 1 });
 		} finally {
 			db.close();
@@ -849,12 +872,13 @@ describe("pruneGenericEntities", () => {
 			).run(now, now);
 
 			const result = await pruneGenericEntities(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+				agentId: "default",
 				dryRun: false,
 				candidateLimit: 1,
 				inspectionLimit: 10,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(0);
 			expect(result.details).toMatchObject({ complete: false, reason: "changed", matched: 1, cursor: null });
 			expect(db.prepare("SELECT name, agent_id FROM entities WHERE id = 'ent-sender'").get()).toEqual({
@@ -889,7 +913,7 @@ describe("requeueDeadJobs", () => {
 		const limiter = createRateLimiter();
 		const result = await requeueDeadJobs(accessor, TEST_CFG, CTX_OPERATOR, limiter);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(2);
 
 		const statuses = db.prepare("SELECT status FROM memory_jobs WHERE memory_id = 'mem-1'").all() as Array<{
@@ -907,7 +931,7 @@ describe("requeueDeadJobs", () => {
 		const limiter = createRateLimiter();
 		const result = await requeueDeadJobs(accessor, TEST_CFG, CTX_OPERATOR, limiter, 3);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(3);
 
 		const remaining = db.prepare("SELECT COUNT(*) as n FROM memory_jobs WHERE status = 'dead'").get() as { n: number };
@@ -920,7 +944,7 @@ describe("requeueDeadJobs", () => {
 
 		const result = await requeueDeadJobs(accessor, TEST_CFG, CTX_OPERATOR, createRateLimiter());
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(0);
 		expect(db.prepare("SELECT status FROM memory_jobs WHERE id = 'job-retired'").get()).toEqual({ status: "dead" });
 	});
@@ -968,7 +992,7 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 				olderThanMs: 0,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBeLessThanOrEqual(1000);
 			expect(countMemoryByStatus("cancelled")).toBe(1000);
 			expect(countSummaryByStatus("cancelled")).toBe(0);
@@ -982,7 +1006,7 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 				maxBatch: 50,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBeLessThanOrEqual(50);
 			expect(countMemoryByStatus("cancelled")).toBe(50);
 			expect(countSummaryByStatus("cancelled")).toBe(0);
@@ -997,7 +1021,7 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 				tables: ["memory"],
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(50);
 			expect(countMemoryByStatus("cancelled")).toBe(50);
 		});
@@ -1011,7 +1035,7 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 				dryRun: true,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(0);
 			expect(result.totalMatching).toBe(1001);
 			expect(result.preview?.length ?? 0).toBeLessThanOrEqual(50);
@@ -1029,7 +1053,7 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 				retentionMs: 0,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBeLessThanOrEqual(1000);
 			expect(countMemoryByStatus("dead")).toBe(1);
 			expect(countSummaryByStatus("dead")).toBe(1001);
@@ -1043,7 +1067,7 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 				maxBatch: 50,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBeLessThanOrEqual(50);
 			expect(countMemoryByStatus("dead")).toBe(951);
 			expect(countSummaryByStatus("dead")).toBe(1001);
@@ -1058,7 +1082,7 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 				tables: ["memory"],
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(50);
 			expect(countMemoryByStatus("dead")).toBe(951);
 		});
@@ -1072,7 +1096,7 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 				dryRun: true,
 			});
 
-			expect(result.success).toBe(true);
+			expect(result.outcome.status).toBe("completed");
 			expect(result.affected).toBe(0);
 			expect(result.totalMatching).toBe(1001);
 			expect(result.preview?.length ?? 0).toBeLessThanOrEqual(50);
@@ -1121,7 +1145,7 @@ describe("releaseStaleLeases", () => {
 		const limiter = createRateLimiter();
 		const result = await releaseStaleLeases(accessor, cfg, CTX_OPERATOR, limiter, owner);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 
 		const stale = db.prepare("SELECT status, leased_at FROM memory_jobs WHERE id = 'job-stale'").get() as {
@@ -1145,7 +1169,7 @@ describe("releaseStaleLeases", () => {
 		const limiter = createRateLimiter();
 		const result = await releaseStaleLeases(accessor, cfg, CTX_OPERATOR, limiter, owner);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(result.message).toContain("dead-lettered 1 exhausted job(s)");
 
@@ -1190,7 +1214,7 @@ describe("checkFtsConsistency", () => {
 		const limiter = createRateLimiter();
 		const result = await checkFtsConsistency(accessor, TEST_CFG, CTX_OPERATOR, limiter, false);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(0);
 		expect(result.message).toMatch(/consistent/);
 	});
@@ -1199,7 +1223,7 @@ describe("checkFtsConsistency", () => {
 		insertMemory(db, "mem-fts-rebuild");
 		const limiter = createRateLimiter();
 		const result = await checkFtsConsistency(accessor, TEST_CFG, CTX_OPERATOR, limiter, true);
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 	});
 
 	it("detects unicode61 tokenizer drift", async () => {
@@ -1208,7 +1232,7 @@ describe("checkFtsConsistency", () => {
 		const limiter = createRateLimiter();
 		const result = await checkFtsConsistency(accessor, TEST_CFG, CTX_OPERATOR, limiter, false);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(result.message).toMatch(/tokenizer drift/i);
 		expect(readMemoriesFtsSql(toFtsSchemaQueryDb(db))).toContain("tokenize='unicode61'");
@@ -1220,7 +1244,7 @@ describe("checkFtsConsistency", () => {
 		const limiter = createRateLimiter();
 		const result = await checkFtsConsistency(accessor, TEST_CFG, CTX_OPERATOR, limiter, true);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(result.message).toMatch(/porter unicode61 tokenizer/i);
 
@@ -1234,7 +1258,7 @@ describe("checkFtsConsistency", () => {
 		db.prepare("UPDATE memories SET is_deleted = 1 WHERE id = ?").run("mem-fts-tombstone-deleted");
 
 		const result = await checkFtsConsistency(accessor, TEST_CFG, CTX_DAEMON, createRateLimiter(), true);
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(0);
 		expect(result.message).toMatch(/consistent/);
 		expect(repairAuditCount(db, "checkFtsConsistency")).toBe(0);
@@ -1246,14 +1270,14 @@ describe("checkFtsConsistency", () => {
 		installMemoriesFtsWithTokenizer(db, "mem-fts-deferred", "porter unicode61");
 
 		const first = await checkFtsConsistency(accessor, TEST_CFG, CTX_DAEMON, createRateLimiter(), true);
-		expect(first.success).toBe(true);
+		expect(first.outcome.status).toBe("completed");
 		expect(first.affected).toBe(0);
 		expect(first.message).toMatch(/deferred/i);
 		expect(asyncWriterUsed).toBe(false);
 		expect(repairAuditCount(db, "checkFtsConsistency")).toBe(0);
 
 		const second = await checkFtsConsistency(accessor, TEST_CFG, CTX_DAEMON, createRateLimiter(), true);
-		expect(second.success).toBe(true);
+		expect(second.outcome.status).toBe("completed");
 		expect(second.affected).toBe(1);
 		expect(second.message).toMatch(/rebuilt/i);
 		expect(asyncWriterUsed).toBe(true);
@@ -1266,7 +1290,7 @@ describe("checkFtsConsistency", () => {
 		installMemoriesFtsWithTokenizer(db, "mem-fts-corrupt-indexed", "porter unicode61");
 
 		const result = await checkFtsConsistency(accessor, TEST_CFG, CTX_OPERATOR, createRateLimiter(), true);
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(result.message).toMatch(/rebuilt/);
 		expect(asyncWriterUsed).toBe(true);
@@ -1385,7 +1409,7 @@ describe("reembedMissingMemories", () => {
 			1,
 			false,
 		);
-		expect(second.success).toBe(true);
+		expect(second.outcome.status).toBe("completed");
 		expect(second.affected).toBe(1);
 		expect(db.prepare("SELECT id FROM embeddings WHERE source_id = ?").get("mem-write-failure")).toBeTruthy();
 	});
@@ -1424,7 +1448,7 @@ describe("reembedMissingMemories", () => {
 			false,
 		);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(db.prepare("SELECT id FROM embeddings WHERE source_id = 'mem-named-profile'").get()).toBeTruthy();
 		expect(seenCfgs[0]?.profile).toBe("nomic-embed-text-v1.5");
@@ -1455,7 +1479,7 @@ describe("reembedMissingMemories", () => {
 			false,
 		);
 
-		expect(first.success).toBe(true);
+		expect(first.outcome.status).toBe("completed");
 		expect(first.affected).toBe(1);
 		expect(providerCalls).toBe(1);
 		expect(db.prepare("SELECT id FROM memories WHERE id = 'mem-mid-write' AND is_deleted = 0").get()).toBeTruthy();
@@ -1463,7 +1487,7 @@ describe("reembedMissingMemories", () => {
 		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toHaveLength(0);
 		db.exec("DROP TRIGGER reject_vec_insert");
 		const repaired = await resyncVectorIndex(accessor, TEST_CFG, CTX_OPERATOR, createRateLimiter());
-		expect(repaired.success).toBe(true);
+		expect(repaired.outcome.status).toBe("completed");
 		expect(repaired.affected).toBe(1);
 		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toHaveLength(1);
 		expect(db.prepare("SELECT source_id FROM embeddings WHERE source_id = 'mem-mid-write'").all()).toHaveLength(1);
@@ -1481,7 +1505,7 @@ describe("reembedMissingMemories", () => {
 
 		db.exec("DROP TRIGGER reject_vec_delete");
 		const cleaned = await cleanOrphanedEmbeddings(accessor, TEST_CFG, CTX_OPERATOR, createRateLimiter());
-		expect(cleaned.success).toBe(true);
+		expect(cleaned.outcome.status).toBe("completed");
 		expect(cleaned.affected).toBe(1);
 		expect(db.prepare("SELECT id FROM embeddings WHERE source_id = 'mem-mid-write'").all()).toHaveLength(0);
 		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toHaveLength(0);
@@ -1522,7 +1546,7 @@ describe("reembedMissingMemories", () => {
 		);
 
 		expect(selected.sort()).toEqual(["content for mem-b", "content for mem-b-unique"]);
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(2);
 		expect(result.details).toEqual({ selected: 2, failed: 0, stale: 0, crossAgentHashConflicts: 0 });
 		expect(result.message).not.toContain("embedding provider returned no vectors");
@@ -1575,7 +1599,7 @@ describe("reembedMissingMemories", () => {
 		);
 
 		expect(providerInputs).toEqual(["content for mem-conflict"]);
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(result.details).toMatchObject({
 			selected: 1,
@@ -1602,7 +1626,7 @@ describe("reembedMissingMemories", () => {
 			operationId as string,
 		);
 
-		expect(conflict.success).toBe(true);
+		expect(conflict.outcome.status).toBe("completed");
 		expect(conflict.affected).toBe(1);
 		expect(conflict.details).toMatchObject({
 			selected: 1,
@@ -1658,7 +1682,7 @@ describe("reembedMissingMemories", () => {
 		releaseProvider();
 
 		const result = await repair;
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.affected).toBe(0);
 		expect(result.message).toMatch(/re-embedded 0/);
 		expect(db.prepare("SELECT id FROM embeddings WHERE source_id = ?").get("mem-content-race")).toBeNull();
@@ -1695,7 +1719,7 @@ describe("reembedMissingMemories", () => {
 		releaseProvider();
 
 		const result = await repair;
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.affected).toBe(0);
 		expect(result.message).toMatch(/changed during provider work/);
 		expect(db.prepare("SELECT id FROM embeddings WHERE source_id = ?").get("mem-agent-race")).toBeNull();
@@ -1735,7 +1759,7 @@ describe("reembedMissingMemories", () => {
 		releaseProvider();
 
 		const result = await repair;
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.affected).toBe(0);
 		expect(result.message).toMatch(/lease was lost before persistence/);
 		expect(result.details).toMatchObject({ leaseLost: true });
@@ -1797,7 +1821,7 @@ describe("reembedMissingMemories", () => {
 			10,
 		);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(
 			migrationDb
@@ -1843,7 +1867,7 @@ describe("reembedMissingMemories", () => {
 			10,
 		);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(
 			migrationDb.prepare("SELECT agent_id FROM embeddings WHERE content_hash = ?").get("agent-a-migration-hash"),
@@ -1927,7 +1951,7 @@ describe("reembedMissingMemories", () => {
 		releaseProvider();
 
 		const result = await repair;
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.message).toMatch(/skipped stale vectors/);
 		expect(db.prepare("SELECT id FROM embeddings WHERE source_id = ?").get("mem-promotion-race")).toBeNull();
 		expect(db.prepare("SELECT embedding_model FROM memories WHERE id = ?").get("mem-promotion-race")).toEqual({
@@ -1952,7 +1976,7 @@ describe("reembedMissingMemories", () => {
 			false,
 		);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 
 		const embedded = db.prepare("SELECT content_hash FROM embeddings WHERE source_id = ?").get("mem-null-hash") as
@@ -2032,7 +2056,7 @@ describe("reembedMissingMemories", () => {
 			10,
 			false,
 		);
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		const dupe = db.prepare("SELECT content_hash FROM memories WHERE id = 'mem-dupe'").get() as {
 			content_hash: string | null;
 		};
@@ -2078,7 +2102,7 @@ describe("reembedMissingMemories", () => {
 			false,
 		);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 
 		expect(
 			db
@@ -2120,7 +2144,7 @@ describe("reembedMissingMemories", () => {
 			10,
 			false,
 		);
-		expect(first.success).toBe(true);
+		expect(first.outcome.status).toBe("completed");
 		const after = await getEmbeddingGapStats(accessor, "default");
 		expect(after.unembedded).toBe(0);
 		const rows = db.prepare("SELECT source_id FROM embeddings WHERE content_hash = ?").all("hash-dup") as Array<{
@@ -2166,7 +2190,7 @@ describe("reembedMissingMemories", () => {
 			true,
 		);
 
-		expect(first.success).toBe(true);
+		expect(first.outcome.status).toBe("completed");
 		expect(first.affected).toBe(2);
 		expect(first.details).toMatchObject({ status: "running", remaining: 3, batches: 1 });
 		const operationId = first.details?.operationId;
@@ -2186,7 +2210,7 @@ describe("reembedMissingMemories", () => {
 			operationId as string,
 		);
 
-		expect(second.success).toBe(true);
+		expect(second.outcome.status).toBe("completed");
 		expect(second.affected).toBe(2);
 		expect(second.details).toMatchObject({ status: "running", remaining: 1, batches: 2 });
 
@@ -2204,7 +2228,7 @@ describe("reembedMissingMemories", () => {
 			operationId as string,
 		);
 
-		expect(third.success).toBe(true);
+		expect(third.outcome.status).toBe("completed");
 		expect(third.affected).toBe(1);
 		expect(third.details).toMatchObject({ status: "complete", remaining: 0, batches: 3 });
 
@@ -2244,7 +2268,7 @@ describe("reembedMissingMemories", () => {
 			"default",
 			1,
 		);
-		expect(first.success).toBe(false);
+		expect(first.outcome.status).not.toBe("completed");
 		expect(providerCalls).toBe(1);
 
 		const secondInputs: string[] = [];
@@ -2262,7 +2286,7 @@ describe("reembedMissingMemories", () => {
 			1,
 		);
 
-		expect(second.success).toBe(true);
+		expect(second.outcome.status).toBe("completed");
 		expect(secondInputs).toEqual(["next content"]);
 		expect(providerCalls).toBe(1);
 	});
@@ -2287,7 +2311,7 @@ describe("reembedMissingMemories", () => {
 			true,
 		);
 		const operationId = first.details?.operationId;
-		expect(first.success).toBe(false);
+		expect(first.outcome.status).not.toBe("completed");
 		expect(typeof operationId).toBe("string");
 		expect(first.details).toMatchObject({ status: "running" });
 
@@ -2310,7 +2334,7 @@ describe("reembedMissingMemories", () => {
 			operationId as string,
 		);
 
-		expect(second.success).toBe(true);
+		expect(second.outcome.status).toBe("completed");
 		expect(second.affected).toBe(1);
 		expect(db.prepare("SELECT source_id FROM embeddings WHERE source_id = 'mem-provider-retry'").get()).toBeTruthy();
 	});
@@ -2333,7 +2357,7 @@ describe("reembedMissingMemories", () => {
 			"default",
 			1,
 		);
-		expect(first.success).toBe(false);
+		expect(first.outcome.status).not.toBe("completed");
 		expect(providerCalls).toBe(1);
 
 		const secondInputs: string[] = [];
@@ -2351,7 +2375,7 @@ describe("reembedMissingMemories", () => {
 			"default",
 			1,
 		);
-		expect(second.success).toBe(true);
+		expect(second.outcome.status).toBe("completed");
 		expect(secondInputs).toEqual(["content for mem-null-next"]);
 		expect(providerCalls).toBe(2);
 		expect(db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE source_id = 'mem-null-backoff'").get()).toEqual({
@@ -2404,7 +2428,7 @@ describe("reembedMissingMemories", () => {
 			operationId,
 		);
 
-		expect(resumed.success).toBe(false);
+		expect(resumed.outcome.status).not.toBe("completed");
 		expect(resumed.message).toMatch(/does not match|profile changed/i);
 		expect(
 			db
@@ -2444,7 +2468,7 @@ describe("reembedMissingMemories", () => {
 			operationId,
 		);
 
-		expect(second.success).toBe(false);
+		expect(second.outcome.status).not.toBe("completed");
 		expect(second.message).toMatch(/cooldown active/);
 	});
 
@@ -2461,7 +2485,7 @@ describe("reembedMissingMemories", () => {
 			"default",
 			1,
 		);
-		expect(first.success).toBe(false);
+		expect(first.outcome.status).not.toBe("completed");
 
 		const second = await reembedMissingMemories(
 			accessor,
@@ -2473,7 +2497,7 @@ describe("reembedMissingMemories", () => {
 			"default",
 			1,
 		);
-		expect(second.success).toBe(false);
+		expect(second.outcome.status).not.toBe("completed");
 		expect(second.message).toContain("retry backoff");
 		expect(db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE source_id = 'mem-only-backoff'").get()).toEqual({
 			n: 0,
@@ -2497,8 +2521,8 @@ describe("reembedMissingMemories", () => {
 			0,
 		);
 
-		expect(result.success).toBe(false);
-		expect(result.details).toMatchObject({ invalidInput: true });
+		expect(result.outcome.status).not.toBe("completed");
+		expect(result.outcome).toMatchObject({ status: "invalid", field: "batchSize" });
 		expect(providerCalls).toBe(0);
 	});
 
@@ -2524,7 +2548,7 @@ describe("reembedMissingMemories", () => {
 			{ maxVectorBytes: 30 },
 		);
 
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.details).toMatchObject({ byteLimitReached: true });
 		expect(providerCalls).toBe(1);
 		expect(db.prepare("SELECT source_id FROM embeddings WHERE source_id = 'mem-byte-budget'").get()).toBeNull();
@@ -2554,7 +2578,7 @@ describe("reembedMissingMemories", () => {
 			{ signal: controller.signal },
 		);
 
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.details).toMatchObject({ cancelled: true });
 		expect(providerCalls).toBe(1);
 		expect(db.prepare("SELECT source_id FROM embeddings WHERE source_id = 'mem-cancelled'").get()).toBeNull();
@@ -2583,7 +2607,7 @@ describe("reembedMissingMemories", () => {
 			{ runBudgetMs: 1 },
 		);
 
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.details).toMatchObject({ timedOut: true });
 		expect(providerCalls).toBe(1);
 		expect(db.prepare("SELECT source_id FROM embeddings WHERE source_id = 'mem-time-budget'").get()).toBeNull();
@@ -2610,7 +2634,7 @@ describe("reembedMissingMemories", () => {
 			"default",
 			999,
 		);
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(20);
 		expect(providerCalls).toBe(20);
 		const remaining = db
@@ -2644,9 +2668,9 @@ describe("reembedModelMigration", () => {
 			"default",
 			10,
 			false,
-			false,
+			{},
 		);
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(result.totalMatching).toBe(1);
 		expect(result.details).toMatchObject({
@@ -2685,11 +2709,11 @@ describe("reembedModelMigration", () => {
 			"default",
 			10,
 			false,
-			false,
+			{},
 			() => 768,
 		);
 
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.affected).toBe(0);
 		expect(result.totalMatching).toBe(1);
 		expect(result.message).toContain("restart the daemon");
@@ -2760,7 +2784,7 @@ describe("reembedModelMigration", () => {
 		releaseProvider();
 
 		const result = await repair;
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.message).toMatch(/skipped stale migration vectors/);
 		expect(db.prepare("SELECT embedding_model FROM memories WHERE id = 'migration-race'").get()).toEqual({
 			embedding_model: "model-a",
@@ -2823,7 +2847,7 @@ describe("reembedModelMigration", () => {
 		releaseProvider();
 
 		const result = await repair;
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.affected).toBe(0);
 		expect(result.message).toContain("changed during provider work");
 		expect(result.details).toMatchObject({ contentChanged: 1 });
@@ -2887,10 +2911,10 @@ describe("reembedModelMigration", () => {
 			"default",
 			10,
 			false,
-			false,
+			{},
 		);
 
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.affected).toBe(1);
 		expect((result.details as { failed: number }).failed).toBe(1);
 		expect(result.message).toContain("1 failed");
@@ -2946,7 +2970,7 @@ describe("cleanOrphanedEmbeddings", () => {
 		const limiter = createRateLimiter();
 		const result = await cleanOrphanedEmbeddings(accessor, TEST_CFG, CTX_OPERATOR, limiter);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect((await getEmbeddingGapStats(accessor, "default")).unembedded).toBe(1);
 
@@ -2972,7 +2996,7 @@ describe("cleanOrphanedEmbeddings", () => {
 		const limiter = createRateLimiter();
 		const result = await cleanOrphanedEmbeddings(accessor, TEST_CFG, CTX_OPERATOR, limiter);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 
 		const rows = db.prepare("SELECT id FROM embeddings WHERE id = ?").all("emb-orphan") as Array<{ id: string }>;
@@ -3077,7 +3101,7 @@ describe("getDedupStats", () => {
 	});
 
 	it("returns zero stats on empty database", async () => {
-		const stats = await getDedupStats(accessor);
+		const stats = await getDedupStats(accessor, "default");
 		expect(stats.exactClusters).toBe(0);
 		expect(stats.exactExcess).toBe(0);
 		expect(stats.totalActive).toBe(0);
@@ -3102,7 +3126,7 @@ describe("getDedupStats", () => {
 			 VALUES (?, ?, 'hash-C', 'fact', ?, ?, 'test', 0.5)`,
 		).run("unique-c", "unique content", now, now);
 
-		const stats = await getDedupStats(accessor);
+		const stats = await getDedupStats(accessor, "default");
 		expect(stats.exactClusters).toBe(2);
 		expect(stats.exactExcess).toBe(3);
 		expect(stats.totalActive).toBe(6);
@@ -3119,7 +3143,7 @@ describe("getDedupStats", () => {
 			 VALUES (?, ?, 'hash-pin', 'fact', ?, ?, 'test', 0.5)`,
 		).run("unpinned-1", "content", now, now);
 
-		const stats = await getDedupStats(accessor);
+		const stats = await getDedupStats(accessor, "default");
 		expect(stats.exactClusters).toBe(0);
 	});
 
@@ -3132,7 +3156,7 @@ describe("getDedupStats", () => {
 			).run(`null-hash-${i}`, `content ${i}`, now, now);
 		}
 
-		const stats = await getDedupStats(accessor);
+		const stats = await getDedupStats(accessor, "default");
 		expect(stats.exactClusters).toBe(0);
 		expect(stats.exactExcess).toBe(0);
 	});
@@ -3167,7 +3191,9 @@ describe("deduplicateMemories", () => {
 				"INSERT INTO memories(id,content,content_hash,agent_id,project,visibility,compartment_id,tags,created_at,updated_at) VALUES(?,'equal','review-hash',?,?,?,?,?,'now','now')",
 			).run(id, agent, project, visibility, label, id);
 		}
-		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, createRateLimiter());
+		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, createRateLimiter(), {
+			agentId: "default",
+		});
 		expect(result.affected).toBe(0);
 		expect(
 			db.prepare("SELECT id,tags FROM memories WHERE content_hash='review-hash' AND is_deleted=0 ORDER BY id").all(),
@@ -3192,9 +3218,9 @@ describe("deduplicateMemories", () => {
 		).run("mid-importance", "duplicate content", now, now);
 
 		const limiter = createRateLimiter();
-		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter);
+		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter, { agentId: "default" });
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(2);
 		expect(result.clusters).toBe(1);
 		const kept = db
@@ -3227,7 +3253,7 @@ describe("deduplicateMemories", () => {
 		).run("loser-tags", "content", now, now);
 
 		const limiter = createRateLimiter();
-		await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter);
+		await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter, { agentId: "default" });
 
 		const row = db.prepare("SELECT tags FROM memories WHERE id = 'keeper-tags'").get() as { tags: string };
 		const tags = row.tags.split(",");
@@ -3249,7 +3275,7 @@ describe("deduplicateMemories", () => {
 		).run("unpinned-mem", "content", now, now);
 
 		const limiter = createRateLimiter();
-		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter);
+		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter, { agentId: "default" });
 		expect(result.affected).toBe(0);
 	});
 
@@ -3265,7 +3291,7 @@ describe("deduplicateMemories", () => {
 		).run("audit-loser", "content", now, now);
 
 		const limiter = createRateLimiter();
-		await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter);
+		await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter, { agentId: "default" });
 		const keeperHistory = db
 			.prepare("SELECT event FROM memory_history WHERE memory_id = 'audit-keeper'")
 			.all() as Array<{ event: string }>;
@@ -3293,9 +3319,12 @@ describe("deduplicateMemories", () => {
 		).run("dry-2", "content", now, now);
 
 		const limiter = createRateLimiter();
-		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter, { dryRun: true });
+		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter, {
+			agentId: "default",
+			dryRun: true,
+		});
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(0);
 		expect(result.clusters).toBe(1);
 		expect(result.message).toMatch(/dry run/);
@@ -3320,10 +3349,10 @@ describe("deduplicateMemories", () => {
 			repair: { ...TEST_CFG.repair, dedupCooldownMs: 0 },
 		};
 
-		const first = await deduplicateMemories(accessor, cfg, CTX_OPERATOR, limiter);
+		const first = await deduplicateMemories(accessor, cfg, CTX_OPERATOR, limiter, { agentId: "default" });
 		expect(first.affected).toBe(1);
 
-		const second = await deduplicateMemories(accessor, cfg, CTX_OPERATOR, limiter);
+		const second = await deduplicateMemories(accessor, cfg, CTX_OPERATOR, limiter, { agentId: "default" });
 		expect(second.affected).toBe(0);
 		expect(second.clusters).toBe(0);
 	});
@@ -3334,8 +3363,8 @@ describe("deduplicateMemories", () => {
 			autonomous: { ...TEST_CFG.autonomous, frozen: true },
 		};
 		const limiter = createRateLimiter();
-		const result = await deduplicateMemories(accessor, frozenCfg, CTX_OPERATOR, limiter);
-		expect(result.success).toBe(false);
+		const result = await deduplicateMemories(accessor, frozenCfg, CTX_OPERATOR, limiter, { agentId: "default" });
+		expect(result.outcome.status).not.toBe("completed");
 	});
 
 	it("handles multiple clusters in one batch", async () => {
@@ -3354,9 +3383,9 @@ describe("deduplicateMemories", () => {
 		}
 
 		const limiter = createRateLimiter();
-		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter);
+		const result = await deduplicateMemories(accessor, TEST_CFG, CTX_OPERATOR, limiter, { agentId: "default" });
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.clusters).toBe(2);
 		expect(result.affected).toBe(3);
 
@@ -3377,7 +3406,7 @@ describe("triggerRetentionSweep", () => {
 		const limiter = createRateLimiter();
 		const result = await triggerRetentionSweep(TEST_CFG, CTX_OPERATOR, limiter, handle);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(swept).toBe(true);
 	});
 });
@@ -3426,7 +3455,7 @@ describe("resyncVectorIndex", () => {
 		const limiter = createRateLimiter();
 		const result = await resyncVectorIndex(accessor, TEST_CFG, CTX_OPERATOR, limiter);
 
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 
 		const ids = db.prepare("SELECT id FROM vec_embeddings ORDER BY id").all() as Array<{ id: string }>;
@@ -3438,7 +3467,7 @@ describe("resyncVectorIndex", () => {
 		const limiter = createRateLimiter();
 		const result = await resyncVectorIndex(accessor, TEST_CFG, CTX_OPERATOR, limiter);
 
-		expect(result.success).toBe(false);
+		expect(result.outcome.status).not.toBe("completed");
 		expect(result.message).toMatch(/vec_embeddings table not found/);
 	});
 });

@@ -32,13 +32,7 @@ const attributes = await client.getAspectAttributes("entity-id", "aspect-id", {
 | `getTraversalStatus()` | `GET /api/knowledge/traversal/status` | none |
 | `getConstellation()` | `GET /api/knowledge/constellation` | none |
 
-`listKnowledgeEntities` returns `{ items, limit, offset }`. `getPinnedEntities` is typed with the same shape, but the daemon returns an array of `{ id, name, pinnedAt }` ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
-
-Some options are sent under names the daemon does not read, so they have no effect ([#2458](https://github.com/Signet-AI/signetai/issues/2458)):
-
-- `listKnowledgeEntities` sends `query`; the daemon reads the search text only from `q`.
-- `pinEntity` sends `agentId`; the pin route reads only `agent_id`, so the daemon resolves the agent as if none was requested. `unpinEntity` sends `agent_id` and is not affected.
-- `getEntityHealth` sends `minComparisons`; the daemon reads `min_comparisons` (default 3).
+`listKnowledgeEntities` returns `{ items, limit, offset }`; its `query` option is sent as `q`. `getPinnedEntities` returns an array of `{ id, name, pinnedAt }`. `pinEntity`, `unpinEntity`, and `getEntityHealth` send `agent_id` and `min_comparisons` (default 3).
 
 ## Cross-agent coordination
 

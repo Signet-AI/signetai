@@ -66,12 +66,8 @@ The `/api/analytics/*` routes require the `analytics` permission. Error `stage` 
 | `exportTelemetry(opts?)` | `GET /api/telemetry/export` | `since`, `limit` |
 | `getMemorySearchTelemetry(opts?)` | `GET /api/telemetry/memory-search` | `agentId`, `sessionKey`, `route`, `since`, `until`, `noHits`, `limit`, `offset` |
 | `exportMemorySearchTelemetry(opts?)` | `GET /api/telemetry/memory-search/export` | Same as above, without `offset` |
-| `getTimeline(entityId)` | `GET /api/timeline/:id` | none |
-| `exportTimeline(entityId)` | `GET /api/timeline/:id/export` | none |
 
-The telemetry routes require the `analytics` permission. On an organization daemon, the analytics, telemetry, and timeline routes return HTTP 403 with reason `org_policy`, except the continuity and memory-search routes. The two export methods resolve to NDJSON text, not to parsed objects. The memory-search methods send their options as snake_case query parameters (`agent_id`, `session_key`, `no_hits`).
-
-`getTimeline` and `exportTimeline` call routes that the daemon no longer serves, so they reject with `SignetApiError` (HTTP 404 once the permission check passes) ([#2457](https://github.com/Signet-AI/signetai/issues/2457)).
+The telemetry routes require the `analytics` permission. On an organization daemon, the analytics and telemetry routes return HTTP 403 with reason `org_policy`, except the continuity and memory-search routes. The two export methods resolve to NDJSON text, not to parsed objects. The memory-search methods send their options as snake_case query parameters (`agent_id`, `session_key`, `no_hits`).
 
 ## Repair and embeddings
 
@@ -101,7 +97,7 @@ const preview = await client.deduplicateMemories({ dryRun: true });
 
 The `/api/repair/*` routes require the `admin` permission. On an organization daemon they return HTTP 409 with reason `tracked_job_required`. Most repair methods resolve to `{ action, success, affected, message? }`. `requeueDeadJobs`, `releaseStaleLeases`, and `checkFts` are rate limited; when the limit is hit, the daemon answers HTTP 429 and the call rejects with `SignetApiError`. `triggerRetentionSweep` returns HTTP 503 when the retention worker is not running.
 
-The daemon ignores `reembedMissing`'s `limit` (it reads `batchSize`, default 20) and `pruneSingletonEntities`'s `minMentions` (it reads `maxMentions`) ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
+`reembedMissing` takes `agentId`, `batchSize` (default 20), `dryRun`, `fullSweep`, and `operationId`. `pruneSingletonEntities` takes `agentId`, `scope: "all"`, `batchSize`, `dryRun`, and `maxMentions`.
 
 Repair calls change daemon state. Run them deliberately and check the result.
 

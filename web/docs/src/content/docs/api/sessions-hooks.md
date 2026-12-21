@@ -105,8 +105,8 @@ Continuity memories, and context for the harness system prompt.
 a daemon restart. It requires a runtime path (`400` otherwise) and a
 `sessionKey`, renews the claim, and returns only `{ "sessionKnown": true }`
 (a bypassed session gets the `bypassed` response instead).
-Without `sessionKey` it returns the same body but claims nothing
-([#2453](https://github.com/Signet-AI/signetai/issues/2453)). Do not inject startup
+Without `sessionKey` it returns `400` with
+`outcome: { "status": "invalid", "field": "sessionKey" }`. Do not inject startup
 memory into an existing conversation: its original context is already in the
 system prompt, and changing it mid-conversation invalidates prompt caching.
 
@@ -835,8 +835,7 @@ when compaction can precede transcript capture.
 After a session key's transcript was deleted and the key reused, summaries
 must be dated after the deletion and at or after the new generation opened;
 old or undated summaries for such a key are not saved and the response is
-`{ "success": true, "bypassed": true }`, even when the session is not
-bypassed ([#2436](https://github.com/Signet-AI/signetai/issues/2436)).
+`200 { "success": false, "saved": false, "outcome": { "status": "skipped", "reason": "..." } }`.
 
 A successful call also clears the session-start dedupe entry for the project
 it resolves to.
@@ -931,23 +930,17 @@ Retired. Returns `410` and writes nothing:
   "code": "SYNTHESIS_COMPLETION_RETIRED",
   "version": 1,
   "deprecatedRoute": "/api/hooks/synthesis/complete",
-  "replacement": { "method": "POST", "path": "/api/synthesis/trigger" },
+  "replacement": { "method": "POST", "path": "/api/dream/trigger" },
   "migration": "Dreaming owns manifest-gated MEMORY.md head publication; do not submit content directly."
 }
 ```
 
 ### POST /api/synthesis/trigger
 
-Runs the legacy synthesis worker once for the default agent. The payload above
-names this route as the replacement, but the worker renders the projection,
-skips publication, and reports success without requesting Dreaming
-([#2349](https://github.com/Signet-AI/signetai/issues/2349)).
-
-**Response:** `{ "success": true, "skipped": false }`, or `success: false`
-with `skipped: true` and a `reason` such as `Synthesis already in progress`,
-`No session summaries to synthesize`, or a `Too recent` message when the last
-run was less than an hour ago. **Errors:** `503` when the worker is not
-running; `500` on failure.
+Retired. Returns `410` with `code: "SYNTHESIS_TRIGGER_RETIRED"`,
+`replacement: { "method": "POST", "path": "/api/dream/trigger" }`, and
+`outcome: { "status": "refused", "kind": "retired" }`. Dreaming publishes
+`MEMORY.md`.
 
 ### GET /api/synthesis/status
 

@@ -10,6 +10,7 @@
 	"platform/daemon/src/dreaming/evidence/episodic-sources.ts",
 	"platform/daemon/src/recall/search/memory-search.ts",
 	"platform/daemon/src/db/maintenance/query-planner-statistics.ts",
+	"platform/daemon/src/db/maintenance/repair-selection.ts",
 	"platform/daemon/src/transcripts/store/session-transcripts.ts",
 	"platform/daemon/src/db/owner/helpers.ts",
 	"platform/daemon/src/db/maintenance/vacuum.ts",

@@ -76,7 +76,7 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 | `--file <path>` | Apply a setup plan from a JSON file. |
 | `--json <plan>` | Apply an inline JSON setup plan. |
 | `--schema` | Print the JSON Schema for setup plans and exit. |
-| `--dry-run` | Print the resolved plan without applying it. |
+| `--dry-run` | Print the resolved plan as JSON on stdout without applying it or writing anything. |
 
 A plan is for a fresh setup. It does not carry credentials for an interactive provider sign-in. Reconfigure an existing workspace in the dashboard or with `--non-interactive`. The retired `extractionConnect` plan field is rejected.
 
@@ -102,7 +102,7 @@ Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, 
 
 | Option | Meaning |
 |---|---|
-| `--embedding-provider <provider>` | `native`, `ollama`, `openai`, or `none`. |
+| `--embedding-provider <provider>` | `native`, `llama-cpp`, `ollama`, `openai`, or `none`. |
 | `--embedding-model <model>` | Embedding model. |
 | `--extraction-provider <provider>` | `acpx`, `claude-code`, `codex`, `llama-cpp`, `ollama`, `opencode`, `openrouter`, `openai-compatible`, or `none`. |
 | `--extraction-model <model>` | Extraction model. |

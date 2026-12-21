@@ -10,7 +10,7 @@ import {
 import chalk from "chalk";
 import type { Command } from "commander";
 import type { DaemonFetchResult } from "../lib/daemon.js";
-import { reportAuthError } from "./auth.js";
+import { reportCommandError } from "./auth.js";
 import { apiError, SignetError } from "../../../../libs/sdk/src/errors.js";
 import { nativeSessionEndEvent } from "../lib/hook-lifecycle.js";
 
@@ -414,7 +414,7 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			const options = action.optsWithGlobals();
 			const harness = typeof options.harness === "string" ? options.harness : "cli";
 			const fetch = await deps.createHookFetch(harness).catch((error: unknown): never => {
-				reportAuthError(error, options.json === true);
+				reportCommandError(error, options.json === true);
 				return process.exit(process.exitCode ?? 1);
 			});
 			deps = {
@@ -433,7 +433,7 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 						const error = result.status
 							? apiError(result.status, body)
 							: new SignetError(result.error ?? "Hook delivery failed", reason);
-						reportAuthError(error, options.json === true);
+						reportCommandError(error, options.json === true);
 						process.exit(process.exitCode ?? 1);
 					}
 					return result;
@@ -807,21 +807,22 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 		.option("--agent-id <id>", "Agent ID")
 		.action(async (options) => {
 			const input = shouldReadCompactionInput(process.stdin.isTTY, options) ? await readJson() : null;
-			const data = await fetchHookData<{ success?: boolean; memoryId?: number; error?: string }>(
-				deps,
-				"compaction-complete",
-				"/api/hooks/compaction-complete",
-				{
-					method: "POST",
-					body: JSON.stringify(
-						buildCompactionCompleteBody(input, options.harness, options.summary, {
-							agentId: options.agentId,
-							project: options.project,
-							sessionKey: options.sessionKey,
-						}),
-					),
-				},
-			);
+			const data = await fetchHookData<{
+				success?: boolean;
+				saved?: boolean;
+				memoryId?: number;
+				error?: string;
+				outcome?: { status?: string; reason?: string };
+			}>(deps, "compaction-complete", "/api/hooks/compaction-complete", {
+				method: "POST",
+				body: JSON.stringify(
+					buildCompactionCompleteBody(input, options.harness, options.summary, {
+						agentId: options.agentId,
+						project: options.project,
+						sessionKey: options.sessionKey,
+					}),
+				),
+			});
 			if (!data) return;
 			if (data?.error) {
 				console.error(chalk.red(`Error: ${data.error}`));
@@ -830,6 +831,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			if (data?.success) {
 				console.log(chalk.green("✓ Summary saved"));
 				if (typeof data.memoryId === "number") console.log(chalk.dim(`  Memory ID: ${data.memoryId}`));
+			} else if (data?.saved === false) {
+				console.log(chalk.dim(`Summary not saved: ${data.outcome?.reason ?? "skipped"}`));
 			}
 		});
 

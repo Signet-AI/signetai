@@ -6,7 +6,7 @@ import { Command } from "commander";
 import type { DaemonStreamResult } from "../lib/daemon.js";
 import type { NodeTransport } from "../../../../libs/sdk/src/node.js";
 import { cliTransport } from "../lib/organization-target.js";
-import { authTransport, reportAuthError, type AuthCommandDeps } from "./auth.js";
+import { authTransport, reportCommandError, type AuthCommandDeps } from "./auth.js";
 
 interface Options {
 	url?: string;
@@ -143,7 +143,7 @@ export function registerOrganizationCommands(program: Command, deps: Organizatio
 				}
 				if (result !== undefined) print(JSON.stringify(result, null, opts.json ? undefined : 2));
 			} catch (error) {
-				reportAuthError(error, opts.json);
+				reportCommandError(error, opts.json);
 			}
 		};
 	const org = program.command("org").description("Organization administration");

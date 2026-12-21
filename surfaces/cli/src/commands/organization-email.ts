@@ -4,7 +4,7 @@ import { SignetError } from "../../../../libs/sdk/src/index.js";
 import type { NodeTransport } from "../../../../libs/sdk/src/node.js";
 import { cliTransport } from "../lib/organization-target.js";
 import { readSecretFromStdin } from "../lib/stdin-secret.js";
-import { authTransport, reportAuthError, type AuthCommandDeps } from "./auth.js";
+import { authTransport, reportCommandError, type AuthCommandDeps } from "./auth.js";
 
 interface EmailOptions {
 	readonly url?: string;
@@ -160,7 +160,7 @@ export function registerOrganizationEmail(program: Command, deps: EmailCommandDe
 				const result = await work(transport, opts);
 				print(JSON.stringify(result, null, opts.json ? undefined : 2));
 			} catch (error) {
-				reportAuthError(error, opts.json);
+				reportCommandError(error, opts.json);
 			}
 		};
 	const email = org.command("email").description("Send invitations and password reset links by email");

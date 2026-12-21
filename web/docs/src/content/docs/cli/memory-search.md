@@ -3,7 +3,7 @@ title: "Memory and search commands"
 description: "Save, recall, search, and list memories, search transcripts, and speed up recall from the Signet CLI."
 ---
 
-These commands need the daemon, except `signet accelerate` (see below). When the daemon is down they print "Daemon is not running" and most of them exit `0` ([#2372](https://github.com/Signet-AI/signetai/issues/2372)). Against a signed-in organization, they act on the organization's memory.
+These commands need the daemon, except `signet accelerate` (see below). When the daemon is down they print "Daemon is not running" and exit `5`. Against a signed-in organization, they act on the organization's memory.
 
 ## `signet remember`
 

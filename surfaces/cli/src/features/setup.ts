@@ -428,6 +428,17 @@ async function applySetupOptions(options: SetupWizardOptions, deps: SetupDeps): 
 		await runFreshSetup(plan, context, deps);
 		return;
 	}
+	if (!options.dryRun) return applyFlagSetup(options, deps);
+	const log = console.log;
+	console.log = console.error;
+	try {
+		await applyFlagSetup(options, deps);
+	} finally {
+		console.log = log;
+	}
+}
+
+async function applyFlagSetup(options: SetupWizardOptions, deps: SetupDeps): Promise<void> {
 	if (!options.nonInteractive && !process.stdin.isTTY) {
 		failSetupValidation(
 			"signet setup is interactive and requires a TTY.",
@@ -546,6 +557,13 @@ async function applySetupOptions(options: SetupWizardOptions, deps: SetupDeps): 
 	if (unknownHarnessValues.length > 0) {
 		failNonInteractiveSetup(
 			`Unknown --harness value(s): ${unknownHarnessValues.join(", ")}. Valid choices: ${SETUP_HARNESS_CHOICES.join(", ")}.`,
+		);
+	}
+
+	if (options.dryRun && hasExistingAgentState(existing)) {
+		failSetupValidation(
+			`An existing Signet installation was found at ${basePath}.`,
+			"--dry-run previews a fresh setup only; nothing was changed.",
 		);
 	}
 
@@ -786,6 +804,12 @@ async function applySetupOptions(options: SetupWizardOptions, deps: SetupDeps): 
 			);
 			console.log(chalk.dim("  Run 'signet doctor' after fixing Ollama, or rerun 'signet setup'."));
 		}
+	} else if (embeddingProvider === "llama-cpp") {
+		embeddingModel =
+			deps.normalizeStringValue(options.embeddingModel) ||
+			deps.normalizeStringValue(existingEmbedding.model) ||
+			"nomic-embed-text-v1.5";
+		embeddingDimensions = getEmbeddingDimensions(embeddingModel);
 	} else if (embeddingProvider === "openai") {
 		const configuredModel =
 			deps.normalizeChoice(options.embeddingModel, ["text-embedding-3-small", "text-embedding-3-large"]) ||
@@ -880,6 +904,8 @@ async function applySetupOptions(options: SetupWizardOptions, deps: SetupDeps): 
 		if (deps.isGitRepo(basePath)) {
 			gitEnabled = true;
 			console.log(chalk.dim("  Git repo detected. Will create backup commit before changes."));
+		} else if (options.dryRun) {
+			gitEnabled = !shouldSkipGit;
 		} else if (!shouldSkipGit) {
 			const initGit = true;
 
@@ -967,7 +993,7 @@ async function applySetupOptions(options: SetupWizardOptions, deps: SetupDeps): 
 	}
 
 	if (options.dryRun) {
-		console.log(JSON.stringify(plan, null, 2));
+		process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
 		return;
 	}
 

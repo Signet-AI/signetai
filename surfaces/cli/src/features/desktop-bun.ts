@@ -1,3 +1,6 @@
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { attempt } from "@signet/core/attempt";
 import { spawnSyncHidden } from "@signet/core";
 
 export const DESKTOP_MINIMUM_BUN_VERSION = "1.4.2";
@@ -13,6 +16,22 @@ export function desktopBunVersionSupported(version: string): boolean {
 	return true;
 }
 
+function resolveBunOnPath(env: NodeJS.ProcessEnv): string | null {
+	const names = process.platform === "win32" ? ["bun.exe", "bun.cmd", "bun"] : ["bun"];
+	for (const directory of (env.PATH ?? env.Path ?? "").split(delimiter)) {
+		if (directory.length === 0) continue;
+		for (const name of names) {
+			const candidate = join(directory, name);
+			const executable = attempt(() => {
+				accessSync(candidate, constants.X_OK);
+				return statSync(candidate).isFile();
+			});
+			if (executable) return candidate;
+		}
+	}
+	return null;
+}
+
 export function readDesktopBunVersion(env: NodeJS.ProcessEnv = process.env): string {
 	const result = spawnSyncHidden("bun", ["--version"], {
 		env,
@@ -21,7 +40,13 @@ export function readDesktopBunVersion(env: NodeJS.ProcessEnv = process.env): str
 		maxBuffer: 4096,
 	});
 	if (result.error || result.status !== 0) {
-		throw new Error(`Could not check Bun. Install Bun ${DESKTOP_MINIMUM_BUN_VERSION} or newer, then retry.`);
+		const resolved = resolveBunOnPath(env) ?? "no bun executable found on PATH";
+		const cause = result.error
+			? result.error.message
+			: `exited with status ${result.status}${result.signal ? ` (${result.signal})` : ""}: ${String(result.stderr ?? "").trim() || "no output"}`;
+		throw new Error(
+			`Could not check Bun (${resolved} --version failed: ${cause}). Install Bun ${DESKTOP_MINIMUM_BUN_VERSION} or newer, then retry.`,
+		);
 	}
 	return result.stdout.trim();
 }

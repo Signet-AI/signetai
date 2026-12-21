@@ -29,7 +29,7 @@ See [Workers and maintenance](/pipeline/workers-maintenance/) for startup and re
 
 Dreaming owns the `MEMORY.md` head. A content pass reads the current head and stages a replacement of at most 1000 tokens. The daemon commits it in the same transaction that finalizes the pass, then writes the file as a credential-redacted projection of that head. The daemon does not overwrite a `MEMORY.md` that it did not generate.
 
-`POST /api/synthesis/trigger` runs the retained synthesis worker, which renders a projection and skips `MEMORY.md` publication. It does not request a Dreaming pass ([#2349](https://github.com/Signet-AI/signetai/issues/2349)).
+`POST /api/synthesis/trigger` is retired and returns `410` naming `POST /api/dream/trigger`.
 
 ## Runtime and concurrency
 

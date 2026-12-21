@@ -1,4 +1,9 @@
 import { chooseSetupEntry } from "../features/setup-entry.js";
+import {
+	EMBEDDING_PROVIDER_CHOICES,
+	EXTRACTION_PROVIDER_CHOICES,
+	SETUP_HARNESS_CHOICES,
+} from "../features/setup-shared.js";
 import chalk from "chalk";
 import type { Command } from "commander";
 import { withJson, withPath } from "./shared.js";
@@ -108,18 +113,18 @@ export function registerAppCommands(program: Command, deps: AppDeps): void {
 		.option("--network-mode <mode>", "Daemon network mode in non-interactive mode (localhost, tailscale)")
 		.option(
 			"--harness <harness>",
-			"Harness to configure (repeatable or comma-separated: claude-code, codex, opencode, openclaw, oh-my-pi, pi, hermes-agent, gemini, muse-code)",
+			`Harness to configure (repeatable or comma-separated: ${SETUP_HARNESS_CHOICES.join(", ")})`,
 			deps.collectListOption,
 			[],
 		)
 		.option(
 			"--embedding-provider <provider>",
-			"Embedding provider in non-interactive mode (native, ollama, openai, none)",
+			`Embedding provider in non-interactive mode (${EMBEDDING_PROVIDER_CHOICES.join(", ")})`,
 		)
 		.option("--embedding-model <model>", "Embedding model in non-interactive mode")
 		.option(
 			"--extraction-provider <provider>",
-			"Extraction provider in non-interactive mode (claude-code, codex, llama-cpp, ollama, opencode, openrouter, openai-compatible, none)",
+			`Extraction provider in non-interactive mode (${EXTRACTION_PROVIDER_CHOICES.join(", ")})`,
 		)
 		.option("--extraction-model <model>", "Extraction model in non-interactive mode")
 		.option("--extraction-endpoint <url>", "OpenAI-compatible extraction endpoint in non-interactive mode")

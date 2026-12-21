@@ -51,10 +51,10 @@ test("source imports preserve staged bytes and replay offsets across daemon rest
 		assert.equal(replay.status, 200);
 		assert.equal(record(await replay.json()).offset, first.length);
 		const invalid = await append(first.length, last, digest(Buffer.from("incorrect")));
-		assert.equal(invalid.status, 413, "A failed chunk checksum must not advance the durable offset");
-		await invalid.arrayBuffer();
+		assert.equal(invalid.status, 400, "A failed chunk checksum is invalid input");
+		assert.equal(record(record(await invalid.json()).outcome).field, "checksum");
 		const complete = await append(first.length, last);
-		assert.equal(complete.status, 200);
+		assert.equal(complete.status, 200, "A failed chunk checksum must not advance the durable offset");
 		assert.equal(record(await complete.json()).offset, bytes.length);
 		success(await request(daemon.origin, `${path}/finalize`, user.session, "POST", {}), "POST import finalize");
 		const evidence = await fetch(

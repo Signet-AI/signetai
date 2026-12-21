@@ -3,7 +3,7 @@ title: "Runtime operations"
 description: "Check status, run doctor, open the dashboard, manage the daemon, route inference, repair the queue, update, and bypass hooks."
 ---
 
-These commands inspect and control a running Signet. Commands that need the daemon print "Daemon is not running" when it is down. Many of them still exit `0` ([#2372](https://github.com/Signet-AI/signetai/issues/2372)); see [Exit codes and automation](/cli/environment/).
+These commands inspect and control a running Signet. Commands that need the daemon print "Daemon is not running" and exit `5` when it is down; see [Exit codes and automation](/cli/environment/).
 
 Against a signed-in organization, `doctor`, `logs`, `restart`, `pause`, `resume`, and `repair queue` act on the organization instead. Organization commands are in [Organization commands](/cli/organization/).
 
@@ -192,7 +192,7 @@ Inspects and controls inference routing. `signet inference` is an alias. Every s
 
 Pins are stored under `inference.agents.<agent>.pinnedTargets` in the workspace `agent.yaml`.
 
-`route doctor` exits `1` when a target is broken, but with `--json` it exits `0` ([#2384](https://github.com/Signet-AI/signetai/issues/2384)). It exits `1` when it cannot reach the daemon.
+`route doctor` exits `1` when a target is broken, with or without `--json`. It exits `1` when it cannot reach the daemon.
 
 ```bash
 signet route explain "fix this bun test" --agent rose --task-class hard_coding
@@ -216,7 +216,7 @@ Repairs the memory job queue. Every subcommand only previews until you pass `--a
 | `--tables <list>` | all | `memory` for `requeue`; `memory,summary` otherwise | `memory`, or `capture` (`requeue` only) for quarantined captures. `summary` is retired ([#901](https://github.com/Signet-AI/signetai/issues/901)). |
 | `--older-than <duration>` | all | none for `requeue`, `30d` for `cancel`, `90d` for `prune` | Age, such as `7d`, `12h`, `30m`, or `60000ms`. |
 | `--error-pattern <pattern>` | `requeue`, `cancel` | | Match the error text. |
-| `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune` | Most rows to change. |
+| `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune`; `20` against an organization | Most rows to change. Maximum 1000 locally, 100 against an organization. |
 | `--wait` | all | off | Organization targets: wait for the job. |
 | `--json` | all | off | Organization targets: print the job as JSON. |
 

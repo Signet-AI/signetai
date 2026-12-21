@@ -37,15 +37,16 @@ export function listEmbeddingMigrationRows(
 	all: boolean,
 	limit: number,
 	agentId: string,
+	after = "",
 ): ReadonlyArray<MigrationEmbeddingRow> {
 	return db
 		.prepare(
 			`SELECT m.id, m.content, m.content_hash AS contentHash, m.agent_id AS agentId, m.embedding_model AS currentModel,
 				(SELECT e.dimensions FROM embeddings e WHERE e.source_type = 'memory' AND e.source_id = m.id LIMIT 1) AS currentDimensions
-			 FROM memories m WHERE ${migrationWhere}
-			 ORDER BY m.updated_at ASC LIMIT ?`,
+			 FROM memories m WHERE ${migrationWhere} AND m.id > ?
+			 ORDER BY m.id ASC LIMIT ?`,
 		)
-		.all(agentId, all ? 1 : 0, model, dimensions, limit) as MigrationEmbeddingRow[];
+		.all(agentId, all ? 1 : 0, model, dimensions, after, limit) as MigrationEmbeddingRow[];
 }
 
 export function countEmbeddingMigrationRows(

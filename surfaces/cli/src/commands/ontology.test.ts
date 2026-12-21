@@ -18,7 +18,7 @@ describe("registerOntologyCommands", () => {
 	test("registers the public audited mutation command tree", () => {
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async () => ({ ok: true, data: {} }),
 		});
 
@@ -63,7 +63,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path, body) => {
 				calls.push({ method, path, body });
 				return {
@@ -148,7 +148,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path) => {
 				calls.push({ method, path });
 				return {
@@ -199,7 +199,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path) => {
 				calls.push({ method, path });
 				return { ok: true, data: { items: [] } };
@@ -231,7 +231,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return { ok: true, data: { items: [{ claimKey: "proposal_loop", activeCount: 1 }] } };
@@ -264,7 +264,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return {
@@ -319,7 +319,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return {
@@ -379,7 +379,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return {
@@ -440,7 +440,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return {
@@ -468,7 +468,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path, body) => {
 				calls.push({ method, path, body });
 				return {
@@ -547,7 +547,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path, body, timeout) => {
 				calls.push({ method, path, body, timeout });
 				return {
@@ -619,7 +619,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path, body) => {
 				calls.push({ method, path, body });
 				return {
@@ -667,7 +667,7 @@ describe("registerOntologyCommands", () => {
 
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path, body) => {
 				calls.push({ method, path, body });
 				return {
@@ -750,7 +750,7 @@ describe("registerOntologyCommands", () => {
 		try {
 			const program = new Command();
 			registerOntologyCommands(program, {
-				ensureDaemonForSecrets: async () => true,
+				requireDaemon: async () => {},
 				secretApiCall: async (method, path, body) => {
 					calls.push({ method, path, body });
 					return { ok: true, data: { count: 2 } };
@@ -797,7 +797,7 @@ describe("registerOntologyCommands", () => {
 		console.log = () => {};
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path, body) => {
 				calls.push({ method, path, body });
 				return { ok: true, data: { proposal: { id: "proposal-1" }, dryRun: true } };
@@ -851,7 +851,7 @@ describe("registerOntologyCommands", () => {
 		try {
 			const program = new Command();
 			registerOntologyCommands(program, {
-				ensureDaemonForSecrets: async () => true,
+				requireDaemon: async () => {},
 				secretApiCall: async (method, path, body) => {
 					calls.push({ method, path, body });
 					return { ok: true, data: { proposal: { id: "proposal-1" }, items: [], count: 1 } };
@@ -892,7 +892,7 @@ describe("registerOntologyCommands", () => {
 		console.log = () => {};
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path, body) => {
 				calls.push({ method, path, body });
 				return { ok: true, data: { proposal: { id: "proposal-1" }, items: [], count: 1 } };
@@ -955,7 +955,7 @@ describe("registerOntologyCommands", () => {
 		console.log = () => {};
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path, body) => {
 				calls.push({ method, path, body });
 				return { ok: true, data: { proposal: { id: "proposal-1" } } };
@@ -1035,7 +1035,7 @@ describe("registerOntologyCommands", () => {
 		};
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return {
@@ -1072,7 +1072,7 @@ describe("registerOntologyCommands", () => {
 		console.log = () => {};
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => {
+			requireDaemon: async () => {
 				daemonChecks += 1;
 				return true;
 			},
@@ -1182,7 +1182,7 @@ describe("registerOntologyCommands", () => {
 		};
 		const program = new Command();
 		registerOntologyCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async () => ({ ok: true, data: {} }),
 		});
 

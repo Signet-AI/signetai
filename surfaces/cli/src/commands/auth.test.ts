@@ -330,7 +330,7 @@ test("non-interactive secret prompts are refused before secret-store access", as
 	let calls = 0;
 	const program = new Command().option("--non-interactive");
 	registerSecretCommands(program, {
-		ensureDaemonForSecrets: async () => {
+		requireDaemon: async () => {
 			calls++;
 			throw new Error("unexpected secret-store access");
 		},

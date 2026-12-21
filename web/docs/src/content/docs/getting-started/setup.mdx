@@ -121,7 +121,7 @@ Useful options for a fresh installation:
 
 - `--identity-mode managed --identity-preset minimal` configures managed identity. Presets are `minimal`, `hermes`, `openclaw`, and `custom`.
 - `--harness` is repeatable and accepts comma-separated values. Supported IDs are `claude-code`, `codex`, `forge`, `gemini`, `hermes-agent`, `kimi`, `muse-code`, `oh-my-pi`, `openclaw`, `opencode`, and `pi`.
-- `--embedding-provider` accepts `native`, `ollama`, `openai`, or `none`.
+- `--embedding-provider` accepts `native`, `llama-cpp`, `ollama`, `openai`, or `none`.
 - `--extraction-provider` accepts `acpx`, `claude-code`, `codex`, `llama-cpp`, `ollama`, `opencode`, `openrouter`, `openai-compatible`, or `none`. Despite the flag's name, it configures the inference route used by background work. Use `--extraction-model` to choose the model and `--extraction-endpoint` for the `openai-compatible` provider's HTTP(S) endpoint.
 - `--deployment-type local|vps|server` adjusts inferred provider defaults. Explicit provider flags take precedence.
 - `--create-local-backup` creates a local snapshot when setup requires protection for an OpenClaw-linked workspace without a remote origin.
@@ -147,7 +147,7 @@ signet setup --schema > setup.schema.json
 signet setup --path ~/signet-workspace --file plan.json
 ```
 
-`--json` accepts an inline plan instead of a file. Plans apply only to a new workspace. Do not redirect a flags-based `--dry-run` directly into `plan.json`: that path prints status text before the JSON and can initialize Git in an existing directory. It is not a clean, side-effect-free plan export.
+`--json` accepts an inline plan instead of a file. Plans apply only to a new workspace. A flags-based `--dry-run` writes only the JSON plan to stdout (status text goes to stderr) and changes nothing on disk, so you can redirect it into `plan.json`. Against an existing installation it exits `1` without changes.
 
 ## Remote daemon
 

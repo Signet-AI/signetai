@@ -449,12 +449,31 @@ A gate refusal returns `success: false` with the reason in `message`.
 | prune-chunk-groups | 60 s | 5 |
 | prune-singleton-entities, prune-generic-entities | 60 s | 10 |
 
-**Status codes for routes that map `RepairResult`.** `200` on success, and
-also for a bounded-progress result with `details.status: "running"` (used by
-re-embed). `400`
-when `details.invalidInput` is set. `429` when `message` reports a cooldown,
-budget, policy-gate, owner admission or deadline, cancellation, or time/byte
-budget stop. `500` otherwise. Routes noted below use their own codes.
+**Request bodies and outcomes.** Repair and queue-repair bodies are checked
+against Signet's generated request schemas. A wrong type, an out-of-range
+`batchSize`, an empty `ids` list, or an unknown field returns `400` with
+`error` and `outcome: { "status": "invalid", "field", "reason" }`; nothing is
+changed. Every repair result carries an `outcome` object, and the HTTP status
+comes from it:
+
+| `outcome.status` | HTTP | Meaning |
+|---|---|---|
+| `completed` | `200` | The work finished. `success` is `true` only here. |
+| `partial` | `200` | Bounded progress was made; repeat the call. |
+| `skipped` | `200` | Nothing was applied; `reason` says why. |
+| `refused` | `429` cooldown or budget (with `Retry-After`), `403` policy, `409` conflict, `410` retired | Not admitted. |
+| `unavailable` | `503` with `Retry-After` | Retry later. |
+| `failed` | `500` | `code` and `reason` describe the failure. |
+
+Destructive entity and memory repairs act on one agent, resolved like the other
+agent-scoped routes, and never touch pinned rows. Send `"scope": "all"` (without
+`agentId`) to run the repair once per agent.
+
+**Resumable cursors.** relink-entities, backfill-hints, re-embed-migration, and
+prune-generic-entities return an opaque `cursor` string. Send it back unchanged
+to the same route for the same agent. A cursor issued for another agent or
+another repair, or one that is not a cursor the daemon issued, returns `400`
+with `outcome: { "status": "invalid", "field": "cursor" }` and changes nothing.
 
 ### POST /api/repair/requeue-dead
 
@@ -524,8 +543,7 @@ Not gated.
 }
 ```
 
-`affected` is the sum of the `details` counts except the two transcript
-capture counts ([#2451](https://github.com/Signet-AI/signetai/issues/2451)). Returns
+`affected` is the sum of every purged count in `details`. Returns
 `503 { "error": "retention worker unavailable" }` when the worker is not
 running.
 
@@ -595,9 +613,10 @@ from the configured embedding target, for one agent.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `agentId` | string | credential's agent, else daemon agent | Also `agent_id`, query parameter, or header. |
-| `batchSize` | number | `50` | Maximum 500. |
+| `batchSize` | integer | `50` | 1–500. |
 | `dryRun` | boolean | `false` | Report the selection without embedding. |
-| `all` | boolean | `false` | Select memories even when their metadata matches the target. Each request selects the same oldest `batchSize` memories, so repeating it does not reach later ones ([#2514](https://github.com/Signet-AI/signetai/issues/2514)). |
+| `all` | boolean | `false` | Select memories even when their metadata matches the target. |
+| `cursor` | string | none | Opaque resume cursor from a previous response. A clean batch returns `details.cursor`; a batch with failures returns the cursor it was given. |
 
 `dryRun: true` returns `totalMatching` and `details`: `selected`,
 `selectedThisBatch`, `agentId`, `sources` (source model and dimensions;
@@ -665,10 +684,7 @@ for one agent. Vector rows without a canonical embedding are kept.
 - Progress is checkpointed per operation and agent. Repeat the request while
   `status` is `running`. `success` is `true` only when `status` is
   `complete`.
-- A `running` result is returned with HTTP `500`, because the route reads the
-  status from `details.status`, which vector repair results do not set
-  ([#2444](https://github.com/Signet-AI/signetai/issues/2444)). Check the body `status` field, not the HTTP status, to
-  decide whether to repeat.
+- A `running` result returns `200` with `outcome.status: "partial"`.
 - `remaining` is a presence marker (`0` none, `1` some), not a count;
   `remainingStatus` is `none` or `some`.
 - `skipped` counts malformed or oversized canonical vectors. `failed` counts
@@ -742,12 +758,12 @@ content, for one agent. Does not create entities and is not gated.
 }
 ```
 
-`remaining` is the current number of unlinked memories. `projectedRemaining`
-(dry run only) is the number that would remain after applying the batch. A dry
-run writes nothing, so repeat only live calls: call again while `remaining` is
-above zero, but stop when a call links nothing:
-each call selects the first unlinked memories again, so a batch with no
-matching entity repeats and later memories are never reached ([#2450](https://github.com/Signet-AI/signetai/issues/2450)).
+Memories are visited in id order. Each response returns an opaque `cursor`
+(past the last memory visited), `affected` (memories that gained links), and `complete`. A live
+call reports `remaining` as the number of unlinked memories after `cursor`;
+send `cursor` back to continue until `complete` is `true`. A dry run reports
+`remaining` as all unlinked memories and `projectedRemaining` as the number
+that would remain after applying the batch.
 
 ### POST /api/repair/prune-generic-entities
 
@@ -761,10 +777,11 @@ Delete non-concrete, unpinned entities for one agent. Dry run is the default.
 | `dryRun` | boolean | `true` | |
 | `candidateLimit` | number | `100` | Matching entities per request; 1–500. `batchSize` is accepted as a fallback. |
 | `inspectionLimit` | number | `max(1000, candidateLimit × 10)` | Inspected entities per request; 1–5000. |
-| `cursor` | object | | Pass back the `details.cursor` from the previous response. |
+| `cursor` | string | | Pass back the opaque `details.cursor` from the previous response. |
 
 Each request also stops after 5 seconds of scanning. A cursor for a different
-agent or scan generation restarts the scan; a malformed cursor returns `400`.
+agent or repair, or a malformed one, returns `400`. A cursor from an older scan
+generation restarts the scan.
 
 **Partial response**
 
@@ -782,7 +799,7 @@ agent or scan generation restarts the scan; a malformed cursor returns `400`.
     "inspected": 1000,
     "matched": 0,
     "remaining": "unknown",
-    "cursor": { "updatedAt": "2026-05-11T18:00:00.000Z", "id": "ent-123", "agentId": "default", "scanGeneration": 4 },
+    "cursor": "eyJ2IjoxLCJrIjoicHJ1bmUtZ2VuZXJpYy1lbnRpdGllcyIs...",
     "reason": "inspection_limit"
   }
 }
@@ -791,25 +808,25 @@ agent or scan generation restarts the scan; a malformed cursor returns `400`.
 `reason` is `candidate_limit`, `inspection_limit`, `deadline`, `cancelled`,
 `pressure`, or `changed`. A complete scan has `status: "complete"`,
 `remaining: 0`, and no `reason`. A live run that stops with `pressure` or
-`cancelled` deletes nothing but still returns an advanced cursor; restart that
-scan without a cursor, or its candidates are skipped ([#2515](https://github.com/Signet-AI/signetai/issues/2515)).
+`cancelled` deletes nothing, returns `outcome.status: "partial"`, and returns
+the cursor it was given, so resuming re-inspects the unapplied candidates.
 
 ### POST /api/repair/prune-chunk-groups
 
-Delete entities of type `chunk_group`, pinned ones included ([#2522](https://github.com/Signet-AI/signetai/issues/2522)). Not agent-scoped.
+Delete one agent's unpinned entities of type `chunk_group`.
 
-**Request body** (optional): `batchSize` (default 500), `dryRun` (default
-`false`). A dry run reports the total count in `affected`; a live run deletes
-at most `batchSize`. A negative `batchSize` is accepted and removes the limit ([#1790](https://github.com/Signet-AI/signetai/issues/1790)).
+**Request body** (optional): `agentId`, `scope` (`"all"` to run once per
+agent), `batchSize` (1–500, default 500), `dryRun` (default `false`). A dry run
+reports the total count in `affected`; a live run deletes at most `batchSize`.
 
 ### POST /api/repair/prune-singleton-entities
 
 Delete `extracted` entities with at most `maxMentions` mentions and no aspects
-or attributes, along with their mentions and relations, pinned ones included
-([#2522](https://github.com/Signet-AI/signetai/issues/2522)). Not agent-scoped.
+or attributes, along with their mentions and relations, for one agent. Pinned
+entities are kept.
 
-**Request body** (optional): `batchSize` (default 200), `dryRun` (default
-`false`), `maxMentions` (default 1).
+**Request body** (optional): `agentId`, `scope` (`"all"`), `batchSize` (1–500,
+default 200), `dryRun` (default `false`), `maxMentions` (1–100, default 1).
 
 ### POST /api/repair/cluster-entities
 
@@ -838,7 +855,7 @@ Before the cold tier exists, returns `{ "count": 0, "message": "Cold tier not ye
 ### GET /api/repair/dead-memories
 
 List active memories with importance at most 0.8 that have low confidence or
-have not been accessed recently. Not agent-scoped.
+have not been accessed recently, for one agent. Pinned memories are excluded.
 
 **Query parameters**
 
@@ -854,23 +871,20 @@ have not been accessed recently. Not agent-scoped.
 
 ### POST /api/repair/dead-memories/forget
 
-Soft-delete the supplied memories by ID, pinned ones included
-([#1789](https://github.com/Signet-AI/signetai/issues/1789)).
+Soft-delete the supplied memories by ID for one agent. Pinned memories and
+other agents' memories are skipped.
 
-**Request body**: `{ "ids": ["mem-1", "mem-2"] }`. `ids` must be a non-empty
-array of at most 500 non-empty strings; otherwise `400`.
+**Request body**: `{ "ids": ["mem-1", "mem-2"], "agentId": "default" }`. `ids`
+must be a non-empty array of at most 500 non-empty strings; otherwise `400`.
 
-**Response**: `{ "forgotten": {} }`. The handler does not wait for the delete
-to finish, so `forgotten` is an empty object instead of the number of
-memories deleted ([#1781](https://github.com/Signet-AI/signetai/issues/1781)).
+**Response**: `{ "forgotten": 1, "requested": 2, "skipped": 1 }`, after the
+delete has committed.
 
 ### GET /api/repair/integrity-check
 
 Run SQLite `quick_check` and `integrity_check`.
 
-The handler does not wait for the check to finish, so the response body is
-`{}` ([#1782](https://github.com/Signet-AI/signetai/issues/1782)). The result type, once returned, is
-`{ ok, messages, quickCheck, fullCheck }`.
+**Response**: `{ ok, messages, quickCheck, fullCheck }`.
 
 ### POST /api/repair/rebuild-indexes
 
@@ -894,15 +908,12 @@ Queue hint generation for unscoped memories that have no hints. Not
 agent-scoped. Returns `400` when `memory.pipelineV2.hints.enabled` is not
 `true`.
 
-**Request body** (optional): `batchSize` (default 50, maximum 200). A negative
-`batchSize` is not rejected and removes the limit ([#1788](https://github.com/Signet-AI/signetai/issues/1788)).
-`batchSize: 0` enqueues nothing and reports `remaining: 0` even when memories
-still lack hints ([#2449](https://github.com/Signet-AI/signetai/issues/2449)); send a positive value.
+**Request body** (optional): `batchSize` (1–200, default 50), `cursor`.
 
-**Response**: `{ action: "backfill-hints", enqueued, remaining, message }`.
-`remaining` still counts memories whose hint job is queued, and a repeat call
-queues them again ([#1788](https://github.com/Signet-AI/signetai/issues/1788)). Wait for queued jobs to finish, then call
-again while `remaining` is above zero.
+**Response**: `{ action: "backfill-hints", enqueued, processed, affected,
+remaining, cursor, complete, message }`. A memory that already has a pending or
+leased hint job is never queued twice. Send `cursor` back while `complete` is
+`false`.
 
 ### POST /api/repair/backfill-skipped
 
