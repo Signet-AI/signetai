@@ -14,6 +14,7 @@ export interface DreamingInferenceAttempt {
 	readonly ok: boolean;
 	readonly usage?: LlmUsage | null;
 	readonly billedCost?: number | null;
+	readonly running?: boolean;
 }
 
 export class DreamingInferenceError extends Error {
@@ -31,6 +32,7 @@ export interface DreamingInferenceTarget {
 	readonly account: string | null;
 	readonly kind: RoutingTargetKind | null;
 	readonly ok: boolean;
+	readonly running?: true;
 	readonly tokens: number | null;
 	readonly cost: number | null;
 }
@@ -94,6 +96,7 @@ export function dreamingPassUsage(attempts: readonly DreamingInferenceAttempt[])
 			account: attempt.account ?? null,
 			kind: attempt.kind ?? null,
 			ok: attempt.ok,
+			...(attempt.running ? { running: true as const } : {}),
 			tokens: attempt.usage?.totalTokens ?? null,
 			cost: attempt.usage ? (attempt.billedCost ?? null) : null,
 		})),
@@ -162,6 +165,7 @@ export function parseDreamingInferenceTargets(json: string | null): readonly Dre
 		const ok: unknown = Reflect.get(item, "ok");
 		const tokens: unknown = Reflect.get(item, "tokens");
 		const cost: unknown = Reflect.get(item, "cost");
+		const running: unknown = Reflect.get(item, "running");
 		if (typeof targetRef !== "string" || typeof ok !== "boolean") return [];
 		return [
 			{
@@ -169,6 +173,7 @@ export function parseDreamingInferenceTargets(json: string | null): readonly Dre
 				account: typeof account === "string" ? account : null,
 				kind: isTargetKind(kind) ? kind : null,
 				ok,
+				...(running === true ? { running } : {}),
 				tokens: typeof tokens === "number" ? tokens : null,
 				cost: typeof cost === "number" ? cost : null,
 			},

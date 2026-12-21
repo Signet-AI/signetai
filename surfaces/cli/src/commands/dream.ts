@@ -37,6 +37,7 @@ interface DreamInferenceTarget {
 	readonly account: string | null;
 	readonly kind: string | null;
 	readonly ok: boolean;
+	readonly running?: true;
 	readonly tokens: number | null;
 	readonly cost: number | null;
 }
@@ -125,12 +126,17 @@ function formatTokenUsage(pass: DreamPass): string | null {
 	return null;
 }
 
+function targetState(target: DreamInferenceTarget, passStatus: string): string | null {
+	if (target.running) return passStatus === "running" ? "running" : "interrupted";
+	return target.ok ? null : "failed";
+}
+
 function formatServedBy(pass: DreamPass): string | null {
 	if (!pass.inferenceTargets?.length) return null;
 	return pass.inferenceTargets
 		.map((target) => {
 			const account = [target.account, target.kind].filter((part) => part !== null).join(" ");
-			const detail = [account, target.ok ? null : "failed"].filter((part) => part).join(", ");
+			const detail = [account, targetState(target, pass.status)].filter((part) => part).join(", ");
 			return detail ? `${target.targetRef} (${detail})` : target.targetRef;
 		})
 		.join(" -> ");

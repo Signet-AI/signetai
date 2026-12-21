@@ -803,14 +803,19 @@ printf 'never reached\\n'
 				),
 			);
 			const router = getOrCreateInferenceRouter(dir);
+			const progress: unknown[] = [];
 			const result = await router.runAgent(
 				{ operation: "memory_extraction", promptPreview: "zero timeout" },
 				"Use the supplied daemon tools.",
 				[],
-				{ timeoutMs: 0 },
+				{ timeoutMs: 0, onUsage: (attempts) => progress.push(attempts.at(-1)) },
 			);
 			expect(result.ok).toBe(true);
 			expect(chatRequests).toBe(1);
+			expect(progress[0]).toMatchObject({ targetRef: "pi-test/default", ok: false, running: true });
+			if (!result.ok) return;
+			expect(result.value.attempts[0]).toMatchObject({ ok: true });
+			expect(result.value.attempts[0]).not.toHaveProperty("running");
 		} finally {
 			workerServer?.stop(true);
 			rmSync(dir, { recursive: true, force: true });
