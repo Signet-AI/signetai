@@ -1720,11 +1720,6 @@ export function runDbOwnerWorker(): void {
 			);
 		}
 		if (job.request.kind === "transcript_bulk_commit") return executeTranscriptBulkCommit(job.request, context);
-		if (job.request.kind === "filesystem_document_write") {
-			const { writeFilesystemDocumentInTx } = await import("../../embeddings/vectors/projection-owner");
-			const request = job.request;
-			return withBusyRetry(() => writeFilesystemDocumentInTx(db, request.input), context);
-		}
 		if (job.request.kind === "session_limits")
 			return coreCall(db, "isolation.session_limits", { sessionId: job.request.sessionId, now: job.request.now });
 		if (job.request.kind === "session_finalizer_author") {

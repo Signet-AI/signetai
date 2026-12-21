@@ -1,0 +1,158 @@
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { addDiscordSource, addImportedSource } from "@signet/core";
+import { Hono } from "hono";
+import { LOCAL_AUTHOR } from "../../auth/audit-owner";
+import { localPrincipal } from "../../auth/principal";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import * as reads from "../../recall/scope/content-read";
+import { hashNormalizedBody } from "../../sources/lifecycle/artifact-body";
+import { type Counted, projectSourceHealth } from "../../sources/lifecycle/health";
+import { clearSourceIndexProgressForTests } from "../../sources/lifecycle/index-progress";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { registerSourcesRoutes } from "./sources-routes";
+
+let dir = "";
+let previousPath: string | undefined;
+
+beforeEach(async () => {
+	clearSourceIndexProgressForTests();
+	dir = mkdtempSync(join(tmpdir(), "signet-source-health-"));
+	previousPath = process.env.SIGNET_PATH;
+	process.env.SIGNET_PATH = dir;
+	mkdirSync(join(dir, "memory"), { recursive: true });
+	await closeDbAccessor();
+	await initTestDbAccessor(join(dir, "memory", "memories.db"));
+});
+
+afterEach(async () => {
+	clearSourceIndexProgressForTests();
+	await closeDbAccessor();
+	if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
+	else process.env.SIGNET_PATH = previousPath;
+	rmSync(dir, { recursive: true, force: true });
+});
+
+interface HealthBody {
+	readonly health: { readonly status: string; readonly error?: string; readonly importedConversations?: number };
+	readonly stats: { readonly error?: string };
+}
+
+async function health(sourceId: string): Promise<HealthBody> {
+	const app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("principal", localPrincipal());
+		c.set("author", LOCAL_AUTHOR);
+		await next();
+	});
+	registerSourcesRoutes(app, { agentsDir: dir });
+	const response = await app.request(`/api/sources/${encodeURIComponent(sourceId)}/health`);
+	expect(response.status).toBe(200);
+	return response.json();
+}
+
+function discordSource(): { readonly id: string; readonly root: string } {
+	const added = addDiscordSource({ guildIds: ["123456789012345678"], tokenRef: "DISCORD_BOT_TOKEN" }, dir);
+	if (!added.ok) throw new Error(added.error);
+	return added.source;
+}
+
+function artifact(
+	source: { readonly id: string; readonly root: string },
+	kind: string,
+	path: string,
+	meta: object,
+): void {
+	getDbAccessor().withWriteTx((db) => {
+		db.prepare(
+			`INSERT INTO memory_artifacts
+			 (agent_id, source_path, source_sha256, source_kind, source_id, source_root, source_external_id,
+			  source_meta_json, session_id, session_token, harness, captured_at, content, updated_at)
+			 VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, 'token', 'discord', ?, ?, ?)`,
+		).run(
+			path,
+			hashNormalizedBody(path),
+			kind,
+			source.id,
+			source.root,
+			`artifact:${path}`,
+			JSON.stringify(meta),
+			`native:discord:${path}`,
+			"2026-05-24T00:00:00.000Z",
+			path,
+			"2026-05-24T00:00:00.000Z",
+		);
+	});
+}
+
+const known = (value: number): Counted => ({ ok: true, value });
+const unread: Counted = { ok: false, error: "deadline exceeded" };
+const quiet = {
+	permission: "clear",
+	failures: 0,
+	checkpoints: { partial: 0, stale: 0 },
+	deletedArtifacts: 0,
+	orphanChunks: 0,
+} as const;
+
+test.each([
+	[[unread], "unknown"],
+	[[known(0), unread], "unknown"],
+	[[known(0)], "empty"],
+	[[known(0), known(0)], "empty"],
+	[[unread, known(2)], "healthy"],
+] as const)(
+	"evidence %j projects to %s; an unread count is never empty",
+	(evidence: readonly Counted[], status: string) => {
+		expect(projectSourceHealth({ ...quiet, evidence }).status).toBe(status);
+	},
+);
+
+test("a source whose counts cannot be read reports unknown, not empty (#2512)", async () => {
+	const source = discordSource();
+	artifact(source, "source_discord_message", "discord://guild/1/channel/2/message/3", {});
+	const original = reads.contentRead;
+	const spy = spyOn(reads, "contentRead").mockImplementation((reader, read, ...rest) => {
+		if (read.op === "sources.stats_artifacts") return Promise.reject(new Error("deadline exceeded"));
+		return original(reader, read, ...rest);
+	});
+	try {
+		const body = await health(source.id);
+		expect(body.health.status).toBe("unknown");
+		expect(body.health.error).toContain("deadline exceeded");
+		expect(body.stats.error).toContain("deadline exceeded");
+	} finally {
+		spy.mockRestore();
+	}
+});
+
+test("a Discord fetch failure degrades the source like any other kind (#2331)", async () => {
+	const source = discordSource();
+	artifact(source, "source_discord_message", "discord://guild/1/channel/2/message/3", {});
+	artifact(source, "source_discord_checkpoint", `discord://source/${source.id}/checkpoint/1/2`, { status: "complete" });
+	artifact(source, "source_discord_failure", `discord://source/${source.id}/failure/403`, { recoverable: false });
+	const body = await health(source.id);
+	expect(body.health.status).toBe("degraded");
+});
+
+test("an import source that owns conversations is healthy, not empty (#2291)", async () => {
+	const added = addImportedSource(
+		{ fileName: "export.jsonl", contentHash: "c".repeat(64), format: "signet-export", agentId: "default" },
+		dir,
+	);
+	if (!added.ok) throw new Error(added.error);
+	getDbAccessor().withWriteTx((db) => {
+		for (const key of ["one", "two"])
+			db.prepare(
+				`INSERT INTO transcript_import_conversations
+				 (agent_id, external_identity, canonical_key, conversation_fingerprint, canonical_id, owner_source_id,
+				  owner_record_id, state, content_hash, harness, timestamp)
+				 VALUES ('default', ?, ?, ?, ?, ?, ?, 'committed', 'hash', 'claude-code', '2026-05-24T00:00:00.000Z')`,
+			).run(`ext-${key}`, `key-${key}`, `fp-${key}`, `id-${key}`, added.source.id, `record-${key}`);
+	});
+	const body = await health(added.source.id);
+	expect(body.health.status).toBe("healthy");
+	expect(body.health.importedConversations).toBe(2);
+});

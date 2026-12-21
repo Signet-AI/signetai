@@ -195,11 +195,6 @@
 		"count": 2
 	},
 	{
-		"path": "platform/daemon/src/sources/providers/filesystem/connector-registry.ts",
-		"call": "accessor.withWriteTx",
-		"count": 4
-	},
-	{
 		"path": "platform/daemon/src/sources/providers/github/provider.ts",
 		"call": "getDbAccessor().withWriteTxAsync",
 		"count": 2

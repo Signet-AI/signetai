@@ -14,11 +14,6 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
-	addDiscordSource,
-	addGitHubSource,
-	addNotionSource,
-	addObsidianSource,
-	addWebSource,
 	DEFAULT_DISCORD_DESKTOP_CACHE_PATH,
 	execFileHidden as execFile,
 	LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE,
@@ -99,6 +94,16 @@ import { authConfig } from "./state.js";
 import { resolveScopedAgentId } from "./utils";
 import { currentWritePrincipal, withWritePrincipal } from "@signet/core";
 import { admitWriteDestination } from "../../auth/write-destination";
+import {
+	sourceCapabilities,
+	upsertDiscordSource,
+	upsertGitHubSource,
+	upsertNotionSource,
+	upsertObsidianSource,
+	upsertWebSource,
+} from "../../sources/lifecycle/update";
+import { registerSourceChangeRoutes } from "./source-change-routes";
+import { countedSourceStats, countImportedConversations, projectSourceHealth } from "../../sources/lifecycle/health";
 
 async function privatePathRefusal(
 	path: string,
@@ -315,8 +320,11 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 	app.use("/api/sources/web", gate("connectors"));
 	app.use("/api/sources/:sourceId/snapshot", gate("connectors"));
 	app.use("/api/sources/:sourceId/snapshot/import", gate("connectors"));
+	app.use("/api/sources/:sourceId/reindex", gate("connectors"));
 	app.use("/api/sources/:sourceId", async (c, next) =>
-		c.req.method === "DELETE" ? requirePermission("connectors", authConfig)(c, next) : next(),
+		c.req.method === "DELETE" || c.req.method === "PATCH"
+			? requirePermission("connectors", authConfig)(c, next)
+			: next(),
 	);
 	app.get("/api/sources", async (c) => {
 		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
@@ -409,7 +417,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addObsidianSource(
+			const result = upsertObsidianSource(
 				{ root, name: body.name, excludeGlobs, writeIdentity: writeScope.identity },
 				agentsDir,
 			);
@@ -484,11 +492,11 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addDiscordSource(
+			const result = upsertDiscordSource(
 				{
 					writeIdentity: writeScope.identity,
 					guildIds,
-					tokenRef: typeof body.tokenRef === "string" ? body.tokenRef : "",
+					tokenRef: typeof body.tokenRef === "string" ? body.tokenRef : undefined,
 					name: body.name,
 					desktopCachePath,
 					desktopCacheFullScan: body.desktopCacheFullScan,
@@ -702,7 +710,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addGitHubSource(
+			const result = upsertGitHubSource(
 				{
 					writeIdentity: writeScope.identity,
 					repos,
@@ -768,7 +776,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addNotionSource({ ...body, writeIdentity: writeScope.identity }, agentsDir);
+			const result = upsertNotionSource({ ...body, writeIdentity: writeScope.identity }, agentsDir);
 			if (result.ok === false) {
 				recordSourceConnectionFailure("notion", result.error);
 				return c.json({ error: result.error }, 400);
@@ -810,7 +818,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addWebSource(
+			const result = upsertWebSource(
 				{
 					writeIdentity: writeScope.identity,
 					url: typeof body.url === "string" ? body.url : "",
@@ -845,8 +853,8 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		}
 	});
 
-	app.delete("/api/sources/:sourceId", async (c) => {
-		const sourceId = c.req.param("sourceId");
+	const removeSourceRoute = async (c: Context): Promise<Response> => {
+		const sourceId = c.req.param("sourceId") ?? "";
 		const writeScope = resolveSourceWriteIdentity(c);
 		if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
 		const source = findConfiguredSource(sourceId, agentsDir, writeScope.identity.agentId, { includeTombstoned: true });
@@ -894,6 +902,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 						source: publicSource(result.source ?? source, Boolean(c.get("organization"))),
 						purged,
 						cleanupPending: true,
+						removal: "cleanup_pending",
 					});
 				}
 			}
@@ -903,13 +912,39 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 					source: publicSource(result.source ?? source, Boolean(c.get("organization"))),
 					purged,
 					cleanupPending: true,
+					removal: "cleanup_pending",
 				});
 			}
-			return c.json({ source: publicSource(result.source ?? source, Boolean(c.get("organization"))), purged });
+			return c.json({
+				source: publicSource(result.source ?? source, Boolean(c.get("organization"))),
+				purged,
+				removal: "removed",
+			});
 		} finally {
 			if (deferRelease) releaseSourceDeletionAfterIndexRuns(source.id, releaseSourceDeletion);
 			else releaseSourceDeletion();
 		}
+	};
+	app.delete("/api/sources/:sourceId", removeSourceRoute);
+	registerSourceChangeRoutes(app, {
+		agentsDir,
+		writer: resolveSourceWriteIdentity,
+		find: (sourceId, agentId) => findConfiguredSource(sourceId, agentsDir, agentId),
+		denied: legacySourceMutationDenied,
+		remove: removeSourceRoute,
+		lease: (c, sourceId) => beginSourceMutationLease(c, agentsDir, sourceId),
+		refusal: async (path, kind, agentId) =>
+			(
+				await privatePathRefusal(
+					path,
+					agentsDir,
+					{ skipsHiddenPaths: kind === "obsidian" },
+					{ provider: kind, agentId },
+				)
+			)?.error,
+		index: (source) =>
+			enqueueSourceIndexJob({ source, agentsDir, startBridge, purgeNativeSource, recordIndexOperation }),
+		present: (c, source) => publicSource(source, Boolean(c.get("organization"))),
 	});
 }
 
@@ -917,7 +952,10 @@ function sourceDeletionPending(c: Context, source: SignetSourceEntry, purged: nu
 	logger.warn("system", `Source deletion deferred for ${source.id}; retry remains available`, {
 		error: error instanceof Error ? error.message : String(error),
 	});
-	return c.json({ source: publicSource(source, Boolean(c.get("organization"))), purged, pending: true }, 202);
+	return c.json(
+		{ source: publicSource(source, Boolean(c.get("organization"))), purged, pending: true, removal: "pending" },
+		202,
+	);
 }
 
 function legacySourceMutationDenied(c: Context, source: SignetSourceEntry): boolean {
@@ -938,6 +976,7 @@ function publicSource(source: SignetSourceEntry, organizationMode = true) {
 		lastIndexedAt: source.lastIndexedAt,
 		excludeGlobs: source.excludeGlobs,
 		providerSettings: publicSourceSettings(source.providerSettings),
+		capabilities: sourceCapabilities(source),
 		...(source.writeIdentity
 			? { agentId: source.writeIdentity.agentId, authorUserId: source.writeIdentity.authorUserId }
 			: {}),
@@ -1482,6 +1521,7 @@ interface SourceStats {
 	readonly chunks: number;
 	readonly indexed: number;
 	readonly hasEligibleUnconsumedEvidence: boolean;
+	readonly error?: string;
 }
 
 interface SourceHealth {
@@ -1514,6 +1554,7 @@ interface SourceHealth {
 		readonly documentEntityId: string | null;
 	};
 	readonly importExtraction?: ImportExtractionOutcome;
+	readonly importedConversations?: number;
 	readonly permission: {
 		readonly status: "clear" | "denied";
 		readonly issues: readonly { readonly path: string; readonly guidance: string }[];
@@ -1542,8 +1583,9 @@ async function sourceStats(source: SignetSourceEntry, agentId: string, scope?: R
 		const artifacts = artifactRow.result.count;
 		const chunks = chunkRow.result.count;
 		return { artifacts, chunks, indexed: artifacts, hasEligibleUnconsumedEvidence };
-	} catch {
-		return { artifacts: 0, chunks: 0, indexed: 0, hasEligibleUnconsumedEvidence: false };
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		return { artifacts: 0, chunks: 0, indexed: 0, hasEligibleUnconsumedEvidence: false, error: reason };
 	}
 }
 
@@ -1568,33 +1610,31 @@ async function sourceHealth(
 			semanticHealthSummary(source, agentId, scope),
 			sourceOrphanChunks(source, agentId, scope),
 		]);
-		const sourceFailures = source.kind === "discord" ? { total: 0, recoverable: 0 } : artifactSummary.failures;
+		const fullScope = !scope || scope.compartments === "all";
 		const importExtraction =
-			(!scope || scope.compartments === "all") && source.kind === "import"
-				? readImportedSourceOutcome(source.id, agentId)
-				: undefined;
-		const hasDegradation =
-			permission.status === "denied" ||
-			sourceFailures.total > 0 ||
-			discordSummary.checkpoints.partial > 0 ||
-			discordSummary.checkpoints.stale > 0 ||
-			artifactSummary.deletedArtifacts > 0 ||
-			orphanChunks > 0;
-		const status =
-			permission.status === "denied"
-				? "unhealthy"
-				: hasDegradation
-					? "degraded"
-					: stats.artifacts === 0 && stats.chunks === 0
-						? "empty"
-						: "healthy";
+			fullScope && source.kind === "import" ? readImportedSourceOutcome(source.id, agentId) : undefined;
+		const conversations =
+			source.kind !== "import"
+				? undefined
+				: fullScope
+					? await countImportedConversations(source.id, agentId)
+					: ({ ok: false, error: "imported conversations are outside this read scope" } as const);
+		const projected = projectSourceHealth({
+			permission: permission.status,
+			evidence: [countedSourceStats(stats), ...(conversations ? [conversations] : [])],
+			failures: artifactSummary.failures.total,
+			checkpoints: discordSummary.checkpoints,
+			deletedArtifacts: artifactSummary.deletedArtifacts,
+			orphanChunks,
+		});
 		return {
-			status,
+			...projected,
+			...(conversations?.ok ? { importedConversations: conversations.value } : {}),
 			generatedAt,
 			latestArtifactAt: artifactSummary.latestArtifactAt,
 			latestCheckpointAt: discordSummary.latestCheckpointAt,
 			chunkCoverage: stats.artifacts > 0 ? Math.min(1, stats.chunks / stats.artifacts) : stats.chunks > 0 ? 1 : 0,
-			failures: source.kind === "discord" ? discordSummary.failures : sourceFailures,
+			failures: artifactSummary.failures,
 			checkpoints: discordSummary.checkpoints,
 			purge: {
 				deletedArtifacts: artifactSummary.deletedArtifacts,
@@ -1776,10 +1816,6 @@ async function sourceFailureHealthFromDb(
 
 interface DiscordHealthSummary {
 	readonly latestCheckpointAt: string | null;
-	readonly failures: {
-		readonly total: number;
-		readonly recoverable: number;
-	};
 	readonly checkpoints: {
 		readonly total: number;
 		readonly partial: number;
@@ -1795,7 +1831,6 @@ async function discordHealthSummary(
 	if (source.kind !== "discord") {
 		return {
 			latestCheckpointAt: null,
-			failures: { total: 0, recoverable: 0 },
 			checkpoints: { total: 0, partial: 0, stale: 0 },
 		};
 	}
@@ -1804,19 +1839,13 @@ async function discordHealthSummary(
 		{ op: "sources.health_discord", agentId, sourceId: source.id },
 		5_000,
 	);
-	let failures = 0;
-	let recoverable = 0;
 	let checkpoints = 0;
 	let partial = 0;
 	let stale = 0;
 	let latestCheckpointAt: string | null = null;
 	for (const row of rows) {
+		if (row.sourceKind === "source_discord_failure") continue;
 		const meta = parseJsonObject(row.sourceMetaJson);
-		if (row.sourceKind === "source_discord_failure") {
-			failures++;
-			if (meta?.recoverable === true) recoverable++;
-			continue;
-		}
 		checkpoints++;
 		if (meta?.status === "partial") partial++;
 		if (isStaleCheckpoint(row.updatedAt, source.lastIndexedAt)) stale++;
@@ -1824,7 +1853,6 @@ async function discordHealthSummary(
 	}
 	return {
 		latestCheckpointAt,
-		failures: { total: failures, recoverable },
 		checkpoints: { total: checkpoints, partial, stale },
 	};
 }

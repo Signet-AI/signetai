@@ -212,6 +212,51 @@ export function purgeColdEvidenceInTx(db: WriteDb, sourceId: string, agentId?: s
 		.run(sourceId, sourceId, ...(agentId === undefined ? [] : [agentId]), ...read.args).changes;
 }
 
+export function importedConversationCountStatement(sourceId: string, agentId: string, limit: number) {
+	return {
+		sql: "SELECT COUNT(*) AS n FROM (SELECT 1 FROM transcript_import_conversations WHERE agent_id = ? AND owner_source_id = ? AND state != 'removed' LIMIT ?)",
+		params: [agentId, sourceId, limit],
+		result: "get",
+		readonly: true,
+	} as const;
+}
+
+export function sourceItemTombstoneStatement(input: {
+	readonly agentId: string;
+	readonly sourceId: string;
+	readonly sourcePath: string;
+	readonly at: string;
+}) {
+	return {
+		sql: "UPDATE memory_artifacts SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?), updated_at = ?, content = '', memory_sentence = NULL WHERE agent_id = ? AND source_id = ? AND source_path = ?",
+		params: [input.at, input.at, input.agentId, input.sourceId, input.sourcePath],
+	} as const;
+}
+
+export function sourceImportAdmissionsStatement(sourceId: string, agentId: string | undefined) {
+	return {
+		sql: `SELECT key, agent_id, workspace_id, original_path FROM import_admission_ledger WHERE source_id = ?${agentId === undefined ? "" : " AND agent_id = ?"} LIMIT 25`,
+		params: agentId === undefined ? [sourceId] : [sourceId, agentId],
+		result: "all",
+		readonly: true,
+	} as const;
+}
+
+export function deleteImportAdmissionStatements(row: {
+	readonly key: string;
+	readonly agentId: string;
+	readonly workspaceId: string;
+}) {
+	const params = [row.key, row.agentId, row.workspaceId];
+	return [
+		{
+			sql: "DELETE FROM import_admission_events WHERE admission_key = ? AND agent_id = ? AND workspace_id = ?",
+			params,
+		},
+		{ sql: "DELETE FROM import_admission_ledger WHERE key = ? AND agent_id = ? AND workspace_id = ?", params },
+	] as const;
+}
+
 export interface PurgeSourceOwnedRowsInput {
 	readonly sourceId: string;
 	readonly agentId?: string;

@@ -97,7 +97,7 @@ async function readManagedOriginal(path: string): Promise<Uint8Array> {
 	}
 }
 
-function paths(root: string, key: string, layout = resolveWorkspaceLayout(root)) {
+export function managedImportPaths(root: string, key: string, layout = resolveWorkspaceLayout(root)) {
 	const managed = join(resolve(layout.imports), key);
 	return { managed, original: join(managed, "original") };
 }
@@ -115,7 +115,7 @@ export async function admitImport(input: Admission): Promise<ImportRow> {
 			throw new ImportAdmissionConflictError(key);
 		return prior;
 	}
-	const target = paths(input.root, key, input.layout);
+	const target = managedImportPaths(input.root, key, input.layout);
 	await mkdir(target.managed, { recursive: true });
 	const tmp = `${target.original}.tmp-${process.pid}-${Date.now()}`;
 	await Bun.write(tmp, input.bytes);

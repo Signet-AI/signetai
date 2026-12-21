@@ -1,37 +1,5 @@
 [
 	{
-		"signature": "GET /api/connectors",
-		"input": ""
-	},
-	{
-		"signature": "GET /api/connectors/:id",
-		"input": ""
-	},
-	{
-		"signature": "GET /api/connectors/:id/health",
-		"input": ""
-	},
-	{
-		"signature": "POST /api/connectors",
-		"input": ""
-	},
-	{
-		"signature": "DELETE /api/connectors/:id",
-		"input": ""
-	},
-	{
-		"signature": "POST /api/connectors/:id/sync",
-		"input": ""
-	},
-	{
-		"signature": "POST /api/connectors/:id/sync/full",
-		"input": ""
-	},
-	{
-		"signature": "POST /api/connectors/resync",
-		"input": ""
-	},
-	{
 		"signature": "GET /api/harnesses",
 		"input": ""
 	},

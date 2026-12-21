@@ -85,7 +85,7 @@ The root entry exports these type groups:
 - Secrets: `SecretListResponse`, `SecretExecJob`, `SecretExecOptions`, `SecretExecResult`, and the Bitwarden and 1Password result types.
 - Operations: plugin, skill, telemetry, timeline, pipeline, embedding, config, identity, harness, and git response types.
 
-Response types for the other hook methods and for the connector, analytics, knowledge, repair, cross-agent, and board methods are not exported from the package entry ([#2459](https://github.com/Signet-AI/signetai/issues/2459)). To name one, derive it from the method, for example `Awaited<ReturnType<SignetClient["listConnectors"]>>`.
+Response types for the other hook methods and for the analytics, knowledge, repair, cross-agent, and board methods are not exported from the package entry ([#2459](https://github.com/Signet-AI/signetai/issues/2459)). To name one, derive it from the method, for example `Awaited<ReturnType<SignetClient["getUsageCounters"]>>`.
 
 `@signetai/sdk/node` exports `ResolveTargetOptions`, `ResolvedTarget`, `TargetCredential`, `ConnectorEntry`, `LoginCredential`, `LoginStoreOptions`, `LoginKeyring`, `NodeTransportOptions`, `OutboxEntry`, `OutboxRequest`, `OutboxOptions`, `OutboxStatus`, `OutboxFlushResult`, `FlushOptions`, `HookBoundary`, `HookLifecycleMapping`, and `StorageOptions`.
 
@@ -107,8 +107,7 @@ Names that are not SDK methods, and their replacements:
 |---|---|
 | `getUsageAnalytics` | `getUsageCounters` |
 | `getDiagnostics` | `diagnostics(domain?)` |
-| `checkConnectorHealth` | `getConnectorHealth` |
-| `createConnector({ config })` | `createConnector({ provider, settings })` |
+| `checkConnectorHealth`, `createConnector`, and the other connector methods | [Sources](/sources/); the connector API was retired |
 | `listEntities`, `getEntity`, `listPinnedEntities` | `listKnowledgeEntities`, `getKnowledgeEntity`, `getPinnedEntities` |
 | `checkFtsConsistency` | `checkFts({ repair? })` |
 | `getConfig`, `setConfig` | `listConfig`, `writeConfig(file, content)` |

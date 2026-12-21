@@ -37,7 +37,6 @@
 	"platform/daemon/src/runtime/operator/jobs-owner.ts",
 	"platform/daemon/src/workspace/conversion-owner.ts",
 	"platform/core/src/read-scope.ts",
-	"platform/daemon/src/embeddings/vectors/projection-owner.ts",
 	"platform/daemon/src/auth/organization-store.ts",
 	"platform/daemon/src/auth/organization-operations.ts",
 	"platform/daemon/src/auth/organization-admin.ts",

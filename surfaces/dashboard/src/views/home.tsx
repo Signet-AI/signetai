@@ -392,7 +392,7 @@ function NeedsAttention({
 							pendingLabel="Re-indexing…"
 							doneLabel="Re-index requested. Health updates when the sync finishes."
 							onRun={async () => {
-								const result = await api.reindexSource(source);
+								const result = await api.reindexSource(source.id);
 								if (result.ok) onSourcesChanged();
 								return result;
 							}}

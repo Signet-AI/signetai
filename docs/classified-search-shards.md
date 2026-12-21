@@ -8,8 +8,8 @@ store feeds; `fts_writer.rs` and `compartments.rs` journal and move rows. Schema
 installation: `migrations/v177_classifications.rs`; atomic transitions:
 `isolation_classifications.rs`. `platform/core/src/compartment-shards.ts` only wraps
 these operations for TypeScript callers.
-The daemon schedules transitions (`memory/classifications/owner.ts`) and vector
-rebuilds (`embeddings/vectors/projection-owner.ts`).
+The daemon submits these operations through the DB owner (`db/owner/runtime.ts`
+and `embeddings/vectors/projection.ts`).
 
 ## Shared indexes leak ranking
 

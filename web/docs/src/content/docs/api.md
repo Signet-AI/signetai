@@ -160,7 +160,7 @@ daemon's database owner is retired:
 | [Organization](/api/organization/) | Organization mode: sign-in, people, teams, agents, classifications, settings, and operator tasks. |
 | [Memory](/api/memory/) | Create, retrieve, revise, recall, and embed memories. |
 | [Documents and sources](/api/documents-sources/) | Document ingestion, source connections, file imports, and durable transcript imports. |
-| [Runtime extensions](/api/runtime-extensions/) | Connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and secret endpoints. |
+| [Runtime extensions](/api/runtime-extensions/) | Retired connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and secret endpoints. |
 | [Sessions and hooks](/api/sessions-hooks/) | Harness hook and session lifecycle endpoints. |
 | [Operations](/api/operations/) | Git sync, updates, diagnostics, repair, and pipeline operation endpoints. |
 | [Knowledge and ontology](/api/knowledge-ontology/) | Knowledge navigation, ontology proposal, Dreaming, and checkpoint endpoints. |

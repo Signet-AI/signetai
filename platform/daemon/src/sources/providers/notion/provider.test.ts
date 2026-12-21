@@ -243,7 +243,11 @@ describe("notion-source-provider", () => {
 		const rows = sourceRows(source.id);
 		expect(rows.find((entry) => entry.source_external_id === "a")).toMatchObject({ is_deleted: 0 });
 		expect(rows.find((entry) => entry.source_external_id === "a")?.content).toContain("A v2");
-		expect(rows.find((entry) => entry.source_external_id === "b")).toMatchObject({ is_deleted: 1 });
+		expect(rows.find((entry) => entry.source_external_id === "b")).toMatchObject({ is_deleted: 1, content: "" });
+		const indexedText = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT COUNT(*) AS count FROM memory_artifacts_fts WHERE memory_artifacts_fts MATCH 'v1'").get(),
+		);
+		expect(indexedText).toEqual({ count: 0 });
 
 		requests.length = 0;
 		const third = await sync(source);

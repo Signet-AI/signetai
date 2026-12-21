@@ -1233,5 +1233,25 @@
 		"path": "platform/native/src/search.rs",
 		"reason": "Hybrid score merging runs in signet-core isolation_search (merge_hybrid_scores, search.hybrid); the @signet/native copy had no production caller.",
 		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/filesystem/connector.ts",
+		"reason": "The /api/connectors filesystem document connector duplicated Sources without a lifecycle; index folders as Sources.",
+		"retiredIn": "2026-12-20"
+	},
+	{
+		"path": "platform/daemon/src/sources/providers/filesystem/connector-registry.ts",
+		"reason": "The connectors table registry belonged to the retired /api/connectors subsystem; Sources own ingestion.",
+		"retiredIn": "2026-12-20"
+	},
+	{
+		"path": "platform/core/src/connector-types.ts",
+		"reason": "Connector runtime types belonged to the retired /api/connectors subsystem; Sources own ingestion.",
+		"retiredIn": "2026-12-20"
+	},
+	{
+		"path": "platform/daemon/src/embeddings/vectors/projection-owner.ts",
+		"reason": "The vector projection runs through native index.project; the only remaining handler wrote documents for the retired /api/connectors subsystem.",
+		"retiredIn": "2026-12-21"
 	}
 ]

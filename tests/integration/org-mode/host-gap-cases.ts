@@ -39,64 +39,6 @@ async function snapshot(host: HostFixture, sql: string, params: string[]): Promi
 		await rm(path, { force: true });
 	}
 }
-for (const signature of [
-	"GET /api/connectors",
-	"GET /api/connectors/:id",
-	"GET /api/connectors/:id/health",
-	"POST /api/connectors",
-	"DELETE /api/connectors/:id",
-	"POST /api/connectors/:id/sync",
-	"POST /api/connectors/:id/sync/full",
-	"POST /api/connectors/resync",
-]) {
-	proof(signature, async (host) => {
-		const rootPath = join(host.daemon.root, `connector-${randomUUID()}`);
-		await mkdir(rootPath);
-		const registered = ok(
-			await host.local("/api/connectors", "POST", {
-				provider: "filesystem",
-				displayName: "Host fixture",
-				settings: { rootPath },
-			}),
-			"connector fixture registration",
-			201,
-		);
-		const connectorId = text(registered.id);
-		const [method, rawPath] = signature.split(" ");
-		assert(method && rawPath);
-		const path = rawPath.replace(":id", connectorId) + (rawPath.endsWith("/full") ? "?confirm=true" : "");
-		try {
-			if (signature === "POST /api/connectors") {
-				const row = ok(await host.local(`/api/connectors/${connectorId}`), "registered connector readback");
-				expect(record(JSON.parse(text(row.config_json))).settings).toEqual({ rootPath });
-			} else {
-				const result = ok(await host.local(path, method, method === "POST" ? {} : undefined), signature);
-				if (signature === "GET /api/connectors")
-					expect(rows(result.connectors).some((row) => row.id === connectorId)).toBe(true);
-				else if (signature === "GET /api/connectors/:id") expect(result.id).toBe(connectorId);
-				else if (signature.endsWith("/health")) {
-					expect(result.id).toBe(connectorId);
-					expect(result.documentCount).toBe(0);
-				} else if (method === "DELETE") {
-					expect(result.deleted).toBe(true);
-					expect((await host.local(`/api/connectors/${connectorId}`)).status).toBe(404);
-				} else {
-					if (signature.endsWith("/resync")) {
-						expect(result.started).toBe(1);
-						expect(result.failed).toBe(0);
-					} else expect(result.status).toBe("syncing");
-					await until(async () => {
-						const row = ok(await host.local(`/api/connectors/${connectorId}`), "connector sync readback");
-						return row.status === "idle" && typeof row.last_sync_at === "string" && row.last_error === null;
-					}, "connector scan completion and durable cursor");
-				}
-			}
-		} finally {
-			if (method !== "DELETE") ok(await host.local(`/api/connectors/${connectorId}`, "DELETE"), "connector undo");
-			await rm(rootPath, { recursive: true });
-		}
-	});
-}
 proof("GET /api/harnesses", async (host) => {
 	const value = ok(await host.local("/api/harnesses"), "harness inventory");
 	expect(rows(value.connectors).some((row) => row.id === "codex")).toBe(true);
