@@ -395,7 +395,7 @@ unclaimed `team` daemon stop working when the organization is claimed
 
 | Status | When |
 |---|---|
-| `400` | The body is not a JSON object, `name` is empty or too long, `role` is invalid, or `expiresAt` is a string that is not a valid timestamp. An empty or non-string `expiresAt` (for example a number) creates a key that does not expire ([#2468](https://github.com/Signet-AI/signetai/issues/2468)). |
+| `400` | The body is not a JSON object, has an unknown field, `name` is empty or too long, `role` or a permission is invalid, or `expiresAt` is not an ISO date-time string. Omit `expiresAt` or send `null` for a key that does not expire. |
 | `403` | The credential lacks `admin`. |
 | `429` | Rate limited. |
 

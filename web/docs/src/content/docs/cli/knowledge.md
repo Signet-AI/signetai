@@ -7,7 +7,7 @@ These commands browse and maintain the knowledge graph, run Dreaming, and compil
 
 Most commands accept `--agent <name>` for the agent scope (default `default`) and `--json` for JSON output.
 
-When the daemon is down, `knowledge` and most `ontology` commands print "Daemon is not running" and exit `0` ([#2372](https://github.com/Signet-AI/signetai/issues/2372)). When the daemon answers with an error, `ontology` commands exit `1`.
+When the daemon is down, `knowledge` and `ontology` commands print "Daemon is not running" and exit `5`. When the daemon answers with an error, `ontology` commands exit `1`.
 
 ## `signet knowledge`
 

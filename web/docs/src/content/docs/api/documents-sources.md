@@ -891,7 +891,8 @@ Resending a chunk that was already stored with identical bytes returns the
 current offset. A chunk past the acknowledged offset, overlapping it with
 different bytes, or for a stale generation returns `409`. Read
 `upload_offset` from `GET /api/sources/imports/:jobId` to resume. A checksum
-mismatch returns `413` ([#2442](https://github.com/Signet-AI/signetai/issues/2442)).
+mismatch, a negative offset, or an empty chunk returns `400` naming the field;
+only an oversized chunk returns `413`.
 
 ### POST /api/sources/imports/:jobId/files/:fileId/finalize
 

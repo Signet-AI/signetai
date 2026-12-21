@@ -20,7 +20,7 @@ Commands with their own exit codes:
 | Command | Exit codes |
 |---|---|
 | `signet doctor` | `0` healthy, `2` degraded, `1` unavailable (daemon not running or unhealthy, or workspace files or database missing). Against an organization: `2` when it finds problems |
-| `signet route doctor` | `1` when a target is broken or the daemon is unreachable. With `--json`, `0` even when a target is broken ([#2384](https://github.com/Signet-AI/signetai/issues/2384)) |
+| `signet route doctor` | `1` when a target is broken or the daemon is unreachable, with or without `--json` |
 | `signet remote` | `2` when the workspace must be converted or set up first, or a password is required; `3` not signed in; `4` refused because the caller is not on the host; `1` other failures |
 | `signet secret has <name>` | `0` if the secret exists, `1` if not |
 | `signet secret exec` | The exit code of the command it ran. `0` if the job was only queued. `1` if the request failed |
@@ -31,7 +31,7 @@ Commands with their own exit codes:
 
 `signet hook` exits 0 on daemon failures so a harness keeps running without Signet. `signet hook session-start` prints the identity files from disk when the daemon is offline or times out.
 
-Commands that need the daemon, such as `signet remember`, `signet recall`, and the `knowledge` and `ontology` commands, print "Daemon is not running" and exit `0` when the daemon is down ([#2372](https://github.com/Signet-AI/signetai/issues/2372)). Check `signet status --json` before you rely on them in a script.
+Commands that need the daemon, such as `signet remember`, `signet recall`, `signet api-key`, and the `knowledge` and `ontology` commands, print "Daemon is not running" and exit `5` when the daemon is down, so a script can tell "start the daemon and retry" from other failures. `signet hook` keeps exiting `0` (see above).
 
 ## Automation notes
 
