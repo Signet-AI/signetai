@@ -282,6 +282,15 @@ import type {
 	LlmUsage,
 } from "@signet/core";
 import type { WriteAuthor } from "../../auth/audit-owner";
+import {
+	type DreamingInferenceAttempt,
+	DreamingInferenceError,
+	type DreamingInferenceTarget,
+	type DreamingPassUsage,
+	dreamingPassUsage,
+	inferenceTargetsJson,
+	parseDreamingInferenceTargets,
+} from "./usage";
 import { authoredAuditStatements } from "../../auth/audit-owner";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { DbOwnerDeadlineError, DbOwnerDiedError } from "../../db/owner/client";
@@ -554,6 +563,7 @@ export interface DreamingPassRow extends Partial<Omit<import("@signet/core-bindi
 	readonly tokensCacheWrite: number | null;
 	readonly tokensPeakContext: number | null;
 	readonly tokensCost: number | null;
+	readonly inferenceTargets: readonly DreamingInferenceTarget[] | null;
 	readonly mutationsApplied: number | null;
 	readonly mutationsSkipped: number | null;
 	readonly mutationsFailed: number | null;
@@ -561,6 +571,19 @@ export interface DreamingPassRow extends Partial<Omit<import("@signet/core-bindi
 	readonly error: string | null;
 	readonly policyHash: string | null;
 	readonly policySource: "default" | "custom" | null;
+}
+
+type StoredDreamingPass = Omit<DreamingPassRow, "inferenceTargets"> & {
+	readonly inferenceTargetsJson: string | null;
+};
+
+function readDreamingPassRow<T extends StoredDreamingPass>({
+	inferenceTargetsJson,
+	...row
+}: T): Omit<T, "inferenceTargetsJson"> & {
+	readonly inferenceTargets: readonly DreamingInferenceTarget[] | null;
+} {
+	return { ...row, inferenceTargets: parseDreamingInferenceTargets(inferenceTargetsJson) };
 }
 
 export interface DreamingWorkloadDiagnostics {
@@ -645,7 +668,7 @@ export interface DreamingAgentExecutor {
 		}) => void;
 	}): Promise<{
 		readonly summary?: string;
-		readonly usage?: LlmUsage | null;
+		readonly attempts?: readonly DreamingInferenceAttempt[];
 		readonly attribution?: DreamingPassAttribution | null;
 	}>;
 }
@@ -917,7 +940,13 @@ export async function createDreamingPassThroughOwner(
 	}
 }
 
-async function failDreamingPass(accessor: DbAccessor, passId: string, error: string): Promise<void> {
+async function failDreamingPass(
+	accessor: DbAccessor,
+	passId: string,
+	error: string,
+	spent: DreamingPassUsage,
+): Promise<void> {
+	const usage = spent.usage;
 	await ownerTransaction(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.pass.fail",
@@ -926,9 +955,23 @@ async function failDreamingPass(accessor: DbAccessor, passId: string, error: str
 				`UPDATE dreaming_passes
 				 SET status = 'failed',
 				     completed_at = datetime('now'),
-				     error = ?
+				     error = ?,
+				     tokens_consumed = ?, tokens_input = ?, tokens_output = ?,
+				     tokens_cache_read = ?, tokens_cache_write = ?, tokens_peak_context = ?, tokens_cost = ?,
+				     inference_targets_json = ?
 				 WHERE id = ?`,
-				[error, passId],
+				[
+					error,
+					usage?.totalTokens ?? null,
+					usage?.inputTokens ?? null,
+					usage?.outputTokens ?? null,
+					usage?.cacheReadTokens ?? null,
+					usage?.cacheCreationTokens ?? null,
+					usage?.peakContextTokens ?? null,
+					usage?.totalCost ?? null,
+					inferenceTargetsJson(spent),
+					passId,
+				],
 			),
 		],
 		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
@@ -981,7 +1024,7 @@ export async function getDreamingPasses(
 	readScope?: ReadScope,
 ): Promise<readonly DreamingPassRow[]> {
 	const predicate = dreamingReadPredicate("", readScope);
-	const rows = await ownerQueryAll<DreamingPassRow>(
+	const rows = await ownerQueryAll<StoredDreamingPass>(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.passes.list",
 		`SELECT agent_id AS agentId, id, mode, status, started_at AS startedAt,
@@ -989,7 +1032,7 @@ export async function getDreamingPasses(
 		        tokens_input AS tokensInput, tokens_output AS tokensOutput,
 		        tokens_cache_read AS tokensCacheRead, tokens_cache_write AS tokensCacheWrite,
 		        tokens_peak_context AS tokensPeakContext,
-		        tokens_cost AS tokensCost,
+		        tokens_cost AS tokensCost, inference_targets_json AS inferenceTargetsJson,
 		        mutations_applied AS mutationsApplied,
 		        mutations_skipped AS mutationsSkipped,
 		        mutations_failed AS mutationsFailed,
@@ -1002,7 +1045,7 @@ export async function getDreamingPasses(
 		[...(readScope ? [] : [agentId]), ...predicate.args, limit],
 		{ deadlineMs: 30_000, estimatedWorkUnits: Math.max(1, Math.min(limit, 100)) },
 	);
-	return withDreamPassReview(rows, readScope);
+	return withDreamPassReview(rows.map(readDreamingPassRow), readScope);
 }
 
 export interface DreamingPassPolicyRecord {
@@ -1053,7 +1096,7 @@ function dreamingPassSelect(includeAgent = false): string {
 				tokens_input AS tokensInput, tokens_output AS tokensOutput,
 				tokens_cache_read AS tokensCacheRead, tokens_cache_write AS tokensCacheWrite,
 		        tokens_peak_context AS tokensPeakContext,
-				tokens_cost AS tokensCost,
+				tokens_cost AS tokensCost, inference_targets_json AS inferenceTargetsJson,
 				mutations_applied AS mutationsApplied,
 				mutations_skipped AS mutationsSkipped,
 				mutations_failed AS mutationsFailed,
@@ -1069,14 +1112,16 @@ export async function getDreamingPass(
 	options: DreamingPassReadOptions = {},
 ): Promise<DreamingPassScope | null> {
 	const predicate = dreamingReadPredicate("", options.readScope);
-	const row = await ownerQueryOne<DreamingPassScope>(
+	const row = await ownerQueryOne<StoredDreamingPass & { readonly agentId: string }>(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.pass.read",
 		`${dreamingPassSelect(true)} WHERE ${options.readScope ? "1=1" : "agent_id = ?"} AND id = ? ${predicate.sql} LIMIT 1`,
 		[...(options.readScope ? [] : [agentId]), passId, ...predicate.args],
 		{ deadlineMs: 30_000, estimatedWorkUnits: 1, signal: options.signal },
 	);
-	return row ? ((await withDreamPassReview([row], options.readScope, options.signal))[0] ?? null) : null;
+	return row
+		? ((await withDreamPassReview([readDreamingPassRow(row)], options.readScope, options.signal))[0] ?? null)
+		: null;
 }
 
 export async function getActiveDreamingPasses(
@@ -1085,14 +1130,14 @@ export async function getActiveDreamingPasses(
 	options: DreamingPassReadOptions = {},
 ): Promise<readonly DreamingPassScope[]> {
 	const predicate = dreamingReadPredicate("", options.readScope);
-	const rows = await ownerQueryAll<DreamingPassScope>(
+	const rows = await ownerQueryAll<StoredDreamingPass & { readonly agentId: string }>(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.passes.active",
 		`${dreamingPassSelect(true)} WHERE ${options.readScope ? "1=1" : "agent_id = ?"} AND status = 'running' ${predicate.sql} ORDER BY started_at ASC, id ASC`,
 		[...(options.readScope ? [] : [agentId]), ...predicate.args],
 		{ deadlineMs: 30_000, estimatedWorkUnits: 10, signal: options.signal },
 	);
-	return withDreamPassReview(rows, options.readScope, options.signal);
+	return withDreamPassReview(rows.map(readDreamingPassRow), options.readScope, options.signal);
 }
 
 const DREAMING_CODEMODE_PROMPT =
@@ -1891,6 +1936,7 @@ async function executeDreamingAgentPass(
 	let toolCallSequence = 0;
 	let applied = 0;
 	let failed = 0;
+	let attempts: readonly DreamingInferenceAttempt[] = [];
 	try {
 		const historyScopes = liveOptions?.userRequest !== undefined ? [agentId] : scopes;
 		await ownerTransaction(
@@ -2187,23 +2233,30 @@ ${JSON.stringify(liveOptions.userRequest)}
 			mode,
 			promptChars: passPrompt.length,
 		});
-		const executorResult = await executor.run({
-			passId,
-			prompt: passPrompt,
-			tools,
-			timeoutMs: cfg.timeout,
-			maxTokens: cfg.maxOutputTokens ?? undefined,
-			onEvent: (event) => {
-				if (isPiCompactionStart(event)) {
-					logger.warn("dreaming", "Pi auto-compaction fired inside a Dreaming pass", {
-						passId,
-						reason: event.reason ?? null,
-					});
-				}
-				publishDreamingAgentEvent(passId, event, live);
-			},
-			onSessionInfo: (info) => publishDreamingSessionInfo(passId, info, live),
-		});
+		const executorResult = await executor
+			.run({
+				passId,
+				prompt: passPrompt,
+				tools,
+				timeoutMs: cfg.timeout,
+				maxTokens: cfg.maxOutputTokens ?? undefined,
+				onEvent: (event) => {
+					if (isPiCompactionStart(event)) {
+						logger.warn("dreaming", "Pi auto-compaction fired inside a Dreaming pass", {
+							passId,
+							reason: event.reason ?? null,
+						});
+					}
+					publishDreamingAgentEvent(passId, event, live);
+				},
+				onSessionInfo: (info) => publishDreamingSessionInfo(passId, info, live),
+			})
+			.catch((error: unknown) => {
+				if (error instanceof DreamingInferenceError) attempts = error.attempts;
+				throw error;
+			});
+		attempts = executorResult.attempts ?? [];
+		const spent = dreamingPassUsage(attempts);
 		if (mode === "incremental-content" && memoryHeadCommitInput === null) {
 			const rejection = memoryHeadCommitRejection;
 			throw new Error(
@@ -2214,7 +2267,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 		}
 		const summary = executorResult.summary?.trim() || "Agentic Dreaming pass completed";
 		const attribution = executorResult.attribution ?? null;
-		const usage = executorResult.usage ?? null;
+		const usage = spent.usage;
 		const tokensConsumed = usage?.totalTokens ?? null;
 		const nextWatermarkByScope = new Map<string, string | null>();
 		for (const scope of scopes) {
@@ -2255,6 +2308,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 			cacheCreationTokens: usage?.cacheCreationTokens ?? null,
 			peakContextTokens: usage?.peakContextTokens ?? null,
 			totalCost: usage?.totalCost ?? null,
+			inferenceTargetsJson: inferenceTargetsJson(spent),
 			applied,
 			failed,
 			summary,
@@ -2352,8 +2406,9 @@ ${JSON.stringify(liveOptions.userRequest)}
 		const message = error instanceof Error ? error.message : String(error);
 		recordPipelineError("decision", isPipelineTimeout(error) ? "DECISION_TIMEOUT" : "DECISION_INVALID");
 		logger.error("dreaming", "Agentic dreaming pass failed", undefined, { error: message });
+		const spent = dreamingPassUsage(attempts);
 		try {
-			await failDreamingPass(accessor, passId, message);
+			await failDreamingPass(accessor, passId, message, spent);
 		} finally {
 			live.finish(passId, isDreamingPassCancellation(error) ? "cancelled" : "failed", { error: message });
 			recordDreamingPassTelemetry({
@@ -2361,7 +2416,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 				outcome: isDreamingPassCancellation(error) ? "cancelled" : "failed",
 				outcomeCode: isDreamingPassCancellation(error) ? "cancelled" : isPipelineTimeout(error) ? "timeout" : "error",
 				effects: dreamingPassEffects(effects, toolCallSequence, passStartedAtMs),
-				usage: null,
+				usage: spent.usage,
 			});
 		}
 		recordPipelineOperation({
@@ -2593,7 +2648,7 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		`UPDATE dreaming_passes SET status = 'completed', completed_at = datetime('now'),
 		 tokens_consumed = ?, tokens_input = ?, tokens_output = ?,
 		 tokens_cache_read = ?, tokens_cache_write = ?, tokens_peak_context = ?, tokens_cost = ?,
-		 mutations_applied = ?, mutations_skipped = ?,
+		 inference_targets_json = ?, mutations_applied = ?, mutations_skipped = ?,
 		 mutations_failed = ?, summary = ? WHERE id = ?`,
 	).run(
 		input.tokensConsumed,
@@ -2603,6 +2658,7 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		input.cacheCreationTokens,
 		input.peakContextTokens ?? null,
 		input.totalCost,
+		input.inferenceTargetsJson,
 		input.applied,
 		0,
 		input.failed,

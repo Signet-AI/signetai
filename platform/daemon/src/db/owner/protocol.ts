@@ -812,6 +812,7 @@ export interface DbOwnerDreamingPassFinalize {
 	readonly cacheCreationTokens: number | null;
 	readonly peakContextTokens: number | null;
 	readonly totalCost: number | null;
+	readonly inferenceTargetsJson: string | null;
 	readonly applied: number;
 	readonly failed: number;
 	readonly summary: string;

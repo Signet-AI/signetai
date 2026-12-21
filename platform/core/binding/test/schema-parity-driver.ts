@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199, 200, 201, 202, 203] as const;
+const addedVersions = [197, 198, 199, 200, 201, 202, 203, 204] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -35,6 +35,7 @@ const addedVersionValues = new Set<string>(addedVersions.map(String));
 const addedColumns = new Map([
 	["transcript_capture_jobs", { column: "lifecycle_token", sql: ", lifecycle_token TEXT NOT NULL DEFAULT ''" }],
 	["embedding_index_state", { column: "projection_cursor_generation", sql: ", projection_cursor_generation INTEGER" }],
+	["dreaming_passes", { column: "inference_targets_json", sql: ", inference_targets_json TEXT" }],
 ]);
 const artifactFreshness = {
 	current:

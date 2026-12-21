@@ -928,6 +928,7 @@ const KNOWLEDGE_READ_COLUMNS: Readonly<Record<string, readonly string[]>> = {
 		"tokens_cache_read",
 		"tokens_cache_write",
 		"tokens_cost",
+		"inference_targets_json",
 		"head_revision",
 		"head_hash",
 		"head_added",

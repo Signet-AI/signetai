@@ -130,7 +130,7 @@ describe("A Dreaming pass run by an out-of-process ACPX agent", () => {
 				if (!result.ok) throw new Error(result.error.message);
 				return {
 					summary: "Reviewed the queued evidence",
-					usage: result.value.attempts.find((attempt) => attempt.ok)?.usage ?? null,
+					attempts: result.value.attempts,
 				};
 			},
 		};
