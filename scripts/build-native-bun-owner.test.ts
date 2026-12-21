@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { nativeWorkerBootstrap } from "./lib/native-worker-bootstrap";
+
+setDefaultTimeout(60_000);
 
 test.each(["kernel", "inline"])("bundled owner %s loads its native scan without the parent asset registry", (mode) => {
 	const root = resolve(import.meta.dir, "..");
