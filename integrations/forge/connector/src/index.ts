@@ -25,7 +25,7 @@ const SIGNET_FORGE_MARKER = "Managed by Signet (@signet/connector-forge)";
 export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
 	const configured = env.FORGE_CONFIG?.trim();
 	if (configured) return resolve(expandHome(configured));
-	const home = env.HOME?.trim() || homedir();
+	const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
 	const legacyPath = join(home, "forge");
 	return existsSync(legacyPath) ? legacyPath : join(home, ".forge");
 }

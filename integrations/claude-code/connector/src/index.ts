@@ -71,11 +71,14 @@ function signetHookName(hook: unknown): string | undefined {
 }
 
 export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
-	return env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude");
+	return env.CLAUDE_CONFIG_DIR?.trim() || join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".claude");
 }
 
 function claudeJsonPath(env: NodeJS.ProcessEnv = process.env): string {
-	return join(env.CLAUDE_CONFIG_DIR?.trim() || homedir(), ".claude.json");
+	return join(
+		env.CLAUDE_CONFIG_DIR?.trim() || env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(),
+		".claude.json",
+	);
 }
 
 function readClaudeMcpSettings(): Record<string, unknown> | undefined {

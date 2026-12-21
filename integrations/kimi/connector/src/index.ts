@@ -233,9 +233,9 @@ export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
 	if (current) return current;
 	const legacy = env.KIMI_CODE_HOME?.trim();
 	if (legacy) return legacy;
-	const home = join(homedir(), ".kimi");
+	const home = join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".kimi");
 	if (existsSync(home)) return home;
-	const legacyHome = join(homedir(), ".kimi-code");
+	const legacyHome = join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".kimi-code");
 	return existsSync(legacyHome) ? legacyHome : home;
 }
 

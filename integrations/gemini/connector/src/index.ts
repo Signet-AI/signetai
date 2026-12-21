@@ -37,8 +37,8 @@ function readGeminiSettings(settingsPath: string): JsonObject | null {
 	}
 }
 
-export function resolveHome(_env: NodeJS.ProcessEnv = process.env): string {
-	return join(homedir(), ".gemini");
+export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
+	return join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".gemini");
 }
 
 export class GeminiConnector extends BaseConnector {
