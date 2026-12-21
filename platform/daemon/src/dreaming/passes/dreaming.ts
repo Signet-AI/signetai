@@ -753,6 +753,26 @@ export async function getDreamingState(
 	};
 }
 
+export async function getDreamingModeServedAt(
+	accessor: DbAccessor,
+	scopes: readonly string[],
+	mode: DreamingMode,
+	compartmentId: number | null,
+	ownerMaintenance?: DbOwnerMaintenance,
+): Promise<ReadonlyMap<string, number>> {
+	if (scopes.length === 0) return new Map();
+	const rows = await ownerQueryAll<{ agentId: string; servedAt: number }>(
+		ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor)),
+		"dreaming.passes.mode-served-at",
+		`SELECT agent_id AS agentId, MAX(julianday(started_at)) AS servedAt FROM dreaming_passes
+		 WHERE mode = ? AND compartment_id IS ? AND agent_id IN (${scopes.map(() => "?").join(",")})
+		 GROUP BY agent_id`,
+		[mode, compartmentId, ...scopes],
+		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
+	);
+	return new Map(rows.map((row) => [row.agentId, row.servedAt]));
+}
+
 function resetDreamingTokens(
 	db: WriteDb,
 	agentId: string,

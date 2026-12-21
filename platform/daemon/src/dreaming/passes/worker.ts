@@ -25,6 +25,7 @@ import {
 	enqueueDreamingHygieneAttention,
 	enqueueDreamingSurprisalAttention,
 	evaluateDreamingTrigger,
+	getDreamingModeServedAt,
 	hasDreamingEpisodicBacklog,
 	isDreamingHaltActive,
 	probeDreamingEpisodicBacklog,
@@ -731,6 +732,22 @@ export function startDreamingWorker(
 		return await hasScopedAttention(owner, [scope], compartmentId, DREAMING_CONTENT_ATTENTION_KINDS);
 	}
 
+	async function scheduledOwner(
+		mode: DreamingMode,
+		candidates: readonly string[],
+		scopes: readonly string[],
+		compartmentId: number | null,
+	): Promise<string | null> {
+		if (mode !== "incremental-content") {
+			return scopes.includes(defaultAgentId) ? defaultAgentId : (candidates[0] ?? null);
+		}
+		const eligible: string[] = [];
+		for (const scope of candidates) if (await hasContentWork(scope, compartmentId)) eligible.push(scope);
+		const served = await getDreamingModeServedAt(accessor, eligible, mode, compartmentId, options.ownerMaintenance);
+		const order = (scope: string): number => served.get(scope) ?? Number.NEGATIVE_INFINITY;
+		return eligible.sort((a, b) => order(a) - order(b) || a.localeCompare(b))[0] ?? null;
+	}
+
 	async function startIncrementalPasses(
 		runAgentId: string,
 		scopes: readonly string[],
@@ -893,7 +910,10 @@ export function startDreamingWorker(
 				budget: evidenceRetry.hourlyBudget,
 			});
 		}
-		let triggeredPartition: DreamingPartition | null = null;
+		const triggered = new Map<
+			string,
+			{ readonly partition: DreamingPartition; readonly log: Record<string, unknown> }
+		>();
 		for (const partition of partitions) {
 			const scopeId = partition.agentId;
 			if (stopped) return;
@@ -932,13 +952,12 @@ export function startDreamingWorker(
 					partition.compartmentId,
 				);
 				if (!decision.trigger) continue;
-				triggeredPartition = partition;
-				logger.info(
-					"dreaming-worker",
-					"Starting scheduled dreaming pass",
-					scheduledTriggerLogData(scopeId, decision, probe, cfg.tokenThreshold),
-				);
-				break;
+				const first = triggered.values().next().value;
+				if (first !== undefined && first.partition.compartmentId !== partition.compartmentId) continue;
+				triggered.set(scopeId, {
+					partition,
+					log: scheduledTriggerLogData(scopeId, decision, probe, cfg.tokenThreshold),
+				});
 			} catch (e) {
 				if (e instanceof AlreadyRunningError) return;
 				logger.error("dreaming-worker", "Dreaming scope check failed", undefined, {
@@ -947,14 +966,16 @@ export function startDreamingWorker(
 				});
 			}
 		}
-		if (triggeredPartition === null) return;
-		const { agentId: triggeredScope, compartmentId } = triggeredPartition;
+		const first = triggered.values().next().value;
+		if (first === undefined) return;
+		const { compartmentId } = first.partition;
+		const candidates = [...triggered.keys()];
 		const scopes = partitions
 			.filter((partition) => partition.compartmentId === compartmentId)
 			.map((partition) => partition.agentId);
 		const mode = await selectDreamingCheckMode(
 			accessor,
-			scopes,
+			candidates,
 			compartmentId === null ? nextScheduledFocus : nextClassifiedFocus,
 			options.ownerMaintenance,
 			compartmentId,
@@ -962,11 +983,16 @@ export function startDreamingWorker(
 		if (mode !== "incremental" && usedSlots(compartmentId) > 0) return;
 		if (compartmentId === null) nextScheduledFocus = dreamingFocusOfMode(mode) ?? nextScheduledFocus;
 		else nextClassifiedFocus = dreamingFocusOfMode(mode) ?? nextClassifiedFocus;
-		if (mode === "incremental-content" && !(await hasContentWork(triggeredScope, compartmentId))) {
-			logger.info("dreaming-worker", "Scheduled content pass found no measurable work", { triggeredScope });
+		const owner = await scheduledOwner(mode, candidates, scopes, compartmentId);
+		if (owner === null) {
+			logger.info("dreaming-worker", "Scheduled pass found no eligible scope", { mode, candidates });
 			return;
 		}
-		const owner = mode === "incremental-content" || !scopes.includes(defaultAgentId) ? triggeredScope : defaultAgentId;
+		logger.info("dreaming-worker", "Starting scheduled dreaming pass", {
+			...(triggered.get(owner)?.log ?? first.log),
+			mode,
+			agentId: owner,
+		});
 		try {
 			const started = await admit(async () =>
 				mode === "incremental"
