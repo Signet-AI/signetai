@@ -136,13 +136,13 @@ export abstract class BaseConnector {
 		);
 	}
 	protected linkWorkspaceSkills(ledger: InstallLedger, basePath: string, home: string): readonly string[] {
-		removeSkillLinks(home);
+		removeSkillLinks(home, (path) => ledger.release(path));
 		return ledger
 			.linkSkills(join(basePath, "skills"), join(home, "skills"))
 			.map((path) => `Skipped skill link ${path}: the path exists and Signet does not own it`);
 	}
-	protected pruneWorkspaceLinks(home: string): string[] {
-		return removeWorkspaceLinks(home);
+	protected pruneWorkspaceLinks(ledger: InstallLedger, home: string): string[] {
+		return removeWorkspaceLinks(home, (path) => ledger.release(path));
 	}
 	protected unlinkWorkspaceSkills(home: string): string[] {
 		return removeSkillLinks(home);

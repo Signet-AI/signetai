@@ -1482,7 +1482,7 @@ export class CodexConnector extends BaseConnector {
 		const codexHome = this.getCodexHome();
 		const ledger = this.ledger(expandedBasePath);
 		const fs = ledgerFs(ledger);
-		this.pruneWorkspaceLinks(codexHome);
+		this.pruneWorkspaceLinks(ledger, codexHome);
 
 		const configPath = this.getConfigPath();
 		const runtime = this.resolveCodexDesktopNode();

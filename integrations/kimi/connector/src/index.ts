@@ -282,7 +282,7 @@ export class KimiConnector extends BaseConnector {
 		}
 
 		const kimiHome = this.getKimiHome();
-		this.pruneWorkspaceLinks(kimiHome);
+		this.pruneWorkspaceLinks(ledger, kimiHome);
 		if (patchConfigToml(ledger, configPath, buildKimiHookEntries([launcher.command, ...launcher.args]))) {
 			configsPatched.push(configPath);
 		}
