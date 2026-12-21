@@ -722,6 +722,17 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'
 			"printf '[acpx] tokens: input=1200 output=340 cache_read=5000 cache_write=60 total=6600\\n' >&2\nexit 1",
 		);
 		expect(quiet instanceof InferenceRunError ? quiet.usage : null).toEqual(reported);
+		const toolCall =
+			'{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"shell"}}}';
+		const toolOnly = await failure("json", `printf '%s\\n' '${toolCall}' '${result}'`);
+		expect(toolOnly).toBeInstanceOf(InferenceRunError);
+		expect(toolOnly instanceof Error ? toolOnly.message : "").toBe(
+			"codex via ACPX JSON output did not include a final response",
+		);
+		expect(toolOnly instanceof InferenceRunError ? toolOnly.usage : null).toEqual(reported);
+		const malformed = await failure("json", `printf '%s\\n' '${result}' 'not json'`);
+		expect(malformed instanceof Error ? malformed.message : "").toContain("emitted invalid JSON on line 2");
+		expect(malformed instanceof InferenceRunError ? malformed.usage : null).toEqual(reported);
 	});
 
 	it("adds the usage of empty ACPX attempts to the attempt that answers", async () => {
