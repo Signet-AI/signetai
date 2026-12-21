@@ -24,7 +24,7 @@
 	],
 	"scripts": {
 		"build": "bun ../../../scripts/build-core-binding.ts",
-		"typecheck": "tsc --noEmit -p tsconfig.json"
+		"typecheck": "bun check -p tsconfig.json"
 	},
 	"dependencies": {
 		"msgpackr": "1.11.8"

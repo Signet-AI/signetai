@@ -39,7 +39,7 @@ step_signet() {
     set -e
     command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq git)
     command -v sqlite3 >/dev/null || (apt-get update -qq && apt-get install -y -qq sqlite3) || true
-    [ -x "$BUN_INSTALL/bin/bun" ] || curl -fsSL https://bun.sh/install | BUN_INSTALL=$BUN_INSTALL bash -s "bun-v1.4.2"
+    [ -x "$BUN_INSTALL/bin/bun" ] || curl -fsSL https://bun.sh/install | BUN_INSTALL=$BUN_INSTALL bash -s "bun-v1.5.0"
     [ -x "$CARGO_HOME/bin/cargo" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
     [ -d "$SIGNET_DIR/.git" ] || git clone --filter=blob:none https://github.com/Signet-AI/signetai.git "$SIGNET_DIR"
     cd "$SIGNET_DIR"

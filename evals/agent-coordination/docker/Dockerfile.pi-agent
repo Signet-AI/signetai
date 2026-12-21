@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Real Pi CLI + the Signet Pi extension BUILT FROM THIS BRANCH. No LLM access, no key, no gold at build time.
 # Build from repo root:  docker build -f evals/agent-coordination/docker/Dockerfile.pi-agent -t coord-eval-pi:<tag> .
-FROM oven/bun:1.4.2@sha256:9114c058aeae42162ee16dd5084b95fe9473970bb6bcb5b232ab1630f0546895 AS ext
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS ext
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml tsconfig.json biome.json ./
 COPY AGENTS.md CLAUDE.md LICENSE README.md ./

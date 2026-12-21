@@ -14,7 +14,7 @@ signet desktop install
 
 ## Requirements
 
-- Bun 1.4.2 or newer.
+- Bun 1.5.0 or newer.
 - A Rust toolchain from [rustup](https://rustup.rs), with `cargo` on `PATH`. The build compiles the Rust core addon with the version pinned in `platform/core/rust-toolchain.toml`.
 
 Before it syncs source or installs dependencies, `build` and `install` check the Bun version:

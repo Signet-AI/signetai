@@ -3,7 +3,7 @@ title: "Your First PR"
 description: "Make, check, and submit a first contribution to Signet."
 ---
 
-This guide takes you from a fork to an open pull request. You need a GitHub account, Git, and Bun 1.4.2 or newer (the version `packageManager` pins in `package.json`). Building the packages also needs a Rust toolchain from [rustup](https://rustup.rs); a docs-only change does not.
+This guide takes you from a fork to an open pull request. You need a GitHub account, Git, and Bun 1.5.0 or newer (the version `packageManager` pins in `package.json`). Building the packages also needs a Rust toolchain from [rustup](https://rustup.rs); a docs-only change does not.
 
 If you are new to Git, start with a small documentation fix or an issue that is already clearly scoped.
 
