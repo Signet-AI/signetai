@@ -2427,6 +2427,70 @@ describe("transcript capture worker", () => {
 		expect(stored.content).toContain("Died before the fix.");
 	});
 
+	it("repairs split canonical records at startup after the backfill already settled", async () => {
+		const { writeCanonicalTranscriptSnapshot } = await import("../store/jsonl");
+		const separated = "before\u2028middle\u2029after";
+		await writeCanonicalTranscriptSnapshot({
+			basePath: dir,
+			agentId: "agent-a",
+			harness: "codex",
+			sessionKey: "split-session",
+			sourceFormat: "markdown",
+			capturedAt: "2026-10-01T00:00:00.000Z",
+			transcript: `User: prompt\n${separated}\nAssistant: reply`,
+		});
+		const path = canonicalTranscriptPath(dir, "codex");
+		const legacy = readFileSync(path, "utf8")
+			.replace(/\\u2028/g, "\u2028")
+			.replace(/\\u2029/g, "\u2029");
+		const split = legacy
+			.split("\n")
+			.flatMap((line) => line.split(/[\u2028\u2029]/))
+			.filter((line) => line.trim().length > 0);
+		writeFileSync(path, `${split.join("\n")}\nnot a transcript record\n`);
+		const transcripts = resolveWorkspaceLayout(dir).transcripts;
+		for (const scope of ["agent-a", "all"])
+			writeFileSync(
+				join(transcripts, `.canonical-transcript-backfill-v1.${scope}`),
+				JSON.stringify({ completed_at: "2026-10-02T00:00:00.000Z", agent_id: scope === "all" ? "*" : scope }),
+			);
+		const readable = () =>
+			readFileSync(path, "utf8")
+				.split("\n")
+				.map((line) => attempt((): unknown => JSON.parse(line)))
+				.flatMap((value) =>
+					typeof value === "object" && value !== null && "content" in value && typeof value.content === "string"
+						? [value.content]
+						: [],
+				);
+		const marker = join(transcripts, ".canonical-transcript-repair-v1");
+		const warn = spyOn(logger, "warn");
+		try {
+			const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
+			const done = await waitFor(() => existsSync(marker), 8_000);
+			await worker.stop();
+			expect(done).toBe(true);
+			expect(readable()).toEqual([`prompt\n${separated}`, "reply"]);
+			expect(readFileSync(path, "utf8").endsWith("\nnot a transcript record\n")).toBe(true);
+			expect(warn).toHaveBeenCalledWith(
+				"transcripts",
+				"Canonical transcript has unrecoverable lines; left unchanged",
+				expect.objectContaining({ harness: "codex", unrecoverable: 1, firstLine: 5 }),
+			);
+			const repaired = readFileSync(path, "utf8");
+			const again = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
+			await again.stop();
+			expect(readFileSync(path, "utf8")).toBe(repaired);
+			expect(
+				warn.mock.calls.filter(
+					([, message]) => message === "Canonical transcript has unrecoverable lines; left unchanged",
+				),
+			).toHaveLength(1);
+		} finally {
+			warn.mockRestore();
+		}
+	}, 20_000);
+
 	it("counts captures still waiting after two minutes only in sessions the reader can see", async () => {
 		const { countWaitingTranscriptCaptures } = await import("./worker");
 		expect(await prompt("waiting-stored", "Stored opening turn.")).toBeTruthy();
