@@ -145,6 +145,24 @@ export interface DreamingSchedulerStatus {
 	readonly status: "idle" | "deferred" | "blocked";
 	readonly reason: "queue_pressure" | "system_pressure" | "inference_unavailable" | "check_deadline" | null;
 	readonly checkedAt: string | null;
+	readonly scanFailures?: readonly { readonly agentId: string; readonly failedAt: string }[];
+}
+
+const SCAN_FAILURES_KEPT = 10;
+
+async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+	void attemptAsync(() => work);
+	let onAbort: () => void = () => undefined;
+	const aborted = new Promise<never>((_, reject) => {
+		onAbort = () => reject(signal.reason);
+		if (signal.aborted) onAbort();
+		else signal.addEventListener("abort", onAbort, { once: true });
+	});
+	try {
+		return await Promise.race([work, aborted]);
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
 }
 
 interface ScheduledPlan {
@@ -222,8 +240,9 @@ const SCHEDULE_CHECK_DEADLINE_MS = 60_000;
 export async function shouldDeferDreamingSweep(
 	accessor: DbAccessor,
 	ownerMaintenance?: DbOwnerMaintenance,
+	budget?: DreamingOwnerBudget,
 ): Promise<boolean> {
-	if (ownerMaintenance) return !(await ownerMaintenance.queueIsHealthy());
+	if (ownerMaintenance) return !(await ownerMaintenance.queueIsHealthy(budget));
 	return await accessor.withReadDbAsync((db) => getQueueHealth(db).status !== "healthy", {
 		siteToken: "db:dreaming.worker.sweep-deferral.read",
 		operation: "dreaming.worker.queue-health",
@@ -233,8 +252,9 @@ export async function shouldDeferDreamingSweep(
 export async function shouldDeferDreamingSweepAsync(
 	accessor: DbAccessor,
 	ownerMaintenance?: DbOwnerMaintenance,
+	budget?: DreamingOwnerBudget,
 ): Promise<boolean> {
-	return await shouldDeferDreamingSweep(accessor, ownerMaintenance);
+	return await shouldDeferDreamingSweep(accessor, ownerMaintenance, budget);
 }
 
 function normalizeAgentId(agentId: string | undefined, fallback: string): string {
@@ -376,6 +396,8 @@ export function startDreamingWorker(
 	let nextScheduledFocus: DreamingPassFocus | null = null;
 	let nextClassifiedFocus: DreamingPassFocus | null = null;
 	let scanCursor = 0;
+	const stopController = new AbortController();
+	let scanFailures: ReadonlyArray<{ readonly agentId: string; readonly failedAt: string }> = [];
 	const evidenceRetry: DreamingEvidenceRetryPolicy = options.evidenceRetry ?? {
 		cooldownMs: 60_000,
 		hourlyBudget: 50,
@@ -739,8 +761,9 @@ export function startDreamingWorker(
 			if (done === undefined && !expired()) failed.push(scope.agentId);
 		}
 		if (failed.length === 0) return;
-		logger.warn("dreaming-worker", "Dreaming attention scan failed; the scopes back off", { scopes: failed });
-		await recordDreamingFailure(accessor, failed, null, budget());
+		logger.warn("dreaming-worker", "Dreaming attention scan failed; skipped for this check", { scopes: failed });
+		const failedAt = new Date().toISOString();
+		scanFailures = [...scanFailures, ...failed.map((agentId) => ({ agentId, failedAt }))].slice(-SCAN_FAILURES_KEPT);
 	}
 
 	async function nextContentScope(
@@ -959,8 +982,8 @@ export function startDreamingWorker(
 			return;
 		const deadlineMs = Math.max(1, options.checkDeadlineMs ?? SCHEDULE_CHECK_DEADLINE_MS);
 		const deadlineAt = Date.now() + deadlineMs;
-		const signal = AbortSignal.timeout(deadlineMs);
-		const expired = (): boolean => Date.now() >= deadlineAt;
+		const signal = AbortSignal.any([stopController.signal, AbortSignal.timeout(deadlineMs)]);
+		const expired = (): boolean => stopped || Date.now() >= deadlineAt;
 		const budget = (): DreamingOwnerBudget => ({ deadlineMs: Math.max(1, deadlineAt - Date.now()), signal });
 		let deferred: boolean;
 		try {
@@ -982,20 +1005,22 @@ export function startDreamingWorker(
 		budget: () => DreamingOwnerBudget,
 		expired: () => boolean,
 	): Promise<boolean> {
-		if (!(await inferenceReady())) return false;
+		if (!(await untilAborted(inferenceReady(), budget().signal))) return false;
 		if (expired()) return true;
 		const checkedAt = new Date().toISOString();
 		if (isSystemPressureHigh()) {
 			scheduler = { status: "deferred", reason: "system_pressure", checkedAt };
 			return false;
 		}
-		if (await shouldDeferDreamingSweepAsync(accessor, options.ownerMaintenance)) {
+		const pressure = budget();
+		if (
+			await untilAborted(shouldDeferDreamingSweepAsync(accessor, options.ownerMaintenance, pressure), pressure.signal)
+		) {
 			scheduler = { status: "deferred", reason: "queue_pressure", checkedAt };
 			logger.info("dreaming-worker", "Deferring dreaming sweep while queues are under pressure");
 			return false;
 		}
 		if (expired()) return true;
-		scheduler = { status: "idle", reason: null, checkedAt };
 		const partitions = (
 			await getDreamingWorkerPartitions(accessor, defaultAgentId, options.ownerMaintenance, budget())
 		).filter(
@@ -1005,6 +1030,7 @@ export function startDreamingWorker(
 		);
 		if (expired()) return true;
 		if (partitions.length === 0) return false;
+		scheduler = { status: "idle", reason: null, checkedAt };
 		const autoRequeued = await autoRequeueRepairedDreamingEvidence(accessor, evidenceRetry, Date.now(), budget());
 		if (autoRequeued > 0) {
 			logger.info("dreaming-worker", "Automatically requeued repaired Dreaming evidence", {
@@ -1109,6 +1135,7 @@ export function startDreamingWorker(
 	return {
 		stop() {
 			stopped = true;
+			stopController.abort();
 			for (const pending of settledTimers.values()) clearTimeout(pending);
 			settledTimers.clear();
 			if (timer) {
@@ -1225,7 +1252,7 @@ export function startDreamingWorker(
 			return activeWork;
 		},
 		get scheduler() {
-			return scheduler;
+			return scanFailures.length > 0 ? { ...scheduler, scanFailures } : scheduler;
 		},
 		inferenceReady,
 	};

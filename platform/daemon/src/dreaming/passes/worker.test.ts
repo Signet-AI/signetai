@@ -98,13 +98,17 @@ function countingAccessor(inner: DbAccessor, count: () => void): DbAccessor {
 	});
 }
 
-function slowAccessor(inner: DbAccessor, delayMs: number): DbAccessor {
+function slowAccessor(inner: DbAccessor, delayMs: number, calls = Number.POSITIVE_INFINITY): DbAccessor {
+	let remaining = calls;
 	return new Proxy(inner, {
 		get(target, property, receiver) {
 			const value: unknown = Reflect.get(target, property, receiver);
 			if (typeof value !== "function" || typeof property !== "string" || !property.endsWith("Async")) return value;
 			return async (...args: unknown[]) => {
-				await new Promise((resolve) => setTimeout(resolve, delayMs));
+				if (remaining > 0) {
+					remaining -= 1;
+					await new Promise((resolve) => setTimeout(resolve, delayMs));
+				}
 				return await Reflect.apply(value, target, args);
 			};
 		},
@@ -1463,37 +1467,145 @@ describe("dreaming worker agent scope", () => {
 		]);
 	});
 
-	it("isolates a scope whose attention scan keeps failing", async () => {
+	it("never halts a scope for attention scan failures and still schedules its content", async () => {
 		db.exec(`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
 			VALUES ('alpha-husk', 'Alpha Husk', 'alpha husk', 'project', 'alpha', 5, datetime('now'), datetime('now'))`);
+		db.exec(`INSERT INTO session_transcripts (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
+			VALUES ('alpha-backlog', 'alpha', 'Alpha evidence awaiting a content pass.', 'pi', datetime('now'), datetime('now'), datetime('now'))`);
 		db.exec(`INSERT INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json)
 			VALUES ('beta-hygiene', 'beta', 'hygiene', 'entity:beta-husk', '{}')`);
-		db.exec(`CREATE TRIGGER reject_alpha_attention BEFORE INSERT ON dreaming_attention WHEN NEW.agent_id = 'alpha'
+		db.exec(`CREATE TRIGGER reject_alpha_hygiene BEFORE INSERT ON dreaming_attention
+			WHEN NEW.agent_id = 'alpha' AND NEW.kind = 'hygiene'
 			BEGIN SELECT RAISE(ABORT, 'alpha scan failure'); END`);
-		const worker = startDreamingWorker(accessor, defaultCfg({ backfillOnFirstRun: false }), agentsDir, "default", {
-			checkIntervalMs: 20,
-			executorFactory: () => ({
-				async run() {
-					return { summary: "Inspected the husk" };
-				},
-			}),
-		});
+		const worker = startDreamingWorker(
+			accessor,
+			defaultCfg({ tokenThreshold: 1, backfillOnFirstRun: false }),
+			agentsDir,
+			"default",
+			{
+				checkIntervalMs: 20,
+				executorFactory: (agentId) => ({
+					async run(input) {
+						const commit = input.tools.find((tool) => tool.name === "memory_head_commit");
+						if (commit) await commit.execute("call", { agentId, entries: [] });
+						return { summary: "Served one scope" };
+					},
+				}),
+			},
+		);
+		const alphaContent = (): boolean =>
+			db
+				.query(
+					"SELECT 1 FROM dreaming_passes WHERE agent_id = 'alpha' AND mode = 'incremental-content' AND status = 'completed'",
+				)
+				.get() !== null;
+		const alphaScanFailures = (): number =>
+			(worker.scheduler.scanFailures ?? []).filter((failure) => failure.agentId === "alpha").length;
 		try {
-			await waitFor(() => db.query("SELECT 1 FROM dreaming_passes WHERE status != 'running'").get() !== null, 3_000);
+			await waitFor(() => alphaContent() && alphaScanFailures() >= 6, 5_000);
 		} finally {
 			worker.stop();
 			await worker.activePass?.catch(() => undefined);
 		}
-		const pass = db.query("SELECT mode, status, scope_key FROM dreaming_passes ORDER BY rowid LIMIT 1").get() as {
-			mode: string;
-			status: string;
-			scope_key: string;
-		};
-		expect(pass).toMatchObject({ mode: "incremental-hygiene", status: "completed" });
-		expect(pass.scope_key.split(",")).not.toContain("alpha");
 		expect(
-			db.query("SELECT consecutive_failures > 0 AS failed FROM dreaming_state WHERE agent_id = 'alpha'").get(),
-		).toEqual({ failed: 1 });
+			db.query("SELECT COALESCE(MAX(consecutive_failures), 0) AS n FROM dreaming_state WHERE agent_id = 'alpha'").get(),
+		).toEqual({ n: 0 });
+		expect(
+			db
+				.query(
+					"SELECT 1 AS done FROM dreaming_passes WHERE mode = 'incremental-hygiene' AND status = 'completed' LIMIT 1",
+				)
+				.get(),
+		).toEqual({ done: 1 });
+		expect(worker.scheduler.scanFailures?.length).toBeLessThanOrEqual(10);
+	});
+
+	it("starts no pass after stop() interrupts a check", async () => {
+		db.prepare(
+			`INSERT INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json, priority)
+			 VALUES ('content-hint', 'default', 'surprisal', 'memory:outlier', '{}', 90)`,
+		).run();
+		let calls = 0;
+		const worker = startDreamingWorker(
+			slowAccessor(
+				countingAccessor(accessor, () => {
+					calls += 1;
+				}),
+				30,
+			),
+			defaultCfg({ backfillOnFirstRun: false }),
+			agentsDir,
+			"default",
+			{
+				checkIntervalMs: 20,
+				executorFactory: () => ({
+					async run() {
+						return { summary: "Must not run" };
+					},
+				}),
+			},
+		);
+		try {
+			await waitFor(() => calls > 0, 2_000);
+			worker.stop();
+			await new Promise((resolve) => setTimeout(resolve, 800));
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+		expect(db.query("SELECT COUNT(*) AS n FROM dreaming_passes").get()).toEqual({ n: 0 });
+	});
+
+	it("defers on the check deadline while queue health is still pending", async () => {
+		db.prepare(
+			`INSERT INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json, priority)
+			 VALUES ('content-hint', 'default', 'surprisal', 'memory:outlier', '{}', 90)`,
+		).run();
+		const worker = startDreamingWorker(
+			slowAccessor(accessor, 1_500, 1),
+			defaultCfg({ backfillOnFirstRun: false }),
+			agentsDir,
+			"default",
+			{
+				checkIntervalMs: 20,
+				checkDeadlineMs: 60,
+				executorFactory: () => ({
+					async run() {
+						return { summary: "Must not run" };
+					},
+				}),
+			},
+		);
+		try {
+			await waitFor(() => worker.scheduler.status === "deferred" && worker.scheduler.reason === "check_deadline", 700);
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+		expect(db.query("SELECT COUNT(*) AS n FROM dreaming_passes").get()).toEqual({ n: 0 });
+	});
+
+	it("keeps the public lane's deadline status when the classified lane has no work", async () => {
+		const worker = startDreamingWorker(
+			slowAccessor(accessor, 25),
+			defaultCfg({ backfillOnFirstRun: false }),
+			agentsDir,
+			"default",
+			{ checkIntervalMs: 20, checkDeadlineMs: 60 },
+		);
+		const seen = new Set<string>();
+		try {
+			await waitFor(() => worker.scheduler.reason === "check_deadline", 2_000);
+			const until = Date.now() + 600;
+			while (Date.now() < until) {
+				seen.add(`${worker.scheduler.status}:${worker.scheduler.reason}`);
+				await new Promise((resolve) => setTimeout(resolve, 3));
+			}
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+		expect([...seen]).toEqual(["deferred:check_deadline"]);
 	});
 
 	it("starts no pass once the check deadline has passed", async () => {
