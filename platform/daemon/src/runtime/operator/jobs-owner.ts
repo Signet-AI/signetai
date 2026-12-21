@@ -532,6 +532,7 @@ function advanceUpgrade(db: WriteDb, jobId: string): UpgradeView {
 		});
 		db.exec("RELEASE organization_upgrade_batch");
 	} catch (error) {
+		if ("inTransaction" in db && db.inTransaction === false) throw error;
 		db.exec("ROLLBACK TO organization_upgrade_batch");
 		db.exec("RELEASE organization_upgrade_batch");
 		const reason =
