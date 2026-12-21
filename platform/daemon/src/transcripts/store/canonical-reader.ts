@@ -27,7 +27,7 @@ interface Segment extends ByteLine {
 }
 
 const RECORD_START = '{"schema":"signet.transcript.v1"';
-const RECORD_START_BYTES = Buffer.from(RECORD_START);
+export const RECORD_START_BYTES = Buffer.from(RECORD_START);
 const NEWLINE = Buffer.from("\n");
 const CRLF = Buffer.from("\r\n");
 const NONE = Buffer.alloc(0);
