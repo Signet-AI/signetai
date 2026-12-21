@@ -1,4 +1,5 @@
 import "../../../../tests/support/connector-safety.js";
+import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
 	chmodSync,
@@ -270,7 +271,7 @@ describe("OpenClawConnector config patching", () => {
 			timeouts: { before_prompt_build: 12_000 },
 		});
 		expect(entry.config).toEqual({
-			daemonUrl: "http://127.0.0.1:3850",
+			daemonUrl: resolveSignetDaemonUrl(),
 			customSetting: "preserved",
 		});
 	});

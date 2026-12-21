@@ -263,6 +263,7 @@ export class InstallLedger {
 	}
 
 	private directory(path: string): void {
+		mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
 		const missing: string[] = [];
 		for (let dir = path; lstat(dir) === null; dir = dirname(dir)) {
 			if (dirname(dir) === dir) break;
