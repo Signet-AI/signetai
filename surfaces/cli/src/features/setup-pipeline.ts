@@ -1,4 +1,4 @@
-import { defaultPipelineModel } from "@signet/core";
+import { classifyRoutingTarget, defaultPipelineModel } from "@signet/core";
 import type { ExtractionProviderChoice, HarnessChoice } from "./setup-shared.js";
 
 export const EXTRACTION_SAFETY_WARNING =
@@ -154,7 +154,12 @@ export function buildSetupInference(
 			},
 		},
 		taskClasses: {
-			memory_extraction: { reasoning: "medium", toolsRequired: true, privacy: "restricted_remote" },
+			memory_extraction: {
+				reasoning: "medium",
+				toolsRequired: true,
+				privacy: classifyRoutingTarget(provider, typeof target.endpoint === "string" ? target.endpoint : undefined)
+					.privacy,
+			},
 		},
 		workloads: {
 			memoryExtraction: { target: targetRef, taskClass: "memory_extraction" },
@@ -207,7 +212,11 @@ export function applySetupInferenceRoute(
 function isGeneratedSetupTaskClass(value: unknown): boolean {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
 	const record = value as { reasoning?: unknown; toolsRequired?: unknown; privacy?: unknown };
-	return record.reasoning === "medium" && record.toolsRequired === true && record.privacy === "restricted_remote";
+	return (
+		record.reasoning === "medium" &&
+		record.toolsRequired === true &&
+		(record.privacy === "restricted_remote" || record.privacy === "remote_ok" || record.privacy === "local_only")
+	);
 }
 
 function isGeneratedSetupWorkload(value: unknown, target: string): boolean {

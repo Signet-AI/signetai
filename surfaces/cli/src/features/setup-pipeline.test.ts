@@ -1,6 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { describe, expect, it } from "bun:test";
-import { MODEL_DEFAULTS } from "@signet/core";
+import { MODEL_DEFAULTS, parseRoutingConfig, resolveRoutingDecision } from "@signet/core";
 import {
 	applyAggregateRecallRoute,
 	applySetupInferenceRoute,
@@ -336,5 +336,30 @@ describe("applyAggregateRecallRoute", () => {
 		const inference = config.inference as { defaultPolicy: string; policies: Record<string, unknown> };
 		expect(inference.defaultPolicy).toBe("custom");
 		expect(Object.keys(inference.policies)).toEqual(["custom"]);
+	});
+});
+
+describe("setup inference privacy (#2015)", () => {
+	it("records the chosen remote target's tier so memory extraction can route to it", () => {
+		const inference = buildSetupInference(
+			"openai-compatible",
+			"glm-5.3-flash",
+			[],
+			[],
+			undefined,
+			"https://open.bigmodel.cn/api/coding/paas/v4",
+		);
+		const parsed = parseRoutingConfig({ inference });
+		if ("error" in parsed) throw new Error(parsed.error.message);
+		const decision = resolveRoutingDecision(
+			parsed.value,
+			{ operation: "memory_extraction" },
+			{
+				targets: {
+					"background/default": { available: true, health: "healthy", circuitOpen: false, accountState: "ready" },
+				},
+			},
+		);
+		expect(decision.ok).toBe(true);
 	});
 });
