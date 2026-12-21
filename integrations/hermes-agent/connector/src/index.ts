@@ -60,8 +60,9 @@ export function resolveRepo(env: NodeJS.ProcessEnv = process.env): string | null
 		}).trim();
 		const repo = binary ? dirname(realpathSync(binary)) : "";
 		return repo && existsSync(join(repo, "plugins", "memory")) ? repo : null;
-	} catch {
-		return null;
+	} catch (error) {
+		if (error instanceof Error && ("status" in error || ("code" in error && error.code === "ENOENT"))) return null;
+		throw error;
 	}
 }
 
