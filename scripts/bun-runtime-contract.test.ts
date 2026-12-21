@@ -40,7 +40,7 @@ describe("Bun runtime contract", () => {
 			const lines = readFileSync(join(workflowsDir, name), "utf8").split("\n");
 			for (const [index, line] of lines.entries()) {
 				if (/^\s*bun-version:\s*/.test(line)) divergentPins.push({ name, line, number: index + 1 });
-				if (line.includes("uses: oven-sh/setup-bun@v2")) {
+				if (line.includes("uses: oven-sh/setup-bun@")) {
 					const block = lines.slice(index + 1, index + 4).join("\n");
 					if (!block.includes("bun-version-file: package.json")) setupWithoutPinnedPackage.push(`${name}:${index + 1}`);
 				}
