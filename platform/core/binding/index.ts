@@ -89,16 +89,25 @@ export function hasPendingMigrations(connection: Connection): boolean {
 }
 
 function wirePayload(value: unknown): unknown {
-	if (typeof value === "number" && Number.isSafeInteger(value) && (value > 0xffff_ffff || value < -0x8000_0000))
-		return BigInt(value);
-	if (Array.isArray(value)) return value.map(wirePayload);
+	if (typeof value === "number")
+		return Number.isSafeInteger(value) && (value > 0xffff_ffff || value < -0x8000_0000) ? BigInt(value) : value;
 	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
 		return value;
-	return Object.fromEntries(
-		Object.entries(value)
-			.filter(([, value]) => value !== undefined)
-			.map(([key, value]) => [key, wirePayload(value)]),
-	);
+	if (Array.isArray(value)) return value.map(wirePayload);
+	const wired: Record<string, unknown> = {};
+	for (const key of Object.keys(value)) {
+		const item: unknown = Reflect.get(value, key);
+		if (item === undefined) continue;
+		if (key === "__proto__")
+			Object.defineProperty(wired, key, {
+				value: wirePayload(item),
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
+		else wired[key] = wirePayload(item);
+	}
+	return wired;
 }
 
 export function pure<T>(op: string, payload: unknown): T {

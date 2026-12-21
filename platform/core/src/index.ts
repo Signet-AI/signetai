@@ -746,6 +746,7 @@ export {
 	FTS_BASES,
 	type FtsBase,
 	withFtsAdmissionWrites,
+	flushFtsAdmissionWrites,
 	prepareFtsAdmissionWriter,
 	bindVectorAdmissionWriters,
 	hasPendingFtsAdmissionRepair,
