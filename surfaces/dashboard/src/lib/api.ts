@@ -870,6 +870,15 @@ export interface HomeGreeting {
 	cachedAt: string;
 }
 
+export interface DreamInferenceTarget {
+	readonly targetRef: string;
+	readonly account: string | null;
+	readonly kind: string | null;
+	readonly ok: boolean;
+	readonly tokens: number | null;
+	readonly cost: number | null;
+}
+
 export interface DreamPass {
 	id: string;
 	mode: string;
@@ -882,6 +891,7 @@ export interface DreamPass {
 	tokensCacheRead: number | null;
 	tokensCacheWrite: number | null;
 	tokensCost: number | null;
+	inferenceTargets: readonly DreamInferenceTarget[] | null;
 	mutationsApplied: number | null;
 	mutationsSkipped: number | null;
 	mutationsFailed: number | null;

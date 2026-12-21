@@ -32,6 +32,15 @@ interface DreamState {
 	readonly lastPassMode: string | null;
 }
 
+interface DreamInferenceTarget {
+	readonly targetRef: string;
+	readonly account: string | null;
+	readonly kind: string | null;
+	readonly ok: boolean;
+	readonly tokens: number | null;
+	readonly cost: number | null;
+}
+
 interface DreamPass {
 	readonly id: string;
 	readonly mode: string;
@@ -44,6 +53,7 @@ interface DreamPass {
 	readonly tokensCacheRead: number | null;
 	readonly tokensCacheWrite: number | null;
 	readonly tokensCost: number | null;
+	readonly inferenceTargets?: readonly DreamInferenceTarget[] | null;
 	readonly mutationsApplied: number | null;
 	readonly mutationsSkipped: number | null;
 	readonly mutationsFailed: number | null;
@@ -113,6 +123,17 @@ function formatTokenUsage(pass: DreamPass): string | null {
 		return `total ${pass.tokensConsumed} (prompt estimate)`;
 	}
 	return null;
+}
+
+function formatServedBy(pass: DreamPass): string | null {
+	if (!pass.inferenceTargets?.length) return null;
+	return pass.inferenceTargets
+		.map((target) => {
+			const account = [target.account, target.kind].filter((part) => part !== null).join(" ");
+			const detail = [account, target.ok ? null : "failed"].filter((part) => part).join(", ");
+			return detail ? `${target.targetRef} (${detail})` : target.targetRef;
+		})
+		.join(" -> ");
 }
 
 export function registerDreamCommands(program: Command, deps: DreamDeps): void {
@@ -272,6 +293,8 @@ export function registerDreamCommands(program: Command, deps: DreamDeps): void {
 
 					const usage = formatTokenUsage(pass);
 					if (usage) console.log(`  ${chalk.dim("Tokens:")}    ${usage}`);
+					const servedBy = formatServedBy(pass);
+					if (servedBy) console.log(`  ${chalk.dim("Served by:")} ${servedBy}`);
 					if (pass.summary) {
 						console.log(`  ${chalk.dim(pass.summary.slice(0, 100))}`);
 					}
@@ -500,6 +523,8 @@ export function registerDreamCommands(program: Command, deps: DreamDeps): void {
 
 			const usage = formatTokenUsage(pass);
 			if (usage) console.log(`  ${chalk.dim("Tokens:")}    ${usage}`);
+			const servedBy = formatServedBy(pass);
+			if (servedBy) console.log(`  ${chalk.dim("Served by:")} ${servedBy}`);
 			if (pass.summary) console.log(`  ${chalk.dim("Summary:")}    ${pass.summary}`);
 			console.log();
 		});
