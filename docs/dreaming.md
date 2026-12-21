@@ -4,21 +4,25 @@
 
 The daemon validates every input, evidence citation, and resolvable target before it writes anything. It then applies operations in input order, one write transaction and savepoint per operation. An operation that fails is reported without blocking later operations.
 
-The request as a whole is not one transaction. If a writer transaction fails after earlier ones committed, the response returns the committed items with `retryable` and `retryFrom`.
+The request as a whole is not one transaction. If a writer transaction fails after earlier ones committed, the response returns the committed items with `retryable` and `retryFrom`. If the daemon cannot tell whether a step committed (the DB owner died, hit its hard deadline, or the job was abandoned before replying), the response is `retryable: false` with `outcomeUnknown` listing the affected indexes and no `retryFrom`.
 
-Trap: callers resume from `retryFrom` with only the uncommitted suffix. Replaying the full request duplicates semantic writes.
+Trap: callers resume from `retryFrom` with only the uncommitted suffix. Replaying the full request duplicates semantic writes. Never turn an unknown outcome into `retryFrom`: a committed write whose reply was lost would be applied twice.
 
 Why: one all-or-nothing transaction would hold the writer for the whole batch. Bounding each hold to one operation lets unrelated daemon work run between them.
 
+Owner: `platform/daemon/src/dreaming/operations/operations.ts`, `surfaces/cli/src/commands/dream.ts`.
+
 ## Ontology writes run in the DB owner as bounded background steps
 
-`apply_ontology_ops` never touches SQLite from the daemon's event loop. The request is split into DB-owner jobs of the `maintenance` workload class: scope resolution, validation and preflight slices of about 50 ms (at least one operation each), flag minting, and one job per write. Interactive owner jobs such as prompt recall are scheduled ahead of maintenance jobs, so they wait for at most one step.
+`apply_ontology_ops` never touches SQLite from the daemon's event loop. The request is split into DB-owner jobs of the `maintenance` workload class: scope resolution, then check, preflight and validation slices of about 50 ms (at least one operation each), then one flag job, then one job per write. Interactive owner jobs such as prompt recall are scheduled ahead of maintenance jobs, so they wait for at most one step.
+
+Every check that can fail the whole request runs before the flag job. The flag job mints all flags and resolves every `attention:$<index>` reference in one transaction, so it either commits flags that the response reports or rolls back. Evidence that disappears after validation fails its own operation at write time.
+
+Write and flag steps call the worker's commit signal after their transaction commits. The worker then reports the job completed even if cancellation arrived while it ran, so a committed write is never reported as cancelled.
 
 Trap: citation checks render the whole cited source, so a single operation citing a multi-megabyte transcript can still take a few hundred milliseconds. That is the smallest unit the owner can interleave. Do not merge steps back into one job or move them onto the daemon loop: a 100-operation batch citing large transcripts blocked every hook for seconds when it ran there.
 
 Owner: `platform/daemon/src/dreaming/operations/operations.ts` (`applyDreamingOperations`, `runDreamingOperationsStep`), `platform/daemon/src/db/owner/db-owner-worker.ts`.
-
-Owner: `platform/daemon/src/dreaming/operations/operations.ts`, `surfaces/cli/src/commands/dream.ts`.
 
 ## The daemon owns the head fence
 
