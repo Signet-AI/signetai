@@ -56,7 +56,7 @@ function readText(path: string): string | null {
 	}
 }
 
-export function readIdentitySources(workspace: string): IdentitySources | null {
+function readIdentitySources(workspace: string): IdentitySources | null {
 	const agents = readText(join(workspace, "AGENTS.md"));
 	if (agents === null) return null;
 	return {

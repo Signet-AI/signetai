@@ -15,7 +15,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { isJsonObject } from "./config";
 import { exclusive } from "./lock";
@@ -173,10 +173,6 @@ export class InstallLedger {
 		return join(resolveWorkspaceLayout(workspace).runtime, "connectors");
 	}
 
-	get recorded(): boolean {
-		return this.entries.length > 0;
-	}
-
 	paths(): readonly string[] {
 		return this.entries.map((entry) => entry.path);
 	}
@@ -189,7 +185,9 @@ export class InstallLedger {
 		const prior =
 			entry?.kind === "file" && current !== null && digest(current) === entry.hash
 				? entry.prior
-				: current === null || this.generated(current, bytes, options.signet)
+				: current === null ||
+						(options.signet !== undefined &&
+							(current.equals(bytes) || options.signet.some((marker) => current.includes(marker))))
 					? null
 					: this.backup(options.backup ? Buffer.from(options.backup(current)) : current);
 		this.directory(dirname(path));
@@ -347,10 +345,6 @@ export class InstallLedger {
 			this.record({ kind: "dir", path: dir });
 			if (lstat(dir) === null) mkdirSync(dir);
 		}
-	}
-
-	private generated(current: Buffer, next: Buffer, markers: readonly string[] | undefined): boolean {
-		return markers !== undefined && (current.equals(next) || markers.some((marker) => current.includes(marker)));
 	}
 
 	private find(path: string): Entry | undefined {

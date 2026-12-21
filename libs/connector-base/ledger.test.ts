@@ -48,7 +48,7 @@ describe("InstallLedger", () => {
 		expect(existsSync(plugin)).toBe(false);
 		expect(result.restored).toEqual([config]);
 		expect(result.removed).toEqual([plugin]);
-		expect(InstallLedger.open(workspace, "demo").recorded).toBe(false);
+		expect(InstallLedger.open(workspace, "demo").paths()).toEqual([]);
 	});
 
 	it("keeps files the user changed after Signet wrote them", () => {
