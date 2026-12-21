@@ -128,7 +128,10 @@ export function repairFtsAdmissionStepInTx(
 ): { phase: string; updated: number } {
 	return coreCall(db, "shards.fts_repair_step", { base, limit, agentId: agentId ?? null });
 }
-const ftsSynchronizedConnections = new WeakSet<MigrationDb>();
+const ftsSynchronizedConnections = new WeakMap<MigrationDb, () => void>();
+export function flushFtsAdmissionWrites(db: MigrationDb): void {
+	ftsSynchronizedConnections.get(db)?.();
+}
 function loadCurrentSchema(db: MigrationDb): void {
 	const statement = db.prepare("SELECT 1 FROM main.sqlite_schema LIMIT 0");
 	try {
@@ -295,6 +298,9 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 			return value.bind(target);
 		},
 	});
-	ftsSynchronizedConnections.add(proxy);
+	ftsSynchronizedConnections.set(proxy, () => {
+		if (inside || (vectorWriterState() === vectorWriterStamp && !cached(FTS_TURN_DIRTY).get())) return;
+		synchronized(() => undefined);
+	});
 	return proxy;
 }

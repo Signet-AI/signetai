@@ -18,6 +18,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
 	withFtsAdmissionWrites,
+	flushFtsAdmissionWrites,
 	repairFtsAdmissionStepInTx,
 	hasPendingFtsAdmissionRepair,
 	FTS_BASES,
@@ -1354,6 +1355,31 @@ test("core helper writes publish FTS admission within their savepoint and roll b
 		raw.exec("ROLLBACK");
 		expect(keywordSearch(raw, "alpha", 20)).toEqual([]);
 		expect(raw.prepare("SELECT 1 FROM memories WHERE id='native'").get()).toBeNull();
+	} finally {
+		raw.close();
+	}
+});
+
+test("a flush publishes FTS admission an unwrapped statement on the writer left pending", () => {
+	const { raw, db } = fixture();
+	try {
+		flushFtsAdmissionWrites(db);
+		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).toBeNull();
+		raw
+			.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('native','alpha native','alice','global','2026-12-09','2026-12-09')",
+			)
+			.run();
+		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).not.toBeNull();
+		flushFtsAdmissionWrites(db);
+		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).toBeNull();
+		expect(
+			raw
+				.query(
+					"SELECT m.id FROM fts_shard_members f JOIN fts_shard_keys k ON k.id=f.partition_id JOIN memories m ON m.rowid=f.rowid WHERE f.base='memories_fts' AND k.retired_generation IS NULL",
+				)
+				.all(),
+		).toEqual([{ id: "native" }]);
 	} finally {
 		raw.close();
 	}

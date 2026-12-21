@@ -35,6 +35,7 @@ import {
 	readScopeSql,
 	resolveWorkspaceLayout,
 	withFtsAdmissionWrites,
+	flushFtsAdmissionWrites,
 	FTS_BASES,
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
@@ -213,9 +214,10 @@ export function runDbOwnerWorker(): void {
 				headClassificationScopes.clear();
 			}
 			authorityEpoch = BigInt(epoch);
-			for (const row of db.prepare("SELECT cache_key FROM temp.signet_head_dirty").all<{ cache_key: string }>())
-				scopedHeads.invalidate(row.cache_key);
-			db.exec("DELETE FROM temp.signet_head_dirty");
+			const dirty = db.prepare("SELECT cache_key FROM temp.signet_head_dirty").all<{ cache_key: string }>();
+			for (const row of dirty) scopedHeads.invalidate(row.cache_key);
+			if (dirty.length > 0) db.exec("DELETE FROM temp.signet_head_dirty");
+			else flushFtsAdmissionWrites(db);
 		}
 		let frames: Iterable<string>;
 		try {
