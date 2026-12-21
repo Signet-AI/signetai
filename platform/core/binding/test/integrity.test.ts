@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -574,6 +574,54 @@ describe("Rust integrity operation owner", () => {
 			target_id: key,
 		});
 	});
+
+	it("rolls back a parked resolution whose bound parent exited before commit", async () => {
+		const root = mkdtempSync(join(tmpdir(), "integrity-orphan-"));
+		const path = join(root, "signet.db");
+		const resultPath = join(root, "result.json");
+		const key = "database.migration-verify:signet.db.bak-v175-1";
+		const setup = open(path, { networkFilesystem: false, now });
+		setup
+			.connection()
+			.exec(
+				"CREATE TABLE IF NOT EXISTS db_integrity_checkpoints(checkpoint_key TEXT PRIMARY KEY,cursor TEXT NOT NULL DEFAULT '',checked_tables INTEGER NOT NULL DEFAULT 0,failed_tables INTEGER NOT NULL DEFAULT 0,pages_checked INTEGER NOT NULL DEFAULT 0,bytes_checked INTEGER NOT NULL DEFAULT 0,attempt_count INTEGER NOT NULL DEFAULT 0,skipped_objects INTEGER NOT NULL DEFAULT 0,scanned_objects INTEGER NOT NULL DEFAULT 0,object_cursor TEXT NOT NULL DEFAULT '',object_rowid INTEGER,schema_version INTEGER NOT NULL DEFAULT -1,status TEXT NOT NULL DEFAULT 'running',updated_at TEXT NOT NULL)",
+			);
+		parkedCheckpoint(setup, key);
+		setup.close();
+		let childPid: number | undefined;
+		try {
+			const parent = Bun.spawn(
+				[process.execPath, join(import.meta.dir, "support/orphaned-resolution.ts"), "parent", path, key, resultPath],
+				{ stdout: "ignore", stderr: "inherit" },
+			);
+			expect(await parent.exited).toBe(0);
+			childPid = Number(readFileSync(`${resultPath}.pid`, "utf8"));
+			const deadline = Date.now() + 60_000;
+			while (!existsSync(resultPath) && Date.now() < deadline) await Bun.sleep(25);
+			const outcome = JSON.parse(readFileSync(resultPath, "utf8")) as { ok?: unknown; error?: string };
+			expect(outcome.ok).toBeUndefined();
+			expect(outcome.error).toContain("constraint failed");
+			const after = open(path, { networkFilesystem: false, now });
+			try {
+				expect(checkpointStatus(after, key)).toBe("degraded:integrity-unverified");
+				expect(
+					after
+						.connection()
+						.query("SELECT count(*) n FROM audit_events WHERE action='database.migration_verify.resolve_parked'")
+						.get(),
+				).toEqual({ n: 0 });
+			} finally {
+				after.close();
+			}
+		} finally {
+			if (childPid !== undefined && Number.isSafeInteger(childPid) && childPid > 0) {
+				try {
+					process.kill(childPid, "SIGKILL");
+				} catch {}
+			}
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 90_000);
 
 	it("records failed from the owner's own check when the database has findings", () => {
 		const handle = fixture();
