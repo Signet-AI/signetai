@@ -808,12 +808,9 @@ export function runDbOwnerWorker(): void {
 	async function executeDreamingPassFinalize(
 		request: Extract<DbOwnerJob["request"], { readonly kind: "dreaming_pass_finalize" }>,
 		context: JobExecutionContext,
-	): Promise<null> {
+	): Promise<string> {
 		const { finalizeDreamingPassInDb } = await import("../../dreaming/passes/dreaming");
-		withBusyRetry(() => {
-			finalizeDreamingPassInDb(db as never, request.input);
-			return null;
-		}, context);
+		const summary = withBusyRetry(() => finalizeDreamingPassInDb(db as never, request.input), context);
 		if (request.input.mode === "incremental-content") {
 			try {
 				const { executeMemoryHead } = await import("../../dreaming/head/owner");
@@ -834,7 +831,7 @@ export function runDbOwnerWorker(): void {
 				);
 			}
 		}
-		return null;
+		return summary;
 	}
 
 	async function executeDreamingReviewDue(
