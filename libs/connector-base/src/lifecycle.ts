@@ -35,17 +35,18 @@ export async function connectHarness(
 	workspace: string,
 	install: () => Promise<InstallResult> = () => connector.install(workspace),
 ): Promise<InstallResult> {
-	let result: InstallResult;
+	const installed = connector.isInstalled();
 	try {
-		result = await install();
+		return await connector.transact(workspace, async () => {
+			const result = await install();
+			const reason = failure(result) ?? (connector.isInstalled() ? null : "verification failed after install");
+			if (reason !== null) throw new HarnessConnectError(`${connector.name} connect failed: ${reason}`, result);
+			return result;
+		});
 	} catch (error) {
-		await connector.uninstall(workspace);
+		if (!installed) await connector.uninstall(workspace);
 		throw error;
 	}
-	const reason = failure(result) ?? (connector.isInstalled() ? null : "verification failed after install");
-	if (reason === null) return result;
-	await connector.uninstall(workspace);
-	throw new HarnessConnectError(`${connector.name} connect failed: ${reason}`, result);
 }
 
 export async function disconnectHarness(connector: BaseConnector, workspace: string): Promise<UninstallResult> {
