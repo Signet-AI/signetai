@@ -587,6 +587,7 @@ export function recordDreamingEvidenceConsumptionInTx(
 		readonly withheldScopes?: ReadonlySet<string>;
 		readonly filedSources?: ReadonlySet<string>;
 		readonly filedCitations?: readonly FiledEvidenceCitation[];
+		readonly heldSources?: ReadonlySet<string>;
 	},
 ): void {
 	if (!tableExists(db, "dreaming_evidence_consumption")) return;
@@ -690,7 +691,8 @@ export function recordDreamingEvidenceConsumptionInTx(
 			if (attention) resolveStalledEvidenceAttentionInTx(db, params.passId, delivery.agentId, ref);
 			continue;
 		}
-		if (!queued || current >= delivery.length || progressSuppressed(delivery)) continue;
+		const held = params.heldSources?.has(`${delivery.agentId}\u0000${ref}`) === true;
+		if (current >= delivery.length || (!held && (!queued || progressSuppressed(delivery)))) continue;
 		stall.run(...identity, delivery.length, params.passId, label);
 		const stalledPasses = (row?.stalledPasses ?? 0) + 1;
 		if (!attention || stalledPasses < DREAMING_EVIDENCE_STALL_PASSES) continue;

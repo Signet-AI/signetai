@@ -133,97 +133,99 @@ it("uses the exact attention label for seen state and resolution", () => {
 	).toEqual([{ id: "stall-null" }]);
 });
 
-it("holds evidence cited by unconfirmed or unattempted operations even when a success cites the same quote", () => {
-	db.query("UPDATE memory_artifacts SET compartment_id=NULL").run();
-	const citing = {
-		agentId: "alice",
-		operations: [
-			{
-				operation: "create_entity",
-				payload: { name: "Held", type: "project" },
-				evidence: [{ source_ref: "artifact:shared.md", quote: "evidence" }],
-			},
-		],
-	};
-	const unsettled = [
-		{ ok: false, items: [], retryable: false, outcomeUnknown: [0] },
-		{ ok: false, items: [], retryable: true, retryFrom: 0 },
-	];
-	for (const [index, output] of unsettled.entries()) {
-		const passId = `held-${index}`;
-		db.query(
-			`INSERT INTO dreaming_passes(id,agent_id,mode,status,created_at) VALUES(?,'alice','incremental','running','now')`,
-		).run(passId);
-		const search = { agentId: "alice", passId, kind: "artifact" as const };
-		const tool = db.query(
-			`INSERT INTO dreaming_tool_calls(id,agent_id,pass_id,sequence,tool_name,input_json,output_json,success,latency_ms) VALUES(?,'alice',?,?,?,?,?,1,0)`,
-		);
-		tool.run(
-			`${passId}-search`,
-			passId,
-			0,
-			"search_evidence",
-			JSON.stringify(search),
-			JSON.stringify(searchDreamingEvidenceInDb(db, search)),
-		);
-		tool.run(
-			`${passId}-ok`,
-			passId,
-			1,
-			"apply_ontology_ops",
-			JSON.stringify(citing),
-			JSON.stringify({ ok: true, items: [{ index: 0, ok: true }] }),
-		);
-		tool.run(`${passId}-held`, passId, 2, "apply_ontology_ops", JSON.stringify(citing), JSON.stringify(output));
-		const failed = failedOperationEvidence(db, passId, "alice", ["alice"]);
-		expect(failed.sources.has("alice\u0000artifact:shared.md")).toBe(true);
-		expect(heldDreamingEvidenceSummary(failed)).toContain("1 source(s)");
-		db.transaction(() =>
-			recordDreamingEvidenceConsumptionInTx(db, {
-				passId,
-				deferredEvidence: failed.sources,
-				withheldScopes: failed.scopes,
-				filedSources: failed.filedSources,
-				filedCitations: failed.filedCitations,
-			}),
-		)();
-		expect(
-			db.query("SELECT delivered_offset FROM dreaming_evidence_consumption WHERE pass_id = ?").all(passId),
-		).toEqual([]);
-	}
+const heldCiting = {
+	agentId: "alice",
+	operations: [
+		{
+			operation: "create_entity",
+			payload: { name: "Held", type: "project" },
+			evidence: [{ source_ref: "artifact:shared.md", quote: "evidence" }],
+		},
+	],
+};
+const settledOutput = { ok: true, items: [{ index: 0, ok: true }] };
+const unknownOutput = { ok: false, items: [], retryable: false, outcomeUnknown: [0] };
+
+function finalizeCitingPass(passId: string, outputs: readonly unknown[]): ReturnType<typeof failedOperationEvidence> {
 	db.query(
-		`INSERT INTO dreaming_passes(id,agent_id,mode,status,created_at) VALUES('held-control','alice','incremental','running','now')`,
-	).run();
-	const search = { agentId: "alice", passId: "held-control", kind: "artifact" as const };
+		`INSERT INTO dreaming_passes(id,agent_id,mode,status,created_at) VALUES(?,'alice','incremental','running','now')`,
+	).run(passId);
+	const search = { agentId: "alice", passId, kind: "artifact" as const };
 	const tool = db.query(
-		`INSERT INTO dreaming_tool_calls(id,agent_id,pass_id,sequence,tool_name,input_json,output_json,success,latency_ms) VALUES(?,'alice','held-control',?,?,?,?,1,0)`,
+		`INSERT INTO dreaming_tool_calls(id,agent_id,pass_id,sequence,tool_name,input_json,output_json,success,latency_ms) VALUES(?,'alice',?,?,?,?,?,1,0)`,
 	);
 	tool.run(
-		"control-search",
+		`${passId}-search`,
+		passId,
 		0,
 		"search_evidence",
 		JSON.stringify(search),
 		JSON.stringify(searchDreamingEvidenceInDb(db, search)),
 	);
-	tool.run(
-		"control-ok",
-		1,
-		"apply_ontology_ops",
-		JSON.stringify(citing),
-		JSON.stringify({ ok: true, items: [{ index: 0, ok: true }] }),
-	);
-	const control = failedOperationEvidence(db, "held-control", "alice", ["alice"]);
-	expect(heldDreamingEvidenceSummary(control)).toBeNull();
+	for (const [index, output] of outputs.entries()) {
+		tool.run(
+			`${passId}-apply-${index}`,
+			passId,
+			index + 1,
+			"apply_ontology_ops",
+			JSON.stringify(heldCiting),
+			JSON.stringify(output),
+		);
+	}
+	const failed = failedOperationEvidence(db, passId, "alice", ["alice"]);
 	db.transaction(() =>
 		recordDreamingEvidenceConsumptionInTx(db, {
-			passId: "held-control",
-			deferredEvidence: control.sources,
-			filedCitations: control.filedCitations,
+			passId,
+			deferredEvidence: failed.sources,
+			withheldScopes: failed.scopes,
+			filedSources: failed.filedSources,
+			filedCitations: failed.filedCitations,
+			heldSources: failed.heldSources,
 		}),
 	)();
+	return failed;
+}
+
+it("holds evidence cited by unconfirmed or unattempted operations even when a success cites the same quote", () => {
+	db.query("UPDATE memory_artifacts SET compartment_id=NULL").run();
+	const unsettled = [unknownOutput, { ok: false, items: [], retryable: true, retryFrom: 0 }];
+	for (const [index, output] of unsettled.entries()) {
+		const failed = finalizeCitingPass(`held-${index}`, [settledOutput, output]);
+		expect(failed.sources.has("alice\u0000artifact:shared.md")).toBe(true);
+		expect(heldDreamingEvidenceSummary(failed)).toContain("1 source(s)");
+		expect(db.query("SELECT delivered_offset FROM dreaming_evidence_consumption").all()).toEqual([
+			{ delivered_offset: 0 },
+		]);
+	}
+	const control = finalizeCitingPass("held-control", [settledOutput]);
+	expect(heldDreamingEvidenceSummary(control)).toBeNull();
+	expect(db.query("SELECT delivered_offset, stalled_passes FROM dreaming_evidence_consumption").all()).toEqual([
+		{ delivered_offset: 8, stalled_passes: 0 },
+	]);
+});
+
+it("escalates a source held by an unknown outcome every pass through the stall path", () => {
+	db.query("UPDATE memory_artifacts SET compartment_id=NULL").run();
+	for (let n = 0; n < 5; n++) finalizeCitingPass(`stuck-${n}`, [settledOutput, unknownOutput]);
+	expect(db.query("SELECT delivered_offset, stalled_passes FROM dreaming_evidence_consumption").all()).toEqual([
+		{ delivered_offset: 0, stalled_passes: 5 },
+	]);
 	expect(
-		db.query("SELECT delivered_offset FROM dreaming_evidence_consumption WHERE pass_id = 'held-control'").all(),
-	).toEqual([{ delivered_offset: 8 }]);
+		db
+			.query(
+				"SELECT kind, subject_ref, json_extract(details_json, '$.reason') AS reason, resolved_at FROM dreaming_attention WHERE agent_id = 'alice'",
+			)
+			.all(),
+	).toEqual([
+		{ kind: "evidence_requeue", subject_ref: "artifact:shared.md", reason: "evidence-stalled", resolved_at: null },
+	]);
+	finalizeCitingPass("healthy", [settledOutput]);
+	expect(db.query("SELECT delivered_offset, stalled_passes FROM dreaming_evidence_consumption").all()).toEqual([
+		{ delivered_offset: 8, stalled_passes: 0 },
+	]);
+	expect(db.query("SELECT resolved_by_pass_id FROM dreaming_attention WHERE kind = 'evidence_requeue'").all()).toEqual([
+		{ resolved_by_pass_id: "healthy" },
+	]);
 });
 
 it("skips a vanished delivered source without wedging the pass or changing another label", () => {
