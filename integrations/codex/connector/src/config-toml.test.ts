@@ -1808,8 +1808,8 @@ describe("CodexConnector.isInstalled", () => {
 	});
 });
 
-function linkWorkspace(): string {
-	const path = join(tempHome, "workspace");
+function linkWorkspace(name = "workspace"): string {
+	const path = join(tempHome, name);
 	for (const dir of ["skills/alpha", "memory", ".secrets", ".git"]) mkdirSync(join(path, dir), { recursive: true });
 	writeFileSync(join(path, "agent.yaml"), "name: test\n");
 	writeFileSync(join(path, "AGENTS.md"), "# agents\n");
@@ -1871,6 +1871,22 @@ describe("CodexConnector workspace links", () => {
 		expect(readlinkSync(join(codexDir, "AGENTS.md"))).toBe(join(ws, "AGENTS.md"));
 		expect(readlinkSync(join(codexDir, "notes"))).toBe(other);
 	});
+
+	test.each([false, true])(
+		"reconnecting to another workspace switches the skill links; existing dir=%p",
+		async (real) => {
+			const first = linkWorkspace();
+			const second = linkWorkspace("second");
+			if (real) mkdirSync(join(codexDir, "skills"));
+			await connector().install(first);
+
+			await connector().install(second);
+
+			expect(readlinkSync(real ? join(codexDir, "skills", "alpha") : join(codexDir, "skills"))).toBe(
+				real ? join(second, "skills", "alpha") : join(second, "skills"),
+			);
+		},
+	);
 
 	test("cleans a Codex home that is itself a symlink", async () => {
 		const ws = linkWorkspace();
