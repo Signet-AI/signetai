@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
 	BITWARDEN_ACTIVE_PROVIDER_SECRET,
@@ -117,8 +118,8 @@ function isInternalSecretName(name: string): boolean {
 	].includes(name);
 }
 
-export const OAUTH_SESSION_SECRET_PREFIX = "SIGNET_OAUTH_";
 const secretStoreListeners = new Set<() => void>();
+const oauthSessionWrite = new AsyncLocalStorage<true>();
 let storeGeneration = 0;
 
 export function secretStoreGeneration(): number {
@@ -150,10 +151,21 @@ function recordSecretEvent(event: string, data: Record<string, unknown>): void {
 		...data,
 	});
 	const mutation = event === "secret.stored" || event === "secret.deleted";
-	const oauthSession = typeof data.name === "string" && data.name.startsWith(OAUTH_SESSION_SECRET_PREFIX);
-	if (mutation && !oauthSession) secretStoreChanged();
+	if (mutation && oauthSessionWrite.getStore() !== true) secretStoreChanged();
 }
 setSecretEventRecorder(recordSecretEvent);
+
+export function putOAuthSessionSecret(
+	name: string,
+	value: string,
+	options?: SecretKeyringAccessOptions & { readonly onKeyringAuthorization?: () => Promise<void> },
+): Promise<void> {
+	return oauthSessionWrite.run(true, () => putSecret(name, value, options));
+}
+
+export function deleteOAuthSessionSecret(name: string): Promise<boolean> {
+	return oauthSessionWrite.run(true, () => deleteSecretFromActiveProvider(name));
+}
 
 export async function putSecret(
 	name: string,
