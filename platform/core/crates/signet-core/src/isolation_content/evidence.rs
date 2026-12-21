@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::credentials::redact_credentials;
 use super::named::scoped;
 use super::{Reader, count, decode, decode_one, limited, object, predicate, query};
@@ -1445,27 +1447,39 @@ pub fn recheck_export_rows_in_tx(
     }
     let memory_filter = live_filter(scope, "m")?;
     let memory_sql = format!(
-        "SELECT EXISTS(SELECT 1 FROM jsonb_each(?) expected WHERE NOT EXISTS(
-            SELECT 1 FROM memories m WHERE m.id=json_extract(expected.value,'$[0]') AND m.is_deleted=0{}
-            AND (CASE WHEN typeof(m.agent_id)='text' THEN m.agent_id END) IS json_extract(expected.value,'$[1]')
-            AND (CASE WHEN typeof(m.compartment_id)='integer' THEN m.compartment_id END) IS json_extract(expected.value,'$[2]')
-            AND (CASE WHEN typeof(m.visibility)='text' THEN m.visibility END) IS json_extract(expected.value,'$[3]')
-            AND (CASE WHEN typeof(m.project)='text' THEN m.project END) IS json_extract(expected.value,'$[4]')
-        )) AS changed",
+        "WITH batch AS MATERIALIZED (
+            SELECT jsonb_extract(value,'$[0]') AS ids,
+                   json_extract(value,'$[1][0]') AS agent,
+                   json_extract(value,'$[1][1]') AS compartment,
+                   json_extract(value,'$[1][2]') AS visibility,
+                   json_extract(value,'$[1][3]') AS project
+            FROM jsonb_each(?)
+        ) SELECT EXISTS(SELECT 1 FROM batch CROSS JOIN json_each(batch.ids) ids
+            LEFT JOIN memories m ON m.id=ids.value AND m.is_deleted=0{}
+            WHERE m.id IS NULL
+                OR (CASE WHEN typeof(m.agent_id)='text' THEN m.agent_id END) IS NOT batch.agent
+                OR (CASE WHEN typeof(m.compartment_id)='integer' THEN m.compartment_id END) IS NOT batch.compartment
+                OR (CASE WHEN typeof(m.visibility)='text' THEN m.visibility END) IS NOT batch.visibility
+                OR (CASE WHEN typeof(m.project)='text' THEN m.project END) IS NOT batch.project
+        ) AS changed",
         memory_filter.sql
     );
     for batch in memories.chunks(MAX_EXPORT_RECHECK_BATCH) {
-        let expected: Vec<_> = batch
-            .iter()
-            .map(|m| {
-                (
-                    m.id.as_str(),
-                    m.agent_id.as_deref(),
-                    m.compartment_id,
-                    m.visibility.as_ref().map(visibility_name),
-                    m.project.as_deref(),
-                )
-            })
+        let mut expected = HashMap::<_, Vec<_>>::new();
+        for memory in batch {
+            expected
+                .entry((
+                    memory.agent_id.as_deref(),
+                    memory.compartment_id,
+                    memory.visibility.as_ref().map(visibility_name),
+                    memory.project.as_deref(),
+                ))
+                .or_default()
+                .push(memory.id.as_str());
+        }
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(fields, ids)| (ids, fields))
             .collect();
         recheck_batch(tx, &memory_sql, &expected, &memory_filter.params)?;
     }
