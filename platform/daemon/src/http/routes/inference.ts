@@ -1280,7 +1280,7 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 			const login = startOAuthLogin(
 				providerId,
 				() => {
-					getInferenceRouterOrNull()?.invalidateCredentialState();
+					getInferenceRouterOrNull()?.invalidateCredentialState(providerId);
 					warmConnectedAccountModels(providerId);
 				},
 				c.req.raw.signal,
@@ -1318,8 +1318,9 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 
 	app.post("/api/inference/oauth/disconnect/:id", async (c) => {
 		try {
-			const disconnected = await disconnectOAuthProvider(c.req.param("id"));
-			getInferenceRouterOrNull()?.invalidateCredentialState();
+			const providerId = c.req.param("id");
+			const disconnected = await disconnectOAuthProvider(providerId);
+			getInferenceRouterOrNull()?.invalidateCredentialState(providerId);
 			return c.json({ success: true, disconnected });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "OAuth disconnect failed";

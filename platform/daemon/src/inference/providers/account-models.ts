@@ -31,6 +31,7 @@ export type AccountModelAccess =
 
 const cache = new Map<string, { readonly list: AccountModelList; readonly expiresAt: number }>();
 const flights = new Map<string, Promise<AccountModelList>>();
+let generation = 0;
 
 class CapturedCodexRequest extends Error {}
 
@@ -136,9 +137,12 @@ function remember(accountId: string, list: AccountModelList): AccountModelList {
 function startRefresh(token: string, accountId: string): Promise<AccountModelList> {
 	const existing = flights.get(accountId);
 	if (existing) return existing;
+	const started = generation;
 	const flight = fetchCodexModels(token)
-		.then((list) => remember(accountId, list))
-		.finally(() => flights.delete(accountId));
+		.then((list) => (started === generation ? remember(accountId, list) : list))
+		.finally(() => {
+			if (flights.get(accountId) === flight) flights.delete(accountId);
+		});
 	flights.set(accountId, flight);
 	return flight;
 }
@@ -191,5 +195,7 @@ export function warmConnectedAccountModels(providerFamily: string): void {
 }
 
 export function resetAccountModelCache(): void {
+	generation += 1;
 	cache.clear();
+	flights.clear();
 }
