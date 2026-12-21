@@ -88,3 +88,78 @@ test("artifact head freshness upgrades a v200 database and reruns idempotently",
 		db.close();
 	}
 });
+
+test("upgrading stales only current heads that cite an unfinished artifact, once", () => {
+	const db = createMigrationDb();
+	try {
+		db.migrate({ targetVersion: 200, now: NOW });
+		for (const agent of ["agent-live", "agent-alias", "agent-done", "agent-old"]) {
+			db.prepare(
+				"INSERT INTO agents (id, name, read_policy, created_at, updated_at) VALUES (?, ?, 'isolated', ?, ?)",
+			).run(agent, agent, NOW, NOW);
+		}
+		for (const [agent, path, session, endedAt] of [
+			["agent-live", "live.md", "live-session", null],
+			["agent-alias", "alias.md", "alias-session", null],
+			["agent-done", "done.md", "done-session", NOW],
+			["agent-old", "old.md", "old-session", null],
+		] as const) {
+			db.prepare(
+				`INSERT INTO memory_artifacts (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token, captured_at, ended_at, content, updated_at)
+				 VALUES (?, ?, 'sha', 'transcript', ?, ?, ?, ?, ?, 'evidence', ?)`,
+			).run(agent, path, session, session, `${session}-token`, NOW, endedAt, NOW);
+		}
+		const head = (agent: string, compartment: number | null, ref: string, current: number) => {
+			const revisionId = `${agent}-revision`;
+			db.prepare(
+				`INSERT INTO memory_head_revisions (id, agent_id, revision, content, content_hash, rendered_token_count, pass_id, base_revision, base_hash, created_at, compartment_id, is_current)
+				 VALUES (?, ?, 3, '- evidence', 'hash', 2, 'old-pass', 2, 'base', ?, ?, ?)`,
+			).run(revisionId, agent, NOW, compartment, current);
+			db.prepare(
+				`INSERT INTO memory_head_revision_entries (agent_id, revision, entry_id, ordinal, operation, provenance_json, compartment_id, pass_id, revision_id)
+				 VALUES (?, 3, 'entry', 0, 'add', ?, ?, 'old-pass', ?)`,
+			).run(agent, JSON.stringify([{ source_ref: ref, quote: "evidence" }]), compartment, revisionId);
+			if (compartment === null)
+				db.prepare(
+					"INSERT INTO memory_md_heads (agent_id, content, content_hash, revision, updated_at, revision_id, is_current) VALUES (?, '- evidence', 'hash', 3, ?, ?, ?)",
+				).run(agent, NOW, revisionId, current);
+		};
+		head("agent-live", null, "artifact:live.md", 1);
+		head("agent-alias", 7, "artifact:session:alias-session", 1);
+		head("agent-done", null, "artifact:done.md", 1);
+		head("agent-old", null, "artifact:old.md", 0);
+		for (const agent of ["agent-live", "agent-done"]) {
+			db.prepare(
+				"INSERT INTO dreaming_passes (id, agent_id, mode, status) VALUES (?, ?, 'incremental-content', 'running')",
+			).run(`${agent}-pass`, agent);
+		}
+		const state = () => ({
+			heads: db.prepare("SELECT agent_id, revision, is_current FROM memory_md_heads ORDER BY agent_id").all(),
+			revisions: db.prepare("SELECT agent_id, is_current FROM memory_head_revisions ORDER BY agent_id").all(),
+			passes: db.prepare("SELECT agent_id, head_base_revision FROM dreaming_passes ORDER BY agent_id").all(),
+		});
+		const expected = {
+			heads: [
+				{ agent_id: "agent-done", revision: 3, is_current: 1 },
+				{ agent_id: "agent-live", revision: 4, is_current: 0 },
+				{ agent_id: "agent-old", revision: 3, is_current: 0 },
+			],
+			revisions: [
+				{ agent_id: "agent-alias", is_current: 0 },
+				{ agent_id: "agent-done", is_current: 1 },
+				{ agent_id: "agent-live", is_current: 0 },
+				{ agent_id: "agent-old", is_current: 0 },
+			],
+			passes: [
+				{ agent_id: "agent-done", head_base_revision: 3 },
+				{ agent_id: "agent-live", head_base_revision: -1 },
+			],
+		};
+		up(db);
+		expect(state()).toEqual(expected);
+		up(db);
+		expect(state()).toEqual(expected);
+	} finally {
+		db.close();
+	}
+});
