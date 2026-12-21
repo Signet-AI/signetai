@@ -430,7 +430,10 @@ describe("InferenceRouter legacy API credentials", () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-router-dreaming-fallback-"));
 		const failedBin = join(dir, "failed-agent.sh");
 		const fallbackBin = join(dir, "fallback-agent.sh");
-		writeFileSync(failedBin, "#!/usr/bin/env bash\nexit 1\n");
+		writeFileSync(
+			failedBin,
+			"#!/usr/bin/env bash\ncat >/dev/null\nprintf '[acpx] tokens: input=900 output=10 total=910\\n' >&2\nexit 1\n",
+		);
 		writeFileSync(fallbackBin, "#!/usr/bin/env bash\ncat >/dev/null\nprintf 'fallback agent completed\\n'\n");
 		chmodSync(failedBin, 0o755);
 		chmodSync(fallbackBin, 0o755);
@@ -488,6 +491,7 @@ describe("InferenceRouter legacy API credentials", () => {
 				["primary/default", false],
 				["fallback/default", true],
 			]);
+			expect(result.value.attempts[0]?.usage).toMatchObject({ inputTokens: 900, outputTokens: 10, totalTokens: 910 });
 			expect(result.value.attribution).toEqual({
 				executor: "acpx",
 				provider: "codex",
