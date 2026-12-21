@@ -1,15 +1,20 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	__setSecretStoreLockHookForTests,
 	getLocalSecretValue,
+	resolveWorkspaceLayout,
 	setMachineIdResolverForTests,
 	setSecretKeyringAdapterForTests,
 } from "@signet/core";
+import {
+	acquireSingleInstanceLock,
+	releaseSingleInstanceLock,
+} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
 import { createOfflineSecretApiCall, createSecretCommandApiCall } from "./secrets.js";
 
 const originalSignetPath = process.env.SIGNET_PATH;
@@ -196,7 +201,8 @@ describe("daemonless secret API", () => {
 				return { ok: true, data: { daemon: true } };
 			},
 			offlineApiCall: offline,
-			isDaemonRunning: async () => true,
+			claimWorkspace: () => ({ owned: true }),
+			daemonWorkspace: async () => workspace,
 			agentsDir: workspace,
 		});
 
@@ -224,7 +230,8 @@ describe("daemonless secret API", () => {
 		const foundApi = createSecretCommandApiCall({
 			daemonApiCall: daemon,
 			offlineApiCall: offline,
-			isDaemonRunning: async () => true,
+			claimWorkspace: () => ({ owned: true }),
+			daemonWorkspace: async () => workspace,
 			agentsDir: workspace,
 			readKeyring: async () => ({ state: "found", value: "not-used-by-test" }),
 		});
@@ -234,7 +241,8 @@ describe("daemonless secret API", () => {
 		const lockedApi = createSecretCommandApiCall({
 			daemonApiCall: daemon,
 			offlineApiCall: offline,
-			isDaemonRunning: async () => true,
+			claimWorkspace: () => ({ owned: true }),
+			daemonWorkspace: async () => workspace,
 			agentsDir: workspace,
 			readKeyring: async () => ({ state: "locked", message: "keyring is locked" }),
 		});
@@ -463,7 +471,7 @@ describe("daemonless secret API", () => {
 	});
 });
 
-describe("secret mutations while a daemon is running", () => {
+describe("secret operations and the workspace owner", () => {
 	interface CliRun {
 		readonly code: number;
 		readonly result: { readonly ok: boolean; readonly data: Record<string, unknown> };
@@ -476,12 +484,12 @@ describe("secret mutations while a daemon is running", () => {
 			[
 				'import { listLocalSecretNames, setSecretKeyringAdapterForTests } from "@signet/core";',
 				'import { createDaemonClient } from "./daemon.js";',
-				'import { isDaemonRunning } from "./runtime.js";',
-				'import { createOfflineSecretApiCall, createSecretCommandApiCall } from "./secrets.js";',
-				'setSecretKeyringAdapterForTests({ platform: "test", service: "test", account: "test", async get() { return { state: "unavailable", backend: "absent" }; }, async set() { return { state: "unavailable", backend: "absent" }; } });',
+				'import { createDaemonWorkspaceProbe, createOfflineSecretApiCall, createSecretCommandApiCall } from "./secrets.js";',
+				'const state = process.env.SIGNET_TEST_KEYRING === "found" ? { state: "found", value: "unused" } : { state: "unavailable", backend: "absent" };',
+				'setSecretKeyringAdapterForTests({ platform: "test", service: "test", account: "test", async get() { return state; }, async set() { return state; } });',
 				"const agentsDir = process.env.SIGNET_PATH ?? '';",
 				"const client = createDaemonClient(9, agentsDir);",
-				"const api = createSecretCommandApiCall({ daemonApiCall: client.secretApiCall, offlineApiCall: createOfflineSecretApiCall(), isDaemonRunning, agentsDir });",
+				"const api = createSecretCommandApiCall({ daemonApiCall: client.secretApiCall, offlineApiCall: createOfflineSecretApiCall(), daemonWorkspace: createDaemonWorkspaceProbe(client.fetchDaemonResult), agentsDir });",
 				"const [method, path, value] = process.argv.slice(2);",
 				"const result = await api(method, path, value ? { value } : undefined);",
 				"process.stdout.write(JSON.stringify({ result, local: listLocalSecretNames() }));",
@@ -491,10 +499,15 @@ describe("secret mutations while a daemon is running", () => {
 		);
 	}
 
-	function runCli(script: string, daemonUrl: string, args: readonly string[]): Promise<CliRun> {
+	function runCli(
+		script: string,
+		daemonUrl: string,
+		args: readonly string[],
+		extraEnv: Record<string, string> = {},
+	): Promise<CliRun> {
 		return new Promise((resolve, reject) => {
 			const child = spawn(process.execPath, [script, ...args], {
-				env: { ...process.env, SIGNET_PATH: workspace, SIGNET_DAEMON_URL: daemonUrl },
+				env: { ...process.env, SIGNET_PATH: workspace, SIGNET_DAEMON_URL: daemonUrl, ...extraEnv },
 				stdio: ["ignore", "pipe", "inherit"],
 			});
 			let stdout = "";
@@ -506,7 +519,10 @@ describe("secret mutations while a daemon is running", () => {
 		});
 	}
 
-	function fakeDaemon(accept: boolean): {
+	function fakeDaemon(
+		servedWorkspace: string,
+		accept = true,
+	): {
 		readonly url: string;
 		readonly requests: Array<{ readonly method: string; readonly path: string; readonly body: string }>;
 		readonly stop: () => void;
@@ -518,20 +534,90 @@ describe("secret mutations while a daemon is running", () => {
 			async fetch(request) {
 				const path = new URL(request.url).pathname;
 				if (path === "/health/live") return Response.json({ status: "ok" });
+				if (path === "/health") return Response.json({ status: "healthy", agentsDir: servedWorkspace });
 				requests.push({ method: request.method, path, body: await request.text() });
 				return accept
-					? Response.json({ success: true })
+					? Response.json({ success: true, secrets: ["FROM_DAEMON"] })
 					: Response.json({ error: "keyring unavailable in the daemon" }, { status: 503 });
 			},
 		});
 		return { url: `http://127.0.0.1:${server.port}`, requests, stop: () => server.stop(true) };
 	}
 
-	test("sends puts and deletes to the running daemon even when the CLI keyring is unavailable", async () => {
-		workspace = mkdtempSync(join(tmpdir(), "signet-cli-daemon-secret-"));
+	function holdOwnerLock(root: string): () => void {
+		const lock = acquireSingleInstanceLock(join(resolveWorkspaceLayout(root).runtime, "daemon.lock"));
+		if (lock === null) throw new Error("test could not take the workspace owner lock");
+		return () => releaseSingleInstanceLock(lock);
+	}
+
+	function prepare(name: string): { readonly other: string } {
+		workspace = mkdtempSync(join(tmpdir(), `signet-cli-${name}-a-`));
+		const other = mkdtempSync(join(tmpdir(), `signet-cli-${name}-b-`));
+		otherWorkspaces.push(other);
 		writerScript = join(import.meta.dir, `.secret-cli-${process.pid}.mjs`);
 		writeCliScript(writerScript);
-		const daemon = fakeDaemon(true);
+		return { other };
+	}
+
+	const otherWorkspaces: string[] = [];
+	afterEach(() => {
+		for (const path of otherWorkspaces.splice(0)) rmSync(path, { recursive: true, force: true });
+	});
+
+	test("writes to the selected workspace when it has no owner, even if another workspace's daemon answers", async () => {
+		const { other } = prepare("unowned");
+		const daemon = fakeDaemon(other);
+		try {
+			const put = await runCli(writerScript, daemon.url, ["POST", "/api/secrets/CLI_KEY", "cli-value"]);
+			expect(put.result.ok).toBe(true);
+			expect(put.local).toEqual(["CLI_KEY"]);
+			expect(daemon.requests).toEqual([]);
+			expect(existsSync(join(other, ".secrets"))).toBe(false);
+		} finally {
+			daemon.stop();
+		}
+	});
+
+	test("fails closed when the selected workspace has an owner but another workspace's daemon answers", async () => {
+		const { other } = prepare("foreign");
+		const release = holdOwnerLock(workspace);
+		const daemon = fakeDaemon(other);
+		try {
+			const put = await runCli(writerScript, daemon.url, ["POST", "/api/secrets/CLI_KEY", "cli-value"]);
+			expect(put.result.ok).toBe(false);
+			const error = String(put.result.data.error);
+			expect(error).toContain(realpathSync(workspace));
+			expect(error).toContain(realpathSync(other));
+			expect(error).toContain("SIGNET_DAEMON_URL");
+			expect(put.local).toEqual([]);
+			expect(daemon.requests).toEqual([]);
+
+			const list = await runCli(writerScript, daemon.url, ["GET", "/api/secrets"], { SIGNET_TEST_KEYRING: "found" });
+			expect(list.result.ok).toBe(false);
+			expect(daemon.requests).toEqual([]);
+		} finally {
+			daemon.stop();
+			release();
+		}
+	});
+
+	test("fails closed when the selected workspace's owner is unreachable", async () => {
+		prepare("unreachable");
+		const release = holdOwnerLock(workspace);
+		try {
+			const put = await runCli(writerScript, "http://127.0.0.1:9", ["POST", "/api/secrets/CLI_KEY", "cli-value"]);
+			expect(put.result.ok).toBe(false);
+			expect(String(put.result.data.error)).toContain("did not report a workspace");
+			expect(put.local).toEqual([]);
+		} finally {
+			release();
+		}
+	});
+
+	test("routes puts and deletes to the selected workspace's own daemon even when the CLI keyring is unavailable", async () => {
+		prepare("owned");
+		const release = holdOwnerLock(workspace);
+		const daemon = fakeDaemon(workspace);
 		try {
 			const put = await runCli(writerScript, daemon.url, ["POST", "/api/secrets/CLI_KEY", "cli-value"]);
 			expect(put.code).toBe(0);
@@ -547,14 +633,14 @@ describe("secret mutations while a daemon is running", () => {
 			expect(existsSync(join(workspace, ".secrets", "secrets.enc"))).toBe(false);
 		} finally {
 			daemon.stop();
+			release();
 		}
 	});
 
-	test("fails closed instead of writing directly when the running daemon rejects the change", async () => {
-		workspace = mkdtempSync(join(tmpdir(), "signet-cli-daemon-reject-"));
-		writerScript = join(import.meta.dir, `.secret-cli-${process.pid}.mjs`);
-		writeCliScript(writerScript);
-		const daemon = fakeDaemon(false);
+	test("fails closed instead of writing directly when the workspace's own daemon rejects the change", async () => {
+		prepare("reject");
+		const release = holdOwnerLock(workspace);
+		const daemon = fakeDaemon(workspace, false);
 		try {
 			const put = await runCli(writerScript, daemon.url, ["POST", "/api/secrets/CLI_KEY", "cli-value"]);
 			expect(put.result).toEqual({ ok: false, data: { error: "keyring unavailable in the daemon" } });
@@ -562,13 +648,12 @@ describe("secret mutations while a daemon is running", () => {
 			expect(daemon.requests).toHaveLength(1);
 		} finally {
 			daemon.stop();
+			release();
 		}
 	});
 
 	test("writes the store directly when no daemon is running", async () => {
-		workspace = mkdtempSync(join(tmpdir(), "signet-cli-offline-secret-"));
-		writerScript = join(import.meta.dir, `.secret-cli-${process.pid}.mjs`);
-		writeCliScript(writerScript);
+		prepare("offline");
 		const put = await runCli(writerScript, "http://127.0.0.1:9", ["POST", "/api/secrets/CLI_KEY", "cli-value"]);
 		expect(put.result.ok).toBe(true);
 		expect(put.local).toEqual(["CLI_KEY"]);
