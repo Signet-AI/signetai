@@ -1236,7 +1236,7 @@ export function runDbOwnerWorker(): void {
 			await initDbAccessorAsync(ownerDbPath, { connection: coreConnection });
 			recallAccessorReady = true;
 		}
-		const { getDbAccessor } = await import("./accessor");
+		const { getDbAccessor, withScopedReadSession } = await import("./accessor");
 		const { resolveActiveEmbeddingConfig } = await import("../../embeddings/index/state");
 		const { hybridRecall } = await import("../../recall/search/memory-search");
 		const config = payload.config as Parameters<typeof hybridRecall>[1];
@@ -1279,13 +1279,11 @@ export function runDbOwnerWorker(): void {
 							}),
 						);
 		queryEmbedding.catch(() => undefined);
-		const recall = await hybridRecall(
-			payload.params as Parameters<typeof hybridRecall>[0],
-			{ ...config, embedding },
-			async () => {
+		const recall = await withScopedReadSession(() =>
+			hybridRecall(payload.params as Parameters<typeof hybridRecall>[0], { ...config, embedding }, async () => {
 				const vector = await queryEmbedding;
 				return vector === null ? null : [...vector];
-			},
+			}),
 		);
 		if (payload.redactPointers === undefined) return recall;
 		const { publicRecallResponse } = await import("../../recall/search/public-response");

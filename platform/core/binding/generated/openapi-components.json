@@ -2454,6 +2454,16 @@
             "op": {
               "const": "fts_candidates",
               "type": "string"
+            },
+            "shards": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FtsBase"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -5853,6 +5863,15 @@
             "$ref": "#/components/schemas/FtsCandidate"
           },
           "type": "array"
+        },
+        "shards": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [

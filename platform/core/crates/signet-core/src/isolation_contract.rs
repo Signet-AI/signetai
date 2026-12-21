@@ -706,6 +706,9 @@ pub enum ContentRead {
         r#match: String,
         limit: u32,
         filters: MemorySearchFilters,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        shards: Option<FtsBase>,
     },
     #[serde(rename = "source_vector_candidates", rename_all = "camelCase")]
     SourceVectorCandidates {
@@ -1009,6 +1012,9 @@ pub struct FtsCandidatesResponse {
     pub memories: Vec<FtsCandidate>,
     pub hints: Vec<FtsHintCandidate>,
     pub hints_unavailable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub shards: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

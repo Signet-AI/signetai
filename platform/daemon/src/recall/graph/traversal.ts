@@ -367,6 +367,7 @@ export async function resolveFocalEntitiesViaOwner(
 		sessionKey?: string;
 		checkpointEntityIds?: string[];
 		queryTokens?: string[];
+		entityShards?: readonly string[];
 		includePinned?: boolean;
 		deadlineAt?: number;
 		readScope: ReadScope;
@@ -437,18 +438,20 @@ export async function resolveFocalEntitiesViaOwner(
 				try {
 					const fts = tokens.join(" OR ");
 					const queryRows: unknown[] = [];
-					const tables = (
-						await ownerContentRead(
-							owner,
-							scopeReader(scope),
-							{ op: "shards", base: "entities_fts" },
-							{
-								operation: "session-start.graph-focal.fts-admission",
-								lane: "read",
-								deadlineMs: Math.max(1, (signals.deadlineAt ?? Date.now() + 5000) - Date.now()),
-							},
-						)
-					).result;
+					const tables =
+						signals.entityShards ??
+						(
+							await ownerContentRead(
+								owner,
+								scopeReader(scope),
+								{ op: "shards", base: "entities_fts" },
+								{
+									operation: "session-start.graph-focal.fts-admission",
+									lane: "read",
+									deadlineMs: Math.max(1, (signals.deadlineAt ?? Date.now() + 5000) - Date.now()),
+								},
+							)
+						).result;
 					for (const table of tables) {
 						queryRows.push(
 							...(await readAll<object>(

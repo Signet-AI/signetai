@@ -3,7 +3,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openConnection, runMigrations, type ReaderInput } from "@signet/core-binding";
-import { expandScopeSlots, nativeScopePredicates, type ScopePredicateSource, scopeSlotSql } from "./statement-scope";
+import {
+	expandScopeSlots,
+	memoizeScopeSlots,
+	nativeScopePredicates,
+	type ScopePredicateSource,
+	scopeSlotSql,
+} from "./statement-scope";
 
 const now = "2026-12-19T12:00:00.000Z";
 
@@ -164,6 +170,73 @@ describe("statement scope slots", () => {
 			writer = openConnection(path, { networkFilesystem: false, now, lock: "external" });
 			writer.prepare("UPDATE api_keys SET revoked_at=? WHERE id='k1'").run(now);
 			expect(() => read(db, reader)).toThrow("unauthorized");
+		} finally {
+			writer?.close();
+			db.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a memoized read transaction resolves each slot once and fences authority per transaction", () => {
+		const dir = mkdtempSync(join(tmpdir(), "scope-memo-"));
+		const path = join(dir, "signet.db");
+		const db = openConnection(path, { networkFilesystem: false, now, requireWorkspaceLock: false });
+		let writer: ReturnType<typeof openConnection> | undefined;
+		try {
+			runMigrations(db);
+			db.prepare(
+				"INSERT INTO agents(id, name, created_at, updated_at) VALUES ('agent-a','a',?,?),('agent-b','b',?,?)",
+			).run(now, now, now, now);
+			const insert = db.prepare(
+				"INSERT INTO memories(id, content, type, agent_id, visibility, created_at, updated_at, updated_by) VALUES (?,'alpha ? one','fact',?,'private',?,?,'test')",
+			);
+			insert.run("a-1", "agent-a", now, now);
+			insert.run("b-1", "agent-b", now, now);
+			db.prepare("INSERT INTO api_keys(id,prefix,name,key_hash,created_at,legacy) VALUES('k1','k1','k1','h',?,1)").run(
+				now,
+			);
+			const reader: ReaderInput = {
+				principal: {
+					kind: "legacy",
+					credential: { kind: "api_key", id: "k1" },
+					role: "agent",
+					permissions: ["recall"],
+					boundAgentId: null,
+					allowedProjects: null,
+				},
+				requestedReach: { kind: "own", agentId: "agent-a" },
+				projects: null,
+				now,
+			};
+			const batches: number[] = [];
+			const counted: ScopePredicateSource = (connection, slotReader, slots) => {
+				batches.push(slots.length);
+				return nativeScopePredicates(connection, slotReader, slots);
+			};
+			expect(() => memoizeScopeSlots(db)).toThrow("open read transaction");
+			db.exec("BEGIN");
+			const forget = memoizeScopeSlots(db);
+			expect(read(db, reader, counted)).toEqual(["a-1"]);
+			expect(read(db, own("agent-b"), counted)).toEqual(["b-1"]);
+			writer = openConnection(path, { networkFilesystem: false, now, lock: "external" });
+			writer.prepare("UPDATE api_keys SET revoked_at=? WHERE id='k1'").run(now);
+			expect(read(db, reader, counted)).toEqual(["a-1"]);
+			expect(read(db, own("agent-b"), counted)).toEqual(["b-1"]);
+			expect(batches).toEqual([1, 1]);
+			forget();
+			db.exec("COMMIT");
+			expect(() => read(db, reader, counted)).toThrow("unauthorized");
+			db.exec("BEGIN");
+			const next = memoizeScopeSlots(db);
+			try {
+				expect(() => read(db, reader, counted)).toThrow("unauthorized");
+				expect(read(db, own("agent-b"), counted)).toEqual(["b-1"]);
+				db.exec("ROLLBACK");
+				expect(() => read(db, own("agent-b"), counted)).toThrow("outlived its read transaction");
+			} finally {
+				next();
+			}
+			expect(read(db, own("agent-b"), counted)).toEqual(["b-1"]);
 		} finally {
 			writer?.close();
 			db.close();

@@ -49,6 +49,7 @@ import {
 	missingCompartmentVectorSql,
 } from "@signet/core";
 import { DbOwnerEpochRetiredError } from "./errors";
+import { memoizeScopeSlots } from "./statement-scope";
 import { closeDbAccessorParticipants } from "./accessor-lifecycle";
 import {
 	type DbOperationOutcome,
@@ -162,6 +163,7 @@ type SqliteDatabase = {
 	clearQueryCache?(): void;
 	close(throwOnError?: boolean): void;
 	status(): Status;
+	readonly inTransaction: boolean;
 };
 
 type SqliteWriteSurface = Pick<SqliteDatabase, "prepare" | "exec">;
@@ -327,6 +329,7 @@ interface SyncDbAccessorRuntime {
 	checkpointWal(): void;
 	incrementalVacuum(): number;
 	vacuumConversion(): boolean;
+	withScopedReadSessionAsync<T>(fn: () => Promise<T>, options?: ReadAdmissionOptions): Promise<T>;
 }
 
 type RuntimeDbAccessor = DbAccessor & SyncDbAccessorRuntime;
@@ -1979,6 +1982,22 @@ function createAccessor(
 	let readSyncRejected = 0;
 	let readCancelled = 0;
 	let readTimedOut = 0;
+	let readSession: { readonly conn: SqliteDatabase; forget: (() => void) | null } | null = null;
+
+	function sessionRead(session: { readonly conn: SqliteDatabase; forget: (() => void) | null }): SqliteDatabase {
+		if (session.forget === null) {
+			session.conn.exec("BEGIN");
+			session.forget = memoizeScopeSlots(session.conn);
+		}
+		return session.conn;
+	}
+
+	function endSessionTransaction(): void {
+		if (readSession === null || readSession.forget === null) return;
+		readSession.forget();
+		readSession.forget = null;
+		if (readSession.conn.inTransaction) readSession.conn.exec("COMMIT");
+	}
 
 	function updateQueueTelemetry(): void {
 		const oldestRead = readWaiters[0];
@@ -2011,6 +2030,7 @@ function createAccessor(
 	}
 
 	function acquireReadSync(operation: string): SqliteDatabase {
+		if (readSession !== null) return sessionRead(readSession);
 		const pooled = readPool.pop();
 		if (pooled) {
 			readInUse.add(pooled);
@@ -2058,6 +2078,7 @@ function createAccessor(
 			});
 			return Promise.reject(new DbReadAdmissionCancelledError());
 		}
+		if (readSession !== null) return Promise.resolve({ conn: sessionRead(readSession), waitMs: 0 });
 		const pooled = readPool.pop();
 		if (pooled) {
 			readInUse.add(pooled);
@@ -2126,6 +2147,7 @@ function createAccessor(
 	}
 
 	function releaseRead(conn: SqliteDatabase): void {
+		if (conn === readSession?.conn) return;
 		releaseConnectionStatements(conn);
 		readInUse.delete(conn);
 		const waiter = readWaiters.shift();
@@ -2157,6 +2179,7 @@ function createAccessor(
 		const startedAt = performance.now();
 		let outcome: DbOperationOutcome = "completed";
 		try {
+			endSessionTransaction();
 			refreshJoinedWriter();
 			const jobConnection = writeConn;
 			try {
@@ -2621,6 +2644,19 @@ function createAccessor(
 			}
 		},
 
+		async withScopedReadSessionAsync<T>(fn: () => Promise<T>, options?: ReadAdmissionOptions): Promise<T> {
+			if (readSession !== null) throw new Error("A scoped read session is already open");
+			const { conn } = await acquireRead(options);
+			readSession = { conn, forget: null };
+			try {
+				return await fn();
+			} finally {
+				endSessionTransaction();
+				readSession = null;
+				releaseRead(conn);
+			}
+		},
+
 		close(): void {
 			if (closed) return;
 			closed = true;
@@ -2654,6 +2690,11 @@ export function getDbAccessor(): DbAccessor {
 		throw new Error("DbAccessor not initialised — call initDbAccessor() first");
 	}
 	return accessor;
+}
+
+export async function withScopedReadSession<T>(fn: () => Promise<T>): Promise<T> {
+	if (!accessor) throw new Error("DbAccessor not initialised — call initDbAccessor() first");
+	return await accessor.withScopedReadSessionAsync(fn);
 }
 
 export function hasDbAccessor(): boolean {

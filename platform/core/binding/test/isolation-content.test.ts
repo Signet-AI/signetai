@@ -399,6 +399,30 @@ describe("content.read variants", () => {
 			}
 		}
 	});
+
+	test("a keyword candidate call lists the requested shards exactly as the shards read does", () => {
+		for (const claimed of [false, true]) {
+			const { handle } = workspace({ claimed });
+			const readers = claimed ? [own(local), own(user("u1", "s1"))] : [own(local)];
+			for (const reader of readers) {
+				const keyword = {
+					op: "fts_candidates",
+					family: "combined",
+					includeHints: true,
+					match: "alpha",
+					limit: 10,
+					filters: emptyFilters,
+				} as const;
+				for (const base of ["entities_fts", "memory_artifacts_fts"] as const) {
+					const listed = answer(read(handle, reader, { op: "shards", base }), "shards").result;
+					const folded = answer(read(handle, reader, { ...keyword, shards: base }), "fts_candidates").result;
+					expect(folded.shards).toEqual(listed);
+					expect(folded.memories).toEqual(answer(read(handle, reader, keyword), "fts_candidates").result.memories);
+				}
+				expect(answer(read(handle, reader, keyword), "fts_candidates").result.shards).toBeUndefined();
+			}
+		}
+	});
 });
 
 describe("matrix A: agent-only", () => {
