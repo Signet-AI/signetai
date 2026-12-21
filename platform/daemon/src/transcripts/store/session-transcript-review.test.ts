@@ -2,7 +2,7 @@ import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { resolveWorkspaceLayout, runMigrations } from "@signet/core";
@@ -1585,13 +1585,14 @@ test("record timestamps reject pre-watermark replay even when content has change
 	expect(readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8")).not.toContain("old changed content");
 });
 
-test("deleting a session purges its bytes from canonical repair evidence", async () => {
+async function seedCanonical(records: ReadonlyArray<readonly [string, string]>): Promise<string[]> {
 	const at = "2020-01-01T00:00:00.000Z";
-	for (const key of ["evidence-gone", "evidence-kept"]) {
-		await upsertSessionTranscriptAsync(key, `User: ${key} private quokka`, "codex", null, "review", at);
+	for (const [agentId, key] of records) {
+		if (agentId === "review")
+			await upsertSessionTranscriptAsync(key, `User: ${key} private quokka`, "codex", null, agentId, at);
 		await writeCanonicalTranscriptSnapshot({
 			basePath: root,
-			agentId: "review",
+			agentId,
 			harness: "codex",
 			sessionKey: key,
 			sourceFormat: "markdown",
@@ -1599,33 +1600,97 @@ test("deleting a session purges its bytes from canonical repair evidence", async
 			transcript: `User: ${key} private quokka`,
 		});
 	}
+	return readFileSync(canonicalTranscriptPath(root, "codex"), "utf8").trimEnd().split("\n");
+}
+
+function evidenceLines(path: string): string[] {
+	const dir = dirname(path);
+	return readdirSync(dir)
+		.filter((name) => /^transcript\.jsonl\.repair-(?:evidence|[0-9a-f]{64})$/.test(name))
+		.flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n"))
+		.filter((line) => line.length > 0);
+}
+
+function preserved(path: string): string {
+	return evidenceLines(path)
+		.map((line) => Buffer.from((JSON.parse(line) as { bytes: string }).bytes, "base64").toString("utf8"))
+		.join("");
+}
+
+async function purgeSession(sessionKey: string): Promise<void> {
+	const input = { agentId: "review", sessionKey, hard: false, changedBy: "test" };
+	let result = await deleteSessionTranscript(input);
+	for (let i = 0; result.status === "pending" && i < 20; i++) result = await deleteSessionTranscript(input);
+	expect(result.status).toBe("complete");
+}
+
+const OWNERLESS =
+	'{"schema":"signet.transcript.v1","captured_at":"2020-01-01T00:00:00.000Z","content":"ownerless private quokka"';
+
+test("deleting a session purges its bytes from canonical repair evidence", async () => {
+	const [gone, kept] = await seedCanonical([
+		["review", "evidence-gone"],
+		["review", "evidence-kept"],
+	]);
 	const path = canonicalTranscriptPath(root, "codex");
-	const [gone, kept] = readFileSync(path, "utf8").trimEnd().split("\n");
 	writeFileSync(path, `${gone}${kept}\n`);
 	await repairCanonicalTranscript({ basePath: root, harness: "codex" });
-	const sidecar = `${path}.repair-evidence`;
-	const preserved = (): string[] =>
-		readFileSync(sidecar, "utf8")
-			.trimEnd()
-			.split("\n")
-			.filter((line) => line.length > 0)
-			.map((line) => Buffer.from((JSON.parse(line) as { bytes: string }).bytes, "base64").toString("utf8"));
-	expect(preserved().join("")).toContain("evidence-gone private quokka");
-	let result = await deleteSessionTranscript({
-		agentId: "review",
-		sessionKey: "evidence-gone",
-		hard: false,
-		changedBy: "test",
-	});
-	for (let i = 0; result.status === "pending" && i < 20; i++)
-		result = await deleteSessionTranscript({
-			agentId: "review",
-			sessionKey: "evidence-gone",
-			hard: false,
-			changedBy: "test",
-		});
-	expect(result.status).toBe("complete");
+	expect(preserved(path)).toContain("evidence-gone private quokka");
+	await purgeSession("evidence-gone");
 	expect(readFileSync(path, "utf8")).not.toContain("evidence-gone private quokka");
-	expect(preserved().join("")).not.toContain("evidence-gone private quokka");
-	expect(preserved().join("")).toContain("evidence-kept private quokka");
+	expect(preserved(path)).not.toContain("evidence-gone private quokka");
+	expect(preserved(path)).toContain("evidence-kept private quokka");
+});
+
+test("a repair retried after a crash reuses its published evidence and purges cleanly", async () => {
+	const [a, b] = await seedCanonical([
+		["review", "evidence-a"],
+		["review", "evidence-b"],
+	]);
+	const path = canonicalTranscriptPath(root, "codex");
+	const damaged = `${a}${b}\n`;
+	writeFileSync(path, damaged);
+	writeFileSync(`${path}.repair-evidence-tmp`, '{"agent_id":"review","session_key":"evidence-b","bytes":"ZXZp');
+	await repairCanonicalTranscript({ basePath: root, harness: "codex" });
+	const first = evidenceLines(path).length;
+	writeFileSync(path, damaged);
+	await repairCanonicalTranscript({ basePath: root, harness: "codex" });
+	expect(evidenceLines(path)).toHaveLength(first);
+	expect(
+		readdirSync(dirname(path)).filter((name) => /^transcript\.jsonl\.repair-[0-9a-f]{64}$/.test(name)),
+	).toHaveLength(1);
+	await purgeSession("evidence-a");
+	for (const line of evidenceLines(path)) expect(() => JSON.parse(line)).not.toThrow();
+	expect(preserved(path)).not.toContain("evidence-a private quokka");
+	expect(preserved(path)).toContain("evidence-b private quokka");
+});
+
+test("an ownerless repair fragment does not outlive a session purge on its transcript", async () => {
+	const [a, b] = await seedCanonical([
+		["review", "evidence-a"],
+		["other", "evidence-b"],
+	]);
+	const path = canonicalTranscriptPath(root, "codex");
+	writeFileSync(path, `${a}${OWNERLESS}${b}\n`);
+	await repairCanonicalTranscript({ basePath: root, harness: "codex" });
+	expect(preserved(path)).toContain("ownerless private quokka");
+	await purgeSession("evidence-a");
+	expect(preserved(path)).not.toContain("ownerless private quokka");
+	expect(preserved(path)).toContain("evidence-b private quokka");
+});
+
+test("an agent purge clears that agent's and ownerless repair evidence without a stored session", async () => {
+	const [a, b] = await seedCanonical([
+		["review", "evidence-a"],
+		["other", "evidence-b"],
+	]);
+	const path = canonicalTranscriptPath(root, "codex");
+	writeFileSync(path, `${a}${OWNERLESS}${b}\n`);
+	await repairCanonicalTranscript({ basePath: root, harness: "codex" });
+	const repair = await import("./canonical-repair");
+	expect(typeof repair.purgeAgentCanonicalRepairEvidence).toBe("function");
+	await repair.purgeAgentCanonicalRepairEvidence(root, "other");
+	expect(preserved(path)).not.toContain("ownerless private quokka");
+	expect(preserved(path)).not.toContain("evidence-b private quokka");
+	expect(preserved(path)).toContain("evidence-a private quokka");
 });

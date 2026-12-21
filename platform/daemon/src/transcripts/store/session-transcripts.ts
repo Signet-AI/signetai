@@ -66,7 +66,12 @@ import {
 	transcriptTextToTurns,
 } from "./jsonl";
 import { repairCanonicalTranscript } from "./canonical-repair";
-import { canonicalRepairEvidencePath, isCanonicalRepairEvidencePath } from "./jsonl-repair";
+import {
+	canonicalRepairEvidencePath,
+	isCanonicalRepairEvidencePath,
+	redactRepairEvidence,
+	repairEvidenceCanonicalPath,
+} from "./repair-evidence";
 import { normalizeSessionTranscript, withoutLineBreaks } from "./normalization";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
@@ -1044,7 +1049,39 @@ export async function deleteSessionTranscriptOwned(
 		if (Date.now() >= deadlineAt - 350) return { ...deletionResult(row), pendingReason: "Owner job budget exhausted" };
 		const canonical =
 			file.canonical !== null || file.path === canonicalTranscriptPath(basePath, row.harness ?? "unknown");
-		const repairEvidence = isCanonicalRepairEvidencePath(file.path);
+		if (isCanonicalRepairEvidencePath(file.path)) {
+			try {
+				const redacted = await redactRepairEvidence({
+					basePath,
+					path: repairEvidenceCanonicalPath(file.path),
+					agentId: input.agentId,
+					sessionKey: input.sessionKey,
+					timeoutMs: Math.max(1, deadlineAt - 350 - Date.now()),
+				});
+				await transact(() => {
+					db.prepare(
+						"UPDATE session_transcript_delete_files SET done = 1 WHERE agent_id = ? AND session_key = ? AND generation = ? AND path = ?",
+					).run(input.agentId, input.sessionKey, row.receipt_generation, file.path);
+					if (redacted.files === 0) return;
+					const counts = deletionCounts(row.counts);
+					counts.filePathsCleaned = (counts.filePathsCleaned ?? 0) + 1;
+					db.prepare("UPDATE session_transcript_deletions SET counts = ? WHERE agent_id = ? AND session_key = ?").run(
+						JSON.stringify(counts),
+						input.agentId,
+						input.sessionKey,
+					);
+				});
+				if (redacted.files === 0) batch--;
+				continue;
+			} catch (error) {
+				logger.warn("transcripts", "Transcript repair evidence cleanup pending", {
+					agentId: input.agentId,
+					sessionKey: input.sessionKey,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return { ...deletionResult(row), pendingReason: error instanceof Error ? error.message : String(error) };
+			}
+		}
 		try {
 			const result = await redactTranscriptFileBatch({
 				basePath,
@@ -1125,7 +1162,7 @@ export async function deleteSessionTranscriptOwned(
 					row.receipt_generation,
 					file.path,
 				);
-				if (result.done && !(repairEvidence && result.missing)) {
+				if (result.done) {
 					const counts = deletionCounts(row.counts);
 					counts.records = (counts.records ?? 0) + (result.checkpoint?.records ?? 0);
 					counts.filePathsCleaned = (counts.filePathsCleaned ?? 0) + 1;
@@ -1136,7 +1173,6 @@ export async function deleteSessionTranscriptOwned(
 					);
 				}
 			});
-			if (repairEvidence && result.missing) batch--;
 		} catch (error) {
 			logger.warn("transcripts", "Transcript byte cleanup pending", {
 				agentId: input.agentId,

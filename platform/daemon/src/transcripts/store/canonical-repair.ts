@@ -4,13 +4,22 @@ import { attempt, attemptAsync, resolveWorkspaceLayout } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { computeContent } from "../content/client";
 import { canonicalTranscriptPath, sanitizeHarnessPath, withTranscriptFileLock } from "./jsonl";
-import { type CanonicalRepairCounts, canonicalRepairEvidencePath, needsCanonicalRepair } from "./jsonl-repair";
+import { type CanonicalRepairCounts, needsCanonicalRepair } from "./jsonl-repair";
+import { canonicalRepairEvidencePath, type EvidenceRedaction } from "./repair-evidence";
 
 const REPAIR_MARKER = ".canonical-transcript-repair-v1";
 const MAX_HARNESS_DIRS = 1024;
 const FILE_DEADLINE_MS = 10 * 60_000;
 
 export type CanonicalRepairPass = "settled" | "completed" | "incomplete" | "stopped";
+
+export async function purgeAgentCanonicalRepairEvidence(
+	basePath: string,
+	agentId: string,
+	signal?: AbortSignal,
+): Promise<EvidenceRedaction> {
+	return computeContent({ op: "purge-repair-evidence", basePath, agentId }, signal);
+}
 
 export async function repairCanonicalTranscript(input: {
 	readonly basePath: string;
