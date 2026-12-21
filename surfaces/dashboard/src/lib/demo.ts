@@ -1018,7 +1018,8 @@ export function installDemoApi(target: ApiClient): void {
 	target.updateMemory = async () => ({ ok: true });
 	target.deleteMemory = async () => ({ ok: true });
 	target.reindexSource = async () => ({ ok: true });
-	target.removeSource = async () => ({ ok: true });
+	target.removeSource = async () => ({ ok: true, removal: "removed" });
+	target.moveSource = async () => ({ ok: true });
 	target.addSource = async () => ({ ok: true });
 	target.pickDirectory = async () => ({ ok: false, unavailable: true });
 	target.getSourceSnapshot = async () => null;

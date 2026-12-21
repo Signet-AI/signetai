@@ -9,11 +9,6 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
-	addDiscordSource,
-	addGitHubSource,
-	addNotionSource,
-	addObsidianSource,
-	addWebSource,
 	DEFAULT_DISCORD_DESKTOP_CACHE_PATH,
 	execFileHidden as execFile,
 	LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE,
@@ -95,6 +90,15 @@ import { authConfig } from "./state.js";
 import { resolveScopedAgentId } from "./utils";
 import { currentWritePrincipal, withWritePrincipal } from "@signet/core";
 import { admitWriteDestination } from "../../auth/write-destination";
+import {
+	sourceCapabilities,
+	upsertDiscordSource,
+	upsertGitHubSource,
+	upsertNotionSource,
+	upsertObsidianSource,
+	upsertWebSource,
+} from "../../sources/lifecycle/update";
+import { registerSourceChangeRoutes } from "./source-change-routes";
 
 async function privatePathRefusal(
 	path: string,
@@ -306,8 +310,11 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 	app.use("/api/sources/web", gate("connectors"));
 	app.use("/api/sources/:sourceId/snapshot", gate("connectors"));
 	app.use("/api/sources/:sourceId/snapshot/import", gate("connectors"));
+	app.use("/api/sources/:sourceId/reindex", gate("connectors"));
 	app.use("/api/sources/:sourceId", async (c, next) =>
-		c.req.method === "DELETE" ? requirePermission("connectors", authConfig)(c, next) : next(),
+		c.req.method === "DELETE" || c.req.method === "PATCH"
+			? requirePermission("connectors", authConfig)(c, next)
+			: next(),
 	);
 	app.get("/api/sources", async (c) => {
 		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
@@ -400,7 +407,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addObsidianSource(
+			const result = upsertObsidianSource(
 				{ root, name: body.name, excludeGlobs, writeIdentity: writeScope.identity },
 				agentsDir,
 			);
@@ -475,11 +482,11 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addDiscordSource(
+			const result = upsertDiscordSource(
 				{
 					writeIdentity: writeScope.identity,
 					guildIds,
-					tokenRef: typeof body.tokenRef === "string" ? body.tokenRef : "",
+					tokenRef: typeof body.tokenRef === "string" ? body.tokenRef : undefined,
 					name: body.name,
 					desktopCachePath,
 					desktopCacheFullScan: body.desktopCacheFullScan,
@@ -693,7 +700,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addGitHubSource(
+			const result = upsertGitHubSource(
 				{
 					writeIdentity: writeScope.identity,
 					repos,
@@ -759,7 +766,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addNotionSource({ ...body, writeIdentity: writeScope.identity }, agentsDir);
+			const result = upsertNotionSource({ ...body, writeIdentity: writeScope.identity }, agentsDir);
 			if (result.ok === false) {
 				recordSourceConnectionFailure("notion", result.error);
 				return c.json({ error: result.error }, 400);
@@ -801,7 +808,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		try {
 			const writeScope = resolveSourceWriteIdentity(c);
 			if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
-			const result = addWebSource(
+			const result = upsertWebSource(
 				{
 					writeIdentity: writeScope.identity,
 					url: typeof body.url === "string" ? body.url : "",
@@ -836,8 +843,8 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		}
 	});
 
-	app.delete("/api/sources/:sourceId", async (c) => {
-		const sourceId = c.req.param("sourceId");
+	const removeSourceRoute = async (c: Context): Promise<Response> => {
+		const sourceId = c.req.param("sourceId") ?? "";
 		const writeScope = resolveSourceWriteIdentity(c);
 		if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
 		const source = findConfiguredSource(sourceId, agentsDir, writeScope.identity.agentId, { includeTombstoned: true });
@@ -885,6 +892,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 						source: publicSource(result.source ?? source, Boolean(c.get("organization"))),
 						purged,
 						cleanupPending: true,
+						removal: "cleanup_pending",
 					});
 				}
 			}
@@ -894,13 +902,39 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 					source: publicSource(result.source ?? source, Boolean(c.get("organization"))),
 					purged,
 					cleanupPending: true,
+					removal: "cleanup_pending",
 				});
 			}
-			return c.json({ source: publicSource(result.source ?? source, Boolean(c.get("organization"))), purged });
+			return c.json({
+				source: publicSource(result.source ?? source, Boolean(c.get("organization"))),
+				purged,
+				removal: "removed",
+			});
 		} finally {
 			if (deferRelease) releaseSourceDeletionAfterIndexRuns(source.id, releaseSourceDeletion);
 			else releaseSourceDeletion();
 		}
+	};
+	app.delete("/api/sources/:sourceId", removeSourceRoute);
+	registerSourceChangeRoutes(app, {
+		agentsDir,
+		writer: resolveSourceWriteIdentity,
+		find: (sourceId, agentId) => findConfiguredSource(sourceId, agentsDir, agentId),
+		denied: legacySourceMutationDenied,
+		remove: removeSourceRoute,
+		lease: (c, sourceId) => beginSourceMutationLease(c, agentsDir, sourceId),
+		refusal: async (path, kind, agentId) =>
+			(
+				await privatePathRefusal(
+					path,
+					agentsDir,
+					{ skipsHiddenPaths: kind === "obsidian" },
+					{ provider: kind, agentId },
+				)
+			)?.error,
+		index: (source) =>
+			enqueueSourceIndexJob({ source, agentsDir, startBridge, purgeNativeSource, recordIndexOperation }),
+		present: (c, source) => publicSource(source, Boolean(c.get("organization"))),
 	});
 }
 
@@ -908,7 +942,10 @@ function sourceDeletionPending(c: Context, source: SignetSourceEntry, purged: nu
 	logger.warn("system", `Source deletion deferred for ${source.id}; retry remains available`, {
 		error: error instanceof Error ? error.message : String(error),
 	});
-	return c.json({ source: publicSource(source, Boolean(c.get("organization"))), purged, pending: true }, 202);
+	return c.json(
+		{ source: publicSource(source, Boolean(c.get("organization"))), purged, pending: true, removal: "pending" },
+		202,
+	);
 }
 
 function legacySourceMutationDenied(c: Context, source: SignetSourceEntry): boolean {
@@ -929,6 +966,7 @@ function publicSource(source: SignetSourceEntry, organizationMode = true) {
 		lastIndexedAt: source.lastIndexedAt,
 		excludeGlobs: source.excludeGlobs,
 		providerSettings: publicSourceSettings(source.providerSettings),
+		capabilities: sourceCapabilities(source),
 		...(source.writeIdentity
 			? { agentId: source.writeIdentity.agentId, authorUserId: source.writeIdentity.authorUserId }
 			: {}),

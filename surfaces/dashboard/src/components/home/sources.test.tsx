@@ -92,7 +92,7 @@ beforeEach(() => {
 	};
 	api.pickFiles = async () => ({ ok: true, paths: ["/tmp/notes.md"] });
 	api.getSourceSnapshot = async () => ({});
-	api.removeSource = async () => ({ ok: true });
+	api.removeSource = async () => ({ ok: true, removal: "removed" });
 });
 
 afterAll(() => {
@@ -124,6 +124,7 @@ function sourceFixture(
 		mode: "read-only",
 		createdAt: "2026-08-10T00:00:00.000Z",
 		updatedAt: "2026-08-10T00:00:00.000Z",
+		capabilities: { reindex: kind !== "import", move: kind === "obsidian" },
 		stats: { artifacts: 3, chunks: 4, indexed: 5 },
 		health: {
 			status: health,
@@ -313,6 +314,102 @@ describe("sources grouping", () => {
 			expect(mounted.container.textContent).not.toContain("Re-index requested");
 		} finally {
 			api.reindexSource = original;
+			await act(async () => mounted.root.unmount());
+			mounted.container.remove();
+		}
+	});
+
+	async function sourceCard(source: SignetSource, onRefresh: () => void = () => undefined) {
+		const mounted = await mount(
+			<ViewProvider>
+				<HomeSourcesPanel sources={[source]} loading={false} onRefresh={onRefresh} />
+			</ViewProvider>,
+		);
+		await expandSources(mounted.container);
+		const summary = mounted.container.querySelector("summary");
+		if (!(summary instanceof HTMLElement)) throw new Error("Source disclosure not found");
+		await click(summary);
+		return mounted;
+	}
+
+	function daemon(answer: Response): Array<{ method: string; path: string; body: string }> {
+		const calls: Array<{ method: string; path: string; body: string }> = [];
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			calls.push({
+				method: init?.method ?? "GET",
+				path: new URL(String(input), "http://x").pathname,
+				body: String(init?.body ?? ""),
+			});
+			return answer.clone();
+		}) as typeof fetch;
+		return calls;
+	}
+
+	test.each([
+		["202 pending", Response.json({ source: {}, purged: 1, pending: true, removal: "pending" }, { status: 202 })],
+		["200 cleanupPending", Response.json({ source: {}, purged: 1, cleanupPending: true, removal: "cleanup_pending" })],
+	])("a %s removal is shown as still in progress (#2339)", async (_name, answer) => {
+		const previousFetch = globalThis.fetch;
+		api.removeSource = originalRemoveSource;
+		daemon(answer);
+		let refreshes = 0;
+		const mounted = await sourceCard(sourceFixture("obsidian:gone", "obsidian", "Vault"), () => {
+			refreshes++;
+		});
+		try {
+			const remove = mounted.container.querySelector('[aria-label="Remove"]');
+			if (!remove) throw new Error("Remove action is missing");
+			await click(remove);
+			const confirm = mounted.container.querySelector('[aria-label="Remove source"]');
+			if (!confirm) throw new Error("Remove confirmation is missing");
+			await click(confirm);
+			expect(mounted.container.textContent).toContain("Removal is still in progress");
+			expect(refreshes).toBe(0);
+		} finally {
+			globalThis.fetch = previousFetch;
+			await act(async () => mounted.root.unmount());
+			mounted.container.remove();
+		}
+	});
+
+	test("Re-index is offered only for sources the daemon can re-index and calls the daemon operation (#2321 #2337)", async () => {
+		const previousFetch = globalThis.fetch;
+		const calls = daemon(Response.json({ queued: true }, { status: 202 }));
+		const imported = await sourceCard(sourceFixture("import:file", "import", "notes.csv"));
+		expect(imported.container.querySelector('[aria-label="Re-index"]')).toBeNull();
+		await act(async () => imported.root.unmount());
+		imported.container.remove();
+		const discord = await sourceCard(sourceFixture("discord:team", "discord", "Team"));
+		try {
+			const reindex = discord.container.querySelector('[aria-label="Re-index"]');
+			if (!reindex) throw new Error("Re-index action is missing");
+			await click(reindex);
+			expect(calls.filter((call) => call.method === "POST").map((call) => [call.path, call.body])).toEqual([
+				["/api/sources/discord%3Ateam/reindex", ""],
+			]);
+		} finally {
+			globalThis.fetch = previousFetch;
+			await act(async () => discord.root.unmount());
+			discord.container.remove();
+		}
+	});
+
+	test("Choose vault folder moves the source instead of adding a second one (#2338)", async () => {
+		const previousFetch = globalThis.fetch;
+		const previousPick = api.pickDirectory;
+		api.pickDirectory = async () => ({ ok: true, path: "/vault/Moved" });
+		const calls = daemon(Response.json({ queued: true }, { status: 202 }));
+		const mounted = await sourceCard(sourceFixture("obsidian:vault", "obsidian", "Vault"));
+		try {
+			const choose = mounted.container.querySelector('[aria-label="Choose vault folder"]');
+			if (!choose) throw new Error("Choose vault folder is missing");
+			await click(choose);
+			expect(calls.filter((call) => call.method !== "GET").map((call) => [call.method, call.path, call.body])).toEqual([
+				["PATCH", "/api/sources/obsidian%3Avault", JSON.stringify({ root: "/vault/Moved" })],
+			]);
+		} finally {
+			globalThis.fetch = previousFetch;
+			api.pickDirectory = previousPick;
 			await act(async () => mounted.root.unmount());
 			mounted.container.remove();
 		}

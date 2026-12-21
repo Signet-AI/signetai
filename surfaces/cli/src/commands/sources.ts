@@ -4,7 +4,7 @@ import { printResultAttribution, resultField } from "../lib/result-attribution.j
 import { loadSourcesConfig } from "@signet/core";
 import { open } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import type { SignetSourceEntry } from "@signet/core";
+import type { SignetSourceEntry, SourceRemovalResponse } from "@signet/core";
 import type { Command } from "commander";
 import {
 	type DaemonAddSourceResult,
@@ -295,30 +295,19 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 		.command("remove <sourceId>")
 		.alias("disconnect")
 		.description("Disconnect and purge a source from Signet")
-		.action((sourceId: string) =>
-			removeConfiguredSource(sourceId, {
+		.action((sourceId: string) => {
+			const fetchResult = deps.fetchDaemonResult;
+			return removeConfiguredSource(sourceId, {
 				...deps,
-				removeSourceFromDaemon: deps.secretApiCall
-					? async (id) => {
-							const result = await deps.secretApiCall?.(
-								"DELETE",
-								`/api/sources/${encodeURIComponent(id)}`,
-								undefined,
-								30_000,
-							);
-							if (!result?.ok) {
-								const error =
-									typeof result?.data === "object" && result.data !== null && "error" in result.data
-										? String((result.data as { error?: unknown }).error)
-										: "daemon request failed";
-								return { ok: false, error };
-							}
-							const data = result.data as { source?: { name?: string; root?: string }; purged?: number };
-							return { ok: true, source: data.source, purged: data.purged };
-						}
+				removeSourceFromDaemon: fetchResult
+					? (id) =>
+							fetchResult<SourceRemovalResponse>(`/api/sources/${encodeURIComponent(id)}`, {
+								method: "DELETE",
+								timeout: 30_000,
+							})
 					: undefined,
-			}),
-		);
+			});
+		});
 
 	const snapshot = sources.command("snapshot").description("Export or import source-owned snapshot data");
 

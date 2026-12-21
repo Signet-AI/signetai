@@ -2274,35 +2274,35 @@
     },
     {
       "path": "http/routes/sources-routes.ts",
-      "line": 1433,
+      "line": 1471,
       "api": "existsSync",
       "source": "if (!existsSync(path)) return [];",
       "category": "hot-path"
     },
     {
       "path": "http/routes/sources-routes.ts",
-      "line": 1435,
+      "line": 1473,
       "api": "readFileSync",
       "source": "const parsed = JSON.parse(readFileSync(path, \"utf8\")) as unknown;",
       "category": "hot-path"
     },
     {
       "path": "http/routes/sources-routes.ts",
-      "line": 1445,
+      "line": 1483,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(path), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/sources-routes.ts",
-      "line": 1447,
+      "line": 1485,
       "api": "writeFileSync",
       "source": "writeFileSync(tmp, `${JSON.stringify(tombstones, null, 2)}\\n`, \"utf8\");",
       "category": "hot-path"
     },
     {
       "path": "http/routes/sources-routes.ts",
-      "line": 1448,
+      "line": 1486,
       "api": "renameSync",
       "source": "renameSync(tmp, path);",
       "category": "hot-path"

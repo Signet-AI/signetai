@@ -513,6 +513,8 @@ export type {
 	SignetSourceMode,
 	SignetSourceProviderSettings,
 	SignetSourcesConfig,
+	SourceImportStatusResponse,
+	SourceRemovalResponse,
 	WebSourceSettings,
 } from "./sources-config";
 export {

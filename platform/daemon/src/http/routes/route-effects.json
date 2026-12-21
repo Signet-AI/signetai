@@ -492,6 +492,10 @@
 		"GET /api/skills/search": "host",
 		"POST /api/skills/install": "host"
 	},
+	"http/routes/source-change-routes.ts": {
+		"PATCH /api/sources/:sourceId": "evidence",
+		"POST /api/sources/:sourceId/reindex": "evidence"
+	},
 	"http/routes/sources-routes.ts": {
 		"DELETE /api/sources/:sourceId": "records",
 		"GET /api/sources": "records",

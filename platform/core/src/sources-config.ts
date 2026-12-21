@@ -185,6 +185,19 @@ export type RemoveSourceResult =
 	| { readonly ok: true; readonly source: SignetSourceEntry }
 	| { readonly ok: false; readonly error: string };
 
+export type SourceRemoval = "removed" | "pending" | "cleanup_pending";
+
+export interface SourceRemovalResponse {
+	readonly source: Pick<SignetSourceEntry, "id" | "kind" | "name" | "root">;
+	readonly purged: number;
+	readonly removal: SourceRemoval;
+}
+
+export interface SourceImportStatusResponse {
+	readonly job: { readonly id: string; readonly state: string };
+	readonly files: readonly unknown[];
+}
+
 export type RemoveSourceIfGenerationResult =
 	| { readonly ok: true; readonly removed: true; readonly source: SignetSourceEntry }
 	| { readonly ok: true; readonly removed: false; readonly source: SignetSourceEntry | undefined }

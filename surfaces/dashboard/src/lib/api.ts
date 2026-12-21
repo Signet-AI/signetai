@@ -5,6 +5,9 @@ import { getDesktopBridge } from "./desktop";
 import { onboardingPreviewFetch, installOnboardingPreview } from "./onboarding-preview";
 import { type Session, authHeaders, can, currentSession, noteUnauthorized, sessionFetch } from "./session";
 import type { TranscriptCaptureCounts } from "./transcript-capture";
+import type { SourceRemovalResponse } from "@signet/core";
+
+type SourceRemoval = SourceRemovalResponse["removal"];
 
 export const onboardingPreview = import.meta.env.DEV && import.meta.env.VITE_ONBOARDING_PREVIEW === true;
 
@@ -213,6 +216,21 @@ async function mutateJSON<T extends { error?: string }>(
 		return { ok: res.ok, data };
 	} catch {
 		return { ok: false, data: null };
+	}
+}
+
+async function sourceOperation(path: string, method: string, body?: object): Promise<{ ok: boolean; error?: string }> {
+	try {
+		const res = await dashboardFetch(`${API_BASE}${path}`, {
+			method,
+			headers: { "Content-Type": "application/json", ...authHeaders() },
+			...(body ? { body: JSON.stringify(body) } : {}),
+		});
+		if (res.ok) return { ok: true };
+		const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+		return { ok: false, error: errBody?.error ?? `HTTP ${res.status}` };
+	} catch {
+		return { ok: false, error: "daemon unreachable" };
 	}
 }
 
@@ -636,6 +654,7 @@ export interface SignetSource {
 	indexJob?: SourceIndexJob | null;
 	excludeGlobs?: string[];
 	providerSettings?: Record<string, unknown> | null;
+	capabilities?: { readonly reindex: boolean; readonly move: boolean };
 }
 export interface SourceIndexJob {
 	readonly id: string;
@@ -1578,44 +1597,19 @@ export const api = {
 			return { ok: false, error: "daemon unreachable" };
 		}
 	},
-	reindexSource: async (source: SignetSource): Promise<{ ok: boolean; error?: string }> => {
-		const ps = source.providerSettings ?? {};
-		const tokenRef = typeof ps.tokenRef === "string" && ps.tokenRef ? ps.tokenRef : undefined;
-		const bodies: Record<string, unknown> = {
-			obsidian: { root: source.root, name: source.name, excludeGlobs: source.excludeGlobs },
-			web: { url: source.root },
-			github: { repos: Array.isArray(ps.repos) ? ps.repos : [], tokenRef, name: source.name },
-			notion: { tokenRef, name: source.name },
-			discord: { guildIds: Array.isArray(ps.guildIds) ? ps.guildIds : [], tokenRef, name: source.name },
-		};
-		const body = bodies[source.kind] as { repos?: unknown[]; guildIds?: unknown[] } | undefined;
-		if (!body) return { ok: false, error: `re-index not supported for ${source.kind}` };
-		if (source.kind === "github" && !body.repos?.length) return { ok: false, error: "source config is missing repos" };
-		if (source.kind === "notion" && !tokenRef) return { ok: false, error: "source config is missing tokenRef" };
-		if (source.kind === "discord" && !body.guildIds?.length)
-			return { ok: false, error: "source config is missing guild ids" };
-		try {
-			const res = await dashboardFetch(`${API_BASE}/api/sources/${source.kind}`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json", ...authHeaders() },
-				body: JSON.stringify(body),
-			});
-			if (res.ok) return { ok: true };
-			const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-			return { ok: false, error: errBody?.error ?? `HTTP ${res.status}` };
-		} catch {
-			return { ok: false, error: "daemon unreachable" };
-		}
-	},
-	removeSource: async (id: string): Promise<{ ok: boolean; error?: string }> => {
+	reindexSource: (id: string): Promise<{ ok: boolean; error?: string }> =>
+		sourceOperation(`/api/sources/${encodeURIComponent(id)}/reindex`, "POST"),
+	moveSource: (id: string, root: string): Promise<{ ok: boolean; error?: string }> =>
+		sourceOperation(`/api/sources/${encodeURIComponent(id)}`, "PATCH", { root }),
+	removeSource: async (id: string): Promise<{ ok: boolean; removal?: SourceRemoval; error?: string }> => {
 		try {
 			const res = await dashboardFetch(`${API_BASE}/api/sources/${encodeURIComponent(id)}`, {
 				method: "DELETE",
 				headers: authHeaders(),
 			});
-			if (res.ok) return { ok: true };
-			const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-			return { ok: false, error: errBody?.error ?? `HTTP ${res.status}` };
+			const body = (await res.json().catch(() => null)) as Partial<SourceRemovalResponse> & { error?: string };
+			if (res.ok && body?.removal) return { ok: true, removal: body.removal };
+			return { ok: false, error: body?.error ?? `HTTP ${res.status}` };
 		} catch {
 			return { ok: false, error: "daemon unreachable" };
 		}
