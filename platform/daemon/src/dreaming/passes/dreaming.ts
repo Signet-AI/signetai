@@ -343,7 +343,11 @@ import { admitSessionTranscriptInDb } from "../../transcripts/store/session-tran
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { upsertThreadHead } from "../../memory/thread-heads";
 import { createDreamingAgentTools } from "../tools/agent-tools";
-import { enqueueDreamingAttentionInTx, getDreamingAttentionWorkloadDiagnostics } from "./attention";
+import {
+	DREAMING_CONTENT_ATTENTION_KINDS,
+	enqueueDreamingAttentionInTx,
+	getDreamingAttentionWorkloadDiagnostics,
+} from "./attention";
 import type { DreamingToolCallTrace } from "../operations/capabilities";
 import { DREAMING_CAPABILITY_IDS, dreamingEvidencePageChars, listDreamingAttention } from "../operations/capabilities";
 import { renderDreamingEvidence, sanitizeTranscriptForDreaming } from "../evidence/evidence";
@@ -753,24 +757,71 @@ export async function getDreamingState(
 	};
 }
 
-export async function getDreamingModeServedAt(
+export interface DreamingScheduleScope {
+	readonly agentId: string;
+	readonly compartmentId: number | null;
+	readonly consecutiveFailures: number;
+	readonly lastFailureAt: string | null;
+	readonly lastPassAt: string | null;
+	readonly hygieneAttention: boolean;
+	readonly contentAttention: boolean;
+	readonly continuation: boolean;
+	readonly contentServedAt: number | null;
+}
+
+export async function readDreamingScheduleSnapshot(
 	accessor: DbAccessor,
-	scopes: readonly string[],
-	mode: DreamingMode,
-	compartmentId: number | null,
+	partitions: readonly { readonly agentId: string; readonly compartmentId: number | null }[],
 	ownerMaintenance?: DbOwnerMaintenance,
-): Promise<ReadonlyMap<string, number>> {
-	if (scopes.length === 0) return new Map();
-	const rows = await ownerQueryAll<{ agentId: string; servedAt: number }>(
+): Promise<readonly DreamingScheduleScope[]> {
+	if (partitions.length === 0) return [];
+	const kinds = DREAMING_CONTENT_ATTENTION_KINDS.map(() => "?").join(",");
+	const rows = await ownerQueryAll<{
+		agentId: string;
+		compartmentId: number | null;
+		consecutiveFailures: number;
+		lastFailureAt: string | null;
+		lastPassAt: string | null;
+		hygieneAttention: number;
+		contentAttention: number;
+		continuation: number;
+		contentServedAt: number | null;
+	}>(
 		ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor)),
-		"dreaming.passes.mode-served-at",
-		`SELECT agent_id AS agentId, MAX(julianday(started_at)) AS servedAt FROM dreaming_passes
-		 WHERE mode = ? AND compartment_id IS ? AND agent_id IN (${scopes.map(() => "?").join(",")})
-		 GROUP BY agent_id`,
-		[mode, compartmentId, ...scopes],
-		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
+		"dreaming.schedule.snapshot",
+		`WITH p AS (
+			SELECT json_extract(value, '$[0]') AS agent_id, json_extract(value, '$[1]') AS compartment_id FROM json_each(?)
+		)
+		SELECT p.agent_id AS agentId, p.compartment_id AS compartmentId,
+			COALESCE(s.consecutive_failures, 0) AS consecutiveFailures,
+			s.last_failure_at AS lastFailureAt, s.last_pass_at AS lastPassAt,
+			EXISTS (SELECT 1 FROM dreaming_attention WHERE dreaming_attention.agent_id = p.agent_id
+				AND dreaming_attention.compartment_id IS p.compartment_id AND resolved_at IS NULL AND kind = 'hygiene') AS hygieneAttention,
+			EXISTS (SELECT 1 FROM dreaming_attention WHERE dreaming_attention.agent_id = p.agent_id
+				AND dreaming_attention.compartment_id IS p.compartment_id AND resolved_at IS NULL AND kind IN (${kinds})
+				AND NOT ${STALLED_EVIDENCE_ATTENTION_SQL} AND NOT ${SEEN_IMPORTED_SOURCE_ATTENTION_SQL}) AS contentAttention,
+			EXISTS (SELECT 1 FROM dreaming_evidence_consumption c WHERE c.agent_id = p.agent_id AND c.pass_id = s.last_pass_id
+				AND c.delivered_offset > 0 AND c.delivered_offset < c.source_length
+				AND NOT EXISTS (SELECT 1 FROM dreaming_evidence_reviews der WHERE der.agent_id = c.agent_id
+					AND der.source_kind = c.source_kind AND der.source_id = c.source_id
+					AND der.source_captured_at = c.source_captured_at AND der.source_entry_id = c.source_entry_id
+					AND der.source_revision = c.source_revision)) AS continuation,
+			(SELECT (julianday(dp.created_at) - 2440587.5) * 86400000.0 FROM dreaming_passes dp
+				WHERE dp.agent_id = p.agent_id AND dp.compartment_id IS p.compartment_id AND dp.mode = 'incremental-content'
+				ORDER BY dp.created_at DESC LIMIT 1) AS contentServedAt
+		FROM p LEFT JOIN dreaming_state s ON s.agent_id = p.agent_id AND s.compartment_id IS p.compartment_id`,
+		[
+			JSON.stringify(partitions.map((partition) => [partition.agentId, partition.compartmentId])),
+			...DREAMING_CONTENT_ATTENTION_KINDS,
+		],
+		{ deadlineMs: 30_000, estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, partitions.length) },
 	);
-	return new Map(rows.map((row) => [row.agentId, row.servedAt]));
+	return rows.map((row) => ({
+		...row,
+		hygieneAttention: row.hygieneAttention === 1,
+		contentAttention: row.contentAttention === 1,
+		continuation: row.continuation === 1,
+	}));
 }
 
 function resetDreamingTokens(
@@ -2731,18 +2782,44 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 export const DREAMING_FAILURE_HALT_THRESHOLD = 5;
 export const DREAMING_HALT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 export const DREAMING_SCHEDULE_BACKLOG_MAX_SOURCES = 50;
-export function isDreamingScopeHalted(state: DreamingState, nowMs = Date.now()): boolean {
+type DreamingFailureState = Pick<DreamingState, "consecutiveFailures" | "lastFailureAt">;
+export function isDreamingScopeHalted(state: DreamingFailureState, nowMs = Date.now()): boolean {
 	if (state.consecutiveFailures < DREAMING_FAILURE_HALT_THRESHOLD) return false;
 	const failedAt = state.lastFailureAt === null ? Number.NaN : utcTimestampMs(state.lastFailureAt);
 	return Number.isFinite(failedAt) && nowMs - failedAt < DREAMING_HALT_COOLDOWN_MS;
 }
-export async function isDreamingHaltActive(
-	accessor: DbAccessor,
-	agentId: string,
-	nowMs = Date.now(),
-	compartmentId: number | null = null,
-): Promise<boolean> {
-	return isDreamingScopeHalted(await getDreamingState(accessor, agentId, compartmentId), nowMs);
+export function isDreamingScopeBlocked(state: DreamingFailureState, nowMs = Date.now()): boolean {
+	if (isDreamingScopeHalted(state, nowMs)) return true;
+	if (state.consecutiveFailures <= 0) return false;
+	const exp = Math.min(state.consecutiveFailures, MAX_FAILURE_BACKOFF_MULTIPLIER);
+	const failedAt = state.lastFailureAt === null ? Number.NaN : utcTimestampMs(state.lastFailureAt);
+	return !Number.isFinite(failedAt) || nowMs - failedAt < FAILURE_BACKOFF_BASE_MS * 2 ** exp;
+}
+export interface DreamingTriggerSignals extends DreamingFailureState {
+	readonly lastPassAt: string | null;
+	readonly attention: boolean;
+	readonly continuation: boolean;
+}
+export function decideDreamingTrigger(
+	cfg: Pick<DreamingConfig, "backfillOnFirstRun" | "tokenThreshold" | "maxInterval">,
+	signals: DreamingTriggerSignals,
+	backlog: DreamingEpisodicBacklogProbe,
+	nowMs: number,
+): DreamingTriggerDecision {
+	if (isDreamingScopeBlocked(signals, nowMs)) return { trigger: false };
+	if (signals.attention) return { trigger: true, reason: "attention" };
+	if (cfg.backfillOnFirstRun && signals.lastPassAt === null) {
+		return backlog.hasBacklog !== false ? { trigger: true, reason: "first-run" } : { trigger: false };
+	}
+	if (backlog.kind === "threshold-reached" || (backlog.kind === "exact" && backlog.tokens >= cfg.tokenThreshold)) {
+		return { trigger: true, reason: "token-threshold" };
+	}
+	if (signals.continuation) return { trigger: true, reason: "continuation" };
+	const lastPassMs = signals.lastPassAt === null ? Number.NaN : utcTimestampMs(signals.lastPassAt);
+	if (backlog.hasBacklog !== false && Number.isFinite(lastPassMs) && nowMs - lastPassMs >= cfg.maxInterval) {
+		return { trigger: true, reason: "max-interval" };
+	}
+	return { trigger: false };
 }
 
 interface DreamingBacklogRead {
@@ -3004,76 +3081,12 @@ export async function evaluateDreamingTrigger(
 	nowMs = Date.now(),
 	compartmentId: number | null = null,
 ): Promise<DreamingTriggerDecision> {
-	const state = await getDreamingState(accessor, agentId, compartmentId);
-	const hasAttention =
-		(await ownerQueryOne<{ present: number }>(
-			await getDbOwnerForAccessor(accessor),
-			"dreaming.attention.present",
-			`SELECT 1 AS present FROM dreaming_attention
-			 WHERE agent_id = ? AND compartment_id IS ? AND resolved_at IS NULL
-			   AND NOT ${STALLED_EVIDENCE_ATTENTION_SQL} AND NOT ${SEEN_IMPORTED_SOURCE_ATTENTION_SQL} LIMIT 1`,
-			[agentId, compartmentId],
-			{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
-		)) !== undefined;
-	if (isDreamingScopeHalted(state, nowMs)) return { trigger: false };
-	if (state.consecutiveFailures > 0) {
-		const exp = Math.min(state.consecutiveFailures, MAX_FAILURE_BACKOFF_MULTIPLIER);
-		const failedAt = state.lastFailureAt === null ? Number.NaN : utcTimestampMs(state.lastFailureAt);
-		if (!Number.isFinite(failedAt) || nowMs - failedAt < FAILURE_BACKOFF_BASE_MS * 2 ** exp) return { trigger: false };
-	}
-
-	if (hasAttention) return { trigger: true, reason: "attention" };
-	if (cfg.backfillOnFirstRun && state.lastPassAt === null) {
-		return backlog.hasBacklog !== false ? { trigger: true, reason: "first-run" } : { trigger: false };
-	}
-	const consumptionTable = await ownerQueryOne<{ present: number }>(
-		await getDbOwnerForAccessor(accessor),
-		"dreaming.evidence.consumption-schema",
-		"SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'dreaming_evidence_consumption' LIMIT 1",
-		[],
-		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
+	const [scope] = await readDreamingScheduleSnapshot(accessor, [{ agentId, compartmentId }]);
+	if (scope === undefined) return { trigger: false };
+	return decideDreamingTrigger(
+		cfg,
+		{ ...scope, attention: scope.hygieneAttention || scope.contentAttention },
+		backlog,
+		nowMs,
 	);
-	if (backlog.kind === "threshold-reached" || (backlog.kind === "exact" && backlog.tokens >= cfg.tokenThreshold)) {
-		return { trigger: true, reason: "token-threshold" };
-	}
-	if (consumptionTable !== undefined && state.lastPassId !== null) {
-		const reviewsTable = await ownerQueryOne<{ present: number }>(
-			await getDbOwnerForAccessor(accessor),
-			"dreaming.evidence.reviews-schema",
-			"SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'dreaming_evidence_reviews' LIMIT 1",
-			[],
-			{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
-		);
-		const reviewedPredicate =
-			reviewsTable === undefined
-				? ""
-				: `AND NOT EXISTS (
-					SELECT 1 FROM dreaming_evidence_reviews der
-					WHERE der.agent_id = dreaming_evidence_consumption.agent_id
-					  AND der.source_kind = dreaming_evidence_consumption.source_kind
-					  AND der.source_id = dreaming_evidence_consumption.source_id
-					  AND der.source_captured_at = dreaming_evidence_consumption.source_captured_at
-					  AND der.source_entry_id = dreaming_evidence_consumption.source_entry_id
-					  AND der.source_revision = dreaming_evidence_consumption.source_revision
-				)`;
-		const hasContinuation =
-			(await ownerQueryOne<{ present: number }>(
-				await getDbOwnerForAccessor(accessor),
-				"dreaming.evidence.continuation",
-				`SELECT 1 AS present
-					 FROM dreaming_evidence_consumption
-					 WHERE agent_id = ? AND pass_id = ?
-					   AND delivered_offset > 0 AND delivered_offset < source_length
-					   ${reviewedPredicate}
-					 LIMIT 1`,
-				[agentId, state.lastPassId],
-				{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
-			)) !== undefined;
-		if (hasContinuation) return { trigger: true, reason: "continuation" };
-	}
-	const lastPassMs = state.lastPassAt === null ? Number.NaN : utcTimestampMs(state.lastPassAt);
-	if (backlog.hasBacklog !== false && Number.isFinite(lastPassMs) && nowMs - lastPassMs >= cfg.maxInterval) {
-		return { trigger: true, reason: "max-interval" };
-	}
-	return { trigger: false };
 }

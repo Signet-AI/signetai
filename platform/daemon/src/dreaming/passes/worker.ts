@@ -4,7 +4,7 @@ import type { WriteAuthor } from "../../auth/audit-owner";
 import { prepareTypedStatement } from "../../db/owner/accessor";
 import type { DbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerMaintenance } from "../../db/maintenance/maintenance";
-import { ownerQueryAll, ownerQueryOne } from "../../db/maintenance/maintenance";
+import { ownerQueryAll } from "../../db/maintenance/maintenance";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { getQueueHealth } from "../../telemetry/diagnostics/diagnostics";
 import { getOrCreateInferenceRouter } from "../../inference/router/router";
@@ -19,21 +19,19 @@ import {
 	type DreamingEpisodicBacklogProbe,
 	type DreamingMode,
 	type DreamingPassFocus,
+	type DreamingScheduleScope,
 	type DreamingTriggerDecision,
+	decideDreamingTrigger,
 	dreamingFocusOfMode,
 	dreamingPassPolicy,
 	enqueueDreamingHygieneAttention,
 	enqueueDreamingSurprisalAttention,
-	evaluateDreamingTrigger,
-	getDreamingModeServedAt,
-	hasDreamingEpisodicBacklog,
-	isDreamingHaltActive,
+	isDreamingScopeBlocked,
 	probeDreamingEpisodicBacklog,
+	readDreamingScheduleSnapshot,
 	recordDreamingFailure,
 	runDreamingAgentPass,
-	selectDreamingPassMode,
 } from "./dreaming";
-import { DREAMING_CONTENT_ATTENTION_KINDS } from "./attention";
 import { DreamingInferenceError } from "./usage";
 import { autoRequeueRepairedDreamingEvidence, type DreamingEvidenceRetryPolicy } from "../evidence/retry";
 import { compactDreamingHistory, type DreamingHistoryCompleter, narrowDreamingPassScopeKey } from "./history";
@@ -147,6 +145,14 @@ export interface DreamingSchedulerStatus {
 	readonly checkedAt: string | null;
 }
 
+interface ScheduledPlan {
+	readonly mode: "incremental-hygiene" | "incremental-content";
+	readonly owner: string;
+	readonly scopes: readonly string[];
+	readonly compartmentId: number | null;
+	readonly log: Record<string, unknown>;
+}
+
 function scheduledTriggerLogData(
 	scopeId: string,
 	decision: Extract<DreamingTriggerDecision, { readonly trigger: true }>,
@@ -207,6 +213,9 @@ export interface DreamingWorkerOptions {
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const INFERENCE_RECHECK_MS = 30 * 1000;
 const PASS_SETTLED_CHECK_DELAY_MS = 1_000;
+const SCHEDULE_PROBE_BUDGET = 4;
+const SCHEDULE_SCAN_BUDGET = 4;
+const SCHEDULE_CHECK_DEADLINE_MS = 60_000;
 export async function shouldDeferDreamingSweep(
 	accessor: DbAccessor,
 	ownerMaintenance?: DbOwnerMaintenance,
@@ -332,44 +341,6 @@ export function createAgentScopeSnapshot(
 		return await pending;
 	};
 }
-async function hasScopedAttention(
-	owner: Awaited<ReturnType<typeof getDbOwnerForAccessor>>,
-	scopes: readonly string[],
-	compartmentId: number | null,
-	kinds: readonly string[],
-): Promise<boolean> {
-	return (
-		await Promise.all(
-			scopes.map(
-				async (scope) =>
-					(await ownerQueryOne<{ present: number }>(
-						owner,
-						"pipeline/dreaming-worker.scoped-attention",
-						`SELECT 1 AS present FROM dreaming_attention WHERE agent_id = ? AND compartment_id IS ?
-			AND resolved_at IS NULL AND kind IN (${kinds.map(() => "?").join(",")}) LIMIT 1`,
-						[scope, compartmentId, ...kinds],
-					)) !== undefined,
-			),
-		)
-	).some(Boolean);
-}
-
-export async function selectDreamingCheckMode(
-	accessor: DbAccessor,
-	scopes: readonly string[],
-	lastScheduled: DreamingPassFocus | null,
-	ownerMaintenance?: DbOwnerMaintenance,
-	compartmentId: number | null = null,
-): Promise<DreamingMode> {
-	const owner = ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor));
-	const [hygiene, content, backlogs] = await Promise.all([
-		hasScopedAttention(owner, scopes, compartmentId, ["hygiene"]),
-		hasScopedAttention(owner, scopes, compartmentId, DREAMING_CONTENT_ATTENTION_KINDS),
-		Promise.all(scopes.map((scope) => hasDreamingEpisodicBacklog(accessor, scope, ownerMaintenance, compartmentId))),
-	]);
-	return selectDreamingPassMode(lastScheduled, hygiene, backlogs.some(Boolean), content);
-}
-
 export function startDreamingWorker(
 	accessor: DbAccessor,
 	cfg: DreamingConfig,
@@ -393,6 +364,8 @@ export function startDreamingWorker(
 	let scheduler: DreamingSchedulerStatus = { status: "idle", reason: null, checkedAt: null };
 	let nextScheduledFocus: DreamingPassFocus | null = null;
 	let nextClassifiedFocus: DreamingPassFocus | null = null;
+	const probedWithoutWork = new Map<string, number>();
+	let scanCursor = 0;
 	const evidenceRetry: DreamingEvidenceRetryPolicy = options.evidenceRetry ?? {
 		cooldownMs: 60_000,
 		hourlyBudget: 50,
@@ -726,26 +699,102 @@ export function startDreamingWorker(
 		return cfg.maxPassTokens;
 	}
 
-	async function hasContentWork(scope: string, compartmentId: number | null): Promise<boolean> {
-		if (await hasDreamingEpisodicBacklog(accessor, scope, options.ownerMaintenance, compartmentId)) return true;
-		const owner = options.ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor));
-		return await hasScopedAttention(owner, [scope], compartmentId, DREAMING_CONTENT_ATTENTION_KINDS);
+	function scheduleKey(scope: { readonly agentId: string; readonly compartmentId: number | null }): string {
+		return `${scope.agentId}\u0000${scope.compartmentId ?? ""}`;
 	}
 
-	async function scheduledOwner(
-		mode: DreamingMode,
-		candidates: readonly string[],
-		scopes: readonly string[],
-		compartmentId: number | null,
-	): Promise<string | null> {
-		if (mode !== "incremental-content") {
-			return scopes.includes(defaultAgentId) ? defaultAgentId : (candidates[0] ?? null);
+	async function scanAttention(partitions: readonly DreamingPartition[], deadline: number): Promise<void> {
+		const scanned = partitions.filter((partition) => partition.compartmentId === null);
+		if (scanned.length === 0) return;
+		const count = Math.min(SCHEDULE_SCAN_BUDGET, scanned.length);
+		const start = scanCursor % scanned.length;
+		scanCursor = start + count;
+		for (let index = 0; index < count && !stopped && Date.now() < deadline; index += 1) {
+			const partition = scanned[(start + index) % scanned.length];
+			if (partition === undefined) continue;
+			try {
+				await enqueueDreamingHygieneAttention(
+					accessor,
+					partition.agentId,
+					undefined,
+					caps,
+					options.ownerMaintenance,
+					null,
+				);
+				await enqueueDreamingSurprisalAttention(accessor, partition.agentId, cfg, options.ownerMaintenance, null);
+			} catch (e) {
+				logger.error("dreaming-worker", "Dreaming scope check failed", undefined, {
+					agentId: partition.agentId,
+					error: e instanceof Error ? e.message : String(e),
+				});
+			}
 		}
-		const eligible: string[] = [];
-		for (const scope of candidates) if (await hasContentWork(scope, compartmentId)) eligible.push(scope);
-		const served = await getDreamingModeServedAt(accessor, eligible, mode, compartmentId, options.ownerMaintenance);
-		const order = (scope: string): number => served.get(scope) ?? Number.NEGATIVE_INFINITY;
-		return eligible.sort((a, b) => order(a) - order(b) || a.localeCompare(b))[0] ?? null;
+	}
+
+	async function nextContentScope(
+		open: readonly DreamingScheduleScope[],
+		deadline: number,
+	): Promise<{ readonly scope: DreamingScheduleScope; readonly log: Record<string, unknown> } | null> {
+		const rank = (scope: DreamingScheduleScope): number =>
+			Math.max(
+				scope.contentServedAt ?? Number.NEGATIVE_INFINITY,
+				probedWithoutWork.get(scheduleKey(scope)) ?? Number.NEGATIVE_INFINITY,
+			);
+		const ordered = [...open].sort(
+			(a, b) =>
+				(rank(a) === rank(b) ? 0 : rank(a) - rank(b)) ||
+				a.agentId.localeCompare(b.agentId) ||
+				(a.compartmentId ?? 0) - (b.compartmentId ?? 0),
+		);
+		let probes = 0;
+		for (const scope of ordered) {
+			if (stopped || Date.now() >= deadline) return null;
+			if (scope.contentAttention) return { scope, log: { scopeId: scope.agentId, reason: "attention" } };
+			if (probes >= SCHEDULE_PROBE_BUDGET) continue;
+			probes += 1;
+			const probe = await probeDreamingEpisodicBacklog(
+				accessor,
+				scope.agentId,
+				cfg.tokenThreshold,
+				options.ownerMaintenance,
+				scope.compartmentId,
+			);
+			const decision = decideDreamingTrigger(cfg, { ...scope, attention: false }, probe, Date.now());
+			if (decision.trigger && probe.hasBacklog !== false)
+				return { scope, log: scheduledTriggerLogData(scope.agentId, decision, probe, cfg.tokenThreshold) };
+			probedWithoutWork.set(scheduleKey(scope), Date.now());
+		}
+		return null;
+	}
+
+	function hygienePlan(trigger: DreamingScheduleScope, eligible: readonly DreamingScheduleScope[]): ScheduledPlan {
+		const scopes = eligible
+			.filter((scope) => scope.compartmentId === trigger.compartmentId)
+			.map((scope) => scope.agentId);
+		return {
+			mode: "incremental-hygiene",
+			owner: scopes.includes(defaultAgentId) ? defaultAgentId : trigger.agentId,
+			scopes,
+			compartmentId: trigger.compartmentId,
+			log: { scopeId: trigger.agentId, reason: "attention" },
+		};
+	}
+
+	async function withoutBlockedScopes(
+		scopes: readonly string[],
+		owner: string,
+		compartmentId: number | null,
+	): Promise<string[]> {
+		const snapshot = await readDreamingScheduleSnapshot(
+			accessor,
+			scopes.map((agentId) => ({ agentId, compartmentId })),
+			options.ownerMaintenance,
+		);
+		const now = Date.now();
+		const blocked = new Set(
+			snapshot.filter((scope) => isDreamingScopeBlocked(scope, now)).map((scope) => scope.agentId),
+		);
+		return scopes.filter((scope) => scope === owner || !blocked.has(scope));
 	}
 
 	async function startIncrementalPasses(
@@ -823,9 +872,10 @@ export function startDreamingWorker(
 				.map((item) => item.scope);
 			if (work.length === 0 && (compartmentId !== null || first !== null || labels.some((label) => label !== null)))
 				continue;
-			const selected = work.length > 0 ? work : scopes;
-			const owner = partitions.some((partition) => partition.agentId === runAgentId) ? runAgentId : selected[0];
+			const candidates = work.length > 0 ? work : scopes;
+			const owner = partitions.some((partition) => partition.agentId === runAgentId) ? runAgentId : candidates[0];
 			if (owner === undefined) continue;
+			const selected = await withoutBlockedScopes(candidates, owner, compartmentId);
 			const started = await startIncrementalPasses(owner, selected, compartmentId);
 			first ??= started;
 		}
@@ -910,94 +960,39 @@ export function startDreamingWorker(
 				budget: evidenceRetry.hourlyBudget,
 			});
 		}
-		const triggered = new Map<
-			string,
-			{ readonly partition: DreamingPartition; readonly log: Record<string, unknown> }
-		>();
-		for (const partition of partitions) {
-			const scopeId = partition.agentId;
-			if (stopped) return;
-			if (await isDreamingHaltActive(accessor, scopeId, Date.now(), partition.compartmentId)) continue;
-			try {
-				if (partition.compartmentId === null) {
-					await enqueueDreamingHygieneAttention(
-						accessor,
-						scopeId,
-						undefined,
-						caps,
-						options.ownerMaintenance,
-						partition.compartmentId,
-					);
-					await enqueueDreamingSurprisalAttention(
-						accessor,
-						scopeId,
-						cfg,
-						options.ownerMaintenance,
-						partition.compartmentId,
-					);
-				}
-				const probe = await probeDreamingEpisodicBacklog(
-					accessor,
-					scopeId,
-					cfg.tokenThreshold,
-					options.ownerMaintenance,
-					partition.compartmentId,
-				);
-				const decision = await evaluateDreamingTrigger(
-					accessor,
-					cfg,
-					scopeId,
-					probe,
-					Date.now(),
-					partition.compartmentId,
-				);
-				if (!decision.trigger) continue;
-				const first = triggered.values().next().value;
-				if (first !== undefined && first.partition.compartmentId !== partition.compartmentId) continue;
-				triggered.set(scopeId, {
-					partition,
-					log: scheduledTriggerLogData(scopeId, decision, probe, cfg.tokenThreshold),
-				});
-			} catch (e) {
-				if (e instanceof AlreadyRunningError) return;
-				logger.error("dreaming-worker", "Dreaming scope check failed", undefined, {
-					agentId: scopeId,
-					error: e instanceof Error ? e.message : String(e),
-				});
-			}
-		}
-		const first = triggered.values().next().value;
-		if (first === undefined) return;
-		const { compartmentId } = first.partition;
-		const candidates = [...triggered.keys()];
-		const scopes = partitions
-			.filter((partition) => partition.compartmentId === compartmentId)
-			.map((partition) => partition.agentId);
-		const mode = await selectDreamingCheckMode(
-			accessor,
-			candidates,
-			compartmentId === null ? nextScheduledFocus : nextClassifiedFocus,
-			options.ownerMaintenance,
-			compartmentId,
-		);
-		if (mode !== "incremental" && usedSlots(compartmentId) > 0) return;
-		if (compartmentId === null) nextScheduledFocus = dreamingFocusOfMode(mode) ?? nextScheduledFocus;
-		else nextClassifiedFocus = dreamingFocusOfMode(mode) ?? nextClassifiedFocus;
-		const owner = await scheduledOwner(mode, candidates, scopes, compartmentId);
-		if (owner === null) {
-			logger.info("dreaming-worker", "Scheduled pass found no eligible scope", { mode, candidates });
-			return;
-		}
+		const deadline = Date.now() + SCHEDULE_CHECK_DEADLINE_MS;
+		await scanAttention(partitions, deadline);
+		if (stopped || Date.now() >= deadline) return;
+		const snapshot = await readDreamingScheduleSnapshot(accessor, partitions, options.ownerMaintenance);
+		const now = Date.now();
+		const eligible = snapshot.filter((scope) => !isDreamingScopeBlocked(scope, now));
+		const open = eligible.filter((scope) => usedSlots(scope.compartmentId) === 0);
+		const focus = lane === null ? nextScheduledFocus : nextClassifiedFocus;
+		const hygiene = open.find((scope) => scope.hygieneAttention);
+		const content = hygiene !== undefined && focus !== "hygiene" ? null : await nextContentScope(open, deadline);
+		const plan: ScheduledPlan | null =
+			content !== null
+				? {
+						mode: "incremental-content",
+						owner: content.scope.agentId,
+						scopes: [content.scope.agentId],
+						compartmentId: content.scope.compartmentId,
+						log: content.log,
+					}
+				: hygiene !== undefined
+					? hygienePlan(hygiene, eligible)
+					: null;
+		if (plan === null) return;
+		if (lane === null) nextScheduledFocus = dreamingFocusOfMode(plan.mode) ?? nextScheduledFocus;
+		else nextClassifiedFocus = dreamingFocusOfMode(plan.mode) ?? nextClassifiedFocus;
 		logger.info("dreaming-worker", "Starting scheduled dreaming pass", {
-			...(triggered.get(owner)?.log ?? first.log),
-			mode,
-			agentId: owner,
+			...plan.log,
+			mode: plan.mode,
+			agentId: plan.owner,
 		});
 		try {
 			const started = await admit(async () =>
-				mode === "incremental"
-					? await startIncrementalPasses(owner, scopes, compartmentId)
-					: startPass(owner, mode, scopes, true, { compartmentId }),
+				startPass(plan.owner, plan.mode, plan.scopes, true, { compartmentId: plan.compartmentId }),
 			);
 			await started.passId;
 		} catch (e) {
@@ -1006,7 +1001,7 @@ export function startDreamingWorker(
 				"dreaming-worker",
 				"Scheduled dreaming pass failed to start; check loop continues",
 				e instanceof Error ? e : undefined,
-				{ mode, error: e instanceof Error ? e.message : String(e) },
+				{ mode: plan.mode, error: e instanceof Error ? e.message : String(e) },
 			);
 		}
 	}
@@ -1071,7 +1066,9 @@ export function startDreamingWorker(
 				const owner = scopes.includes(requested) ? requested : scopes[0];
 				if (owner === undefined) throw new Error("org_policy");
 				if (usedSlots(compartmentId) > 0) throw new AlreadyRunningError();
-				return startPass(owner, mode, scopes, true, { compartmentId });
+				return startPass(owner, mode, await withoutBlockedScopes(scopes, owner, compartmentId), true, {
+					compartmentId,
+				});
 			});
 			return await started.result;
 		},
@@ -1123,7 +1120,7 @@ export function startDreamingWorker(
 				}
 				if (mode !== "incremental") {
 					if (usedSlots(compartmentId ?? null) > 0) throw new AlreadyRunningError();
-					return startPass(runAgentId, mode, scopes, true);
+					return startPass(runAgentId, mode, await withoutBlockedScopes(scopes, runAgentId, null), true);
 				}
 				return await startAvailablePartitions(runAgentId);
 			});
