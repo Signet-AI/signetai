@@ -145,26 +145,16 @@ test("readonly snapshots coexist with the owner and need no writable lock direct
 	}
 });
 
-test("numeric affinity and byte windows match Bun values", async () => {
+test("numeric affinity and byte windows keep their bound types", () => {
 	const handle = owner(path());
 	const db = handle.connection();
 	const values = [-0, 2 ** 51 - 1, 2 ** 51, 2 ** 52, 2 ** 53, 2 ** 62, 1.5];
 	const query = db.query("SELECT typeof(?) kind, ? value");
 	for (const value of values) {
-		const row = query.get(value, value);
-		assert.equal(
-			row?.kind,
-			Object.is(value, -0) || Math.abs(value) >= 2 ** 51 || !Number.isInteger(value) ? "real" : "integer",
-		);
-		if (typeof Bun !== "undefined") {
-			const { Database } = await import("bun:sqlite");
-			const reference = new Database(":memory:");
-			try {
-				assert.deepEqual(row, reference.query("SELECT typeof(?) kind, ? value").get(value, value));
-			} finally {
-				reference.close();
-			}
-		}
+		assert.deepEqual(query.get(value, value), {
+			kind: Object.is(value, -0) || Math.abs(value) >= 2 ** 51 || !Number.isInteger(value) ? "real" : "integer",
+			value,
+		});
 	}
 	const buffer = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]).buffer;
 	for (const value of [
