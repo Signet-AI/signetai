@@ -90,6 +90,28 @@ if (codemode) {
 }
 let running = false;
 let runId = 0;
+type RunStart = { readonly stats: ReturnType<typeof session.getSessionStats>; readonly first: number };
+let runStart: RunStart | undefined;
+const runUsage = (start: RunStart) => {
+	const stats = session.getSessionStats();
+	return {
+		stats: {
+			...stats,
+			cost: stats.cost - start.stats.cost,
+			tokens: {
+				input: stats.tokens.input - start.stats.tokens.input,
+				output: stats.tokens.output - start.stats.tokens.output,
+				cacheRead: stats.tokens.cacheRead - start.stats.tokens.cacheRead,
+				cacheWrite: stats.tokens.cacheWrite - start.stats.tokens.cacheWrite,
+				total: stats.tokens.total - start.stats.tokens.total,
+			},
+		},
+		usages: session.messages
+			.slice(start.first)
+			.filter((message) => message.role === "assistant")
+			.map((message) => message.usage),
+	};
+};
 type RunStartWaiter = { readonly run: number; finish: (started: boolean) => void };
 const runStartWaiters = new Set<RunStartWaiter>();
 const releaseRunStartWaiters = (run: number, started: boolean): void => {
@@ -107,6 +129,7 @@ session.subscribe((event) => {
 		}
 	}
 	send({ type: "event", event });
+	if (event.type === "turn_end" && runStart) send({ type: "usage", ...runUsage(runStart) });
 });
 const waitForActiveRun = (run: number): Promise<boolean> => {
 	if (session.isStreaming) return Promise.resolve(true);
@@ -166,35 +189,28 @@ port.on("message", async (request: PiAgentWorkerRequest) => {
 		if (running) throw new Error("Pi agent session already running");
 		running = true;
 		const run = ++runId;
-		const previousStats = session.getSessionStats();
-		const firstMessage = session.messages.length;
+		const start = { stats: session.getSessionStats(), first: session.messages.length };
+		runStart = start;
 		try {
-			await session.prompt(request.text);
-			const messages = session.messages.slice(firstMessage).filter((message) => message.role === "assistant");
+			try {
+				await session.prompt(request.text);
+			} catch (error) {
+				send({ type: "usage", ...runUsage(start) });
+				throw error;
+			}
+			const usage = runUsage(start);
+			const messages = session.messages.slice(start.first).filter((message) => message.role === "assistant");
 			const last = messages[messages.length - 1];
 			send({
 				type: "complete",
-				stats: (() => {
-					const stats = session.getSessionStats();
-					return {
-						...stats,
-						cost: stats.cost - previousStats.cost,
-						tokens: {
-							input: stats.tokens.input - previousStats.tokens.input,
-							output: stats.tokens.output - previousStats.tokens.output,
-							cacheRead: stats.tokens.cacheRead - previousStats.tokens.cacheRead,
-							cacheWrite: stats.tokens.cacheWrite - previousStats.tokens.cacheWrite,
-							total: stats.tokens.total - previousStats.tokens.total,
-						},
-					};
-				})(),
-				usages: messages.map((message) => message.usage),
+				...usage,
 				failure:
 					last && ["error", "aborted", "length"].includes(last.stopReason)
 						? (last.errorMessage ?? `Pi agent ${last.stopReason}`)
 						: undefined,
 			});
 		} finally {
+			runStart = undefined;
 			running = false;
 			releaseRunStartWaiters(run, false);
 		}

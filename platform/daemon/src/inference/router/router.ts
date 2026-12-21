@@ -1137,6 +1137,7 @@ export class InferenceRouter {
 			readonly retry?: PiAgentRetryPolicy;
 			readonly signal?: AbortSignal;
 			readonly onEvent?: (event: AgentSessionEvent) => void;
+			readonly onUsage?: (attempts: readonly InferenceExecutionAttempt[]) => void;
 			readonly onSessionInfo?: (info: {
 				readonly sessionId?: string;
 				readonly model?: string;
@@ -1297,6 +1298,7 @@ export class InferenceRouter {
 					}
 					let session: PiAgentSession | undefined;
 					let unsubscribeSessionEvents: (() => void) | undefined;
+					let unsubscribeUsage: (() => void) | undefined;
 					const remainingBeforeInitialization = deadline === undefined ? undefined : deadline - performance.now();
 					const initializationController = new AbortController();
 					let initializationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1350,6 +1352,29 @@ export class InferenceRouter {
 								unsubscribeSessionEvents = session.subscribe(opts.onEvent);
 							} catch {}
 						}
+						const onUsage = opts?.onUsage;
+						const active = session;
+						if (onUsage && active.subscribeUsage) {
+							unsubscribeUsage = active.subscribeUsage(() => {
+								const usage = mapSessionStatsToUsage(
+									active.getStats(),
+									Date.now() - startedAt,
+									provider.accountingProvenance ?? "unavailable",
+									active.getRequestUsages(),
+								);
+								onUsage([
+									...attempts,
+									{
+										targetRef,
+										...serving,
+										ok: false,
+										durationMs: Date.now() - startedAt,
+										usage,
+										billedCost: billedCost(serving.kind, usage),
+									},
+								]);
+							});
+						}
 						const remainingMs = deadline === undefined ? undefined : deadline - performance.now();
 						if (remainingMs !== undefined && remainingMs <= 0) {
 							throw new PiAgentSessionTimeoutError(deadlineMs, Promise.resolve());
@@ -1375,8 +1400,10 @@ export class InferenceRouter {
 						if (initializationTimer) clearTimeout(initializationTimer);
 						try {
 							unsubscribeSessionEvents?.();
+							unsubscribeUsage?.();
 						} finally {
 							unsubscribeSessionEvents = undefined;
+							unsubscribeUsage = undefined;
 						}
 						try {
 							if (session)

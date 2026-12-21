@@ -136,6 +136,70 @@ test("a session retry policy outlasts provider throttling that exhausts the defa
 	}
 }, 30000);
 
+test("a session reports each turn's usage before the prompt completes", async () => {
+	let requests = 0;
+	let releaseSecondTurn: () => void = () => {};
+	const secondTurn = new Promise<void>((resolve) => {
+		releaseSecondTurn = resolve;
+	});
+	const usageChunk = (prompt: number, completionTokens: number) =>
+		`data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: prompt, completion_tokens: completionTokens } })}\n\n`;
+	const server = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		async fetch(request) {
+			if (request.method !== "POST") return new Response("", { status: 405 });
+			requests++;
+			if (requests === 1) {
+				const content =
+					completion({
+						role: "assistant",
+						tool_calls: [
+							{ index: 0, id: "call-1", type: "function", function: { name: "read_memory", arguments: "{}" } },
+						],
+					}) +
+					completion({}, "tool_calls") +
+					usageChunk(4_000, 100);
+				return new Response(`${content}data: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+			}
+			await Promise.race([secondTurn, Bun.sleep(3_000)]);
+			const content =
+				completion({ role: "assistant", content: "Done." }) + completion({}, "stop") + usageChunk(5_000, 50);
+			return new Response(`${content}data: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+		},
+	});
+	const tools: PiAgentTool[] = [
+		{
+			name: "read_memory",
+			label: "Read",
+			description: "Read memory",
+			parameters: Type.Object({}),
+			async execute() {
+				return { content: [{ type: "text", text: "Evidence" }], details: {} };
+			},
+		},
+	];
+	try {
+		const provider = createPiModelProvider({
+			executor: "openai-compatible",
+			model: "test-model",
+			baseUrl: `http://127.0.0.1:${server.port}/v1`,
+		});
+		const session = await provider.createAgentSession(tools, { systemPrompt: "Memory assistant." });
+		const progress: Array<number | undefined> = [];
+		session.subscribeUsage?.(() => {
+			progress.push(session.getStats()?.tokens.input);
+			releaseSecondTurn();
+		});
+		await session.prompt("Run the pass.");
+		expect(progress[0]).toBe(4_000);
+		expect(session.getStats()?.tokens.input).toBe(9_000);
+		await session.dispose();
+	} finally {
+		server.stop(true);
+	}
+}, 20000);
+
 test("codemode scripts reach codemode tools in the daemon but cannot call model-only tools", async () => {
 	let requests = 0;
 	let announced: string[] = [];

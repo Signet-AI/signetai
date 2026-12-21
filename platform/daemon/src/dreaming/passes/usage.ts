@@ -104,6 +104,52 @@ export function inferenceTargetsJson(spent: DreamingPassUsage): string | null {
 	return spent.targets.length === 0 ? null : JSON.stringify(spent.targets);
 }
 
+export interface DreamingUsageCheckpoint {
+	update(attempts: readonly DreamingInferenceAttempt[]): void;
+	close(): Promise<void>;
+}
+
+export function dreamingUsageCheckpoint(
+	write: (spent: DreamingPassUsage) => Promise<void>,
+	intervalMs: number,
+	onError: (error: unknown) => void,
+): DreamingUsageCheckpoint {
+	let latest: readonly DreamingInferenceAttempt[] | null = null;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let flight: Promise<void> | undefined;
+	let writtenAt = Number.NEGATIVE_INFINITY;
+	let closed = false;
+	const schedule = (): void => {
+		if (closed || timer || flight || latest === null) return;
+		timer = setTimeout(flush, Math.max(0, writtenAt + intervalMs - Date.now()));
+	};
+	const flush = (): void => {
+		timer = undefined;
+		if (closed || flight || latest === null) return;
+		const spent = dreamingPassUsage(latest);
+		latest = null;
+		writtenAt = Date.now();
+		flight = write(spent)
+			.catch(onError)
+			.finally(() => {
+				flight = undefined;
+				schedule();
+			});
+	};
+	return {
+		update(attempts) {
+			latest = attempts;
+			schedule();
+		},
+		async close() {
+			closed = true;
+			clearTimeout(timer);
+			timer = undefined;
+			await flight;
+		},
+	};
+}
+
 export function parseDreamingInferenceTargets(json: string | null): readonly DreamingInferenceTarget[] | null {
 	if (json === null) return null;
 	const parsed: unknown = attempt(() => JSON.parse(json));

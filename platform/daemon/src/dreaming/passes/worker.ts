@@ -416,6 +416,7 @@ export function startDreamingWorker(
 						maxTokens: input.maxTokens,
 						retry: DREAMING_PROVIDER_RETRY,
 						onEvent: input.onEvent,
+						onUsage: input.onUsage,
 						onSessionInfo: input.onSessionInfo,
 						...(options.acpxMcp
 							? {

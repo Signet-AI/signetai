@@ -3062,6 +3062,69 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		]);
 	});
 
+	it("keeps the usage a running pass has spent so far on its row", async () => {
+		seedSummary(db, "checkpoint-pass", "The deployment review is deferred pending an owner.", 10);
+		const readRunning = (passId: string) =>
+			db
+				.prepare("SELECT status, tokens_input, tokens_cost, inference_targets_json FROM dreaming_passes WHERE id = ?")
+				.get(passId) as {
+				status: string;
+				tokens_input: number | null;
+				tokens_cost: number | null;
+				inference_targets_json: string | null;
+			};
+		let midPass: ReturnType<typeof readRunning> | undefined;
+		await runDreamingAgentPass(
+			accessor,
+			{
+				async run(input) {
+					input.onUsage?.([
+						{
+							targetRef: "paid/default",
+							account: "openai-key",
+							kind: "api",
+							ok: false,
+							usage: spentUsage(3_000, 200, 0, 0.003),
+							billedCost: 0.003,
+						},
+					]);
+					for (let tries = 0; tries < 100; tries++) {
+						midPass = readRunning(input.passId);
+						if (midPass.tokens_input !== null) break;
+						await Bun.sleep(20);
+					}
+					return {
+						summary: "Reviewed",
+						attempts: [
+							{
+								targetRef: "paid/default",
+								account: "openai-key",
+								kind: "api",
+								ok: true,
+								usage: spentUsage(6_000, 400, 0, 0.006),
+								billedCost: 0.006,
+							},
+						],
+					};
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT],
+			"incremental",
+		);
+		expect(midPass).toEqual({
+			status: "running",
+			tokens_input: 3_000,
+			tokens_cost: 0.003,
+			inference_targets_json: JSON.stringify([
+				{ targetRef: "paid/default", account: "openai-key", kind: "api", ok: false, tokens: 3_200, cost: 0.003 },
+			]),
+		});
+		expect(storedUsage(latestPassId())).toMatchObject({ status: "completed", tokens_input: 6_000, tokens_cost: 0.006 });
+	});
+
 	it("carries compacted pass history into a later pass", async () => {
 		seedSummary(db, "runbook-summary", "The deployment review is deferred pending an owner.", 10);
 		const first = await runDreamingAgentPass(
