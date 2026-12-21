@@ -34,6 +34,8 @@ The memory head is per agent, and a content pass can publish only its own agent'
 
 Trap: running a content pass as `default` over another agent's backlog cannot finalize, because the head commit for that scope is not the pass's own. Before this rule the scope that triggered such a pass was never charged the failure and retried on every check.
 
-A failed pass records `consecutive_failures` against every scope it covered, so each of them backs off. A successful pass clears that state for every scope it covered, except a failure recorded after the pass started.
+A failed pass records `consecutive_failures` against every scope it covered, so each of them backs off. A successful pass clears that state for every scope it covered, except a failure recorded after the pass started. `last_failure_at` and `dreaming_passes.started_at` share one millisecond format so that comparison holds within a second.
+
+Trap: with one scope per content pass, the scheduled check must choose its scope after it picks the focus. Choosing the first due scope in agent-id order let a scope with persistent hygiene attention starve every other scope's content. Content turns serve the due scope whose last content pass started longest ago.
 
 Owner: `platform/daemon/src/dreaming/passes/worker.ts`; failure state in `recordDreamingFailure` (`platform/daemon/src/dreaming/passes/dreaming.ts`).
