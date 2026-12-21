@@ -9,7 +9,6 @@ import {
 	getClientAddress,
 	listApiKeys,
 	PERMISSIONS,
-	type Permission,
 	requirePermissionWithRateLimit,
 	revokeApiKey,
 	type TokenClaims,
@@ -20,7 +19,7 @@ import {
 } from "../../auth";
 import { hybridProxyDetected } from "../../auth/middleware";
 import { getDbAccessor } from "../../db/owner/accessor.js";
-import { jsonBody } from "../server/request-body";
+import { decodeBody, jsonBody } from "../server/request-body";
 import { registerOrganizationRoutes } from "./organization-routes";
 import {
 	AGENTS_DIR,
@@ -323,33 +322,23 @@ export function registerAuthRoutes(app: Hono): void {
 	});
 
 	app.post("/api/auth/api-keys", async (c) => {
-		const payload = (await jsonBody(c)().catch(() => null)) as Record<string, unknown> | null;
-		if (!payload) return c.json({ error: "invalid request body" }, 400);
-		const name = typeof payload.name === "string" ? payload.name.trim() : "";
+		const payload = await decodeBody(c, "ApiKeyCreateBody");
+		const name = payload.name.trim();
 		if (!name) return c.json({ error: "name is required" }, 400);
 		if (name.length > MAX_KEY_NAME_LENGTH) {
 			return c.json({ error: `name must be at most ${MAX_KEY_NAME_LENGTH} characters` }, 400);
 		}
-		const role = typeof payload.role === "string" ? payload.role : undefined;
-		const validRoles: TokenRole[] = ["admin", "operator", "agent", "readonly"];
-		if (role !== undefined && !validRoles.includes(role as TokenRole)) {
-			return c.json({ error: `role must be one of: ${validRoles.join(", ")}` }, 400);
-		}
 		try {
 			const apiKey = createApiKey(getDbAccessor(), {
 				name,
-				role: role as TokenRole | undefined,
+				role: payload.role ?? undefined,
 				scope: (payload.scope ?? {}) as TokenScope,
-				permissions: Array.isArray(payload.permissions)
-					? payload.permissions.filter((permission): permission is Permission => typeof permission === "string")
-					: undefined,
-				connector: typeof payload.connector === "string" ? payload.connector : undefined,
-				harness: typeof payload.harness === "string" ? payload.harness : undefined,
-				agentId: typeof payload.agentId === "string" ? payload.agentId : undefined,
-				allowedProjects: Array.isArray(payload.allowedProjects)
-					? payload.allowedProjects.filter((project): project is string => typeof project === "string")
-					: undefined,
-				expiresAt: typeof payload.expiresAt === "string" ? payload.expiresAt : null,
+				permissions: payload.permissions ?? undefined,
+				connector: payload.connector ?? undefined,
+				harness: payload.harness ?? undefined,
+				agentId: payload.agentId ?? undefined,
+				allowedProjects: payload.allowedProjects ?? undefined,
+				expiresAt: payload.expiresAt ?? null,
 			});
 			return c.json({ apiKey }, 201);
 		} catch (error) {
