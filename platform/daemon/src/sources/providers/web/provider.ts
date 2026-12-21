@@ -1,4 +1,5 @@
 import { sourceWriteAuthor } from "../../../auth/audit-owner";
+import { purgeSourceItems } from "../../lifecycle/item-purge";
 import { lookup } from "node:dns/promises";
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
@@ -707,20 +708,12 @@ async function purgeStaleWebArtifacts(
 		},
 		{ operation: "sources.web.purge_stale", lane: "read", deadlineMs: 5_000 },
 	);
-	const staleRows = rows.filter((row) => !seenPaths.has(row.source_path));
-	for (const row of staleRows) {
-		await purgeSourceArtifactStructureAsync({ agentId, sourceId, sourcePath: row.source_path });
-	}
-	if (staleRows.length === 0) return;
-	await dbOwnerTransaction(
-		staleRows.map((row) =>
-			ownerStatement("UPDATE memory_artifacts SET is_deleted = 1, updated_at = ? WHERE rowid = ?", [
-				syncStartedAt,
-				row.rowid,
-			]),
-		),
-		{ operation: "sources.web.purge_stale", lane: "write", deadlineMs: 30_000, estimatedWorkUnits: staleRows.length },
-	);
+	await purgeSourceItems({
+		sourceId,
+		agentId,
+		sourcePaths: rows.filter((row) => !seenPaths.has(row.source_path)).map((row) => row.source_path),
+		at: syncStartedAt,
+	});
 }
 
 async function purgeStaleWebDocumentReferences(

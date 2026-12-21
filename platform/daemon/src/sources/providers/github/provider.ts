@@ -1,4 +1,5 @@
 import { sourceWriteAuthor } from "../../../auth/audit-owner";
+import { purgeSourceItems } from "../../lifecycle/item-purge";
 import { createHash } from "node:crypto";
 import {
 	type GitHubSourceSettings,
@@ -483,23 +484,12 @@ async function purgeStaleGitHubArtifacts(
 			}>,
 		{ siteToken: "db:github-source-provider.site.460" },
 	);
-	for (const row of rows) {
-		if (seenPaths.has(row.source_path)) continue;
-		await purgeSourceArtifactStructureAsync({ agentId, sourceId, sourcePath: row.source_path });
-	}
-	await getDbAccessor().withWriteTxAsync(
-		(db) => {
-			for (const row of rows) {
-				if (seenPaths.has(row.source_path)) continue;
-				countChanges(
-					db
-						.prepare("UPDATE memory_artifacts SET is_deleted = 1, updated_at = ? WHERE rowid = ?")
-						.run(syncStartedAt, row.rowid),
-				);
-			}
-		},
-		{ siteToken: "db:github-source-provider.site.482" },
-	);
+	await purgeSourceItems({
+		sourceId,
+		agentId,
+		sourcePaths: rows.filter((row) => !seenPaths.has(row.source_path)).map((row) => row.source_path),
+		at: syncStartedAt,
+	});
 }
 
 async function purgeStaleGitHubFailureArtifacts(

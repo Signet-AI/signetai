@@ -4059,7 +4059,7 @@
     },
     {
       "path": "sources/providers/github/provider.ts",
-      "line": 468,
+      "line": 469,
       "api": "withReadDbAsync",
       "source": "const rows = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -4067,15 +4067,7 @@
     },
     {
       "path": "sources/providers/github/provider.ts",
-      "line": 490,
-      "api": "withWriteTxAsync",
-      "source": "await getDbAccessor().withWriteTxAsync(",
-      "category": "hot-path",
-      "siteToken": "db:github-source-provider.site.482"
-    },
-    {
-      "path": "sources/providers/github/provider.ts",
-      "line": 510,
+      "line": 500,
       "api": "withWriteTxAsync",
       "source": "await getDbAccessor().withWriteTxAsync(",
       "category": "hot-path",

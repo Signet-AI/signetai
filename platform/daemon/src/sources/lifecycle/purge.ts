@@ -5,6 +5,7 @@ import { resolveDefaultBasePath, loadSourcesConfig } from "@signet/core";
 import { purgeTranscriptBytes, bindTranscriptSource } from "../../transcripts/import/bytes";
 import type { PurgeSourceOwnedRowsInput } from "./purge-tx";
 import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
+import { purgeImportOriginals } from "./item-purge";
 export { purgeSourceOwnedRowsInTx } from "./purge-tx";
 export type { PurgeSourceOwnedRowsInput } from "./purge-tx";
 
@@ -62,6 +63,7 @@ export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Pr
 			}
 		}
 		await invalidateTranscriptImportSource(input);
+		const originals = await purgeImportOriginals(input.sourceId, input.agentId, resolveDefaultBasePath());
 		let cursor = "";
 		for (;;) {
 			const files = await dbOwnerQuery<Array<{ id: string; job_id: string; agent_id: string; storage_state: string }>>(
@@ -81,7 +83,7 @@ export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Pr
 				cursor = file.id;
 			}
 		}
-		let purged = 0;
+		let purged = originals.originals + originals.admissions;
 		for (;;) {
 			const result = await dbOwnerSourcePurge(input, { operation: "sources.purge", lane: "write" });
 			purged += typeof result === "number" ? result : result.purged;
