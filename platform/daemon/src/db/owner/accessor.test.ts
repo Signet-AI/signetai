@@ -188,6 +188,44 @@ describe("DbAccessor", () => {
 		});
 		expect(await withoutReadSnapshot(async () => await accessor.withReadDbAsync(count))).toBe(5);
 	});
+	test("a failed external-wait commit does not unpin subsequent reads in the session", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const accessor = getDbAccessor();
+		await accessor.withWriteTxAsync((db) => db.exec("CREATE TABLE session_probe (value INTEGER)"));
+		const count = (db: import("./accessor").ReadDb) => db.prepare("SELECT count(*) AS n FROM session_probe").get();
+		await withScopedReadSession(async () => {
+			const restore = await accessor.withReadDbAsync((db) => {
+				if (!("exec" in db) || typeof db.exec !== "function") throw new Error("Expected a SQLite connection");
+				const exec = db.exec;
+				Object.assign(db, {
+					exec(sql: string) {
+						if (sql === "COMMIT") {
+							Reflect.apply(exec, db, ["ROLLBACK"]);
+							throw new Error("injected COMMIT failure");
+						}
+						Reflect.apply(exec, db, [sql]);
+					},
+				});
+				return () => Object.assign(db, { exec });
+			});
+			try {
+				await expect(withoutReadSnapshot(async () => undefined)).rejects.toThrow("injected COMMIT failure");
+			} finally {
+				restore();
+			}
+			expect(await accessor.withReadDbAsync(count)).toEqual({ n: 0 });
+			const outside = new Database(path);
+			try {
+				outside.exec("INSERT INTO session_probe VALUES (1)");
+			} finally {
+				outside.close();
+			}
+			expect(await accessor.withReadDbAsync(count)).toEqual({ n: 0 });
+		});
+		expect(await accessor.withReadDbAsync(count)).toEqual({ n: 1 });
+	});
 	test("rolled-back writes release statements and leave the writer reusable", () => {
 		const path = tmpDbPath();
 		cleanupDirs.push(join(path, ".."));
@@ -843,7 +881,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:838" },
+				{ siteToken: "db/owner/accessor.test.ts:876" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -876,7 +914,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:873");
+			}, "db/owner/accessor.test.ts:911");
 		} finally {
 			Date.now = realNow;
 		}
@@ -910,7 +948,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:905" },
+				{ siteToken: "db/owner/accessor.test.ts:943" },
 			);
 		} finally {
 			Date.now = realNow;

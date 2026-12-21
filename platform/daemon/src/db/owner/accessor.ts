@@ -2670,8 +2670,8 @@ function createAccessor(
 			const session = readSession;
 			if (session === null) return await wait();
 			session.externalWaits++;
-			endSessionTransaction();
 			try {
+				endSessionTransaction();
 				return await wait();
 			} finally {
 				session.externalWaits--;
