@@ -1,5 +1,6 @@
 import type { ParsedSkillInvocation } from "@signet/core";
 import type { TranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
+import type { CanonicalRepairCounts } from "../store/jsonl-repair";
 
 export const CONTENT_COMPUTE_INLINE_CHARS = 1 << 20;
 const DETACHED_STRING_CHARS = 64 * 1024;
@@ -65,6 +66,7 @@ export type ContentComputeRequest =
 			readonly expectedBytes: number | null;
 	  }
 	| { readonly op: "skills-content"; readonly raw: string }
+	| { readonly op: "repair-canonical"; readonly path: string; readonly write: boolean }
 	| { readonly op: "json"; readonly value: unknown };
 
 export interface ContentComputeResults {
@@ -75,6 +77,7 @@ export interface ContentComputeResults {
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
 	readonly skills: TranscriptSkillScan;
 	readonly "skills-content": TranscriptSkillScan;
+	readonly "repair-canonical": CanonicalRepairCounts;
 	readonly json: Uint8Array;
 }
 
@@ -134,6 +137,8 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 			return request.expectedBytes ?? Number.POSITIVE_INFINITY;
 		case "skills-content":
 			return request.raw.length;
+		case "repair-canonical":
+			return Number.POSITIVE_INFINITY;
 		case "json":
 			return plainValueChars(request.value, CONTENT_COMPUTE_INLINE_CHARS) ?? 0;
 	}

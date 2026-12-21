@@ -12,6 +12,7 @@ import { ClientTranscriptRefusedError, readClientTranscriptFile } from "../captu
 import { readTranscriptSource } from "./source";
 import { normalizeSessionTranscript } from "../store/normalization";
 import { canonicalSessionText, inferTranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
+import { rewriteCanonicalTranscript, scanCanonicalTranscript } from "../store/jsonl-repair";
 
 function sha256(value: Uint8Array | string): string {
 	return createHash("sha256").update(value).digest("hex");
@@ -87,6 +88,8 @@ export async function runContentOperation(
 			return scanTranscriptSkills(request.path, request.agentsDir, request.maxBytes);
 		case "skills-content":
 			return parseSkills(request.raw);
+		case "repair-canonical":
+			return request.write ? rewriteCanonicalTranscript(request.path) : scanCanonicalTranscript(request.path);
 		case "json":
 			return new TextEncoder().encode(JSON.stringify(request.value));
 	}

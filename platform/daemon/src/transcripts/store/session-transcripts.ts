@@ -71,7 +71,7 @@ import {
 import { decodeEvidenceTurns, evidenceTurns, type EvidenceTurn } from "./evidence-turns";
 import { oversizedTranscript } from "../capture/client-file";
 import { mergeTranscriptContent } from "./turn-merge";
-import { repairCanonicalTranscript } from "./jsonl-repair";
+import { repairCanonicalTranscript } from "./canonical-repair";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
 function transcriptFilterWatermark(
@@ -1215,9 +1215,7 @@ function createBackfillSeenReader(basePath: string, agentId?: string): BackfillS
 	const load = async (harness: string): Promise<BackfillSeen> => {
 		const path = canonicalTranscriptPath(basePath, harness);
 		try {
-			const repaired = await repairCanonicalTranscript(path);
-			if (repaired.rejoined + repaired.tornFragments > 0)
-				logger.info("transcripts", "Repaired canonical transcript records", { harness, path, ...repaired });
+			await repairCanonicalTranscript({ basePath, harness });
 			return { ok: true, classification: await readCanonicalTranscriptSessionKeys({ basePath, harness, agentId }) };
 		} catch (error) {
 			blocked++;

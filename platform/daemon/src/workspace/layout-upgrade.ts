@@ -252,7 +252,8 @@ function isSignetLegacyData(database: string, path: string): boolean {
 		(DATABASE_SUFFIXES.some((suffix) => name === databaseName + suffix) || name.startsWith(`${databaseName}.bak`))
 	)
 		return true;
-	if (name.startsWith(".canonical-transcript-backfill-")) return true;
+	if (name.startsWith(".canonical-transcript-backfill-") || name.startsWith(".canonical-transcript-repair-"))
+		return true;
 	const existing = entry(path);
 	if (!existing || existing.isSymbolicLink()) return false;
 	if (LEGACY_TEMPLATE_FILES.has(name)) return existing.isFile();

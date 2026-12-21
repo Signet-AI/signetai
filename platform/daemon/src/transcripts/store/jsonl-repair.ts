@@ -6,7 +6,6 @@ import {
 	isVerifiedCanonicalRecord,
 	parseCanonicalRecord,
 	serializeRecord,
-	withTranscriptFileLock,
 } from "./jsonl";
 import { jsonlLines } from "./jsonl-lines";
 
@@ -14,12 +13,14 @@ export interface CanonicalRepairCounts {
 	readonly rejoined: number;
 	readonly tornFragments: number;
 	readonly unrecoverable: number;
+	readonly firstUnrecoverableLine: number | null;
 }
 
 interface Counts {
 	rejoined: number;
 	tornFragments: number;
 	unrecoverable: number;
+	firstUnrecoverableLine: number | null;
 }
 
 interface Rejoined {
@@ -36,45 +37,53 @@ const SINGLE: readonly string[] = ["\u2028", "\u2029"];
 const PAIRED: readonly string[] = [...SINGLE, "\u2028\u2028", "\u2028\u2029", "\u2029\u2028", "\u2029\u2029"];
 const WRITE_CHUNK_CHARS = 1 << 20;
 
-export async function repairCanonicalTranscript(path: string): Promise<CanonicalRepairCounts> {
-	if ((await attemptAsync(() => stat(path))) === undefined) return { rejoined: 0, tornFragments: 0, unrecoverable: 0 };
-	const scan = await repairLines(path, null);
-	if (scan.rejoined + scan.tornFragments === 0) return scan;
-	return withTranscriptFileLock(path, async () => {
-		const tmpPath = `${path}.repair-tmp`;
-		const handle = await open(tmpPath, "w");
-		let renamed = false;
-		let pending = "";
-		try {
-			const counts = await repairLines(path, async (line) => {
-				pending += `${line}\n`;
-				if (pending.length < WRITE_CHUNK_CHARS) return;
-				await handle.write(pending);
-				pending = "";
-			});
-			if (counts.rejoined + counts.tornFragments === 0) return counts;
+export function needsCanonicalRepair(counts: CanonicalRepairCounts): boolean {
+	return counts.rejoined + counts.tornFragments > 0;
+}
+
+export async function scanCanonicalTranscript(path: string): Promise<CanonicalRepairCounts> {
+	if ((await attemptAsync(() => stat(path))) === undefined)
+		return { rejoined: 0, tornFragments: 0, unrecoverable: 0, firstUnrecoverableLine: null };
+	return repairLines(path, null);
+}
+
+export async function rewriteCanonicalTranscript(path: string): Promise<CanonicalRepairCounts> {
+	const tmpPath = `${path}.repair-tmp`;
+	const handle = await open(tmpPath, "w");
+	let renamed = false;
+	let pending = "";
+	try {
+		const counts = await repairLines(path, async (line) => {
+			pending += `${line}\n`;
+			if (pending.length < WRITE_CHUNK_CHARS) return;
 			await handle.write(pending);
-			await handle.sync();
-			await handle.close();
-			await rename(tmpPath, path);
-			renamed = true;
-			return counts;
-		} finally {
-			await attemptAsync(() => handle.close());
-			if (!renamed) await rm(tmpPath, { force: true });
-		}
-	});
+			pending = "";
+		});
+		if (!needsCanonicalRepair(counts)) return counts;
+		await handle.write(pending);
+		await handle.sync();
+		await handle.close();
+		await rename(tmpPath, path);
+		renamed = true;
+		return counts;
+	} finally {
+		await attemptAsync(() => handle.close());
+		if (!renamed) await rm(tmpPath, { force: true });
+	}
 }
 
 async function repairLines(path: string, emit: ((line: string) => Promise<void>) | null): Promise<Counts> {
-	const counts: Counts = { rejoined: 0, tornFragments: 0, unrecoverable: 0 };
+	const counts: Counts = { rejoined: 0, tornFragments: 0, unrecoverable: 0, firstUnrecoverableLine: null };
 	const out = emit ?? (async () => {});
 	let run: string[] = [];
+	let runStart = 0;
+	let lineNumber = 0;
 	const flush = async (): Promise<void> => {
-		for (const line of await resolveRun(run, counts)) await out(line);
+		for (const line of await resolveRun(run, runStart, counts)) await out(line);
 		run = [];
 	};
 	for await (const line of jsonlLines(path)) {
+		lineNumber++;
 		if (run.length === 0 && line.trim().length === 0) {
 			await out(line);
 			continue;
@@ -84,6 +93,7 @@ async function repairLines(path: string, emit: ((line: string) => Promise<void>)
 			await out(line);
 			continue;
 		}
+		if (run.length === 0) runStart = lineNumber;
 		run.push(line);
 		if (run.length >= MAX_RUN_LINES) await flush();
 	}
@@ -91,7 +101,7 @@ async function repairLines(path: string, emit: ((line: string) => Promise<void>)
 	return counts;
 }
 
-async function resolveRun(run: readonly string[], counts: Counts): Promise<string[]> {
+async function resolveRun(run: readonly string[], runStart: number, counts: Counts): Promise<string[]> {
 	const out: string[] = [];
 	let index = 0;
 	while (index < run.length) {
@@ -111,7 +121,10 @@ async function resolveRun(run: readonly string[], counts: Counts): Promise<strin
 			index = glued.next;
 			continue;
 		}
-		if (line.trim().length > 0) counts.unrecoverable++;
+		if (line.trim().length > 0) {
+			counts.unrecoverable++;
+			counts.firstUnrecoverableLine ??= runStart + index;
+		}
 		out.push(line);
 		index++;
 	}
