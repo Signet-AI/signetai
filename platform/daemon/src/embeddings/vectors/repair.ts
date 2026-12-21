@@ -119,14 +119,18 @@ function responseFromBatch(
 	error?: string,
 ): VectorRepairResult {
 	const failed = error === undefined ? batch.failed : Math.max(batch.failed, batch.batchFailed);
-	const success = error === undefined && batch.status === "complete";
 	const message =
 		error !== undefined || batch.status === "failed"
 			? `${action} stopped after a bounded batch: ${error ?? batch.error ?? "repair failed"}; resume checkpoint ${batch.checkpointId}`
 			: `${action} ${batch.status === "complete" ? "completed" : "paused after bounded work"}; processed ${batch.processed}, ${batch.remainingStatus === "some" ? "some work" : "no work"} remaining; checkpoint ${batch.checkpointId}`;
 	return {
 		action,
-		success,
+		outcome:
+			error !== undefined || batch.status === "failed"
+				? { status: "failed", code: "vector_repair_failed", reason: message }
+				: batch.status === "complete"
+					? { status: "completed" }
+					: { status: "partial", reason: message },
 		affected: callAffected,
 		message,
 		operation,

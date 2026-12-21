@@ -158,7 +158,7 @@ describe("maintenance-worker", () => {
 		expect(result.executed).toContainEqual(
 			expect.objectContaining({
 				action: "repairEmbeddingIndex",
-				success: true,
+				outcome: { status: "completed" },
 				affected: 1,
 				details: expect.objectContaining({ delegatedAction: "reembedMissingMemories" }),
 			}),
@@ -169,7 +169,11 @@ describe("maintenance-worker", () => {
 		});
 		const capped = await handle.tick();
 		expect(capped.executed).toContainEqual(
-			expect.objectContaining({ action: "repairEmbeddingIndex", success: false, affected: 0 }),
+			expect.objectContaining({
+				action: "repairEmbeddingIndex",
+				outcome: expect.objectContaining({ status: "refused" }),
+				affected: 0,
+			}),
 		);
 		expect(capped.executed[0]?.message).toContain("hourly budget exhausted");
 		db.close();
@@ -205,7 +209,7 @@ describe("maintenance-worker", () => {
 		expect(result.executed).toContainEqual(
 			expect.objectContaining({
 				action: "repairEmbeddingIndex",
-				success: true,
+				outcome: { status: "completed" },
 				affected: 1,
 			}),
 		);
@@ -258,7 +262,7 @@ describe("maintenance-worker", () => {
 
 		const result = await handle.tick();
 		expect(result.executed).toContainEqual(
-			expect.objectContaining({ action: "repairEmbeddingIndex", success: true, affected: 1 }),
+			expect.objectContaining({ action: "repairEmbeddingIndex", outcome: { status: "completed" }, affected: 1 }),
 		);
 		expect(db.prepare("SELECT id FROM embeddings WHERE id = 'orphan-agent-a'").get()).toBeNull();
 		expect(db.prepare("SELECT id FROM embeddings WHERE id = 'orphan-agent-b'").get()).toEqual({ id: "orphan-agent-b" });

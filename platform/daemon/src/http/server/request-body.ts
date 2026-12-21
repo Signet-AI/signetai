@@ -1,4 +1,9 @@
+import type * as Wire from "@signet/core-binding";
 import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
+import components from "../../../../core/binding/generated/openapi-components.json";
+import { respondInvalid } from "./outcome";
 
 declare module "hono" {
 	interface ContextVariableMap {
@@ -65,4 +70,53 @@ export function jsonBody(c: Context) {
 		return parsed;
 	}
 	return read;
+}
+
+export interface RequestBodies {
+	readonly BackfillHintsBody: Wire.BackfillHintsBody;
+	readonly CheckFtsBody: Wire.CheckFtsBody;
+	readonly ReembedBody: Wire.ReembedBody;
+	readonly ReembedMigrationBody: Wire.ReembedMigrationBody;
+	readonly VectorRepairBody: Wire.VectorRepairBody;
+	readonly DeduplicateBody: Wire.DeduplicateBody;
+	readonly PruneChunkGroupsBody: Wire.PruneChunkGroupsBody;
+	readonly PruneEntitiesBody: Wire.PruneEntitiesBody;
+	readonly PruneGenericEntitiesBody: Wire.PruneGenericEntitiesBody;
+	readonly KeysetRepairBody: Wire.KeysetRepairBody;
+	readonly IdSelectionBody: Wire.IdSelectionBody;
+	readonly TroubleshootExecBody: Wire.TroubleshootExecBody;
+	readonly QueueRepairBody: Wire.QueueRepairBody;
+}
+
+const definitions = JSON.stringify(components.schemas).replaceAll("#/components/schemas/", "#/$defs/");
+const schemas = new Map<string, z.ZodType>();
+
+export function coreSchema(name: string): z.ZodType {
+	const cached = schemas.get(name);
+	if (cached) return cached;
+	const schema = z.fromJSONSchema({ $ref: `#/$defs/${name}`, $defs: JSON.parse(definitions) });
+	schemas.set(name, schema);
+	return schema;
+}
+
+function conforms<K extends keyof RequestBodies>(
+	name: K,
+	value: unknown,
+	issues: z.core.$ZodIssue[],
+): value is RequestBodies[K] {
+	const result = coreSchema(name).safeParse(value);
+	if (!result.success) issues.push(...result.error.issues);
+	return result.success;
+}
+
+export async function decodeBody<K extends keyof RequestBodies>(c: Context, name: K): Promise<RequestBodies[K]> {
+	const value = await jsonBody(c)();
+	const issues: z.core.$ZodIssue[] = [];
+	if (conforms(name, value, issues)) return value;
+	const issue = issues[0];
+	const field = issue?.path.map(String).join(".") ?? "";
+	const unknown = issue?.code === "unrecognized_keys" ? issue.keys.join(", ") : undefined;
+	throw new HTTPException(400, {
+		res: respondInvalid(c, unknown ?? field, unknown ? "unknown field" : (issue?.message ?? "invalid request body")),
+	});
 }

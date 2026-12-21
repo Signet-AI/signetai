@@ -223,7 +223,7 @@ describe("persisted ontology contradictions", () => {
 			createRateLimiter(),
 			{ agentId: "owner", dryRun: false },
 		);
-		expect(result.success).toBe(true);
+		expect(result.outcome.status).toBe("completed");
 		expect(result.affected).toBe(1);
 		expect(storedStatuses("owner")).toEqual([]);
 	});

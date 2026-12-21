@@ -1,5 +1,7 @@
 import type { DbAccessor, SyncDbCallSiteToken } from "../db/owner/accessor";
 import type { DbOwnerMaintenance } from "../db/maintenance/maintenance";
+import { resolveDaemonAgentId } from "../agents/identity/agent-id";
+import { getDreamingWorkerAgentIds } from "../dreaming/passes/worker";
 import { ownerQueryAll, ownerQueryOne } from "../db/maintenance/maintenance";
 import { reclaimIncrementalVacuum } from "../db/maintenance/vacuum-worker";
 import type { DiagnosticsReport, ProviderTracker } from "../telemetry/diagnostics/diagnostics";
@@ -16,6 +18,8 @@ import {
 	type RateLimiter,
 	type RepairContext,
 	type RepairResult,
+	combineRepairResults,
+	repairCompleted,
 	checkFtsConsistency,
 	cleanOrphanedEmbeddings,
 	createRateLimiter,
@@ -169,8 +173,16 @@ async function executeRecommendation(
 				return await triggerRetentionSweep(deps.cfg, ctx, deps.limiter, deps.retentionHandle);
 			}
 			return null;
-		case "deduplicateMemories":
-			return await deduplicateMemories(deps.accessor, deps.cfg, ctx, deps.limiter);
+		case "deduplicateMemories": {
+			const results: RepairResult[] = [];
+			for (const agentId of await getDreamingWorkerAgentIds(
+				deps.accessor,
+				resolveDaemonAgentId(),
+				deps.ownerMaintenance ?? undefined,
+			))
+				results.push(await deduplicateMemories(deps.accessor, deps.cfg, ctx, deps.limiter, { agentId }));
+			return combineRepairResults(rec.action, results);
+		}
 		case "repairEmbeddingIndex": {
 			if (deps.embedding === null) return null;
 			const embedding = deps.embedding;
@@ -182,7 +194,11 @@ async function executeRecommendation(
 			if (!admission.allowed || admission.lease === undefined) {
 				return {
 					action: rec.action,
-					success: false,
+					outcome: {
+						status: "refused",
+						kind: admission.kind ?? "conflict",
+						reason: admission.reason ?? "embedding repair admission denied",
+					},
 					affected: 0,
 					message: admission.reason ?? "embedding repair admission denied",
 				};
@@ -238,10 +254,10 @@ async function executeRecommendation(
 									embedding.agentId,
 									batchSize,
 								);
-				await finish(result.affected, result.success ? undefined : result.message);
+				await finish(result.affected, repairCompleted(result) ? undefined : result.message);
 				return {
 					action: rec.action,
-					success: result.success,
+					outcome: result.outcome,
 					affected: result.affected,
 					message: `${result.action}: ${result.message}`,
 					details: { delegatedAction: result.action, ...(result.details ?? {}) },
@@ -249,7 +265,12 @@ async function executeRecommendation(
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				await finish(0, message);
-				return { action: rec.action, success: false, affected: 0, message };
+				return {
+					action: rec.action,
+					outcome: { status: "failed", code: "repair_failed", reason: message },
+					affected: 0,
+					message,
+				};
 			}
 		}
 		default:
@@ -312,15 +333,15 @@ export function startMaintenanceWorker(
 				: // DYNAMIC_SITE_TOKEN
 					await accessor.withReadDbAsync(async (db) => getDiagnostics(db, tracker), { siteToken });
 		if (deps.ownerMaintenance && !(await deps.ownerMaintenance.queueIsHealthy())) {
-			const report = await readDiagnostics("workers/maintenance.ts:315");
+			const report = await readDiagnostics("workers/maintenance.ts:336");
 			logger.info("maintenance", "Cycle deferred while the owner maintenance lane is unhealthy");
 			return { report, recommendations: [], executed: [], feedbackDecayedAspects: 0, feedbackPropagatedAttributes: 0 };
 		}
 		if (isSystemPressureHigh()) {
-			const report = await readDiagnostics("workers/maintenance.ts:320");
+			const report = await readDiagnostics("workers/maintenance.ts:341");
 			return { report, recommendations: [], executed: [], feedbackDecayedAspects: 0, feedbackPropagatedAttributes: 0 };
 		}
-		const report = await readDiagnostics("workers/maintenance.ts:323");
+		const report = await readDiagnostics("workers/maintenance.ts:344");
 
 		const embeddingStats = deps.embedding
 			? await getEmbeddingRepairStats(accessor, deps.embedding.cfg, deps.embedding.agentId)
@@ -392,7 +413,7 @@ export function startMaintenanceWorker(
 			}
 		}
 		if (executed.length > 0) {
-			const postReport = await readDiagnostics("workers/maintenance.ts:395");
+			const postReport = await readDiagnostics("workers/maintenance.ts:416");
 			const improved = postReport.composite.score > preScore;
 
 			for (const exec of executed) {
