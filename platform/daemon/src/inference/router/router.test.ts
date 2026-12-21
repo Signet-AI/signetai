@@ -16,8 +16,20 @@ import {
 	getLlmConcurrencyStatus,
 	withLlmConcurrency,
 } from "./provider";
-import { invalidateSecretsCache, putSecret } from "../../secrets/secrets";
+import {
+	invalidateSecretsCache,
+	migrateSecretsToBitwarden,
+	putSecret,
+	setActiveSecretProvider,
+} from "../../secrets/secrets";
 import { openRuntimeConfig, reloadRuntimeConfig } from "../../config/runtime-config-store";
+import {
+	BITWARDEN_SESSION_SECRET,
+	type BitwardenClient,
+	setBitwardenClientFactoryForTests,
+} from "../../secrets/bitwarden";
+
+const GATEWAY_KEY = "SIGNET_ROUTER_TEST_GATEWAY_KEY";
 
 const originalFetch = globalThis.fetch;
 const originalOpenRouterApiKey = process.env.OPENROUTER_API_KEY;
@@ -2054,26 +2066,26 @@ describe("InferenceRouter ChatGPT account models", () => {
 		);
 	});
 
-	function writeRejectionConfig(dir: string, primaryModel: string, account = false): void {
+	function writeRejectionConfig(dir: string, primaryModel: string, credentialRef: string | null = null): void {
 		mkdirSync(join(dir, "memory"), { recursive: true });
 		writeFileSync(
 			join(dir, "agent.yaml"),
 			`inference:
   defaultPolicy: auto
 ${
-	account
+	credentialRef
 		? `  accounts:
     gateway:
       kind: api
       providerFamily: openai-compatible
-      credentialRef: SIGNET_ROUTER_TEST_GATEWAY_KEY
+      credentialRef: ${JSON.stringify(credentialRef)}
 `
 		: ""
 }  targets:
     primary:
       executor: openai-compatible
       endpoint: http://127.0.0.1:1234/v1
-${account ? "      account: gateway\n" : ""}      models:
+${credentialRef ? "      account: gateway\n" : ""}      models:
         default:
           model: ${primaryModel}
     fallback:
@@ -2171,7 +2183,7 @@ ${account ? "      account: gateway\n" : ""}      models:
 		const dir = mkdtempSync(join(tmpdir(), "signet-router-model-rejected-credential-"));
 		process.env.SIGNET_ROUTER_TEST_GATEWAY_KEY = "gateway-key";
 		try {
-			writeRejectionConfig(dir, "retired-model", true);
+			writeRejectionConfig(dir, "retired-model", GATEWAY_KEY);
 			const router = await rejectPrimary(dir);
 			router.invalidateCredentialState("anthropic");
 			expect((await primaryState(router, false)).available).toBe(false);
@@ -2183,12 +2195,56 @@ ${account ? "      account: gateway\n" : ""}      models:
 		}
 	});
 
+	interface GatewayContext {
+		readonly dir: string;
+		readonly keyringReads: () => number;
+		readonly probes: () => number;
+		readonly used: readonly (string | null)[];
+		readonly bitwarden: Map<string, string>;
+	}
+
+	function fakeBitwarden(store: Map<string, string>): BitwardenClient {
+		return {
+			async status() {
+				return { status: "unlocked" };
+			},
+			async listFolders() {
+				return [];
+			},
+			async listItems() {
+				return [...store.keys()].map((name) => ({ id: name, name }));
+			},
+			async getItem(id) {
+				return { id, name: id, login: { password: store.get(id) ?? null } };
+			},
+			async putSecret(name, value) {
+				store.set(name, value);
+				return { id: name, name };
+			},
+			async deleteSecret(name) {
+				return store.delete(name);
+			},
+			async resolveSecret(ref) {
+				const value = store.get(decodeURIComponent(ref.replace(/^bw:\/\/name\//, "")));
+				if (value === undefined) throw new Error(`missing Bitwarden item ${ref}`);
+				return value;
+			},
+		};
+	}
+
 	async function withGatewaySecret(
-		run: (dir: string, keyringReads: () => number, used: readonly (string | null)[]) => Promise<void>,
+		run: (context: GatewayContext) => Promise<void>,
+		options: {
+			readonly credentialRef?: string;
+			readonly prepare?: (bitwarden: Map<string, string>) => Promise<void>;
+		} = {},
 	): Promise<void> {
 		const dir = mkdtempSync(join(tmpdir(), "signet-router-gateway-secret-"));
 		let keyringValue: string | undefined;
 		let reads = 0;
+		let probes = 0;
+		const bitwarden = new Map<string, string>();
+		setBitwardenClientFactoryForTests(async () => fakeBitwarden(bitwarden));
 		setSecretKeyringForTests({
 			platform: process.platform,
 			service: "inference-router-test",
@@ -2203,14 +2259,16 @@ ${account ? "      account: gateway\n" : ""}      models:
 			},
 		});
 		try {
-			writeRejectionConfig(dir, "retired-model", true);
+			writeRejectionConfig(dir, "retired-model", options.credentialRef ?? GATEWAY_KEY);
 			process.env.SIGNET_PATH = dir;
 			invalidateSecretsCache();
-			await putSecret("SIGNET_ROUTER_TEST_GATEWAY_KEY", "revoked-gateway-key");
+			if (options.prepare) await options.prepare(bitwarden);
+			else await putSecret(GATEWAY_KEY, "revoked-gateway-key");
 			const used: (string | null)[] = [];
 			globalThis.fetch = mock((input: string | URL | Request, init?: RequestInit) => {
 				const url = String(input instanceof Request ? input.url : input);
 				if (url.endsWith("/models")) {
+					probes += 1;
 					return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
 				}
 				if (url.startsWith("http://127.0.0.1:1234")) {
@@ -2227,27 +2285,110 @@ ${account ? "      account: gateway\n" : ""}      models:
 				}
 				return Promise.resolve(openAiSseResponse("fallback answer"));
 			}) as unknown as typeof fetch;
-			await run(dir, () => reads, used);
+			await run({ dir, keyringReads: () => reads, probes: () => probes, used, bitwarden });
 		} finally {
+			setBitwardenClientFactoryForTests(null);
 			setSecretKeyringForTests(null);
 			rmSync(dir, { recursive: true, force: true });
 		}
 	}
 
+	async function expectPrimaryUses(
+		router: ReturnType<typeof getOrCreateInferenceRouter>,
+		used: readonly (string | null)[],
+		key: string,
+	): Promise<void> {
+		const result = await router.execute({ operation: "interactive" }, "Answer", { maxTokens: 16, timeoutMs: 1000 });
+		expect(result.ok && result.value.text).toBe("primary answer");
+		expect(used.at(-1)).toBe(`Bearer ${key}`);
+	}
+
+	async function activateBitwarden(bitwarden: Map<string, string>, value: string): Promise<void> {
+		await putSecret(BITWARDEN_SESSION_SECRET, "bw-session");
+		bitwarden.set(GATEWAY_KEY, value);
+		await setActiveSecretProvider("bitwarden");
+	}
+
 	it("releases an authentication block when the account's secret is replaced through the daemon", async () => {
-		await withGatewaySecret(async (dir, _reads, used) => {
+		await withGatewaySecret(async ({ dir, used }) => {
 			const router = await rejectPrimary(dir);
 			expect((await primaryState(router, true)).available).toBe(false);
-			await putSecret("SIGNET_ROUTER_TEST_GATEWAY_KEY", "rotated-gateway-key");
-			const result = await router.execute({ operation: "interactive" }, "Answer", { maxTokens: 16, timeoutMs: 1000 });
-			expect(result.ok && result.value.text).toBe("primary answer");
-			expect(used.at(-1)).toBe("Bearer rotated-gateway-key");
+			await putSecret(GATEWAY_KEY, "rotated-gateway-key");
+			await expectPrimaryUses(router, used, "rotated-gateway-key");
 			expect(JSON.stringify(await router.status())).not.toContain("rotated-gateway-key");
 		});
 	});
 
+	it("releases an authentication block when Bitwarden migration overwrites the account's secret", async () => {
+		await withGatewaySecret(
+			async ({ dir, used, bitwarden }) => {
+				const router = await rejectPrimary(dir);
+				expect((await primaryState(router, true)).available).toBe(false);
+				const migration = await migrateSecretsToBitwarden({ overwrite: true, dryRun: false, deleteLocal: false });
+				expect(migration.migratedCount).toBeGreaterThan(0);
+				expect(bitwarden.get(GATEWAY_KEY)).toBe("rotated-gateway-key");
+				await expectPrimaryUses(router, used, "rotated-gateway-key");
+			},
+			{
+				prepare: async (bitwarden) => {
+					await putSecret(GATEWAY_KEY, "rotated-gateway-key");
+					await activateBitwarden(bitwarden, "revoked-gateway-key");
+				},
+			},
+		);
+	});
+
+	it("releases a block on an explicit Bitwarden reference when its item is replaced", async () => {
+		await withGatewaySecret(
+			async ({ dir, used, bitwarden }) => {
+				const router = await rejectPrimary(dir);
+				expect((await primaryState(router, true)).available).toBe(false);
+				await putSecret(GATEWAY_KEY, "rotated-gateway-key");
+				expect(bitwarden.get(GATEWAY_KEY)).toBe("rotated-gateway-key");
+				await expectPrimaryUses(router, used, "rotated-gateway-key");
+			},
+			{
+				credentialRef: `bw://name/${GATEWAY_KEY}`,
+				prepare: (bitwarden) => activateBitwarden(bitwarden, "revoked-gateway-key"),
+			},
+		);
+	});
+
+	it("releases a block when the active secret provider switches to one holding a valid key", async () => {
+		await withGatewaySecret(
+			async ({ dir, used }) => {
+				const router = await rejectPrimary(dir);
+				expect((await primaryState(router, true)).available).toBe(false);
+				await setActiveSecretProvider("bitwarden");
+				await expectPrimaryUses(router, used, "rotated-gateway-key");
+			},
+			{
+				prepare: async (bitwarden) => {
+					await putSecret(GATEWAY_KEY, "revoked-gateway-key");
+					await putSecret(BITWARDEN_SESSION_SECRET, "bw-session");
+					bitwarden.set(GATEWAY_KEY, "rotated-gateway-key");
+				},
+			},
+		);
+	});
+
+	it("keeps API account blocks and caches when an OAuth sign-in refreshes its tokens", async () => {
+		await withGatewaySecret(async ({ dir, probes }) => {
+			const router = await rejectPrimary(dir);
+			expect((await primaryState(router, false)).available).toBe(false);
+			const before = probes();
+			await storeOAuthCredentials("openai-codex", {
+				refresh: "refresh-rotated-by-provider",
+				access: "access-rotated-by-provider",
+				expires: Date.now() + 60 * 60_000,
+			});
+			expect((await primaryState(router, false)).available).toBe(false);
+			expect(probes()).toBe(before);
+		});
+	});
+
 	it("keeps an authentication block when only the process environment key changes", async () => {
-		await withGatewaySecret(async (dir) => {
+		await withGatewaySecret(async ({ dir }) => {
 			const router = await rejectPrimary(dir);
 			process.env.SIGNET_ROUTER_TEST_GATEWAY_KEY = "environment-gateway-key";
 			try {
@@ -2259,11 +2400,11 @@ ${account ? "      account: gateway\n" : ""}      models:
 	});
 
 	it("does not read the secret store to check a blocked target during a snapshot rebuild", async () => {
-		await withGatewaySecret(async (dir, reads) => {
+		await withGatewaySecret(async ({ dir, keyringReads }) => {
 			const router = await rejectPrimary(dir);
-			const before = reads();
+			const before = keyringReads();
 			expect((await primaryState(router, true)).available).toBe(false);
-			expect(reads() - before).toBe(0);
+			expect(keyringReads() - before).toBe(0);
 		});
 	});
 
