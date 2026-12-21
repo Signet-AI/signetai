@@ -4,6 +4,8 @@ import { runMigrations } from "@signet/core-binding";
 import { readEpisodicSource, searchEpisodicSources } from "./episodic-sources";
 import {
 	evidenceCursorForSource,
+	failedOperationEvidence,
+	heldDreamingEvidenceSummary,
 	recordDreamingEvidenceConsumptionInTx,
 	importedSourceAttentionUpsert,
 	resolveStalledEvidenceAttentionInTx,
@@ -129,6 +131,99 @@ it("uses the exact attention label for seen state and resolution", () => {
 	expect(
 		db.query("SELECT id FROM dreaming_attention WHERE subject_ref='artifact:shared.md' AND resolved_at IS NULL").all(),
 	).toEqual([{ id: "stall-null" }]);
+});
+
+it("holds evidence cited by unconfirmed or unattempted operations even when a success cites the same quote", () => {
+	db.query("UPDATE memory_artifacts SET compartment_id=NULL").run();
+	const citing = {
+		agentId: "alice",
+		operations: [
+			{
+				operation: "create_entity",
+				payload: { name: "Held", type: "project" },
+				evidence: [{ source_ref: "artifact:shared.md", quote: "evidence" }],
+			},
+		],
+	};
+	const unsettled = [
+		{ ok: false, items: [], retryable: false, outcomeUnknown: [0] },
+		{ ok: false, items: [], retryable: true, retryFrom: 0 },
+	];
+	for (const [index, output] of unsettled.entries()) {
+		const passId = `held-${index}`;
+		db.query(
+			`INSERT INTO dreaming_passes(id,agent_id,mode,status,created_at) VALUES(?,'alice','incremental','running','now')`,
+		).run(passId);
+		const search = { agentId: "alice", passId, kind: "artifact" as const };
+		const tool = db.query(
+			`INSERT INTO dreaming_tool_calls(id,agent_id,pass_id,sequence,tool_name,input_json,output_json,success,latency_ms) VALUES(?,'alice',?,?,?,?,?,1,0)`,
+		);
+		tool.run(
+			`${passId}-search`,
+			passId,
+			0,
+			"search_evidence",
+			JSON.stringify(search),
+			JSON.stringify(searchDreamingEvidenceInDb(db, search)),
+		);
+		tool.run(
+			`${passId}-ok`,
+			passId,
+			1,
+			"apply_ontology_ops",
+			JSON.stringify(citing),
+			JSON.stringify({ ok: true, items: [{ index: 0, ok: true }] }),
+		);
+		tool.run(`${passId}-held`, passId, 2, "apply_ontology_ops", JSON.stringify(citing), JSON.stringify(output));
+		const failed = failedOperationEvidence(db, passId, "alice", ["alice"]);
+		expect(failed.sources.has("alice\u0000artifact:shared.md")).toBe(true);
+		expect(heldDreamingEvidenceSummary(failed)).toContain("1 source(s)");
+		db.transaction(() =>
+			recordDreamingEvidenceConsumptionInTx(db, {
+				passId,
+				deferredEvidence: failed.sources,
+				withheldScopes: failed.scopes,
+				filedSources: failed.filedSources,
+				filedCitations: failed.filedCitations,
+			}),
+		)();
+		expect(
+			db.query("SELECT delivered_offset FROM dreaming_evidence_consumption WHERE pass_id = ?").all(passId),
+		).toEqual([]);
+	}
+	db.query(
+		`INSERT INTO dreaming_passes(id,agent_id,mode,status,created_at) VALUES('held-control','alice','incremental','running','now')`,
+	).run();
+	const search = { agentId: "alice", passId: "held-control", kind: "artifact" as const };
+	const tool = db.query(
+		`INSERT INTO dreaming_tool_calls(id,agent_id,pass_id,sequence,tool_name,input_json,output_json,success,latency_ms) VALUES(?,'alice','held-control',?,?,?,?,1,0)`,
+	);
+	tool.run(
+		"control-search",
+		0,
+		"search_evidence",
+		JSON.stringify(search),
+		JSON.stringify(searchDreamingEvidenceInDb(db, search)),
+	);
+	tool.run(
+		"control-ok",
+		1,
+		"apply_ontology_ops",
+		JSON.stringify(citing),
+		JSON.stringify({ ok: true, items: [{ index: 0, ok: true }] }),
+	);
+	const control = failedOperationEvidence(db, "held-control", "alice", ["alice"]);
+	expect(heldDreamingEvidenceSummary(control)).toBeNull();
+	db.transaction(() =>
+		recordDreamingEvidenceConsumptionInTx(db, {
+			passId: "held-control",
+			deferredEvidence: control.sources,
+			filedCitations: control.filedCitations,
+		}),
+	)();
+	expect(
+		db.query("SELECT delivered_offset FROM dreaming_evidence_consumption WHERE pass_id = 'held-control'").all(),
+	).toEqual([{ delivered_offset: 8 }]);
 });
 
 it("skips a vanished delivered source without wedging the pass or changing another label", () => {
