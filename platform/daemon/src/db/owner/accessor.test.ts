@@ -216,12 +216,13 @@ describe("DbAccessor", () => {
 				restore();
 			}
 			expect(await accessor.withReadDbAsync(count)).toEqual({ n: 0 });
-			const outside = new Database(path);
-			try {
-				outside.exec("INSERT INTO session_probe VALUES (1)");
-			} finally {
-				outside.close();
-			}
+			const outside = Bun.spawnSync([
+				process.execPath,
+				"-e",
+				'new (require("bun:sqlite").Database)(process.argv[1]).exec("INSERT INTO session_probe VALUES (1)")',
+				path,
+			]);
+			expect(outside.exitCode).toBe(0);
 			expect(await accessor.withReadDbAsync(count)).toEqual({ n: 0 });
 		});
 		expect(await accessor.withReadDbAsync(count)).toEqual({ n: 1 });
@@ -881,7 +882,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:876" },
+				{ siteToken: "db/owner/accessor.test.ts:877" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -914,7 +915,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:911");
+			}, "db/owner/accessor.test.ts:912");
 		} finally {
 			Date.now = realNow;
 		}
@@ -948,7 +949,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:943" },
+				{ siteToken: "db/owner/accessor.test.ts:944" },
 			);
 		} finally {
 			Date.now = realNow;
