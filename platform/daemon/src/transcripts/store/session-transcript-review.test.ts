@@ -1,6 +1,16 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+	existsSync,
+	readdirSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -25,7 +35,8 @@ import {
 } from "./session-transcripts";
 import { bypassSession, isSessionBypassed } from "../../sessions/tracker";
 import { writeCanonicalTranscriptFromSnapshot } from "../capture/capture";
-import { canonicalTranscriptPath } from "./jsonl";
+import { canonicalTranscriptPath, writeCanonicalTranscriptSnapshot } from "./jsonl";
+import { readCanonicalUnits } from "./canonical-reader";
 import { writeSummaryArtifact, indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import { archiveToCold } from "../../workers/retention";
 import { localPrincipal } from "../../auth/principal";
@@ -1582,4 +1593,48 @@ test("record timestamps reject pre-watermark replay even when content has change
 	});
 	expect(output).toBe("Assistant: fresh dated reply");
 	expect(readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8")).not.toContain("old changed content");
+});
+
+test("deleting a session removes its pieces of split and glued records and ownerless fragments", async () => {
+	const at = "2020-01-01T00:00:00.000Z";
+	const separated = "before\u2028middle\u2029after";
+	await upsertSessionTranscriptAsync("purged", "User: purged private quokka", "codex", null, "review", at);
+	const write = (sessionKey: string, transcript: string) =>
+		writeCanonicalTranscriptSnapshot({
+			basePath: root,
+			agentId: "review",
+			harness: "codex",
+			sessionKey,
+			sourceFormat: "markdown",
+			capturedAt: at,
+			transcript,
+		});
+	await write("purged", `User: purged private quokka\n${separated}\nAssistant: purged reply quokka`);
+	await write("kept", "User: kept one\nAssistant: kept two\nUser: kept three");
+	const path = canonicalTranscriptPath(root, "codex");
+	const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+	const [purgedSplit, purgedGlued, keptOne, keptTwo, keptThree] = lines;
+	const split = (purgedSplit ?? "").replace(/\\u2028/g, "\n").replace(/\\u2029/g, "\n");
+	const ownerless =
+		'{"schema":"signet.transcript.v1","captured_at":"2020-01-01T00:00:00.000Z","content":"ownerless private quokka"';
+	writeFileSync(path, `${split}\n${keptOne}${purgedGlued}\r\n${ownerless}${keptTwo}\n${keptThree}\n`);
+	chmodSync(path, 0o640);
+	const read = async (): Promise<Array<string | null>> => {
+		const sessions: Array<string | null> = [];
+		for await (const unit of readCanonicalUnits(path)) if (unit.record) sessions.push(unit.record.session_key);
+		return sessions;
+	};
+	expect(await read()).toEqual(["purged", "kept", "purged", "kept", "kept"]);
+	let result = await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: "purged",
+		hard: false,
+		changedBy: "test",
+	});
+	for (let i = 0; result.status === "pending" && i < 20; i++)
+		result = await deleteSessionTranscript({ agentId: "review", sessionKey: "purged", hard: false, changedBy: "test" });
+	expect(result.status).toBe("complete");
+	expect(readFileSync(path, "utf8")).toBe(`${keptOne}\r\n${keptTwo}\n${keptThree}\n`);
+	expect(await read()).toEqual(["kept", "kept", "kept"]);
+	expect(statSync(path).mode & 0o777).toBe(0o640);
 });
