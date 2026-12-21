@@ -51,8 +51,8 @@ test("claimed org host operations authenticate over socket, never forged TCP hea
 		const health = record((await request(daemon.origin, "/health")).body);
 		expect(record(health.localEndpoint).status).toBe("available");
 		const socket = workspaceSocketPath(daemon.workspace, daemon.env);
-		const cli = async (args: readonly string[], expectedCode = 0) => {
-			const env = { ...daemon.env };
+		const cli = async (args: readonly string[], expectedCode = 0, apiKey?: string) => {
+			const env: NodeJS.ProcessEnv = { ...daemon.env, ...(apiKey ? { SIGNET_API_KEY: apiKey } : {}) };
 			delete env.SIGNET_DAEMON_ENTRYPOINT;
 			const child = Bun.spawn([process.execPath, join(repo, "surfaces/cli/src/cli.ts"), "--local", ...args], {
 				cwd: repo,
@@ -76,6 +76,27 @@ test("claimed org host operations authenticate over socket, never forged TCP hea
 		expect(
 			Array.isArray(listed.features) && listed.features.every((feature: unknown) => record(feature).allowed === false),
 		).toBe(true);
+		const anonymousExport = await socketRequest(socket, "/api/maintenance/core", "POST", {
+			op: "offline.exportOpen",
+			payload: {
+				now: new Date().toISOString(),
+				scope: {
+					kind: "workspaceBackup",
+					principal: { kind: "workspaceMaintenance", operatorId: "signet-cli", local: true },
+				},
+				budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+				clientNonce: "socket-proof",
+			},
+		});
+		expect(anonymousExport.status).toBe(403);
+		expect(JSON.stringify(anonymousExport.body)).toContain("Organization owner required");
+		const bundle = join(daemon.root, "owner-bundle");
+		await cli(["export", "-o", bundle], 0, admin.credential.bearer);
+		expect(record(await Bun.file(join(bundle, "manifest.json")).json()).audienceScoped).toBe(true);
+		const member = await device(daemon, fixture.user("carol").session, "socket-member");
+		expect(await cli(["export", "-o", join(daemon.root, "member-bundle")], 1, member.credential.bearer)).toContain(
+			"Local workspace owner required",
+		);
 		const local = await socketRequest(socket, "/api/git/config");
 		expect(local.status).toBe(200);
 		for (const credential of [{}, admin.credential]) {
