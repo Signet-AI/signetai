@@ -11,7 +11,6 @@ import {
 	readFileSync,
 	readlinkSync,
 	rmSync,
-	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
