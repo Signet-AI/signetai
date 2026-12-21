@@ -22,6 +22,7 @@ import {
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import type { CaptureGeneration, LiveTurnDropReason } from "../capture/owner";
+import { RETAINED_FILES_LISTED, type RetainedUnattributedReport } from "../../runtime/operator/job-contract";
 import { computeContent } from "../content/client";
 import { bypassSession, unbypassSession } from "../../sessions/tracker";
 import type { writeTranscriptAudit } from "./audit";
@@ -560,12 +561,6 @@ export interface RetainedUnattributedFile {
 	readonly bytes: number;
 }
 
-export interface RetainedUnattributedReport {
-	readonly units: number;
-	readonly bytes: number;
-	readonly files: readonly (RetainedUnattributedFile & { readonly agentId: string })[];
-}
-
 export class RetainedUnattributedTally {
 	private readonly files = new Map<string, RetainedUnattributedFile & { readonly agentId: string }>();
 
@@ -578,7 +573,9 @@ export class RetainedUnattributedTally {
 		return {
 			units: files.reduce((sum, file) => sum + file.units, 0),
 			bytes: files.reduce((sum, file) => sum + file.bytes, 0),
-			files,
+			files: files.slice(0, RETAINED_FILES_LISTED),
+			filesTotal: files.length,
+			truncated: files.length > RETAINED_FILES_LISTED,
 		};
 	}
 }

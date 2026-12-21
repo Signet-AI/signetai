@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+	attempt,
 	buildAgentMemoryConfig,
 	formatYaml,
 	getAgentIdentityFiles,
@@ -15,6 +16,15 @@ import type { DaemonFetch } from "../lib/daemon.js";
 import { waitForOrganizationJob } from "./organization.js";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
 import { cliTransport } from "../lib/organization-target.js";
+
+function purgeJobView(job: unknown): unknown {
+	if (typeof job !== "object" || job === null || !("progress_json" in job) || typeof job.progress_json !== "string")
+		return job;
+	const text = job.progress_json;
+	const progress: unknown = attempt(() => JSON.parse(text));
+	if (typeof progress !== "object" || progress === null || !("retainedUnattributed" in progress)) return job;
+	return { ...job, retainedUnattributed: progress.retainedUnattributed };
+}
 
 async function organizationAgent(
 	action: string,
@@ -69,7 +79,7 @@ async function organizationAgent(
 		const result = await transport.post<{ jobId: string }>(`/api/org/agents/${encodeURIComponent(agent.id)}/purge`, {});
 		console.log(
 			JSON.stringify(
-				options.wait ? await waitForOrganizationJob(transport, result.jobId) : result,
+				options.wait ? purgeJobView(await waitForOrganizationJob(transport, result.jobId)) : result,
 				null,
 				options.json ? undefined : 2,
 			),
