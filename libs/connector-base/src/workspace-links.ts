@@ -14,12 +14,17 @@ function directory(path: string): boolean {
 	return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 }
 
+function denied(error: unknown): boolean {
+	return error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM");
+}
+
 function entries(dir: string): readonly string[] {
 	if (!directory(dir)) return [];
 	try {
 		return readdirSync(dir);
-	} catch {
-		return [];
+	} catch (error) {
+		if (denied(error)) return [];
+		throw error;
 	}
 }
 
