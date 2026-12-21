@@ -130,8 +130,10 @@ export interface PreCompactionResponse {
 }
 
 export interface CompactionCompleteResponse {
-	readonly message: string;
+	readonly message?: string;
 	readonly success?: boolean;
+	readonly saved?: boolean;
+	readonly outcome?: { readonly status: string; readonly reason?: string };
 	readonly memoryId?: string | null;
 	readonly contextEpoch?: number;
 }

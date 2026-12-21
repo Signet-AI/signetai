@@ -807,21 +807,22 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 		.option("--agent-id <id>", "Agent ID")
 		.action(async (options) => {
 			const input = shouldReadCompactionInput(process.stdin.isTTY, options) ? await readJson() : null;
-			const data = await fetchHookData<{ success?: boolean; memoryId?: number; error?: string }>(
-				deps,
-				"compaction-complete",
-				"/api/hooks/compaction-complete",
-				{
-					method: "POST",
-					body: JSON.stringify(
-						buildCompactionCompleteBody(input, options.harness, options.summary, {
-							agentId: options.agentId,
-							project: options.project,
-							sessionKey: options.sessionKey,
-						}),
-					),
-				},
-			);
+			const data = await fetchHookData<{
+				success?: boolean;
+				saved?: boolean;
+				memoryId?: number;
+				error?: string;
+				outcome?: { status?: string; reason?: string };
+			}>(deps, "compaction-complete", "/api/hooks/compaction-complete", {
+				method: "POST",
+				body: JSON.stringify(
+					buildCompactionCompleteBody(input, options.harness, options.summary, {
+						agentId: options.agentId,
+						project: options.project,
+						sessionKey: options.sessionKey,
+					}),
+				),
+			});
 			if (!data) return;
 			if (data?.error) {
 				console.error(chalk.red(`Error: ${data.error}`));
@@ -830,6 +831,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			if (data?.success) {
 				console.log(chalk.green("✓ Summary saved"));
 				if (typeof data.memoryId === "number") console.log(chalk.dim(`  Memory ID: ${data.memoryId}`));
+			} else if (data?.saved === false) {
+				console.log(chalk.dim(`Summary not saved: ${data.outcome?.reason ?? "skipped"}`));
 			}
 		});
 

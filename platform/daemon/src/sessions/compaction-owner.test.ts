@@ -83,12 +83,12 @@ describe("compaction summary admission follows the evidence timestamp", () => {
 			capturedAt: "2020-01-01T00:00:01.000Z",
 		});
 		expect(delayed.status).toBe(200);
-		expect(await delayed.json()).toMatchObject({ bypassed: true });
+		expect(await delayed.json()).toMatchObject({ success: false, saved: false, outcome: { status: "skipped" } });
 		expect(await stored("delayed old summary")).toEqual({ memories: 0, nodes: 0 });
 
 		const undated = await compact({ sessionKey: key, summary: "undated old summary" });
 		expect(undated.status).toBe(200);
-		expect(await undated.json()).toMatchObject({ bypassed: true });
+		expect(await undated.json()).toMatchObject({ success: false, saved: false, outcome: { status: "skipped" } });
 		expect(await stored("undated old summary")).toEqual({ memories: 0, nodes: 0 });
 
 		const fresh = await compact({
