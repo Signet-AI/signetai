@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { isJsonObject } from "./config";
+import { exclusive } from "./lock";
 import { capture, transaction } from "./transaction";
 import { denied } from "./workspace-links";
 import { atomicWriteText } from "./files";
@@ -128,7 +129,13 @@ export class InstallLedger {
 	}
 
 	static transaction<T>(workspace: string, key: string, track: readonly string[], run: () => Promise<T>): Promise<T> {
-		return transaction(join(InstallLedger.dir(workspace), `${ledgerKey(key)}.json`), track, run);
+		return InstallLedger.exclusive(workspace, key, () =>
+			transaction(join(InstallLedger.dir(workspace), `${ledgerKey(key)}.json`), track, run),
+		);
+	}
+
+	static exclusive<T>(workspace: string, key: string, run: () => Promise<T>): Promise<T> {
+		return exclusive(join(InstallLedger.dir(workspace), `${ledgerKey(key)}.lock`), run);
 	}
 
 	private static dir(workspace: string): string {
