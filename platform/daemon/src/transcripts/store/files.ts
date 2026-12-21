@@ -1,18 +1,20 @@
 import { sessionKeyForms } from "../../sessions/end-state";
+import { logger } from "../../runtime/logging/logger";
 import { attempt } from "@signet/core";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { parse } from "yaml";
 import {
 	openContainedTranscriptFile,
 	removeContainedTranscriptPath,
 	replaceContainedTranscriptFile,
 } from "../import/safe-fs";
-import { type DamagedRange, type DamagedUnit, damagedRanges } from "./damage-map";
 import { withTranscriptFileLock, chainTranscriptRecord, TRANSCRIPT_PREFIX_SEED } from "./jsonl";
-import { feed, freshScan, NAMES, owns, type Scan, TEXT } from "./owner-scan";
+import { NAMES, owns, type Scan, TEXT, unattributed } from "./owner-scan";
+import { UnitCutter, type UnitState } from "./unit-stream";
 
 export interface TranscriptFileCheckpoint {
 	readonly inode: number;
@@ -25,6 +27,8 @@ export interface TranscriptFileCheckpoint {
 	readonly line: string | null;
 	readonly prefixCount: number;
 	readonly prefixHash: string;
+	readonly retained: number;
+	readonly retainedBytes: number;
 }
 
 export interface TranscriptFileBatch {
@@ -34,64 +38,19 @@ export interface TranscriptFileBatch {
 
 const BATCH_BYTES = 4 * 1024 * 1024;
 const HASH = /^[0-9a-f]{64}$/;
+const SLICE_BYTES = 64 * 1024;
+const SLICE_BUDGET_MS = 8;
+const LF = Buffer.from("\n");
+const CRLF = Buffer.from("\r\n");
 
-interface LineState {
-	readonly outStart: number;
-	readonly scan: Scan;
+interface CarriedState {
+	readonly out: number;
+	readonly midLine: boolean;
+	readonly unit: UnitState;
 }
 
-function missing(error: unknown): boolean {
-	return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
-interface RangeRedaction {
-	readonly start: number;
-	readonly end: number;
-	readonly drops: readonly (readonly [number, number])[];
-	readonly owned: readonly DamagedUnit[];
-}
-
-function claims(unit: DamagedUnit, agentId: string, sessionKey: string): boolean {
-	if (unit.agentId === null || unit.sessionKey === null) return !unit.record;
-	return unit.agentId === agentId && sessionKeyForms(sessionKey).includes(unit.sessionKey);
-}
-
-function redactRanges(ranges: readonly DamagedRange[], agentId: string, sessionKey: string): readonly RangeRedaction[] {
-	return ranges.map((range) => {
-		const drops: (readonly [number, number])[] = [];
-		const owned: DamagedUnit[] = [];
-		let midLine = false;
-		for (const unit of range.units) {
-			if (!claims(unit, agentId, sessionKey)) {
-				midLine = unit.terminator === 0;
-				continue;
-			}
-			if (unit.record) owned.push(unit);
-			const keepTerminator = midLine && unit.terminator > 0;
-			drops.push([unit.offset, unit.offset + unit.body + (keepTerminator ? 0 : unit.terminator)]);
-			if (unit.terminator > 0) midLine = false;
-		}
-		return { start: range.start, end: range.end, drops, owned };
-	});
-}
-
-function rangeIndex(ranges: readonly RangeRedaction[], position: number): number {
-	let low = 0;
-	let high = ranges.length;
-	while (low < high) {
-		const middle = (low + high) >> 1;
-		if ((ranges[middle]?.end ?? 0) <= position) low = middle + 1;
-		else high = middle;
-	}
-	return low;
-}
-
-function decodeLine(value: string): LineState | null {
-	const parsed: unknown = attempt(() => JSON.parse(value));
-	if (typeof parsed !== "object" || parsed === null || !("outStart" in parsed) || !("scan" in parsed)) return null;
-	const scan = parsed.scan;
+function decodeScan(scan: unknown): Scan | null {
 	if (
-		typeof parsed.outStart !== "number" ||
 		typeof scan !== "object" ||
 		scan === null ||
 		!("root" in scan) ||
@@ -126,22 +85,44 @@ function decodeLine(value: string): LineState | null {
 	const texts = scan.texts.filter((text: unknown): text is string => typeof text === "string");
 	if (kinds.length !== NAMES.length || texts.length !== NAMES.length) return null;
 	return {
-		outStart: parsed.outStart,
-		scan: {
-			root: scan.root,
-			depth: scan.depth,
-			inString: scan.inString,
-			escaped: scan.escaped,
-			mode: scan.mode,
-			expectKey: scan.expectKey,
-			field: scan.field,
-			pending: scan.pending,
-			token: scan.token,
-			overflow: scan.overflow,
-			kinds,
-			texts,
-		},
+		root: scan.root,
+		depth: scan.depth,
+		inString: scan.inString,
+		escaped: scan.escaped,
+		mode: scan.mode,
+		expectKey: scan.expectKey,
+		field: scan.field,
+		pending: scan.pending,
+		token: scan.token,
+		overflow: scan.overflow,
+		kinds,
+		texts,
 	};
+}
+
+function decodeState(value: string): CarriedState | null {
+	const parsed: unknown = attempt(() => JSON.parse(value));
+	if (
+		typeof parsed !== "object" ||
+		parsed === null ||
+		!("out" in parsed) ||
+		typeof parsed.out !== "number" ||
+		!("midLine" in parsed) ||
+		typeof parsed.midLine !== "boolean" ||
+		!("start" in parsed) ||
+		typeof parsed.start !== "number" ||
+		!("last" in parsed) ||
+		typeof parsed.last !== "number" ||
+		!("scan" in parsed)
+	)
+		return null;
+	const scan = decodeScan(parsed.scan);
+	if (!scan) return null;
+	return { out: parsed.out, midLine: parsed.midLine, unit: { start: parsed.start, last: parsed.last, scan } };
+}
+
+function missing(error: unknown): boolean {
+	return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
 function deletionTemp(input: {
@@ -253,6 +234,8 @@ export async function redactTranscriptFileBatch(input: {
 							line: null,
 							prefixCount: 0,
 							prefixHash: TRANSCRIPT_PREFIX_SEED,
+							retained: 0,
+							retainedBytes: 0,
 						},
 					};
 				}
@@ -272,7 +255,7 @@ export async function redactTranscriptFileBatch(input: {
 				try {
 					const output = await target.stat();
 					if (!output.isFile()) throw new Error("Transcript cleanup output is not a regular file");
-					const carried = resumable?.line ? decodeLine(resumable.line) : null;
+					const carried = resumable?.line ? decodeState(resumable.line) : null;
 					const intact =
 						resumable !== null &&
 						resumable.outputInode === output.ino &&
@@ -300,9 +283,10 @@ export async function redactTranscriptFileBatch(input: {
 								line: null,
 								prefixCount: 0,
 								prefixHash: TRANSCRIPT_PREFIX_SEED,
+								retained: 0,
+								retainedBytes: 0,
 							};
-					const open = intact ? carried : null;
-					const redactions = redactRanges(await damagedRanges(path, source, stat), input.agentId, input.sessionKey);
+					const carriedState = intact ? carried : null;
 					const buffer = Buffer.alloc(Math.min(BATCH_BYTES, stat.size - base.offset));
 					let length = 0;
 					while (length < buffer.length) {
@@ -313,40 +297,19 @@ export async function redactTranscriptFileBatch(input: {
 					const positions: { position: number; hash: string }[] = [];
 					let prefixCount = base.prefixCount;
 					let prefixHash = base.prefixHash;
-					const kept = Buffer.alloc(length);
+					const kept = Buffer.alloc(length + 2);
 					let keptLength = 0;
 					let writeAt = base.bytes;
 					let records = base.records;
-					let scan = open?.scan ?? freshScan();
-					let lineOut = open?.outStart ?? base.bytes;
-					let continued = open !== null;
+					let retained = base.retained;
+					let retainedBytes = base.retainedBytes;
+					let unitOut = carriedState?.out ?? base.bytes;
+					let midLine = carriedState?.midLine ?? false;
 					let segment = 0;
-					let cursor = 0;
-					const copy = (from: number, to: number): void => {
-						let next = from;
-						for (
-							let index = rangeIndex(redactions, base.offset + from);
-							index < redactions.length && (redactions[index]?.start ?? Number.POSITIVE_INFINITY) < base.offset + to;
-							index++
-						) {
-							for (const [dropStart, dropEnd] of redactions[index]?.drops ?? []) {
-								const start = Math.max(dropStart - base.offset, next);
-								const end = Math.min(dropEnd - base.offset, to);
-								if (end <= start) continue;
-								buffer.copy(kept, keptLength, next, start);
-								keptLength += start - next;
-								next = end;
-							}
-						}
-						buffer.copy(kept, keptLength, next, to);
-						keptLength += to - next;
-					};
-					const finish = (end: number): void => {
-						const index = rangeIndex(redactions, base.offset + end - 1);
-						const range = redactions[index];
-						const damaged = range !== undefined && range.start < base.offset + end;
-						const owned = !damaged && owns(scan, input.agentId, input.sessionKey);
-						if (owned) {
+					const sessionKeys = sessionKeyForms(input.sessionKey);
+					const ended = (start: number, end: number, terminated: boolean, crlf: boolean, scan: Scan): void => {
+						const local = end - base.offset;
+						if (scan.root > 0 && owns(scan, input.agentId, sessionKeys)) {
 							records++;
 							const hash = scan.kinds[3] === TEXT ? scan.texts[3] : undefined;
 							if (hash !== undefined && HASH.test(hash) && scan.kinds[4] === TEXT) {
@@ -354,40 +317,49 @@ export async function redactTranscriptFileBatch(input: {
 								prefixCount++;
 								positions.push({ position: prefixCount, hash: prefixHash });
 							}
-							if (continued) writeAt = lineOut;
-						}
-						if (damaged && range.end === base.offset + end) {
-							for (const record of range.owned) {
-								records++;
-								if (!HASH.test(record.hash)) continue;
-								prefixHash = chainTranscriptRecord(prefixHash, record.role, record.hash);
-								prefixCount++;
-								positions.push({ position: prefixCount, hash: prefixHash });
+							if (start < base.offset) writeAt = unitOut;
+							if (terminated && midLine) {
+								const terminator = crlf ? CRLF : LF;
+								terminator.copy(kept, keptLength);
+								keptLength += terminator.length;
 							}
+						} else {
+							if (scan.root > 0 && unattributed(scan)) {
+								retained++;
+								retainedBytes += end - start;
+							}
+							buffer.copy(kept, keptLength, segment, local);
+							keptLength += local - segment;
+							midLine = !terminated;
 						}
-						if (!owned) copy(segment, end);
-						scan = freshScan();
-						continued = false;
-						segment = end;
-						lineOut = writeAt + keptLength;
+						if (terminated) midLine = false;
+						segment = local;
+						unitOut = writeAt + keptLength;
 					};
-					const consumed = length;
-					while (cursor < length) {
-						const newline = buffer.indexOf(0x0a, cursor);
-						feed(scan, buffer, cursor, newline < 0 ? length : newline);
-						if (newline < 0) break;
-						finish(newline + 1);
-						cursor = newline + 1;
+					const cutter = new UnitCutter(carriedState?.unit ?? null, base.offset, ended);
+					const eof = base.offset + length === stat.size;
+					let paused = performance.now();
+					for (let from = 0; from < length; from += SLICE_BYTES) {
+						const to = Math.min(length, from + SLICE_BYTES);
+						cutter.push(buffer, from, to, base.offset + from);
+						if (performance.now() - paused < SLICE_BUDGET_MS) continue;
+						await yieldToEventLoop();
+						paused = performance.now();
 					}
-					const eof = base.offset + consumed === stat.size;
+					if (eof) cutter.finish(base.offset + length);
+					const consumed = eof ? length : length - cutter.pending();
 					let line: string | null = null;
-					if (segment < consumed || continued) {
-						if (eof) finish(length);
-						if (!eof) {
-							copy(segment, consumed);
-							line = JSON.stringify({ outStart: lineOut, scan });
-						}
+					if (!eof) {
+						buffer.copy(kept, keptLength, segment, consumed);
+						keptLength += consumed - segment;
+						line = JSON.stringify({ out: unitOut, midLine, ...cutter.state() });
 					}
+					if (eof && retained > 0)
+						logger.warn("transcripts", "Canonical transcript bytes without an owner kept during session purge", {
+							path,
+							units: retained,
+							bytes: retainedBytes,
+						});
 					if (output.size > writeAt) await target.truncate(writeAt);
 					let written = 0;
 					while (written < keptLength) {
@@ -416,6 +388,8 @@ export async function redactTranscriptFileBatch(input: {
 							line,
 							prefixCount,
 							prefixHash,
+							retained,
+							retainedBytes,
 						},
 					};
 				} finally {

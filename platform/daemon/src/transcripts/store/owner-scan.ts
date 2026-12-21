@@ -1,5 +1,4 @@
 import { attempt } from "@signet/core";
-import { sessionKeyForms } from "../../sessions/end-state";
 
 export const NAMES = ["agent_id", "session_key", "session_id", "source_sha256", "role"];
 export const ABSENT = 0;
@@ -38,6 +37,21 @@ export function freshScan(): Scan {
 		kinds: NAMES.map(() => ABSENT),
 		texts: NAMES.map(() => ""),
 	};
+}
+
+export function resetScan(scan: Scan): void {
+	scan.root = 0;
+	scan.depth = 0;
+	scan.inString = false;
+	scan.escaped = false;
+	scan.mode = 0;
+	scan.expectKey = false;
+	scan.field = -1;
+	scan.pending = false;
+	scan.token = "";
+	scan.overflow = false;
+	scan.kinds.fill(ABSENT);
+	scan.texts.fill("");
 }
 
 function settle(scan: Scan): void {
@@ -132,24 +146,14 @@ export function scanByte(scan: Scan, byte: number): void {
 	}
 }
 
-export function feed(scan: Scan, bytes: Uint8Array, start: number, end: number): void {
-	for (let i = start; i < end && scan.root !== 2; i++) scanByte(scan, bytes[i] ?? 0);
-}
-
-export function owns(scan: Scan, agentId: string, sessionKey: string): boolean {
+export function owns(scan: Scan, agentId: string, sessionKeys: readonly string[]): boolean {
 	if (scan.root !== 1 || scan.kinds[0] !== TEXT || scan.texts[0] !== agentId) return false;
 	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
+	return scan.kinds[index] === TEXT && sessionKeys.includes(scan.texts[index] ?? "");
 }
 
 export function unattributed(scan: Scan): boolean {
 	if (scan.root !== 1 || scan.kinds[0] !== TEXT) return true;
 	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
 	return scan.kinds[index] === ABSENT || scan.kinds[index] === NULLISH;
-}
-
-export function scanOwner(scan: Scan): { readonly agentId: string | null; readonly sessionKey: string | null } {
-	if (unattributed(scan)) return { agentId: null, sessionKey: null };
-	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return { agentId: scan.texts[0] ?? null, sessionKey: scan.texts[index] ?? null };
 }

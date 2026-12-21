@@ -562,6 +562,8 @@ export type TranscriptDeleteResult =
 			readonly lifecycleIntentSeq: number;
 			readonly counts: Readonly<Record<string, number>>;
 			readonly retainedPinned: number;
+			readonly retainedUnattributed: number;
+			readonly retainedUnattributedBytes: number;
 			readonly generation: number;
 			readonly bypassed: boolean;
 			readonly pendingReason?: string;
