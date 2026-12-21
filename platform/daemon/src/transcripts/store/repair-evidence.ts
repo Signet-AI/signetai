@@ -4,7 +4,7 @@ import { attemptAsync, resolveWorkspaceLayout } from "@signet/core";
 import { sessionKeyForms } from "../../sessions/end-state";
 import { transcriptLineOwner } from "./files";
 import { canonicalTranscriptPath, sanitizeHarnessPath, withTranscriptFileLock } from "./jsonl";
-import { BufferedFileWriter, byteLines, syncDirectory, verbatim } from "./jsonl-bytes";
+import { BufferedFileWriter, byteLines, syncDirectory, verbatim, writeAll } from "./jsonl-bytes";
 
 export interface EvidenceOwner {
 	readonly agentId: string | null;
@@ -71,6 +71,40 @@ function entryLine(entry: EvidenceEntry, at: string): Buffer {
 	);
 }
 
+const LINKLESS: ReadonlySet<string> = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EXDEV"]);
+const COPY_CHUNK_BYTES = 1 << 20;
+
+function errorCode(error: unknown): string | undefined {
+	return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
+}
+
+async function copyExclusive(from: string, to: string): Promise<void> {
+	const target = await open(to, "wx", 0o600).catch((error: unknown) => {
+		if (errorCode(error) === "EEXIST") return null;
+		throw error;
+	});
+	if (!target) return;
+	let copied = false;
+	try {
+		const source = await open(from, "r");
+		try {
+			const chunk = Buffer.alloc(COPY_CHUNK_BYTES);
+			for (;;) {
+				const { bytesRead } = await source.read(chunk, 0, chunk.length, null);
+				if (bytesRead === 0) break;
+				await writeAll(target, chunk.subarray(0, bytesRead));
+			}
+		} finally {
+			await source.close();
+		}
+		await target.sync();
+		copied = true;
+	} finally {
+		await attemptAsync(() => target.close());
+		if (!copied) await rm(to, { force: true });
+	}
+}
+
 export class RepairEvidenceWriter {
 	private readonly at = new Date().toISOString();
 	private closed = false;
@@ -97,8 +131,10 @@ export class RepairEvidenceWriter {
 		await this.writer.flush();
 		await this.writer.handle.sync();
 		await this.close();
-		await link(this.temp, published).catch((error: unknown) => {
-			if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+		await link(this.temp, published).catch(async (error: unknown) => {
+			if (errorCode(error) === "EEXIST") return;
+			if (!LINKLESS.has(errorCode(error) ?? "")) throw error;
+			await copyExclusive(this.temp, published);
 		});
 		await rm(this.temp, { force: true });
 		await syncDirectory(dirname(this.path));
