@@ -39,15 +39,15 @@ import { rolePermissions } from "./principal";
 
 const text = z.string().trim().min(1).max(128);
 const lookupLimiter = new AuthRateLimiter(60_000, 30);
+export const userLookupInput = z
+	.object({ q: text.min(2), limit: z.coerce.number().int().min(1).max(50).default(20), cursor: text.optional() })
+	.strict();
 export async function lookupUsers(p: Principal, input: unknown) {
 	if (!(p.permissions.has("admin") || (p.compliance && p.permissions.has("classify"))))
 		throw new IdentityError(403, "permission", "Requires admin or compliance access");
 	if (p.boundAgentId !== null) throw new IdentityError(403, "agent_not_permitted");
 	if (p.allowedProjects !== null) throw new IdentityError(403, "project_not_permitted");
-	const data = z
-		.object({ q: text.min(2), limit: z.coerce.number().int().min(1).max(50).default(20), cursor: text.optional() })
-		.strict()
-		.parse(input);
+	const data = userLookupInput.parse(input);
 	const principalId = p.userId ?? `${p.credential.kind}:${p.credential.id}`;
 	if (!lookupLimiter.check(principalId).allowed) throw new IdentityError(429, "rate_limit");
 	lookupLimiter.record(principalId);
