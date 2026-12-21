@@ -4,7 +4,7 @@
 
 The daemon validates every input, evidence citation, and resolvable target before it writes anything. It then applies operations in input order, one write transaction and savepoint per operation. An operation that fails is reported without blocking later operations.
 
-The request as a whole is not one transaction. If a writer transaction fails after earlier ones committed, the response returns the committed items with `retryable` and `retryFrom`. If the daemon cannot tell whether a step committed (the DB owner died, hit its hard deadline, or the job was abandoned before replying), the response is `retryable: false` with `outcomeUnknown` listing the affected indexes and no `retryFrom`.
+The request as a whole is not one transaction. If a write was not applied (its submission was refused, its transaction rolled back, or reconciliation found nothing committed), the response returns the items so far with `retryable: true` and `retryFrom`. Items always form a contiguous prefix, so `retryFrom` never covers committed state. Only when a write's reply is lost and the readback also fails is the response `retryable: false` with `outcomeUnknown` and no `retryFrom`.
 
 Trap: callers resume from `retryFrom` with only the uncommitted suffix. Replaying the full request duplicates semantic writes. Never turn an unknown outcome into `retryFrom`: a committed write whose reply was lost would be applied twice.
 
@@ -14,13 +14,13 @@ Owner: `platform/daemon/src/dreaming/operations/operations.ts`, `surfaces/cli/sr
 
 ## Ontology writes run in the DB owner as bounded background steps
 
-`apply_ontology_ops` never touches SQLite from the daemon's event loop. The request is split into DB-owner jobs of the `maintenance` workload class: scope resolution, then check, preflight and validation slices of about 50 ms (at least one operation each), then one flag job, then one job per write. Interactive owner jobs such as prompt recall are scheduled ahead of maintenance jobs, so they wait for at most one step.
+`apply_ontology_ops` never touches SQLite from the daemon's event loop. The request is split into DB-owner jobs of the `maintenance` workload class: scope resolution, then check, preflight and validation slices of about 50 ms (at least one operation each), then one job per operation in input order. Flags are minted by their own operation's job; a later `attention:$<index>` operation resolves the minted attention inside its own write transaction. Duplicate groups are read once per step and reused for every reference to them. Interactive owner jobs such as prompt recall are scheduled ahead of maintenance jobs, so they wait for at most one step.
 
-Every check that can fail the whole request runs before the flag job. The flag job mints all flags and resolves every `attention:$<index>` reference in one transaction, so it either commits flags that the response reports or rolls back. Evidence that disappears after validation fails its own operation at write time.
+Every check that can fail the whole request runs before any write. Evidence or attention that changes after validation fails only its own operation at write time, and every committed flag is in the response.
 
-Write and flag steps call the worker's commit signal after their transaction commits. The worker then reports the job completed even if cancellation arrived while it ran, so a committed write is never reported as cancelled.
+Write steps call the worker's commit signal after their transaction commits, so a committed write is never reported as cancelled. Each write carries an identity chosen before dispatch: the proposal id for semantic operations, the subject and details for flags, and the attention id for declines. When the reply is lost (owner death, hard deadline, abandoned dispatch), a reconcile job reads that identity back and reports the operation applied or not applied. The pass does not record evidence rejections for operations whose outcome stays unknown or that were never attempted, and its summary names the unknown count.
 
-Trap: citation checks render the whole cited source, so a single operation citing a multi-megabyte transcript can still take a few hundred milliseconds. That is the smallest unit the owner can interleave. Do not merge steps back into one job or move them onto the daemon loop: a 100-operation batch citing large transcripts blocked every hook for seconds when it ran there.
+Trap: citation checks render the whole cited source, so a single operation citing a multi-megabyte transcript can still take a few hundred milliseconds. That is the smallest unit the owner can interleave. Do not merge steps back into one job or move them onto the daemon loop: a 100-operation batch citing large transcripts blocked every hook for seconds when it ran there, and one job that minted 50 flags against a 50,000-member duplicate group held the owner for 1.8 s.
 
 Owner: `platform/daemon/src/dreaming/operations/operations.ts` (`applyDreamingOperations`, `runDreamingOperationsStep`), `platform/daemon/src/db/owner/db-owner-worker.ts`.
 
