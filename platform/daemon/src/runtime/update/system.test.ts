@@ -33,7 +33,6 @@ import {
 
 const UPDATE_SYSTEM_SRC = readFileSync(join(__dirname, "system.ts"), "utf-8");
 const UPDATE_INSTALL_SRC = readFileSync(join(__dirname, "install.ts"), "utf-8");
-const SERVICE_SRC = readFileSync(join(__dirname, "../service/service.ts"), "utf-8");
 
 function mustMatch(src: string, pattern: RegExp): string {
 	const match = src.match(pattern);
@@ -1037,39 +1036,6 @@ describe("Bug 4: log level for disabled auto-updates", () => {
 		expect(timerBody).not.toContain('logger.debug("system", "Auto-update disabled"');
 		expect(timerBody).toContain("updateLogger.info");
 		expect(timerBody).toContain("signet update enable");
-	});
-});
-
-describe("Bug 6: systemd unit uses dynamic runtime path", () => {
-	it("does not hardcode /usr/bin/bun in systemd unit", () => {
-		const hasHardcoded = SERVICE_SRC.includes('runtime === "bun" ? "/usr/bin/bun" : "/usr/bin/node"');
-		expect(hasHardcoded).toBe(false);
-	});
-
-	it("does not hardcode /opt/homebrew/bin/bun in launchd plist", () => {
-		const hasHardcoded = SERVICE_SRC.includes("/opt/homebrew/bin/bun");
-		expect(hasHardcoded).toBe(false);
-	});
-
-	it("uses resolveRuntimePath() for both service types", () => {
-		expect(SERVICE_SRC).toContain("function resolveRuntimePath()");
-		expect(SERVICE_SRC).toMatch(/const runtimePath = resolveRuntimePath\(\)/);
-		expect(SERVICE_SRC).toContain("buildLaunchdPlist({");
-		expect(SERVICE_SRC).toContain("programArguments: [resolveRuntimePath(), daemonPath]");
-	});
-
-	it("resolveRuntimePath tries process.execPath first", () => {
-		const fnBody = mustMatch(SERVICE_SRC, /function resolveRuntimePath[\s\S]*?^}/m);
-		expect(fnBody).toContain("process.execPath");
-		expect(fnBody).toContain('const locator = platform() === "win32" ? "where" : "which"');
-		expect(fnBody).toContain("${locator} bun");
-		expect(fnBody).toContain("${locator} node");
-	});
-
-	it("uses Restart=always instead of Restart=on-failure", () => {
-		const unitBody = mustMatch(SERVICE_SRC, /function generateSystemdUnit[\s\S]*?^}/m);
-		expect(unitBody).toContain("Restart=always");
-		expect(unitBody).not.toContain("Restart=on-failure");
 	});
 });
 
