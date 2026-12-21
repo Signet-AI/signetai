@@ -324,7 +324,7 @@ async function resolveScopedDreamRead(
 		};
 	if (principal.kind === "user" && !principal.userId) return { error: "unauthorized", status: 401 };
 	const readScope = await resolveReadScope({ reach, projects }, principal);
-	return { agentId, readScope, local: principal.kind === "local" && !principal.osIdentity };
+	return { agentId, readScope, local: localOperator(principal) };
 }
 
 function parseDreamingCursor(value: string | undefined): number | null | "invalid" {
@@ -352,6 +352,18 @@ export function getDreamingTriggerBlockReason(
 }
 
 export type DreamingBlockedBy = "disabled" | "paused" | "frozen" | "no_provider";
+
+function localOperator(principal: Principal | undefined): boolean {
+	return principal?.kind === "local" && !principal.osIdentity;
+}
+
+function visibleDreamingScheduler(
+	principal: Principal | undefined,
+	scheduler: DreamingSchedulerStatus | null,
+): DreamingSchedulerStatus | null {
+	if (scheduler === null || scheduler.scanFailures === undefined || localOperator(principal)) return scheduler;
+	return { status: scheduler.status, reason: scheduler.reason, checkedAt: scheduler.checkedAt };
+}
 
 export function getDreamingBlockedBy(
 	pipeline: { readonly enabled: boolean; readonly paused: boolean; readonly mutationsFrozen: boolean },
@@ -522,7 +534,7 @@ export function registerPipelineRoutes(app: Hono): void {
 			telemetryDisabledByEnv: telemetryDisabledByEnv(),
 			pipeline: {
 				queue: pipelineQueueBlock({ allowSynchronousRead: false }),
-				dreaming: dreamingWorker?.scheduler ?? null,
+				dreaming: visibleDreamingScheduler(c.get("principal"), dreamingWorker?.scheduler ?? null),
 			},
 			dreaming: {
 				enabled: config.dreaming.enabled,
