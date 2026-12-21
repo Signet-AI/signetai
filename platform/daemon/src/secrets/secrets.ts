@@ -8,8 +8,10 @@ import {
 	isBitwardenActiveProvider,
 	isBitwardenReference,
 	listBitwardenSecretNames,
+	migrateLocalSecretsToBitwarden,
 	putBitwardenSecret,
 	readBitwardenReference,
+	type BitwardenMigrationResult,
 } from "./bitwarden.js";
 import { logger } from "../runtime/logging/logger.js";
 import {
@@ -115,11 +117,22 @@ function isInternalSecretName(name: string): boolean {
 	].includes(name);
 }
 
-const secretChangeListeners = new Set<(name: string) => void>();
+export const OAUTH_SESSION_SECRET_PREFIX = "SIGNET_OAUTH_";
+const secretStoreListeners = new Set<() => void>();
+let storeGeneration = 0;
 
-export function onSecretChange(listener: (name: string) => void): () => void {
-	secretChangeListeners.add(listener);
-	return () => secretChangeListeners.delete(listener);
+export function secretStoreGeneration(): number {
+	return storeGeneration;
+}
+
+export function onSecretStoreChange(listener: () => void): () => void {
+	secretStoreListeners.add(listener);
+	return () => secretStoreListeners.delete(listener);
+}
+
+function secretStoreChanged(): void {
+	storeGeneration += 1;
+	for (const listener of secretStoreListeners) listener();
 }
 
 function recordSecretEvent(event: string, data: Record<string, unknown>): void {
@@ -136,9 +149,9 @@ function recordSecretEvent(event: string, data: Record<string, unknown>): void {
 		timestamp: new Date().toISOString(),
 		...data,
 	});
-	if ((event === "secret.stored" || event === "secret.deleted") && typeof data.name === "string") {
-		for (const listener of secretChangeListeners) listener(data.name);
-	}
+	const mutation = event === "secret.stored" || event === "secret.deleted";
+	const oauthSession = typeof data.name === "string" && data.name.startsWith(OAUTH_SESSION_SECRET_PREFIX);
+	if (mutation && !oauthSession) secretStoreChanged();
 }
 setSecretEventRecorder(recordSecretEvent);
 
@@ -306,8 +319,29 @@ export async function deleteSecretFromActiveProvider(name: string): Promise<bool
 	return deletedFromBitwarden || localFallbackPreserved;
 }
 
-export async function deleteLocalSecretForMigration(name: string): Promise<boolean> {
+async function deleteLocalSecretForMigration(name: string): Promise<boolean> {
 	return deleteLocalSecretCore(name);
+}
+
+export async function migrateSecretsToBitwarden(options: {
+	readonly folderId?: string;
+	readonly overwrite: boolean;
+	readonly dryRun: boolean;
+	readonly deleteLocal: boolean;
+}): Promise<BitwardenMigrationResult> {
+	invalidateSecretsCache();
+	const session = await getSecret(BITWARDEN_SESSION_SECRET);
+	try {
+		return await migrateLocalSecretsToBitwarden({
+			...options,
+			session,
+			localNames: listLocalSecretNames({ includeInternal: false }),
+			getLocalSecret: getLocalSecretValue,
+			deleteLocalSecret: deleteLocalSecretForMigration,
+		});
+	} finally {
+		if (!options.dryRun) secretStoreChanged();
+	}
 }
 
 export async function setActiveSecretProvider(provider: "local" | "bitwarden"): Promise<void> {
