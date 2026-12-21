@@ -201,3 +201,45 @@ describe("failed reconnect", () => {
 		expect(readlinkSync(link)).toBe(join(workspace, "skills"));
 	});
 });
+
+describe("switching workspaces", () => {
+	function second(): string {
+		const other = join(root, "workspace-b");
+		mkdirSync(join(other, "skills", "recall"), { recursive: true });
+		for (const name of ["agent.yaml", "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"])
+			writeFileSync(join(other, name), readFileSync(join(workspace, name)));
+		return other;
+	}
+
+	test("a failed switch leaves the user's file for the first workspace to restore", async () => {
+		const plugin = join(home, ".config", "opencode", "plugins", "signet.mjs");
+		mkdirSync(join(plugin, ".."), { recursive: true });
+		writeFileSync(plugin, "export default {};\n");
+		const other = second();
+		const opencode = await createHarnessConnector("opencode");
+		if (!opencode) throw new Error("missing opencode");
+		await connectHarness(opencode, workspace);
+		await expect(
+			connectHarness(opencode, other, async () => {
+				await opencode.install(other);
+				throw new Error("injected failure");
+			}),
+		).rejects.toThrow("injected failure");
+		await disconnectHarness(opencode, workspace);
+		expect(readFileSync(plugin, "utf-8")).toBe("export default {};\n");
+	});
+
+	test("switching workspaces then disconnecting restores the original files exactly", async () => {
+		const plugin = join(home, ".config", "opencode", "plugins", "signet.mjs");
+		mkdirSync(join(plugin, ".."), { recursive: true });
+		writeFileSync(plugin, "export default {};\n");
+		const before = snapshot(home);
+		const other = second();
+		const opencode = await createHarnessConnector("opencode");
+		if (!opencode) throw new Error("missing opencode");
+		await connectHarness(opencode, workspace);
+		await connectHarness(opencode, other);
+		await disconnectHarness(opencode, other);
+		expect(snapshot(home)).toEqual(before);
+	});
+});

@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connectHarness, disconnectHarness } from "@signet/connector-base";
 import { ForgeConnector } from "./src/index.js";
 
 const origHome = process.env.HOME;
@@ -217,14 +218,14 @@ describe("ForgeConnector.uninstall", () => {
 			mkdirSync(join(dir, "skills", "recall"), { recursive: true });
 		}
 		const connector = new ForgeConnector();
-		await connector.install(first);
-		await connector.install(second);
+		await connectHarness(connector, first);
+		await connectHarness(connector, second);
 		const forgeHome = join(tmpRoot, ".forge");
 		expect(readJson(join(forgeHome, ".mcp.json"))).toMatchObject({
 			mcpServers: { signet: { env: { SIGNET_PATH: second } } },
 		});
 
-		await connector.uninstall(second);
+		await disconnectHarness(connector, second);
 
 		expect(existsSync(join(forgeHome, "skills"))).toBe(false);
 		expect(existsSync(join(forgeHome, ".mcp.json"))).toBe(false);
