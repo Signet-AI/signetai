@@ -272,6 +272,7 @@ export function runDbOwnerWorker(): void {
 			networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
 			now: new Date().toISOString(),
 			deferMigrations: true,
+			bindToParent: true,
 		});
 		coreConnection = coreHandle.connection();
 		db = coreConnection;

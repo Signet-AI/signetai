@@ -948,6 +948,9 @@ stopped and the rollback backup is still kept.
 
 The check can take up to 15 minutes on a large database, and other database
 work waits for it.
+If the daemon exits before the check commits, the owner rolls it back and the
+checkpoint stays parked. If an earlier check passed but did not finish
+releasing the backup, the route finishes the release and returns `200`.
 
 **Response**:
 `{ status, checkpointKey, checkpointStatus, backup, messages, elapsedMs,
