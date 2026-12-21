@@ -102,7 +102,7 @@ Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, 
 
 | Option | Meaning |
 |---|---|
-| `--embedding-provider <provider>` | `native`, `ollama`, `openai`, or `none`. |
+| `--embedding-provider <provider>` | `native`, `llama-cpp`, `ollama`, `openai`, or `none`. |
 | `--embedding-model <model>` | Embedding model. |
 | `--extraction-provider <provider>` | `acpx`, `claude-code`, `codex`, `llama-cpp`, `ollama`, `opencode`, `openrouter`, `openai-compatible`, or `none`. |
 | `--extraction-model <model>` | Extraction model. |

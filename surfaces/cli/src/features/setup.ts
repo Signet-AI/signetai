@@ -786,6 +786,12 @@ async function applySetupOptions(options: SetupWizardOptions, deps: SetupDeps): 
 			);
 			console.log(chalk.dim("  Run 'signet doctor' after fixing Ollama, or rerun 'signet setup'."));
 		}
+	} else if (embeddingProvider === "llama-cpp") {
+		embeddingModel =
+			deps.normalizeStringValue(options.embeddingModel) ||
+			deps.normalizeStringValue(existingEmbedding.model) ||
+			"nomic-embed-text-v1.5";
+		embeddingDimensions = getEmbeddingDimensions(embeddingModel);
 	} else if (embeddingProvider === "openai") {
 		const configuredModel =
 			deps.normalizeChoice(options.embeddingModel, ["text-embedding-3-small", "text-embedding-3-large"]) ||
