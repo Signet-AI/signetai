@@ -32,6 +32,17 @@ function fmtCost(n: number | null | undefined): string {
 	return `$${n.toFixed(4)}`;
 }
 
+function fmtServedBy(targets: DreamPass["inferenceTargets"]): string | null {
+	if (!targets?.length) return null;
+	return targets
+		.map((target) => {
+			const account = [target.account, target.kind].filter((part) => part !== null).join(" ");
+			const detail = [account, target.ok ? null : "failed"].filter((part) => part).join(", ");
+			return detail ? `${target.targetRef} (${detail})` : target.targetRef;
+		})
+		.join(" → ");
+}
+
 function fmtDuration(ms: number): string {
 	const total = Math.max(0, Math.floor(ms / 1000));
 	const m = Math.floor(total / 60);
@@ -391,6 +402,7 @@ function PassDetailDialog({ pass, onClose }: { pass: DreamPass; onClose: () => v
 		intervalMs: pass.status === "running" ? 2500 : undefined,
 	});
 	const items = tools.data?.items ?? [];
+	const servedBy = fmtServedBy(pass.inferenceTargets);
 	const nameMap = useMemo(() => {
 		const m = new Map<string, string>();
 		for (const t of items) {
@@ -473,6 +485,7 @@ function PassDetailDialog({ pass, onClose }: { pass: DreamPass; onClose: () => v
 							{" "}
 							· mutations {pass.mutationsApplied ?? 0}a/{pass.mutationsSkipped ?? 0}s/{pass.mutationsFailed ?? 0}f
 						</span>
+						{servedBy && <div>served by {servedBy}</div>}
 					</div>
 				</div>
 			</DialogContent>

@@ -232,6 +232,50 @@ describe("dream status failure labeling", () => {
 		}
 	});
 
+	it("shows billed cost and every inference target that served a pass", async () => {
+		const [pass] = makeStatus([{ id: "fallback", status: "failed", error: "finalization failed" }]).passes;
+		const fetchDaemonResult = mockFetch(async () =>
+			okResult({
+				...makeStatus([]),
+				passes: [
+					{
+						...pass,
+						tokensConsumed: 7_000,
+						tokensInput: 5_000,
+						tokensOutput: 500,
+						tokensCacheRead: 1_500,
+						tokensCacheWrite: 0,
+						tokensCost: 0.004,
+						inferenceTargets: [
+							{
+								targetRef: "chatgpt-dreaming/default",
+								account: "chatgpt",
+								kind: "subscription_session",
+								ok: false,
+								tokens: 3_000,
+								cost: 0,
+							},
+							{ targetRef: "paid/default", account: "openai-key", kind: "api", ok: true, tokens: 4_000, cost: 0.004 },
+						],
+					},
+				],
+			}),
+		);
+		const program = new Command();
+		registerDreamCommands(program, { ...makeDeps(), fetchDaemonResult });
+		const capture = captureOutput();
+		try {
+			await program.parseAsync(["node", "test", "dream", "status"]);
+			const output = capture.lines.join("\n");
+			expect(output).toContain("cost $0.004000");
+			expect(output).toContain(
+				"Served by: chatgpt-dreaming/default (chatgpt subscription_session, failed) -> paid/default (openai-key api)",
+			);
+		} finally {
+			capture.restore();
+		}
+	});
+
 	it("names an unresponsive daemon instead of asking whether it is running", async () => {
 		const fetchDaemonResult = mockFetch(async () => ({ ok: false, reason: "timeout" }));
 		const program = new Command();
