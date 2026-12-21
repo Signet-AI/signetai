@@ -225,6 +225,53 @@ describe("inference OAuth", () => {
 		expect((await loadOAuthCredentials(PROVIDER_ID))?.access).toBe("access-expired");
 	});
 
+	test("gives login flows a stable device id per workspace", async () => {
+		const seen: string[] = [];
+		registerOAuthProviderForTests(
+			provider({
+				async login(_interaction, options) {
+					const deviceId = options?.getDeviceId?.();
+					if (!deviceId || !/^[0-9a-f-]{36}$/i.test(deviceId)) {
+						throw new Error("Sign in with ChatGPT requires a device ID (UUID) for this installation");
+					}
+					seen.push(deviceId);
+					return { type: "oauth", refresh: "refresh", access: "access", expires: Date.now() + 60_000 };
+				},
+			}),
+		);
+		const login = async (): Promise<string> => {
+			const reader = startOAuthLogin(PROVIDER_ID).stream.getReader();
+			return readUntil(reader, (text) => text.includes("event: done"));
+		};
+
+		const first = await login();
+		expect(first).not.toContain("device ID");
+		expect(first).toContain("event: connected");
+		resetOAuthStateForTests();
+		registerOAuthProviderForTests(
+			provider({
+				async login(_interaction, options) {
+					seen.push(options?.getDeviceId?.() ?? "missing");
+					return { type: "oauth", refresh: "refresh", access: "access", expires: Date.now() + 60_000 };
+				},
+			}),
+		);
+		expect(await login()).toContain("event: connected");
+		const otherDir = mkdtempSync(`${tmpdir()}/signet-oauth-other-`);
+		try {
+			process.env.SIGNET_PATH = otherDir;
+			expect(await login()).toContain("event: connected");
+		} finally {
+			process.env.SIGNET_PATH = agentsDir;
+			rmSync(otherDir, { recursive: true, force: true });
+		}
+
+		expect(seen).toHaveLength(3);
+		expect(seen[1]).toBe(seen[0]);
+		expect(seen[2]).not.toBe(seen[0]);
+		expect(seen[2]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+	});
+
 	test("rejects invalid provider ids before touching secret storage", async () => {
 		await expect(loadOAuthCredentials("../../escape")).rejects.toThrow("Invalid OAuth provider id");
 		expect(() => startOAuthLogin("missing-provider")).toThrow("Unknown OAuth provider");

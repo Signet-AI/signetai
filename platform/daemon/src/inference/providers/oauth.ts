@@ -7,8 +7,10 @@ import type {
 	ProviderAuthInteraction,
 } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { resolveWorkspacePath } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { deleteSecretFromActiveProvider, getSecret, putSecret } from "../../secrets/secrets";
+import { resolveOAuthDeviceId } from "./oauth-device-id";
 import { registerSignetOAuthFlows } from "./oauth-runtime";
 import { openBoundedSse, type BoundedSseProducer } from "../../http/server/sse-stream.js";
 
@@ -344,8 +346,8 @@ export function startOAuthLogin(
 				},
 			};
 
-			void provider.oauth
-				.login(callbacks)
+			void resolveOAuthDeviceId(resolveWorkspacePath().path)
+				.then((deviceId) => provider.oauth.login(callbacks, { getDeviceId: () => deviceId }))
 				.then(async (credentials) => {
 					if (abortController.signal.aborted) throw new Error("Login cancelled");
 					await storeOAuthCredentials(
