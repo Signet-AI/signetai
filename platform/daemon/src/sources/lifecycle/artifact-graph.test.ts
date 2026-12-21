@@ -580,9 +580,10 @@ describe("source artifact graph structure", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, source_id, source_node_id,
-				  session_id, session_token, captured_at, content, updated_at, is_deleted)
+				  session_id, session_token, captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('default', 'sources/nightly.md', 'nightly-sha', 'source_obsidian_markdown',
 				  'obsidian:nightly', 'note-node-1', 'source-session', 'source-token',
+				  datetime('now'),
 				  datetime('now'), ?, datetime('now'), 0)`,
 			).run(quote);
 		});
@@ -672,9 +673,9 @@ describe("source artifact graph structure", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, source_id, source_node_id,
-				  session_id, session_token, captured_at, content, updated_at, is_deleted)
+				  session_id, session_token, captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('default', ?, 'fleet-sha', 'source_github_issue', 'github:test', 'issue-12',
-				  'source-session', 'source-token', datetime('now'), ?, datetime('now'), 0)`,
+				  'source-session', 'source-token', datetime('now'), datetime('now'), ?, datetime('now'), 0)`,
 			).run(base.sourcePath, original);
 			db.prepare(
 				`INSERT INTO memories (id, content, source_type, memory_kind, visibility,

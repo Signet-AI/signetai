@@ -370,7 +370,7 @@ export function readEpisodicArtifact(
 	const row = db
 		.prepare(
 			`SELECT compartment_id, author_user_id, source_path, source_sha256, source_kind, source_id, source_node_id, session_id, session_key, session_token,
-			        project, harness, content, captured_at, updated_at
+			        project, harness, content, captured_at, updated_at, ended_at
 			 FROM memory_artifacts
 			 WHERE agent_id = ? ${scope.sql}
 			   AND COALESCE(is_deleted, 0) = 0
@@ -401,6 +401,7 @@ export function readEpisodicArtifact(
 				readonly content: string;
 				readonly captured_at: string;
 				readonly updated_at: string;
+				readonly ended_at: string | null;
 		  }
 		| undefined;
 	if (!row) return null;
@@ -419,7 +420,7 @@ export function readEpisodicArtifact(
 		harness: row.harness,
 		capturedAt: row.captured_at ?? row.updated_at,
 		evidenceMeta: null,
-		completed: true,
+		completed: row.ended_at !== null,
 	};
 }
 
@@ -653,6 +654,7 @@ export function readRecentEpisodicSources(
 			        project, harness, content, captured_at, updated_at
 			 FROM memory_artifacts AS ma
 			 WHERE ma.agent_id = ? ${artifactScope.sql} AND COALESCE(ma.is_deleted, 0) = 0
+			   AND ma.ended_at IS NOT NULL
 			   AND ${artifactInput.sql}
 			   AND ${artifactCursor.sql}
 			   ${artifactCandidate.sql}
@@ -840,6 +842,7 @@ export function countEpisodicDreamingEvidenceSources(
 		branches.push(`SELECT 'artifact' AS kind, ma.source_path AS id FROM memory_artifacts AS ma
 		 WHERE ma.agent_id = ? ${scope.sql}
 		   AND COALESCE(ma.is_deleted, 0) = 0
+		   AND ma.ended_at IS NOT NULL
 		   AND length(ma.content) > 0
 		   AND ${artifactInput.sql}`);
 	}
@@ -1193,6 +1196,7 @@ function selectEpisodicSourceRefs(
 			             ${matchScore("ma.content")} AS match_score, ${sourcePreferenceSql("ma", params).replace(/, $/, "") || "0"} AS label_rank
 			      FROM memory_artifacts ma
 			      WHERE ma.agent_id = ? AND COALESCE(ma.is_deleted, 0) = 0
+			        AND ma.ended_at IS NOT NULL
 			        AND length(ma.content) > 0
 			        AND ${artifactInput.sql}
 			        ${params.since ? "AND (julianday(ma.captured_at) >= julianday(?) OR julianday(ma.captured_at) < julianday(?))" : ""}
@@ -1203,6 +1207,7 @@ function selectEpisodicSourceRefs(
 			             OR ma.source_path = (
 			               SELECT ma2.source_path FROM memory_artifacts ma2
 			               WHERE ma2.agent_id = ma.agent_id AND COALESCE(ma2.is_deleted, 0) = 0
+			                 AND ma2.ended_at IS NOT NULL
 			                 AND ma2.compartment_id IS ma.compartment_id ${artifactDuplicateScope.sql}
 			                 AND ma2.source_sha256 = ma.source_sha256
 			                 AND COALESCE(ma2.source_id, '') = COALESCE(ma.source_id, '')

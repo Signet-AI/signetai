@@ -118,7 +118,7 @@ function citeEvidence(
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		accessor.withReadDb((db: ReadDb) => {
 			const source = readEpisodicSource(db, { agentId, from: requested.sourceRef, readScope });
-			if (source !== null && (source.kind !== "transcript" || source.completed)) {
+			if (source?.completed) {
 				return { evidence: createDreamingAgentEvidence([source]) };
 			}
 			return {

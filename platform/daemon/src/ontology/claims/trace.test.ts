@@ -267,9 +267,9 @@ describe("authorized ontology claim traces", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/claim.md', 'sha-claim', 'source_obsidian_markdown',
-				         'artifact-session', 'artifact-session', 'artifact-secret-token', ?,
+				         'artifact-session', 'artifact-session', 'artifact-secret-token', ?, '2026-01-01T00:00:00.000Z',
 				         'The artifact confirms tabs.', ?, 0)`,
 			).run(now, now);
 		});

@@ -1865,7 +1865,7 @@ export async function readKnowledgeTraceSource(
 	const ph = params.candidates.map(() => "?").join(",");
 	const queries = {
 		artifact: {
-			sql: `SELECT source_path AS id, content, source_path, project, 1 AS completed FROM memory_artifacts WHERE agent_id=? AND COALESCE(is_deleted,0)=0 AND (source_path=? OR source_node_id IN (${ph}) OR session_id IN (${ph}) OR session_key IN (${ph}) OR session_token IN (${ph})) ORDER BY captured_at DESC LIMIT 1`,
+			sql: `SELECT source_path AS id, content, source_path, project, ended_at IS NOT NULL AS completed FROM memory_artifacts WHERE agent_id=? AND COALESCE(is_deleted,0)=0 AND (source_path=? OR source_node_id IN (${ph}) OR session_id IN (${ph}) OR session_key IN (${ph}) OR session_token IN (${ph})) ORDER BY captured_at DESC LIMIT 1`,
 			args: [
 				params.agentId,
 				params.id,
