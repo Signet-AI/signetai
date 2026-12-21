@@ -20,6 +20,8 @@ import { type AuthMode, requirePermission, type TokenClaims } from "../../auth";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
 import { dbOwnerQuery, dbOwnerTransaction } from "../../db/owner/runtime";
 import { jsonBody } from "../server/request-body";
+import { respondInvalid } from "../server/outcome";
+import { InvalidUploadError } from "../../transcripts/import/staged-upload-owner";
 import { resolveScopedAgent } from "../server/request-scope";
 import { beginSourceMutation, SOURCE_OPERATION_IN_PROGRESS_ERROR } from "../../sources/lifecycle/deletion-lock";
 import {
@@ -169,6 +171,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 	app.use("*", readPointerMiddleware);
 	app.onError((error, c) => {
 		if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
+		if (error instanceof InvalidUploadError) return respondInvalid(c, error.field, error.message);
 		const code = error instanceof DbOwnerError ? String(error.code) : "transcript_import_conflict";
 		const status =
 			code === "SQLITE_FULL" ? 507 : isDbOwnerUnavailable(error) ? 503 : error instanceof RangeError ? 413 : 409;

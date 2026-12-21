@@ -4,6 +4,15 @@ import { dirname } from "node:path";
 import type { DbOwnerStatement, DbOwnerParameter } from "../../db/owner/protocol";
 import { dbOwnerQuery, dbOwnerTransaction } from "../../db/owner/runtime";
 
+export class InvalidUploadError extends RangeError {
+	constructor(
+		readonly field: string,
+		reason: string,
+	) {
+		super(reason);
+	}
+}
+
 export const TRANSCRIPT_CHUNK_BYTES = 64 * 1024;
 export const TRANSCRIPT_UPLOAD_BYTES = 1024 * 1024;
 export const TRANSCRIPT_READ_BYTES = 6 * TRANSCRIPT_CHUNK_BYTES;
@@ -142,14 +151,11 @@ export function createStagingOwner<
 	}
 	async function append(scope: Write, offset: number, bytes: Uint8Array, expectedChecksum: string): Promise<number> {
 		scope.signal?.throwIfAborted();
-		if (
-			!Number.isSafeInteger(offset) ||
-			offset < 0 ||
-			bytes.length === 0 ||
-			bytes.length > TRANSCRIPT_UPLOAD_BYTES ||
-			checksum(bytes) !== expectedChecksum
-		)
-			throw new RangeError("invalid upload chunk");
+		if (bytes.length > TRANSCRIPT_UPLOAD_BYTES) throw new RangeError("upload chunk exceeds its byte limit");
+		if (!Number.isSafeInteger(offset) || offset < 0)
+			throw new InvalidUploadError("offset", "must be a non-negative integer");
+		if (bytes.length === 0) throw new InvalidUploadError("body", "upload chunk is empty");
+		if (checksum(bytes) !== expectedChecksum) throw new InvalidUploadError("checksum", "does not match the chunk");
 		const file = await store.get(scope);
 		if (
 			file.upload_generation !== scope.generation ||
@@ -167,7 +173,7 @@ export function createStagingOwner<
 			offset + bytes.length > file.upload_size ||
 			(bytes.length % TRANSCRIPT_CHUNK_BYTES !== 0 && offset + bytes.length !== file.upload_size)
 		)
-			throw new RangeError("upload chunk size mismatch");
+			throw new InvalidUploadError("offset", "upload chunk size mismatch");
 		if (offset < file.upload_offset) {
 			if (offset + bytes.length > file.upload_offset) throw new UploadOffsetConflict(file.upload_offset);
 			if ((await rangeChecksum(scope, offset, bytes.length)) !== expectedChecksum)
