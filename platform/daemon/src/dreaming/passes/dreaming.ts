@@ -297,6 +297,7 @@ import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { DbOwnerDeadlineError, DbOwnerDiedError } from "../../db/owner/client";
 import {
 	type DbOwnerMaintenance,
+	type DbOwnerMaintenanceOptions,
 	ownerDreamingEpisodicBacklog,
 	ownerDreamingEpisodicBacklogExists,
 	ownerDreamingEpisodicBacklogProbe,
@@ -436,9 +437,10 @@ export async function enqueueDreamingHygieneAttention(
 	caps?: GraphHygieneCaps,
 	ownerMaintenance?: DbOwnerMaintenance,
 	compartmentId: number | null = null,
+	budget?: DreamingOwnerBudget,
 ): Promise<number> {
 	const input: DbOwnerDreamingHygieneAttention = { agentId, limit, caps, compartmentId };
-	const options = { deadlineMs: 60_000, estimatedWorkUnits: 100 };
+	const options = budgetedOwnerOptions(60_000, 100, budget);
 	if (ownerMaintenance) return await ownerMaintenance.dreamingHygieneAttention(input, options);
 	return await runDbOwnerDomainOperation(accessor, {
 		runWithOwner: async (owner) => await ownerDreamingHygieneAttention(owner, input, options),
@@ -464,11 +466,12 @@ export async function enqueueDreamingSurprisalAttention(
 	cfg: DreamingConfig,
 	ownerMaintenance?: DbOwnerMaintenance,
 	compartmentId: number | null = null,
+	budget?: DreamingOwnerBudget,
 ): Promise<DreamingSurprisalSelection | null> {
 	const surprisal = cfg.surprisal;
 	if (!surprisal?.enabled) return null;
 	const input: DbOwnerDreamingSurprisalAttention = { agentId, config: surprisal, compartmentId };
-	const options = { deadlineMs: 60_000, estimatedWorkUnits: 500 };
+	const options = budgetedOwnerOptions(60_000, 500, budget);
 	const selection = ownerMaintenance
 		? await ownerMaintenance.dreamingSurprisalAttention(input, options)
 		: await runDbOwnerDomainOperation(accessor, {
@@ -757,6 +760,21 @@ export async function getDreamingState(
 	};
 }
 
+export interface DreamingOwnerBudget {
+	readonly deadlineMs: number;
+	readonly signal: AbortSignal;
+}
+
+function budgetedOwnerOptions(
+	deadlineMs: number,
+	estimatedWorkUnits: number,
+	budget?: DreamingOwnerBudget,
+): DbOwnerMaintenanceOptions {
+	return budget === undefined
+		? { deadlineMs, estimatedWorkUnits }
+		: { deadlineMs: Math.max(1, Math.min(deadlineMs, budget.deadlineMs)), estimatedWorkUnits, signal: budget.signal };
+}
+
 export interface DreamingScheduleScope {
 	readonly agentId: string;
 	readonly compartmentId: number | null;
@@ -767,12 +785,14 @@ export interface DreamingScheduleScope {
 	readonly contentAttention: boolean;
 	readonly continuation: boolean;
 	readonly contentServedAt: number | null;
+	readonly stateUpdatedAt: number | null;
 }
 
 export async function readDreamingScheduleSnapshot(
 	accessor: DbAccessor,
 	partitions: readonly { readonly agentId: string; readonly compartmentId: number | null }[],
 	ownerMaintenance?: DbOwnerMaintenance,
+	budget?: DreamingOwnerBudget,
 ): Promise<readonly DreamingScheduleScope[]> {
 	if (partitions.length === 0) return [];
 	const kinds = DREAMING_CONTENT_ATTENTION_KINDS.map(() => "?").join(",");
@@ -786,6 +806,7 @@ export async function readDreamingScheduleSnapshot(
 		contentAttention: number;
 		continuation: number;
 		contentServedAt: number | null;
+		stateUpdatedAt: number | null;
 	}>(
 		ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor)),
 		"dreaming.schedule.snapshot",
@@ -808,13 +829,14 @@ export async function readDreamingScheduleSnapshot(
 					AND der.source_revision = c.source_revision)) AS continuation,
 			(SELECT (julianday(dp.created_at) - 2440587.5) * 86400000.0 FROM dreaming_passes dp
 				WHERE dp.agent_id = p.agent_id AND dp.compartment_id IS p.compartment_id AND dp.mode = 'incremental-content'
-				ORDER BY dp.created_at DESC LIMIT 1) AS contentServedAt
+				ORDER BY dp.created_at DESC LIMIT 1) AS contentServedAt,
+			(julianday(s.updated_at) - 2440587.5) * 86400000.0 AS stateUpdatedAt
 		FROM p LEFT JOIN dreaming_state s ON s.agent_id = p.agent_id AND s.compartment_id IS p.compartment_id`,
 		[
 			JSON.stringify(partitions.map((partition) => [partition.agentId, partition.compartmentId])),
 			...DREAMING_CONTENT_ATTENTION_KINDS,
 		],
-		{ deadlineMs: 30_000, estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, partitions.length) },
+		budgetedOwnerOptions(30_000, Math.min(DB_OWNER_MAX_WORK_UNITS, partitions.length), budget),
 	);
 	return rows.map((row) => ({
 		...row,
@@ -865,10 +887,34 @@ function clearDreamingFailuresInTx(
 	for (const scope of new Set(scopes)) clear.run(scope, compartmentId, passId);
 }
 
+export async function recordDreamingBacklogProbes(
+	accessor: DbAccessor,
+	probes: readonly { readonly agentId: string; readonly compartmentId: number | null; readonly tokens: number }[],
+	budget?: DreamingOwnerBudget,
+): Promise<void> {
+	if (probes.length === 0) return;
+	await ownerTransaction(
+		await getDbOwnerForAccessor(accessor),
+		"dreaming.state.record-backlog-probe",
+		probes.map((probe) =>
+			ownerRunStatement(
+				`INSERT INTO dreaming_state (agent_id, compartment_id, tokens_since_last_pass, updated_at)
+				 VALUES (?, ?, ?, strftime('%Y-%m-%d %H:%M:%f', 'now'))
+				 ON CONFLICT(agent_id, COALESCE(compartment_id,0)) DO UPDATE SET
+				 tokens_since_last_pass = excluded.tokens_since_last_pass,
+				 updated_at = excluded.updated_at`,
+				[probe.agentId, probe.compartmentId, Math.max(0, Math.floor(probe.tokens))],
+			),
+		),
+		budgetedOwnerOptions(30_000, probes.length, budget),
+	);
+}
+
 export async function recordDreamingFailure(
 	accessor: DbAccessor,
 	scopes: readonly string[],
 	compartmentId: number | null = null,
+	budget?: DreamingOwnerBudget,
 ): Promise<void> {
 	const unique = [...new Set(scopes)];
 	await ownerTransaction(
@@ -885,7 +931,7 @@ export async function recordDreamingFailure(
 				[scope, compartmentId],
 			),
 		),
-		{ deadlineMs: 30_000, estimatedWorkUnits: unique.length },
+		budgetedOwnerOptions(30_000, unique.length, budget),
 	);
 }
 const EVIDENCE_WATERMARK_FLOOR_MS = Date.parse(EPISODIC_CAPTURED_AT_FLOOR);
@@ -3011,6 +3057,7 @@ export async function probeDreamingEpisodicBacklog(
 	tokenThreshold: number,
 	ownerMaintenance?: DbOwnerMaintenance,
 	compartmentId: number | null = null,
+	budget?: DreamingOwnerBudget,
 ): Promise<DreamingEpisodicBacklogProbe> {
 	const measurementGeneration = beginDreamingEpisodicTokenBacklogMeasurement(
 		compartmentId === null ? agentId : `${agentId}\u0000${compartmentId}`,
@@ -3021,7 +3068,7 @@ export async function probeDreamingEpisodicBacklog(
 		tokenThreshold: ensureDreamingTokenThreshold(tokenThreshold),
 		maxSources: DREAMING_SCHEDULE_BACKLOG_MAX_SOURCES,
 	};
-	const options = { deadlineMs: 60_000, estimatedWorkUnits: input.maxSources * 10 };
+	const options = budgetedOwnerOptions(60_000, input.maxSources * 10, budget);
 	const result = ownerMaintenance
 		? await ownerMaintenance.dreamingEpisodicBacklogProbe(input, options)
 		: await runDbOwnerDomainOperation(accessor, {
