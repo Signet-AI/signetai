@@ -9,6 +9,7 @@ import {
 	unlinkSync,
 } from "node:fs";
 import { atomicWriteText } from "./files";
+import { denied } from "./workspace-links";
 
 interface Undo {
 	readonly path: string;
@@ -23,16 +24,36 @@ function stat(path: string): ReturnType<typeof lstatSync> | undefined {
 	return lstatSync(path, { throwIfNoEntry: false });
 }
 
-export function capture(ledgerFile: string, path: string): void {
-	const undo = active.get(ledgerFile);
-	if (!undo || undo.some((item) => item.path === path)) return;
+function snapshot(path: string): Undo {
 	const current = stat(path);
-	undo.push({
+	return {
 		path,
 		bytes: current?.isFile() ? readFileSync(path) : null,
 		link: current?.isSymbolicLink() ? readlinkSync(path) : null,
 		existed: current !== undefined,
+	};
+}
+
+export function capture(ledgerFile: string, path: string): void {
+	const undo = active.get(ledgerFile);
+	if (!undo || undo.some((item) => item.path === path)) return;
+	undo.push(snapshot(path));
+}
+
+export async function preserving<T>(paths: readonly string[], run: () => Promise<T>): Promise<T> {
+	const before = paths.flatMap((path) => {
+		try {
+			return [snapshot(path)];
+		} catch (error) {
+			if (denied(error)) return [];
+			throw error;
+		}
 	});
+	try {
+		return await run();
+	} finally {
+		rollback(before.filter((item) => item.existed !== (stat(item.path) !== undefined)));
+	}
 }
 
 function clear(path: string): void {

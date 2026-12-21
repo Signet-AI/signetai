@@ -156,3 +156,35 @@ describe("connection state", () => {
 		expect(snapshot(home)).toEqual(before);
 	});
 });
+
+describe("legacy signature cleanup defers to the ledger", () => {
+	test("a generated GEMINI.md the user extended survives disconnect", async () => {
+		const gemini = await createHarnessConnector("gemini");
+		if (!gemini) throw new Error("missing gemini");
+		await connectHarness(gemini, workspace);
+		const target = join(home, ".gemini", "GEMINI.md");
+		writeFileSync(target, `${readFileSync(target, "utf-8")}\nmy own note\n`);
+		const result = await disconnectHarness(gemini, workspace);
+		expect(readFileSync(target, "utf-8")).toContain("my own note");
+		expect(result.filesRemoved).not.toContain(target);
+		expect(result.kept).toContain(target);
+	});
+
+	test("pre-existing files Signet overwrote are restored and stay after disconnect", async () => {
+		const plugin = join(home, ".config", "opencode", "plugins", "signet.mjs");
+		const pi = join(home, ".config", "signet", "pi.json");
+		mkdirSync(join(plugin, ".."), { recursive: true });
+		mkdirSync(join(pi, ".."), { recursive: true });
+		writeFileSync(plugin, "export default {};\n");
+		const piConfig = `${JSON.stringify({ version: 1, agentDir: join(home, ".pi", "agent"), updatedAt: "earlier" }, null, 2)}\n`;
+		writeFileSync(pi, piConfig);
+		for (const id of ["opencode", "pi"]) {
+			const connector = await createHarnessConnector(id);
+			if (!connector) throw new Error(`missing ${id}`);
+			await connectHarness(connector, workspace);
+			await disconnectHarness(connector, workspace);
+		}
+		expect(readFileSync(plugin, "utf-8")).toBe("export default {};\n");
+		expect(readFileSync(pi, "utf-8")).toBe(piConfig);
+	});
+});

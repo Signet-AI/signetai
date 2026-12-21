@@ -1025,13 +1025,15 @@ configured by rejecting session claims from the second path (HTTP 409).
 
 		const migrationMdPath = join(hookDir, "MIGRATION.md");
 
-		ledger.write(hookMdPath, hookMd);
-		ledger.write(handlerJsPath, handlerJs);
+		const owned = { owned: (): boolean => true };
+		ledger.write(hookMdPath, hookMd, owned);
+		ledger.write(handlerJsPath, handlerJs, owned);
 		ledger.write(
 			packageJsonPath,
 			`${JSON.stringify({ name: "agent-memory", version: "1.0.0", type: "module" }, null, 2)}\n`,
+			owned,
 		);
-		ledger.write(migrationMdPath, migrationMd);
+		ledger.write(migrationMdPath, migrationMd, owned);
 
 		return [hookMdPath, handlerJsPath, packageJsonPath, migrationMdPath];
 	}

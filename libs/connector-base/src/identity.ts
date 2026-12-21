@@ -77,7 +77,11 @@ export function projectIdentity(
 	const sources = readIdentitySources(workspace);
 	if (sources === null) return "no-source";
 	if (!identityWritable(readText(target))) return "user-owned";
-	return ledger.write(target, renderIdentity(workspace, sources, footer)) ? "written" : "unchanged";
+	return ledger.write(target, renderIdentity(workspace, sources, footer), {
+		owned: (prior) => isSignetGeneratedFile(prior.toString("utf-8")),
+	})
+		? "written"
+		: "unchanged";
 }
 
 export function removeGeneratedIdentity(ledger: InstallLedger, target: string): boolean {
