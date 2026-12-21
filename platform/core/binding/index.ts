@@ -48,7 +48,7 @@ export interface OpenOptions {
 	readonly lock?: "file" | "external";
 	readonly joinEpoch?: number;
 	readonly maintenance?: boolean;
-	readonly bindToParent?: boolean;
+	readonly bindToParent?: number;
 	readonly strict?: boolean;
 	readonly safeIntegers?: boolean;
 	readonly create?: boolean;

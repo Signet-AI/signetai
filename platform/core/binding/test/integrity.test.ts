@@ -575,6 +575,19 @@ describe("Rust integrity operation owner", () => {
 		});
 	});
 
+	it("refuses to open a parent-bound connection whose expected parent is not the current parent", () => {
+		const root = mkdtempSync(join(tmpdir(), "integrity-parent-"));
+		try {
+			expect(() => open(join(root, "signet.db"), { networkFilesystem: false, now, bindToParent: process.pid })).toThrow(
+				"DB owner parent exited; commit refused",
+			);
+			const bound = open(join(root, "signet.db"), { networkFilesystem: false, now, bindToParent: process.ppid });
+			bound.close();
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("rolls back a parked resolution whose bound parent exited before commit", async () => {
 		const root = mkdtempSync(join(tmpdir(), "integrity-orphan-"));
 		const path = join(root, "signet.db");
@@ -598,9 +611,9 @@ describe("Rust integrity operation owner", () => {
 			childPid = Number(readFileSync(`${resultPath}.pid`, "utf8"));
 			const deadline = Date.now() + 60_000;
 			while (!existsSync(resultPath) && Date.now() < deadline) await Bun.sleep(25);
-			const outcome = JSON.parse(readFileSync(resultPath, "utf8")) as { ok?: unknown; error?: string };
+			const outcome = JSON.parse(readFileSync(resultPath, "utf8")) as { ok?: unknown; error?: string; code?: string };
 			expect(outcome.ok).toBeUndefined();
-			expect(outcome.error).toContain("constraint failed");
+			expect(outcome).toMatchObject({ error: "DB owner parent exited; commit refused", code: "OWNER_ORPHANED" });
 			const after = open(path, { networkFilesystem: false, now });
 			try {
 				expect(checkpointStatus(after, key)).toBe("degraded:integrity-unverified");

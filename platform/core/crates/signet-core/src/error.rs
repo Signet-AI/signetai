@@ -39,6 +39,8 @@ pub enum Error {
     RestartRequired,
     #[error("Core operation deadline exceeded")]
     Deadline,
+    #[error("DB owner parent exited; commit refused")]
+    OwnerOrphaned,
     #[error("{0}")]
     LimitExceeded(String),
     #[error("unsupported core operation: {0}")]

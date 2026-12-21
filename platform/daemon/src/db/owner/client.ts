@@ -911,6 +911,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				SIGNET_DB_OWNER_WORKER: "1",
 				...(options.sqlitePath === undefined ? {} : { SIGNET_DB_OWNER_SQLITE_PATH: options.sqlitePath }),
 				SIGNET_DB_OWNER_CANCEL_REGISTRY: cancellationRegistryPath,
+				SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
 			};
 			delete workerEnv.SIGNET_DAEMON_ENTRYPOINT;
 			const owner = spawn(process.execPath, workerArguments(options.workerPath), {

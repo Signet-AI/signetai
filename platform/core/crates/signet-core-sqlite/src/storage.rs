@@ -14,8 +14,16 @@ use std::sync::atomic::Ordering::Relaxed;
 const NESTED_SCOPE_RESERVE: u64 = 4;
 const MAINTENANCE_WORK_EXCEEDED: &str = "Maintenance work budget exceeded";
 
+static OWNER_ORPHANED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const SQLITE_CONSTRAINT_COMMITHOOK: i32 = 531;
+
 pub fn sqlite_error(error: rusqlite::Error) -> Error {
     let code = error.sqlite_error().map_or(1, |error| error.extended_code);
+    if code == SQLITE_CONSTRAINT_COMMITHOOK
+        && OWNER_ORPHANED.load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Error::OwnerOrphaned;
+    }
     let message = match error {
         rusqlite::Error::SqliteFailure(_, Some(message)) => message,
         rusqlite::Error::SqlInputError { msg, .. } => msg,
@@ -105,6 +113,14 @@ fn parent_process() -> Option<u32> {
     }
 }
 
+fn orphaned_from(expected: u32) -> bool {
+    if parent_process() == Some(expected) {
+        return false;
+    }
+    OWNER_ORPHANED.store(true, std::sync::atomic::Ordering::SeqCst);
+    true
+}
+
 impl MaintenanceScope {
     fn check(&self) -> Result<()> {
         if self.started.elapsed().as_millis() >= u128::from(self.budget.deadline_ms) {
@@ -113,9 +129,9 @@ impl MaintenanceScope {
         let work = self.work.load(Relaxed);
         if work.is_multiple_of(PARENT_CHECK_INTERVAL)
             && let Some(parent) = self.parent
-            && parent_process() != Some(parent)
+            && orphaned_from(parent)
         {
-            return Err(Error::RestartRequired);
+            return Err(Error::OwnerOrphaned);
         }
         if work > self.budget.max_work_units {
             return Err(Error::LimitExceeded(
@@ -140,14 +156,17 @@ pub struct Sqlite {
 unsafe impl Send for Sqlite {}
 
 impl Sqlite {
-    pub(crate) fn bind_maintenance_to_parent(&mut self) -> Result<()> {
-        self.parent = parent_process();
-        if let Some(parent) = self.parent {
-            self.db
-                .commit_hook(Some(move || parent_process() != Some(parent)))
-                .map_err(sqlite_error)?;
+    pub(crate) fn bind_maintenance_to_parent(&mut self, expected: u32) -> Result<()> {
+        if parent_process().is_none() {
+            return Ok(());
         }
-        Ok(())
+        if orphaned_from(expected) {
+            return Err(Error::OwnerOrphaned);
+        }
+        self.parent = Some(expected);
+        self.db
+            .commit_hook(Some(move || orphaned_from(expected)))
+            .map_err(sqlite_error)
     }
 
     pub(crate) fn with_maintenance_budget<R>(
