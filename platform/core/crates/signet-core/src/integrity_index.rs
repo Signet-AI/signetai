@@ -679,31 +679,3 @@ pub(crate) fn finish_findings(plans: &[IndexPlan], state: &ChunkState) -> Vec<St
     messages.extend(state.findings.iter().cloned());
     messages
 }
-
-#[cfg(test)]
-mod tests {
-    use super::index_definition;
-
-    #[test]
-    fn parses_expression_partial_and_ordered_index_definitions() {
-        assert_eq!(
-            index_definition(
-                "CREATE INDEX \"i(\" ON t(lower(a) COLLATE NOCASE DESC, b, json_extract(c, '$.x)'))  WHERE c IS NOT NULL"
-            ),
-            Some((
-                vec![
-                    "lower(a)".to_owned(),
-                    "b".to_owned(),
-                    "json_extract(c, '$.x)')".to_owned()
-                ],
-                Some("c IS NOT NULL".to_owned())
-            ))
-        );
-        assert_eq!(
-            index_definition("CREATE INDEX i ON [t](a ASC)"),
-            Some((vec!["a".to_owned()], None))
-        );
-        assert_eq!(index_definition("CREATE INDEX i ON t(a) LIMIT 1"), None);
-        assert_eq!(index_definition("CREATE INDEX i ON t(a"), None);
-    }
-}

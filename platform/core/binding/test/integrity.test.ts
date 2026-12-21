@@ -649,7 +649,7 @@ describe("Rust integrity operation owner", () => {
 		handle
 			.connection()
 			.exec(
-				"CREATE TABLE zzzz_shapes(a TEXT, b INTEGER, c TEXT, d TEXT NOT NULL DEFAULT (datetime('now'))); CREATE INDEX zzzz_shapes_created ON zzzz_shapes(d DESC); CREATE INDEX zzzz_shapes_expr ON zzzz_shapes(lower(a), b DESC); CREATE INDEX zzzz_shapes_partial ON zzzz_shapes(c) WHERE c IS NOT NULL; CREATE INDEX zzzz_shapes_nocase ON zzzz_shapes(a COLLATE NOCASE); CREATE UNIQUE INDEX zzzz_shapes_unique ON zzzz_shapes(b, c); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO zzzz_shapes(a,b,c) SELECT CASE WHEN i%7=0 THEN NULL ELSE 'Name'||(i%11) END, CASE WHEN i%5=0 THEN NULL ELSE i%13 END, CASE WHEN i%3=0 THEN NULL ELSE 'c'||i END FROM n",
+				"CREATE TABLE zzzz_shapes(a TEXT, b INTEGER, c TEXT, d TEXT NOT NULL DEFAULT (datetime('now'))); CREATE INDEX zzzz_shapes_created ON zzzz_shapes(d DESC); CREATE INDEX zzzz_shapes_expr ON zzzz_shapes(lower(a), b DESC); CREATE INDEX zzzz_shapes_partial ON zzzz_shapes(c) WHERE c IS NOT NULL; CREATE INDEX zzzz_shapes_nocase ON zzzz_shapes(a COLLATE NOCASE); CREATE UNIQUE INDEX zzzz_shapes_unique ON zzzz_shapes(b, c); CREATE INDEX \"zzzz_shapes(paren\" ON [zzzz_shapes](coalesce(a, ')x(') ASC, b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO zzzz_shapes(a,b,c) SELECT CASE WHEN i%7=0 THEN NULL ELSE 'Name'||(i%11) END, CASE WHEN i%5=0 THEN NULL ELSE i%13 END, CASE WHEN i%3=0 THEN NULL ELSE 'c'||i END FROM n",
 			);
 		const { last, failures } = sweepFrom(handle, "shapes.clean", "zzzz", {
 			largeTableRows: 10,
