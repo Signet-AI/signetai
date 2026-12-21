@@ -463,6 +463,7 @@ export async function runOffboardPurge(
 		session_summaries: 0,
 		session_transcripts: 0,
 	};
+	const retained = { units: 0, bytes: 0 };
 	let blocked = false;
 	let hiddenMaterialRemains = false;
 	const purgeDerived = async () => {
@@ -516,6 +517,8 @@ export async function runOffboardPurge(
 			);
 			if (result.status !== "complete") throw new Error(`Transcript purge did not complete: ${result.status}`);
 			removed.session_transcripts = (removed.session_transcripts ?? 0) + 1;
+			retained.units += result.retainedUnattributed;
+			retained.bytes += result.retainedUnattributedBytes;
 			for (const table of ["session_claims", "memory_thread_heads", "session_memories"]) {
 				for (;;) {
 					if (Date.now() >= deadline) break;
@@ -558,7 +561,12 @@ export async function runOffboardPurge(
 	await organizationWrite([
 		statement("UPDATE org_jobs SET status=?,progress_json=?,finished_at=? WHERE id=?", [
 			status,
-			JSON.stringify({ removed, residual, ...(hiddenMaterialRemains ? { reason: "hidden_material_remains" } : {}) }),
+			JSON.stringify({
+				removed,
+				residual,
+				retainedUnattributed: retained,
+				...(hiddenMaterialRemains ? { reason: "hidden_material_remains" } : {}),
+			}),
 			new Date().toISOString(),
 			jobId,
 		]),
@@ -567,7 +575,7 @@ export async function runOffboardPurge(
 			classificationId ? "classification.author_purged" : "user.purged",
 			classificationId ? "classification" : "user",
 			classificationId ?? userId,
-			{ removed, residual, status, userId, jobId },
+			{ removed, residual, retainedUnattributed: retained, status, userId, jobId },
 		),
 	]);
 }

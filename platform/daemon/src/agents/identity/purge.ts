@@ -26,6 +26,7 @@ export async function startAgentPurge(p: Principal, agentId: string, headerAgent
 }
 async function run(actor: OperatorActor, jobId: string, agentId: string) {
 	const deadline = Date.now() + 60_000;
+	const retainedUnattributed = { units: 0, bytes: 0 };
 	const completed = await attemptAsync(async () => {
 		for (;;) {
 			if (Date.now() >= deadline) throw new Error("deadline_exceeded");
@@ -38,13 +39,15 @@ async function run(actor: OperatorActor, jobId: string, agentId: string) {
 			});
 			if (next.more) continue;
 			if (!next.sessionKey) break;
-			const complete = await purgeSessionTranscript(
+			const removed = await purgeSessionTranscript(
 				{ agentId, sessionKey: next.sessionKey, changedBy: `user:${actor.userId}` },
 				deadline,
 			);
-			if (!complete) throw new Error("transcript_purge_incomplete");
+			if (!removed) throw new Error("transcript_purge_incomplete");
+			retainedUnattributed.units += removed.retainedUnattributed;
+			retainedUnattributed.bytes += removed.retainedUnattributedBytes;
 		}
-		await operatorRequest({ op: "agent-purge", stage: "finish", actor, jobId, runtimeId: "" });
+		await operatorRequest({ op: "agent-purge", stage: "finish", actor, jobId, runtimeId: "", retainedUnattributed });
 		invalidateAgentScopeCache(agentId);
 		return true;
 	});

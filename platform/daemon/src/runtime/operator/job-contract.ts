@@ -66,6 +66,7 @@ export type OperatorRequest =
 			readonly actor: OperatorActor;
 			readonly agentId?: string;
 			readonly jobId?: string;
+			readonly retainedUnattributed?: { readonly units: number; readonly bytes: number };
 			readonly runtimeId: string;
 	  }
 	| { readonly op: "authorize-global"; readonly actor: OperatorActor; readonly runtimeId?: string }
