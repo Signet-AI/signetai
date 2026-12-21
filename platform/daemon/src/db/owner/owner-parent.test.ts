@@ -43,26 +43,38 @@ describe("DB owner parent binding", () => {
 	async function orphanScenario(
 		jobId: string,
 		request: unknown,
-		options: { readonly warm?: unknown; readonly holdWriteLock: boolean },
+		options: { readonly warm?: unknown; readonly holdWriteLock: boolean; readonly pausedBacklog?: number },
 	): Promise<{
 		readonly result: Record<string, unknown> | undefined;
 		readonly workerExited: boolean;
-		readonly dbPath: string;
+		readonly backlogDelivered: number;
 	}> {
 		const directory = mkdtempSync(join(tmpdir(), "owner-orphan-job-"));
 		const dbPath = join(directory, "memory.db");
 		const releaseFile = join(directory, "release-parent");
 		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
-		const parent = spawn(
-			process.execPath,
-			[
-				join(import.meta.dir, "../../../test-support/orphan-parent.ts"),
-				join(import.meta.dir, "db-owner-worker.ts"),
-				dbPath,
-				releaseFile,
-			],
-			{ stdio: ["pipe", "pipe", "inherit"], detached: true },
-		);
+		const pauseFile = join(directory, "pause-reader");
+		const parentArgs = [
+			join(import.meta.dir, "../../../test-support/orphan-parent.ts"),
+			join(import.meta.dir, "db-owner-worker.ts"),
+			dbPath,
+			releaseFile,
+		];
+		const parent =
+			options.pausedBacklog === undefined
+				? spawn(process.execPath, parentArgs, { stdio: ["pipe", "pipe", "inherit"], detached: true })
+				: spawn(
+						"sh",
+						[
+							"-c",
+							'"$0" "$1" "$2" "$3" "$4" | "$0" "$5" "$6"',
+							process.execPath,
+							...parentArgs,
+							join(import.meta.dir, "../../../test-support/slow-reader.ts"),
+							pauseFile,
+						],
+						{ stdio: ["pipe", "pipe", "inherit"], detached: true },
+					);
 		const parentExited = new Promise<void>((resolve) => parent.once("exit", () => resolve()));
 		const events: Record<string, unknown>[] = [];
 		let buffered = "";
@@ -125,10 +137,23 @@ describe("DB owner parent binding", () => {
 				lock = new Database(dbPath);
 				lock.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
 			}
+			const backlog = Array.from({ length: options.pausedBacklog ?? 0 }, (_, index) => `backlog-${index}`);
+			if (backlog.length > 0) {
+				writeFileSync(pauseFile, "");
+				await Bun.sleep(100);
+				for (const id of backlog)
+					submit(id, "write", {
+						kind: "transaction",
+						transaction: { statements: [{ sql: "SELECT hex(zeroblob(120000)) AS v", result: "all" }] },
+					});
+			}
 			submit(jobId, "write", request);
 			await Bun.sleep(300);
 			writeFileSync(releaseFile, "");
-			await parentExited;
+			if (backlog.length > 0) {
+				await Bun.sleep(2_500);
+				rmSync(pauseFile);
+			} else await parentExited;
 			if (lock !== undefined) {
 				lock.exec("ROLLBACK");
 				lock.close();
@@ -136,7 +161,11 @@ describe("DB owner parent binding", () => {
 			}
 			await waitFor(() => resultFor(jobId) !== undefined, 30_000);
 			const workerExited = await waitFor(() => !alive(workerPid), 10_000);
-			return { result: resultFor(jobId), workerExited, dbPath };
+			return {
+				result: resultFor(jobId),
+				workerExited,
+				backlogDelivered: backlog.filter((id) => resultFor(id)?.outcome === "completed").length,
+			};
 		} finally {
 			lock?.close();
 			for (const target of [parent.pid === undefined ? 0 : -parent.pid, workerPid]) {
@@ -189,6 +218,31 @@ describe("DB owner parent binding", () => {
 			warm: transcript("warm"),
 			holdWriteLock: true,
 		});
+		expect(outcome.result).toMatchObject({
+			outcome: "failed",
+			error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },
+		});
+		expect(outcome.workerExited).toBe(true);
+	}, 120_000);
+
+	test("an orphan exit delivers the failure frame to a paused reader before exiting", async () => {
+		const outcome = await orphanScenario(
+			"orphaned-backlogged-write",
+			{
+				kind: "transaction",
+				transaction: {
+					statements: [
+						{ sql: "CREATE TABLE orphan_backlog(x INTEGER)", result: "run" },
+						{
+							sql: "INSERT INTO orphan_backlog WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000000) SELECT i FROM n",
+							result: "run",
+						},
+					],
+				},
+			},
+			{ holdWriteLock: false, pausedBacklog: 6 },
+		);
+		expect(outcome.backlogDelivered).toBe(6);
 		expect(outcome.result).toMatchObject({
 			outcome: "failed",
 			error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },

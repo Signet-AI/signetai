@@ -1,7 +1,14 @@
 export { readMemoriesFtsCanonicalRowCount } from "./fts-schema";
 export { renderResultAttribution } from "./result-attribution";
 export type { ResultAttribution, AttributionName } from "./result-attribution";
-export { attempt, attemptAsync, rollbackActiveTransaction, type RollbackTarget } from "./attempt";
+export {
+	attempt,
+	attemptAsync,
+	rollbackActiveTransaction,
+	type RollbackTarget,
+	transactionActive,
+	TransactionRollbackError,
+} from "./attempt";
 export {
 	DISPLAY_NAME_HELP,
 	suggestUsername,

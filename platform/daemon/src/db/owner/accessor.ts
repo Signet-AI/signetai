@@ -1806,7 +1806,7 @@ export function backfillVecEmbeddings(
 				try {
 					db.exec("COMMIT");
 				} catch (commitError) {
-					rollbackActiveTransaction(db);
+					rollbackActiveTransaction(db, commitError);
 					throw commitError;
 				}
 				lastId = batchLastId;
@@ -1814,7 +1814,7 @@ export function backfillVecEmbeddings(
 				stopForBudget(e, Math.max(1, rows.length - processedRows));
 				break;
 			}
-			rollbackActiveTransaction(db);
+			rollbackActiveTransaction(db, e);
 			throw e;
 		}
 		if (sliced) {
@@ -2217,7 +2217,7 @@ function createAccessor(
 				writeConn.exec("COMMIT");
 				return result;
 			} catch (err) {
-				rollbackActiveTransaction(writeConn);
+				rollbackActiveTransaction(writeConn, err);
 				throw err;
 			}
 		}, meta);
