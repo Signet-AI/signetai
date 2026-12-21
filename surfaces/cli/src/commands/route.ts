@@ -57,6 +57,11 @@ interface RouteStatusResponse {
 			}
 		>;
 	};
+	readonly modelAccess?: Record<
+		string,
+		{ readonly state: "verified" | "unsupported" | "unverified"; readonly model: string; readonly reason?: string }
+	>;
+	readonly recentFailures?: Record<string, { readonly at: string; readonly error: string }>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -262,6 +267,16 @@ export function registerRouteCommands(program: Command, deps: RouteDeps): void {
 					`${targetId}: ACPX model selection is agent-managed for ${target.acpx.agent}; verify the agent's native configuration matches the routed model`,
 				];
 			});
+			for (const [targetRef, access] of Object.entries(status.modelAccess ?? {})) {
+				if (access.state !== "unverified") continue;
+				warnings.push(
+					`${targetRef}: model ${access.model} could not be checked against the signed-in account (${access.reason ?? "unknown reason"})`,
+				);
+			}
+			for (const [targetRef, failure] of Object.entries(status.recentFailures ?? {})) {
+				if (status.runtimeSnapshot.targets[targetRef]?.available === false) continue;
+				warnings.push(`${targetRef}: last request failed at ${failure.at}: ${failure.error}`);
+			}
 			const yaml = readAgentYaml(deps.AGENTS_DIR);
 			if (yaml.exists) {
 				const inference = isRecord(yaml.data.inference) ? yaml.data.inference : null;

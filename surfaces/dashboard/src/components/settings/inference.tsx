@@ -1,4 +1,4 @@
-import { routeBlockedBy } from "@/lib/inference-errors";
+import { catalogModelWarnings, routeBlockedBy, routeTargetNotes } from "@/lib/inference-errors";
 import { Button } from "@/components/ui/button";
 import { SearchField } from "@/components/ui/field";
 import { Metric } from "@/components/ui/metric";
@@ -48,6 +48,7 @@ export function InferenceSection() {
 	const store = useAgentConfig();
 	const catalogQuery = useAsync(() => api.getInferenceCatalog(), { key: "inference-catalog", intervalMs: 60_000 });
 	const catalog = catalogQuery.data;
+	const catalogWarnings = catalog ? catalogModelWarnings(catalog) : [];
 	const [filter, setFilter] = useState("");
 	const [connecting, setConnecting] = useState<ConnectableProvider | null>(null);
 	const accounts = readAccounts(store);
@@ -142,9 +143,9 @@ export function InferenceSection() {
 						</div>
 					))}
 				</div>
-				{Object.keys(catalog?.modelErrors ?? {}).length > 0 && (
+				{catalogWarnings.length > 0 && (
 					<div className="flex flex-col gap-1 pb-1">
-						{Object.entries(catalog?.modelErrors ?? {}).map(([providerId, message]) => (
+						{catalogWarnings.map(([providerId, message]) => (
 							<div
 								key={providerId}
 								className="flex items-center gap-1.5 font-mono text-[10px] text-[oklch(0.82_0.15_85)]"
@@ -208,6 +209,7 @@ function RouteHealthPanel({ refreshKey }: { refreshKey: number }) {
 	const status = report?.status ?? statusQuery.data?.data;
 	const statusError = report?.statusError ?? statusQuery.data?.error;
 	const issues = status?.configIssues ?? [];
+	const notes = status ? routeTargetNotes(status) : [];
 	const targets = Object.entries(status?.runtimeSnapshot?.targets ?? {}) as Array<
 		[string, { available?: boolean; unavailableReason?: string } | undefined]
 	>;
@@ -301,12 +303,15 @@ function RouteHealthPanel({ refreshKey }: { refreshKey: number }) {
 							))}
 						</div>
 					)}
-					{issues.length > 0 && (
+					{issues.length + notes.length > 0 && (
 						<div className="mt-1.5 flex flex-col gap-1 rounded-[var(--radius)] bg-[oklch(0.7_0.15_85/0.08)] px-2.5 py-2 font-mono text-[9.5px] text-[oklch(0.72_0.15_85)]">
 							{issues.map((issue) => (
 								<span key={`${issue.field}:${issue.ref}`}>
 									{issue.severity}: {issue.message}
 								</span>
+							))}
+							{notes.map((note) => (
+								<span key={note}>{note}</span>
 							))}
 						</div>
 					)}

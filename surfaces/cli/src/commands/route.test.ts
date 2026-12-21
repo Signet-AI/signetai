@@ -331,4 +331,67 @@ describe("registerRouteCommands", () => {
 			process.exitCode = previousExitCode ?? 0;
 		}
 	});
+
+	test("route doctor reports account-rejected models, unverified model lists, and recent target failures", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-route-command-"));
+		tempDirs.push(dir);
+		const lines: string[] = [];
+		const previousExitCode = process.exitCode;
+		process.exitCode = 0;
+		console.log = (line?: unknown) => {
+			lines.push(String(line ?? ""));
+		};
+		const program = new Command();
+		const runtime = (available: boolean, unavailableReason?: string) => ({
+			available,
+			health: available ? "healthy" : "blocked",
+			accountState: "ready",
+			...(unavailableReason ? { unavailableReason } : {}),
+		});
+		registerRouteCommands(program, {
+			AGENTS_DIR: dir,
+			fetchFromDaemon: async () => ({
+				enabled: true,
+				source: "explicit",
+				defaultAgentId: "default",
+				policies: [],
+				taskClasses: [],
+				targetRefs: ["chatgpt/default", "chatgpt/mini", "api/default"],
+				workloadBindings: {},
+				accounts: {},
+				targets: {},
+				agents: ["default"],
+				runtimeSnapshot: {
+					targets: {
+						"chatgpt/default": runtime(false, "model gpt-5.5 is not offered to the signed-in ChatGPT account"),
+						"chatgpt/mini": runtime(true),
+						"api/default": runtime(true),
+					},
+				},
+				modelAccess: {
+					"chatgpt/default": { state: "unsupported", model: "gpt-5.5", reason: "not offered" },
+					"chatgpt/mini": { state: "unverified", model: "gpt-6-luna", reason: "HTTP 503" },
+				},
+				recentFailures: {
+					"chatgpt/default": { at: "2026-12-20T21:10:00.000Z", error: "model rejected" },
+					"api/default": { at: "2026-12-20T21:15:00.000Z", error: "HTTP 500" },
+				},
+			}),
+			secretApiCall: async () => ({ ok: false, data: null }),
+		});
+
+		try {
+			await program.parseAsync(["node", "test", "route", "doctor"]);
+			const output = lines.join("\n");
+			expect(output).toContain("chatgpt/default: model gpt-5.5 is not offered to the signed-in ChatGPT account");
+			expect(output).toContain(
+				"chatgpt/mini: model gpt-6-luna could not be checked against the signed-in account (HTTP 503)",
+			);
+			expect(output).toContain("api/default: last request failed at 2026-12-20T21:15:00.000Z: HTTP 500");
+			expect(output).not.toContain("chatgpt/default: last request failed");
+			expect(process.exitCode).toBe(1);
+		} finally {
+			process.exitCode = previousExitCode ?? 0;
+		}
+	});
 });

@@ -301,6 +301,7 @@ export interface InferenceCatalog {
 	models: Record<string, CatalogModel[]>;
 	recommendedModels?: Record<string, string>;
 	modelErrors: Record<string, string>;
+	modelAccess?: Record<string, { state: "verified" } | { state: "unverified"; reason: string }>;
 	oauthProviders: readonly OAuthProviderStatus[];
 	acpxAgents: readonly string[];
 }
@@ -316,6 +317,8 @@ export interface InferenceStatus {
 	runtimeSnapshot?: {
 		targets?: Record<string, { available?: boolean; unavailableReason?: string } | undefined>;
 	};
+	modelAccess?: Record<string, { state: "verified" | "unsupported" | "unverified"; model: string; reason?: string }>;
+	recentFailures?: Record<string, { at: string; error: string }>;
 }
 
 export interface InferenceRouteDecision {
@@ -1730,6 +1733,7 @@ export const api = {
 			models: c.models ?? {},
 			recommendedModels: c.recommendedModels,
 			modelErrors: c.modelErrors ?? {},
+			modelAccess: c.modelAccess ?? {},
 			oauthProviders: c.oauthProviders ?? [],
 			acpxAgents: c.acpxAgents ?? [],
 		};

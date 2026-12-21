@@ -1,3 +1,5 @@
+import type { InferenceCatalog, InferenceStatus } from "@/lib/api";
+
 export function routeBlockedBy(details: unknown): string[] {
 	if (details == null || typeof details !== "object" || Array.isArray(details)) return [];
 	const trace = (details as Record<string, unknown>).trace;
@@ -14,4 +16,30 @@ export function routeBlockedBy(details: unknown): string[] {
 		const targetRef = typeof row.targetRef === "string" ? row.targetRef : "candidate";
 		return [`${targetRef}: ${blockedBy.join(", ")}`];
 	});
+}
+
+export function routeTargetNotes(status: InferenceStatus): string[] {
+	const targets = status.runtimeSnapshot?.targets ?? {};
+	const unavailable = Object.entries(targets).flatMap(([ref, state]) =>
+		state && !state.available ? [`${ref}: ${state.unavailableReason ?? "unavailable"}`] : [],
+	);
+	const unverified = Object.entries(status.modelAccess ?? {}).flatMap(([ref, access]) =>
+		access.state === "unverified"
+			? [`${ref}: ${access.model} not checked against the signed-in account (${access.reason ?? "unknown reason"})`]
+			: [],
+	);
+	const failures = Object.entries(status.recentFailures ?? {}).flatMap(([ref, failure]) =>
+		targets[ref]?.available === false ? [] : [`${ref}: last request failed at ${failure.at}: ${failure.error}`],
+	);
+	return [...unavailable, ...unverified, ...failures];
+}
+
+export function catalogModelWarnings(catalog: InferenceCatalog): Array<[string, string]> {
+	const unverified = Object.entries(catalog.modelAccess ?? {}).flatMap(
+		([provider, access]): Array<[string, string]> =>
+			access.state === "unverified"
+				? [[provider, `models not checked against the signed-in account: ${access.reason}`]]
+				: [],
+	);
+	return [...Object.entries(catalog.modelErrors), ...unverified];
 }
