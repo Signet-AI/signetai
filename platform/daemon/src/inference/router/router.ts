@@ -320,6 +320,13 @@ interface SnapshotCacheEntry {
 interface ObservedRuntimeOverride {
 	readonly state: RoutingRuntimeState;
 	readonly expiresAt: number;
+	readonly identity: string;
+}
+
+interface ObservedFailure {
+	readonly at: number;
+	readonly error: string;
+	readonly identity: string;
 }
 
 function normalizePromptPreview(prompt: string): string {
@@ -444,7 +451,9 @@ export class InferenceRouter {
 	private readonly providerCache = new Map<string, Promise<StreamCapableLlmProvider>>();
 	private readonly observedTargetState = new Map<string, ObservedRuntimeOverride>();
 	private readonly observedAccountState = new Map<string, ObservedRuntimeOverride>();
-	private readonly recentFailures = new Map<string, { readonly at: number; readonly error: string }>();
+	private readonly recentFailures = new Map<string, ObservedFailure>();
+	private readonly credentialEpochs = new Map<string, number>();
+	private credentialEpoch = 0;
 	private lastValidationSignature: string | null = null;
 	private backgroundAdmissionsOpen = true;
 	private readonly activeBackgroundExecutions = new Map<
@@ -563,8 +572,6 @@ export class InferenceRouter {
 		this.configLoadForced = false;
 		this.lastValidationSignature = null;
 		this.providerCache.clear();
-		this.observedTargetState.clear();
-		this.observedAccountState.clear();
 		this.resetRuntimeCaches();
 	}
 
@@ -573,6 +580,8 @@ export class InferenceRouter {
 		if (snapshot !== this.configSnapshot) {
 			this.configSnapshot = snapshot;
 			this.invalidateConfig();
+			this.observedTargetState.clear();
+			this.observedAccountState.clear();
 		}
 		if (forceReload && this.configLoad && this.configLoadForced) return this.configLoad;
 		if (forceReload) this.invalidateConfig();
@@ -678,18 +687,43 @@ export class InferenceRouter {
 		}
 	}
 
+	private accountIdentity(config: RoutingConfig, accountId: string): string {
+		const account = config.accounts[accountId];
+		const epoch = account ? (this.credentialEpochs.get(account.providerFamily) ?? 0) : 0;
+		return JSON.stringify([accountId, account ?? null, this.credentialEpoch, epoch]);
+	}
+
+	private targetIdentity(config: RoutingConfig, targetRef: string): string | undefined {
+		const parsed = parseRoutingTargetRef(targetRef);
+		if (!parsed.ok) return undefined;
+		const target = config.targets[parsed.value.targetId];
+		const model = target?.models[parsed.value.modelId];
+		if (!target || !model) return undefined;
+		const { models: _models, ...settings } = target;
+		const account = target.account ? this.accountIdentity(config, target.account) : null;
+		return JSON.stringify([targetRef, settings, model, account]);
+	}
+
 	private observedRuntimeStateForTarget(
 		loaded: LoadedRoutingConfig,
 		targetRef: string,
 	): RoutingRuntimeState | undefined {
 		this.pruneObservedState();
 		const direct = this.observedTargetState.get(targetRef);
-		if (direct) return direct.state;
+		if (direct && direct.identity === this.targetIdentity(loaded.config, targetRef)) return direct.state;
 		const parsed = parseRoutingTargetRef(targetRef);
 		if (!parsed.ok) return undefined;
 		const target = loaded.config.targets[parsed.value.targetId];
 		if (!target?.account) return undefined;
-		return this.observedAccountState.get(target.account)?.state;
+		const shared = this.observedAccountState.get(target.account);
+		if (!shared || shared.identity !== this.accountIdentity(loaded.config, target.account)) return undefined;
+		return shared.state;
+	}
+
+	private recentFailure(config: RoutingConfig, targetRef: string, since: number): InferenceTargetFailure | undefined {
+		const failure = this.recentFailures.get(targetRef);
+		if (!failure || failure.at < since || failure.identity !== this.targetIdentity(config, targetRef)) return undefined;
+		return { at: new Date(failure.at).toISOString(), error: failure.error };
 	}
 
 	private clearObservedRuntimeState(loaded: LoadedRoutingConfig, targetRef: string): void {
@@ -806,7 +840,11 @@ export class InferenceRouter {
 		message: string,
 		error: unknown,
 	): void {
-		if (!isAbortLikeError(error)) this.recentFailures.set(targetRef, { at: Date.now(), error: message.slice(0, 500) });
+		const identity = this.targetIdentity(loaded.config, targetRef);
+		if (!identity) return;
+		if (!isAbortLikeError(error)) {
+			this.recentFailures.set(targetRef, { at: Date.now(), error: message.slice(0, 500), identity });
+		}
 		const parsed = parseRoutingTargetRef(targetRef);
 		if (!parsed.ok) return;
 		const target = loaded.config.targets[parsed.value.targetId];
@@ -815,9 +853,13 @@ export class InferenceRouter {
 		if (!classified) return;
 		const expiresAt = Date.now() + classified.ttlMs;
 		if (classified.scope === "account" && target.account) {
-			this.observedAccountState.set(target.account, { state: classified.state, expiresAt });
+			this.observedAccountState.set(target.account, {
+				state: classified.state,
+				expiresAt,
+				identity: this.accountIdentity(loaded.config, target.account),
+			});
 		} else {
-			this.observedTargetState.set(targetRef, { state: classified.state, expiresAt });
+			this.observedTargetState.set(targetRef, { state: classified.state, expiresAt, identity });
 		}
 		this.resetRuntimeCaches();
 	}
@@ -975,11 +1017,11 @@ export class InferenceRouter {
 		}
 	}
 
-	invalidateCredentialState(): void {
+	invalidateCredentialState(providerFamily?: string): void {
 		resetAccountModelCache();
+		if (providerFamily) this.credentialEpochs.set(providerFamily, (this.credentialEpochs.get(providerFamily) ?? 0) + 1);
+		else this.credentialEpoch += 1;
 		this.providerCache.clear();
-		this.observedTargetState.clear();
-		this.observedAccountState.clear();
 		this.resetRuntimeCaches();
 	}
 
@@ -1898,9 +1940,8 @@ export class InferenceRouter {
 				modelAccess,
 				recentFailures: Object.fromEntries(
 					targetRefs.flatMap((ref) => {
-						const failure = this.recentFailures.get(ref);
-						if (!failure || failure.at < failureCutoff) return [];
-						return [[ref, { at: new Date(failure.at).toISOString(), error: failure.error }] as const];
+						const failure = this.recentFailure(loaded.value.config, ref, failureCutoff);
+						return failure ? [[ref, failure] as const] : [];
 					}),
 				),
 			},

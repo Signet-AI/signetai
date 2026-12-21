@@ -1,7 +1,21 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { OAuthAuth } from "@earendil-works/pi-ai";
+import { oauthDeviceIdPath, resolveOAuthDeviceId } from "./oauth-device-id";
 import {
 	completeOAuthInteraction,
 	disconnectOAuthProvider,
@@ -304,5 +318,78 @@ describe("inference OAuth", () => {
 		);
 		completeOAuthInteraction(login.sessionId, select.responseId, "device_code");
 		await readUntil(reader, (text) => text.includes('"type":"done"'));
+	});
+});
+
+describe("OAuth device id file boundary", () => {
+	const UUID = "11111111-2222-4333-8444-555555555555";
+	let root = "";
+	let workspace = "";
+	let victim = "";
+
+	beforeEach(() => {
+		root = mkdtempSync(`${tmpdir()}/signet-device-id-`);
+		workspace = join(root, "workspace");
+		victim = join(root, "victim");
+		mkdirSync(workspace, { recursive: true });
+		mkdirSync(victim, { recursive: true });
+	});
+
+	afterEach(() => {
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("refuses a device id file that is a symlink and leaves its target alone", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		const target = join(victim, "id");
+		writeFileSync(target, `${UUID}\n`, { mode: 0o600 });
+		symlinkSync(target, path);
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow("is unsafe");
+		expect(readFileSync(target, "utf8")).toBe(`${UUID}\n`);
+		expect(lstatSync(path).isSymbolicLink()).toBe(true);
+	});
+
+	test("refuses a dangling device id symlink instead of creating through it", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		const target = join(victim, "planted");
+		symlinkSync(target, path);
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow();
+		expect(existsSync(target)).toBe(false);
+	});
+
+	test("refuses a symlinked runtime directory and writes nothing into its target", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		symlinkSync(victim, dirname(path));
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow();
+		expect(readdirSync(victim)).toEqual([]);
+	});
+
+	test("refuses a device id file other users can read, without regenerating it", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		writeFileSync(path, `${UUID}\n`, { mode: 0o644 });
+		chmodSync(path, 0o644);
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow("is unsafe");
+		expect(readFileSync(path, "utf8")).toBe(`${UUID}\n`);
+	});
+
+	test("refuses a device id path that is a directory", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(path, { recursive: true, mode: 0o700 });
+		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow("is unsafe");
+		expect(lstatSync(path).isDirectory()).toBe(true);
+	});
+
+	test("creates the device id once when independent creators race", async () => {
+		const specifier = "./oauth-device-id";
+		const first: typeof import("./oauth-device-id") = await import(`${specifier}?creator=first`);
+		const second: typeof import("./oauth-device-id") = await import(`${specifier}?creator=second`);
+		const ids = await Promise.all([first.resolveOAuthDeviceId(workspace), second.resolveOAuthDeviceId(workspace)]);
+		expect(ids[0]).toBe(ids[1]);
+		expect(readFileSync(oauthDeviceIdPath(workspace), "utf8").trim()).toBe(ids[0]);
+		expect(statSync(oauthDeviceIdPath(workspace)).mode & 0o777).toBe(0o600);
+		expect(readdirSync(dirname(oauthDeviceIdPath(workspace))).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 	});
 });

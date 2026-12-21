@@ -1964,6 +1964,25 @@ describe("InferenceRouter ChatGPT account models", () => {
 		});
 	});
 
+	it("does not let a model list fetched before sign-out repopulate the cache", async () => {
+		const releases: Array<() => void> = [];
+		const pending = (): Promise<Response> =>
+			new Promise((resolve) => {
+				releases.push(() => resolve(new Response(JSON.stringify({ models: [{ slug: "gpt-6-luna" }] }))));
+			});
+		await withChatgptAccount("account-signed-out", pending, async (dir) => {
+			const router = getOrCreateInferenceRouter(dir);
+			await router.status(false);
+			await Bun.sleep(20);
+			expect(releases).toHaveLength(1);
+			router.invalidateCredentialState("openai-codex");
+			releases[0]?.();
+			await Bun.sleep(20);
+			const status = await router.status(false);
+			expect(status.ok && status.value.modelAccess["chatgpt/offered"]?.state).toBe("unverified");
+		});
+	});
+
 	it("keeps targets usable and reports an unverified model list when the account list is unavailable", async () => {
 		await withChatgptAccount(
 			"account-list-unavailable",
@@ -1983,21 +2002,28 @@ describe("InferenceRouter ChatGPT account models", () => {
 		);
 	});
 
-	it("blocks a target and reports the failure after the provider rejects its model", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "signet-router-model-rejected-"));
-		try {
-			mkdirSync(join(dir, "memory"), { recursive: true });
-			writeFileSync(
-				join(dir, "agent.yaml"),
-				`inference:
+	function writeRejectionConfig(dir: string, primaryModel: string, account = false): void {
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		writeFileSync(
+			join(dir, "agent.yaml"),
+			`inference:
   defaultPolicy: auto
-  targets:
+${
+	account
+		? `  accounts:
+    gateway:
+      kind: api
+      providerFamily: openai-compatible
+      credentialRef: SIGNET_ROUTER_TEST_GATEWAY_KEY
+`
+		: ""
+}  targets:
     primary:
       executor: openai-compatible
       endpoint: http://127.0.0.1:1234/v1
-      models:
+${account ? "      account: gateway\n" : ""}      models:
         default:
-          model: retired-model
+          model: ${primaryModel}
     fallback:
       executor: openai-compatible
       endpoint: http://127.0.0.1:1235/v1
@@ -2014,26 +2040,101 @@ describe("InferenceRouter ChatGPT account models", () => {
     interactive:
       policy: auto
 `,
-			);
-			globalThis.fetch = mock((input: string | URL | Request) => {
-				const url = String(input);
-				if (url.endsWith("/models")) {
-					return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
-				}
-				if (url.startsWith("http://127.0.0.1:1234")) {
-					return Promise.resolve(
-						new Response(
-							JSON.stringify({
-								error: {
-									message: "The 'retired-model' model is not supported when using Codex with a ChatGPT account.",
-								},
-							}),
-							{ status: 400, headers: { "content-type": "application/json" } },
-						),
-					);
-				}
-				return Promise.resolve(openAiSseResponse("fallback answer"));
-			}) as unknown as typeof fetch;
+		);
+		globalThis.fetch = mock((input: string | URL | Request) => {
+			const url = String(input);
+			if (url.endsWith("/models")) {
+				return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+			}
+			if (url.startsWith("http://127.0.0.1:1234")) {
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({
+							error: {
+								message: "The 'retired-model' model is not supported when using Codex with a ChatGPT account.",
+							},
+						}),
+						{ status: 400, headers: { "content-type": "application/json" } },
+					),
+				);
+			}
+			return Promise.resolve(openAiSseResponse("fallback answer"));
+		}) as unknown as typeof fetch;
+	}
+
+	async function rejectPrimary(dir: string): Promise<ReturnType<typeof getOrCreateInferenceRouter>> {
+		const router = getOrCreateInferenceRouter(dir);
+		const result = await router.execute({ operation: "interactive" }, "Answer", { maxTokens: 16, timeoutMs: 1000 });
+		expect(result.ok && result.value.attempts.map((attempt) => [attempt.targetRef, attempt.ok])).toEqual([
+			["primary/default", false],
+			["fallback/default", true],
+		]);
+		return router;
+	}
+
+	async function primaryState(
+		router: ReturnType<typeof getOrCreateInferenceRouter>,
+		refresh: boolean,
+	): Promise<{ readonly available: boolean | undefined; readonly failure: string | undefined }> {
+		const status = await router.status(refresh);
+		if (!status.ok) throw new Error(status.error.message);
+		return {
+			available: status.value.runtimeSnapshot.targets["primary/default"]?.available,
+			failure: status.value.recentFailures["primary/default"]?.error,
+		};
+	}
+
+	it("keeps a model rejection block through refreshed status and route checks", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-model-rejected-refresh-"));
+		try {
+			writeRejectionConfig(dir, "retired-model");
+			const router = await rejectPrimary(dir);
+			expect(await primaryState(router, true)).toEqual({
+				available: false,
+				failure: expect.stringContaining("model is not supported"),
+			});
+			const decision = await router.explain({ operation: "interactive" }, true);
+			expect(decision.ok && decision.value.targetRef).toBe("fallback/default");
+			router.invalidateConfig();
+			expect((await primaryState(router, false)).available).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("drops a target's block and failure record when its configuration changes", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-model-rejected-config-"));
+		try {
+			writeRejectionConfig(dir, "retired-model");
+			const router = await rejectPrimary(dir);
+			writeRejectionConfig(dir, "replacement-model");
+			router.invalidateConfig();
+			expect(await primaryState(router, false)).toEqual({ available: true, failure: undefined });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("drops a target's block only when its own account credential changes", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-model-rejected-credential-"));
+		process.env.SIGNET_ROUTER_TEST_GATEWAY_KEY = "gateway-key";
+		try {
+			writeRejectionConfig(dir, "retired-model", true);
+			const router = await rejectPrimary(dir);
+			router.invalidateCredentialState("anthropic");
+			expect((await primaryState(router, false)).available).toBe(false);
+			router.invalidateCredentialState("openai-compatible");
+			expect(await primaryState(router, false)).toEqual({ available: true, failure: undefined });
+		} finally {
+			Reflect.deleteProperty(process.env, "SIGNET_ROUTER_TEST_GATEWAY_KEY");
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("blocks a target and reports the failure after the provider rejects its model", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-model-rejected-"));
+		try {
+			writeRejectionConfig(dir, "retired-model");
 			const router = getOrCreateInferenceRouter(dir);
 			const result = await router.execute({ operation: "interactive" }, "Answer", { maxTokens: 16, timeoutMs: 1000 });
 			expect(result.ok).toBe(true);
