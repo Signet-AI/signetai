@@ -1,11 +1,12 @@
-import { identityModeManagesFiles, loadIdentityMode } from "@signet/core";
+import { identityModeManagesFiles } from "@signet/core";
+import { configuredIdentityMode } from "../../config/workspace-settings";
 import { logger } from "../../runtime/logging/logger";
 import { inspectGeneratedMemory } from "./generated-memory";
 import { projectHarnessIdentities } from "./projection";
 import { syncAgentWorkspaces } from "./sync";
 
 async function refreshAgentWorkspaces(workspace: string): Promise<void> {
-	if (!identityModeManagesFiles(loadIdentityMode(workspace))) return;
+	if (!identityModeManagesFiles(configuredIdentityMode(workspace))) return;
 	await syncAgentWorkspaces({
 		agentsDir: workspace,
 		onWorkspaceSynced: (name, path) => logger.sync.harness(`openclaw:${name}`, path),

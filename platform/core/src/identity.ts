@@ -168,14 +168,18 @@ export function resolveIdentityModeFromConfig(config: unknown): ResolvedIdentity
 	return "managed";
 }
 
-export function loadIdentityMode(agentsDir: string): ResolvedIdentityMode {
+function readAgentConfig(agentsDir: string): Record<string, unknown> | null {
 	const agentYaml = join(agentsDir, "agent.yaml");
-	if (!existsSync(agentYaml)) return "managed";
+	if (!existsSync(agentYaml)) return null;
 	try {
-		return resolveIdentityModeFromConfig(parseSimpleYaml(readFileSync(agentYaml, "utf-8")));
+		return readRecord(parseSimpleYaml(readFileSync(agentYaml, "utf-8")));
 	} catch {
-		return "managed";
+		return {};
 	}
+}
+
+export function loadIdentityMode(agentsDir: string): ResolvedIdentityMode {
+	return resolveIdentityModeFromConfig(readAgentConfig(agentsDir));
 }
 
 export function identityModeManagesFiles(mode: ResolvedIdentityMode): boolean {
@@ -225,38 +229,29 @@ function identityHeaderFor(path: string, role?: string): string {
 	return STATIC_HEADER_BY_FILE[filename] ?? role ?? filename.replace(/\.md$/i, "");
 }
 
-export function resolveStartupIdentityFiles(agentsDir: string): IdentityContextFileEntry[] {
-	const agentYaml = join(agentsDir, "agent.yaml");
-	if (!existsSync(agentYaml)) return STATIC_BUDGETS.map(({ file, budget }) => ({ path: file, budget }));
-	try {
-		const config = parseSimpleYaml(readFileSync(agentYaml, "utf-8"));
-		if (!identityModeReadsFiles(resolveIdentityModeFromConfig(config))) return [];
-		const identity = readRecord(config.identity);
-		const startup = readRecord(identity.startup);
-		const configured = readIdentityEntryList(startup.load);
-		if (configured.length > 0) return configured;
-		const presetName = typeof identity.preset === "string" ? identity.preset : "";
-		const preset = IDENTITY_PRESETS[presetName as IdentityPresetName];
-		if (preset) return preset.startup;
-	} catch {}
+export function resolveStartupIdentityFiles(
+	agentsDir: string,
+	config: Record<string, unknown> | null = readAgentConfig(agentsDir),
+): IdentityContextFileEntry[] {
+	if (config === null) return STATIC_BUDGETS.map(({ file, budget }) => ({ path: file, budget }));
+	if (!identityModeReadsFiles(resolveIdentityModeFromConfig(config))) return [];
+	const identity = readRecord(config.identity);
+	const configured = readIdentityEntryList(readRecord(identity.startup).load);
+	if (configured.length > 0) return configured;
+	const preset = IDENTITY_PRESETS[String(identity.preset ?? "") as IdentityPresetName];
+	if (preset) return preset.startup;
 	return STATIC_BUDGETS.map(({ file, budget }) => ({ path: file, budget }));
 }
 
 export function resolveSpecialIdentityFiles(agentsDir: string, kind: IdentitySessionKind): IdentitySpecialFileEntry[] {
-	const agentYaml = join(agentsDir, "agent.yaml");
-	if (!existsSync(agentYaml)) {
-		return IDENTITY_PRESETS.minimal.special.filter((entry) => entry.kind === kind);
-	}
-	try {
-		const config = parseSimpleYaml(readFileSync(agentYaml, "utf-8"));
-		if (!identityModeReadsFiles(resolveIdentityModeFromConfig(config))) return [];
-		const identity = readRecord(config.identity);
-		const configured = readSpecialIdentityEntryList(identity.special).filter((entry) => entry.kind === kind);
-		if (configured.length > 0) return configured;
-		const presetName = typeof identity.preset === "string" ? identity.preset : "";
-		const preset = IDENTITY_PRESETS[presetName as IdentityPresetName];
-		if (preset) return preset.special.filter((entry) => entry.kind === kind);
-	} catch {}
+	const config = readAgentConfig(agentsDir);
+	if (config === null) return IDENTITY_PRESETS.minimal.special.filter((entry) => entry.kind === kind);
+	if (!identityModeReadsFiles(resolveIdentityModeFromConfig(config))) return [];
+	const identity = readRecord(config.identity);
+	const configured = readSpecialIdentityEntryList(identity.special).filter((entry) => entry.kind === kind);
+	if (configured.length > 0) return configured;
+	const preset = IDENTITY_PRESETS[String(identity.preset ?? "") as IdentityPresetName];
+	if (preset) return preset.special.filter((entry) => entry.kind === kind);
 	return IDENTITY_PRESETS.minimal.special.filter((entry) => entry.kind === kind);
 }
 
