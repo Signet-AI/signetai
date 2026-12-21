@@ -122,7 +122,8 @@ function rejectedIndexes(
 	operations: readonly Pick<DreamingOperationRequest, "evidence">[],
 ): ReadonlySet<number> {
 	const indexes = result.items.filter((item) => !item.ok).map((item) => item.index);
-	return new Set(indexes.length > 0 ? indexes : result.ok ? [] : operations.map((_operation, index) => index));
+	const requestRejected = !result.ok && result.items.length === 0 && result.retryable === undefined;
+	return new Set(indexes.length === 0 && requestRejected ? operations.map((_operation, index) => index) : indexes);
 }
 
 export function collectRejectedDreamingEvidenceInDb(

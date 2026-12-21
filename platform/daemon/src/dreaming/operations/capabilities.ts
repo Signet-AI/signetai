@@ -1095,7 +1095,7 @@ export function createDreamingCapabilities(params: CreateDreamingCapabilitiesPar
 				return {
 					ok: result.ok,
 					...(result.error ? { error: result.error } : {}),
-					...(result.retryable === true ? { retryable: true } : {}),
+					...(result.retryable !== undefined ? { retryable: result.retryable } : {}),
 					...(result.retryFrom !== undefined ? { retryFrom: result.retryFrom } : {}),
 					...(result.outcomeUnknown !== undefined ? { outcomeUnknown: result.outcomeUnknown } : {}),
 					items: result.items,

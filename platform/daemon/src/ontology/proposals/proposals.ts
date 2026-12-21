@@ -86,6 +86,7 @@ type ProposalRow = {
 };
 
 export interface CreateOntologyProposalInput {
+	readonly proposalId?: string;
 	readonly readScope?: ReadScope;
 	readonly passId?: string;
 	readonly agentId: string;
@@ -248,6 +249,7 @@ export interface FindDuplicateEntityMergesParams {
 }
 
 export interface OntologyOperationInput {
+	readonly proposalId?: string;
 	readonly operation: string;
 	readonly payload: Readonly<Record<string, unknown>>;
 	readonly reason?: string;
@@ -330,6 +332,7 @@ export function applyOntologyOperationBatchInTx(
 		const inserted = insertProposalInTx(
 			db,
 			{
+				proposalId: operation.proposalId,
 				agentId: params.agentId,
 				passId: params.passId,
 				readScope: params.readScope,
@@ -647,12 +650,17 @@ function normalizeDependencyType(value: string | null): DependencyType {
 	throw new OntologyProposalError("payload.link_type must be a supported dependency type", 400);
 }
 
-function getProposalInTx(db: WriteDb, id: string, agentId: string, readScope?: ReadScope): ProposalRow | null {
+function getProposalInTx(db: ReadDb, id: string, agentId: string, readScope?: ReadScope): ProposalRow | null {
 	const scope = readScope ? readScopeSql("", readScope, { visibility: null }) : { sql: "", args: [] };
 	const row = db
 		.prepare(`SELECT * FROM ontology_proposals WHERE id = ? AND agent_id = ? ${scope.sql}`)
 		.get(id, agentId, ...scope.args) as ProposalRow | undefined;
 	return row ?? null;
+}
+
+export function getOntologyProposalInDb(db: ReadDb, id: string, agentId: string): OntologyProposal | null {
+	const row = getProposalInTx(db, id, agentId);
+	return row === null ? null : toProposal(row);
 }
 
 async function getProposalReadRow(
@@ -721,7 +729,7 @@ function isDreamingAttentionEvidenceInTx(
 }
 
 function insertProposalInTx(db: WriteDb, input: CreateOntologyProposalInput, ts: string): OntologyProposal {
-	const id = crypto.randomUUID();
+	const id = input.proposalId ?? crypto.randomUUID();
 	const agentId = requireText(input.agentId, "agentId");
 	const operation = requireText(input.operation, "operation");
 	if (Object.keys(input.payload).length === 0) throw new OntologyProposalError("payload is required", 400);

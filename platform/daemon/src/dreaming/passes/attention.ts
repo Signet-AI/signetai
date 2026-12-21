@@ -346,6 +346,34 @@ function attentionSourceInDb(db: WriteDb, agentId: string, subjectRef: string) {
 	return row ? { evidenceKind, sourceId, compartmentId: row.compartment_id } : null;
 }
 
+export function dreamingAttentionIdInDb(
+	db: ReadDb,
+	input: {
+		readonly agentId: string;
+		readonly kind: DreamingAttentionKind;
+		readonly subjectRef: string;
+		readonly compartmentId: number | null;
+	},
+): string | null {
+	const row = prepareTypedStatement<{ id: string }>(
+		db,
+		"SELECT id FROM dreaming_attention WHERE agent_id = ? AND kind = ? AND subject_ref = ? AND compartment_id IS ?",
+	).get(input.agentId, input.kind, normalizedSubjectRef(input.subjectRef), input.compartmentId);
+	return row?.id ?? null;
+}
+
+export function sameDreamingAttentionDetails(stored: Readonly<Record<string, string>>, requested: unknown): boolean {
+	const normalize = (details: Readonly<Record<string, string>>): string =>
+		JSON.stringify(Object.entries(normalizedDetails(details)).sort(([left], [right]) => left.localeCompare(right)));
+	const record =
+		typeof requested === "object" && requested !== null && !Array.isArray(requested)
+			? Object.fromEntries(
+					Object.entries(requested).flatMap(([key, value]) => (typeof value === "string" ? [[key, value]] : [])),
+				)
+			: {};
+	return normalize(stored) === normalize(record);
+}
+
 export function enqueueDreamingAttentionInTx(
 	db: WriteDb,
 	input: {
@@ -392,11 +420,13 @@ export function enqueueDreamingAttentionInTx(
 		reopen,
 		reopen,
 	);
-	const stored = prepareTypedStatement<{ id: string }>(
-		db,
-		"SELECT id FROM dreaming_attention WHERE agent_id = ? AND kind = ? AND subject_ref = ? AND compartment_id IS ?",
-	).get(input.agentId, input.kind, subjectRef, compartmentId);
-	const id = stored?.id ?? attentionId;
+	const stored = dreamingAttentionIdInDb(db, {
+		agentId: input.agentId,
+		kind: input.kind,
+		subjectRef,
+		compartmentId,
+	});
+	const id = stored ?? attentionId;
 	if (source)
 		db.prepare(
 			"INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES('attention',?,?,?,?) ON CONFLICT DO NOTHING",

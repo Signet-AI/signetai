@@ -519,6 +519,45 @@ describe("dreaming-agent-tools", () => {
 		);
 	});
 
+	it("forwards a non-retryable unknown outcome through the Pi capability", async () => {
+		insertEpisodicMemory("m-capability-unknown", "Capability unknown evidence.");
+		const accessor = getDbAccessor();
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = owner.submit;
+		spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write" && options.operation !== "dreaming.operations.reconcile")
+				return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					throw new Error("injected lost owner reply");
+				}),
+			};
+		});
+		const tools = createDreamingAgentTools({ accessor, agentId: "owner", allowedAgentIds: ["owner"], actor: "owner" });
+		const result = readResult(
+			await findTool(tools, "apply_ontology_ops").execute(
+				"call",
+				{
+					agentId: "owner",
+					operations: [
+						{
+							operation: "create_entity",
+							payload: { name: "Capability unknown entity", type: "project" },
+							evidence: [{ source_ref: "memory:m-capability-unknown", quote: "Capability unknown evidence." }],
+						},
+					],
+				},
+				undefined,
+				undefined,
+				{} as never,
+			),
+		);
+
+		expect(result).toMatchObject({ ok: false, retryable: false, outcomeUnknown: [0] });
+	});
+
 	it("isolates reads by agentId: search_entities only returns the caller's entities", async () => {
 		insertEntity("e-owner", "Owner Entity", "owner entity", "owner");
 		insertEntity("e-other", "Other Entity", "other entity", "intruder");
