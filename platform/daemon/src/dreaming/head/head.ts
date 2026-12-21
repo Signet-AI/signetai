@@ -2,7 +2,7 @@ import { type ReadScope, requireReadScope } from "@signet/core";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 
-export const MEMORY_HEAD_MAX_TOKENS = 1000;
+export { MEMORY_HEAD_MAX_TOKENS } from "./budget";
 export type MemoryHeadWriteResult =
 	| { readonly ok: true; readonly revision: number }
 	| { readonly ok: false; readonly error: string; readonly code?: "busy" | "invalid" | "unavailable" };

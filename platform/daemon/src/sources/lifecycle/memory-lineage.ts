@@ -30,7 +30,7 @@ import { awaitEmbeddingProviderAvailable } from "../../inference/embeddings/circ
 import { EPISODIC_CAPTURED_AT_FLOOR, timestampMillis } from "../../dreaming/evidence/episodic-sources";
 import { logger } from "../../runtime/logging/logger";
 import { loadMemoryConfig } from "../../config/memory-config";
-import { MEMORY_HEAD_MAX_TOKENS } from "../../dreaming/head/head";
+import { MEMORY_HEAD_MAX_TOKENS } from "../../dreaming/head/budget";
 import { resolveReadScope, type ReadScope } from "../../recall/scope/read-scope";
 import { contentRead } from "../../recall/scope/content-read";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../providers/native-memory/constants";

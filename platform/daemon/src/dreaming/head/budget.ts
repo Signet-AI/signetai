@@ -1,0 +1,1 @@
+export const MEMORY_HEAD_MAX_TOKENS = 1000;
