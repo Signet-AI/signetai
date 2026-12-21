@@ -154,7 +154,7 @@ export class OpenCodeConnector extends BaseConnector {
 		ledger.remove(this.getApiKeyFilePath(opencodePath));
 		const pluginFilePath = this.getPluginFilePath(opencodePath);
 		ledger.write(pluginFilePath, buildPluginBundle(), {
-			owned: (prior) => prior.toString("utf-8").includes("SIGNET_DAEMON_URL"),
+			signet: ["SIGNET_DAEMON_URL"],
 		});
 		filesWritten.push(pluginFilePath);
 		this.ensureConfigFile(opencodePath, save);

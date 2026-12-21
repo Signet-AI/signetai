@@ -1025,7 +1025,7 @@ configured by rejecting session claims from the second path (HTTP 409).
 
 		const migrationMdPath = join(hookDir, "MIGRATION.md");
 
-		const owned = { owned: (): boolean => true };
+		const owned = { signet: [] };
 		ledger.write(hookMdPath, hookMd, owned);
 		ledger.write(handlerJsPath, handlerJs, owned);
 		ledger.write(

@@ -95,7 +95,7 @@ function ledgerFs(ledger: InstallLedger): Fs {
 		write: (path, content) => {
 			ledger.write(path, content, {
 				write: writeConfigText,
-				owned: () => path.split(/[\\/]/).includes("signet-plugin-marketplace"),
+				...(path.split(/[\\/]/).includes("signet-plugin-marketplace") ? { signet: [] } : {}),
 			});
 		},
 		remove: (path) => {

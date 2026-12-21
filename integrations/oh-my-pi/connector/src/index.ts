@@ -120,7 +120,7 @@ export class OhMyPiConnector extends BaseConnector {
 		if (
 			ledger.write(targetPath, managedContent, {
 				mode: 0o600,
-				owned: (prior) => prior.toString("utf-8").includes(OH_MY_PI_MANAGED_MARKER),
+				signet: [OH_MY_PI_MANAGED_MARKER],
 			})
 		) {
 			filesWritten.push(targetPath);

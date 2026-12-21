@@ -10,6 +10,7 @@ import {
 	unlinkSync,
 } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { dirname } from "node:path";
 import { atomicWriteText } from "./files";
 import { denied } from "./workspace-links";
 
@@ -80,8 +81,10 @@ function rollback(undo: readonly Undo[]): void {
 			symlinkSync(item.link, item.path, process.platform === "win32" ? "junction" : "dir");
 			continue;
 		}
-		if (item.bytes !== null) atomicWriteText(item.path, item.bytes);
-		else if (stat(item.path) === undefined) mkdirSync(item.path);
+		if (item.bytes !== null) {
+			mkdirSync(dirname(item.path), { recursive: true });
+			atomicWriteText(item.path, item.bytes);
+		} else if (stat(item.path) === undefined) mkdirSync(item.path);
 	}
 }
 

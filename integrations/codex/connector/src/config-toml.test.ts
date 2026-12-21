@@ -1924,3 +1924,14 @@ describe("CodexConnector workspace links", () => {
 		expect(readlinkSync(join(codexDir, "skills"))).toBe(join(ws, "skills"));
 	});
 });
+
+describe("CodexConnector native plugin bundle ownership", () => {
+	test("restores a user's own file at a bundle path on uninstall", async () => {
+		const path = join(codexDir, ".tmp", "signet-plugin-marketplace", ".agents", "plugins", "marketplace.json");
+		mkdirSync(join(path, ".."), { recursive: true });
+		writeFileSync(path, '{"mine":true}\n');
+		await nativePluginConnector().install(tempHome);
+		await nativePluginConnector().uninstall(tempHome);
+		expect(readFileSync(path, "utf-8")).toBe('{"mine":true}\n');
+	});
+});
