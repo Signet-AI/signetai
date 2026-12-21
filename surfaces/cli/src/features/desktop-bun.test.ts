@@ -86,7 +86,12 @@ describe("desktop Bun preflight", () => {
 			chmodSync(path, 0o755);
 			expect(readDesktopBunVersion({ PATH: root })).toBe("1.3.14");
 			rmSync(path);
-			expect(() => readDesktopBunVersion({ PATH: root })).toThrow("Could not check Bun");
+			expect(() => readDesktopBunVersion({ PATH: root })).toThrow("no bun executable found on PATH");
+			writeFileSync(path, "#!/bin/sh\necho broken postinstall >&2\nexit 3\n");
+			chmodSync(path, 0o755);
+			expect(() => readDesktopBunVersion({ PATH: root })).toThrow(
+				`${path} --version failed: exited with status 3: broken postinstall`,
+			);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
