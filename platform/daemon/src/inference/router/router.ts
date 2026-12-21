@@ -1,7 +1,7 @@
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { PiAgentRetryPolicy, PiAgentTool } from "../providers/pi-agent-protocol";
 import { randomUUID } from "node:crypto";
-import { readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
+import { stat as statAsync } from "node:fs/promises";
 import { isAbsolute, join, normalize, resolve } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type {
@@ -24,7 +24,6 @@ import {
 	isLocalInferenceEndpoint,
 	parseRoutingConfig,
 	parseRoutingTargetRef,
-	parseYamlDocument,
 	AGENT_CONFIG_FILE,
 	resolveAgentConfigFile,
 	resolveAcpxModelSelection,
@@ -34,6 +33,7 @@ import {
 } from "@signet/core";
 import { isOAuthProvider, resolveOAuthCredential } from "../providers/oauth";
 import { type ResolvedInferenceCredential, createRoutingProvider } from "./provider-factory";
+import { readRuntimeConfig } from "../../config/memory-config";
 import { logger } from "../../runtime/logging/logger";
 import { createDreamingAcpxMcpConfig } from "../../dreaming/tools/acpx-mcp";
 import { bindDreamingPassTools } from "../../dreaming/tools/pass-tools";
@@ -558,7 +558,7 @@ export class InferenceRouter {
 			if (path !== null) {
 				const stat = await statAsync(path);
 				signature = `${path}:${stat.mtimeMs}:${stat.size}`;
-				raw = parseYamlDocument(await readFileAsync(path, "utf-8"));
+				raw = readRuntimeConfig(this.agentsDir).yaml;
 			}
 		} catch (error) {
 			return {

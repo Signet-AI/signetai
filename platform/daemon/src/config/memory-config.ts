@@ -28,6 +28,7 @@ import { type AuthConfig, parseAuthConfig } from "../auth/config";
 import type { EmbeddingCostRates } from "../embeddings/usage/cost";
 import { MAX_LLM_CONCURRENCY } from "../inference/router/llm-concurrency-limits";
 import { logger } from "../runtime/logging/logger";
+import { ownedRuntimeConfig } from "./runtime-config-store";
 import { DEFAULT_DREAMING_POLICIES } from "../dreaming/passes/policies";
 
 export interface EmbeddingConfig {
@@ -433,14 +434,30 @@ const runtimeSchema = z.object({
 	memory: z.record(z.string(), z.unknown()).optional(),
 	network: z.object({ mode: z.enum(NETWORK_MODES).default("localhost") }).prefault({}),
 });
-export function readRuntimeConfig(agentsDir: string): {
+export interface RuntimeConfig {
 	readonly path: string | undefined;
 	readonly yaml: Record<string, unknown>;
 	readonly embedding: EmbeddingConfig;
 	readonly search: MemorySearchConfig;
 	readonly auth: AuthConfig;
 	readonly network: NetworkMode;
-} {
+}
+
+export interface RuntimeConfigSnapshot {
+	readonly runtime: RuntimeConfig;
+	readonly memory: ResolvedMemoryConfig;
+}
+
+export function readRuntimeConfig(agentsDir: string): RuntimeConfig {
+	return ownedRuntimeConfig(agentsDir)?.runtime ?? readRuntimeConfigFile(agentsDir);
+}
+
+export function parseWorkspaceConfig(agentsDir: string): RuntimeConfigSnapshot {
+	const runtime = readRuntimeConfigFile(agentsDir);
+	return { runtime, memory: resolveMemoryConfig(agentsDir, runtime) };
+}
+
+function readRuntimeConfigFile(agentsDir: string): RuntimeConfig {
 	const path = resolveAgentConfigFile(agentsDir) ?? undefined;
 	try {
 		return parseRuntimeConfig(agentsDir, path, path ? readFileSync(path, "utf8") : "");
@@ -451,11 +468,7 @@ export function readRuntimeConfig(agentsDir: string): {
 		);
 	}
 }
-function parseRuntimeConfig(
-	agentsDir: string,
-	path: string | undefined,
-	source: string,
-): ReturnType<typeof readRuntimeConfig> {
+function parseRuntimeConfig(agentsDir: string, path: string | undefined, source: string): RuntimeConfig {
 	try {
 		const yaml = source ? parseRuntimeYaml(source) : {};
 		const result = runtimeSchema.safeParse(yaml);
@@ -603,12 +616,16 @@ const IGNORED_PIPELINE_KEYS = [
 	["reflections", "maxSummaries"],
 ] as const;
 
+const warnedIgnoredKeys = new Set<string>();
+
 export function warnIgnoredKeys(root: unknown, prefix: string, paths: readonly (readonly string[])[]): void {
 	for (const path of paths) {
 		const parent = path.slice(0, -1).reduce<unknown>((node, key) => (isRecord(node) ? node[key] : undefined), root);
 		const key = path[path.length - 1];
-		if (key === undefined || !isRecord(parent) || !Object.hasOwn(parent, key)) continue;
-		logger.warn("config", `${prefix}.${path.join(".")} is not read and has no effect; remove it from agent.yaml`);
+		const name = `${prefix}.${path.join(".")}`;
+		if (key === undefined || !isRecord(parent) || !Object.hasOwn(parent, key) || warnedIgnoredKeys.has(name)) continue;
+		warnedIgnoredKeys.add(name);
+		logger.warn("config", `${name} is not read and has no effect; remove it from agent.yaml`);
 	}
 }
 
@@ -1127,12 +1144,12 @@ export function graphWriteCaps(cfg: ResolvedMemoryConfig): {
 }
 
 export function loadMemoryConfig(agentsDir: string): ResolvedMemoryConfig {
-	return resolveMemoryConfig(agentsDir, readRuntimeConfig(agentsDir));
+	return ownedRuntimeConfig(agentsDir)?.memory ?? parseWorkspaceConfig(agentsDir).memory;
 }
 export function loadMemoryConfigFromText(agentsDir: string, source: string, path: string): ResolvedMemoryConfig {
 	return resolveMemoryConfig(agentsDir, parseRuntimeConfig(agentsDir, path, source));
 }
-function resolveMemoryConfig(agentsDir: string, config: ReturnType<typeof readRuntimeConfig>): ResolvedMemoryConfig {
+function resolveMemoryConfig(agentsDir: string, config: RuntimeConfig): ResolvedMemoryConfig {
 	try {
 		rejectRetiredEmbeddingConfig(config.yaml);
 		const warmNative = envBool("SIGNET_EMBEDDING_WARM_NATIVE");

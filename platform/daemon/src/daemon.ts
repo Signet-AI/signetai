@@ -30,9 +30,7 @@ import {
 	normalizeAgentRosterEntry,
 	parseRoutingConfig,
 	parseRoutingTargetRef,
-	parseSimpleYaml,
 	AGENT_CONFIG_FILE,
-	resolveAgentConfigFile,
 	preflightWorkspace,
 	resolveDefaultBasePath,
 	resolveWorkspaceLayout,
@@ -53,6 +51,7 @@ import { bindWithRetry } from "./http/server/bind-with-retry";
 import { internalSelfHost, planDaemonListen, recordDaemonListen } from "./http/server/listen-plan";
 import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
 import { migrateAgentConfig } from "./config/migration";
+import { openRuntimeConfig, reloadRuntimeConfig } from "./config/runtime-config-store";
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
 import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
 import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
@@ -1428,18 +1427,7 @@ function startFileWatcher() {
 		logger.info("watcher", "File changed", { path });
 		const base = basename(path);
 		const isRuntimeConfig = base === AGENT_CONFIG_FILE;
-		if (isRuntimeConfig) {
-			try {
-				loadMemoryConfig(AGENTS_DIR);
-			} catch (error) {
-				logger.error(
-					"config",
-					"Rejected runtime config change",
-					error instanceof Error ? error : new Error("invalid runtime configuration"),
-				);
-				return;
-			}
-		}
+		if (isRuntimeConfig && !reloadRuntimeConfig(AGENTS_DIR)?.valid) return;
 		invalidateInferenceConfigForPath(path);
 		scheduleAutoCommit(path);
 
@@ -1639,18 +1627,8 @@ function executorForTargetRef(
 }
 
 async function syncAgentRoster(agentsDir: string): Promise<void> {
-	const path = resolveAgentConfigFile(agentsDir);
-	let roster: readonly AgentDefinition[] = [];
-	if (path !== null) {
-		try {
-			const yaml = parseSimpleYaml(readFileSync(path, "utf-8")) as Record<string, unknown>;
-			const agents = yaml.agents as Record<string, unknown> | undefined;
-			const raw = agents?.roster;
-			if (Array.isArray(raw)) {
-				roster = raw as AgentDefinition[];
-			}
-		} catch {}
-	}
+	const agents = readRuntimeConfig(agentsDir).yaml.agents as Record<string, unknown> | undefined;
+	const roster: readonly AgentDefinition[] = Array.isArray(agents?.roster) ? (agents.roster as AgentDefinition[]) : [];
 	if (roster.length === 0) return;
 
 	const now = new Date().toISOString();
@@ -1682,10 +1660,8 @@ async function syncAgentRoster(agentsDir: string): Promise<void> {
 }
 
 function configuredInferenceMode(agentsDir: string): "local" | "remote" | "unknown" {
-	const path = resolveAgentConfigFile(agentsDir);
-	if (path === null) return "unknown";
 	try {
-		const routing = parseRoutingConfig(parseSimpleYaml(readFileSync(path, "utf-8")));
+		const routing = parseRoutingConfig(readRuntimeConfig(agentsDir).yaml);
 		if (!routing.ok || !routing.value.enabled) return "unknown";
 		const localities = configuredRoutingTargetRefs(routing.value).flatMap((ref) => {
 			const [targetId] = ref.split("/", 1);
@@ -2358,7 +2334,7 @@ async function main() {
 			error: err instanceof Error ? err.message : String(err),
 		});
 	}
-	const startupMemoryConfig = loadMemoryConfig(AGENTS_DIR);
+	const startupMemoryConfig = openRuntimeConfig(AGENTS_DIR).memory;
 	reloadAuthState(AGENTS_DIR);
 	dbOwnerClient = recallOwner;
 	await registerDbOwnerClient(MEMORY_DB, dbOwnerClient);
