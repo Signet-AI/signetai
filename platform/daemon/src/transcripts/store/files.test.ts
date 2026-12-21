@@ -16,6 +16,8 @@ import { tmpdir } from "node:os";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { redactTranscriptFileBatch, type TranscriptFileBatch, type TranscriptFileCheckpoint } from "./files";
+import { canonicalRecordId, contentSha256, readCanonicalUnits } from "./canonical-reader";
+import { logger } from "../../runtime/logging/logger";
 
 const AGENT = "agent-a";
 const KEY = "target-session";
@@ -352,4 +354,103 @@ test("a positional prefix preserves record order and multiplicity across cleanup
 	expect(checkpoint?.prefixCount).toBe(total);
 	expect(checkpoint?.prefixHash).toBe(expected.toString("hex"));
 	expect(readFileSync(path, "utf8")).toBe(kept);
+});
+
+function canonical(agent: string, key: string, seq: number, content: string): string {
+	const base = {
+		schema: "signet.transcript.v1" as const,
+		captured_at: "2020-01-01T00:00:00.000Z",
+		agent_id: agent,
+		harness: "codex",
+		session_key: key,
+		session_id: key,
+		project: null,
+		seq,
+		role: "user" as const,
+		content,
+		source_format: "markdown" as const,
+		source_sha256: contentSha256(content),
+	};
+	return JSON.stringify({ ...base, id: canonicalRecordId(base) });
+}
+
+function unescapedSplit(line: string): string {
+	return line.replace(/[\u2028\u2029]/g, "\n");
+}
+
+test("a split record with a record glued to its last piece is recovered and purged by its own session", async () => {
+	const split = unescapedSplit(canonical(AGENT, "other", 1, "kept before\u2028kept after"));
+	const glued = canonical(AGENT, KEY, 1, "purged private quokka");
+	const after = canonical(AGENT, "other", 2, "kept tail");
+	writeFileSync(path, `${split}${glued}\n${after}\n`);
+	const units: string[] = [];
+	for await (const unit of readCanonicalUnits(path)) if (unit.record) units.push(unit.record.content);
+	expect(units).toEqual(["kept before\u2028kept after", "purged private quokka", "kept tail"]);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${split}\n${after}\n`);
+});
+
+test("record-start text quoted inside content does not cut a split record", async () => {
+	const quoted = 'say {"schema":"signet.transcript.v1","agent_id":"x"} please';
+	const split = unescapedSplit(canonical(AGENT, "other", 1, `before\u2028${quoted}\u2029after`));
+	writeFileSync(path, `${split}\n`);
+	const units: string[] = [];
+	for await (const unit of readCanonicalUnits(path)) if (unit.record) units.push(unit.record.content);
+	expect(units).toEqual([`before\u2028${quoted}\u2029after`]);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${split}\n`);
+});
+
+test("purging an unrelated session keeps a verified record glued after garbage", async () => {
+	const verified = canonical(AGENT, "other", 1, "verified sibling");
+	writeFileSync(path, `garbage${verified}\n`);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${verified}\n`);
+});
+
+test("records base purge preserved stay byte-identical", async () => {
+	const lines = [
+		`${canonical(AGENT, "other", 1, "intact other")}\n`,
+		`${canonical("agent-b", KEY, 1, "other agent same key")}\n`,
+		record(AGENT, "other", 50, 3),
+		`${JSON.stringify({ meta: { agent_id: AGENT, session_key: KEY }, agent_id: "agent-b", session_key: KEY })}\n`,
+		`${canonical(AGENT, "other", 2, "crlf other")}\r\n`,
+		"\n",
+	];
+	writeFileSync(path, lines.join("") + `${canonical(AGENT, KEY, 1, "purged")}\n`);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(lines.join(""));
+});
+
+test("a line too large to verify is left untouched and reported", async () => {
+	const huge = `{"schema":"signet.transcript.v1","content":"${"z".repeat(12 * 1024 * 1024)}`;
+	const kept = `${canonical(AGENT, "other", 1, "neighbour")}\n`;
+	writeFileSync(path, `${huge}\n${kept}`);
+	const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
+	try {
+		await drain();
+		expect(
+			warn.mock.calls.some(
+				([, message]) => message === "Canonical transcript line too large to verify; left unchanged",
+			),
+		).toBe(true);
+	} finally {
+		warn.mockRestore();
+	}
+	expect(readFileSync(path, "utf8")).toBe(`${huge}\n${kept}`);
+});
+
+test("unreadable lines are reported once per file with a count", async () => {
+	const lines = Array.from({ length: 5000 }, (_, index) => `not a record ${index}\n`).join("");
+	writeFileSync(path, lines);
+	const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
+	try {
+		for (let pass = 0; pass < 2; pass++)
+			for await (const unit of readCanonicalUnits(path)) expect(unit.record).toBeNull();
+		const reports = warn.mock.calls.filter(([, message]) => String(message).startsWith("Canonical transcript"));
+		expect(reports).toHaveLength(1);
+		expect(reports[0]?.[2]).toMatchObject({ path, lines: 5000, firstLine: 1 });
+	} finally {
+		warn.mockRestore();
+	}
 });

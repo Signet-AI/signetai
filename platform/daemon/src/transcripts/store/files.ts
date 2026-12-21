@@ -1,22 +1,19 @@
 import { sessionKeyForms } from "../../sessions/end-state";
+import { logger } from "../../runtime/logging/logger";
 import { attempt } from "@signet/core";
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { type FileHandle, mkdir } from "node:fs/promises";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { parse } from "yaml";
 import {
 	openContainedTranscriptFile,
 	removeContainedTranscriptPath,
 	replaceContainedTranscriptFile,
 } from "../import/safe-fs";
-import { readCanonicalUnits } from "./canonical-reader";
-import {
-	type CanonicalTranscriptRecord,
-	withTranscriptFileLock,
-	chainTranscriptRecord,
-	TRANSCRIPT_PREFIX_SEED,
-} from "./jsonl";
+import { type ByteLine, byteLine, type CanonicalUnit, CanonicalUnitParser } from "./canonical-reader";
+import { withTranscriptFileLock, chainTranscriptRecord, TRANSCRIPT_PREFIX_SEED } from "./jsonl";
 
 export interface TranscriptFileCheckpoint {
 	readonly inode: number;
@@ -40,6 +37,8 @@ const BATCH_BYTES = 4 * 1024 * 1024;
 const MAX_TOKEN = 8192;
 const NAMES = ["agent_id", "session_key", "session_id", "source_sha256", "role"];
 const HASH = /^[0-9a-f]{64}$/;
+const NEWLINE_BYTES = Buffer.from("\n");
+const NO_BYTES = Buffer.alloc(0);
 const ABSENT = 0;
 const NULLISH = 1;
 const TEXT = 2;
@@ -181,84 +180,223 @@ function unattributed(scan: Scan): boolean {
 	return scan.kinds[index] === ABSENT || scan.kinds[index] === NULLISH;
 }
 
+const EMPTY = 0;
+const OPEN = 1;
+const CLOSED = 2;
+const BAD = 3;
+
+interface Shape {
+	state: number;
+	depth: number;
+	inString: boolean;
+	escaped: boolean;
+}
+
+function freshShape(): Shape {
+	return { state: EMPTY, depth: 0, inString: false, escaped: false };
+}
+
+function shapeFeed(shape: Shape, bytes: Uint8Array, start: number, end: number): void {
+	for (let i = start; i < end && shape.state !== BAD; i++) {
+		const byte = bytes[i];
+		if (shape.inString) {
+			if (shape.escaped) shape.escaped = false;
+			else if (byte === 0x5c) shape.escaped = true;
+			else if (byte === 0x22) shape.inString = false;
+			continue;
+		}
+		if (byte === 0x20 || byte === 0x09 || byte === 0x0d) continue;
+		if (shape.state === EMPTY) {
+			if (byte === 0x7b) {
+				shape.state = OPEN;
+				shape.depth = 1;
+			} else shape.state = BAD;
+			continue;
+		}
+		if (shape.state === CLOSED) {
+			shape.state = BAD;
+			continue;
+		}
+		if (byte === 0x22) shape.inString = true;
+		else if (byte === 0x7b || byte === 0x5b) shape.depth++;
+		else if ((byte === 0x7d || byte === 0x5d) && --shape.depth === 0) shape.state = CLOSED;
+	}
+}
+
 interface DamagedUnit {
 	readonly offset: number;
 	readonly body: number;
 	readonly terminator: number;
-	readonly record: CanonicalTranscriptRecord | null;
+	readonly record: boolean;
 	readonly agentId: string | null;
 	readonly sessionKey: string | null;
+	readonly role: string;
+	readonly hash: string;
 }
 
 interface DamagedRange {
 	readonly start: number;
-	end: number;
-	readonly units: DamagedUnit[];
+	readonly end: number;
+	readonly units: readonly DamagedUnit[];
 }
 
 interface RangeRedaction {
 	readonly start: number;
 	readonly end: number;
 	readonly drops: readonly (readonly [number, number])[];
-	readonly owned: readonly CanonicalTranscriptRecord[];
+	readonly owned: readonly DamagedUnit[];
 }
 
-const damageCache = new Map<string, { readonly key: string; readonly ranges: readonly DamagedRange[] }>();
-const DAMAGE_CACHE_FILES = 8;
+const PRESCAN_CHUNK_BYTES = 1024 * 1024;
+const MAX_CANDIDATE_BYTES = 4 * 1024 * 1024;
+const MAX_DAMAGE_RUN_LINES = 256;
+const MAX_DAMAGE_RUN_BYTES = 16 * 1024 * 1024;
+const DAMAGE_CACHE_BYTES = 8 * 1024 * 1024;
+const damageCache = new Map<
+	string,
+	{ readonly key: string; readonly ranges: readonly DamagedRange[]; readonly bytes: number }
+>();
+let damageCacheBytes = 0;
+
+function damagedUnit(item: CanonicalUnit): DamagedUnit | null {
+	if (item.kind === "blank") return null;
+	const placed = { offset: item.offset, body: item.body.length, terminator: item.terminator.length };
+	const record = item.record;
+	if (record)
+		return {
+			...placed,
+			record: true,
+			agentId: record.agent_id,
+			sessionKey: record.session_key ?? record.session_id,
+			role: record.role,
+			hash: record.source_sha256,
+		};
+	const owner = freshScan();
+	feed(owner, item.body, 0, item.body.length);
+	const text = (index: number): string | null => (owner.kinds[index] === TEXT ? (owner.texts[index] ?? null) : null);
+	return { ...placed, record: false, agentId: text(0), sessionKey: text(1) ?? text(2), role: "", hash: "" };
+}
+
+function cacheDamage(path: string, key: string, ranges: readonly DamagedRange[]): void {
+	const previous = damageCache.get(path);
+	if (previous) {
+		damageCache.delete(path);
+		damageCacheBytes -= previous.bytes;
+	}
+	let bytes = 64;
+	for (const range of ranges)
+		for (const item of range.units) bytes += 96 + (item.agentId?.length ?? 0) + (item.sessionKey?.length ?? 0);
+	if (bytes > DAMAGE_CACHE_BYTES) return;
+	for (const [entry, value] of damageCache) {
+		if (damageCacheBytes + bytes <= DAMAGE_CACHE_BYTES) break;
+		damageCache.delete(entry);
+		damageCacheBytes -= value.bytes;
+	}
+	damageCache.set(path, { key, ranges, bytes });
+	damageCacheBytes += bytes;
+}
 
 async function damagedRanges(path: string, source: FileHandle, stat: Stats): Promise<readonly DamagedRange[]> {
 	const key = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
 	const cached = damageCache.get(path);
 	if (cached?.key === key) return cached.ranges;
 	const ranges: DamagedRange[] = [];
-	for await (const unit of readCanonicalUnits(path, source)) {
-		const whole =
-			unit.offset === unit.span.start &&
-			!unit.body.includes(0x0a) &&
-			unit.body.length + unit.terminator.length === unit.span.end - unit.span.start;
-		if (unit.kind === "blank" || (unit.kind === "record" && whole)) continue;
-		const owner = unit.record ? null : freshScan();
-		if (owner) feed(owner, unit.body, 0, unit.body.length);
-		const text = (index: number): string | null =>
-			owner && owner.kinds[index] === TEXT ? (owner.texts[index] ?? null) : null;
-		const damaged = {
-			offset: unit.offset,
-			body: unit.body.length,
-			terminator: unit.terminator.length,
-			record: unit.record,
-			agentId: unit.record?.agent_id ?? text(0),
-			sessionKey: unit.record ? (unit.record.session_key ?? unit.record.session_id) : (text(1) ?? text(2)),
-		};
-		if (unit.kind === "unrecoverable" && owner && !unattributed(owner)) continue;
-		const current = ranges.at(-1);
-		if (current && unit.span.start < current.end) {
-			current.units.push(damaged);
-			current.end = Math.max(current.end, unit.span.end);
-			continue;
+	let run: ByteLine[] = [];
+	let runBytes = 0;
+	const flushRun = (): void => {
+		const first = run[0];
+		const last = run.at(-1);
+		if (first && last) {
+			const parser = new CanonicalUnitParser();
+			const units = [...run.flatMap((line) => parser.push(line)), ...parser.end()].flatMap((item) => {
+				const damaged = damagedUnit(item);
+				return damaged ? [damaged] : [];
+			});
+			if (units.length > 0)
+				ranges.push({ start: first.offset, end: last.offset + last.raw.length + last.terminator.length, units });
 		}
-		ranges.push({ start: unit.span.start, end: unit.span.end, units: [damaged] });
+		run = [];
+		runBytes = 0;
+	};
+	let scan = freshScan();
+	let shape = freshShape();
+	let parts: Buffer[] | null = [];
+	let partsBytes = 0;
+	let lineStart = 0;
+	let number = 0;
+	let oversize = 0;
+	let firstOversize = 0;
+	const endLine = (terminator: Buffer): void => {
+		number++;
+		if (shape.state === CLOSED && !unattributed(scan)) flushRun();
+		else if (parts === null) {
+			flushRun();
+			if (oversize++ === 0) firstOversize = number;
+		} else if (shape.state !== EMPTY || run.length > 0) {
+			const line = byteLine(number, lineStart, Buffer.concat(parts), terminator);
+			run.push(line);
+			runBytes += line.raw.length;
+			if (run.length >= MAX_DAMAGE_RUN_LINES || runBytes >= MAX_DAMAGE_RUN_BYTES) flushRun();
+		}
+		scan = freshScan();
+		shape = freshShape();
+		parts = [];
+		partsBytes = 0;
+	};
+	const chunk = Buffer.alloc(Math.min(PRESCAN_CHUNK_BYTES, Math.max(1, stat.size)));
+	let position = 0;
+	for (;;) {
+		const { bytesRead } = await source.read(chunk, 0, chunk.length, position);
+		if (bytesRead === 0) break;
+		const read = chunk.subarray(0, bytesRead);
+		let start = 0;
+		for (;;) {
+			const newline = read.indexOf(0x0a, start);
+			const end = newline === -1 ? bytesRead : newline;
+			feed(scan, read, start, end);
+			shapeFeed(shape, read, start, end);
+			if (parts !== null && partsBytes + end - start > MAX_CANDIDATE_BYTES) parts = null;
+			if (parts !== null && end > start) {
+				parts.push(Buffer.from(read.subarray(start, end)));
+				partsBytes += end - start;
+			}
+			if (newline === -1) break;
+			endLine(NEWLINE_BYTES);
+			lineStart = position + newline + 1;
+			start = newline + 1;
+		}
+		position += bytesRead;
+		await yieldToEventLoop();
 	}
-	if (damageCache.size >= DAMAGE_CACHE_FILES) damageCache.clear();
-	damageCache.set(path, { key, ranges });
+	if (position > lineStart) endLine(NO_BYTES);
+	flushRun();
+	if (oversize > 0)
+		logger.warn("transcripts", "Canonical transcript line too large to verify; left unchanged", {
+			path,
+			lines: oversize,
+			firstLine: firstOversize,
+			limitBytes: MAX_CANDIDATE_BYTES,
+		});
+	cacheDamage(path, key, ranges);
 	return ranges;
 }
 
 function claims(unit: DamagedUnit, agentId: string, sessionKey: string): boolean {
-	if (unit.agentId === null || unit.sessionKey === null) return unit.record === null;
+	if (unit.agentId === null || unit.sessionKey === null) return !unit.record;
 	return unit.agentId === agentId && sessionKeyForms(sessionKey).includes(unit.sessionKey);
 }
 
 function redactRanges(ranges: readonly DamagedRange[], agentId: string, sessionKey: string): readonly RangeRedaction[] {
 	return ranges.map((range) => {
 		const drops: (readonly [number, number])[] = [];
-		const owned: CanonicalTranscriptRecord[] = [];
+		const owned: DamagedUnit[] = [];
 		let midLine = false;
 		for (const unit of range.units) {
 			if (!claims(unit, agentId, sessionKey)) {
 				midLine = unit.terminator === 0;
 				continue;
 			}
-			if (unit.record) owned.push(unit.record);
+			if (unit.record) owned.push(unit);
 			const keepTerminator = midLine && unit.terminator > 0;
 			drops.push([unit.offset, unit.offset + unit.body + (keepTerminator ? 0 : unit.terminator)]);
 			if (unit.terminator > 0) midLine = false;
@@ -551,8 +689,8 @@ export async function redactTranscriptFileBatch(input: {
 						if (damaged && range.end === base.offset + end) {
 							for (const record of range.owned) {
 								records++;
-								if (!HASH.test(record.source_sha256)) continue;
-								prefixHash = chainTranscriptRecord(prefixHash, record.role, record.source_sha256);
+								if (!HASH.test(record.hash)) continue;
+								prefixHash = chainTranscriptRecord(prefixHash, record.role, record.hash);
 								prefixCount++;
 								positions.push({ position: prefixCount, hash: prefixHash });
 							}
