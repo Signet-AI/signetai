@@ -1,18 +1,19 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import {
 	BaseConnector,
+	type InstallLedger,
 	type InstallResult,
 	type UninstallResult,
 	atomicWriteJson,
 	keepSignetApiKeyFilePrivate,
-	resolveSignetMcpCommand,
 	resolveHarnessMcpCommand,
 	resolveSignetCliCommand,
 	resolveInstallApiKey,
-	renderCommand,
+	buildHookCommand,
+	isSignetHookCommand,
 	parseHookLauncher,
 	readMcpLauncher,
 	cliFromMcp,
@@ -21,12 +22,7 @@ import {
 	type ResolvedCommand,
 	writeConfigText,
 } from "@signet/connector-base";
-import {
-	expandHome,
-	resolvePromptSubmitTimeoutMs,
-	resolveSessionStartTimeoutMs,
-	resolveSignetDaemonUrl,
-} from "@signet/core";
+import { expandHome, resolvePromptSubmitTimeoutMs, resolveSessionStartTimeoutMs } from "@signet/core";
 function readHookLauncher(path: string, warnings: string[]): ResolvedCommand | undefined {
 	if (!existsSync(path)) return undefined;
 	const content = readFileSync(path, "utf-8");
@@ -48,39 +44,6 @@ export interface KimiMcpStdioConfig {
 	readonly command: string;
 	readonly args: readonly string[];
 	readonly env?: Readonly<Record<string, string>>;
-}
-
-function readEnv(name: string): string | undefined {
-	const value = process.env[name];
-	if (typeof value !== "string") return undefined;
-	const trimmed = value.trim();
-	return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function resolveRemoteDaemonUrl(): string | null {
-	const explicit = readEnv("SIGNET_DAEMON_URL");
-	if (!explicit) return null;
-	return resolveSignetDaemonUrl();
-}
-
-function readAuthTokenEnv(): string | undefined {
-	return readEnv("SIGNET_API_KEY") ?? readEnv("SIGNET_TOKEN");
-}
-
-function shellQuote(value: string): string {
-	return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
-function cmdEnvQuote(value: string): string {
-	return value.replace(/[\^"&|<>]/g, "^$&");
-}
-
-function withRemoteDaemonEnv(
-	command: string,
-	remoteDaemonUrl: string | null,
-	apiKey: string | null | undefined,
-): string {
-	return command;
 }
 
 const SIGNET_HOOK_COMMENT = "# Signet lifecycle hook (managed by signet)";
@@ -112,34 +75,22 @@ function resolveKimiPromptSubmitTimeoutSeconds(): number {
 	);
 }
 
-export function buildKimiHookEntries(
-	signetArgs: readonly string[],
-	remoteDaemonUrl: string | null = resolveRemoteDaemonUrl(),
-	apiKey: string | null | undefined = readAuthTokenEnv(),
-): KimiHookEntry[] {
-	const cmd = (subcommand: string, kimiJson: boolean): string =>
-		withRemoteDaemonEnv(
-			renderCommand({
-				command: signetArgs[0] ?? "signet",
-				args: [...signetArgs.slice(1), "hook", subcommand, "-H", "kimi", ...(kimiJson ? ["--kimi-json"] : [])],
-			}),
-			remoteDaemonUrl,
-			apiKey,
-		);
+export function buildKimiHookEntries(signetArgs: readonly string[]): KimiHookEntry[] {
+	const launcher = { command: signetArgs[0] ?? "signet", args: signetArgs.slice(1) };
 	return [
 		{
 			event: "SessionStart",
-			command: cmd("session-start", true),
+			command: buildHookCommand(launcher, "session-start", "kimi"),
 			timeout: resolveKimiSessionStartTimeoutSeconds(),
 		},
 		{
 			event: "UserPromptSubmit",
-			command: cmd("user-prompt-submit", true),
+			command: buildHookCommand(launcher, "user-prompt-submit", "kimi"),
 			timeout: resolveKimiPromptSubmitTimeoutSeconds(),
 		},
 		{
 			event: "SessionEnd",
-			command: cmd("session-end", false),
+			command: buildHookCommand(launcher, "session-end", "kimi"),
 			timeout: SESSION_END_TIMEOUT_SECONDS,
 		},
 	];
@@ -160,10 +111,15 @@ function serializeHookEntry(entry: KimiHookEntry): string {
 	].join("\n");
 }
 
-const SIGNET_KIMI_HOOK_PATTERN = /\bhook\s+(?:session-start|user-prompt-submit|session-end)\s+-H\s+kimi\b/;
+function hookCommands(content: string): string[] {
+	return content.split("\n").flatMap((line) => {
+		const value = /^\s*command\s*=\s*(['"])(.*)\1\s*$/.exec(line)?.[2];
+		return value === undefined ? [] : [value.replace(/\\(['"\\])/g, "$1")];
+	});
+}
 
 function isSignetKimiHookBlock(block: readonly string[]): boolean {
-	return SIGNET_KIMI_HOOK_PATTERN.test(block.join("\n"));
+	return hookCommands(block.join("\n")).some((command) => isSignetHookCommand(command, "kimi"));
 }
 export function removeSignetKimiHookBlocks(content: string): string {
 	const lines = content.split("\n");
@@ -198,24 +154,20 @@ export function removeSignetKimiHookBlocks(content: string): string {
 		.trimEnd()}\n`;
 }
 
-function patchConfigToml(path: string, entries: readonly KimiHookEntry[]): boolean {
-	mkdirSync(join(path, ".."), { recursive: true });
+function patchConfigToml(ledger: InstallLedger, path: string, entries: readonly KimiHookEntry[]): boolean {
 	const existing = existsSync(path) ? readFileSync(path, "utf-8") : "";
 	const cleaned = removeSignetKimiHookBlocks(existing).trimEnd();
 	const blocks = entries.map(serializeHookEntry).join("\n\n");
 	const updated = `${cleaned.length > 0 ? `${cleaned}\n\n` : ""}${blocks}\n`;
-	if (updated === existing) {
-		keepSignetApiKeyFilePrivate(path);
-		return false;
-	}
-	writeConfigText(path, updated);
-	return true;
+	if (ledger.write(path, updated, { write: writeConfigText })) return true;
+	keepSignetApiKeyFilePrivate(path);
+	return false;
 }
 
 function unpatchConfigToml(path: string): boolean {
 	if (!existsSync(path)) return false;
 	const content = readFileSync(path, "utf-8");
-	if (!SIGNET_KIMI_HOOK_PATTERN.test(content)) return false;
+	if (!hookCommands(content).some((command) => isSignetHookCommand(command, "kimi"))) return false;
 	const updated = removeSignetKimiHookBlocks(content);
 	if (updated === content) return false;
 	writeConfigText(path, updated);
@@ -238,19 +190,20 @@ function readMcpJson(path: string): KimiMcpJson | null {
 	}
 }
 
-function patchMcpJson(path: string, mcp: KimiMcpStdioConfig): boolean {
-	mkdirSync(join(path, ".."), { recursive: true });
-	const config = readMcpJson(path);
-	if (config === null) return false;
+function patchMcpJson(ledger: InstallLedger, path: string, config: KimiMcpJson, mcp: KimiMcpStdioConfig): boolean {
 	const existingMcp =
 		typeof config.mcpServers === "object" && config.mcpServers !== null && !Array.isArray(config.mcpServers)
 			? config.mcpServers
 			: {};
 	const signetEntry = { command: mcp.command, args: [...mcp.args], ...(mcp.env ? { env: { ...mcp.env } } : {}) };
-	if (JSON.stringify(existingMcp.signet) === JSON.stringify(signetEntry)) return false;
-	config.mcpServers = { ...existingMcp, signet: signetEntry };
-	atomicWriteJson(path, config);
-	return true;
+	if (existsSync(path) && JSON.stringify(existingMcp.signet) === JSON.stringify(signetEntry)) {
+		ledger.write(path, readFileSync(path));
+		return false;
+	}
+	return ledger.write(
+		path,
+		`${JSON.stringify({ ...config, mcpServers: { ...existingMcp, signet: signetEntry } }, null, 2)}\n`,
+	);
 }
 
 function unpatchMcpJson(path: string): boolean {
@@ -275,6 +228,17 @@ function unpatchMcpJson(path: string): boolean {
 	return true;
 }
 
+export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
+	const current = env.KIMI_SHARE_DIR?.trim();
+	if (current) return current;
+	const legacy = env.KIMI_CODE_HOME?.trim();
+	if (legacy) return legacy;
+	const home = join(homedir(), ".kimi");
+	if (existsSync(home)) return home;
+	const legacyHome = join(homedir(), ".kimi-code");
+	return existsSync(legacyHome) ? legacyHome : home;
+}
+
 export class KimiConnector extends BaseConnector {
 	readonly name = "Kimi";
 	readonly harnessId = "kimi";
@@ -284,16 +248,7 @@ export class KimiConnector extends BaseConnector {
 	}
 
 	protected getKimiHome(): string {
-		const currentOverride = readEnv("KIMI_SHARE_DIR");
-		if (currentOverride) return currentOverride;
-		const legacyOverride = readEnv("KIMI_CODE_HOME");
-		if (legacyOverride) return legacyOverride;
-
-		const currentHome = join(homedir(), ".kimi");
-		const legacyHome = join(homedir(), ".kimi-code");
-		if (existsSync(currentHome)) return currentHome;
-		if (existsSync(legacyHome)) return legacyHome;
-		return currentHome;
+		return resolveHome();
 	}
 
 	getConfigPath(): string {
@@ -320,49 +275,42 @@ export class KimiConnector extends BaseConnector {
 		const configsPatched: string[] = [];
 		if (auth.warning) warnings.push(auth.warning);
 		const expandedBasePath = expandHome(basePath || join(homedir(), ".agents"));
+		const ledger = this.ledger(expandedBasePath);
 		const strippedAgentsPath = this.stripLegacySignetBlock(expandedBasePath);
 		if (strippedAgentsPath !== null) {
 			filesWritten.push(strippedAgentsPath);
 		}
 
 		const kimiHome = this.getKimiHome();
-		mkdirSync(kimiHome, { recursive: true });
 		this.pruneWorkspaceLinks(kimiHome);
-		if (
-			patchConfigToml(
-				configPath,
-				buildKimiHookEntries([launcher.command, ...launcher.args], resolveRemoteDaemonUrl(), auth.apiKey ?? null),
-			)
-		) {
+		if (patchConfigToml(ledger, configPath, buildKimiHookEntries([launcher.command, ...launcher.args]))) {
 			configsPatched.push(configPath);
 		}
-		const skillsResult = this.linkWorkspaceSkills(expandedBasePath, kimiHome);
-		if (skillsResult.errors.length > 0) {
-			warnings.push("Failed to symlink skills directory");
-		}
-		if (patchMcpJson(mcpPath, mcp)) {
-			configsPatched.push(mcpPath);
-		} else if (readMcpJson(mcpPath) === null) {
-			warnings.push(`Skipped MCP registration — could not parse ${mcpPath}`);
-		}
+		warnings.push(...this.linkWorkspaceSkills(ledger, expandedBasePath, kimiHome));
+		const mcpConfig = readMcpJson(mcpPath);
+		const skipped = mcpConfig === null ? [{ step: "mcp", reason: `could not parse ${mcpPath}`, required: true }] : [];
+		if (mcpConfig !== null && patchMcpJson(ledger, mcpPath, mcpConfig, mcp)) configsPatched.push(mcpPath);
 
 		return {
-			success: true,
-			message: "Kimi integration installed — config.toml hooks + MCP server",
+			success: skipped.length === 0,
+			message:
+				skipped.length === 0
+					? "Kimi integration installed — config.toml hooks + MCP server"
+					: `Kimi MCP registration skipped: could not parse ${mcpPath}`,
 			filesWritten,
 			configsPatched,
 			warnings,
+			skipped,
 		};
 	}
 
-	async uninstall(): Promise<UninstallResult> {
-		const filesRemoved: string[] = [];
+	protected async removeSignatures(): Promise<UninstallResult> {
 		const configsPatched: string[] = [];
 		const configPath = this.getConfigPath();
 		if (unpatchConfigToml(configPath)) {
 			configsPatched.push(configPath);
 		}
-		filesRemoved.push(...this.unlinkWorkspaceSkills(this.getKimiHome()));
+		const filesRemoved = [...this.unlinkWorkspaceSkills(this.getKimiHome())];
 		const mcpPath = this.getMcpJsonPath();
 		if (unpatchMcpJson(mcpPath)) {
 			configsPatched.push(mcpPath);
@@ -373,7 +321,10 @@ export class KimiConnector extends BaseConnector {
 
 	isInstalled(): boolean {
 		const configPath = this.getConfigPath();
-		if (existsSync(configPath) && SIGNET_KIMI_HOOK_PATTERN.test(readFileSync(configPath, "utf-8"))) {
+		if (
+			existsSync(configPath) &&
+			hookCommands(readFileSync(configPath, "utf-8")).some((command) => isSignetHookCommand(command, "kimi"))
+		) {
 			return true;
 		}
 		const mcp = readMcpJson(this.getMcpJsonPath());

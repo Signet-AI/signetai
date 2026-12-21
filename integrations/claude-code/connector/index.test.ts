@@ -2,7 +2,7 @@ import "../../../tests/support/connector-safety.js";
 import { HookUploadFixture } from "../../../tests/support/hook-upload-fixture.js";
 import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as realOs from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -222,7 +222,7 @@ describe("ClaudeCodeConnector wake hooks", () => {
 		expect(wakeStart).toHaveLength(1);
 		expect(wakeStart[0]?.asyncRewake).toBe(true);
 		expect(wakeStart[0]?.timeout).toBe(3600);
-		expect(String(wakeStart[0]?.command)).toContain('hook wake -H claude-code --project "');
+		expect(String(wakeStart[0]?.command)).toEndWith("hook wake -H claude-code");
 		const stop = stopWake(hooks);
 		expect(stop).toHaveLength(1);
 		expect(stop[0]?.asyncRewake).toBe(true);
@@ -276,7 +276,7 @@ describe("ClaudeCodeConnector wake hooks", () => {
 		);
 		const connector = new ClaudeCodeConnector();
 		await connector.install(tmpRoot);
-		await connector.uninstall();
+		await connector.uninstall(tmpRoot);
 		const hooks = readHooks();
 		expect(hooks.SessionStart).toBeUndefined();
 		const stop = commandsOf(hooks.Stop ?? []);
@@ -406,7 +406,7 @@ describe("ClaudeCodeConnector user hooks", () => {
 		writeUserHooks();
 		const connector = new ClaudeCodeConnector();
 		await connector.install(tmpRoot);
-		await connector.uninstall();
+		await connector.uninstall(tmpRoot);
 		const settings = JSON.parse(readFileSync(settingsFile(), "utf-8"));
 		expect(settings.model).toBe("opus");
 		for (const event of events) {
@@ -414,11 +414,11 @@ describe("ClaudeCodeConnector user hooks", () => {
 		}
 	});
 
-	it("uninstall drops the hooks key when only Signet hooks were there", async () => {
+	it("uninstall removes the settings file Signet created", async () => {
 		const connector = new ClaudeCodeConnector();
 		await connector.install(tmpRoot);
-		await connector.uninstall();
-		expect(readHooks()).toBeUndefined();
+		await connector.uninstall(tmpRoot);
+		expect(existsSync(settingsFile())).toBe(false);
 	});
 
 	it("removes a disabled Signet hook but keeps the user hook on that event", async () => {
@@ -457,7 +457,7 @@ describe("ClaudeCodeConnector user hooks", () => {
 		const connector = new ClaudeCodeConnector();
 		await connector.install(tmpRoot);
 		expect(readHooks().Stop?.slice(0, lookalikes.length)).toEqual(lookalikes);
-		await connector.uninstall();
+		await connector.uninstall(tmpRoot);
 		expect(readHooks().Stop).toEqual(lookalikes);
 	});
 
@@ -492,7 +492,7 @@ describe("ClaudeCodeConnector user hooks", () => {
 			).toHaveLength(1);
 			expect(readHooks().Stop?.[0]).toEqual({ matcher: "*", hooks: [userStop] });
 			writeSettings(settings);
-			await connector.uninstall();
+			await connector.uninstall(tmpRoot);
 			expect(readHooks().SessionStart).toEqual([userGroup("SessionStart")]);
 			expect(readHooks().Stop).toEqual([{ matcher: "*", hooks: [userStop] }]);
 			expect(connector.isInstalled()).toBe(false);
@@ -570,19 +570,11 @@ describe("ClaudeCodeConnector user hooks", () => {
 					cwd: tmpRoot,
 				});
 				expect(child.exitCode).toBe(0);
-				expect(readFileSync(output, "utf-8").split("\n")).toEqual([
-					"hook",
-					"session-start",
-					"-H",
-					"claude-code",
-					"--project",
-					tmpRoot,
-					"",
-				]);
+				expect(readFileSync(output, "utf-8").split("\n")).toEqual(["hook", "session-start", "-H", "claude-code", ""]);
 				Reflect.deleteProperty(process.env, "SIGNET_HOOK_COMMAND");
 				await connector.install(tmpRoot);
 				expect(commands(readHooks().SessionStart).filter((cmd) => cmd.includes("hook session-start"))).toHaveLength(1);
-				await connector.uninstall();
+				await connector.uninstall(tmpRoot);
 				expect(readHooks()).toBeUndefined();
 			} finally {
 				process.execPath = executable;
@@ -600,7 +592,7 @@ describe("ClaudeCodeConnector user hooks", () => {
 		await connector.install(tmpRoot);
 		expect(readHooks().SessionStart?.[0]).toEqual({ matcher: "startup", hooks: [userEntry] });
 		writeSettings({ hooks: { SessionStart: [{ matcher: "startup", hooks: [userEntry, signetEntry] }] } });
-		await connector.uninstall();
+		await connector.uninstall(tmpRoot);
 		expect(readHooks().SessionStart).toEqual([{ matcher: "startup", hooks: [userEntry] }]);
 	});
 
@@ -608,14 +600,14 @@ describe("ClaudeCodeConnector user hooks", () => {
 		const path = join(tmpRoot, ".claude.json");
 		const other = { command: "other-mcp", args: [] };
 		writeFileSync(path, JSON.stringify({ mcpServers: { signet: { command: "signet-mcp" }, other }, model: "opus" }));
-		const result = await new ClaudeCodeConnector().uninstall();
+		const result = await new ClaudeCodeConnector().uninstall(tmpRoot);
 		expect(result.filesRemoved).toEqual([]);
 		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({ mcpServers: { other }, model: "opus" });
 	});
 
 	const operations = {
 		install: (connector: InstanceType<typeof ClaudeCodeConnector>) => connector.install(tmpRoot),
-		uninstall: (connector: InstanceType<typeof ClaudeCodeConnector>) => connector.uninstall(),
+		uninstall: (connector: InstanceType<typeof ClaudeCodeConnector>) => connector.uninstall(tmpRoot),
 	};
 	for (const [label, content] of [
 		["settings that are not valid JSON", "{ not json"],

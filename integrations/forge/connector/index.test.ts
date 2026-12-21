@@ -3,12 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
-	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readlinkSync,
 	rmSync,
-	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,7 +93,7 @@ describe("ForgeConnector.install", () => {
 				env: { SIGNET_PATH: tmpRoot },
 			},
 		});
-		expect(readFileSync(agentsPath, "utf-8")).toContain("Managed by Signet (@signet/connector-forge)");
+		expect(readFileSync(agentsPath, "utf-8")).toStartWith("# AUTO-GENERATED from ");
 		expect(readFileSync(agentsPath, "utf-8")).toContain("# AGENTS.md");
 		expect(result.configsPatched).toContain(mcpPath);
 		expect(result.filesWritten).toContain(agentsPath);
@@ -204,12 +203,33 @@ describe("ForgeConnector.install", () => {
 
 		await new ForgeConnector().install(tmpRoot);
 
-		const skillLink = join(tmpRoot, ".forge", "skills", "recall");
-		expect(lstatSync(skillLink).isSymbolicLink()).toBe(true);
+		expect(readlinkSync(join(tmpRoot, ".forge", "skills"))).toBe(skillsSource);
 	});
 });
 
 describe("ForgeConnector.uninstall", () => {
+	it("follows a reconnect to another workspace and removes that workspace's links", async () => {
+		const first = join(tmpRoot, "first");
+		const second = join(tmpRoot, "second");
+		for (const dir of [first, second]) {
+			writeIdentity(dir);
+			writeFileSync(join(dir, "agent.yaml"), "name: test\n");
+			mkdirSync(join(dir, "skills", "recall"), { recursive: true });
+		}
+		const connector = new ForgeConnector();
+		await connector.install(first);
+		await connector.install(second);
+		const forgeHome = join(tmpRoot, ".forge");
+		expect(readJson(join(forgeHome, ".mcp.json"))).toMatchObject({
+			mcpServers: { signet: { env: { SIGNET_PATH: second } } },
+		});
+
+		await connector.uninstall(second);
+
+		expect(existsSync(join(forgeHome, "skills"))).toBe(false);
+		expect(existsSync(join(forgeHome, ".mcp.json"))).toBe(false);
+	});
+
 	it("removes Signet MCP server, managed AGENTS.md, and Signet skill symlinks", async () => {
 		writeIdentity(tmpRoot);
 		const skillsSource = join(tmpRoot, "skills");
@@ -217,7 +237,7 @@ describe("ForgeConnector.uninstall", () => {
 		const connector = new ForgeConnector();
 		await connector.install(tmpRoot);
 
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(tmpRoot);
 
 		const forgeHome = join(tmpRoot, ".forge");
 		expect(result.filesRemoved).toContain(join(forgeHome, "AGENTS.md"));
@@ -235,7 +255,7 @@ describe("ForgeConnector.uninstall", () => {
 		const connector = new ForgeConnector();
 		await connector.install(tmpRoot);
 
-		await connector.uninstall();
+		await connector.uninstall(tmpRoot);
 
 		const config = readJson(mcpPath);
 		expect(config.mcpServers).toEqual({ existing: { command: "example" } });

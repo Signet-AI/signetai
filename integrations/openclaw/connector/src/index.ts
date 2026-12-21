@@ -1,18 +1,30 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import {
 	BaseConnector,
 	resolveSignetCliCommand,
+	type InstallLedger,
 	type InstallResult,
 	type UninstallResult,
-	atomicWriteJson,
 	atomicWriteText,
 	isJsonObject,
 } from "@signet/connector-base";
 import { parseLenientJsonObject } from "@signet/connector-base/lenient-json";
-import { LOOPBACK_HOST, expandHome, renderExecFileHiddenModule } from "@signet/core";
+import { expandHome, renderExecFileHiddenModule } from "@signet/core";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
+import { OPENCLAW_PLUGIN_PACKAGE, ensureOpenClawPluginPackage } from "./plugin-package";
+
+export { OPENCLAW_PLUGIN_PACKAGE, ensureOpenClawPluginPackage } from "./plugin-package";
+
+type Save = (path: string, text: string) => void;
+const plainSave: Save = (path, text) => atomicWriteText(path, text);
+const HOOK_FILES = ["HOOK.md", "handler.js", "package.json", "MIGRATION.md"] as const;
+
+export interface OpenClawConnectorOptions extends OpenClawInstallOptions {
+	readonly version?: string;
+	readonly pluginPackage?: (basePath: string, version: string) => string | undefined;
+}
 
 type JsonObject = Record<string, unknown>;
 const OPENCLAW_PARSE_OPTIONS = { label: "OpenClaw config" } as const;
@@ -160,30 +172,37 @@ function removeSignetCredentials(config: JsonObject): boolean {
 	}
 	return removed;
 }
-function writeOpenClawConfig(configPath: string, config: JsonObject, indent: string | number): void {
-	removeSignetCredentials(config);
-	atomicWriteJson(configPath, config, indent);
-}
-function backupConfig(configPath: string, raw: string): void {
+function sanitizedBackup(prior: Buffer): string | Uint8Array {
 	try {
-		const config = parseLenientJsonObject(raw, OPENCLAW_PARSE_OPTIONS);
-		const sanitized = removeSignetCredentials(config);
-		atomicWriteText(
-			`${configPath}.signet-backup`,
-			sanitized ? JSON.stringify(config, null, 2) + "\n" : raw,
-			sanitized ? 0o600 : statSync(configPath).mode & 0o777,
-		);
-	} catch {}
+		const config = parseLenientJsonObject(prior.toString("utf-8"), OPENCLAW_PARSE_OPTIONS);
+		return removeSignetCredentials(config) ? `${JSON.stringify(config, null, 2)}\n` : prior;
+	} catch {
+		return prior;
+	}
+}
+function writeOpenClawConfig(save: Save, configPath: string, config: JsonObject, indent: string | number): void {
+	removeSignetCredentials(config);
+	save(configPath, `${JSON.stringify(config, null, indent)}\n`);
 }
 export class OpenClawConnector extends BaseConnector {
 	readonly name = "OpenClaw";
 	readonly harnessId = "openclaw";
+	private readonly options: OpenClawConnectorOptions;
+
+	constructor(options: OpenClawConnectorOptions = {}) {
+		super();
+		this.options = options;
+	}
 
 	getIconAsset(): string {
 		return "openclaw.svg";
 	}
-	async install(basePath: string, options: OpenClawInstallOptions = {}): Promise<InstallResult> {
+	async install(basePath: string, options: OpenClawInstallOptions = this.options): Promise<InstallResult> {
 		const expandedBasePath = expandHome(basePath, this.getHomeDir());
+		const ledger = this.ledger(expandedBasePath);
+		const save: Save = (path, text) => {
+			ledger.write(path, text, { backup: sanitizedBackup });
+		};
 		const filesWritten: string[] = [];
 		const configsPatched: string[] = [];
 		const warnings: string[] = [];
@@ -194,7 +213,7 @@ export class OpenClawConnector extends BaseConnector {
 
 		const configureHooks = options.configureHooks ?? true;
 		const configureWorkspace = options.configureWorkspace ?? true;
-		const runtimePath = options.runtimePath ?? "plugin";
+		const runtimePath = options.runtimePath ?? this.getConfiguredRuntimePath() ?? "plugin";
 
 		const patch: JsonObject = {};
 		if (configureWorkspace) {
@@ -249,26 +268,66 @@ export class OpenClawConnector extends BaseConnector {
 
 		if (Object.keys(patch).length > 0) {
 			if (runtimePath === "plugin") {
-				const pluginResult = this.patchAllConfigsWithPlugin(patch);
+				const pluginResult = this.patchAllConfigsWithPlugin(patch, save);
 				configsPatched.push(...pluginResult.patched);
 				warnings.push(...pluginResult.warnings);
 			} else {
-				const patchResult = this.patchAllConfigs(patch);
+				const patchResult = this.patchAllConfigs(patch, save);
 				configsPatched.push(...patchResult.patched);
 				warnings.push(...patchResult.warnings);
 			}
 		}
 
-		const hookFiles = this.installHookFiles(expandedBasePath);
-		filesWritten.push(...hookFiles);
+		filesWritten.push(...this.installHookFiles(expandedBasePath, ledger));
+		const skipped = runtimePath === "plugin" ? this.installPluginPackage(expandedBasePath, ledger, warnings) : [];
 
 		return {
-			success: true,
-			message: `OpenClaw integration installed (${runtimePath} path)`,
+			success: skipped.length === 0,
+			message:
+				skipped.length === 0
+					? `OpenClaw integration installed (${runtimePath} path)`
+					: `OpenClaw plugin package step failed: ${skipped.map((step) => step.reason).join("; ")}`,
 			filesWritten,
 			configsPatched,
+			skipped,
 			...(warnings.length > 0 ? { warnings } : {}),
 		};
+	}
+
+	private installPluginPackage(
+		basePath: string,
+		ledger: InstallLedger,
+		warnings: string[],
+	): { step: string; reason: string; required: boolean }[] {
+		const version = this.options.version;
+		if (!version) return [{ step: "plugin-package", reason: "no Signet version to install", required: true }];
+		const path = (this.options.pluginPackage ?? ensureOpenClawPluginPackage)(basePath, version);
+		if (!path)
+			return [
+				{ step: "plugin-package", reason: `could not install ${OPENCLAW_PLUGIN_PACKAGE}@${version}`, required: true },
+			];
+		for (const stateDir of this.getStateDirs()) {
+			const link = join(stateDir, "extensions", "signet-memory-openclaw");
+			if (ledger.link(path, link) === "conflict") warnings.push(`Left ${link} unchanged: Signet does not own it`);
+		}
+		const result = this.patchLoadPaths(dirname(path), (file, text) => {
+			ledger.write(file, text, { backup: sanitizedBackup });
+		});
+		warnings.push(...result.warnings);
+		return [];
+	}
+
+	private getStateDirs(): string[] {
+		const home = this.getHomeDir();
+		const configured = [process.env.OPENCLAW_STATE_DIR, process.env.CLAWDBOT_STATE_DIR, process.env.OPENCLAW_STATE_HOME]
+			.map((value) => value?.trim())
+			.filter((value): value is string => Boolean(value))
+			.map((value) => resolve(expandHome(value, home)));
+		const found = [".openclaw", ".clawdbot", ".moldbot", ".moltbot"]
+			.map((name) => join(home, name))
+			.filter((path) => existsSync(path));
+		const dirs = [...configured, ...found];
+		return [...new Set(dirs.length > 0 ? dirs : [join(home, ".openclaw")])];
 	}
 
 	private installRecovery(basePath: string): Promise<InstallResult> {
@@ -292,66 +351,17 @@ export class OpenClawConnector extends BaseConnector {
 		for (const w of ownershipWarnings) {
 			console.warn(w);
 		}
-		const result = this.patchAllConfigs({
-			agents: {
-				defaults: {
-					workspace: expandedBasePath,
+		const result = this.patchAllConfigs(
+			{
+				agents: {
+					defaults: {
+						workspace: expandedBasePath,
+					},
 				},
 			},
-		});
+			plainSave,
+		);
 		return result.patched;
-	}
-	async syncMultipleAgents(
-		roster: ReadonlyArray<{
-			name: string;
-			harnesses?: ReadonlyArray<string>;
-			skills?: ReadonlyArray<string>;
-		}>,
-		basePath: string,
-	): Promise<void> {
-		const SAFE_NAME = /^[a-z0-9][a-z0-9-]*$/;
-		const eligible = roster.filter((a) => {
-			if (!SAFE_NAME.test(a.name)) {
-				console.warn(`[signet/openclaw] Skipped unsafe agent name: ${JSON.stringify(a.name)}`);
-				return false;
-			}
-			return !a.harnesses || a.harnesses.length === 0 || a.harnesses.includes("openclaw");
-		});
-
-		const signetEntries = eligible.map((a) => ({
-			id: a.name,
-			name: a.name,
-			workspace: join(basePath, "agents", a.name, "workspace"),
-			...(a.skills && a.skills.length > 0 ? { skills: a.skills } : {}),
-		}));
-		const signetIds = new Set(signetEntries.map((e) => e.id));
-
-		for (const configPath of this.getDiscoveredConfigPaths()) {
-			try {
-				const raw = readFileSync(configPath, "utf-8");
-				const config = parseLenientJsonObject(raw, OPENCLAW_PARSE_OPTIONS);
-				const indent = this.detectIndent(raw);
-				const existing = config as Record<string, unknown>;
-				const agentsSection = existing.agents as Record<string, unknown> | undefined;
-				const prevList = Array.isArray(agentsSection?.list)
-					? (agentsSection.list as Array<Record<string, unknown>>)
-					: [];
-				const kept = prevList.filter((e) => !signetIds.has(e.id as string));
-				const dropped = prevList.length - kept.length;
-				if (dropped === 0 && prevList.length > 0 && signetEntries.length === 0) {
-					continue;
-				}
-
-				const merged = [...kept, ...signetEntries];
-				const patch: JsonObject = { agents: { list: merged } };
-				deepMerge(config, patch);
-				backupConfig(configPath, raw);
-				writeOpenClawConfig(configPath, config, indent);
-			} catch (e) {
-				const message = e instanceof Error ? e.message : String(e);
-				console.warn(`[signet/openclaw] Skipped agents.list patch for ${configPath}: ${message}`);
-			}
-		}
 	}
 	getDiscoveredConfigPaths(): string[] {
 		return this.getConfigCandidates().filter((p) => existsSync(p));
@@ -388,49 +398,69 @@ export class OpenClawConnector extends BaseConnector {
 
 		return workspaces;
 	}
-	async uninstall(): Promise<UninstallResult> {
+	protected async removeSignatures(basePath: string): Promise<UninstallResult> {
 		const filesRemoved: string[] = [];
-		const hookResult = this.patchAllConfigs({
-			hooks: {
-				internal: {
-					entries: {
-						"signet-memory": { enabled: false },
-					},
-				},
-			},
-		});
-		const pluginResult = this.patchAllConfigs({
-			plugins: {
-				slots: {
-					memory: "memory-core",
-				},
-				entries: {
-					"signet-memory": { enabled: false },
-					"signet-memory-openclaw": { enabled: false },
-				},
-			},
-			agents: {
-				defaults: {
-					memorySearch: {
-						enabled: true,
-					},
-				},
-			},
-		});
-		const allowResult = this.removePluginFromAllow("signet-memory-openclaw");
-
-		const configsPatched = [...new Set([...hookResult.patched, ...pluginResult.patched, ...allowResult.patched])];
-		const basePath = join(this.getHomeDir(), ".agents");
-		const hookDir = join(basePath, "hooks", "agent-memory");
-		for (const file of ["HOOK.md", "handler.js", "package.json"]) {
+		const configured = this.getDiscoveredConfigPaths().some((path) =>
+			readFileSync(path, "utf-8").includes("signet-memory"),
+		);
+		const configsPatched = configured ? this.disableSignet() : [];
+		const hookDir = join(expandHome(basePath, this.getHomeDir()), "hooks", "agent-memory");
+		for (const file of HOOK_FILES) {
 			const filePath = join(hookDir, file);
 			if (existsSync(filePath)) {
 				rmSync(filePath);
 				filesRemoved.push(filePath);
 			}
 		}
+		if (existsSync(hookDir) && readdirSync(hookDir).length === 0) rmdirSync(hookDir);
+		for (const stateDir of this.getStateDirs()) {
+			const link = join(stateDir, "extensions", "signet-memory-openclaw");
+			if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+			if (basename(readlinkSync(link)) !== "signet-memory-openclaw") continue;
+			unlinkSync(link);
+			filesRemoved.push(link);
+		}
 
 		return { filesRemoved, configsPatched };
+	}
+
+	private disableSignet(): string[] {
+		const hookResult = this.patchAllConfigs(
+			{
+				hooks: {
+					internal: {
+						entries: {
+							"signet-memory": { enabled: false },
+						},
+					},
+				},
+			},
+			plainSave,
+		);
+		const pluginResult = this.patchAllConfigs(
+			{
+				plugins: {
+					slots: {
+						memory: "memory-core",
+					},
+					entries: {
+						"signet-memory": { enabled: false },
+						"signet-memory-openclaw": { enabled: false },
+					},
+				},
+				agents: {
+					defaults: {
+						memorySearch: {
+							enabled: true,
+						},
+					},
+				},
+			},
+			plainSave,
+		);
+		const allowResult = this.removePluginFromAllow("signet-memory-openclaw");
+
+		return [...new Set([...hookResult.patched, ...pluginResult.patched, ...allowResult.patched])];
 	}
 
 	private removePluginFromAllow(pluginName: string): {
@@ -465,8 +495,7 @@ export class OpenClawConnector extends BaseConnector {
 				}
 
 				config.plugins = pluginsObj;
-				backupConfig(configPath, raw);
-				writeOpenClawConfig(configPath, config, indent);
+				writeOpenClawConfig(plainSave, configPath, config, indent);
 				patched.push(configPath);
 			} catch (e) {
 				const message = e instanceof Error ? e.message : String(e);
@@ -672,7 +701,10 @@ export class OpenClawConnector extends BaseConnector {
 
 		return candidates;
 	}
-	private patchAllConfigsWithPlugin(patch: JsonObject): {
+	private patchAllConfigsWithPlugin(
+		patch: JsonObject,
+		save: Save,
+	): {
 		patched: string[];
 		warnings: string[];
 	} {
@@ -740,8 +772,7 @@ export class OpenClawConnector extends BaseConnector {
 				config.plugins = pluginsObj;
 
 				deepMerge(config, patch);
-				backupConfig(configPath, raw);
-				writeOpenClawConfig(configPath, config, indent);
+				writeOpenClawConfig(save, configPath, config, indent);
 				patched.push(configPath);
 			} catch (e) {
 				const message = (e as Error).message || "unknown parse/write error";
@@ -754,7 +785,10 @@ export class OpenClawConnector extends BaseConnector {
 		return { patched, warnings };
 	}
 
-	private patchAllConfigs(patch: JsonObject): {
+	private patchAllConfigs(
+		patch: JsonObject,
+		save: Save,
+	): {
 		patched: string[];
 		warnings: string[];
 	} {
@@ -763,7 +797,7 @@ export class OpenClawConnector extends BaseConnector {
 
 		for (const configPath of this.getDiscoveredConfigPaths()) {
 			try {
-				this.patchConfig(configPath, patch);
+				this.patchConfig(configPath, patch, save);
 				patched.push(configPath);
 			} catch (e) {
 				const message = (e as Error).message || "unknown parse/write error";
@@ -776,16 +810,15 @@ export class OpenClawConnector extends BaseConnector {
 		return { patched, warnings };
 	}
 
-	private patchConfig(configPath: string, patch: JsonObject): void {
+	private patchConfig(configPath: string, patch: JsonObject, save: Save): void {
 		const raw = readFileSync(configPath, "utf-8");
 		const config = parseLenientJsonObject(raw, OPENCLAW_PARSE_OPTIONS);
 
 		const indent = this.detectIndent(raw);
-		backupConfig(configPath, raw);
 		deepMerge(config, patch);
-		writeOpenClawConfig(configPath, config, indent);
+		writeOpenClawConfig(save, configPath, config, indent);
 	}
-	patchLoadPaths(searchPath: string): { patched: string[]; warnings: string[] } {
+	patchLoadPaths(searchPath: string, save: Save = plainSave): { patched: string[]; warnings: string[] } {
 		const patched: string[] = [];
 		const warnings: string[] = [];
 		const pluginName = "signet-memory-openclaw";
@@ -841,8 +874,7 @@ export class OpenClawConnector extends BaseConnector {
 
 				if (dirty) {
 					config.plugins = pluginsObj;
-					backupConfig(configPath, raw);
-					writeOpenClawConfig(configPath, config, indent);
+					writeOpenClawConfig(save, configPath, config, indent);
 					patched.push(configPath);
 				}
 			} catch (e) {
@@ -855,9 +887,8 @@ export class OpenClawConnector extends BaseConnector {
 
 		return { patched, warnings };
 	}
-	installHookFiles(basePath: string): string[] {
+	installHookFiles(basePath: string, ledger: InstallLedger = this.ledger(basePath)): string[] {
 		const hookDir = join(basePath, "hooks", "agent-memory");
-		mkdirSync(hookDir, { recursive: true });
 
 		const hookMd = `---
 name: agent-memory
@@ -994,10 +1025,13 @@ configured by rejecting session claims from the second path (HTTP 409).
 
 		const migrationMdPath = join(hookDir, "MIGRATION.md");
 
-		writeFileSync(hookMdPath, hookMd);
-		writeFileSync(handlerJsPath, handlerJs);
-		atomicWriteJson(packageJsonPath, { name: "agent-memory", version: "1.0.0", type: "module" });
-		writeFileSync(migrationMdPath, migrationMd);
+		ledger.write(hookMdPath, hookMd);
+		ledger.write(handlerJsPath, handlerJs);
+		ledger.write(
+			packageJsonPath,
+			`${JSON.stringify({ name: "agent-memory", version: "1.0.0", type: "module" }, null, 2)}\n`,
+		);
+		ledger.write(migrationMdPath, migrationMd);
 
 		return [hookMdPath, handlerJsPath, packageJsonPath, migrationMdPath];
 	}

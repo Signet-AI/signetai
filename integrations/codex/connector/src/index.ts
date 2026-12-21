@@ -1,24 +1,14 @@
 import { spawnSyncHidden as spawnSync } from "@signet/core";
 import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
-import {
-	existsSync,
-	mkdirSync,
-	opendirSync,
-	readFileSync,
-	readdirSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-	type Dirent,
-} from "node:fs";
+import { existsSync, mkdirSync, opendirSync, readFileSync, readdirSync, rmSync, statSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import {
 	BaseConnector,
+	type InstallLedger,
 	type InstallResult,
 	type UninstallResult,
-	atomicWriteJson,
 	readTrimmedEnv,
 	resolveRemoteDaemonUrl,
 	resolveInstallApiKey,
@@ -32,7 +22,6 @@ import {
 	readMcpLauncher,
 	isExistingFile,
 	resolveSignetCliCommand,
-	resolveSignetMcpCommand,
 	resolveHarnessMcpCommand,
 	writeConfigText,
 } from "@signet/connector-base";
@@ -86,6 +75,30 @@ interface NativePluginCommandResult {
 	readonly success: boolean;
 	readonly filesWritten: readonly string[];
 	readonly warning?: string;
+}
+
+interface Fs {
+	readonly write: (path: string, content: string) => void;
+	readonly remove: (path: string) => void;
+}
+
+const direct: Fs = {
+	write: (path, content) => {
+		mkdirSync(dirname(path), { recursive: true });
+		writeConfigText(path, content);
+	},
+	remove: (path) => rmSync(path, { force: true }),
+};
+
+function ledgerFs(ledger: InstallLedger): Fs {
+	return {
+		write: (path, content) => {
+			ledger.write(path, content, { write: writeConfigText });
+		},
+		remove: (path) => {
+			ledger.remove(path);
+		},
+	};
 }
 
 function resolveSignetArgs(runtime: string | null = null, existing?: ResolvedCommand): string[] {
@@ -502,7 +515,9 @@ export function writeCodexPluginBundle(input: {
 	readonly remoteDaemonUrl?: string | null;
 	readonly windowsHookCommand?: string | null;
 	readonly apiKey?: string;
+	readonly fs?: Fs;
 }): CodexPluginBundleResult {
+	const fs = input.fs ?? direct;
 	const marketplaceRoot = join(input.codexHome, ".tmp", "signet-plugin-marketplace");
 	const pluginRoot = join(marketplaceRoot, "plugins", CODEX_PLUGIN_NAME);
 	const filesWritten: string[] = [];
@@ -510,7 +525,7 @@ export function writeCodexPluginBundle(input: {
 	const remoteDaemonUrl = input.remoteDaemonUrl ?? resolveRemoteDaemonUrl();
 	const windowsHookCommand =
 		input.windowsHookCommand === undefined
-			? writeWindowsHookWrapper(input.codexHome, signetArgs, remoteDaemonUrl, input.apiKey)
+			? writeWindowsHookWrapper(input.codexHome, signetArgs, remoteDaemonUrl, fs)
 			: input.windowsHookCommand;
 	for (const file of codexPluginBundleFiles(
 		signetArgs,
@@ -520,8 +535,7 @@ export function writeCodexPluginBundle(input: {
 		input.apiKey,
 	)) {
 		const path = join(marketplaceRoot, file.relativePath);
-		mkdirSync(join(path, ".."), { recursive: true });
-		writeConfigText(path, file.content);
+		fs.write(path, file.content);
 		filesWritten.push(path);
 	}
 	if (windowsHookCommand && !filesWritten.includes(windowsHookCommand)) filesWritten.push(windowsHookCommand);
@@ -574,7 +588,7 @@ function resolveCodexPromptSubmitTimeoutSeconds(): number {
 	);
 }
 
-function shellQuote(value: string): string {
+function _shellQuote(value: string): string {
 	return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
@@ -646,14 +660,13 @@ function writeWindowsHookWrapper(
 	codexHome: string,
 	signetArgs: readonly string[],
 	remoteDaemonUrl: string | null,
-	apiKey?: string,
+	fs: Fs,
 ): string | null {
 	if (process.platform !== "win32") return null;
 	const wrapperRoot = join(codexHome, ".tmp", "signet-plugin-marketplace", "runtime");
 	const identity = JSON.stringify({ signetArgs, remoteDaemonUrl });
 	const digest = createHash("sha256").update(identity).digest("hex").slice(0, 16);
 	const wrapperPath = join(wrapperRoot, `signet-codex-hook-${digest}.cmd`);
-	mkdirSync(wrapperRoot, { recursive: true });
 	try {
 		for (const entry of readdirSync(wrapperRoot, { withFileTypes: true })) {
 			if (
@@ -661,7 +674,7 @@ function writeWindowsHookWrapper(
 				/^signet-codex-hook-[0-9a-f]{16}\.cmd$/i.test(entry.name) &&
 				entry.name !== basename(wrapperPath)
 			) {
-				rmSync(join(wrapperRoot, entry.name), { force: true });
+				fs.remove(join(wrapperRoot, entry.name));
 			}
 		}
 	} catch {}
@@ -671,7 +684,7 @@ function writeWindowsHookWrapper(
 	const invocation = signetArgs.map(windowsBatchArg).join(" ");
 	lines.push(`${windowsBatchEntrypoint(signetArgs[0] ?? "")}${invocation} %*`);
 	lines.push("exit /b %ERRORLEVEL%", "");
-	writeConfigText(wrapperPath, `${lines.join("\r\n")}`);
+	fs.write(wrapperPath, `${lines.join("\r\n")}`);
 	return wrapperPath;
 }
 
@@ -745,9 +758,8 @@ function hasLegacySignetMarker(file: HooksFile): boolean {
 	return Object.hasOwn(file, "_signet");
 }
 
-function writeHooksFile(path: string, file: HooksFile): void {
-	mkdirSync(join(path, ".."), { recursive: true });
-	atomicWriteJson(path, file);
+function writeHooksFile(path: string, file: HooksFile, fs: Fs): void {
+	fs.write(path, `${JSON.stringify(file, null, 2)}\n`);
 }
 
 const SIGNET_HOOK_SUBCOMMANDS = [
@@ -968,7 +980,7 @@ function tomlDottedKeyQuote(value: string): string {
 	return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n")}"`;
 }
 
-function patchHookTrustState(path: string, entries: readonly HookTrustEntry[]): boolean {
+function patchHookTrustState(path: string, entries: readonly HookTrustEntry[], fs: Fs): boolean {
 	if (entries.length === 0 || !existsSync(path)) return false;
 
 	const content = readFileSync(path, "utf-8");
@@ -1006,11 +1018,11 @@ function patchHookTrustState(path: string, entries: readonly HookTrustEntry[]): 
 		updated = updated.replace("[mcp_servers.signet]", "# Signet MCP server\n[mcp_servers.signet]");
 	}
 	if (updated === content) return false;
-	writeConfigText(path, updated);
+	fs.write(path, updated);
 	return true;
 }
 
-function removeHookTrustState(path: string, entries: readonly HookTrustEntry[]): boolean {
+function removeHookTrustState(path: string, entries: readonly HookTrustEntry[], fs: Fs): boolean {
 	if (entries.length === 0 || !existsSync(path)) return false;
 
 	const content = readFileSync(path, "utf-8");
@@ -1035,7 +1047,7 @@ function removeHookTrustState(path: string, entries: readonly HookTrustEntry[]):
 		.replace(/\n{3,}/g, "\n\n")
 		.trimEnd()}\n`;
 	if (updated === content) return false;
-	writeConfigText(path, updated);
+	fs.write(path, updated);
 	return true;
 }
 
@@ -1094,27 +1106,28 @@ export function buildMcpBlock(mcp: SignetMcpConfig): string {
 	return block;
 }
 
-function patchConfigToml(path: string, mcp: SignetMcpConfig): boolean {
-	const dir = join(path, "..");
-	mkdirSync(dir, { recursive: true });
-
+function patchConfigToml(path: string, mcp: SignetMcpConfig, fs: Fs): boolean {
 	const block = buildMcpBlock(mcp);
-
-	if (!existsSync(path)) {
-		writeConfigText(path, block);
+	const current = existsSync(path) ? readFileSync(path, "utf-8") : null;
+	if (current === null) {
+		fs.write(path, block);
 		return true;
 	}
-
-	unpatchConfigToml(path);
-	const updated = existsSync(path) ? readFileSync(path, "utf-8").trim() : "";
+	const updated = (withoutMcpBlock(current) ?? current).trim();
 	const prefix = updated.length > 0 ? `${updated}\n\n` : "";
-	writeConfigText(path, prefix + block);
+	fs.write(path, prefix + block);
 	return true;
 }
 
-function unpatchConfigToml(path: string): boolean {
+function unpatchConfigToml(path: string, fs: Fs = direct): boolean {
 	if (!existsSync(path)) return false;
-	const content = readFileSync(path, "utf-8");
+	const updated = withoutMcpBlock(readFileSync(path, "utf-8"));
+	if (updated === null) return false;
+	fs.write(path, updated);
+	return true;
+}
+
+function withoutMcpBlock(content: string): string | null {
 	const lines = content.split("\n");
 	const filtered: string[] = [];
 	let inSection = false;
@@ -1138,15 +1151,11 @@ function unpatchConfigToml(path: string): boolean {
 		}
 		filtered.push(line);
 	}
-	if (!found) return false;
-	writeFileSync(
-		path,
-		`${filtered
-			.join("\n")
-			.replace(/\n{3,}/g, "\n\n")
-			.trimEnd()}\n`,
-	);
-	return true;
+	if (!found) return null;
+	return `${filtered
+		.join("\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.trimEnd()}\n`;
 }
 
 function removeTomlSection(content: string, header: string): string {
@@ -1174,15 +1183,20 @@ function removeTomlSection(content: string, header: string): string {
 		.trimEnd()}\n`;
 }
 
-function unpatchNativePluginConfig(path: string): boolean {
+function unpatchNativePluginConfig(path: string, fs: Fs = direct): boolean {
 	if (!existsSync(path)) return false;
 	const marketplaceHeader = `[marketplaces.${CODEX_PLUGIN_MARKETPLACE_NAME}]`;
 	const pluginHeader = `[plugins."${CODEX_PLUGIN_CONFIG_NAME}"]`;
 	const content = readFileSync(path, "utf-8");
 	const updated = removeTomlSection(removeTomlSection(content, marketplaceHeader), pluginHeader);
 	if (updated === content) return false;
-	writeConfigText(path, updated);
+	fs.write(path, updated);
 	return true;
+}
+
+export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
+	const configured = env.CODEX_HOME?.trim();
+	return configured ? expandHome(configured) : join(homedir(), ".codex");
 }
 
 export class CodexConnector extends BaseConnector {
@@ -1194,8 +1208,7 @@ export class CodexConnector extends BaseConnector {
 	}
 
 	protected getCodexHome(): string {
-		const configured = readTrimmedEnv("CODEX_HOME");
-		return configured ? expandHome(configured) : join(homedir(), ".codex");
+		return resolveHome();
 	}
 
 	protected getCodexDesktopAppPaths(): readonly string[] {
@@ -1357,6 +1370,7 @@ export class CodexConnector extends BaseConnector {
 	}
 
 	private installCompatibilityHooks(
+		fs: Fs,
 		signetArgs: string[],
 		filesWritten: string[],
 		configsPatched: string[],
@@ -1386,7 +1400,7 @@ export class CodexConnector extends BaseConnector {
 					const ours = signet.hooks?.[key] ?? [];
 					(merged.hooks as Record<string, MatcherGroup[]>)[key] = [...current, ...ours];
 				}
-				writeHooksFile(hooksPath, merged);
+				writeHooksFile(hooksPath, merged, fs);
 				warnings.push("Merged Signet hooks into existing hooks.json — existing hooks preserved");
 			} else {
 				const signet = buildHooksFile(
@@ -1396,12 +1410,13 @@ export class CodexConnector extends BaseConnector {
 					process.platform,
 					apiKey,
 				);
-				writeHooksFile(hooksPath, { ...cleaned, hooks: signet.hooks });
+				writeHooksFile(hooksPath, { ...cleaned, hooks: signet.hooks }, fs);
 			}
 		} else {
 			writeHooksFile(
 				hooksPath,
 				buildHooksFile(signetArgs, resolveRemoteDaemonUrl(), windowsHookCommand, process.platform, apiKey),
+				fs,
 			);
 		}
 		filesWritten.push(hooksPath);
@@ -1410,14 +1425,14 @@ export class CodexConnector extends BaseConnector {
 		const installedHooks = readHooksFile(hooksPath);
 		if (
 			installedHooks &&
-			patchHookTrustState(configPath, buildHookTrustEntries(hooksPath, installedHooks)) &&
+			patchHookTrustState(configPath, buildHookTrustEntries(hooksPath, installedHooks), fs) &&
 			!configsPatched.includes(configPath)
 		) {
 			configsPatched.push(configPath);
 		}
 	}
 
-	private removeCompatibilityHooks(configsPatched: string[]): void {
+	private removeCompatibilityHooks(fs: Fs, configsPatched: string[], filesRemoved: string[] = []): void {
 		const hooksPath = this.getHooksJsonPath();
 		const existing = readHooksFile(hooksPath);
 		const hookTrustEntries = existing ? buildHookTrustEntries(hooksPath, existing) : [];
@@ -1435,18 +1450,17 @@ export class CodexConnector extends BaseConnector {
 				const remaining = Object.keys(cleaned).filter((k) => k !== "hooks");
 				const hooksRemain = cleaned.hooks && Object.keys(cleaned.hooks as Record<string, unknown>).length > 0;
 				if (remaining.length === 0 && !hooksRemain) {
-					rmSync(hooksPath, { force: true });
+					fs.remove(hooksPath);
+					filesRemoved.push(hooksPath);
 				} else {
-					writeHooksFile(hooksPath, cleaned);
-				}
-				if (!configsPatched.includes(hooksPath)) {
-					configsPatched.push(hooksPath);
+					writeHooksFile(hooksPath, cleaned, fs);
+					if (!configsPatched.includes(hooksPath)) configsPatched.push(hooksPath);
 				}
 			}
 		}
 
 		const configPath = this.getConfigPath();
-		if (removeHookTrustState(configPath, hookTrustEntries) && !configsPatched.includes(configPath)) {
+		if (removeHookTrustState(configPath, hookTrustEntries, fs) && !configsPatched.includes(configPath)) {
 			configsPatched.push(configPath);
 		}
 	}
@@ -1463,7 +1477,8 @@ export class CodexConnector extends BaseConnector {
 		}
 
 		const codexHome = this.getCodexHome();
-		mkdirSync(codexHome, { recursive: true });
+		const ledger = this.ledger(expandedBasePath);
+		const fs = ledgerFs(ledger);
 		this.pruneWorkspaceLinks(codexHome);
 
 		const configPath = this.getConfigPath();
@@ -1480,7 +1495,7 @@ export class CodexConnector extends BaseConnector {
 		const remoteDaemonUrl = resolveRemoteDaemonUrl();
 		const auth = await resolveInstallApiKey();
 		if (auth.warning) warnings.push(auth.warning);
-		const windowsHookCommand = writeWindowsHookWrapper(codexHome, signetArgs, remoteDaemonUrl, auth.apiKey);
+		const windowsHookCommand = writeWindowsHookWrapper(codexHome, signetArgs, remoteDaemonUrl, fs);
 		const mcp = resolveSignetMcp(runtime, existingMcp ?? mcpFromCli(existingCli), auth.apiKey);
 		const nativePluginSupported = this.supportsNativePluginInstall();
 
@@ -1492,12 +1507,15 @@ export class CodexConnector extends BaseConnector {
 				remoteDaemonUrl,
 				windowsHookCommand,
 				apiKey: auth.apiKey,
+				fs,
 			});
 			filesWritten.push(...bundle.filesWritten);
-			if (unpatchConfigToml(this.getConfigPath()) && !configsPatched.includes(this.getConfigPath())) {
+			if (unpatchConfigToml(this.getConfigPath(), fs) && !configsPatched.includes(this.getConfigPath())) {
 				configsPatched.push(this.getConfigPath());
 			}
-			const pluginInstall = this.installNativePlugin(codexHome, bundle.marketplaceRoot);
+			const pluginInstall = ledger.adopt(this.getConfigPath(), () =>
+				this.installNativePlugin(codexHome, bundle.marketplaceRoot),
+			);
 			filesWritten.push(...pluginInstall.filesWritten);
 			if (pluginInstall.warning) warnings.push(pluginInstall.warning);
 			if (pluginInstall.success) {
@@ -1509,9 +1527,10 @@ export class CodexConnector extends BaseConnector {
 					configsPatched.push(this.getConfigPath());
 				}
 				if (this.nativePluginProvidesHooks()) {
-					this.removeCompatibilityHooks(configsPatched);
+					this.removeCompatibilityHooks(fs, configsPatched);
 				} else {
 					this.installCompatibilityHooks(
+						fs,
 						signetArgs,
 						filesWritten,
 						configsPatched,
@@ -1534,23 +1553,28 @@ export class CodexConnector extends BaseConnector {
 					warnings,
 				};
 			}
-			if (unpatchNativePluginConfig(this.getConfigPath()) && !configsPatched.includes(this.getConfigPath())) {
+			if (unpatchNativePluginConfig(this.getConfigPath(), fs) && !configsPatched.includes(this.getConfigPath())) {
 				configsPatched.push(this.getConfigPath());
 			}
 		}
 		if (windowsHookCommand && !filesWritten.includes(windowsHookCommand)) filesWritten.push(windowsHookCommand);
-		this.installCompatibilityHooks(signetArgs, filesWritten, configsPatched, warnings, windowsHookCommand, auth.apiKey);
-		const skillsResult = this.linkWorkspaceSkills(expandedBasePath, codexHome);
-		if (skillsResult.errors.length > 0) {
-			warnings.push("Failed to symlink skills directory");
-		}
-		if (patchConfigToml(configPath, mcp)) {
+		this.installCompatibilityHooks(
+			fs,
+			signetArgs,
+			filesWritten,
+			configsPatched,
+			warnings,
+			windowsHookCommand,
+			auth.apiKey,
+		);
+		warnings.push(...this.linkWorkspaceSkills(ledger, expandedBasePath, codexHome));
+		if (patchConfigToml(configPath, mcp, fs)) {
 			configsPatched.push(configPath);
 		}
 		const installedHooks = readHooksFile(this.getHooksJsonPath());
 		if (
 			installedHooks &&
-			patchHookTrustState(configPath, buildHookTrustEntries(this.getHooksJsonPath(), installedHooks)) &&
+			patchHookTrustState(configPath, buildHookTrustEntries(this.getHooksJsonPath(), installedHooks), fs) &&
 			!configsPatched.includes(configPath)
 		) {
 			configsPatched.push(configPath);
@@ -1565,46 +1589,15 @@ export class CodexConnector extends BaseConnector {
 		};
 	}
 
-	async uninstall(): Promise<UninstallResult> {
+	protected async removeSignatures(): Promise<UninstallResult> {
 		const filesRemoved: string[] = [];
 		const configsPatched: string[] = [];
-		const hooksPath = this.getHooksJsonPath();
-		const existing = readHooksFile(hooksPath);
-		const hookTrustEntries = existing ? buildHookTrustEntries(hooksPath, existing) : [];
-		if (existing) {
-			const hasMarker = hasLegacySignetMarker(existing);
-			const events = existing.hooks;
-			const hasHandlers =
-				events &&
-				typeof events === "object" &&
-				Object.values(events as Record<string, unknown[]>).some(
-					(groups) => Array.isArray(groups) && groups.some(isSignetMatcherGroup),
-				);
-			if (hasMarker || hasHandlers) {
-				const cleaned = removeSignetEntries(existing);
-				const remaining = Object.keys(cleaned).filter((k) => k !== "hooks");
-				const hooksRemain = cleaned.hooks && Object.keys(cleaned.hooks as Record<string, unknown>).length > 0;
-				if (remaining.length === 0 && !hooksRemain) {
-					rmSync(hooksPath, { force: true });
-					filesRemoved.push(hooksPath);
-				} else {
-					writeHooksFile(hooksPath, cleaned);
-					configsPatched.push(hooksPath);
-				}
-			}
-		}
+		this.removeCompatibilityHooks(direct, configsPatched, filesRemoved);
 		filesRemoved.push(...this.unlinkWorkspaceSkills(this.getCodexHome()));
 		const configPath = this.getConfigPath();
 		this.removeNativePlugin(this.getCodexHome());
-		if (unpatchNativePluginConfig(configPath)) {
-			configsPatched.push(configPath);
-		}
-		if (removeHookTrustState(configPath, hookTrustEntries)) {
-			configsPatched.push(configPath);
-		}
-		if (unpatchConfigToml(configPath) && !configsPatched.includes(configPath)) {
-			configsPatched.push(configPath);
-		}
+		if (unpatchNativePluginConfig(configPath) && !configsPatched.includes(configPath)) configsPatched.push(configPath);
+		if (unpatchConfigToml(configPath) && !configsPatched.includes(configPath)) configsPatched.push(configPath);
 		const pluginMarketplace = join(this.getCodexHome(), ".tmp", "signet-plugin-marketplace");
 		if (existsSync(pluginMarketplace)) {
 			rmSync(pluginMarketplace, { recursive: true, force: true });

@@ -18,8 +18,17 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BaseConnector, type InstallResult, type UninstallResult, resolveInstallApiKey } from "@signet/connector-base";
-import { expandHome, resolveHermesHomePath, resolveHermesRepoPath } from "@signet/core";
+import {
+	BaseConnector,
+	type InstallResult,
+	type UninstallResult,
+	connectorRegistryKey,
+	resolveInstallApiKey,
+} from "@signet/connector-base";
+import { expandHome } from "@signet/core";
+import { resolveHome, resolveRepo } from "./home.js";
+
+export { resolveHome, resolveRepo } from "./home.js";
 import { NodeTransport, resolveTarget } from "@signet/sdk/node";
 import { SignetApiError } from "@signet/sdk";
 
@@ -1488,7 +1497,7 @@ function sanitizedEnv(name: string): string {
 	return (process.env[name]?.trim() || "").replace(/[\r\n]+/g, "");
 }
 
-function trustedOriginForDaemonUrl(daemonUrl: string): string | null {
+function _trustedOriginForDaemonUrl(daemonUrl: string): string | null {
 	try {
 		return new URL(daemonUrl).origin;
 	} catch {
@@ -1584,21 +1593,25 @@ export class HermesAgentConnector extends BaseConnector {
 		this.target = target;
 	}
 
+	protected ledgerKey(): string {
+		return connectorRegistryKey(this.harnessId, this.getHermesHome());
+	}
+
 	private getHermesHome(): string {
 		if (this.target?.profile) {
 			if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(this.target.profile)) {
 				throw new Error("Invalid Hermes profile name; use 1-64 letters, numbers, '.', '_' or '-'.");
 			}
-			const hermesHome = resolveHermesHomePath();
+			const hermesHome = resolveHome();
 			const profileHome = join(hermesHome, "profiles", this.target.profile);
 			return resolveContainedWritePath(profileHome, join(hermesHome, "profiles"));
 		}
-		return resolveHermesHomePath();
+		return resolveHome();
 	}
 
 	private getHermesRepo(): string | null {
 		if (this.target?.profile) return null;
-		return resolveHermesRepoPath();
+		return resolveRepo();
 	}
 
 	getConfigPath(): string {
@@ -1632,6 +1645,7 @@ export class HermesAgentConnector extends BaseConnector {
 		const hermesHome = this.getHermesHome();
 		const hermesRepo = this.getHermesRepo();
 		const targetRoot = hermesHome;
+		const ledger = this.ledger(expandedBasePath);
 		let userPluginInstalled = false;
 		let repoPluginInstalled = false;
 		try {
@@ -1722,7 +1736,9 @@ export class HermesAgentConnector extends BaseConnector {
 
 			if (changed) {
 				ensureTargetDirectory(hermesHome, targetRoot);
-				writePrivateTargetFile(envPath, envContent, targetRoot);
+				ledger.write(envPath, envContent, {
+					write: (target, bytes) => writePrivateTargetFile(target, String(bytes), targetRoot),
+				});
 				configsPatched.push(envPath);
 			}
 		} catch (e) {
@@ -1782,7 +1798,7 @@ export class HermesAgentConnector extends BaseConnector {
 		};
 	}
 
-	async uninstall(): Promise<UninstallResult> {
+	protected async removeSignatures(): Promise<UninstallResult> {
 		const filesRemoved: string[] = [];
 		const configsPatched: string[] = [];
 
@@ -1869,8 +1885,8 @@ export async function diagnoseHermesIntegration(opts?: {
 	readonly targetRoot?: string;
 	readonly daemonUrl?: string;
 }): Promise<HermesDoctorReport> {
-	const hermesHome = opts?.hermesHome ?? resolveHermesHomePath();
-	const hermesRepo = opts && "hermesRepo" in opts ? (opts.hermesRepo ?? null) : resolveHermesRepoPath();
+	const hermesHome = opts?.hermesHome ?? resolveHome();
+	const hermesRepo = opts && "hermesRepo" in opts ? (opts.hermesRepo ?? null) : resolveRepo();
 	const targetRoot = opts?.targetRoot;
 	const daemonUrl = opts?.daemonUrl ?? (process.env.SIGNET_DAEMON_URL?.trim() || "http://127.0.0.1:3850");
 	const configPath = resolveConfigPath(hermesHome, targetRoot);
