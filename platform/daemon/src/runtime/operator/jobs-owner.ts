@@ -33,7 +33,13 @@ import {
 	cancelObsoleteJobsInTx,
 	pruneTerminalJobsInTx,
 } from "../../db/maintenance/repair-actions";
-import { operatorInputSchema, type OperatorActor, type OperatorRequest, type OperatorJobRow } from "./job-contract";
+import {
+	operatorInputSchema,
+	retainedUnattributedSchema,
+	type OperatorActor,
+	type OperatorRequest,
+	type OperatorJobRow,
+} from "./job-contract";
 import type { UnembeddedRow } from "../../embeddings/index/coverage";
 import { resolveActiveEmbeddingConfig } from "../../embeddings/index/state";
 
@@ -1072,23 +1078,7 @@ function agentPurge(db: WriteDb, request: Extract<OperatorRequest, { op: "agent-
 	if (!row) deny("not_found");
 	const plan = z.object({ agentId: z.string(), runtimeId: z.string() }).parse(JSON.parse(row.params_json));
 	const settle = (status: string, error: string | null) => {
-		const retainedUnattributed = z
-			.object({
-				units: z.number().int().nonnegative(),
-				bytes: z.number().int().nonnegative(),
-				files: z
-					.array(
-						z.object({
-							agentId: z.string(),
-							path: z.string(),
-							units: z.number().int().nonnegative(),
-							bytes: z.number().int().nonnegative(),
-						}),
-					)
-					.max(1024),
-			})
-			.optional()
-			.parse(request.retainedUnattributed);
+		const retainedUnattributed = retainedUnattributedSchema.optional().parse(request.retainedUnattributed);
 		const progress = retainedUnattributed ? JSON.stringify({ retainedUnattributed }) : row.progress_json;
 		db.prepare(
 			"UPDATE org_jobs SET status=?,error=?,finished_at=?,progress_json=? WHERE id=? AND status='running'",

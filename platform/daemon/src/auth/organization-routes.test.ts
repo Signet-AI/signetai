@@ -1526,7 +1526,48 @@ describe("organization HTTP flows", () => {
 			units: 1,
 			bytes: fragment.length,
 			files: [{ agentId: agent.agentId, path: relative(dir, path), units: 1, bytes: fragment.length }],
+			filesTotal: 1,
+			truncated: false,
 		});
+	});
+
+	test("agent purge settles with a bounded retained file list when many files keep bytes", async () => {
+		const { RetainedUnattributedTally } = await import("../transcripts/store/lifecycle");
+		const record = RetainedUnattributedTally.prototype.record;
+		const extra = Array.from({ length: 1500 }, (_, index) => ({
+			path: `memory/many/${index}.jsonl`,
+			units: 1,
+			bytes: 3,
+		}));
+		const spy = spyOn(RetainedUnattributedTally.prototype, "record").mockImplementation(function (
+			this: InstanceType<typeof RetainedUnattributedTally>,
+			agentId,
+			files,
+		) {
+			record.call(this, agentId, [...files, ...extra]);
+		});
+		try {
+			await claim();
+			const group = await (await call("/api/org/groups", "POST", { name: "many-team" })).json();
+			const agent = await (
+				await call("/api/agents", "POST", { name: "many-target", kind: "team", ownerGroupId: group.id })
+			).json();
+			const { fragment } = await seedSharedTranscript(agent.agentId, null);
+			expect((await call(`/api/agents/${agent.agentId}`, "PATCH", { archived: true })).status).toBe(200);
+			const started = await (await call(`/api/org/agents/${agent.agentId}/purge`, "POST", {})).json();
+			const job = await settledJob(started.jobId);
+			expect(job.status).toBe("complete");
+			const retained = JSON.parse(job.progress_json).retainedUnattributed;
+			expect(retained).toMatchObject({
+				units: 1 + extra.length,
+				bytes: fragment.length + 3 * extra.length,
+				filesTotal: 1 + extra.length,
+				truncated: true,
+			});
+			expect(retained.files.length).toBe(100);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	test("offboarding purge reports a shared file's unattributed bytes once across two sessions", async () => {
@@ -1545,6 +1586,8 @@ describe("organization HTTP flows", () => {
 			units: 1,
 			bytes: fragment.length,
 			files: [{ agentId: bob.agentId, path: relative(dir, path), units: 1, bytes: fragment.length }],
+			filesTotal: 1,
+			truncated: false,
 		});
 	});
 

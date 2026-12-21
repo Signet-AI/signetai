@@ -3,6 +3,24 @@ import { QUEUE_BATCH } from "./queue-batch";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import type { EmbeddingConfig, PipelineV2Config } from "../../config/memory-config";
 import type { UnembeddedRow } from "../../embeddings/index/coverage";
+export const RETAINED_FILES_LISTED = 100;
+export const retainedUnattributedSchema = z.object({
+	units: z.number().int().nonnegative(),
+	bytes: z.number().int().nonnegative(),
+	files: z
+		.array(
+			z.object({
+				agentId: z.string(),
+				path: z.string(),
+				units: z.number().int().nonnegative(),
+				bytes: z.number().int().nonnegative(),
+			}),
+		)
+		.max(RETAINED_FILES_LISTED),
+	filesTotal: z.number().int().nonnegative(),
+	truncated: z.boolean(),
+});
+export type RetainedUnattributedReport = z.infer<typeof retainedUnattributedSchema>;
 export const operatorInputSchema = z
 	.object({
 		action: z.enum(["queue.requeue", "queue.cancel", "queue.prune", "embed.audit", "embed.backfill"]),
@@ -60,7 +78,7 @@ export type OperatorRequest =
 			readonly actor: OperatorActor;
 			readonly agentId?: string;
 			readonly jobId?: string;
-			readonly retainedUnattributed?: import("../../transcripts/store/lifecycle").RetainedUnattributedReport;
+			readonly retainedUnattributed?: RetainedUnattributedReport;
 			readonly runtimeId: string;
 	  }
 	| { readonly op: "authorize-global"; readonly actor: OperatorActor; readonly runtimeId?: string }
