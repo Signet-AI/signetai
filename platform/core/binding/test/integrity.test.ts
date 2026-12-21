@@ -470,4 +470,65 @@ describe("Rust integrity operation owner", () => {
 			handle.connection().query("SELECT count(*) n FROM core_request_results WHERE request_id='repair-rollback'").get(),
 		).toEqual({ n: 0 });
 	});
+
+	function sweepFrom(
+		handle: CoreHandle,
+		key: string,
+		cursor: string,
+		payload: Readonly<Record<string, unknown>>,
+	): { readonly last: IntegrityStepResponse | undefined; readonly failures: readonly string[] } {
+		handle
+			.connection()
+			.prepare(
+				"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,schema_version,updated_at) VALUES(?,?,(SELECT schema_version FROM pragma_schema_version),'before')",
+			)
+			.run(key, cursor);
+		let last: IntegrityStepResponse | undefined;
+		const failures: string[] = [];
+		for (let i = 0; i < 60 && last?.hasMore !== false; i++) {
+			try {
+				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
+					checkpointKey: key,
+					scope,
+					...payload,
+				});
+			} catch (error) {
+				failures.push(error instanceof Error ? error.message : String(error));
+			}
+		}
+		return { last, failures };
+	}
+
+	it("advances a telemetry table too large for one slice through durable rowid chunks", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'event-'||i,'event-'||(i%17),printf('2026-12-%02d',1+i%28),'{}','fixed' FROM n",
+			);
+		const { last, failures } = sweepFrom(handle, "telemetry.large", String.fromCharCode(0xfffe), {
+			largeTableRows: 100,
+			scanChunkRows: 500,
+			limits: { ...budget, maxRows: 500, maxWorkUnits: 1_000 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0 });
+		expect(last?.checkpoint.scannedTables).toBe(1);
+	});
+
+	it("falls back to durable rowid chunks when a small table's full check exceeds the slice", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"CREATE TABLE zzzz_heavy(a TEXT,b TEXT,c TEXT,d TEXT); CREATE INDEX zzzz_heavy_a ON zzzz_heavy(a); CREATE INDEX zzzz_heavy_b ON zzzz_heavy(b,a); CREATE INDEX zzzz_heavy_c ON zzzz_heavy(c,b); CREATE INDEX zzzz_heavy_d ON zzzz_heavy(d,c); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) INSERT INTO zzzz_heavy SELECT 'a'||i,'b'||(i%13),'c'||(i%7),'d'||i FROM n",
+			);
+		const { last } = sweepFrom(handle, "heavy.small", "zzzz", {
+			largeTableRows: 50_000,
+			scanChunkRows: 500,
+			limits: { ...budget, maxRows: 500, maxWorkUnits: 1_000 },
+		});
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0 });
+		expect(last?.checkpoint.scannedTables).toBe(1);
+	});
 });
