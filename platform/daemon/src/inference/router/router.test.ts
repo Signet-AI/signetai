@@ -921,6 +921,127 @@ printf 'never reached\\n'
 		}
 	});
 
+	it("bills nothing for a ChatGPT sign-in whatever kind its account declares", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-codex-billing-"));
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		let keyringValue: string | undefined;
+		setSecretKeyringForTests({
+			platform: process.platform,
+			service: "inference-router-test",
+			account: dir,
+			get: async () => (keyringValue === undefined ? { state: "missing" } : { state: "found", value: keyringValue }),
+			set: async (value) => {
+				keyringValue = value;
+				return { state: "found", value };
+			},
+		});
+		const events = [
+			{
+				type: "response.output_item.added",
+				output_index: 0,
+				item: { type: "message", id: "msg_1", role: "assistant", content: [] },
+			},
+			{ type: "response.output_text.delta", output_index: 0, delta: "agent completed" },
+			{
+				type: "response.output_item.done",
+				output_index: 0,
+				item: {
+					type: "message",
+					id: "msg_1",
+					role: "assistant",
+					phase: "final_answer",
+					content: [{ type: "output_text", text: "agent completed" }],
+				},
+			},
+			{
+				type: "response.completed",
+				response: {
+					id: "resp_1",
+					status: "completed",
+					usage: {
+						input_tokens: 44_366,
+						output_tokens: 5_063,
+						total_tokens: 49_429,
+						input_tokens_details: { cached_tokens: 0 },
+					},
+				},
+			},
+		];
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch(request: Request) {
+				if (request.method !== "POST" || !new URL(request.url).pathname.endsWith("/codex/responses"))
+					return new Response("not found", { status: 404 });
+				return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+					status: 200,
+					headers: { "content-type": "text/event-stream" },
+				});
+			},
+		});
+		const accountClaim = Buffer.from(
+			JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-test" } }),
+		).toString("base64url");
+		const config = (kind: string) => `inference:
+  defaultPolicy: chatgpt
+  accounts:
+    chatgpt:
+      kind: ${kind}
+      providerFamily: openai-codex
+  targets:
+    chatgpt-dreaming:
+      executor: openai-codex
+      account: chatgpt
+      endpoint: http://127.0.0.1:${server.port}
+      models:
+        default:
+          model: gpt-6.1-sol
+  policies:
+    chatgpt:
+      mode: strict
+      defaultTargets:
+        - chatgpt-dreaming/default
+  workloads:
+    memoryExtraction:
+      policy: chatgpt
+`;
+		try {
+			process.env.SIGNET_PATH = dir;
+			invalidateSecretsCache();
+			await storeOAuthCredentials("openai-codex", {
+				refresh: "refresh-token",
+				access: `e30.${accountClaim}.signature`,
+				expires: Date.now() + 3_600_000,
+			});
+			for (const kind of ["subscription_session", "api"]) {
+				writeFileSync(join(dir, "agent.yaml"), config(kind));
+				resetInferenceRouterForTests();
+				const result = await getOrCreateInferenceRouter(dir).runAgent(
+					{ operation: "memory_extraction", promptPreview: "chatgpt billing" },
+					"Use the supplied daemon tools.",
+					[],
+					{ timeoutMs: 10_000 },
+				);
+				expect(result.ok).toBe(true);
+				if (!result.ok) return;
+				const [attempt] = result.value.attempts;
+				expect(attempt).toMatchObject({
+					targetRef: "chatgpt-dreaming/default",
+					account: "chatgpt",
+					kind: "subscription_session",
+					ok: true,
+					billedCost: 0,
+				});
+				expect(attempt?.usage?.inputTokens).toBe(44_366);
+				expect(attempt?.usage?.totalCost).toBeGreaterThan(0);
+			}
+		} finally {
+			server.stop(true);
+			setSecretKeyringForTests(null);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("reports usage a Pi agent session spent before it failed", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-router-failed-usage-"));
 		mkdirSync(join(dir, "memory"), { recursive: true });
