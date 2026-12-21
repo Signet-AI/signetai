@@ -44,4 +44,8 @@ Trap: with one scope per content pass, the scheduled check must choose its scope
 
 Trap: a scheduled check must not do per-scope database work for every agent. It reads one snapshot (`readDreamingScheduleSnapshot`) for all partitions, probes backlog for a bounded number of scopes in rotation order, scans a bounded number of scopes for new hygiene attention, and stops at a whole-check deadline. Halted and backed-off scopes are left out of every scheduled pass, because a pass's success clears the failures of every scope it covered.
 
+The deadline starts with the check and bounds every owner request the check makes. An expired check starts no pass and reports `deferred` with reason `check_deadline`. A scope whose attention scan fails records a Dreaming failure and backs off; the rest of the check continues. Probe rotation is ordered by each scope's last content pass and its `dreaming_state.updated_at`, which a probe that finds no content work refreshes, so the rotation survives restarts.
+
+Known cost: the snapshot finds each scope's last content pass through `idx_dreaming_passes_agent (agent_id, created_at)`, so it walks that scope's newer non-content passes. With very long pass histories this costs hundreds of milliseconds per check. A partial index on content passes would remove it and needs a migration.
+
 Owner: `platform/daemon/src/dreaming/passes/worker.ts`; failure state in `recordDreamingFailure` (`platform/daemon/src/dreaming/passes/dreaming.ts`).
