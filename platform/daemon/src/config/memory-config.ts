@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
@@ -22,6 +22,7 @@ import {
 	TELEMETRY_DEPLOYMENT_ROLES,
 	TELEMETRY_INSTALL_CHANNELS,
 	parseRuntimeYaml,
+	resolveAgentConfigFile,
 } from "@signet/core";
 import { type AuthConfig, parseAuthConfig } from "../auth/config";
 import type { EmbeddingCostRates } from "../embeddings/usage/cost";
@@ -441,9 +442,7 @@ export function readRuntimeConfig(agentsDir: string): {
 	readonly auth: AuthConfig;
 	readonly network: NetworkMode;
 } {
-	const path = ["agent.yaml", "AGENT.yaml", "config.yaml"]
-		.map((name) => join(agentsDir, name))
-		.find((path) => existsSync(path));
+	const path = resolveAgentConfigFile(agentsDir) ?? undefined;
 	try {
 		return parseRuntimeConfig(agentsDir, path, path ? readFileSync(path, "utf8") : "");
 	} catch (error) {

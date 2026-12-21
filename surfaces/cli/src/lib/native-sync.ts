@@ -10,7 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { parseSimpleYaml, resolveWorkspaceLayout } from "@signet/core";
+import { parseSimpleYaml, resolveAgentConfigFile, resolveWorkspaceLayout } from "@signet/core";
 import { sleep } from "./runtime.js";
 
 const NATIVE_SYNC_LOCK_FILENAME = "sync-native.lock";
@@ -40,23 +40,21 @@ function rejectRetiredEmbeddingConfig(parsed: Record<string, unknown>, path: str
 }
 
 export function embeddingProvider(basePath: string): EmbeddingProvider {
-	const paths = ["agent.yaml", "AGENT.yaml", "config.yaml"].map((name) => join(basePath, name));
-	for (const path of paths) {
-		if (!existsSync(path)) continue;
-		try {
-			const parsed = parseSimpleYaml(readFileSync(path, "utf-8"));
-			if (!isRecord(parsed)) continue;
-			rejectRetiredEmbeddingConfig(parsed, path);
-			const direct = parsed.embedding;
-			if (isRecord(direct) && typeof direct.provider === "string") {
-				const provider = direct.provider;
-				if ((VALID_PROVIDERS as readonly string[]).includes(provider)) {
-					return provider as EmbeddingProvider;
-				}
+	const path = resolveAgentConfigFile(basePath);
+	if (path === null) return "native";
+	try {
+		const parsed = parseSimpleYaml(readFileSync(path, "utf-8"));
+		if (!isRecord(parsed)) return "native";
+		rejectRetiredEmbeddingConfig(parsed, path);
+		const direct = parsed.embedding;
+		if (isRecord(direct) && typeof direct.provider === "string") {
+			const provider = direct.provider;
+			if ((VALID_PROVIDERS as readonly string[]).includes(provider)) {
+				return provider as EmbeddingProvider;
 			}
-		} catch (error) {
-			if (error instanceof RetiredEmbeddingConfigError) throw error;
 		}
+	} catch (error) {
+		if (error instanceof RetiredEmbeddingConfigError) throw error;
 	}
 	return "native";
 }

@@ -51,16 +51,13 @@ describe("embeddingProvider", () => {
 		expect(embeddingProvider(root)).toBe("ollama");
 	});
 
-	it("reads provider from embedding.provider in AGENT.yaml", () => {
-		root = mkdtempSync(join(tmpdir(), "embed-provider-"));
-		writeFileSync(join(root, "AGENT.yaml"), "embedding:\n  provider: openai\n");
-		expect(embeddingProvider(root)).toBe("openai");
-	});
-
-	it("reads provider from config.yaml as fallback", () => {
-		root = mkdtempSync(join(tmpdir(), "embed-provider-"));
-		writeFileSync(join(root, "config.yaml"), "embedding:\n  provider: llama-cpp\n");
-		expect(embeddingProvider(root)).toBe("llama-cpp");
+	it("refuses retired config filenames", () => {
+		for (const name of ["AGENT.yaml", "config.yaml"]) {
+			root = mkdtempSync(join(tmpdir(), "embed-provider-"));
+			writeFileSync(join(root, name), "embedding:\n  provider: openai\n");
+			expect(() => embeddingProvider(root)).toThrow(/rename it to .*agent\.yaml/);
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it("rejects retired memory.embeddings configuration", () => {
@@ -99,11 +96,11 @@ describe("embeddingProvider", () => {
 		expect(embeddingProvider(root)).toBe("native");
 	});
 
-	it("skips first file if malformed and reads fallback", () => {
+	it("ignores config.yaml when agent.yaml exists", () => {
 		root = mkdtempSync(join(tmpdir(), "embed-provider-"));
 		writeFileSync(join(root, "agent.yaml"), ":::broken");
 		writeFileSync(join(root, "config.yaml"), "embedding:\n  provider: ollama\n");
-		expect(embeddingProvider(root)).toBe("ollama");
+		expect(embeddingProvider(root)).toBe("native");
 	});
 });
 

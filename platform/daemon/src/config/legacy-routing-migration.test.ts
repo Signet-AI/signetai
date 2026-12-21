@@ -2,13 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	migrateLegacyRoutingToRegistry,
-	migrateRetiredExtractionWriterConfig,
-	migrateRetiredMemoryPipelineRouting,
-	migrateRetiredMemoryPipelineRoutingV9,
-	migrateSessionSynthesisRoute,
-} from "./migration";
+import { migrateAgentConfig } from "./migration";
 import { loadMemoryConfig, readRuntimeConfig } from "./memory-config";
 
 function setupDir(): string {
@@ -49,7 +43,7 @@ inference:
 `,
 			);
 
-			migrateRetiredMemoryPipelineRoutingV9(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).not.toMatch(/^\s+synthesis:/m);
@@ -83,7 +77,7 @@ inference:
 `,
 			);
 			expect(() => readRuntimeConfig(dir)).not.toThrow();
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("inference:");
 			expect(after).toMatch(/accounts:\s*\n\s+legacy-openrouter:/);
@@ -101,7 +95,7 @@ inference:
 			expect(after).not.toMatch(/memory.pipelineV2.synthesis/);
 			expect(after).toContain("timeout: 90000");
 			expect(after).not.toContain("maxTokens: 1024");
-			expect(after).toMatch(/^configVersion: 5/m);
+			expect(after).toMatch(/^configVersion: 9/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -131,9 +125,9 @@ memory:
       maxTokens: 1024
 `,
 			);
-			migrateRetiredMemoryPipelineRouting(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 8/m);
+			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).not.toContain("allowRemoteProviders");
 			expect(after).not.toContain("provider: openrouter");
 			expect(after).not.toMatch(/^\s+synthesis:/m);
@@ -160,9 +154,9 @@ memory:
 `,
 			);
 
-			migrateRetiredMemoryPipelineRouting(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 8/m);
+			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).toContain("provider: groq");
 			expect(after).toContain("model: llama-3");
 			expect(() => loadMemoryConfig(dir)).toThrow("is retired");
@@ -183,7 +177,7 @@ memory:
     extractionStrength: high
 `,
 			);
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
 			expect(after).toMatch(/legacy-extraction:/);
@@ -215,7 +209,7 @@ memory:
       endpoint: https://openrouter.ai/api/v1
 `,
 			);
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
 			expect(after).toContain("extractionProvider: groq");
@@ -240,7 +234,7 @@ memory:
       base_url: http://127.0.0.1:9999/v1
 `,
 			);
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
 			expect(after).toMatch(/executor: openai-compatible/);
@@ -264,7 +258,7 @@ memory:
       endpoint: http://127.0.0.1:11434
 `,
 			);
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/executor: ollama/);
 			expect(after).not.toMatch(/legacy-ollama:/);
@@ -287,7 +281,7 @@ memory:
         bin: ./my-script
 `,
 			);
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("provider: command");
 			expect(after).toContain("bin: ./my-script");
@@ -309,9 +303,9 @@ memory:
       model: x
 `,
 			);
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after1 = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after2 = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after2).toBe(after1);
 		} finally {
@@ -333,9 +327,9 @@ inference:
       executor: openai-compatible
 `,
 			);
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 5/m);
+			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).toContain("background:");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -372,10 +366,10 @@ inference:
 `,
 			);
 
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
-			expect(after).toMatch(/^configVersion: 5/m);
+			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).not.toContain("extractionProvider:");
 			expect(after).not.toContain("extractionModel:");
 			expect(after).not.toContain("extractionStrength:");
@@ -402,7 +396,7 @@ memory:
 `,
 			);
 
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
 			expect(after).not.toContain("extractionStrength:");
@@ -416,7 +410,7 @@ memory:
 		const dir = setupDir();
 		try {
 			writeFileSync(join(dir, "agent.yaml"), "memory:\n  [unterminated");
-			expect(() => migrateLegacyRoutingToRegistry(dir)).not.toThrow();
+			expect(() => migrateAgentConfig(dir)).toThrow();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -452,14 +446,14 @@ inference:
       reasoning: medium
 `,
 			);
-			migrateSessionSynthesisRoute(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 6/m);
+			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).not.toContain("sessionSynthesis");
 			expect(after).not.toContain("legacy-synthesis");
 			expect(after).not.toContain("session_synthesis");
 			expect(after).toContain("target: aggregation/default");
-			migrateSessionSynthesisRoute(dir);
+			migrateAgentConfig(dir);
 			expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(after);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -482,7 +476,7 @@ inference:
       model: anthropic/claude-haiku
 `,
 			);
-			migrateLegacyRoutingToRegistry(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("legacy-extraction");
 			expect(after).not.toContain("sessionSynthesis");
@@ -513,9 +507,9 @@ memory:
 `,
 			);
 
-			migrateRetiredExtractionWriterConfig(dir);
+			migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 7/m);
+			expect(after).toMatch(/^configVersion: 9/m);
 			for (const key of [
 				"writeGate:",
 				"durability:",
@@ -528,7 +522,7 @@ memory:
 			expect(after).toContain("timeout: 30000");
 			expect(() => loadMemoryConfig(dir)).not.toThrow();
 
-			migrateRetiredExtractionWriterConfig(dir);
+			migrateAgentConfig(dir);
 			expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(after);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
