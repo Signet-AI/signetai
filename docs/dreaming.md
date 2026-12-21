@@ -42,4 +42,6 @@ A failed pass records `consecutive_failures` against every scope it covered, so 
 
 Trap: with one scope per content pass, the scheduled check must choose its scope after it picks the focus. Choosing the first due scope in agent-id order let a scope with persistent hygiene attention starve every other scope's content. Content turns serve the due scope whose last content pass started longest ago.
 
+Trap: a scheduled check must not do per-scope database work for every agent. It reads one snapshot (`readDreamingScheduleSnapshot`) for all partitions, probes backlog for a bounded number of scopes in rotation order, scans a bounded number of scopes for new hygiene attention, and stops at a whole-check deadline. Halted and backed-off scopes are left out of every scheduled pass, because a pass's success clears the failures of every scope it covered.
+
 Owner: `platform/daemon/src/dreaming/passes/worker.ts`; failure state in `recordDreamingFailure` (`platform/daemon/src/dreaming/passes/dreaming.ts`).
