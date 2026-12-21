@@ -27,3 +27,13 @@ Owner: `platform/daemon/src/dreaming/operations/operations.ts`, `surfaces/cli/sr
 Why: a caller-supplied fence can be refreshed past the work it is meant to protect.
 
 Owner: `platform/daemon/src/dreaming/head/owner.ts`; triggers in `platform/core/crates/signet-core/src/migrations/v179_dreaming_evidence_leases.rs`.
+
+## A content pass runs as the scope it curates
+
+The memory head is per agent, and a content pass can publish only its own agent's head. The worker therefore starts every `incremental-content` pass, scheduled or manual, with exactly one scope: the agent it runs as. `startPass` narrows a content pass to `[runAgentId]`, so no caller can group another scope's content into it. Hygiene, compact, and incremental passes may still span several scopes.
+
+Trap: running a content pass as `default` over another agent's backlog cannot finalize, because the head commit for that scope is not the pass's own. Before this rule the scope that triggered such a pass was never charged the failure and retried on every check.
+
+A failed pass records `consecutive_failures` against every scope it covered, so each of them backs off.
+
+Owner: `platform/daemon/src/dreaming/passes/worker.ts`; failure state in `recordDreamingFailure` (`platform/daemon/src/dreaming/passes/dreaming.ts`).

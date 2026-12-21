@@ -37,13 +37,14 @@ import {
 import type { DbOwnerRequest } from "../../db/owner/protocol";
 import { recallThroughDbOwner } from "../../db/owner/recall";
 import { reportEventLoopLag, resetPressureState } from "../../telemetry/pressure/system-pressure";
-import { leaseDreamingEvidence } from "../evidence/leases";
+import { evidenceLeasedByOtherPasses, leaseDreamingEvidence } from "../evidence/leases";
 import { DEFAULT_DREAMING_POLICIES } from "./policies";
 import {
 	type DreamingAgentExecutor,
 	type DreamingPassFocus,
 	dreamingFocusOfMode,
 	enqueueDreamingHygieneAttention,
+	getDreamingEpisodicTokenBacklog,
 	getDreamingWorkloadDiagnostics,
 } from "./dreaming";
 import {
@@ -1189,63 +1190,45 @@ describe("dreaming worker agent scope", () => {
 		}
 	});
 
-	it("bounds a scheduled content sweep to one pass budget of backlogged scopes and leaves out idle ones", async () => {
-		const now = new Date().toISOString();
-		for (const agent of ["hay-a", "hay-b", "hay-c"]) {
-			db.prepare(
-				`INSERT INTO agents (id, name, read_policy, created_at, updated_at) VALUES (?, ?, 'isolated', ?, ?)`,
-			).run(agent, agent, now, now);
-			db.prepare(
-				`INSERT INTO session_transcripts (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
-				 VALUES (?, ?, ?, 'pi', datetime('now'), datetime('now'), datetime('now'))`,
-			).run(`s-${agent}`, agent, `${agent} owns ${"ledger ".repeat(400)}`);
-		}
-		const sweeps: string[][] = [];
-		const run = async (maxPassTokens: number) => {
-			const seen: string[] = [];
-			const worker = startDreamingWorker(
-				accessor,
-				defaultCfg({ tokenThreshold: 100, backfillOnFirstRun: true, maxPassTokens }),
-				agentsDir,
-				"default",
-				{
-					checkIntervalMs: 20,
-					executorFactory: () => ({
-						async run(input: { prompt: string }) {
-							seen.push(/<agent_scopes>\n([\s\S]*?)\n<\/agent_scopes>/.exec(input.prompt)?.[1] ?? "single");
-							return { summary: "fixture" };
-						},
-					}),
-				},
-			);
-			try {
-				await waitFor(() => seen.length > 0, 3_000);
-			} finally {
-				worker.stop();
-			}
-			const pass = db.prepare("SELECT scope_key FROM dreaming_passes ORDER BY rowid DESC LIMIT 1").get() as {
-				scope_key: string;
-			};
-			sweeps.push(pass.scope_key.split(","));
-		};
-
-		await run(200_000);
-		await run(500);
-
-		expect(sweeps[0]).toEqual(["hay-a", "hay-b", "hay-c"]);
-		expect(sweeps[1]).toHaveLength(1);
-		expect(sweeps.flat()).not.toContain("default");
-
+	it("runs a scheduled content sweep as the scope it curates and publishes that scope's head", async () => {
 		db.prepare(
-			`INSERT INTO agents (id, name, read_policy, created_at, updated_at) VALUES ('aaa-review', 'aaa-review', 'isolated', ?, ?)`,
-		).run(now, now);
-		db.prepare(
-			`INSERT INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json, priority)
-			 VALUES ('review-only', 'aaa-review', 'review_due', 'subject', '{}', 50)`,
+			`INSERT INTO session_transcripts (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
+			 VALUES ('main-session', 'main', 'Main owns the OpenClaw ledger.', 'pi', datetime('now'), datetime('now'), datetime('now'))`,
 		).run();
-		await run(500);
-		expect(sweeps[2]).toContain("aaa-review");
-		expect(sweeps[2]?.filter((scope) => scope.startsWith("hay-"))).toHaveLength(1);
+		const runs: Array<{ readonly agentId: string; readonly head: unknown }> = [];
+		const worker = startDreamingWorker(
+			accessor,
+			defaultCfg({ tokenThreshold: 1, maxPassTokens: 10_000 }),
+			agentsDir,
+			"default",
+			{
+				checkIntervalMs: 20,
+				executorFactory: (agentId) => ({
+					async run(input) {
+						const commit = input.tools.find((tool) => tool.name === "memory_head_commit");
+						if (!commit) throw new Error("Missing memory_head_commit");
+						const head = await commit.execute("call", { agentId: "main", entries: [] });
+						runs.push({ agentId, head });
+						return { summary: "Curated the main head" };
+					},
+				}),
+			},
+		);
+		try {
+			await waitFor(
+				() => db.query("SELECT 1 FROM dreaming_passes WHERE status != 'running' LIMIT 1").get() !== null,
+				3_000,
+			);
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+		expect(
+			db.query("SELECT agent_id, scope_key, mode, status, error FROM dreaming_passes ORDER BY rowid LIMIT 1").get(),
+		).toEqual({ agent_id: "main", scope_key: "main", mode: "incremental-content", status: "completed", error: null });
+		expect(runs[0]?.agentId).toBe("main");
+		expect(db.query("SELECT COUNT(*) AS n FROM dreaming_passes WHERE agent_id = 'default'").get()).toEqual({ n: 0 });
+		expect(db.query("SELECT COUNT(*) AS n FROM dreaming_passes WHERE scope_key LIKE '%,%'").get()).toEqual({ n: 0 });
 	});
 
 	it("labels scheduled trigger logs with the decision reason and count semantics", () => {
@@ -1640,16 +1623,19 @@ describe("dreaming worker agent scope", () => {
 		}
 	});
 
-	it("keeps the check loop alive when a scheduled pass fails (#1198)", async () => {
-		db.prepare(
+	it("backs off the failing scope and keeps checking other scopes (#1198)", async () => {
+		const seed = db.prepare(
 			`INSERT INTO session_transcripts
 		 (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
-		 VALUES ('sweep-failure-evidence', 'alpha', 'Episodic evidence awaiting a doomed pass.', 'pi',
-		         datetime('now'), datetime('now'), datetime('now'))`,
-		).run();
+		 VALUES (?, ?, ?, 'pi', datetime('now'), datetime('now'), datetime('now'))`,
+		);
+		seed.run("sweep-failure-evidence", "alpha", "Episodic evidence awaiting a doomed pass.");
 
-		const executorFactory = () => ({
-			async run(_input: { prompt: string; tools: ReadonlyArray<{ name: string }> }) {
+		const executorFactory = (agentId: string): DreamingAgentExecutor => ({
+			async run(input) {
+				const search = input.tools.find((tool) => tool.name === "search_evidence");
+				if (!search) throw new Error("Missing search_evidence");
+				await search.execute("queue", { agentId });
 				throw new Error("429 rate_limit_error: Token usage limit reached");
 			},
 		});
@@ -1658,34 +1644,123 @@ describe("dreaming worker agent scope", () => {
 			unhandled.push(reason);
 		};
 		process.on("unhandledRejection", onUnhandledRejection);
+		const passesOf = (agentId: string): Array<{ status: string; error: string | null; scope_key: string }> =>
+			db
+				.prepare("SELECT status, error, scope_key FROM dreaming_passes WHERE agent_id = ? ORDER BY rowid")
+				.all(agentId) as Array<{ status: string; error: string | null; scope_key: string }>;
+		const failuresOf = (agentId: string): number | null =>
+			(
+				db.prepare("SELECT consecutive_failures AS n FROM dreaming_state WHERE agent_id = ?").get(agentId) as {
+					n: number;
+				} | null
+			)?.n ?? null;
 
 		const worker = startDreamingWorker(accessor, defaultCfg({ tokenThreshold: 1 }), agentsDir, "default", {
 			executorFactory,
 			checkIntervalMs: 20,
 		});
 		try {
-			await waitFor(() => {
-				const state = db
-					.prepare("SELECT consecutive_failures AS n FROM dreaming_state WHERE agent_id = 'default'")
-					.get() as { n: number } | null;
-				return state != null && state.n >= 2;
-			}, 2_000);
+			await waitFor(() => failuresOf("alpha") === 1, 2_000);
+			seed.run("later-evidence", "beta", "Episodic evidence that arrives after the failure.");
+			await waitFor(() => passesOf("beta").length > 0, 2_000);
+			await new Promise((resolve) => setTimeout(resolve, 200));
 			expect(unhandled).toEqual([]);
-
-			const state = db
-				.prepare("SELECT consecutive_failures AS n FROM dreaming_state WHERE agent_id = 'default'")
-				.get() as { n: number };
-			expect(state.n).toBeGreaterThanOrEqual(2);
-
-			const passes = db.prepare("SELECT status, error FROM dreaming_passes ORDER BY created_at").all() as Array<{
-				status: string;
-				error: string | null;
-			}>;
-			expect(passes.length).toBeGreaterThanOrEqual(2);
-			expect(passes.every((pass) => pass.status === "failed" && pass.error?.includes("429"))).toBe(true);
+			expect(passesOf("alpha")).toEqual([
+				{ status: "failed", error: expect.stringContaining("429"), scope_key: "alpha" },
+			]);
+			expect(failuresOf("alpha")).toBe(1);
+			expect(failuresOf("default")).toBeNull();
+			expect(passesOf("default")).toEqual([]);
+			expect(
+				db.prepare("SELECT COUNT(*) AS n FROM dreaming_evidence_consumption WHERE agent_id = 'alpha'").get(),
+			).toEqual({ n: 0 });
+			expect(evidenceLeasedByOtherPasses(db, "alpha", undefined, null)).toEqual([]);
+			expect(
+				db
+					.prepare(
+						"SELECT COUNT(*) AS n FROM dreaming_tool_calls WHERE tool_name = 'search_evidence' AND output_json LIKE '%sweep-failure-evidence%'",
+					)
+					.get(),
+			).toEqual({ n: 1 });
+			expect(await getDreamingEpisodicTokenBacklog(accessor, "alpha")).toBeGreaterThan(0);
 		} finally {
 			worker.stop();
+			await worker.activePass?.catch(() => undefined);
 			process.off("unhandledRejection", onUnhandledRejection);
+		}
+	});
+
+	it("records a failed multi-scope pass against every scope it covered", async () => {
+		db.prepare(
+			`INSERT INTO session_transcripts (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
+			 VALUES ('beta-compact', 'beta', 'Beta evidence for a grouped pass.', 'pi', datetime('now'), datetime('now'), datetime('now'))`,
+		).run();
+		const worker = startDreamingWorker(accessor, defaultCfg({ enabled: false }), agentsDir, "default", {
+			checkIntervalMs: 60_000,
+			executorFactory: () => ({
+				async run() {
+					throw new Error("provider unavailable");
+				},
+			}),
+		});
+		try {
+			await expect(worker.trigger("compact")).rejects.toThrow("provider unavailable");
+			await waitFor(
+				() =>
+					(db.query("SELECT COUNT(*) AS n FROM dreaming_state WHERE consecutive_failures > 0").get() as { n: number })
+						.n === 2,
+				2_000,
+			);
+			expect(db.query("SELECT scope_key FROM dreaming_passes").all()).toEqual([{ scope_key: "beta,default" }]);
+			expect(db.query("SELECT agent_id, consecutive_failures FROM dreaming_state ORDER BY agent_id").all()).toEqual([
+				{ agent_id: "beta", consecutive_failures: 1 },
+				{ agent_id: "default", consecutive_failures: 1 },
+			]);
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+	});
+
+	it("never starts a manual content pass over another agent's scope", async () => {
+		const seed = db.prepare(
+			`INSERT INTO session_transcripts (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
+			 VALUES (?, ?, ?, 'pi', datetime('now'), datetime('now'), datetime('now'))`,
+		);
+		seed.run("default-manual", "default", "Default evidence for a manual content pass.");
+		seed.run("main-manual", "main", "Main evidence that a default content pass must not curate.");
+		const allowed: string[][] = [];
+		const worker = startDreamingWorker(accessor, defaultCfg({ enabled: false }), agentsDir, "default", {
+			checkIntervalMs: 60_000,
+			executorFactory: (agentId) => ({
+				async run(input) {
+					const commit = input.tools.find((tool) => tool.name === "memory_head_commit");
+					if (!commit) throw new Error("Missing memory_head_commit");
+					const agentSchema: unknown = Reflect.get(
+						Reflect.get(Object(commit.parameters), "properties") ?? {},
+						"agentId",
+					);
+					const only: unknown = Reflect.get(Object(agentSchema), "const");
+					const choices: unknown = Reflect.get(Object(agentSchema), "enum");
+					allowed.push(typeof only === "string" ? [only] : Array.isArray(choices) ? choices.map(String) : []);
+					await commit.execute("call", { agentId, entries: [] });
+					return { summary: "Curated one head" };
+				},
+			}),
+		});
+		try {
+			await worker.trigger("incremental-content");
+			await worker.activePass;
+			await worker.triggerAsync("incremental-content");
+			await worker.activePass;
+			expect(db.query("SELECT agent_id, scope_key, status FROM dreaming_passes ORDER BY rowid").all()).toEqual([
+				{ agent_id: "default", scope_key: "default", status: "completed" },
+				{ agent_id: "default", scope_key: "default", status: "completed" },
+			]);
+			expect(allowed).toEqual([["default"], ["default"]]);
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
 		}
 	});
 
