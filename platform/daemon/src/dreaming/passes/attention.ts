@@ -346,32 +346,12 @@ function attentionSourceInDb(db: WriteDb, agentId: string, subjectRef: string) {
 	return row ? { evidenceKind, sourceId, compartmentId: row.compartment_id } : null;
 }
 
-export function dreamingAttentionIdInDb(
-	db: ReadDb,
-	input: {
-		readonly agentId: string;
-		readonly kind: DreamingAttentionKind;
-		readonly subjectRef: string;
-		readonly compartmentId: number | null;
-	},
-): string | null {
+export function dreamingAttentionWriteInDb(db: ReadDb, agentId: string, writeId: string): string | null {
 	const row = prepareTypedStatement<{ id: string }>(
 		db,
-		"SELECT id FROM dreaming_attention WHERE agent_id = ? AND kind = ? AND subject_ref = ? AND compartment_id IS ?",
-	).get(input.agentId, input.kind, normalizedSubjectRef(input.subjectRef), input.compartmentId);
+		"SELECT id FROM dreaming_attention WHERE agent_id = ? AND write_id = ?",
+	).get(agentId, writeId);
 	return row?.id ?? null;
-}
-
-export function sameDreamingAttentionDetails(stored: Readonly<Record<string, string>>, requested: unknown): boolean {
-	const normalize = (details: Readonly<Record<string, string>>): string =>
-		JSON.stringify(Object.entries(normalizedDetails(details)).sort(([left], [right]) => left.localeCompare(right)));
-	const record =
-		typeof requested === "object" && requested !== null && !Array.isArray(requested)
-			? Object.fromEntries(
-					Object.entries(requested).flatMap(([key, value]) => (typeof value === "string" ? [[key, value]] : [])),
-				)
-			: {};
-	return normalize(stored) === normalize(record);
 }
 
 export function enqueueDreamingAttentionInTx(
@@ -385,6 +365,7 @@ export function enqueueDreamingAttentionInTx(
 		readonly reopen?: boolean;
 		readonly compartmentId?: number | null;
 		readonly passId?: string;
+		readonly writeId?: string;
 	},
 ): string {
 	if (!DREAMING_ATTENTION_KINDS.includes(input.kind)) {
@@ -395,20 +376,22 @@ export function enqueueDreamingAttentionInTx(
 	const compartmentId = input.compartmentId === undefined ? (source?.compartmentId ?? null) : input.compartmentId;
 	const details = JSON.stringify(normalizedDetails(input.details));
 	const reopen = input.reopen !== false ? 1 : 0;
-	const attentionId = randomUUID();
-	db.prepare(
+	const stored = prepareTypedStatement<{ id: string }>(
+		db,
 		`INSERT INTO dreaming_attention
-		 (id, agent_id, kind, subject_ref, details_json, priority, compartment_id, dreaming_pass_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 (id, agent_id, kind, subject_ref, details_json, priority, compartment_id, dreaming_pass_id, write_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(agent_id, kind, subject_ref, COALESCE(compartment_id,0)) DO UPDATE SET
 		   details_json = excluded.details_json,
 		   dreaming_pass_id = COALESCE(excluded.dreaming_pass_id, dreaming_attention.dreaming_pass_id),
 		   priority = MAX(dreaming_attention.priority, excluded.priority),
+		   write_id = excluded.write_id,
 		   generation = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN dreaming_attention.generation + 1 ELSE dreaming_attention.generation END,
 		   resolved_at = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN NULL ELSE dreaming_attention.resolved_at END,
-		   resolved_by_pass_id = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN NULL ELSE dreaming_attention.resolved_by_pass_id END`,
-	).run(
-		attentionId,
+		   resolved_by_pass_id = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN NULL ELSE dreaming_attention.resolved_by_pass_id END
+		 RETURNING id`,
+	).get(
+		randomUUID(),
 		input.agentId,
 		input.kind,
 		subjectRef,
@@ -416,17 +399,13 @@ export function enqueueDreamingAttentionInTx(
 		boundedPriority(input.priority),
 		compartmentId,
 		input.passId ?? null,
+		input.writeId ?? null,
 		reopen,
 		reopen,
 		reopen,
 	);
-	const stored = dreamingAttentionIdInDb(db, {
-		agentId: input.agentId,
-		kind: input.kind,
-		subjectRef,
-		compartmentId,
-	});
-	const id = stored ?? attentionId;
+	if (!stored) throw new Error("Dreaming attention upsert returned no row");
+	const id = stored.id;
 	if (source)
 		db.prepare(
 			"INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES('attention',?,?,?,?) ON CONFLICT DO NOTHING",

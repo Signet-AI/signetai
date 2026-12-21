@@ -16,7 +16,7 @@ import {
 	applyOntologyOperationBatchInTx,
 	assertOntologyOperationPartitionInTx,
 	createOntologyProposalsInTx,
-	getOntologyProposalInDb,
+	ontologyProposalVisibilityInDb,
 	type GraphWriteCaps,
 	type OntologyOperationInput,
 } from "../../ontology/proposals/proposals";
@@ -26,11 +26,10 @@ import type { DbOwnerJobHandle, DbOwnerSubmitOptions } from "../../db/owner/clie
 import { findUnresolvedRelativeTime, findUntimedIsoDate } from "../passes/claim-relative-time";
 import {
 	type DreamingAttention,
-	dreamingAttentionIdInDb,
+	dreamingAttentionWriteInDb,
 	enqueueDreamingAttentionInTx,
 	getDreamingAttentionById,
 	getDreamingAttentionByIdInDb,
-	sameDreamingAttentionDetails,
 } from "../passes/attention";
 import { createDreamingAgentEvidence, type DreamingAgentEvidence } from "../evidence/evidence";
 import {
@@ -164,6 +163,7 @@ export type ValidatedDreamingOperation = {
 	readonly decline?: boolean;
 	readonly reviewOnly?: boolean;
 	readonly retryError?: string;
+	readonly writeId?: string;
 	readonly awaitingFlag?: { readonly flagIndex: number; readonly payload: Readonly<Record<string, unknown>> };
 };
 
@@ -206,7 +206,12 @@ function asStringRecord(value: unknown): Readonly<Record<string, string>> | unde
 	}
 	return Object.keys(record).length > 0 ? record : undefined;
 }
-function mintFlagInTx(db: WriteDb, params: ApplyDreamingOperationsParams, index: number): string {
+function mintFlagInTx(
+	db: WriteDb,
+	params: ApplyDreamingOperationsParams,
+	index: number,
+	writeId: string | undefined,
+): string {
 	const operation = params.operations[index];
 	const subjectRef = operation === undefined ? null : stringField(operation.payload, "subjectRef");
 	if (operation === undefined || subjectRef === null) throw new Error("flag requires payload.subjectRef");
@@ -220,6 +225,7 @@ function mintFlagInTx(db: WriteDb, params: ApplyDreamingOperationsParams, index:
 		subjectRef,
 		details: asStringRecord(operation.payload.details),
 		priority: typeof operation.payload.priority === "number" ? operation.payload.priority : undefined,
+		writeId,
 	});
 }
 
@@ -255,37 +261,45 @@ function resolveAwaitingFlagInTx(
 	};
 }
 
+type ReconciledWrite = DreamingOperationItem | "not_applied" | "hidden";
+
 function reconciledItemInDb(
-	db: ReadDb,
+	db: WriteDb,
 	params: ApplyDreamingOperationsParams,
-	compartmentId: number | null,
+	readScope: ReadScope,
 	entry: ValidatedDreamingOperation,
-	proposalId: string,
-): DreamingOperationItem | null {
+	writeId: string,
+): ReconciledWrite {
 	const operation = params.operations[entry.index];
-	if (operation?.operation === FLAG_OP) {
-		const subjectRef = stringField(operation.payload, "subjectRef");
-		const id =
-			subjectRef === null
-				? null
-				: dreamingAttentionIdInDb(db, { agentId: params.agentId, kind: "hygiene", subjectRef, compartmentId });
-		const attention = id === null ? null : getDreamingAttentionByIdInDb(db, { agentId: params.agentId, id });
-		return attention !== null && sameDreamingAttentionDetails(attention.details, operation.payload.details)
-			? { index: entry.index, ok: true, result: { attentionId: attention.id } }
-			: null;
+	if (operation?.operation === FLAG_OP || entry.decline === true) {
+		const id = dreamingAttentionWriteInDb(db, params.agentId, writeId);
+		if (id === null) return "not_applied";
+		if (entry.decline === true) return { index: entry.index, ok: true, result: { attentionId: id } };
+		return getDreamingAttentionByIdInDb(db, { agentId: params.agentId, id, readScope }) === null
+			? "hidden"
+			: { index: entry.index, ok: true, result: { attentionId: id } };
 	}
-	if (entry.decline === true && entry.attentionId !== null) {
-		const pending = getDreamingAttentionByIdInDb(db, { agentId: params.agentId, id: entry.attentionId });
-		return pending === null ? { index: entry.index, ok: true, result: { attentionId: entry.attentionId } } : null;
+	const proposal = ontologyProposalVisibilityInDb(db, writeId, params.agentId, readScope);
+	if (proposal === "hidden") return "hidden";
+	if (proposal !== null) {
+		return {
+			index: entry.index,
+			ok: true,
+			proposal,
+			result: proposal.status === "pending" ? { reviewRequired: true } : proposal.result,
+		};
 	}
-	const proposal = getOntologyProposalInDb(db, proposalId, params.agentId);
-	if (proposal === null) return null;
-	return {
-		index: entry.index,
-		ok: true,
-		proposal,
-		result: proposal.status === "pending" ? { reviewRequired: true } : proposal.result,
-	};
+	if (entry.reviewOnly !== true || entry.input === null) return "not_applied";
+	const existingId = existingReviewProposalId(db, {
+		agentId: params.agentId,
+		passId: params.passId,
+		operation: entry.input.operation,
+		payload: entry.input.payload,
+		evidence: entry.input.evidence ?? [],
+	});
+	if (existingId === null) return "not_applied";
+	if (ontologyProposalVisibilityInDb(db, existingId, params.agentId, readScope) === "hidden") return "hidden";
+	return { index: entry.index, ok: true, result: { reviewRequired: true, deduped: true, proposalId: existingId } };
 }
 
 function operationInput(
@@ -1122,12 +1136,16 @@ function applyValidatedOperationBody(
 			}
 			db.prepare(
 				`UPDATE dreaming_attention
-				 SET resolved_at = datetime('now'), resolved_by_pass_id = ?
+				 SET resolved_at = datetime('now'), resolved_by_pass_id = ?, write_id = ?
 				 WHERE id = ? AND agent_id = ? AND resolved_at IS NULL`,
-			).run(params.passId ?? null, entry.attentionId, params.agentId);
+			).run(params.passId ?? null, entry.writeId ?? null, entry.attentionId, params.agentId);
 			return { index: entry.index, ok: true, result: { attentionId: entry.attentionId } };
 		}
-		return { index: entry.index, ok: true, result: { attentionId: mintFlagInTx(db, params, entry.index) } };
+		return {
+			index: entry.index,
+			ok: true,
+			result: { attentionId: mintFlagInTx(db, params, entry.index, entry.writeId) },
+		};
 	}
 
 	if (CLAIM_VALUE_OPERATIONS.has(entry.input.operation)) {
@@ -1335,7 +1353,7 @@ export async function applyDreamingOperations(
 		}
 		const flagAttentionId =
 			entry.awaitingFlag === undefined ? null : (minted.get(entry.awaitingFlag.flagIndex) ?? null);
-		const step = { kind: "write", request, scope, entry, proposalId: randomUUID(), flagAttentionId } as const;
+		const step = { kind: "write", request, scope, entry, writeId: randomUUID(), flagAttentionId } as const;
 		const written = await runWriteStep(accessor, step, () => writeStep(accessor, step, noCommitSignal));
 		if (written.kind === "not_applied") {
 			return { ok: false, items, error: written.error, retryFrom: from, retryable: true };
@@ -1345,13 +1363,13 @@ export async function applyDreamingOperations(
 				? { item: written.value, cause: "" }
 				: await reconcileWrite(
 						accessor,
-						{ kind: "reconcile", request, scope, entry, proposalId: step.proposalId },
+						{ kind: "reconcile", request, scope, entry, writeId: step.writeId },
 						written.error,
 					);
 		if ("error" in settled) {
 			return { ok: false, items, error: settled.error, retryable: false, outcomeUnknown: [entry.index] };
 		}
-		if (settled.item === null) {
+		if (settled.item === "not_applied") {
 			return { ok: false, items, error: settled.cause, retryFrom: from, retryable: true };
 		}
 		const attentionId = flagAttentionIdOf(request, settled.item);
@@ -1366,9 +1384,13 @@ async function reconcileWrite(
 	accessor: DbAccessor,
 	step: Extract<DreamingOperationsStep, { readonly kind: "reconcile" }>,
 	cause: string,
-): Promise<{ readonly item: DreamingOperationItem | null; readonly cause: string } | { readonly error: string }> {
+): Promise<{ readonly item: Exclude<ReconciledWrite, "hidden">; readonly cause: string } | { readonly error: string }> {
 	try {
-		return { item: await runStep(accessor, step, () => reconcileStep(accessor, step)), cause };
+		const item = await runStep(accessor, step, () => reconcileStep(accessor, step));
+		if (item === "hidden") {
+			return { error: `${cause}; the operation's outcome is not visible in this request's scope` };
+		}
+		return { item, cause };
 	} catch (error) {
 		return { error: `${cause}; reconciliation failed: ${errorMessage(error)}` };
 	}
@@ -1414,7 +1436,7 @@ export type DreamingOperationsStep =
 			readonly request: DreamingOperationsRequest;
 			readonly scope: DreamingOperationsScope;
 			readonly entry: ValidatedDreamingOperation;
-			readonly proposalId: string;
+			readonly writeId: string;
 			readonly flagAttentionId: string | null;
 	  }
 	| {
@@ -1422,7 +1444,7 @@ export type DreamingOperationsStep =
 			readonly request: DreamingOperationsRequest;
 			readonly scope: DreamingOperationsScope;
 			readonly entry: ValidatedDreamingOperation;
-			readonly proposalId: string;
+			readonly writeId: string;
 	  };
 
 type DreamingWriteOutcome<Value> =
@@ -1496,10 +1518,10 @@ async function runWriteStep<Value>(
 async function reconcileStep(
 	accessor: DbAccessor,
 	step: Extract<DreamingOperationsStep, { readonly kind: "reconcile" }>,
-): Promise<DreamingOperationItem | null> {
+): Promise<ReconciledWrite> {
 	const params = { ...step.request, accessor };
 	return await runWriteTxAsync(accessor, (db) =>
-		reconciledItemInDb(db, params, step.scope.compartmentId, step.entry, step.proposalId),
+		reconciledItemInDb(db, params, step.scope.readScope, step.entry, step.writeId),
 	);
 }
 
@@ -1653,8 +1675,8 @@ async function writeStep(
 			withContentPassWrites(db, params.contentPassId, () => {
 				const entry = resolveAwaitingFlagInTx(db, params, step.scope.readScope, step.entry, step.flagAttentionId);
 				if ("ok" in entry) return entry;
-				const input = entry.input === null ? null : { ...entry.input, proposalId: step.proposalId };
-				return applyValidatedOperationInTx(db, { ...entry, input }, params);
+				const input = entry.input === null ? null : { ...entry.input, proposalId: step.writeId };
+				return applyValidatedOperationInTx(db, { ...entry, input, writeId: step.writeId }, params);
 			}),
 		);
 	} catch (error) {

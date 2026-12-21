@@ -718,6 +718,109 @@ describe("dreaming operations", () => {
 		expect(result.retryFrom).toBeUndefined();
 	});
 
+	it("never reveals a proposal that left the request's scope before reconciliation", async () => {
+		getDbAccessor().withWriteTx((db) =>
+			db.exec(
+				"INSERT INTO classifications(id,name) VALUES('cls-moved','Moved'); INSERT INTO compartments(id,key) VALUES(91,'cls-moved'); INSERT INTO compartment_members VALUES(91,'cls-moved')",
+			),
+		);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			if (options.operation === "dreaming.operations.reconcile")
+				getDbAccessor().withWriteTx((db) => db.prepare("UPDATE ontology_proposals SET compartment_id = 91").run());
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyUnconfirmedEntity();
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(proposalCount()).toBe(1);
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
+		expect(JSON.stringify(result)).not.toContain("Unconfirmed entity");
+	});
+
+	it("does not treat an earlier identical flag as proof that a cancelled flag write applied", async () => {
+		insertEntity("e-flag-twice", "Flag Twice", "flag twice");
+		const earlier = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			passId: "pass-1",
+			operations: [flag({ subjectRef: "entity:e-flag-twice", details: { entityId: "e-flag-twice" }, priority: 1 })],
+		});
+		expect(earlier.ok).toBe(true);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation === "dreaming.operations.write") handle.cancel();
+			return handle;
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				passId: "pass-2",
+				operations: [flag({ subjectRef: "entity:e-flag-twice", details: { entityId: "e-flag-twice" }, priority: 99 })],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(result).toMatchObject({ ok: false, items: [], retryable: true, retryFrom: 0 });
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT priority, dreaming_pass_id FROM dreaming_attention WHERE agent_id = ?").all("agent-a"),
+			),
+		).toEqual([{ priority: 1, dreaming_pass_id: "pass-1" }]);
+	});
+
+	it("reconciles a lost reply from a deduplicated review op to the proposal it converged to", async () => {
+		insertEntity("e-source", "Local-first", "local-first");
+		insertEntity("e-target", "Hosted inference", "hosted inference");
+		insertEpisodicMemory("m-review", "Local-first and hosted inference may be two deployment modes.");
+		const first = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: [reviewLinkOperation()],
+		});
+		const proposal = first.items[0]?.proposal;
+		const proposalId = typeof proposal === "object" && proposal !== null ? Reflect.get(proposal, "id") : null;
+		if (typeof proposalId !== "string") throw new Error("Missing proposal id");
+		const lost = await loseReplies(["dreaming.operations.write"]);
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [reviewLinkOperation()],
+			});
+		} finally {
+			lost.restore();
+		}
+
+		expect(result).toMatchObject({
+			ok: true,
+			items: [{ index: 0, ok: true, result: { reviewRequired: true, deduped: true, proposalId } }],
+		});
+		expect(result.retryFrom).toBeUndefined();
+	});
+
 	it("reports a write cancelled before it ran as not applied and retryable", async () => {
 		insertEpisodicMemory("m-cancelled", "This write was cancelled before dispatch.");
 		const owner = await getDbOwnerForAccessor(getDbAccessor());
