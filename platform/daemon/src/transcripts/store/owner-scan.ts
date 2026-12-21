@@ -146,14 +146,15 @@ export function scanByte(scan: Scan, byte: number): void {
 	}
 }
 
-export function owns(scan: Scan, agentId: string, sessionKeys: readonly string[]): boolean {
-	if (scan.root !== 1 || scan.kinds[0] !== TEXT || scan.texts[0] !== agentId) return false;
-	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return scan.kinds[index] === TEXT && sessionKeys.includes(scan.texts[index] ?? "");
+function usable(scan: Scan, index: number): string | null {
+	const text = scan.texts[index];
+	return scan.root === 1 && scan.kinds[index] === TEXT && text ? text : null;
 }
 
-export function unattributed(scan: Scan): boolean {
-	if (scan.root !== 1 || scan.kinds[0] !== TEXT) return true;
-	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return scan.kinds[index] === ABSENT || scan.kinds[index] === NULLISH;
+export function attribute(scan: Scan, agentId: string, sessionKeys: readonly string[]): "owned" | "retained" | "other" {
+	const agent = usable(scan, 0);
+	if (agent !== null && agent !== agentId) return "other";
+	const session = usable(scan, scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1);
+	if (agent === null || session === null) return "retained";
+	return sessionKeys.includes(session) ? "owned" : "other";
 }

@@ -4,7 +4,7 @@ import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } fro
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { attempt, resolveWorkspaceLayout, redactCredentials } from "@signet/core";
 import {
 	evidenceCompartmentInTx,
@@ -36,7 +36,9 @@ import { redactTranscriptFileBatch, removeTranscriptDeletionTemp, type Transcrip
 import type {
 	TranscriptBypass,
 	TranscriptCaptureInput,
+	RetainedUnattributedFile,
 	TranscriptDeleteInput,
+	TranscriptDeleteOutcome,
 	TranscriptDeleteResult,
 	TranscriptLifecycleInput,
 	TranscriptLifecycleResult,
@@ -543,7 +545,7 @@ function deletionCounts(value: string): Record<string, number> {
 
 function deletionResult(
 	row: TranscriptDeletionRow,
-): Extract<TranscriptDeleteResult, { readonly status: "complete" | "pending" }> {
+): Extract<TranscriptDeleteOutcome, { readonly status: "complete" | "pending" }> {
 	const counts = deletionCounts(row.counts);
 	return {
 		status: row.phase === "complete" ? "complete" : "pending",
@@ -600,7 +602,7 @@ export function deleteSessionTranscriptInTx(
 	input: TranscriptDeleteInput,
 	basePath: string,
 	deadlineAt: number,
-): TranscriptDeleteResult {
+): TranscriptDeleteOutcome {
 	const keys = sessionKeyForms(input.sessionKey);
 	const memoryRead = input.readScope ? readScopeSql("m", input.readScope) : { sql: "", args: [] };
 	const evidenceRead = (alias: string) =>
@@ -958,7 +960,28 @@ function fileCheckpoint(value: string | null): TranscriptFileCheckpoint | null {
 		prefixHash: "prefixHash" in parsed && typeof parsed.prefixHash === "string" ? parsed.prefixHash : "0".repeat(64),
 		retained: "retained" in parsed && typeof parsed.retained === "number" ? parsed.retained : 0,
 		retainedBytes: "retainedBytes" in parsed && typeof parsed.retainedBytes === "number" ? parsed.retainedBytes : 0,
+		window: "window" in parsed && typeof parsed.window === "string" ? parsed.window : "",
+		size: "size" in parsed && typeof parsed.size === "number" ? parsed.size : 0,
 	};
+}
+
+function retainedUnattributedFiles(
+	db: WriteDb,
+	basePath: string,
+	agentId: string,
+	sessionKey: string,
+	generation: number,
+): readonly RetainedUnattributedFile[] {
+	return prepareTypedStatement<{ path: string; checkpoint: string | null }>(
+		db,
+		"SELECT path,checkpoint FROM session_transcript_delete_files WHERE agent_id = ? AND session_key = ? AND generation = ? AND done = 1 ORDER BY path",
+	)
+		.all(agentId, sessionKey, generation)
+		.flatMap((file) => {
+			const checkpoint = fileCheckpoint(file.checkpoint);
+			if (!checkpoint) return [];
+			return [{ path: relative(basePath, file.path), units: checkpoint.retained, bytes: checkpoint.retainedBytes }];
+		});
 }
 
 export async function deleteSessionTranscriptOwned(
@@ -968,6 +991,27 @@ export async function deleteSessionTranscriptOwned(
 	transact: <T>(operation: () => T) => T | Promise<T>,
 	deadlineAt: number,
 ): Promise<TranscriptDeleteResult> {
+	const result = await deleteSessionTranscriptRun(db, request, basePath, transact, deadlineAt);
+	if (result.status === "not_found" || result.status === "conflict") return result;
+	return {
+		...result,
+		retainedUnattributedFiles: retainedUnattributedFiles(
+			db,
+			basePath,
+			request.agentId,
+			sessionKeyForms(request.sessionKey)[0],
+			result.generation,
+		),
+	};
+}
+
+async function deleteSessionTranscriptRun(
+	db: WriteDb,
+	request: TranscriptDeleteInput,
+	basePath: string,
+	transact: <T>(operation: () => T) => T | Promise<T>,
+	deadlineAt: number,
+): Promise<TranscriptDeleteOutcome> {
 	const keys = sessionKeyForms(request.sessionKey);
 	const input = { ...request, sessionKey: keys[0] };
 	const admitted = await transact(() => deleteSessionTranscriptInTx(db, input, basePath, deadlineAt));
