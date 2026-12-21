@@ -6,6 +6,7 @@ import {
 	readFileSync,
 	readdirSync,
 	readlinkSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	rmdirSync,
@@ -15,7 +16,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { isJsonObject } from "./config";
 import { exclusive } from "./lock";
@@ -92,8 +93,18 @@ function privateWrite(path: string, content: string | Uint8Array): void {
 	}
 }
 
-function pointer(key: string): string {
-	return join(signetConfigDir(), "connector-installs", `${ledgerKey(key)}.json`);
+export type PreviousInstall =
+	| { readonly kind: "none" }
+	| { readonly kind: "found"; readonly workspace: string }
+	| { readonly kind: "unknown"; readonly reason: string };
+
+function canonical(home: string): string {
+	return lstat(home) ? realpathSync(home) : resolve(home);
+}
+
+function pointer(key: string, home: string): string {
+	const id = digest(Buffer.from(canonical(home))).slice(0, 16);
+	return join(signetConfigDir(), "connector-installs", `${ledgerKey(key)}.${id}.json`);
 }
 
 function signetConfigDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -141,25 +152,34 @@ export class InstallLedger {
 		return exclusive(join(dir, `${ledgerKey(key)}.lock`), run);
 	}
 
-	static current(key: string): string | null {
-		const raw = readBytes(pointer(key));
-		if (raw === null) return null;
-		const parsed: unknown = JSON.parse(raw.toString("utf-8"));
-		return isJsonObject(parsed) && typeof parsed.workspace === "string" ? parsed.workspace : null;
+	static current(key: string, home: string): PreviousInstall {
+		const raw = readBytes(pointer(key, home));
+		if (raw === null) return { kind: "none" };
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(raw.toString("utf-8"));
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+			return { kind: "unknown", reason: error.message };
+		}
+		if (!isJsonObject(parsed) || typeof parsed.workspace !== "string" || parsed.home !== canonical(home))
+			return { kind: "unknown", reason: "the record does not name a workspace for this harness home" };
+		return { kind: "found", workspace: parsed.workspace };
 	}
 
-	static claim(key: string, workspace: string): void {
-		const path = pointer(key);
+	static claim(key: string, home: string, workspace: string): void {
+		const path = pointer(key, home);
 		const missing: string[] = [];
 		for (let dir = dirname(path); lstat(dir) === null; dir = dirname(dir)) missing.unshift(dir);
 		for (const dir of missing) capture(dir);
 		capture(path);
-		privateWrite(path, `${JSON.stringify({ workspace })}\n`);
+		privateWrite(path, `${JSON.stringify({ workspace, home: canonical(home) })}\n`);
 	}
 
-	static vacate(key: string, workspace: string): void {
-		if (InstallLedger.current(key) !== workspace) return;
-		const path = pointer(key);
+	static vacate(key: string, home: string, workspace: string): void {
+		const previous = InstallLedger.current(key, home);
+		if (previous.kind !== "found" || previous.workspace !== workspace) return;
+		const path = pointer(key, home);
 		capture(path);
 		rmSync(path, { force: true });
 		for (const dir of [dirname(path), dirname(dirname(path))]) {

@@ -1631,6 +1631,10 @@ export class HermesAgentConnector extends BaseConnector {
 		return connectorRegistryKey(this.harnessId, this.getHermesHome());
 	}
 
+	installHome(): string {
+		return this.getHermesHome();
+	}
+
 	private getHermesHome(): string {
 		if (this.target?.profile) {
 			if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(this.target.profile)) {

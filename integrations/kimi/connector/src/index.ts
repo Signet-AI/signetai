@@ -243,6 +243,10 @@ export class KimiConnector extends BaseConnector {
 	readonly name = "Kimi";
 	readonly harnessId = "kimi";
 
+	installHome(): string {
+		return this.getKimiHome();
+	}
+
 	getIconAsset(): string {
 		return "kimi.png";
 	}

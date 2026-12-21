@@ -243,3 +243,41 @@ describe("switching workspaces", () => {
 		expect(snapshot(home)).toEqual(before);
 	});
 });
+
+describe("install pointer", () => {
+	test("an install in another harness home is not the previous install", async () => {
+		const other = join(root, "workspace-b");
+		mkdirSync(join(other, "skills"), { recursive: true });
+		for (const name of ["agent.yaml", "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"])
+			writeFileSync(join(other, name), readFileSync(join(workspace, name)));
+		const first = join(home, "xdg-one");
+		const second = join(home, "xdg-two");
+		process.env.XDG_CONFIG_HOME = first;
+		const opencode = await createHarnessConnector("opencode");
+		if (!opencode) throw new Error("missing opencode");
+		await connectHarness(opencode, workspace);
+		const firstPlugin = readFileSync(join(first, "opencode", "plugins", "signet.mjs"), "utf-8");
+		process.env.XDG_CONFIG_HOME = second;
+		const plugin = join(second, "opencode", "plugins", "signet.mjs");
+		mkdirSync(join(plugin, ".."), { recursive: true });
+		writeFileSync(plugin, "export default {};\n");
+		await connectHarness(opencode, other);
+		await disconnectHarness(opencode, other);
+		expect(readFileSync(plugin, "utf-8")).toBe("export default {};\n");
+		expect(readFileSync(join(first, "opencode", "plugins", "signet.mjs"), "utf-8")).toBe(firstPlugin);
+	});
+
+	test("an unreadable pointer is replaced and reported, not fatal", async () => {
+		const opencode = await createHarnessConnector("opencode");
+		if (!opencode) throw new Error("missing opencode");
+		await connectHarness(opencode, workspace);
+		const dir = join(home, ".config", "signet", "connector-installs");
+		const files = readdirSync(dir).filter((name) => name.startsWith("opencode"));
+		expect(files.length).toBe(1);
+		for (const name of files) writeFileSync(join(dir, name), "{broken");
+		const first = await connectHarness(opencode, workspace);
+		expect(first.warnings?.some((warning) => warning.includes("previous install"))).toBe(true);
+		const second = await connectHarness(opencode, workspace);
+		expect(second.warnings?.some((warning) => warning.includes("previous install"))).toBe(false);
+	});
+});

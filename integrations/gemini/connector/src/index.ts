@@ -45,6 +45,10 @@ export class GeminiConnector extends BaseConnector {
 	readonly name = "Gemini";
 	readonly harnessId = "gemini";
 
+	installHome(): string {
+		return this.getGeminiHome();
+	}
+
 	getIconAsset(): string {
 		return "gemini.svg";
 	}
