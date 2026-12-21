@@ -3290,3 +3290,50 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 		]);
 	});
 });
+
+test("non-string identity fields are reported as invalid records instead of throwing", async () => {
+	const root = makeRoot("non-string-identity");
+	const path = canonicalTranscriptPath(root, "codex");
+	mkdirSync(dirname(path), { recursive: true });
+	const malformed = [
+		JSON.stringify({
+			schema: "signet.transcript.v1",
+			agent_id: "default",
+			harness: "codex",
+			session_key: 7,
+			session_id: "s",
+			seq: 1,
+			role: "user",
+			content: "numeric key",
+		}),
+		JSON.stringify({
+			schema: "signet.transcript.v1",
+			agent_id: "default",
+			harness: "codex",
+			session_key: "s",
+			session_id: { nested: true },
+			seq: 1,
+			role: "user",
+			content: "object id",
+		}),
+	];
+	writeFileSync(path, `${malformed.join("\n")}\n`);
+	const kinds: string[] = [];
+	for await (const unit of readCanonicalUnits(path)) kinds.push(unit.kind);
+	expect(kinds).toEqual(["unrecoverable", "unrecoverable"]);
+	const read = await readCanonicalTranscriptSessionKeys({ basePath: root, harness: "codex" }).then(
+		() => null,
+		(error: unknown) => error,
+	);
+	expect(read).toMatchObject({ reason: "invalid_record", line: 1 });
+	await writeCanonicalTranscriptSnapshot({
+		basePath: root,
+		agentId: "default",
+		harness: "codex",
+		sessionKey: "other",
+		sourceFormat: "markdown",
+		capturedAt: "2020-01-01T00:00:00.000Z",
+		transcript: "User: still writable",
+	});
+	expect(readFileSync(path, "utf8").startsWith(`${malformed.join("\n")}\n`)).toBe(true);
+});
