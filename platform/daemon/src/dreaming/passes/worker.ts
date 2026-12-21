@@ -475,10 +475,10 @@ export function startDreamingWorker(
 		}
 	}
 
-	function recordDreamingFailureOrLog(runAgentId: string, compartmentId: number | null): void {
-		recordDreamingFailure(accessor, runAgentId, compartmentId).catch((error) => {
+	function recordDreamingFailureOrLog(scopes: readonly string[], compartmentId: number | null): void {
+		recordDreamingFailure(accessor, scopes, compartmentId).catch((error) => {
 			logger.warn("dreaming-worker", "Dreaming failure was not recorded", {
-				agentId: runAgentId,
+				scopes,
 				error: error instanceof Error ? error.message : String(error),
 			});
 		});
@@ -558,11 +558,12 @@ export function startDreamingWorker(
 	function startPass(
 		runAgentId: string,
 		mode: DreamingMode,
-		scopes: readonly string[],
+		candidateScopes: readonly string[],
 		exclusive: boolean,
 		live?: DreamingPassLiveOptions,
 		author?: WriteAuthor,
 	): StartedDreamingPass {
+		const scopes = mode === "incremental-content" ? [runAgentId] : candidateScopes;
 		let resolveToolCall: (ok: boolean) => void = () => undefined;
 		const firstToolCall = new Promise<boolean>((resolve) => {
 			resolveToolCall = resolve;
@@ -626,7 +627,7 @@ export function startDreamingWorker(
 				options.ownerMaintenance,
 			).catch((error: unknown) => {
 				if (!(error instanceof Error && error.message === "compartment_mismatch"))
-					recordDreamingFailureOrLog(runAgentId, compartmentId);
+					recordDreamingFailureOrLog(scopes, compartmentId);
 				logger.error("dreaming-worker", "Dreaming pass failed", undefined, {
 					agentId: runAgentId,
 					passId: id,
@@ -714,25 +715,9 @@ export function startDreamingWorker(
 		return cfg.maxPassTokens;
 	}
 
-	async function contentSweepScopes(
-		scopes: readonly string[],
-		triggeredScope: string,
-		compartmentId: number | null = null,
-	): Promise<string[]> {
-		const measured = await measureScopeWork(scopes, compartmentId);
-		const trigger = measured.find((item) => item.scope === triggeredScope);
-		if (!trigger || (trigger.tokens <= 0 && !trigger.attention)) return [];
-		let remaining = passTokenBudget() - trigger.tokens;
-		const group = [triggeredScope];
-		const candidates = measured
-			.filter((item) => item.scope !== triggeredScope && item.tokens > 0)
-			.sort((a, b) => b.tokens - a.tokens || a.scope.localeCompare(b.scope));
-		for (const item of candidates) {
-			if (item.tokens > remaining) continue;
-			group.push(item.scope);
-			remaining -= item.tokens;
-		}
-		return group.sort();
+	async function hasContentWork(scope: string, compartmentId: number | null): Promise<boolean> {
+		const [work] = await measureScopeWork([scope], compartmentId);
+		return work !== undefined && (work.tokens > 0 || work.attention);
 	}
 
 	async function startIncrementalPasses(
@@ -964,27 +949,18 @@ export function startDreamingWorker(
 			compartmentId,
 		);
 		if (mode !== "incremental" && usedSlots(compartmentId) > 0) return;
-		const sweepScopes =
-			mode === "incremental-content" ? await contentSweepScopes(scopes, triggeredScope, compartmentId) : scopes;
-		if (sweepScopes.length === 0) {
-			logger.info("dreaming-worker", "Scheduled content sweep found no scope with measurable work", {
-				triggeredScope,
-			});
-			return;
-		}
 		if (compartmentId === null) nextScheduledFocus = dreamingFocusOfMode(mode) ?? nextScheduledFocus;
 		else nextClassifiedFocus = dreamingFocusOfMode(mode) ?? nextClassifiedFocus;
+		if (mode === "incremental-content" && !(await hasContentWork(triggeredScope, compartmentId))) {
+			logger.info("dreaming-worker", "Scheduled content pass found no measurable work", { triggeredScope });
+			return;
+		}
+		const owner = mode === "incremental-content" || !scopes.includes(defaultAgentId) ? triggeredScope : defaultAgentId;
 		try {
 			const started = await admit(async () =>
 				mode === "incremental"
-					? await startIncrementalPasses(
-							scopes.includes(defaultAgentId) ? defaultAgentId : triggeredScope,
-							scopes,
-							compartmentId,
-						)
-					: startPass(scopes.includes(defaultAgentId) ? defaultAgentId : triggeredScope, mode, sweepScopes, true, {
-							compartmentId,
-						}),
+					? await startIncrementalPasses(owner, scopes, compartmentId)
+					: startPass(owner, mode, scopes, true, { compartmentId }),
 			);
 			await started.passId;
 		} catch (e) {

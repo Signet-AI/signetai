@@ -386,6 +386,46 @@ describe("InferenceRouter legacy API credentials", () => {
 		}
 	});
 
+	it("routes a second agent's Dreaming pass to the same workspace target as the default agent", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-dreaming-second-agent-"));
+		const fixture = writeDreamingAcpxAgentFixture(dir);
+		try {
+			const router = getOrCreateInferenceRouter(dir);
+			const workspace = await router.explain({ agentId: "default", operation: "memory_extraction" });
+			const second = await router.explain({ agentId: "main", operation: "memory_extraction" });
+			expect(workspace.ok && second.ok).toBe(true);
+			if (!workspace.ok || !second.ok) return;
+			expect(second.value.targetRef).toBe(workspace.value.targetRef);
+			const result = await router.runAgent(
+				{ agentId: "main", operation: "memory_extraction", promptPreview: "curate the main scope" },
+				"Use the supplied evidence and daemon tools.",
+				[],
+				{
+					acpxMcp: {
+						agentId: "main",
+						passId: "pass-main",
+						daemonUrl: "http://127.0.0.1:3850",
+						authorizationToken: "main-scoped-token",
+					},
+				},
+			);
+			expect(result.ok).toBe(true);
+			if (!result.ok) return;
+			expect(result.value.decision.targetRef).toBe(workspace.value.targetRef);
+			const mcpConfig = JSON.parse(readFileSync(fixture.mcpConfigCopyPath, "utf8")) as {
+				mcpServers: Array<{ env: Array<{ name: string; value: string }> }>;
+			};
+			expect(mcpConfig.mcpServers[0]?.env).toEqual(
+				expect.arrayContaining([
+					{ name: "SIGNET_DREAMING_AGENT_ID", value: "main" },
+					{ name: "SIGNET_TOKEN", value: "main-scoped-token" },
+				]),
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("attributes a Dreaming run to the fallback target that succeeds", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-router-dreaming-fallback-"));
 		const failedBin = join(dir, "failed-agent.sh");

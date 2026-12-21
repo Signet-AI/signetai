@@ -758,13 +758,14 @@ function resetDreamingTokens(
 
 export async function recordDreamingFailure(
 	accessor: DbAccessor,
-	agentId: string,
+	scopes: readonly string[],
 	compartmentId: number | null = null,
 ): Promise<void> {
+	const unique = [...new Set(scopes)];
 	await ownerTransaction(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.state.record-failure",
-		[
+		unique.map((scope) =>
 			ownerRunStatement(
 				`INSERT INTO dreaming_state (agent_id, compartment_id, tokens_since_last_pass, consecutive_failures, last_failure_at)
 				 VALUES (?, ?, 0, 1, datetime('now'))
@@ -772,10 +773,10 @@ export async function recordDreamingFailure(
 				 consecutive_failures = dreaming_state.consecutive_failures + 1,
 				 last_failure_at = datetime('now'),
 				 updated_at = datetime('now')`,
-				[agentId, compartmentId],
+				[scope, compartmentId],
 			),
-		],
-		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
+		),
+		{ deadlineMs: 30_000, estimatedWorkUnits: unique.length },
 	);
 }
 const EVIDENCE_WATERMARK_FLOOR_MS = Date.parse(EPISODIC_CAPTURED_AT_FLOOR);

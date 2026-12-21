@@ -1134,7 +1134,7 @@ describe("Dreaming", () => {
 	});
 
 	it("isolates failure backoff between compartments of one agent", async () => {
-		await recordDreamingFailure(accessor, AGENT, 7);
+		await recordDreamingFailure(accessor, [AGENT], 7);
 		expect((await getDreamingState(accessor, AGENT)).consecutiveFailures).toBe(0);
 		expect((await getDreamingState(accessor, AGENT, 7)).consecutiveFailures).toBe(1);
 		expect((await getDreamingState(accessor, AGENT, 8)).consecutiveFailures).toBe(0);
@@ -1142,7 +1142,7 @@ describe("Dreaming", () => {
 
 	it("uses wall-clock backoff independently of later evidence volume", async () => {
 		seedSummary(db, "first", "episodic source", 10);
-		await recordDreamingFailure(accessor, AGENT);
+		await recordDreamingFailure(accessor, [AGENT]);
 		const failedAt = utcTimestampMs((await getDreamingState(accessor, AGENT)).lastFailureAt ?? "");
 		const cfg = defaultCfg({ tokenThreshold: 1, backfillOnFirstRun: false });
 		expect(await shouldTriggerDreaming(accessor, cfg, AGENT, failedAt + 10 * 60 * 1000 - 1)).toBe(false);
@@ -1153,7 +1153,7 @@ describe("Dreaming", () => {
 	it("halts automatic scheduling after repeated consecutive failures", async () => {
 		seedSummary(db, "first", "episodic source", 10);
 		for (let i = 0; i < DREAMING_FAILURE_HALT_THRESHOLD; i += 1) {
-			await recordDreamingFailure(accessor, AGENT);
+			await recordDreamingFailure(accessor, [AGENT]);
 		}
 		const failedAt = utcTimestampMs((await getDreamingState(accessor, AGENT)).lastFailureAt ?? "");
 		const cfg = defaultCfg({ tokenThreshold: 1, backfillOnFirstRun: false });
@@ -1255,10 +1255,10 @@ describe("Dreaming", () => {
 
 	it("isDreamingHaltActive reads the halt state through the accessor", async () => {
 		for (let i = 0; i < DREAMING_FAILURE_HALT_THRESHOLD - 1; i += 1) {
-			await recordDreamingFailure(accessor, AGENT);
+			await recordDreamingFailure(accessor, [AGENT]);
 		}
 		expect(await isDreamingHaltActive(accessor, AGENT)).toBe(false);
-		await recordDreamingFailure(accessor, AGENT);
+		await recordDreamingFailure(accessor, [AGENT]);
 		expect(await isDreamingHaltActive(accessor, AGENT)).toBe(true);
 	});
 
@@ -1309,7 +1309,7 @@ describe("Dreaming", () => {
 		accessor.withWriteTx((tx) => {
 			tx.prepare("UPDATE dreaming_evidence_consumption SET delivered_offset = 2000 WHERE pass_id = ?").run(passId);
 		});
-		await recordDreamingFailure(accessor, AGENT);
+		await recordDreamingFailure(accessor, [AGENT]);
 		expect(await shouldTriggerDreaming(accessor, cfg, AGENT, now)).toBe(false);
 	});
 
