@@ -868,7 +868,7 @@ and reviewed evidence, and pending attention for one agent.
 | Field | Description |
 |-------|-------------|
 | `worker` | `running`, `active`, `activeAgentId` (the requested agent while one of its passes runs, else `null`), `activePasses` (`passId` and `mode` of each running pass that includes the agent; in organization mode also its author, team, and classifications when recorded) |
-| `scheduler` | Scheduler state, or `null` |
+| `scheduler` | Scheduler state, or `null`: `status` (`idle`, `deferred`, `blocked`), `reason` (`queue_pressure`, `system_pressure`, `inference_unavailable`, `check_deadline`, or `null`), `checkedAt`, and `scanFailures` (present after an attention scan fails: the last ten `agentId` and `failedAt` entries) |
 | `state` | `consecutiveFailures`, `lastFailureAt`, `lastPassAt`, `evidenceCursor`, `lastPassId`, `lastPassMode` |
 | `episodicTokensPending` | Token backlog, or `null` (see below) |
 | `config` | `tokenThreshold`, `maxPassTokens`, `backfillOnFirstRun`, `maxInputTokens`, `maxOutputTokens`, `maxConcurrentPasses`, `codemode`, `timeout`, `surprisal`, `policies`, `defaultPolicies`, `policyProblems` |
