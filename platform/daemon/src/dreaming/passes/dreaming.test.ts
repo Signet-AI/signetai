@@ -4979,10 +4979,7 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 			accessor,
 			{
 				async run() {
-					db.prepare(
-						`INSERT INTO dreaming_state (agent_id, consecutive_failures, last_failure_at)
-						 VALUES ('gamma', 1, strftime('%Y-%m-%d %H:%M:%f', 'now', '+1 minute'))`,
-					).run();
+					await recordDreamingFailure(accessor, ["gamma"]);
 					return { summary: "Deferred the husk" };
 				},
 			},

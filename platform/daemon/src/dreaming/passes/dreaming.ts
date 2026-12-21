@@ -826,10 +826,10 @@ export async function recordDreamingFailure(
 		unique.map((scope) =>
 			ownerRunStatement(
 				`INSERT INTO dreaming_state (agent_id, compartment_id, tokens_since_last_pass, consecutive_failures, last_failure_at)
-				 VALUES (?, ?, 0, 1, datetime('now'))
+				 VALUES (?, ?, 0, 1, strftime('%Y-%m-%d %H:%M:%f', 'now'))
 				 ON CONFLICT(agent_id, COALESCE(compartment_id,0)) DO UPDATE SET
 				 consecutive_failures = dreaming_state.consecutive_failures + 1,
-				 last_failure_at = datetime('now'),
+				 last_failure_at = strftime('%Y-%m-%d %H:%M:%f', 'now'),
 				 updated_at = datetime('now')`,
 				[scope, compartmentId],
 			),
