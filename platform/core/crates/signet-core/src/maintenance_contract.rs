@@ -757,6 +757,28 @@ pub struct IntegrityCheckpointTerminalResponse {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckpointResolveParkedRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub checkpoint_key: String,
+    pub actor: String,
+    pub reason: String,
+    pub status: IntegrityCheckpointStatus,
+    pub verification: IntegrityCheckResponse,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityCheckpointResolveParkedResponse {
+    pub checkpoint: IntegrityCheckpoint,
+    pub audit_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrityTelemetryRepairRequest {
     pub request_id: String,
     pub now: String,

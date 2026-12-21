@@ -169,6 +169,72 @@ pub fn checkpoint_terminal(
     Ok(IntegrityCheckpointTerminalResponse { checkpoint: cp })
 }
 
+pub const MIGRATION_VERIFY_CHECKPOINT_PREFIX: &str = "database.migration-verify:";
+
+pub fn checkpoint_resolve_parked(
+    tx: &mut Tx<'_>,
+    request: &IntegrityCheckpointResolveParkedRequest,
+) -> Result<IntegrityCheckpointResolveParkedResponse> {
+    request.principal.require_workspace()?;
+    key(&request.checkpoint_key)?;
+    if !request
+        .checkpoint_key
+        .starts_with(MIGRATION_VERIFY_CHECKPOINT_PREFIX)
+    {
+        return Err(Error::Invalid(
+            "Only migration verification checkpoints can leave the parked state".into(),
+        ));
+    }
+    if request.actor.trim().is_empty()
+        || request.actor.len() > 200
+        || request.reason.trim().is_empty()
+        || request.reason.len() > 2000
+    {
+        return Err(Error::Invalid(
+            "Parked resolution requires a bounded actor and reason".into(),
+        ));
+    }
+    let verification = &request.verification;
+    if !matches!(verification.phase, IntegrityPhase::Complete) {
+        return Err(Error::Invalid(
+            "Parked resolution requires a completed full check".into(),
+        ));
+    }
+    match (&request.status, verification.ok) {
+        (IntegrityCheckpointStatus::Complete, true)
+        | (IntegrityCheckpointStatus::FailedIntegrityUnverified, false) => {}
+        _ => {
+            return Err(Error::Invalid(
+                "Parked resolution status disagrees with the full check".into(),
+            ));
+        }
+    }
+    if tx.schema_version()? != i64::from(verification.schema_version) {
+        return Err(Error::Conflict("Parked resolution schema conflict".into()));
+    }
+    let mut cp = read(tx, &request.checkpoint_key)?
+        .ok_or_else(|| Error::Conflict("Migration verification checkpoint is missing".into()))?;
+    let from = status_text(&cp.status)?;
+    if !matches!(
+        cp.status,
+        IntegrityCheckpointStatus::DegradedIntegrityUnverified
+    ) {
+        return Err(Error::Conflict(format!(
+            "Migration verification checkpoint is {from}, not parked"
+        )));
+    }
+    cp.status = request.status.clone();
+    persist(tx, &cp, &request.now)?;
+    let to = status_text(&cp.status)?;
+    let audit_id = format!("integrity:{}", request.request_id);
+    let detail = serde_json::json!({ "from": from, "to": to, "reason": request.reason, "schemaVersion": verification.schema_version, "checked": verification.checked, "findings": if verification.ok { 0 } else { verification.messages.len() } });
+    tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.migration_verify.resolve_parked','database',?,'ok',?)", Params::Positional(&[audit_id.as_str().into(),request.now.as_str().into(),request.actor.as_str().into(),request.checkpoint_key.as_str().into(),detail.to_string().into()]))?;
+    Ok(IntegrityCheckpointResolveParkedResponse {
+        checkpoint: cp,
+        audit_id,
+    })
+}
+
 fn remaining(tx: &mut Tx<'_>, cursor: &str) -> Result<u64> {
     let rows = tx.query(
         &format!("SELECT count(*) AS n FROM ({CATALOG}) WHERE cursor > ?"),

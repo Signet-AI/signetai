@@ -785,6 +785,64 @@
       "title": "IntegrityCheckpointGetResponse",
       "type": "object"
     },
+    "IntegrityCheckpointResolveParkedRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "checkpointKey": {
+          "type": "string"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "verification": {
+          "$ref": "#/components/schemas/IntegrityCheckResponse"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "checkpointKey",
+        "actor",
+        "reason",
+        "status",
+        "verification"
+      ],
+      "title": "IntegrityCheckpointResolveParkedRequest",
+      "type": "object"
+    },
+    "IntegrityCheckpointResolveParkedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "auditId": {
+          "type": "string"
+        },
+        "checkpoint": {
+          "$ref": "#/components/schemas/IntegrityCheckpoint"
+        }
+      },
+      "required": [
+        "checkpoint",
+        "auditId"
+      ],
+      "title": "IntegrityCheckpointResolveParkedResponse",
+      "type": "object"
+    },
     "IntegrityCheckpointStatus": {
       "enum": [
         "running",

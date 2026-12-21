@@ -451,6 +451,38 @@ impl Instance {
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
+            "integrity.checkpointResolveParked" => {
+                let request: IntegrityCheckpointResolveParkedRequest =
+                    serde_json::from_value(payload)
+                        .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty()
+                    || envelope_id != Some(request.request_id.as_str())
+                {
+                    return Err(signet_core::Error::Invalid(
+                        "Request id disagrees with payload".into(),
+                    ));
+                }
+                request.principal.require_workspace()?;
+                time::OffsetDateTime::parse(
+                    &request.now,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                serde_json::to_value(signet_core::executor::run_write(
+                    &mut self.conn,
+                    self.epoch,
+                    Some(&request.request_id),
+                    op,
+                    fingerprint,
+                    &request.now,
+                    |tx| {
+                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                            signet_core::integrity_ops::checkpoint_resolve_parked(tx, &request)
+                        })
+                    },
+                )?)
+                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
             "integrity.telemetryRepair" => {
                 let request: IntegrityTelemetryRepairRequest = serde_json::from_value(payload)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;

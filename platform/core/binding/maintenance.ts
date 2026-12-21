@@ -18,6 +18,7 @@ export interface MaintenanceRequests {
 	readonly "integrity.checkpointGet": Wire.IntegrityCheckpointGetRequest;
 	readonly "integrity.checkpointAttempt": Wire.IntegrityCheckpointAttemptRequest;
 	readonly "integrity.checkpointTerminal": Wire.IntegrityCheckpointTerminalRequest;
+	readonly "integrity.checkpointResolveParked": Wire.IntegrityCheckpointResolveParkedRequest;
 	readonly "integrity.telemetryRepair": Wire.IntegrityTelemetryRepairRequest;
 	readonly "recovery.startupStep": Wire.RecoveryStartupStepRequest;
 	readonly "telemetry.cliEnqueue": Wire.TelemetryCliEnqueueRequest;
@@ -43,6 +44,7 @@ export interface MaintenanceResponses {
 	readonly "integrity.checkpointGet": Wire.IntegrityCheckpointGetResponse;
 	readonly "integrity.checkpointAttempt": Wire.IntegrityCheckpointAttemptResponse;
 	readonly "integrity.checkpointTerminal": Wire.IntegrityCheckpointTerminalResponse;
+	readonly "integrity.checkpointResolveParked": Wire.IntegrityCheckpointResolveParkedResponse;
 	readonly "integrity.telemetryRepair": Wire.IntegrityTelemetryRepairResponse;
 	readonly "recovery.startupStep": Wire.RecoveryStartupStepResponse;
 	readonly "telemetry.cliEnqueue": Wire.TelemetryCliEnqueueResponse;
