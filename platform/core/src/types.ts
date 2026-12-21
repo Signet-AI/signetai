@@ -194,7 +194,6 @@ export const PIPELINE_FLAGS = [
 	"reranker.enabled",
 	"autonomous.enabled",
 	"autonomous.frozen",
-	"autonomous.allowUpdateDelete",
 	"telemetryEnabled",
 ] as const;
 
@@ -221,7 +220,6 @@ export const DEFAULT_PROVIDER_RATE_LIMIT: Required<ProviderRateLimitConfig> = {
 export interface PipelineExtractionConfig {
 	readonly strength: "low" | "medium" | "high";
 	readonly timeout: number;
-	readonly minConfidence: number;
 	readonly structuredOutput?: boolean;
 	readonly rateLimit?: ProviderRateLimitConfig;
 }
@@ -230,12 +228,6 @@ export interface PipelineWorkerConfig {
 	readonly maxRetries: number;
 	readonly leaseTimeoutMs: number;
 	readonly maxLlmConcurrency: number;
-}
-
-export interface PipelineClaudeCodeConfig {
-	readonly allowApiKeyEnv: boolean;
-	readonly maxBudgetUsd?: number;
-	readonly cooldownMs: number;
 }
 
 export interface PipelineGraphConfig {
@@ -278,7 +270,6 @@ export interface PipelineRerankerConfig {
 export interface PipelineAutonomousConfig {
 	readonly enabled: boolean;
 	readonly frozen: boolean;
-	readonly allowUpdateDelete: boolean;
 	readonly maintenanceIntervalMs: number;
 	readonly maintenanceMode: "observe" | "execute";
 }
@@ -305,7 +296,6 @@ export interface PipelineGuardrailsConfig {
 	readonly maxContentChars: number;
 	readonly chunkTargetChars: number;
 	readonly recallTruncateChars: number;
-	readonly contextBudgetChars?: number;
 }
 
 export const TELEMETRY_DEPLOYMENT_ROLES = [
@@ -354,13 +344,11 @@ export interface PipelineV2Config {
 	readonly shadowMode: boolean;
 	readonly mutationsFrozen: boolean;
 	readonly semanticContradictionEnabled: boolean;
-	readonly semanticContradictionTimeoutMs: number;
 	readonly telemetryEnabled: boolean;
 	readonly extraction: PipelineExtractionConfig;
 	readonly worker: PipelineWorkerConfig;
-	readonly claudeCode: PipelineClaudeCodeConfig;
 	readonly graph: PipelineGraphConfig;
-	readonly traversal?: PipelineTraversalConfig;
+	readonly traversal: PipelineTraversalConfig;
 	readonly reranker: PipelineRerankerConfig;
 	readonly autonomous: PipelineAutonomousConfig;
 	readonly repair: PipelineRepairConfig;
@@ -368,13 +356,11 @@ export interface PipelineV2Config {
 	readonly guardrails: PipelineGuardrailsConfig;
 	readonly telemetry: PipelineTelemetryConfig;
 	readonly continuity: PipelineContinuityConfig;
-	readonly subagents?: PipelineSubagentsConfig;
+	readonly subagents: PipelineSubagentsConfig;
 	readonly embeddingTracker: PipelineEmbeddingTrackerConfig;
 	readonly procedural: PipelineProceduralConfig;
 	readonly feedback: PipelineFeedbackConfig;
-	readonly significance?: PipelineSignificanceConfig;
-	readonly modelRegistry: PipelineModelRegistryConfig;
-	readonly hints?: PipelineHintsConfig;
+	readonly hints: PipelineHintsConfig;
 	readonly reflections: PipelineReflectionsConfig;
 }
 
@@ -386,11 +372,6 @@ export interface ModelRegistryEntry {
 	readonly deprecated: boolean;
 }
 
-export interface PipelineModelRegistryConfig {
-	readonly enabled: boolean;
-	readonly refreshIntervalMs: number;
-}
-
 export interface PipelineEmbeddingTrackerConfig {
 	readonly enabled: boolean;
 	readonly pollMs: number;
@@ -400,27 +381,17 @@ export interface PipelineEmbeddingTrackerConfig {
 export interface PipelineProceduralConfig {
 	readonly enabled: boolean;
 	readonly decayRate: number;
-	readonly minImportance: number;
 	readonly importanceOnInstall: number;
 	readonly reconcileIntervalMs: number;
 }
 
 export interface PipelineFeedbackConfig {
 	readonly enabled: boolean;
-	readonly ftsWeightDelta: number;
 	readonly maxAspectWeight: number;
 	readonly minAspectWeight: number;
 	readonly decayEnabled: boolean;
 	readonly decayRate: number;
 	readonly staleDays: number;
-	readonly decayIntervalSessions: number;
-}
-
-export interface PipelineSignificanceConfig {
-	readonly enabled: boolean;
-	readonly minTurns: number;
-	readonly minEntityOverlap: number;
-	readonly noveltyThreshold: number;
 }
 
 export interface PipelineHintsConfig {
@@ -439,9 +410,6 @@ export interface PipelineReflectionsConfig {
 	readonly schedule: string;
 	readonly timezone: string;
 	readonly count: number;
-	readonly timeWindowHours: number;
-	readonly maxMemories: number;
-	readonly maxSummaries: number;
 }
 
 export interface DreamingSurprisalConfig {
@@ -461,16 +429,16 @@ export type DreamingPolicies = Readonly<Record<DreamingPassType, string>>;
 export interface DreamingConfig {
 	readonly enabled: boolean;
 	readonly tokenThreshold: number;
-	readonly maxPassTokens?: number;
+	readonly maxPassTokens: number;
 	readonly maxInterval: number;
 	readonly timeout: number;
 	readonly maxInputTokens: number;
 	readonly maxOutputTokens: number | null;
 	readonly maxConcurrentPasses: number;
-	readonly maxPassesPerScope?: number;
+	readonly maxPassesPerScope: number;
 	readonly codemode: boolean;
 	readonly backfillOnFirstRun: boolean;
-	readonly surprisal?: DreamingSurprisalConfig;
+	readonly surprisal: DreamingSurprisalConfig;
 	readonly policies: DreamingPolicies;
 }
 

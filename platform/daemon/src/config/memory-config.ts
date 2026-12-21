@@ -92,7 +92,7 @@ const DEFAULT_DREAMING_SURPRISAL = {
 } as const;
 
 export const DEFAULT_DREAMING: DreamingConfig = {
-	enabled: false,
+	enabled: true,
 	tokenThreshold: 100_000,
 	maxPassTokens: 200_000,
 	maxInterval: 6 * 60 * 60 * 1_000,
@@ -170,10 +170,32 @@ class PipelineConfigValidationError extends Error {
 	}
 }
 
-export type ResolvedPipelineV2Config = Omit<PipelineV2Config, "guardrails"> & {
-	readonly guardrails: Omit<PipelineV2Config["guardrails"], "contextBudgetChars"> & {
-		readonly contextBudgetChars: number;
-	};
+export type ResolvedPipelineV2Config = PipelineV2Config & {
+	readonly health: { readonly queue: QueueThresholds };
+};
+
+export interface QueueThresholds {
+	readonly summaryDeadWarn: number;
+	readonly summaryDeadFail: number;
+	readonly summaryOldestPendingWarnSec: number;
+	readonly summaryOldestPendingFailSec: number;
+	readonly summaryOldestDeadWarnSec: number;
+	readonly memoryDeadWarn: number;
+	readonly memoryDeadFail: number;
+	readonly memoryOldestPendingWarnSec: number;
+	readonly memoryOldestPendingFailSec: number;
+}
+
+export const DEFAULT_QUEUE_THRESHOLDS: QueueThresholds = {
+	summaryDeadWarn: 50,
+	summaryDeadFail: 500,
+	summaryOldestPendingWarnSec: 300,
+	summaryOldestPendingFailSec: 1800,
+	summaryOldestDeadWarnSec: 86_400,
+	memoryDeadWarn: 50,
+	memoryDeadFail: 500,
+	memoryOldestPendingWarnSec: 300,
+	memoryOldestPendingFailSec: 1800,
 };
 
 export const DEFAULT_PIPELINE_V2: ResolvedPipelineV2Config = {
@@ -182,20 +204,14 @@ export const DEFAULT_PIPELINE_V2: ResolvedPipelineV2Config = {
 	shadowMode: false,
 	mutationsFrozen: false,
 	semanticContradictionEnabled: true,
-	semanticContradictionTimeoutMs: 120000,
 	extraction: {
 		strength: "low",
 		timeout: DEFAULT_PIPELINE_TIMEOUT_MS,
-		minConfidence: 0.7,
 	},
 	worker: {
 		maxRetries: 3,
 		leaseTimeoutMs: 300000,
 		maxLlmConcurrency: 2,
-	},
-	claudeCode: {
-		allowApiKeyEnv: false,
-		cooldownMs: 300000,
 	},
 	graph: {
 		enabled: true,
@@ -232,7 +248,6 @@ export const DEFAULT_PIPELINE_V2: ResolvedPipelineV2Config = {
 	autonomous: {
 		enabled: true,
 		frozen: false,
-		allowUpdateDelete: true,
 		maintenanceIntervalMs: 30 * 60 * 1000,
 		maintenanceMode: "execute",
 	},
@@ -256,7 +271,6 @@ export const DEFAULT_PIPELINE_V2: ResolvedPipelineV2Config = {
 		maxContentChars: 800,
 		chunkTargetChars: 600,
 		recallTruncateChars: 500,
-		contextBudgetChars: 4000,
 	},
 	continuity: {
 		enabled: true,
@@ -289,35 +303,22 @@ export const DEFAULT_PIPELINE_V2: ResolvedPipelineV2Config = {
 	procedural: {
 		enabled: true,
 		decayRate: 0.99,
-		minImportance: 0.3,
 		importanceOnInstall: 0.7,
 		reconcileIntervalMs: 60000,
 	},
 	feedback: {
 		enabled: true,
-		ftsWeightDelta: 0.02,
 		maxAspectWeight: 1.0,
 		minAspectWeight: 0.1,
 		decayEnabled: false,
 		decayRate: 0,
 		staleDays: 14,
-		decayIntervalSessions: 10,
-	},
-	significance: {
-		enabled: true,
-		minTurns: 5,
-		minEntityOverlap: 1,
-		noveltyThreshold: 0.15,
-	},
-	modelRegistry: {
-		enabled: true,
-		refreshIntervalMs: 3600_000,
 	},
 	hints: {
 		enabled: true,
 		max: 5,
 		timeout: 60000,
-		maxTokens: 256,
+		maxTokens: 1024,
 		poll: 5000,
 	},
 	reflections: {
@@ -328,10 +329,8 @@ export const DEFAULT_PIPELINE_V2: ResolvedPipelineV2Config = {
 		schedule: "0 6 * * *",
 		timezone: detectLocalTimeZone(),
 		count: 3,
-		timeWindowHours: 24,
-		maxMemories: 50,
-		maxSummaries: 10,
 	},
+	health: { queue: DEFAULT_QUEUE_THRESHOLDS },
 };
 
 export const DEFAULT_OLLAMA_BASE_URL = `http://${LOOPBACK_HOST}:11434`;
@@ -463,7 +462,7 @@ function parseRuntimeConfig(
 		if (!result.success) throw new Error(`${result.error.issues[0]?.path.join(".")} is invalid`);
 		const { embedding, search, network } = result.data;
 		const provider = embedding.provider === "local" ? "native" : (embedding.provider ?? "native");
-		const active = embedding.provider !== undefined && provider !== "none";
+		const active = provider !== "none";
 		const endpoint = embedding.base_url ?? embedding.endpoint;
 		const endpoints = {
 			native: "",
@@ -585,36 +584,58 @@ function envBool(name: string): boolean | undefined {
 	return undefined;
 }
 
-function parseClaudeCodeConfig(raw: unknown, fallback: PipelineV2Config["claudeCode"]): PipelineV2Config["claudeCode"] {
-	if (!isRecord(raw)) return fallback;
-	const allowApiKeyEnv =
-		typeof raw.allowApiKeyEnv === "boolean"
-			? raw.allowApiKeyEnv
-			: raw.billingMode === "api-key"
-				? true
-				: raw.billingMode === "subscription"
-					? false
-					: fallback.allowApiKeyEnv;
-	const maxBudgetUsd = parseOptionalPositive(raw.maxBudgetUsd, 0.01, 1000);
-	const cooldownMs = clampPositive(raw.cooldownMs, 1000, 3600000, fallback.cooldownMs);
-	return {
-		allowApiKeyEnv,
-		...(maxBudgetUsd !== undefined ? { maxBudgetUsd } : {}),
-		cooldownMs,
-	};
+const IGNORED_PIPELINE_KEYS = [
+	["semanticContradictionTimeoutMs"],
+	["minFactConfidenceForWrite"],
+	["allowUpdateDelete"],
+	["workerPollMs"],
+	["claudeCode"],
+	["significance"],
+	["modelRegistry"],
+	["extraction", "minConfidence"],
+	["autonomous", "allowUpdateDelete"],
+	["procedural", "minImportance"],
+	["feedback", "ftsWeightDelta"],
+	["feedback", "decayIntervalSessions"],
+	["guardrails", "contextBudgetChars"],
+	["reflections", "timeWindowHours"],
+	["reflections", "maxMemories"],
+	["reflections", "maxSummaries"],
+] as const;
+
+export function warnIgnoredKeys(root: unknown, prefix: string, paths: readonly (readonly string[])[]): void {
+	for (const path of paths) {
+		const parent = path.slice(0, -1).reduce<unknown>((node, key) => (isRecord(node) ? node[key] : undefined), root);
+		const key = path[path.length - 1];
+		if (key === undefined || !isRecord(parent) || !Object.hasOwn(parent, key)) continue;
+		logger.warn("config", `${prefix}.${path.join(".")} is not read and has no effect; remove it from agent.yaml`);
+	}
+}
+
+function parseQueueThresholds(raw: unknown): QueueThresholds {
+	const queue = isRecord(raw) && isRecord(raw.queue) ? raw.queue : {};
+	const thresholds: Record<string, number> = {};
+	for (const key of Object.keys(DEFAULT_QUEUE_THRESHOLDS)) {
+		const value = queue[key];
+		if (value === undefined) continue;
+		if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+			throw new PipelineConfigValidationError(`memory.pipelineV2.health.queue.${key} must be a non-negative number`);
+		}
+		thresholds[key] = value;
+	}
+	return { ...DEFAULT_QUEUE_THRESHOLDS, ...thresholds };
 }
 export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipelineV2Config {
-	const mem = yaml.memory as Record<string, unknown> | undefined;
-	const raw = mem?.pipelineV2 as Record<string, unknown> | undefined;
-	if (mem?.synthesis !== undefined) {
+	const mem = isRecord(yaml.memory) ? yaml.memory : {};
+	const raw = isRecord(mem.pipelineV2) ? mem.pipelineV2 : {};
+	if (mem.synthesis !== undefined) {
 		throw new PipelineConfigValidationError(
 			"memory.synthesis is retired; MEMORY.md synthesis follows the canonical inference workload instead.",
 		);
 	}
-	if (!raw) return structuredClone(DEFAULT_PIPELINE_V2);
+	warnIgnoredKeys(raw, "memory.pipelineV2", IGNORED_PIPELINE_KEYS);
 	const extractionRaw = raw.extraction as Record<string, unknown> | undefined;
 	const workerRaw = raw.worker as Record<string, unknown> | undefined;
-	const claudeCodeRaw = raw.claudeCode as Record<string, unknown> | undefined;
 	const graphRaw = raw.graph as Record<string, unknown> | undefined;
 	const traversalRaw = raw.traversal as Record<string, unknown> | undefined;
 	const rerankerRaw = raw.reranker as Record<string, unknown> | undefined;
@@ -630,8 +651,6 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 	const synthesisRaw = isRecord(synthesisValue) ? synthesisValue : undefined;
 	const proceduralRaw = raw.procedural as Record<string, unknown> | undefined;
 	const feedbackRaw = raw.feedback as Record<string, unknown> | undefined;
-	const significanceRaw = raw.significance as Record<string, unknown> | undefined;
-	const modelRegistryRaw = raw.modelRegistry as Record<string, unknown> | undefined;
 	const hintsRaw = raw.hints as Record<string, unknown> | undefined;
 	const reflectionsRaw = raw.reflections as Record<string, unknown> | undefined;
 	const d = DEFAULT_PIPELINE_V2;
@@ -713,12 +732,6 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 			typeof raw.semanticContradictionEnabled === "boolean"
 				? raw.semanticContradictionEnabled
 				: d.semanticContradictionEnabled,
-		semanticContradictionTimeoutMs: clampPositive(
-			raw.semanticContradictionTimeoutMs,
-			5000,
-			300000,
-			d.semanticContradictionTimeoutMs,
-		),
 
 		extraction: {
 			strength: (() => {
@@ -726,10 +739,6 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 				return isExtractionStrength(candidate) ? candidate : d.extraction.strength;
 			})(),
 			timeout: resolvedTimeout,
-			minConfidence: clampFraction(
-				extractionRaw?.minConfidence ?? raw.minFactConfidenceForWrite,
-				d.extraction.minConfidence,
-			),
 			rateLimit: parseRateLimitConfig(extractionRaw?.rateLimit),
 			structuredOutput: (() => {
 				const candidate = extractionRaw?.structuredOutput;
@@ -747,7 +756,6 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 			),
 			maxLlmConcurrency: resolveMaxLlmConcurrency(workerRaw?.maxLlmConcurrency, d.worker.maxLlmConcurrency),
 		},
-		claudeCode: parseClaudeCodeConfig(claudeCodeRaw, d.claudeCode),
 
 		graph: {
 			enabled: resolveBool(graphRaw?.enabled, raw.graphEnabled, d.graph.enabled),
@@ -761,47 +769,39 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 		},
 
 		traversal: {
-			enabled: resolveBool(traversalRaw?.enabled, undefined, d.traversal?.enabled ?? true),
-			primary: resolveBool(traversalRaw?.primary, undefined, d.traversal?.primary ?? true),
-			maxAspectsPerEntity: clampPositive(
-				traversalRaw?.maxAspectsPerEntity,
-				1,
-				100,
-				d.traversal?.maxAspectsPerEntity ?? 20,
-			),
+			enabled: resolveBool(traversalRaw?.enabled, undefined, d.traversal.enabled),
+			primary: resolveBool(traversalRaw?.primary, undefined, d.traversal.primary),
+			maxAspectsPerEntity: clampPositive(traversalRaw?.maxAspectsPerEntity, 1, 100, d.traversal.maxAspectsPerEntity),
 			maxAttributesPerAspect: clampPositive(
 				traversalRaw?.maxAttributesPerAspect,
 				1,
 				200,
-				d.traversal?.maxAttributesPerAspect ?? 50,
+				d.traversal.maxAttributesPerAspect,
 			),
 			maxWriteAspectsPerEntity: clampPositive(
 				traversalRaw?.maxWriteAspectsPerEntity,
 				1,
 				50,
-				d.traversal?.maxWriteAspectsPerEntity ?? 20,
+				d.traversal.maxWriteAspectsPerEntity,
 			),
 			maxWriteAttributesPerAspect: clampPositive(
 				traversalRaw?.maxWriteAttributesPerAspect,
 				1,
 				100,
-				d.traversal?.maxWriteAttributesPerAspect ?? 50,
+				d.traversal.maxWriteAttributesPerAspect,
 			),
-			maxDependencyHops: clampPositive(traversalRaw?.maxDependencyHops, 1, 200, d.traversal?.maxDependencyHops ?? 10),
-			minDependencyStrength: clampFraction(
-				traversalRaw?.minDependencyStrength,
-				d.traversal?.minDependencyStrength ?? 0.3,
-			),
-			maxBranching: clampPositive(traversalRaw?.maxBranching, 1, 50, d.traversal?.maxBranching ?? 4),
-			maxTraversalPaths: clampPositive(traversalRaw?.maxTraversalPaths, 1, 500, d.traversal?.maxTraversalPaths ?? 50),
-			minConfidence: clampFraction(traversalRaw?.minConfidence, d.traversal?.minConfidence ?? 0.5),
-			timeoutMs: clampPositive(traversalRaw?.timeoutMs, 50, 5000, d.traversal?.timeoutMs ?? 500),
-			boostWeight: clampFraction(traversalRaw?.boostWeight, d.traversal?.boostWeight ?? 0.2),
+			maxDependencyHops: clampPositive(traversalRaw?.maxDependencyHops, 1, 200, d.traversal.maxDependencyHops),
+			minDependencyStrength: clampFraction(traversalRaw?.minDependencyStrength, d.traversal.minDependencyStrength),
+			maxBranching: clampPositive(traversalRaw?.maxBranching, 1, 50, d.traversal.maxBranching),
+			maxTraversalPaths: clampPositive(traversalRaw?.maxTraversalPaths, 1, 500, d.traversal.maxTraversalPaths),
+			minConfidence: clampFraction(traversalRaw?.minConfidence, d.traversal.minConfidence),
+			timeoutMs: clampPositive(traversalRaw?.timeoutMs, 50, 5000, d.traversal.timeoutMs),
+			boostWeight: clampFraction(traversalRaw?.boostWeight, d.traversal.boostWeight),
 			constraintBudgetChars: clampPositive(
 				traversalRaw?.constraintBudgetChars,
 				200,
 				10000,
-				d.traversal?.constraintBudgetChars ?? 1000,
+				d.traversal.constraintBudgetChars,
 			),
 		},
 
@@ -856,11 +856,6 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 		autonomous: {
 			enabled: resolveBool(autonomousRaw?.enabled, raw.autonomousEnabled, d.autonomous.enabled),
 			frozen: resolveBool(autonomousRaw?.frozen, raw.autonomousFrozen, d.autonomous.frozen),
-			allowUpdateDelete: resolveBool(
-				autonomousRaw?.allowUpdateDelete,
-				raw.allowUpdateDelete,
-				d.autonomous.allowUpdateDelete,
-			),
 			maintenanceIntervalMs: clampPositive(
 				autonomousRaw?.maintenanceIntervalMs ?? raw.maintenanceIntervalMs,
 				60000,
@@ -951,12 +946,6 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 				100000,
 				d.guardrails.recallTruncateChars,
 			),
-			contextBudgetChars: clampPositive(
-				guardrailsRaw?.contextBudgetChars,
-				200,
-				100000,
-				d.guardrails.contextBudgetChars,
-			),
 		},
 
 		continuity: {
@@ -978,8 +967,8 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 			),
 		},
 		subagents: {
-			inheritContext: resolveBool(subagentsRaw?.inheritContext, undefined, d.subagents?.inheritContext ?? true),
-			tailChars: clampNonNegative(subagentsRaw?.tailChars, 20000, d.subagents?.tailChars ?? 3000),
+			inheritContext: resolveBool(subagentsRaw?.inheritContext, undefined, d.subagents.inheritContext),
+			tailChars: clampNonNegative(subagentsRaw?.tailChars, 20000, d.subagents.tailChars),
 		},
 
 		telemetryEnabled: typeof raw.telemetryEnabled === "boolean" ? raw.telemetryEnabled : d.telemetryEnabled,
@@ -1016,7 +1005,6 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 		procedural: {
 			enabled: resolveBool(proceduralRaw?.enabled, undefined, d.procedural.enabled),
 			decayRate: clampFraction(proceduralRaw?.decayRate, d.procedural.decayRate),
-			minImportance: clampFraction(proceduralRaw?.minImportance, d.procedural.minImportance),
 			importanceOnInstall: clampFraction(proceduralRaw?.importanceOnInstall, d.procedural.importanceOnInstall),
 			reconcileIntervalMs: clampPositive(
 				proceduralRaw?.reconcileIntervalMs,
@@ -1028,42 +1016,19 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 
 		feedback: {
 			enabled: resolveBool(feedbackRaw?.enabled, undefined, d.feedback.enabled),
-			ftsWeightDelta: clampFraction(feedbackRaw?.ftsWeightDelta, d.feedback.ftsWeightDelta),
 			maxAspectWeight: maxAW,
 			minAspectWeight: validatedMinAW,
 			decayEnabled: resolveBool(feedbackRaw?.decayEnabled, undefined, d.feedback.decayEnabled),
 			decayRate: clampFraction(feedbackRaw?.decayRate, d.feedback.decayRate),
 			staleDays: clampPositive(feedbackRaw?.staleDays, 1, 365, d.feedback.staleDays),
-			decayIntervalSessions: clampPositive(
-				feedbackRaw?.decayIntervalSessions,
-				1,
-				1000,
-				d.feedback.decayIntervalSessions,
-			),
-		},
-
-		significance: {
-			enabled: resolveBool(significanceRaw?.enabled, undefined, d.significance?.enabled ?? true),
-			minTurns: clampPositive(significanceRaw?.minTurns, 1, 100, d.significance?.minTurns ?? 5),
-			minEntityOverlap: clampPositive(significanceRaw?.minEntityOverlap, 0, 100, d.significance?.minEntityOverlap ?? 1),
-			noveltyThreshold: clampFraction(significanceRaw?.noveltyThreshold, d.significance?.noveltyThreshold ?? 0.15),
-		},
-		modelRegistry: {
-			enabled: resolveBool(modelRegistryRaw?.enabled, undefined, d.modelRegistry.enabled),
-			refreshIntervalMs: clampPositive(
-				modelRegistryRaw?.refreshIntervalMs,
-				60000,
-				86400000,
-				d.modelRegistry.refreshIntervalMs,
-			),
 		},
 
 		hints: {
-			enabled: resolveBool(hintsRaw?.enabled, undefined, d.hints?.enabled ?? true),
-			max: clampPositive(hintsRaw?.max, 1, 10, d.hints?.max ?? 5),
-			timeout: clampPositive(hintsRaw?.timeout, 5000, 120000, d.hints?.timeout ?? 60000),
-			maxTokens: clampPositive(hintsRaw?.maxTokens, 64, 1024, d.hints?.maxTokens ?? 256),
-			poll: clampPositive(hintsRaw?.poll, 1000, 60000, d.hints?.poll ?? 5000),
+			enabled: resolveBool(hintsRaw?.enabled, undefined, d.hints.enabled),
+			max: clampPositive(hintsRaw?.max, 1, 10, d.hints.max),
+			timeout: clampPositive(hintsRaw?.timeout, 5000, 120000, d.hints.timeout),
+			maxTokens: clampPositive(hintsRaw?.maxTokens, 64, 8192, d.hints.maxTokens),
+			poll: clampPositive(hintsRaw?.poll, 1000, 60000, d.hints.poll),
 		},
 
 		reflections: {
@@ -1083,10 +1048,8 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 					? reflectionsRaw.timezone
 					: d.reflections.timezone,
 			count: clampPositive(reflectionsRaw?.count, 1, 6, d.reflections.count),
-			timeWindowHours: clampPositive(reflectionsRaw?.timeWindowHours, 1, 168, d.reflections.timeWindowHours),
-			maxMemories: clampPositive(reflectionsRaw?.maxMemories, 5, 500, d.reflections.maxMemories),
-			maxSummaries: clampPositive(reflectionsRaw?.maxSummaries, 1, 50, d.reflections.maxSummaries),
 		},
+		health: { queue: parseQueueThresholds(raw.health) },
 	};
 }
 
@@ -1100,16 +1063,15 @@ function clampWarn(field: string, raw: unknown, min: number, max: number, fallba
 }
 
 export function loadDreamingConfig(yaml: Record<string, unknown>): DreamingConfig {
-	const mem = yaml.memory as Record<string, unknown> | undefined;
-	const raw = mem?.dreaming as Record<string, unknown> | undefined;
-	if (!raw) return { ...DEFAULT_DREAMING };
+	const mem = isRecord(yaml.memory) ? yaml.memory : {};
+	const raw = isRecord(mem.dreaming) ? mem.dreaming : {};
 	const dd = DEFAULT_DREAMING;
-	const defaultSurprisal = dd.surprisal ?? DEFAULT_DREAMING_SURPRISAL;
+	const defaultSurprisal = dd.surprisal;
 	const surprisal = raw.surprisal as Record<string, unknown> | undefined;
 	return {
 		enabled: typeof raw.enabled === "boolean" ? raw.enabled : dd.enabled,
 		tokenThreshold: clampWarn("tokenThreshold", raw.tokenThreshold, 10_000, 1_000_000, dd.tokenThreshold),
-		maxPassTokens: clampWarn("maxPassTokens", raw.maxPassTokens, 10_000, 2_000_000, dd.maxPassTokens ?? 200_000),
+		maxPassTokens: clampWarn("maxPassTokens", raw.maxPassTokens, 10_000, 2_000_000, dd.maxPassTokens),
 		maxInterval: clampWarn("maxInterval", raw.maxInterval, 5 * 60 * 1_000, 7 * 24 * 60 * 60 * 1_000, dd.maxInterval),
 		timeout: clampWarn("timeout", raw.timeout, 30_000, 1_800_000, dd.timeout),
 		maxInputTokens: clampWarn("maxInputTokens", raw.maxInputTokens, 8_000, 1_000_000, dd.maxInputTokens),
@@ -1120,9 +1082,7 @@ export function loadDreamingConfig(yaml: Record<string, unknown>): DreamingConfi
 		maxConcurrentPasses: Math.floor(
 			clampWarn("maxConcurrentPasses", raw.maxConcurrentPasses, 1, MAX_LLM_CONCURRENCY, dd.maxConcurrentPasses),
 		),
-		maxPassesPerScope: Math.floor(
-			clampWarn("maxPassesPerScope", raw.maxPassesPerScope, 1, 16, dd.maxPassesPerScope ?? 1),
-		),
+		maxPassesPerScope: Math.floor(clampWarn("maxPassesPerScope", raw.maxPassesPerScope, 1, 16, dd.maxPassesPerScope)),
 		codemode: typeof raw.codemode === "boolean" ? raw.codemode : dd.codemode,
 		backfillOnFirstRun: typeof raw.backfillOnFirstRun === "boolean" ? raw.backfillOnFirstRun : dd.backfillOnFirstRun,
 		surprisal: {
@@ -1161,8 +1121,8 @@ export function graphWriteCaps(cfg: ResolvedMemoryConfig): {
 } {
 	const traversal = cfg.pipelineV2.traversal;
 	return {
-		maxAspectsPerEntity: traversal?.maxWriteAspectsPerEntity ?? 20,
-		maxAttributesPerAspect: traversal?.maxWriteAttributesPerAspect ?? 50,
+		maxAspectsPerEntity: traversal.maxWriteAspectsPerEntity,
+		maxAttributesPerAspect: traversal.maxWriteAttributesPerAspect,
 	};
 }
 

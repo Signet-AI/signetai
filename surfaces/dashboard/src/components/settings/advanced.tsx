@@ -303,16 +303,9 @@ export function AdvancedSection() {
 		pv2("autonomousFrozen"),
 		false,
 	);
-	const allowUpdateDelete = pv2ToggleValue(
-		store.agent,
-		pv2Nested("autonomous", "allowUpdateDelete"),
-		pv2("allowUpdateDelete"),
-		true,
-	);
 	const graphWriteForm = writeForm(pv2Nested("graph", "enabled"), pv2("graphEnabled"));
 	const autonomousEnabledWriteForm = writeForm(pv2Nested("autonomous", "enabled"), pv2("autonomousEnabled"));
 	const autonomousFrozenWriteForm = writeForm(pv2Nested("autonomous", "frozen"), pv2("autonomousFrozen"));
-	const allowUpdateDeleteWriteForm = writeForm(pv2Nested("autonomous", "allowUpdateDelete"), pv2("allowUpdateDelete"));
 
 	return (
 		<div className="flex flex-col gap-3">
@@ -381,14 +374,6 @@ export function AdvancedSection() {
 							desc: "Block autonomous writes while still allowing autonomous reads.",
 							fallback: autonomousFrozen,
 						},
-						{
-							kind: "toggle",
-							path: pv2Nested("autonomous", "allowUpdateDelete"),
-							writeForm: allowUpdateDeleteWriteForm === "flat" ? pv2("allowUpdateDelete") : undefined,
-							title: "Allow update/delete",
-							desc: "Permit UPDATE/DELETE decisions on existing memories.",
-							fallback: allowUpdateDelete,
-						},
 					]}
 				/>
 				<SettingRow
@@ -428,37 +413,10 @@ export function AdvancedSection() {
 							step: 1000,
 						},
 						{
-							kind: "number",
-							path: pv2("minFactConfidenceForWrite"),
-							title: "Min fact confidence",
-							desc: "Facts below this threshold are dropped. Lower captures more at the cost of noise.",
-							min: 0,
-							max: 1,
-							step: 0.05,
-						},
-						{
 							kind: "toggle",
 							path: pv2("semanticContradictionEnabled"),
 							title: "Semantic contradiction check",
 							desc: "Use an LLM to detect contradictions on update proposals. Adds latency but catches subtle conflicts.",
-						},
-						{
-							kind: "number",
-							path: pv2("semanticContradictionTimeoutMs"),
-							title: "Contradiction timeout (ms)",
-							desc: "Falls back to 'no contradiction' on timeout.",
-							min: 5000,
-							max: 300000,
-							step: 1000,
-						},
-						{
-							kind: "number",
-							path: pv2("workerPollMs"),
-							title: "Worker poll (ms)",
-							desc: "How often the pipeline worker polls for pending jobs.",
-							min: 100,
-							max: 60000,
-							step: 100,
 						},
 					]}
 				/>

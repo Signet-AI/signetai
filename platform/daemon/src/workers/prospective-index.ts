@@ -88,7 +88,7 @@ export async function generateHints(
 	const prompt = buildPrompt(redactCredentials(content), cfg.max);
 	const raw = await provider.generate(prompt, {
 		timeoutMs: cfg.timeout,
-		maxTokens: Math.max(cfg.maxTokens, 1024),
+		maxTokens: cfg.maxTokens,
 	});
 	const stripped = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
 	const lines = stripped

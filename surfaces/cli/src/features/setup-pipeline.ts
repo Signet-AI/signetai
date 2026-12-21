@@ -6,18 +6,6 @@ export const EXTRACTION_SAFETY_WARNING =
 
 export interface SetupPipelineConfig {
 	readonly enabled: boolean;
-	readonly semanticContradictionEnabled?: boolean;
-	readonly graph?: {
-		readonly enabled: boolean;
-	};
-	readonly reranker?: {
-		readonly enabled: boolean;
-	};
-	readonly autonomous?: {
-		readonly enabled: boolean;
-		readonly allowUpdateDelete: boolean;
-		readonly maintenanceMode: "execute";
-	};
 }
 
 type DirectExtractionProviderChoice = Exclude<ExtractionProviderChoice, "acpx">;
@@ -27,24 +15,7 @@ export function defaultExtractionModel(provider: DirectExtractionProviderChoice)
 }
 
 export function buildSetupPipeline(provider: string, dreamingEnabled = false): SetupPipelineConfig {
-	const pipelineEnabled = provider !== "none" || dreamingEnabled;
-	if (!pipelineEnabled) {
-		return {
-			enabled: false,
-			reranker: { enabled: true },
-		};
-	}
-	return {
-		enabled: true,
-		semanticContradictionEnabled: true,
-		graph: { enabled: true },
-		reranker: { enabled: true },
-		autonomous: {
-			enabled: true,
-			allowUpdateDelete: true,
-			maintenanceMode: "execute",
-		},
-	};
+	return { enabled: provider !== "none" || dreamingEnabled };
 }
 export interface SetupInferenceConfig {
 	readonly defaultPolicy: string;

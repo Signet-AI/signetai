@@ -6,12 +6,7 @@ import {
 	getSupportedThinkingLevels,
 } from "@earendil-works/pi-ai";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
-import {
-	type PipelineClaudeCodeConfig,
-	type RoutingAccountConfig,
-	type RoutingConfig,
-	routingTelemetryAttribution,
-} from "@signet/core";
+import { type RoutingAccountConfig, type RoutingConfig, routingTelemetryAttribution } from "@signet/core";
 import { discoverLocalContextWindow } from "./local-context-window";
 import { logger } from "../../runtime/logging/logger";
 import { type PiExecutorKind, createPiModelProvider } from "../providers/pi-provider";
@@ -24,7 +19,6 @@ export interface CreateRoutingProviderOptions {
 	readonly modelId: string;
 	readonly acpxHooks?: AcpxHooksMode;
 	readonly acpxExtraArgs?: readonly string[];
-	readonly claudeCode?: PipelineClaudeCodeConfig;
 	resolveCredential(account: RoutingAccountConfig | undefined): Promise<ResolvedInferenceCredential | undefined>;
 }
 
