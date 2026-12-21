@@ -27,25 +27,27 @@ function entries(dir: string): readonly string[] {
 	}
 }
 
-function prune(dir: string, owned: (parent: string) => boolean, keep: string | null): string[] {
+type Remove = (path: string) => void;
+
+function prune(dir: string, owned: (parent: string) => boolean, keep: string | null, remove: Remove): string[] {
 	const removed: string[] = [];
 	for (const name of entries(dir)) {
 		const path = join(dir, name);
 		if (name === keep || !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
 		const target = resolve(dir, readlinkSync(path));
 		if (basename(target) !== name || !owned(dirname(target)) || !directory(target)) continue;
-		unlinkSync(path);
+		remove(path);
 		removed.push(path);
 	}
 	return removed;
 }
 
-export function removeWorkspaceLinks(home: string): string[] {
-	return prune(home, workspace, "skills");
+export function removeWorkspaceLinks(home: string, remove: Remove = unlinkSync): string[] {
+	return prune(home, workspace, "skills", remove);
 }
 
-export function removeSkillLinks(home: string): string[] {
+export function removeSkillLinks(home: string, remove: Remove = unlinkSync): string[] {
 	const inner = join(home, "skills");
 	const real = lstatSync(inner, { throwIfNoEntry: false })?.isDirectory() === true;
-	return [...prune(home, workspace, null), ...(real ? prune(inner, skills, null) : [])];
+	return [...prune(home, workspace, null, remove), ...(real ? prune(inner, skills, null, remove) : [])];
 }

@@ -188,3 +188,16 @@ describe("legacy signature cleanup defers to the ledger", () => {
 		expect(readFileSync(pi, "utf-8")).toBe(piConfig);
 	});
 });
+
+describe("failed reconnect", () => {
+	test("keeps the working skill link when the reconnect is rolled back", async () => {
+		const kimi = await createHarnessConnector("kimi");
+		if (!kimi) throw new Error("missing kimi");
+		await connectHarness(kimi, workspace);
+		const link = join(home, ".kimi", "skills");
+		expect(readlinkSync(link)).toBe(join(workspace, "skills"));
+		writeFileSync(join(home, ".kimi", "mcp.json"), "{ not json");
+		await expect(connectHarness(kimi, workspace)).rejects.toThrow(/mcp/);
+		expect(readlinkSync(link)).toBe(join(workspace, "skills"));
+	});
+});

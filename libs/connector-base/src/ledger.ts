@@ -231,6 +231,14 @@ export class InstallLedger {
 		return conflicts;
 	}
 
+	release(path: string): void {
+		if (!lstat(path)) return;
+		capture(this.file, path);
+		this.entries = this.entries.filter((entry) => entry.path !== path);
+		this.persist();
+		unlinkSync(path);
+	}
+
 	remove(path: string): boolean {
 		const current = readBytes(path);
 		this.entries = this.entries.filter((entry) => entry.path !== path);
