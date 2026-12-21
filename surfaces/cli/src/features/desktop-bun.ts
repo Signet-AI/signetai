@@ -3,7 +3,7 @@ import { delimiter, join } from "node:path";
 import { attempt } from "@signet/core/attempt";
 import { spawnSyncHidden } from "@signet/core";
 
-export const DESKTOP_MINIMUM_BUN_VERSION = "1.4.2";
+export const DESKTOP_MINIMUM_BUN_VERSION = "1.5.0";
 
 export function desktopBunVersionSupported(version: string): boolean {
 	const match = /^(\d+)\.(\d+)\.(\d+)(?:\+[\w.-]+)?$/.exec(version.trim());

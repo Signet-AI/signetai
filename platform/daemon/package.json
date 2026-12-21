@@ -27,7 +27,7 @@
 		"build": "bun run prebuild && bun run build.ts && bun run build:dashboard",
 		"build:profile": "bun run prebuild && bun run build.ts --profile && bun run build:dashboard",
 		"build:types": "tsc --emitDeclarationOnly --outDir dist",
-		"typecheck": "tsc --noEmit",
+		"typecheck": "bun check",
 		"dev": "bun --watch src/dev-daemon.ts",
 		"start": "cd ../core && bun run build && cd ../daemon && bun src/daemon.ts",
 		"install:service": "bun src/daemon.ts --install",
@@ -49,7 +49,6 @@
 		"@signet/connector-base": "workspace:*",
 		"@signet/lifecycle-proof": "workspace:*",
 		"acpx": "0.13.0",
-		"better-sqlite3": "^11.0.0",
 		"chokidar": "^4.0.0",
 		"defuddle": "^0.19.3",
 		"graphology": "^0.26.0",
@@ -83,7 +82,6 @@
 		"@signet/native": "workspace:*"
 	},
 	"devDependencies": {
-		"@types/better-sqlite3": "^7.6.0",
 		"@types/yauzl": "^2.10.3",
 		"esbuild": "^0.28.1"
 	}

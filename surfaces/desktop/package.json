@@ -19,7 +19,7 @@
 		"build": "bun run build:main",
 		"build:desktop": "bun run build:core && bun run build:sdk && bun run build:tray && bun run build:connectors && bun run build:daemon && bun run stage:runtime && bun run build:main && electron-builder --publish never",
 		"dev": "bun run build:tray && bun run build:dashboard && bun run build:main && electron .",
-		"typecheck": "bun run build:tray && tsc -p tsconfig.json --noEmit",
+		"typecheck": "bun run build:tray && bun check -p tsconfig.json",
 		"test": "bun test"
 	},
 	"dependencies": {

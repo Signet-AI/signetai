@@ -7,15 +7,15 @@ import { delimiter, join } from "node:path";
 import { desktopBunVersionSupported, prepareDesktopBun, readDesktopBunVersion } from "./desktop-bun.js";
 
 describe("desktop Bun preflight", () => {
-	test.each(["1.3.14", "1.4.1", "1.4.2-canary.1", "unknown", ""])("rejects %s", (version) => {
+	test.each(["1.3.14", "1.4.2", "1.4.10", "1.5.0-canary.1", "unknown", ""])("rejects %s", (version) => {
 		expect(desktopBunVersionSupported(version)).toBe(false);
 	});
-	test.each(["1.4.2", "1.4.10", "1.5.0", "2.0.0", "1.4.2+abc123"])("accepts %s", (version) => {
+	test.each(["1.5.0", "1.5.10", "1.6.0", "2.0.0", "1.5.0+abc123"])("accepts %s", (version) => {
 		expect(desktopBunVersionSupported(version)).toBe(true);
 	});
 	test("a supported version needs no prompt or upgrade", async () => {
 		await prepareDesktopBun({
-			readVersion: () => "1.4.2",
+			readVersion: () => "1.5.0",
 			confirmUpgrade: async () => {
 				throw new Error("unexpected prompt");
 			},
@@ -30,7 +30,7 @@ describe("desktop Bun preflight", () => {
 				readVersion: () => "1.3.14",
 				confirmUpgrade: async (message) => {
 					expect(message).toContain("1.3.14");
-					expect(message).toContain("1.4.2");
+					expect(message).toContain("1.5.0");
 					return false;
 				},
 				upgrade: () => {
@@ -53,7 +53,7 @@ describe("desktop Bun preflight", () => {
 			},
 			upgrade: () => {
 				calls.push("upgrade");
-				version = "1.4.2";
+				version = "1.5.0";
 			},
 		});
 		expect(calls).toEqual(["version", "prompt", "upgrade", "version"]);
@@ -65,7 +65,7 @@ describe("desktop Bun preflight", () => {
 				confirmUpgrade: async () => true,
 				upgrade: () => {},
 			}),
-		).rejects.toThrow("require Bun 1.4.2");
+		).rejects.toThrow("require Bun 1.5.0");
 	});
 	test("upgrade failures propagate", async () => {
 		await expect(
@@ -180,7 +180,7 @@ case "$1" in
   --version) read -r version < "$SIGNET_TEST_BUN_STATE"; printf '%s\\n' "$version" ;;
   upgrade) [ "$2" = "--stable" ] || exit 8
     [ "$SIGNET_TEST_BUN_UPGRADE_FAIL" = "1" ] && exit 7
-    printf '1.4.2\\n' > "$SIGNET_TEST_BUN_STATE" ;;
+    printf '1.5.0\\n' > "$SIGNET_TEST_BUN_STATE" ;;
   *) exit 9 ;;
 esac
 `,

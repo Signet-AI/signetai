@@ -37,7 +37,7 @@
 	"scripts": {
 		"build": "bun build.ts && bun run build:types",
 		"build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
-		"typecheck": "tsc -p tsconfig.json --noEmit",
+		"typecheck": "bun check -p tsconfig.json",
 		"dev": "bun --watch src/index.ts",
 		"test": "bun test"
 	},

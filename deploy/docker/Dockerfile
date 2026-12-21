@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM oven/bun:1.4.2 AS build
+FROM oven/bun:1.5.0 AS build
 WORKDIR /app
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 
@@ -27,7 +27,6 @@ COPY web ./web
 
 RUN bun install --frozen-lockfile
 RUN bun install --frozen-lockfile --ignore-scripts --filter '@signet/core'
-RUN test -e platform/core/node_modules/better-sqlite3
 ARG TARGETOS=linux
 ARG TARGETARCH
 RUN set -eux; \
@@ -54,7 +53,7 @@ RUN bun run build:dashboard
 RUN bun run build:signetai
 RUN bun run build:native-bun
 
-FROM oven/bun:1.4.2 AS runtime
+FROM oven/bun:1.5.0 AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production

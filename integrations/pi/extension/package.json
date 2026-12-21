@@ -14,7 +14,7 @@
 	"scripts": {
 		"build": "bun build --metafile=.bundle-inputs/bundle.json src/index.ts --outfile dist/signet-pi.mjs --target node --minify --format esm --external better-sqlite3 --external @napi-rs/keyring && bun run build:types",
 		"build:types": "tsc --emitDeclarationOnly --declaration --outDir dist",
-		"typecheck": "tsc --noEmit",
+		"typecheck": "bun check",
 		"dev": "bun --watch src/index.ts"
 	},
 	"dependencies": {
@@ -25,7 +25,7 @@
 	},
 	"devDependencies": {
 		"@types/node": "^22.0.0",
-		"bun-types": "1.4.2",
+		"bun-types": "1.5.0",
 		"typescript": "^5.7.0"
 	},
 	"keywords": [

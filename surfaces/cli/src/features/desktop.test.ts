@@ -166,8 +166,8 @@ describe("desktop source build", () => {
 				throw new Error("unexpected dependency installation");
 			},
 		};
-		expect(() => buildDesktopFromSource({}, ctx)).toThrow("require Bun 1.4.2");
-		expect(() => installDesktopFromSource({}, ctx)).toThrow("require Bun 1.4.2");
+		expect(() => buildDesktopFromSource({}, ctx)).toThrow("require Bun 1.5.0");
+		expect(() => installDesktopFromSource({}, ctx)).toThrow("require Bun 1.5.0");
 	});
 
 	test("syncs the managed workspace checkout before building by default", () => {
@@ -193,7 +193,7 @@ describe("desktop source build", () => {
 							defaultBranch: "main",
 						};
 					},
-					bunVersion: () => "1.4.2",
+					bunVersion: () => "1.5.0",
 					runner: (cmd, args, opts) => {
 						calls.push(`${cmd} ${args.join(" ")} @ ${opts.cwd}`);
 						return { status: 0 };
@@ -216,7 +216,7 @@ describe("desktop source build", () => {
 			const result = buildDesktopFromSource(
 				{ repo: root },
 				{
-					bunVersion: () => "1.4.2",
+					bunVersion: () => "1.5.0",
 					runner: (cmd, args, opts) => {
 						calls.push(`${cmd} ${args.join(" ")} @ ${opts.cwd}`);
 						return { status: 0 };
@@ -250,7 +250,7 @@ describe("desktop source build", () => {
 						localChanges: "stashed",
 						stashRef,
 					}),
-					bunVersion: () => "1.4.2",
+					bunVersion: () => "1.5.0",
 					runner: () => ({ status: 0 }),
 				},
 			);
@@ -282,7 +282,7 @@ describe("desktop source build", () => {
 							localChanges: "stashed",
 							stashRef,
 						}),
-						bunVersion: () => "1.4.2",
+						bunVersion: () => "1.5.0",
 						runner: (_cmd, args) => ({ status: args.includes("build:desktop") ? 1 : 0 }),
 					},
 				),
@@ -458,7 +458,7 @@ describe("linux desktop install", () => {
 							defaultBranch: "main",
 						};
 					},
-					bunVersion: () => "1.4.2",
+					bunVersion: () => "1.5.0",
 					runner: (cmd, args, opts) => {
 						calls.push(`${cmd} ${args.join(" ")} @ ${opts.cwd}`);
 						return { status: 0 };
@@ -1161,7 +1161,7 @@ describe("Windows desktop install", () => {
 					env: { SIGNET_PATH: workspace, LOCALAPPDATA: localAppData },
 					home,
 					platform: "win32",
-					bunVersion: () => "1.4.2",
+					bunVersion: () => "1.5.0",
 					runner: () => {
 						throw new Error("runner should not be called");
 					},

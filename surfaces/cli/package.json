@@ -24,8 +24,8 @@
 		"prebuild": "bun run build:workspace-deps && bun run copy:skills",
 		"prepublishOnly": "bun run build",
 		"test": "bun test",
-		"typecheck": "tsc --project tsconfig.hooks.json",
-		"typecheck:hooks": "tsc --project tsconfig.hooks.json"
+		"typecheck": "bun check -p tsconfig.hooks.json",
+		"typecheck:hooks": "bun check -p tsconfig.hooks.json"
 	},
 	"keywords": [
 		"signet",
