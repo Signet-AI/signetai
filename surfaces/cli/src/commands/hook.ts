@@ -10,7 +10,7 @@ import {
 import chalk from "chalk";
 import type { Command } from "commander";
 import type { DaemonFetchResult } from "../lib/daemon.js";
-import { reportAuthError } from "./auth.js";
+import { reportCommandError } from "./auth.js";
 import { apiError, SignetError } from "../../../../libs/sdk/src/errors.js";
 import { nativeSessionEndEvent } from "../lib/hook-lifecycle.js";
 
@@ -414,7 +414,7 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			const options = action.optsWithGlobals();
 			const harness = typeof options.harness === "string" ? options.harness : "cli";
 			const fetch = await deps.createHookFetch(harness).catch((error: unknown): never => {
-				reportAuthError(error, options.json === true);
+				reportCommandError(error, options.json === true);
 				return process.exit(process.exitCode ?? 1);
 			});
 			deps = {
@@ -433,7 +433,7 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 						const error = result.status
 							? apiError(result.status, body)
 							: new SignetError(result.error ?? "Hook delivery failed", reason);
-						reportAuthError(error, options.json === true);
+						reportCommandError(error, options.json === true);
 						process.exit(process.exitCode ?? 1);
 					}
 					return result;

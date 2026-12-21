@@ -4,7 +4,7 @@ import { SignetApiError, SignetError } from "../../../../libs/sdk/src/index.js";
 import { resolveCliTarget } from "../lib/organization-target.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
 import { readSecretFromStdin } from "../lib/stdin-secret.js";
-import { reportAuthError } from "./auth.js";
+import { reportCommandError } from "./auth.js";
 
 interface ResetOptions {
 	readonly passwordStdin?: boolean;
@@ -55,7 +55,7 @@ export function registerOrganizationPassword(program: Command, deps: PasswordRes
 			} catch (error) {
 				const body = error instanceof SignetApiError ? error.body : null;
 				const reason = typeof body === "object" && body !== null ? Reflect.get(body, "reason") : undefined;
-				reportAuthError(
+				reportCommandError(
 					error instanceof SignetApiError && typeof reason === "string" && error.status !== 401
 						? new SignetError(error.message, reason)
 						: error,

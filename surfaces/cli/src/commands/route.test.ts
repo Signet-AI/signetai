@@ -292,4 +292,43 @@ describe("registerRouteCommands", () => {
 			process.exitCode = previousExitCode ?? 0;
 		}
 	});
+
+	test("route doctor --json exits 1 when a route target is broken", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-route-command-"));
+		tempDirs.push(dir);
+		const lines: string[] = [];
+		const previousExitCode = process.exitCode;
+		process.exitCode = 0;
+		console.log = (line?: unknown) => {
+			lines.push(String(line ?? ""));
+		};
+		const program = new Command();
+		registerRouteCommands(program, {
+			AGENTS_DIR: dir,
+			fetchFromDaemon: async () => ({
+				enabled: true,
+				source: "explicit",
+				defaultAgentId: "default",
+				policies: [],
+				taskClasses: [],
+				targetRefs: ["broken/default"],
+				workloadBindings: {},
+				accounts: {},
+				targets: { broken: { kind: "api", models: { default: { model: "missing" } } } },
+				agents: ["default"],
+				runtimeSnapshot: {
+					targets: { "broken/default": { available: false, health: "unhealthy", accountState: "missing" } },
+				},
+			}),
+			secretApiCall: async () => ({ ok: false, data: null }),
+		});
+		try {
+			await program.parseAsync(["node", "test", "route", "doctor", "--json"]);
+			const summary = JSON.parse(lines.join("\n")) as { issues: string[] };
+			expect(summary.issues.length).toBeGreaterThan(0);
+			expect(process.exitCode).toBe(1);
+		} finally {
+			process.exitCode = previousExitCode ?? 0;
+		}
+	});
 });

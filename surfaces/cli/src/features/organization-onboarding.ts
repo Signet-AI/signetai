@@ -1,6 +1,6 @@
 import { ConnectorRegistry } from "../../../../libs/sdk/src/node.js";
 import type { LoginOnboardingContext } from "../commands/auth.js";
-import { reportAuthError } from "../commands/auth.js";
+import { reportCommandError } from "../commands/auth.js";
 import { connectorFor, installConnector, supportedHarnesses } from "../commands/connector.js";
 
 export interface OrganizationOnboardingUi {
@@ -53,7 +53,7 @@ export async function onboardOrganizationHarnesses(context: LoginOnboardingConte
 			await installConnector(harness, { url: context.target.url }, { ...context.options, agentsDir: ui.agentsDir });
 			results.push({ harness, state: "connected", previousTarget });
 		} catch (error) {
-			reportAuthError(error, context.json);
+			reportCommandError(error, context.json);
 			results.push({ harness, state: "failed", previousTarget });
 		}
 	}
