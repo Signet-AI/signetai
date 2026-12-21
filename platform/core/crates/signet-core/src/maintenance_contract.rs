@@ -766,8 +766,7 @@ pub struct IntegrityCheckpointResolveParkedRequest {
     pub checkpoint_key: String,
     pub actor: String,
     pub reason: String,
-    pub status: IntegrityCheckpointStatus,
-    pub verification: IntegrityCheckResponse,
+    pub budget: MaintenanceBudget,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -775,7 +774,11 @@ pub struct IntegrityCheckpointResolveParkedRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrityCheckpointResolveParkedResponse {
     pub checkpoint: IntegrityCheckpoint,
-    pub audit_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+    pub audit_id: Option<String>,
+    pub messages: Vec<String>,
+    pub checked: u64,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

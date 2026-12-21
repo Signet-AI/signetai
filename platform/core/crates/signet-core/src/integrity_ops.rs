@@ -199,24 +199,6 @@ pub fn checkpoint_resolve_parked(
             "Parked resolution requires a bounded actor and reason".into(),
         ));
     }
-    let verification = &request.verification;
-    if !matches!(verification.phase, IntegrityPhase::Complete) {
-        return Err(Error::Invalid(
-            "Parked resolution requires a completed full check".into(),
-        ));
-    }
-    match (&request.status, verification.ok) {
-        (IntegrityCheckpointStatus::Complete, true)
-        | (IntegrityCheckpointStatus::FailedIntegrityUnverified, false) => {}
-        _ => {
-            return Err(Error::Invalid(
-                "Parked resolution status disagrees with the full check".into(),
-            ));
-        }
-    }
-    if tx.schema_version()? != i64::from(verification.schema_version) {
-        return Err(Error::Conflict("Parked resolution schema conflict".into()));
-    }
     let mut cp = read(tx, &request.checkpoint_key)?
         .ok_or_else(|| Error::Conflict("Migration verification checkpoint is missing".into()))?;
     let from = status_text(&cp.status)?;
@@ -228,15 +210,50 @@ pub fn checkpoint_resolve_parked(
             "Migration verification checkpoint is {from}, not parked"
         )));
     }
-    cp.status = request.status.clone();
-    persist(tx, &cp, &request.now)?;
-    let to = status_text(&cp.status)?;
-    let audit_id = format!("integrity:{}", request.request_id);
-    let detail = serde_json::json!({ "from": from, "to": to, "reason": request.reason, "schemaVersion": verification.schema_version, "checked": verification.checked, "findings": if verification.ok { 0 } else { verification.messages.len() } });
-    tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.migration_verify.resolve_parked','database',?,'ok',?)", Params::Positional(&[audit_id.as_str().into(),request.now.as_str().into(),request.actor.as_str().into(),request.checkpoint_key.as_str().into(),detail.to_string().into()]))?;
-    Ok(IntegrityCheckpointResolveParkedResponse {
-        checkpoint: cp,
-        audit_id,
+    let schema_version = tx.schema_version()?;
+    let (ok, checked, messages) =
+        match tx.integrity_check(&IntegrityCheckMode::Full, None, &request.budget) {
+            Ok(result) if matches!(result.phase, IntegrityPhase::Complete) => {
+                (result.ok, result.checked, result.messages)
+            }
+            Ok(result) => {
+                return Ok(IntegrityCheckpointResolveParkedResponse {
+                    checkpoint: cp,
+                    audit_id: None,
+                    messages: result.messages,
+                    checked: result.checked,
+                });
+            }
+            Err(error @ (Error::Deadline | Error::LimitExceeded(_))) => {
+                return Ok(IntegrityCheckpointResolveParkedResponse {
+                    checkpoint: cp,
+                    audit_id: None,
+                    messages: vec![error.to_string()],
+                    checked: 0,
+                });
+            }
+            Err(Error::Sqlite { code, message }) if matches!(code & 0xff, 11 | 26) => {
+                (false, 1, vec![message])
+            }
+            Err(error) => return Err(error),
+        };
+    tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+        cp.status = if ok {
+            IntegrityCheckpointStatus::Complete
+        } else {
+            IntegrityCheckpointStatus::FailedIntegrityUnverified
+        };
+        persist(tx, &cp, &request.now)?;
+        let to = status_text(&cp.status)?;
+        let audit_id = format!("integrity:{}", request.request_id);
+        let detail = serde_json::json!({ "from": from, "to": to, "reason": request.reason, "schemaVersion": schema_version, "checked": checked, "findings": if ok { 0 } else { messages.len() } });
+        tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.migration_verify.resolve_parked','database',?,'ok',?)", Params::Positional(&[audit_id.as_str().into(),request.now.as_str().into(),request.actor.as_str().into(),request.checkpoint_key.as_str().into(),detail.to_string().into()]))?;
+        Ok(IntegrityCheckpointResolveParkedResponse {
+            checkpoint: cp.clone(),
+            audit_id: Some(audit_id),
+            messages: messages.clone(),
+            checked,
+        })
     })
 }
 

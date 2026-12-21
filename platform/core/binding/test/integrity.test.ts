@@ -492,32 +492,75 @@ describe("Rust integrity operation owner", () => {
 		).toThrow("caps");
 	});
 
-	it("resolves only a parked migration checkpoint, with an audit row and a matching full check", () => {
+	function parkedCheckpoint(handle: CoreHandle, key = "database.migration-verify:signet.db.bak-v175-1"): string {
+		handle
+			.connection()
+			.prepare(
+				"INSERT OR REPLACE INTO db_integrity_checkpoints(checkpoint_key,status,attempt_count,schema_version,updated_at) VALUES(?,?,8,(SELECT schema_version FROM pragma_schema_version),'before')",
+			)
+			.run(key, "degraded:integrity-unverified");
+		return key;
+	}
+	function checkpointStatus(handle: CoreHandle, key: string): string | undefined {
+		return handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", { principal, checkpointKey: key })
+			.checkpoint?.status;
+	}
+	const fullBudget = () => ({ ...budget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits });
+
+	it("never resolves a parked checkpoint from a caller-supplied check result", () => {
+		const handle = fixture();
+		const key = parkedCheckpoint(handle);
+		const quick = check(handle, "quick");
+		expect(quick.ok).toBe(true);
+		for (const [requestId, forged] of [
+			["quick-result", { status: "complete", verification: quick }],
+			["forged-result", { status: "complete", verification: { ...quick, checked: 1_000_000 } }],
+			["result-only", { verification: quick, budget: fullBudget() }],
+		] as const) {
+			expect(() =>
+				mutation(handle, "integrity.checkpointResolveParked", requestId, {
+					checkpointKey: key,
+					actor: "operator",
+					reason: "forged",
+					...forged,
+				}),
+			).toThrow();
+			expect(checkpointStatus(handle, key)).toBe("degraded:integrity-unverified");
+		}
+		expect(handle.connection().query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
+	});
+
+	it("resolves a parked checkpoint only from the owner's own full check", () => {
 		const handle = fixture();
 		const db = handle.connection();
-		const key = "database.migration-verify:signet.db.bak-v175-1";
-		db.prepare(
-			"INSERT INTO db_integrity_checkpoints(checkpoint_key,status,attempt_count,schema_version,updated_at) VALUES(?,?,8,(SELECT schema_version FROM pragma_schema_version),'before')",
-		).run(key, "degraded:integrity-unverified");
-		const passing = check(handle, "full");
-		const resolve = (requestId: string, payload: Readonly<Record<string, unknown>>) =>
-			mutation(handle, "integrity.checkpointResolveParked", requestId, {
-				checkpointKey: key,
-				actor: "operator",
-				reason: "manual re-verify",
-				status: "complete",
-				verification: passing,
-				...payload,
-			});
+		const key = parkedCheckpoint(handle);
+		const resolve = (requestId: string, payload: Readonly<Record<string, unknown>> = {}) =>
+			mutation<{ checkpoint: { status: string }; auditId?: string | null; messages: string[]; checked: number }>(
+				handle,
+				"integrity.checkpointResolveParked",
+				requestId,
+				{ checkpointKey: key, actor: "operator", reason: "manual re-verify", budget: fullBudget(), ...payload },
+			);
 		expect(() => resolve("wrong-key", { checkpointKey: "database.quick-check" })).toThrow("migration verification");
-		expect(() => resolve("wrong-status", { status: "failed:integrity-unverified" })).toThrow("disagrees");
-		expect(() => resolve("incomplete", { verification: { ...passing, phase: "running" } })).toThrow("completed");
 		expect(() => resolve("blank-actor", { actor: " " })).toThrow("bounded actor");
+		expect(() =>
+			resolve("over-cap", { budget: { ...budget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits + 1 } }),
+		).toThrow("caps");
+		const incomplete = resolve("incomplete", { budget: { ...budget, maxWorkUnits: 1 } });
+		expect(incomplete).toMatchObject({
+			checkpoint: { status: "degraded:integrity-unverified" },
+			messages: ["Maintenance work budget exceeded"],
+		});
+		expect(incomplete.auditId ?? null).toBeNull();
 		expect(db.query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
-		const resolved = resolve("resolve", {});
-		expect(resolved).toMatchObject({ checkpoint: { status: "complete" }, auditId: "integrity:resolve" });
-		expect(resolve("resolve", {})).toEqual(resolved);
-		expect(() => resolve("again", {})).toThrow("not parked");
+		const resolved = resolve("resolve");
+		expect(resolved).toMatchObject({
+			checkpoint: { status: "complete" },
+			auditId: "integrity:resolve",
+			messages: ["ok"],
+		});
+		expect(resolve("resolve")).toEqual(resolved);
+		expect(() => resolve("again")).toThrow("not parked");
 		expect(() =>
 			mutation(handle, "integrity.checkpointTerminal", "terminal-still-closed", {
 				checkpointKey: key,
@@ -529,6 +572,21 @@ describe("Rust integrity operation owner", () => {
 			action: "database.migration_verify.resolve_parked",
 			target_id: key,
 		});
+	});
+
+	it("records failed from the owner's own check when the database has findings", () => {
+		const handle = fixture();
+		corrupt(handle);
+		const key = parkedCheckpoint(handle);
+		const resolved = mutation<{ checkpoint: { status: string }; auditId?: string | null; messages: string[] }>(
+			handle,
+			"integrity.checkpointResolveParked",
+			"corrupt",
+			{ checkpointKey: key, actor: "operator", reason: "manual re-verify", budget: fullBudget() },
+		);
+		expect(resolved.checkpoint.status).toBe("failed:integrity-unverified");
+		expect(resolved.auditId).toBe("integrity:corrupt");
+		expect(resolved.messages.join(" ")).toContain("fixture_telemetry_mismatch");
 	});
 
 	function sweepFrom(
