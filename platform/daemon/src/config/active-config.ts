@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { AGENT_CONFIG_FILE, readPipelinePauseState } from "@signet/core";
+import { AGENT_CONFIG_FILE } from "@signet/core";
+import { loadMemoryConfig } from "./memory-config";
 
 async function fileIdentity(path: string): Promise<{ readonly dev: number; readonly ino: number } | null> {
 	try {
@@ -16,5 +17,5 @@ export async function livePauseState(workspace: string, path: string): Promise<b
 	const [target, active] = await Promise.all([fileIdentity(path), fileIdentity(join(workspace, AGENT_CONFIG_FILE))]);
 	if (active === null) return basename(path) === AGENT_CONFIG_FILE ? false : null;
 	if (target === null || target.dev !== active.dev || target.ino !== active.ino) return null;
-	return readPipelinePauseState(workspace).paused;
+	return loadMemoryConfig(workspace).pipelineV2.paused;
 }

@@ -24,6 +24,7 @@ export interface PackageManagerCommand {
 
 interface ResolvePackageManagerOptions {
 	agentsDir?: string;
+	agentConfig?: Record<string, unknown>;
 	env?: Record<string, string | undefined>;
 	userAgent?: string;
 	fallbackOrder?: PackageManagerFamily[];
@@ -92,13 +93,10 @@ function pickFirstAvailable(
 	return null;
 }
 
-function readConfiguredPackageManager(agentsDir: string | undefined): PackageManagerFamily | null {
-	if (!agentsDir) return null;
-
-	const path = resolveAgentConfigFile(agentsDir);
-	if (path === null) return null;
+function readConfiguredPackageManager(options: ResolvePackageManagerOptions): PackageManagerFamily | null {
+	const path = options.agentConfig || !options.agentsDir ? null : resolveAgentConfigFile(options.agentsDir);
 	try {
-		const yaml = parseSimpleYaml(readFileSync(path, "utf-8"));
+		const yaml = options.agentConfig ?? (path ? parseSimpleYaml(readFileSync(path, "utf-8")) : {});
 		const install = yaml.install as Record<string, unknown> | undefined;
 		if (install?.source === "fallback") return null;
 		return (
@@ -115,7 +113,7 @@ function readConfiguredPackageManager(agentsDir: string | undefined): PackageMan
 export function resolvePrimaryPackageManager(options: ResolvePackageManagerOptions = {}): PackageManagerResolution {
 	const available = detectAvailablePackageManagers(options.commandExists);
 	const fallbackOrder = options.fallbackOrder ?? DEFAULT_FALLBACK_ORDER;
-	const configuredFamily = readConfiguredPackageManager(options.agentsDir);
+	const configuredFamily = readConfiguredPackageManager(options);
 	const userAgentFamily = parsePackageManagerUserAgent(options.userAgent ?? options.env?.npm_config_user_agent);
 	let execPathForDetection = options.execPath ?? (typeof process !== "undefined" ? process.argv[0] : undefined);
 	const inferFromPath = (path: string | undefined): PackageManagerFamily | null =>

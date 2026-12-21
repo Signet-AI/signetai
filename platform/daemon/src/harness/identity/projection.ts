@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { IdentityName, IdentitySources } from "@signet/connector-base";
-import { identityModeManagesFiles, loadIdentityMode } from "@signet/core";
+import { identityModeManagesFiles } from "@signet/core";
+import { configuredIdentityMode } from "../../config/workspace-settings";
 import { logger } from "../../runtime/logging/logger";
 import { createHarnessConnector } from "../install/registry";
 
@@ -51,7 +52,7 @@ export async function projectHarnessIdentities(
 	generatedMemory: (content: string) => Promise<boolean>,
 ): Promise<IdentityProjectionReport> {
 	const { IDENTITY_FILES, readConnectedHarnesses, refreshIdentity } = await import("@signet/connector-base");
-	const managed = identityModeManagesFiles(loadIdentityMode(workspace));
+	const managed = identityModeManagesFiles(configuredIdentityMode(workspace));
 	const omitted: IdentityName[] = [];
 	const sources = managed ? await readSources(workspace, IDENTITY_FILES, generatedMemory, omitted) : null;
 	const written: string[] = [];

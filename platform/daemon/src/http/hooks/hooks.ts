@@ -20,7 +20,6 @@ import {
 	createPromptContext,
 	identityModeManagesFiles,
 	identityModeReadsFiles,
-	loadIdentityMode,
 	requireReadScope,
 	resolveWorkspacePath,
 	resolveWorkspaceLayout,
@@ -60,7 +59,8 @@ import { evidenceScopeSql } from "../../recall/scope/tables";
 import * as memoryCandidates from "../../memory/candidates";
 import { type ScoredMemory, buildActiveConstraintsSection } from "../../memory/candidates";
 import { effectiveScore, inferType } from "../../memory/classification";
-import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
+import { type ResolvedMemoryConfig, loadMemoryConfig, readRuntimeConfig } from "../../config/memory-config";
+import { configuredIdentityMode } from "../../config/workspace-settings";
 
 import {
 	type RecallResponse,
@@ -662,7 +662,7 @@ export async function handleSessionStart(
 	const resolvedHooksConfig = loadHooksConfigForHarness(req.harness);
 	const config = resolvedHooksConfig.sessionStart;
 	const memoryCfg = loadMemoryConfig(getAgentsDir());
-	const identityMode = loadIdentityMode(getAgentsDir());
+	const identityMode = configuredIdentityMode(getAgentsDir());
 	const managesIdentity = identityModeManagesFiles(identityMode);
 	const includeIdentity = identityModeReadsFiles(identityMode) && config.includeIdentity;
 	const stableSystemPrompt = buildSignetSystemPrompt();
@@ -760,7 +760,7 @@ export async function handleSessionStart(
 		includeIdentity && profileIdentitySections === null ? readAgentsMd(agentsDir, 12000, identityFiles) : undefined;
 	const startupIdentitySections =
 		includeIdentity && profileIdentitySections === null
-			? resolveStartupIdentityFiles(agentsDir)
+			? resolveStartupIdentityFiles(agentsDir, readRuntimeConfig(agentsDir).yaml)
 					.filter((entry) => entry.path !== "AGENTS.md" && entry.path !== "MEMORY.md")
 					.map((entry) => ({
 						header: identityHeaderFor(entry.path, entry.role),

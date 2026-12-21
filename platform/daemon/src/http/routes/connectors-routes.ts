@@ -1,5 +1,5 @@
-import { loadConfiguredHarnesses } from "@signet/core";
 import type { Hono } from "hono";
+import { configuredHarnesses as readConfiguredHarnesses } from "../../config/workspace-settings";
 import { enumerateHarnessConnectors, inspectHarnessConnector } from "../../harness/health/health.js";
 import { inspectGeneratedMemory } from "../../harness/identity/generated-memory.js";
 import { projectHarnessIdentities } from "../../harness/identity/projection.js";
@@ -18,7 +18,7 @@ export function registerConnectorRoutes(app: Hono): void {
 	app.all("/api/connectors/*", (c) => c.json(retiredConnectors, 410));
 
 	app.get("/api/harnesses", async (c) => {
-		const configuredHarnesses = loadConfiguredHarnesses(AGENTS_DIR);
+		const configuredHarnesses = readConfiguredHarnesses(AGENTS_DIR);
 		const connectors = await enumerateHarnessConnectors(configuredHarnesses, harnessLastSeen, c.req.raw.signal);
 		const harnesses = connectors.map((connector) => ({
 			name: connector.displayName,
@@ -34,7 +34,7 @@ export function registerConnectorRoutes(app: Hono): void {
 
 	app.get("/api/harnesses/:id/health", async (c) => {
 		const id = c.req.param("id");
-		const configuredHarnesses = loadConfiguredHarnesses(AGENTS_DIR);
+		const configuredHarnesses = readConfiguredHarnesses(AGENTS_DIR);
 		const connector = await inspectHarnessConnector(id, configuredHarnesses, harnessLastSeen, c.req.raw.signal);
 		if (!connector) return c.json({ error: "Unsupported harness connector." }, 404);
 		return c.json(connector);

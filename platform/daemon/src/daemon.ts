@@ -23,9 +23,6 @@ import {
 	configuredRoutingTargetRefs,
 	DAEMON_RUNTIME_ENV,
 	formatWorkspacePreflightError,
-	identityModeManagesFiles,
-	loadConfiguredHarnesses,
-	loadIdentityMode,
 	loadSourcesConfig,
 	normalizeAgentRosterEntry,
 	parseRoutingConfig,
@@ -196,6 +193,7 @@ import {
 	readRuntimeConfig,
 	retiredDreamingIdentityFiles,
 } from "./config/memory-config";
+import { configuredHarnesses } from "./config/workspace-settings";
 import { registerGlobalMiddleware } from "./http/server/middleware";
 import {
 	cancelParkedMigrationReverify,
@@ -1692,7 +1690,7 @@ function buildTelemetryConfigSnapshot(agentsDir: string, memoryCfg: ResolvedMemo
 		embeddingProvider: memoryCfg.embedding.provider,
 		embeddingModel: memoryCfg.embedding.model,
 		inferenceMode: configuredInferenceMode(agentsDir),
-		harnesses: [...new Set(loadConfiguredHarnesses(agentsDir))].sort().join(","),
+		harnesses: [...new Set(configuredHarnesses(agentsDir))].sort().join(","),
 	};
 }
 
