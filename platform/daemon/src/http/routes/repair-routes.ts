@@ -1,5 +1,6 @@
 import { spawnHidden } from "@signet/core";
 import type { Context, Hono } from "hono";
+import { requestDaemonLifecycle } from "../../runtime/shutdown/lifecycle";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import {
 	MAX_REVERIFY_REASON_BYTES,
@@ -679,6 +680,27 @@ export function registerRepairRoutes(
 			return c.json({ error: `Unknown command: ${key}` }, 400);
 		}
 
+		if (key === "daemon-stop" || key === "daemon-restart") {
+			const action = key === "daemon-stop" ? "stop" : "restart";
+			const lifecycle = openBoundedSse({
+				requestSignal: c.req.raw.signal,
+				onStart(producer) {
+					if (producer.signal.aborted) return;
+					producer.write({ type: "started", key, command: `signet daemon ${action}` });
+					try {
+						const accepted = requestDaemonLifecycle(action, `troubleshoot:${action}`);
+						producer.write({ type: "accepted", action, mode: accepted.mode, pid: process.pid });
+						if (action === "stop") producer.write({ type: "stdout", data: "Dashboard will lose connection.\n" });
+					} catch (error) {
+						producer.write({ type: "error", message: error instanceof Error ? error.message : String(error) });
+					}
+					producer.close();
+				},
+			});
+
+			return lifecycle.response;
+		}
+
 		const [bin, args] = cmd;
 		const resolved = resolveExecutable(bin);
 		if (!resolved) {
@@ -686,42 +708,6 @@ export function registerRepairRoutes(
 		}
 
 		const { CLAUDECODE: _cc, SIGNET_NO_HOOKS: _, ...baseEnv } = process.env;
-		if (key === "daemon-stop" || key === "daemon-restart") {
-			const action = key === "daemon-stop" ? "stop" : "restart";
-			const lifecycle = openBoundedSse({
-				requestSignal: c.req.raw.signal,
-				onStart(producer) {
-					if (producer.signal.aborted) return;
-					const write = (event: unknown): void => {
-						producer.write(event);
-					};
-
-					write({ type: "started", key, command: `signet daemon ${action}` });
-					write({ type: "stdout", data: `Daemon ${action} initiated (PID ${process.pid})\n` });
-					if (key === "daemon-stop") {
-						write({ type: "stdout", data: "Dashboard will lose connection.\n" });
-					}
-					write({ type: "exit", code: 0 });
-					producer.close();
-
-					setTimeout(async () => {
-						if (key === "daemon-restart") {
-							setTimeout(() => {
-								const child = spawnHidden(resolved, ["daemon", "start"], {
-									detached: true,
-									stdio: "ignore",
-									env: { ...baseEnv, SIGNET_NO_HOOKS: "1" } as NodeJS.ProcessEnv,
-								});
-								child.unref();
-							}, 1000);
-						}
-						process.kill(process.pid, "SIGTERM");
-					}, 1000);
-				},
-			});
-
-			return lifecycle.response;
-		}
 
 		const stream = openBoundedSse({
 			requestSignal: c.req.raw.signal,

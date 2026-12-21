@@ -55,7 +55,14 @@ import { openRuntimeConfig, reloadRuntimeConfig } from "./config/runtime-config-
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
 import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
 import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
-import { resolveDaemonRestartMode } from "./runtime/shutdown/restart";
+import {
+	awaitReplacedDaemon,
+	type DaemonLifecycleAccepted,
+	type DaemonLifecycleAction,
+	isPidAlive,
+	planDaemonLifecycle,
+	registerDaemonLifecycle,
+} from "./runtime/shutdown/lifecycle";
 import {
 	closeDbOwnerDuringShutdown,
 	createShutdownRequestGate,
@@ -2304,6 +2311,14 @@ async function main() {
 		logger.warn("daemon", "Workspace layout upgrade did not run", workspaceLayoutStartup);
 	logger.info("daemon", "Network configured", { port: PORT, host: HOST, bindHost: BIND_HOST });
 	let lock: ReturnType<typeof acquireSingleInstanceLock>;
+	if (
+		!(await awaitReplacedDaemon(process.env, isPidAlive, (ms) => new Promise((resolve) => setTimeout(resolve, ms))))
+	) {
+		logger.error("daemon", "The daemon being replaced did not exit within 30s. Exiting.");
+		logger.shutdown(false);
+		process.exitCode = 1;
+		return;
+	}
 	try {
 		lock = acquireSingleInstanceLock(join(DAEMON_DIR, "daemon.lock"));
 	} catch (error) {
@@ -2822,49 +2837,33 @@ async function main() {
 					error: error instanceof Error ? error.message : String(error),
 				});
 			});
+	const runLifecycle = (
+		action: DaemonLifecycleAction,
+		reason: string,
+		preferredExecutablePath?: string,
+	): DaemonLifecycleAccepted => {
+		const plan = planDaemonLifecycle(action, {
+			env: process.env,
+			execPath: preferredExecutablePath ?? process.execPath,
+			script: process.argv[1],
+			pid: process.pid,
+			overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: HOST, SIGNET_PATH: AGENTS_DIR },
+		});
+		if (plan.mode === "replacement") {
+			logger.info("daemon", "Spawning replacement daemon that waits for this process to exit", { reason });
+			spawn(plan.command, [...plan.args], { detached: true, stdio: "ignore", env: plan.env }).unref();
+		} else {
+			logger.info("daemon", "Daemon lifecycle request accepted", { reason, mode: plan.mode });
+		}
+		setTimeout(() => requestShutdown(`${reason}:${plan.mode}`, 0, undefined, reason !== "update"), 500);
+		return { accepted: true, action, mode: plan.mode };
+	};
+	registerDaemonLifecycle(runLifecycle);
 	initUpdateSystem(
 		CURRENT_VERSION,
 		AGENTS_DIR,
 		(preferredExecutablePath) => {
-			if (resolveDaemonRestartMode() === "service-manager") {
-				logger.info("daemon", "Update installed; releasing lock for launchd KeepAlive restart");
-				setTimeout(() => {
-					requestShutdown("update:launchd-restart", 0, undefined, false);
-				}, 500);
-				return;
-			}
-
-			const daemonScript = process.argv[1] ?? "";
-			if (!daemonScript) {
-				logger.warn("daemon", "Cannot self-restart: process.argv[1] is empty, falling back to clean exit");
-				setTimeout(() => {
-					requestShutdown("update:no-self-restart", 0, undefined, false);
-				}, 500);
-				return;
-			}
-
-			logger.info("daemon", "Spawning replacement daemon process", {
-				execPath: preferredExecutablePath ?? process.execPath,
-				script: daemonScript,
-			});
-
-			const replacement = spawn(preferredExecutablePath ?? process.execPath, [daemonScript], {
-				detached: true,
-				stdio: "ignore",
-				env: {
-					...process.env,
-					SIGNET_PORT: String(PORT),
-					SIGNET_HOST: HOST,
-					SIGNET_PATH: AGENTS_DIR,
-					SIGNET_DAEMON_ENTRYPOINT: "1",
-				},
-			});
-			replacement.unref();
-
-			logger.info("daemon", "Replacement daemon spawned, exiting current process");
-			setTimeout(() => {
-				requestShutdown("update:replacement-spawned", 0, undefined, false);
-			}, 500);
+			runLifecycle("restart", "update", preferredExecutablePath);
 		},
 		{
 			logger,
