@@ -19,7 +19,11 @@ if (mode === "parent") {
 }
 
 const principal = { kind: "workspaceMaintenance", operatorId: "orphan.test", local: true } as const;
-const handle = open(dbPath, { networkFilesystem: false, now: new Date().toISOString(), bindToParent: true });
+const handle = open(dbPath, {
+	networkFilesystem: false,
+	now: new Date().toISOString(),
+	bindToParent: process.ppid,
+});
 handle
 	.connection()
 	.exec(
@@ -44,7 +48,10 @@ try {
 		),
 	};
 } catch (error) {
-	outcome = { error: error instanceof Error ? error.message : String(error) };
+	outcome = {
+		error: error instanceof Error ? error.message : String(error),
+		code: typeof error === "object" && error !== null && "code" in error ? error.code : undefined,
+	};
 }
 handle.close();
 writeFileSync(resultPath, JSON.stringify(outcome));

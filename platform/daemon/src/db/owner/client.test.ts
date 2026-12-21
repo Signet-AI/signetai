@@ -1269,6 +1269,7 @@ describe("DB owner client", () => {
 				...process.env,
 				SIGNET_DB_OWNER_DB_PATH: database.path,
 				SIGNET_DB_OWNER_WORKER: "1",
+				SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
 				SIGNET_DB_OWNER_CANCEL_REGISTRY: join(database.directory, "cancel-registry"),
 			},
 			stdin: "pipe",

@@ -49,6 +49,7 @@ impl From<Error> for WireError {
             Error::Invalid(_) => "INVALID_REQUEST",
             Error::Unsupported(_) => "UNSUPPORTED",
             Error::Deadline => "DEADLINE",
+            Error::OwnerOrphaned => "OWNER_ORPHANED",
             Error::SnapshotExpired => "SNAPSHOT_EXPIRED",
             Error::RestartRequired => "RESTART_REQUIRED",
             Error::LimitExceeded(_) => "LIMIT_EXCEEDED",

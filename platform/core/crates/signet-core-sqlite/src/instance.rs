@@ -51,8 +51,7 @@ pub struct OpenOptions {
     #[serde(default)]
     pub maintenance: bool,
     pub resource_idle_ms: Option<u64>,
-    #[serde(default)]
-    pub bind_to_parent: bool,
+    pub bind_to_parent: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -1196,8 +1195,8 @@ fn prepare(
         options.create.unwrap_or(!options.repair_write),
         options.require_workspace_lock,
     )?;
-    if options.bind_to_parent {
-        conn.bind_maintenance_to_parent()?;
+    if let Some(expected) = options.bind_to_parent {
+        conn.bind_maintenance_to_parent(expected)?;
     }
     if let Some(epoch) = options.join_epoch {
         signet_core::ordering::check_epoch(&mut conn, epoch)?;

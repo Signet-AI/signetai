@@ -155,7 +155,11 @@ export function runDbOwnerWorker(): void {
 	let authorityEpoch = 0n;
 	let authorityEpochReady = false;
 	let staleEpoch = false;
-	const parentPid = process.ppid;
+	const expectedParent = Number(process.env.SIGNET_DB_OWNER_PARENT_PID);
+	if (!Number.isSafeInteger(expectedParent) || expectedParent <= 0)
+		throw new Error("DB owner requires SIGNET_DB_OWNER_PARENT_PID");
+	if (process.ppid !== expectedParent) process.exit(1);
+	const parentPid = expectedParent;
 	let parentShutdownGrace: ReturnType<typeof setTimeout> | undefined;
 	const awaitParentShutdown = (): void => {
 		if (parentShutdownGrace !== undefined) return;
@@ -272,7 +276,7 @@ export function runDbOwnerWorker(): void {
 			networkFilesystem: resolveSqliteJournalConfig({ directory: dirname(dbPath) }).networkFilesystem,
 			now: new Date().toISOString(),
 			deferMigrations: true,
-			bindToParent: true,
+			bindToParent: expectedParent,
 		});
 		coreConnection = coreHandle.connection();
 		db = coreConnection;
@@ -2129,13 +2133,19 @@ export function runDbOwnerWorker(): void {
 				if (error instanceof DbOwnerCancellationRequested) {
 					result(job.id, "cancelled", undefined, { startedAt, finishedAt: Date.now() });
 				} else {
-					send({
-						type: "result",
-						jobId: job.id,
-						outcome: "failed",
-						error: serializeError(error),
-						metrics: { startedAt, finishedAt: Date.now() },
-					});
+					const orphaned =
+						typeof error === "object" && error !== null && "code" in error && error.code === "OWNER_ORPHANED";
+					try {
+						send({
+							type: "result",
+							jobId: job.id,
+							outcome: "failed",
+							error: serializeError(error),
+							metrics: { startedAt, finishedAt: Date.now() },
+						});
+					} finally {
+						if (orphaned) closeAndExit(1);
+					}
 				}
 			} finally {
 				if (job.workloadClass !== "maintenance") lastForegroundAt = Date.now();
