@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import type { DbAccessor, ReadDb, SqliteStatement, WriteDb } from "../db/owner/accessor";
 import { vectorToBlob } from "../db/owner/helpers";
-import { type RetentionConfig, startRetentionWorker } from "./retention";
+import { type RetentionConfig, type RetentionSweepResult, retentionPurged, startRetentionWorker } from "./retention";
 
 function makeAccessor(db: Database, writeDb: WriteDb = db as unknown as WriteDb): DbAccessor {
 	return {
@@ -475,5 +475,22 @@ describe("retention worker", () => {
 		expect(result.completedJobsPurged).toBe(0);
 		expect(result.deadJobsPurged).toBe(0);
 		expect(result.graphLinksPurged).toBe(0);
+	});
+});
+
+describe("retentionPurged", () => {
+	it("counts every purged category, including transcript capture jobs", () => {
+		const result: RetentionSweepResult = {
+			graphLinksPurged: 1,
+			embeddingsPurged: 1,
+			tombstonesPurged: 1,
+			historyPurged: 1,
+			completedJobsPurged: 1,
+			deadJobsPurged: 1,
+			completedTranscriptCaptureJobsPurged: 1,
+			deadTranscriptCaptureJobsPurged: 1,
+			sessionRecallEventsPurged: 1,
+		};
+		expect(retentionPurged(result)).toBe(Object.keys(result).length);
 	});
 });
