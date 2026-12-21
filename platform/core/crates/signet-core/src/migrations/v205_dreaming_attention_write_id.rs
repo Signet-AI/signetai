@@ -4,7 +4,7 @@ use crate::{Connection, Result};
 
 pub(super) const ARTIFACTS: Artifacts = Artifacts {
     tables: &[],
-    indexes: &["idx_dreaming_attention_write"],
+    indexes: &[],
     verify: None,
     columns: &[ColumnArtifact {
         table: "dreaming_attention",
@@ -14,8 +14,5 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
 };
 
 pub(super) fn up(conn: &mut dyn Connection, _ctx: &crate::migrations::Context) -> Result<()> {
-    add_column(conn, "dreaming_attention", "write_id", "TEXT")?;
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_dreaming_attention_write ON dreaming_attention(agent_id, write_id) WHERE write_id IS NOT NULL;",
-    )
+    add_column(conn, "dreaming_attention", "write_id", "TEXT")
 }

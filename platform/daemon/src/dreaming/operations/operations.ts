@@ -22,11 +22,11 @@ import {
 } from "../../ontology/proposals/proposals";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import { runDbOwnerDomainOperation } from "../../db/owner/runtime";
-import type { DbOwnerJobHandle, DbOwnerSubmitOptions } from "../../db/owner/client";
+import { DbOwnerCancelledError, type DbOwnerJobHandle, type DbOwnerSubmitOptions } from "../../db/owner/client";
 import { findUnresolvedRelativeTime, findUntimedIsoDate } from "../passes/claim-relative-time";
 import {
 	type DreamingAttention,
-	dreamingAttentionWriteInDb,
+	dreamingAttentionReceiptInDb,
 	enqueueDreamingAttentionInTx,
 	getDreamingAttentionById,
 	getDreamingAttentionByIdInDb,
@@ -261,26 +261,38 @@ function resolveAwaitingFlagInTx(
 	};
 }
 
-type ReconciledWrite = DreamingOperationItem | "not_applied" | "hidden";
+type ReconciledWrite = DreamingOperationItem | "not_applied" | "unknown";
 
 function reconciledItemInDb(
 	db: WriteDb,
 	params: ApplyDreamingOperationsParams,
-	readScope: ReadScope,
+	scope: DreamingOperationsScope,
 	entry: ValidatedDreamingOperation,
 	writeId: string,
 ): ReconciledWrite {
 	const operation = params.operations[entry.index];
 	if (operation?.operation === FLAG_OP || entry.decline === true) {
-		const id = dreamingAttentionWriteInDb(db, params.agentId, writeId);
-		if (id === null) return "not_applied";
-		if (entry.decline === true) return { index: entry.index, ok: true, result: { attentionId: id } };
-		return getDreamingAttentionByIdInDb(db, { agentId: params.agentId, id, readScope }) === null
-			? "hidden"
-			: { index: entry.index, ok: true, result: { attentionId: id } };
+		const subjectRef = operation === undefined ? null : stringField(operation.payload, "subjectRef");
+		const receipt =
+			entry.decline === true && entry.attentionId !== null
+				? dreamingAttentionReceiptInDb(db, params.agentId, { id: entry.attentionId })
+				: subjectRef === null
+					? null
+					: dreamingAttentionReceiptInDb(db, params.agentId, {
+							kind: "hygiene",
+							subjectRef,
+							compartmentId: scope.compartmentId,
+						});
+		if (receipt === null) return "not_applied";
+		if (receipt.writeId !== writeId) return "unknown";
+		if (entry.decline === true) return { index: entry.index, ok: true, result: { attentionId: receipt.id } };
+		return getDreamingAttentionByIdInDb(db, { agentId: params.agentId, id: receipt.id, readScope: scope.readScope }) ===
+			null
+			? "unknown"
+			: { index: entry.index, ok: true, result: { attentionId: receipt.id } };
 	}
-	const proposal = ontologyProposalVisibilityInDb(db, writeId, params.agentId, readScope);
-	if (proposal === "hidden") return "hidden";
+	const proposal = ontologyProposalVisibilityInDb(db, writeId, params.agentId, scope.readScope);
+	if (proposal === "hidden") return "unknown";
 	if (proposal !== null) {
 		return {
 			index: entry.index,
@@ -298,7 +310,7 @@ function reconciledItemInDb(
 		evidence: entry.input.evidence ?? [],
 	});
 	if (existingId === null) return "not_applied";
-	if (ontologyProposalVisibilityInDb(db, existingId, params.agentId, readScope) === "hidden") return "hidden";
+	if (ontologyProposalVisibilityInDb(db, existingId, params.agentId, scope.readScope) === "hidden") return "unknown";
 	return { index: entry.index, ok: true, result: { reviewRequired: true, deduped: true, proposalId: existingId } };
 }
 
@@ -1384,11 +1396,13 @@ async function reconcileWrite(
 	accessor: DbAccessor,
 	step: Extract<DreamingOperationsStep, { readonly kind: "reconcile" }>,
 	cause: string,
-): Promise<{ readonly item: Exclude<ReconciledWrite, "hidden">; readonly cause: string } | { readonly error: string }> {
+): Promise<
+	{ readonly item: Exclude<ReconciledWrite, "unknown">; readonly cause: string } | { readonly error: string }
+> {
 	try {
 		const item = await runStep(accessor, step, () => reconcileStep(accessor, step));
-		if (item === "hidden") {
-			return { error: `${cause}; the operation's outcome is not visible in this request's scope` };
+		if (item === "unknown") {
+			return { error: `${cause}; the operation's outcome could not be confirmed in this request's scope` };
 		}
 		return { item, cause };
 	} catch (error) {
@@ -1508,6 +1522,9 @@ async function runWriteStep<Value>(
 			try {
 				return await handle.result;
 			} catch (error) {
+				if (error instanceof DbOwnerCancelledError && error.notApplied) {
+					return { kind: "not_applied", error: errorMessage(error) };
+				}
 				return { kind: "unknown", error: errorMessage(error) };
 			}
 		},
@@ -1520,9 +1537,7 @@ async function reconcileStep(
 	step: Extract<DreamingOperationsStep, { readonly kind: "reconcile" }>,
 ): Promise<ReconciledWrite> {
 	const params = { ...step.request, accessor };
-	return await runWriteTxAsync(accessor, (db) =>
-		reconciledItemInDb(db, params, step.scope.readScope, step.entry, step.writeId),
-	);
+	return await runWriteTxAsync(accessor, (db) => reconciledItemInDb(db, params, step.scope, step.entry, step.writeId));
 }
 
 function errorMessage(error: unknown): string {

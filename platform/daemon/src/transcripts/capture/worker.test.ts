@@ -298,7 +298,7 @@ describe("transcript capture worker", () => {
 				}),
 				cancel: () => {
 					handle.cancel();
-					fail(new DbOwnerCancelledError(handle.job.id));
+					fail(new DbOwnerCancelledError(handle.job.id, false));
 				},
 			};
 		});

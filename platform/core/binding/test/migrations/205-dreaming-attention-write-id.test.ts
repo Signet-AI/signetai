@@ -19,9 +19,6 @@ test("dreaming attention write identity preserves existing attention and repeats
 		expect(db.prepare("SELECT id,agent_id,kind,subject_ref,priority,write_id FROM dreaming_attention").all()).toEqual(
 			rows,
 		);
-		expect(
-			db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_dreaming_attention_write'").get(),
-		).toEqual({ name: "idx_dreaming_attention_write" });
 	} finally {
 		db.close();
 	}

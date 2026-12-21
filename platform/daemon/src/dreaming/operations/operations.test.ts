@@ -11,6 +11,7 @@ import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { DbOwnerDiedError } from "../../db/owner/client";
 import { applyOntologyProposal, getOntologyProposal, rejectOntologyProposal } from "../../ontology/proposals/proposals";
 import { applyDreamingOperations, type DreamingOperationRequest } from "./operations";
+import { enqueueDreamingAttentionInTx } from "../passes/attention";
 
 describe("dreaming operations", () => {
 	let dir = "";
@@ -786,6 +787,72 @@ describe("dreaming operations", () => {
 				db.prepare("SELECT priority, dreaming_pass_id FROM dreaming_attention WHERE agent_id = ?").all("agent-a"),
 			),
 		).toEqual([{ priority: 1, dreaming_pass_id: "pass-1" }]);
+	});
+
+	it("reports a lost flag reply as unknown when a later upsert replaced the write id", async () => {
+		insertEntity("e-flag-later", "Flag Later", "flag later");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					getDbAccessor().withWriteTx((db) =>
+						enqueueDreamingAttentionInTx(db, {
+							agentId: "agent-a",
+							kind: "hygiene",
+							subjectRef: "entity:e-flag-later",
+							details: { entityId: "e-flag-later" },
+							writeId: "a-later-write",
+						}),
+					);
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [flag({ subjectRef: "entity:e-flag-later", details: { entityId: "e-flag-later" } })],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
+		expect(result.retryFrom).toBeUndefined();
+	});
+
+	it("keeps the last write id when an upsert carries none", async () => {
+		insertEntity("e-flag-keep", "Flag Keep", "flag keep");
+		const written = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: [flag({ subjectRef: "entity:e-flag-keep", details: { entityId: "e-flag-keep" } })],
+		});
+		expect(written.ok).toBe(true);
+		const before = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT write_id FROM dreaming_attention WHERE agent_id = ?").get("agent-a"),
+		);
+		getDbAccessor().withWriteTx((db) =>
+			enqueueDreamingAttentionInTx(db, {
+				agentId: "agent-a",
+				kind: "hygiene",
+				subjectRef: "entity:e-flag-keep",
+				details: { entityId: "e-flag-keep" },
+			}),
+		);
+		const after = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT write_id FROM dreaming_attention WHERE agent_id = ?").get("agent-a"),
+		);
+		expect(before).toMatchObject({ write_id: expect.any(String) });
+		expect(after).toEqual(before);
 	});
 
 	it("reconciles a lost reply from a deduplicated review op to the proposal it converged to", async () => {
