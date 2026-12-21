@@ -99,7 +99,7 @@ These methods call the `/api/hooks/*` routes that harness connectors use. Reques
 
 `rememberHook` and `recallHook` are aliases of `hookRemember` and `hookRecall`.
 
-The daemon requires `harness` on every hook route above except the synthesis routes. `sessionEnd` and `checkpointExtract` require it in the SDK types, and `sessionStart` and `preCompaction` accept it as optional. `hookRemember`, `hookRecall`, `userPromptSubmit`, and `compactionComplete` have no `harness` field, so a call written to those types gets HTTP 400. `userPromptSubmit` also sends `prompt`, while the daemon reads `userMessage` or `userPrompt` ([#2458](https://github.com/Signet-AI/signetai/issues/2458)). The daemon ignores the `context` field of `preCompaction`; send `sessionContext` instead.
+The daemon requires `harness` on every hook route above except the synthesis routes, and every SDK hook method requires it in its type. `userPromptSubmit` sends its `prompt` option as `userMessage`. The daemon ignores the `context` field of `preCompaction`; send `sessionContext` instead.
 
 `sessionEnd` takes no `summary` field. `checkpointExtract` and `preCompaction` accept `transcriptUpload: { uploadId }` in place of inline transcript text. The `transcriptCaptureJobId` they return identifies a queued transcript capture, not a finished one.
 

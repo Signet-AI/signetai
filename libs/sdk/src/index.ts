@@ -117,7 +117,6 @@ export class SignetClient extends SignetClientHelpers {
 			readonly validFrom?: string;
 			readonly validUntil?: string;
 			readonly reviewAfter?: string;
-			readonly mode?: "auto" | "sync" | "async";
 			readonly idempotencyKey?: string;
 			readonly runtimePath?: string;
 		},
@@ -418,7 +417,7 @@ export class SignetClient extends SignetClientHelpers {
 		opts?: { readonly since?: string; readonly limit?: number },
 		control?: RequestControl,
 	): Promise<string> {
-		return this.transport.get<string>(
+		const body = await this.transport.get<string | undefined>(
 			"/api/telemetry/export",
 			{
 				since: opts?.since,
@@ -426,6 +425,7 @@ export class SignetClient extends SignetClientHelpers {
 			},
 			control,
 		);
+		return body ?? "";
 	}
 	async getMemorySearchTelemetry(
 		opts?: {

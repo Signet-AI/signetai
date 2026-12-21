@@ -80,3 +80,40 @@ test("every SDK method calls a route the daemon serves", async () => {
 	}
 	expect(missing).toEqual([]);
 }, 60_000);
+
+test("SDK requests use the field names the daemon reads", async () => {
+	const { coreSchema } = await import("./request-body");
+	const sent: { readonly path: string; readonly query: URLSearchParams; readonly body: unknown }[] = [];
+	let reply: Response = Response.json({});
+	const realFetch = globalThis.fetch;
+	globalThis.fetch = Object.assign(
+		async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+			const request = new Request(input, init);
+			const url = new URL(request.url);
+			const text = await request.text();
+			sent.push({ path: url.pathname, query: url.searchParams, body: text ? JSON.parse(text) : undefined });
+			return reply.clone();
+		},
+		{ preconnect: realFetch.preconnect },
+	);
+	const client = new SignetClient({ daemonUrl: "http://sdk-contract.invalid", retries: 0, timeoutMs: 1000 });
+	try {
+		await client.listKnowledgeEntities({ query: "Signet", agentId: "agent-a" });
+		expect(sent.at(-1)?.query.get("q")).toBe("Signet");
+		expect(sent.at(-1)?.query.get("agent_id")).toBe("agent-a");
+		await client.pinEntity("entity-1", { agentId: "agent-a" });
+		expect(sent.at(-1)?.query.get("agent_id")).toBe("agent-a");
+		await client.getEntityHealth({ minComparisons: 3 });
+		expect(sent.at(-1)?.query.get("min_comparisons")).toBe("3");
+		await client.reembedMissing({ batchSize: 5, dryRun: true });
+		expect(coreSchema("ReembedBody").safeParse(sent.at(-1)?.body).success).toBe(true);
+		await client.pruneSingletonEntities({ maxMentions: 2, dryRun: true });
+		expect(coreSchema("PruneEntitiesBody").safeParse(sent.at(-1)?.body).success).toBe(true);
+		await client.userPromptSubmit({ sessionKey: "s", harness: "codex", prompt: "hello" });
+		expect(sent.at(-1)?.body).toMatchObject({ harness: "codex", userMessage: "hello" });
+		reply = new Response("", { status: 200, headers: { "content-type": "text/plain" } });
+		expect(await client.exportTelemetry()).toBe("");
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+});

@@ -97,7 +97,7 @@ const preview = await client.deduplicateMemories({ dryRun: true });
 
 The `/api/repair/*` routes require the `admin` permission. On an organization daemon they return HTTP 409 with reason `tracked_job_required`. Most repair methods resolve to `{ action, success, affected, message? }`. `requeueDeadJobs`, `releaseStaleLeases`, and `checkFts` are rate limited; when the limit is hit, the daemon answers HTTP 429 and the call rejects with `SignetApiError`. `triggerRetentionSweep` returns HTTP 503 when the retention worker is not running.
 
-The daemon ignores `reembedMissing`'s `limit` (it reads `batchSize`, default 20) and `pruneSingletonEntities`'s `minMentions` (it reads `maxMentions`) ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
+`reembedMissing` takes `agentId`, `batchSize` (default 20), `dryRun`, `fullSweep`, and `operationId`. `pruneSingletonEntities` takes `agentId`, `scope: "all"`, `batchSize`, `dryRun`, and `maxMentions`.
 
 Repair calls change daemon state. Run them deliberately and check the result.
 

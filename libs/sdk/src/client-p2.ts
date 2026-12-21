@@ -48,6 +48,7 @@ import type {
 	UsageCountersResponse,
 	UserPromptSubmitResponse,
 	VectorRepairResponse,
+	PinnedEntity,
 	VectorRepairOptions,
 } from "./types-p2.js";
 
@@ -57,7 +58,7 @@ export class SignetClientP2 {
 		opts: {
 			readonly sessionKey: string;
 			readonly project?: string;
-			readonly harness?: string;
+			readonly harness: string;
 			readonly runtimePath?: string;
 		},
 		control?: RequestControl,
@@ -67,12 +68,18 @@ export class SignetClientP2 {
 	async userPromptSubmit(
 		opts: {
 			readonly sessionKey: string;
+			readonly harness: string;
 			readonly prompt: string;
 			readonly project?: string;
 		},
 		control?: RequestControl,
 	): Promise<UserPromptSubmitResponse> {
-		return this.transport.post<UserPromptSubmitResponse>("/api/hooks/user-prompt-submit", opts, control);
+		const { prompt, ...rest } = opts;
+		return this.transport.post<UserPromptSubmitResponse>(
+			"/api/hooks/user-prompt-submit",
+			{ ...rest, userMessage: prompt },
+			control,
+		);
 	}
 	async sessionEnd(
 		opts: {
@@ -113,6 +120,7 @@ export class SignetClientP2 {
 	async hookRemember(
 		opts: {
 			readonly content: string;
+			readonly harness: string;
 			readonly type?: string;
 			readonly importance?: number;
 			readonly tags?: string;
@@ -127,6 +135,7 @@ export class SignetClientP2 {
 	async rememberHook(
 		opts: {
 			readonly content: string;
+			readonly harness: string;
 			readonly type?: string;
 			readonly importance?: number;
 			readonly tags?: string;
@@ -141,6 +150,7 @@ export class SignetClientP2 {
 	async hookRecall(
 		opts: {
 			readonly query: string;
+			readonly harness: string;
 			readonly keywordQuery?: string;
 			readonly limit?: number;
 			readonly project?: string;
@@ -168,6 +178,7 @@ export class SignetClientP2 {
 	async recallHook(
 		opts: {
 			readonly query: string;
+			readonly harness: string;
 			readonly keywordQuery?: string;
 			readonly limit?: number;
 			readonly project?: string;
@@ -204,6 +215,7 @@ export class SignetClientP2 {
 	async compactionComplete(
 		opts: {
 			readonly sessionKey: string;
+			readonly harness: string;
 			readonly summary: string;
 			readonly project?: string;
 		},
@@ -272,7 +284,12 @@ export class SignetClientP2 {
 		},
 		control?: RequestControl,
 	): Promise<KnowledgeEntityListResponse> {
-		return this.transport.get<KnowledgeEntityListResponse>("/api/knowledge/entities", opts, control);
+		const { query, agentId, ...rest } = opts ?? {};
+		return this.transport.get<KnowledgeEntityListResponse>(
+			"/api/knowledge/entities",
+			{ ...rest, q: query, agent_id: agentId },
+			control,
+		);
 	}
 	async pinEntity(
 		id: string,
@@ -282,7 +299,7 @@ export class SignetClientP2 {
 		return this.transport.post<PinEntityResponse>(
 			`/api/knowledge/entities/${id}/pin`,
 			{},
-			{ ...(opts ? { query: opts } : undefined), ...control },
+			{ ...(opts?.agentId ? { query: { agent_id: opts.agentId } } : undefined), ...control },
 		);
 	}
 	async unpinEntity(
@@ -296,8 +313,12 @@ export class SignetClientP2 {
 	async getPinnedEntities(
 		opts?: { readonly agentId?: string },
 		control?: RequestControl,
-	): Promise<KnowledgeEntityListResponse> {
-		return this.transport.get<KnowledgeEntityListResponse>("/api/knowledge/entities/pinned", opts, control);
+	): Promise<readonly PinnedEntity[]> {
+		return this.transport.get<readonly PinnedEntity[]>(
+			"/api/knowledge/entities/pinned",
+			{ agent_id: opts?.agentId },
+			control,
+		);
 	}
 	async getEntityHealth(
 		opts?: {
@@ -309,7 +330,7 @@ export class SignetClientP2 {
 	): Promise<{ readonly entities: readonly unknown[] }> {
 		return this.transport.get<{ readonly entities: readonly unknown[] }>(
 			"/api/knowledge/entities/health",
-			opts,
+			{ agent_id: opts?.agentId, since: opts?.since, min_comparisons: opts?.minComparisons },
 			control,
 		);
 	}
@@ -380,7 +401,16 @@ export class SignetClientP2 {
 	async getEmbeddingGaps(control?: RequestControl): Promise<EmbeddingGapsResponse> {
 		return this.transport.get<EmbeddingGapsResponse>("/api/repair/embedding-gaps", undefined, control);
 	}
-	async reembedMissing(opts?: { readonly limit?: number }, control?: RequestControl): Promise<RepairActionResponse> {
+	async reembedMissing(
+		opts?: {
+			readonly agentId?: string;
+			readonly batchSize?: number;
+			readonly dryRun?: boolean;
+			readonly fullSweep?: boolean;
+			readonly operationId?: string;
+		},
+		control?: RequestControl,
+	): Promise<RepairActionResponse> {
 		return this.transport.post<RepairActionResponse>("/api/repair/re-embed", opts ?? {}, control);
 	}
 	async resyncVectorIndex(opts?: VectorRepairOptions, control?: RequestControl): Promise<VectorRepairResponse> {
@@ -402,7 +432,13 @@ export class SignetClientP2 {
 		return this.transport.post<RepairActionResponse>("/api/repair/prune-chunk-groups", {}, control);
 	}
 	async pruneSingletonEntities(
-		opts?: { readonly minMentions?: number },
+		opts?: {
+			readonly agentId?: string;
+			readonly scope?: "all";
+			readonly batchSize?: number;
+			readonly dryRun?: boolean;
+			readonly maxMentions?: number;
+		},
 		control?: RequestControl,
 	): Promise<RepairActionResponse> {
 		return this.transport.post<RepairActionResponse>("/api/repair/prune-singleton-entities", opts ?? {}, control);
