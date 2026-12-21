@@ -11,6 +11,7 @@ import {
 	rmSync,
 	truncateSync,
 	writeFileSync,
+	appendFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as fs from "node:fs/promises";
@@ -259,7 +260,7 @@ test("nested or escaped lookalike metadata does not claim a record and unattribu
 		`${decoys.slice(0, 3).join("")}not json at all\n${JSON.stringify({ content: "no owner" })}\n${decoys[3]}`,
 	);
 	expect(checkpoint?.records).toBe(1);
-	expect(checkpoint?.retained).toBe(2);
+	expect(checkpoint?.retained).toBe(3);
 });
 
 test.each([KEY, `session:${KEY}`])("a legacy markdown artifact with session_id %s is removed", async (key: string) => {
@@ -549,4 +550,94 @@ test("unreadable lines are reported once per file with a count", async () => {
 	} finally {
 		warn.mockRestore();
 	}
+});
+
+async function resumeAfter(change: () => void): Promise<{
+	readonly resets: readonly boolean[];
+	readonly checkpoint: TranscriptFileCheckpoint | null;
+}> {
+	const resets: boolean[] = [];
+	const run = (checkpoint: TranscriptFileCheckpoint | null): Promise<TranscriptFileBatch> =>
+		redactTranscriptFileBatch({
+			basePath: root,
+			path: REL,
+			agentId: AGENT,
+			sessionKey: KEY,
+			generation: 1,
+			checkpoint,
+			onPrefix: async (_positions, reset) => {
+				if (reset) resets.push(true);
+			},
+		});
+	const first = await run(null);
+	expect(first.done).toBe(false);
+	const staged = first.checkpoint;
+	if (!staged) throw new Error("no checkpoint");
+	resets.length = 0;
+	change();
+	let checkpoint: TranscriptFileCheckpoint | null = staged;
+	for (let i = 0; i < 20; i++) {
+		const result = await run(checkpoint);
+		checkpoint = result.checkpoint;
+		if (result.done) break;
+	}
+	return { resets, checkpoint };
+}
+
+const TORN = `{"schema":"signet.transcript.v1","agent_id":"${AGENT}","session_key":"${KEY}","content":"torn private tail`;
+
+test("a resumed purge restarts when the processed tail was truncated and the file grew", async () => {
+	const first = `${canonical(AGENT, "other", 1, "first sibling")}\n`;
+	writeFileSync(path, `garbage\n${first}${TORN}`);
+	const sibling = `${canonical(AGENT, "other", 2, "a longer sibling record appended after the torn tail was cut")}\n`;
+	const { resets, checkpoint } = await resumeAfter(() => {
+		truncateSync(path, 8 + first.length);
+		appendFileSync(path, sibling);
+	});
+	expect(readFileSync(path, "utf8")).toBe(`garbage\n${first}${sibling}`);
+	expect(resets).toEqual([true]);
+	expect(checkpoint?.retained).toBe(1);
+});
+
+test("a resumed purge restarts when the processed tail was rewritten to the same size", async () => {
+	const first = `${canonical(AGENT, "other", 1, "first sibling")}\n`;
+	writeFileSync(path, `${first}${TORN}`);
+	const body = JSON.stringify({ agent_id: AGENT, session_key: "other", content: "" });
+	const sibling = `${body.slice(0, -2)}${"y".repeat(TORN.length - body.length - 1)}${body.slice(-2)}\n`;
+	expect(sibling.length).toBe(TORN.length);
+	const { resets } = await resumeAfter(() => {
+		truncateSync(path, first.length);
+		appendFileSync(path, sibling);
+	});
+	expect(readFileSync(path, "utf8")).toBe(`${first}${sibling}`);
+	expect(resets).toEqual([true]);
+});
+
+test("a resumed purge continues after a plain append", async () => {
+	const first = `${canonical(AGENT, "other", 1, "first sibling")}\n`;
+	writeFileSync(path, `${first}${canonical(AGENT, KEY, 1, "target")}\n`);
+	const appended = `${canonical(AGENT, "other", 2, "appended later")}\n`;
+	const { resets } = await resumeAfter(() => appendFileSync(path, appended));
+	expect(readFileSync(path, "utf8")).toBe(first + appended);
+	expect(resets).toEqual([]);
+});
+
+test("retained bytes count only units naming no agent, or the purging agent without a usable session", async () => {
+	const kept = [
+		`${JSON.stringify({ agent_id: "agent-b", content: "other agent fragment" })}\n`,
+		`${JSON.stringify({ agent_id: "agent-b", session_key: 7, content: "other agent unusable session" })}\n`,
+		`${JSON.stringify({ agent_id: "agent-b", session_key: KEY, content: "other agent same key" })}\n`,
+	];
+	const reported = [
+		`${JSON.stringify({ agent_id: AGENT, content: "own agent no session" })}\n`,
+		`${JSON.stringify({ agent_id: AGENT, session_key: 7, session_id: KEY, content: "numeric session key" })}\n`,
+		`${JSON.stringify({ agent_id: AGENT, session_key: "", content: "empty session key" })}\n`,
+		`${JSON.stringify({ agent_id: "", session_key: KEY, content: "empty agent" })}\n`,
+		`${JSON.stringify({ agent_id: 7, session_key: KEY, content: "numeric agent" })}\n`,
+	];
+	writeFileSync(path, [...kept, ...reported, `${canonical(AGENT, KEY, 1, "target")}\n`].join(""));
+	const checkpoint = await drain();
+	expect(readFileSync(path, "utf8")).toBe([...kept, ...reported].join(""));
+	expect(checkpoint?.retained).toBe(reported.length);
+	expect(checkpoint?.retainedBytes).toBe(reported.join("").length);
 });

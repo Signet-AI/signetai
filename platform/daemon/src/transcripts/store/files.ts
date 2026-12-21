@@ -3,7 +3,7 @@ import { logger } from "../../runtime/logging/logger";
 import { attempt } from "@signet/core";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { type FileHandle, mkdir } from "node:fs/promises";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { parse } from "yaml";
@@ -13,7 +13,7 @@ import {
 	replaceContainedTranscriptFile,
 } from "../import/safe-fs";
 import { withTranscriptFileLock, chainTranscriptRecord, TRANSCRIPT_PREFIX_SEED } from "./jsonl";
-import { NAMES, owns, type Scan, TEXT, unattributed } from "./owner-scan";
+import { attribute, NAMES, type Scan, TEXT } from "./owner-scan";
 import { UnitCutter, type UnitState } from "./unit-stream";
 
 export interface TranscriptFileCheckpoint {
@@ -29,6 +29,8 @@ export interface TranscriptFileCheckpoint {
 	readonly prefixHash: string;
 	readonly retained: number;
 	readonly retainedBytes: number;
+	readonly window: string;
+	readonly size: number;
 }
 
 export interface TranscriptFileBatch {
@@ -39,6 +41,7 @@ export interface TranscriptFileBatch {
 const BATCH_BYTES = 4 * 1024 * 1024;
 const HASH = /^[0-9a-f]{64}$/;
 const SLICE_BYTES = 64 * 1024;
+const WINDOW_BYTES = 64 * 1024;
 const SLICE_BUDGET_MS = 8;
 const LF = Buffer.from("\n");
 const CRLF = Buffer.from("\r\n");
@@ -119,6 +122,17 @@ function decodeState(value: string): CarriedState | null {
 	const scan = decodeScan(parsed.scan);
 	if (!scan) return null;
 	return { out: parsed.out, midLine: parsed.midLine, unit: { start: parsed.start, last: parsed.last, scan } };
+}
+
+async function windowHash(source: FileHandle, end: number): Promise<string> {
+	const window = Buffer.alloc(Math.min(WINDOW_BYTES, end));
+	let length = 0;
+	while (length < window.length) {
+		const { bytesRead } = await source.read(window, length, window.length - length, end - window.length + length);
+		if (bytesRead === 0) break;
+		length += bytesRead;
+	}
+	return createHash("sha256").update(window.subarray(0, length)).digest("hex");
 }
 
 function missing(error: unknown): boolean {
@@ -236,6 +250,8 @@ export async function redactTranscriptFileBatch(input: {
 							prefixHash: TRANSCRIPT_PREFIX_SEED,
 							retained: 0,
 							retainedBytes: 0,
+							window: "",
+							size: stat.size,
 						},
 					};
 				}
@@ -243,7 +259,12 @@ export async function redactTranscriptFileBatch(input: {
 				if (previous?.ready && previous.outputInode === stat.ino && previous.device === stat.dev)
 					return { done: true, checkpoint: previous };
 				const resumable =
-					previous && previous.inode === stat.ino && previous.device === stat.dev && previous.offset <= stat.size
+					previous &&
+					previous.inode === stat.ino &&
+					previous.device === stat.dev &&
+					previous.offset <= stat.size &&
+					previous.size <= stat.size &&
+					previous.window === (await windowHash(source, previous.offset))
 						? previous
 						: null;
 				const target = await openContainedTranscriptFile(
@@ -285,6 +306,8 @@ export async function redactTranscriptFileBatch(input: {
 								prefixHash: TRANSCRIPT_PREFIX_SEED,
 								retained: 0,
 								retainedBytes: 0,
+								window: "",
+								size: 0,
 							};
 					const carriedState = intact ? carried : null;
 					const buffer = Buffer.alloc(Math.min(BATCH_BYTES, stat.size - base.offset));
@@ -309,7 +332,8 @@ export async function redactTranscriptFileBatch(input: {
 					const sessionKeys = sessionKeyForms(input.sessionKey);
 					const ended = (start: number, end: number, terminated: boolean, crlf: boolean, scan: Scan): void => {
 						const local = end - base.offset;
-						if (scan.root > 0 && owns(scan, input.agentId, sessionKeys)) {
+						const owner = scan.root > 0 ? attribute(scan, input.agentId, sessionKeys) : "other";
+						if (owner === "owned") {
 							records++;
 							const hash = scan.kinds[3] === TEXT ? scan.texts[3] : undefined;
 							if (hash !== undefined && HASH.test(hash) && scan.kinds[4] === TEXT) {
@@ -324,7 +348,7 @@ export async function redactTranscriptFileBatch(input: {
 								keptLength += terminator.length;
 							}
 						} else {
-							if (scan.root > 0 && unattributed(scan)) {
+							if (owner === "retained") {
 								retained++;
 								retainedBytes += end - start;
 							}
@@ -390,6 +414,8 @@ export async function redactTranscriptFileBatch(input: {
 							prefixHash,
 							retained,
 							retainedBytes,
+							window: await windowHash(source, base.offset + consumed),
+							size: stat.size,
 						},
 					};
 				} finally {
