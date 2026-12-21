@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
 import {
 	existsSync,
-	lstatSync,
 	mkdirSync,
 	opendirSync,
 	readFileSync,
@@ -1465,6 +1464,7 @@ export class CodexConnector extends BaseConnector {
 
 		const codexHome = this.getCodexHome();
 		mkdirSync(codexHome, { recursive: true });
+		this.pruneWorkspaceLinks(codexHome);
 
 		const configPath = this.getConfigPath();
 		const runtime = this.resolveCodexDesktopNode();
@@ -1540,8 +1540,8 @@ export class CodexConnector extends BaseConnector {
 		}
 		if (windowsHookCommand && !filesWritten.includes(windowsHookCommand)) filesWritten.push(windowsHookCommand);
 		this.installCompatibilityHooks(signetArgs, filesWritten, configsPatched, warnings, windowsHookCommand, auth.apiKey);
-		const skillsResult = this.symlinkSkills(expandedBasePath, codexHome);
-		if (!skillsResult) {
+		const skillsResult = this.linkWorkspaceSkills(expandedBasePath, codexHome);
+		if (skillsResult.errors.length > 0) {
 			warnings.push("Failed to symlink skills directory");
 		}
 		if (patchConfigToml(configPath, mcp)) {
@@ -1593,11 +1593,7 @@ export class CodexConnector extends BaseConnector {
 				}
 			}
 		}
-		const skillsLink = join(this.getCodexHome(), "skills");
-		if (existsSync(skillsLink) && lstatSync(skillsLink).isSymbolicLink()) {
-			rmSync(skillsLink, { force: true });
-			filesRemoved.push(skillsLink);
-		}
+		filesRemoved.push(...this.unlinkWorkspaceSkills(this.getCodexHome()));
 		const configPath = this.getConfigPath();
 		this.removeNativePlugin(this.getCodexHome());
 		if (unpatchNativePluginConfig(configPath)) {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -327,6 +327,7 @@ export class KimiConnector extends BaseConnector {
 
 		const kimiHome = this.getKimiHome();
 		mkdirSync(kimiHome, { recursive: true });
+		this.pruneWorkspaceLinks(kimiHome);
 		if (
 			patchConfigToml(
 				configPath,
@@ -335,7 +336,7 @@ export class KimiConnector extends BaseConnector {
 		) {
 			configsPatched.push(configPath);
 		}
-		const skillsResult = this.symlinkSkills(expandedBasePath, kimiHome);
+		const skillsResult = this.linkWorkspaceSkills(expandedBasePath, kimiHome);
 		if (skillsResult.errors.length > 0) {
 			warnings.push("Failed to symlink skills directory");
 		}
@@ -361,11 +362,7 @@ export class KimiConnector extends BaseConnector {
 		if (unpatchConfigToml(configPath)) {
 			configsPatched.push(configPath);
 		}
-		const skillsLink = join(this.getKimiHome(), "skills");
-		if (existsSync(skillsLink)) {
-			rmSync(skillsLink, { force: true });
-			filesRemoved.push(skillsLink);
-		}
+		filesRemoved.push(...this.unlinkWorkspaceSkills(this.getKimiHome()));
 		const mcpPath = this.getMcpJsonPath();
 		if (unpatchMcpJson(mcpPath)) {
 			configsPatched.push(mcpPath);
