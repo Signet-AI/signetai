@@ -12,7 +12,10 @@ import {
 	requirePermission,
 	requireRateLimit,
 } from "../../auth";
+import { setSecretKeyringForTests } from "@signet/core";
 import { getOrCreateInferenceRouter, resetInferenceRouterForTests } from "./router";
+import { storeOAuthCredentials } from "../providers/oauth";
+import { invalidateSecretsCache } from "../../secrets/secrets";
 import { mountInferenceRoutes } from "../../http/routes/inference";
 import type {
 	TelemetryCollector,
@@ -654,6 +657,85 @@ describe("inference routing api", () => {
 		expect(ids).toContain("signet:auto");
 		expect(ids).toContain("policy:auto");
 		expect(ids).toContain("local/gemma");
+	});
+});
+
+describe("inference catalog for a signed-in ChatGPT account", () => {
+	const originalFetch = globalThis.fetch;
+
+	async function catalogFor(
+		accountId: string,
+		models: Response,
+	): Promise<{
+		readonly models: Record<string, Array<{ id: string }>>;
+		readonly modelAccess: Record<string, { state: string; reason?: string }>;
+	}> {
+		const root = mkdtempSync(join(tmpdir(), "signet-inference-chatgpt-catalog-"));
+		const previous = process.env.SIGNET_PATH;
+		let keyringValue: string | undefined;
+		setSecretKeyringForTests({
+			platform: process.platform,
+			service: "inference-catalog-test",
+			account: root,
+			get: async () => (keyringValue === undefined ? { state: "missing" } : { state: "found", value: keyringValue }),
+			set: async (value) => {
+				keyringValue = value;
+				return { state: "found", value };
+			},
+		});
+		try {
+			writeRoutingFixture(root);
+			process.env.SIGNET_PATH = root;
+			invalidateSecretsCache();
+			const claims = Buffer.from(
+				JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
+			).toString("base64url");
+			await storeOAuthCredentials("openai-codex", {
+				refresh: "refresh-chatgpt",
+				access: `header.${claims}.signature`,
+				expires: Date.now() + 60 * 60_000,
+			});
+			globalThis.fetch = (async (input: string | URL | Request) => {
+				if (String(input).startsWith("https://chatgpt.com/backend-api/codex/models")) return models;
+				throw new Error(`unexpected fetch ${String(input)}`);
+			}) as typeof fetch;
+			const fixture = createInferenceTestApp(root, { enforceDaemonPermissions: false });
+			const token = createToken(fixture.secret, { sub: "admin", scope: {}, role: "admin" }, 60);
+			const res = await fixture.app.request(
+				new Request("http://localhost/api/inference/catalog", { headers: { Authorization: `Bearer ${token}` } }),
+			);
+			expect(res.status).toBe(200);
+			return await res.json();
+		} finally {
+			globalThis.fetch = originalFetch;
+			setSecretKeyringForTests(null);
+			invalidateSecretsCache();
+			resetInferenceRouterForTests();
+			if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
+			else process.env.SIGNET_PATH = previous;
+			rmSync(root, { recursive: true, force: true });
+		}
+	}
+
+	it("offers only the models the signed-in account lists", async () => {
+		const body = await catalogFor(
+			"catalog-verified-account",
+			new Response(
+				JSON.stringify({ models: [{ slug: "gpt-6-luna" }, { slug: "gpt-6-sol" }, { slug: "gpt-reserve" }] }),
+			),
+		);
+		expect(body.models["openai-codex"]?.map((model) => model.id).sort()).toEqual(["gpt-6-luna", "gpt-6-sol"]);
+		expect(body.modelAccess["openai-codex"]).toEqual({ state: "verified" });
+		expect(body.models.openrouter?.length).toBeGreaterThan(0);
+	});
+
+	it("keeps the full catalog and reports it unverified when the account list is unavailable", async () => {
+		const body = await catalogFor("catalog-unverified-account", new Response("unavailable", { status: 503 }));
+		expect(body.models["openai-codex"]?.map((model) => model.id)).toContain("gpt-6.2-sol");
+		expect(body.modelAccess["openai-codex"]).toEqual({
+			state: "unverified",
+			reason: "ChatGPT model list request failed with HTTP 503",
+		});
 	});
 });
 

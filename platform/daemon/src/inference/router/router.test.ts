@@ -1483,6 +1483,201 @@ printf 'never reached\\n'
 	});
 });
 
+function chatgptToken(accountId: string): string {
+	const claims = Buffer.from(
+		JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
+	).toString("base64url");
+	return `header.${claims}.signature`;
+}
+
+async function withChatgptAccount(
+	accountId: string,
+	models: Response | (() => Response),
+	run: (dir: string) => Promise<void>,
+): Promise<void> {
+	const dir = mkdtempSync(join(tmpdir(), "signet-router-chatgpt-models-"));
+	let keyringValue: string | undefined;
+	setSecretKeyringForTests({
+		platform: process.platform,
+		service: "inference-router-test",
+		account: dir,
+		get: async () => (keyringValue === undefined ? { state: "missing" } : { state: "found", value: keyringValue }),
+		set: async (value) => {
+			keyringValue = value;
+			return { state: "found", value };
+		},
+	});
+	try {
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		writeFileSync(
+			join(dir, "agent.yaml"),
+			`inference:
+  defaultPolicy: auto
+  accounts:
+    chatgpt:
+      kind: subscription_session
+      providerFamily: openai-codex
+  targets:
+    chatgpt:
+      kind: subscription_session
+      executor: openai-codex
+      account: chatgpt
+      models:
+        rejected:
+          model: gpt-6.2-sol
+        offered:
+          model: gpt-6-luna
+  policies:
+    auto:
+      mode: automatic
+      defaultTargets:
+        - chatgpt/rejected
+        - chatgpt/offered
+  workloads:
+    interactive:
+      policy: auto
+`,
+		);
+		process.env.SIGNET_PATH = dir;
+		invalidateSecretsCache();
+		await storeOAuthCredentials("openai-codex", {
+			refresh: "refresh-chatgpt",
+			access: chatgptToken(accountId),
+			expires: Date.now() + 60 * 60_000,
+		});
+		globalThis.fetch = mock((input: string | URL | Request) => {
+			const url = String(input);
+			if (url.startsWith("https://chatgpt.com/backend-api/codex/models")) {
+				return Promise.resolve(typeof models === "function" ? models() : models);
+			}
+			return Promise.reject(new Error(`unexpected fetch ${url}`));
+		}) as unknown as typeof fetch;
+		await run(dir);
+	} finally {
+		setSecretKeyringForTests(null);
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+describe("InferenceRouter ChatGPT account models", () => {
+	it("reports a target whose model the signed-in ChatGPT account does not offer as broken", async () => {
+		await withChatgptAccount(
+			"account-rejects-model",
+			new Response(JSON.stringify({ models: [{ slug: "gpt-6-luna" }, { slug: "gpt-6-sol" }] }), { status: 200 }),
+			async (dir) => {
+				const router = getOrCreateInferenceRouter(dir);
+				const status = await router.status(true);
+				expect(status.ok).toBe(true);
+				if (!status.ok) return;
+				const rejected = status.value.runtimeSnapshot.targets["chatgpt/rejected"];
+				expect(rejected?.available).toBe(false);
+				expect(rejected?.unavailableReason).toContain(
+					"model gpt-6.2-sol is not offered to the signed-in ChatGPT account",
+				);
+				expect(status.value.runtimeSnapshot.targets["chatgpt/offered"]?.available).toBe(true);
+				expect(status.value.modelAccess["chatgpt/offered"]).toEqual({ state: "verified", model: "gpt-6-luna" });
+				expect(status.value.modelAccess["chatgpt/rejected"]?.state).toBe("unsupported");
+				const decision = await router.explain({ operation: "interactive" });
+				expect(decision.ok && decision.value.targetRef).toBe("chatgpt/offered");
+				const pinned = await router.explain({ operation: "interactive", explicitTargets: ["chatgpt/rejected"] });
+				expect(JSON.stringify(pinned)).toContain("model gpt-6.2-sol is not offered to the signed-in ChatGPT account");
+			},
+		);
+	});
+
+	it("keeps targets usable and reports an unverified model list when the account list is unavailable", async () => {
+		await withChatgptAccount(
+			"account-list-unavailable",
+			() => new Response("upstream unavailable", { status: 503 }),
+			async (dir) => {
+				const router = getOrCreateInferenceRouter(dir);
+				const status = await router.status(true);
+				expect(status.ok).toBe(true);
+				if (!status.ok) return;
+				expect(status.value.runtimeSnapshot.targets["chatgpt/rejected"]?.available).toBe(true);
+				expect(status.value.modelAccess["chatgpt/rejected"]).toEqual({
+					state: "unverified",
+					model: "gpt-6.2-sol",
+					reason: "ChatGPT model list request failed with HTTP 503",
+				});
+			},
+		);
+	});
+
+	it("blocks a target and reports the failure after the provider rejects its model", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-model-rejected-"));
+		try {
+			mkdirSync(join(dir, "memory"), { recursive: true });
+			writeFileSync(
+				join(dir, "agent.yaml"),
+				`inference:
+  defaultPolicy: auto
+  targets:
+    primary:
+      executor: openai-compatible
+      endpoint: http://127.0.0.1:1234/v1
+      models:
+        default:
+          model: retired-model
+    fallback:
+      executor: openai-compatible
+      endpoint: http://127.0.0.1:1235/v1
+      models:
+        default:
+          model: healthy-model
+  policies:
+    auto:
+      mode: automatic
+      defaultTargets:
+        - primary/default
+        - fallback/default
+  workloads:
+    interactive:
+      policy: auto
+`,
+			);
+			globalThis.fetch = mock((input: string | URL | Request) => {
+				const url = String(input);
+				if (url.endsWith("/models")) {
+					return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+				}
+				if (url.startsWith("http://127.0.0.1:1234")) {
+					return Promise.resolve(
+						new Response(
+							JSON.stringify({
+								error: {
+									message: "The 'retired-model' model is not supported when using Codex with a ChatGPT account.",
+								},
+							}),
+							{ status: 400, headers: { "content-type": "application/json" } },
+						),
+					);
+				}
+				return Promise.resolve(openAiSseResponse("fallback answer"));
+			}) as unknown as typeof fetch;
+			const router = getOrCreateInferenceRouter(dir);
+			const result = await router.execute({ operation: "interactive" }, "Answer", { maxTokens: 16, timeoutMs: 1000 });
+			expect(result.ok).toBe(true);
+			if (!result.ok) return;
+			expect(result.value.text).toBe("fallback answer");
+			expect(result.value.attempts.map((attempt) => [attempt.targetRef, attempt.ok])).toEqual([
+				["primary/default", false],
+				["fallback/default", true],
+			]);
+			const status = await router.status();
+			expect(status.ok).toBe(true);
+			if (!status.ok) return;
+			const primary = status.value.runtimeSnapshot.targets["primary/default"];
+			expect(primary?.available).toBe(false);
+			expect(primary?.unavailableReason).toContain("model is not supported");
+			expect(status.value.recentFailures["primary/default"]?.error).toContain("model is not supported");
+			expect(status.value.recentFailures["fallback/default"]).toBeUndefined();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("InferenceRouter background quiescence", () => {
 	it("aborts active routed inference and rejects new work until resumed", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-router-quiescence-"));

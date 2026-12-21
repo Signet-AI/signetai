@@ -29,6 +29,7 @@ import {
 	listOAuthProviderMetadata,
 	startOAuthLogin,
 } from "../../inference/providers/oauth.js";
+import { connectedAccountModels } from "../../inference/providers/account-models.js";
 import { getInferenceRouterOrNull } from "../../inference/router/router.js";
 import { createDreamingAgentTools } from "../../dreaming/tools/agent-tools";
 import { getDreamingCapability } from "../../dreaming/operations/capabilities";
@@ -1228,16 +1229,30 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 		> = {};
 		const modelErrors: Record<string, string> = {};
 		const recommendedModels: Record<string, string> = {};
+		const modelAccess: Record<
+			string,
+			{ readonly state: "verified" } | { readonly state: "unverified"; readonly reason: string }
+		> = {};
 		for (const provider of providers) {
 			try {
-				const available = getModels(provider).filter((m) => m.input.includes("text"));
+				const accountModels = await connectedAccountModels(provider);
+				if (accountModels) {
+					modelAccess[provider] =
+						accountModels.state === "verified"
+							? { state: "verified" }
+							: { state: "unverified", reason: accountModels.reason };
+				}
+				const offered = (id: string): boolean =>
+					accountModels?.state !== "verified" || accountModels.models.includes(id);
+				const catalog = getModels(provider).filter((m) => offered(m.id));
+				const available = catalog.filter((m) => m.input.includes("text"));
 				const defaultId =
 					provider === "openai-codex" || provider === "openai"
 						? MODEL_DEFAULTS.codex
 						: Object.entries(MODEL_DEFAULTS).find(([id]) => id === provider)?.[1];
 				const preferred = available.find((m) => m.id === defaultId);
 				if (preferred) recommendedModels[provider] = preferred.id;
-				models[provider] = getModels(provider).map((m) => ({
+				models[provider] = catalog.map((m) => ({
 					id: m.id,
 					name: m.name,
 					contextWindow: m.contextWindow,
@@ -1253,6 +1268,7 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 			providers,
 			models,
 			modelErrors,
+			modelAccess,
 			recommendedModels,
 			oauthProviders,
 			acpxAgents: ["claude", "codex", "opencode", "gemini", "pi", "openclaw", "kimi"],
