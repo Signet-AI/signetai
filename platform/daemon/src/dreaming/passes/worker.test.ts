@@ -1231,6 +1231,45 @@ describe("dreaming worker agent scope", () => {
 		expect(db.query("SELECT COUNT(*) AS n FROM dreaming_passes WHERE scope_key LIKE '%,%'").get()).toEqual({ n: 0 });
 	});
 
+	it("keeps alternating to hygiene when the triggering scope has no content work", async () => {
+		db.prepare(
+			`INSERT INTO session_transcripts (session_key, agent_id, content, harness, created_at, updated_at, completed_at)
+			 VALUES ('main-backlog', 'main', 'Main backlog below the token threshold.', 'pi', datetime('now'), datetime('now'), datetime('now'))`,
+		).run();
+		const pending = db.prepare(
+			`INSERT OR IGNORE INTO dreaming_attention (id, agent_id, kind, subject_ref, details_json)
+			 VALUES ('default-hygiene', 'default', 'hygiene', 'entity:husk', '{}')`,
+		);
+		pending.run();
+		const worker = startDreamingWorker(
+			accessor,
+			defaultCfg({ tokenThreshold: 100_000, backfillOnFirstRun: false }),
+			agentsDir,
+			"default",
+			{
+				checkIntervalMs: 20,
+				executorFactory: () => ({
+					async run() {
+						db.prepare("UPDATE dreaming_attention SET resolved_at = NULL, resolved_by_pass_id = NULL").run();
+						pending.run();
+						return { summary: "Deferred the husk" };
+					},
+				}),
+			},
+		);
+		const modes = (): string[] =>
+			(db.query("SELECT mode FROM dreaming_passes ORDER BY rowid").all() as Array<{ mode: string }>).map(
+				(row) => row.mode,
+			);
+		try {
+			await waitFor(() => modes().length >= 2, 2_000);
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+		expect(modes().slice(0, 2)).toEqual(["incremental-hygiene", "incremental-hygiene"]);
+	});
+
 	it("labels scheduled trigger logs with the decision reason and count semantics", () => {
 		const exact = { kind: "exact", tokens: 42, hasBacklog: true, sourcesScanned: 5 } as const;
 		const partial = { kind: "indeterminate", tokenLowerBound: 12, hasBacklog: true, sourcesScanned: 50 } as const;

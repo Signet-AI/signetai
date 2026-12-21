@@ -4641,8 +4641,8 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		});
 		accessor.withWriteTx((tx) => {
 			tx.prepare(
-				`INSERT INTO dreaming_state (agent_id, last_pass_at, evidence_cursor)
-				 VALUES (?, ?, ?)`,
+				`INSERT INTO dreaming_state (agent_id, last_pass_at, evidence_cursor, consecutive_failures, last_failure_at)
+				 VALUES (?, ?, ?, 2, datetime('now', '-1 hour'))`,
 			).run(AGENT, "2026-01-01T00:00:00.000Z", cursor);
 			enqueueDreamingAttentionInTx(tx, {
 				agentId: AGENT,
@@ -4672,11 +4672,58 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		);
 
 		expect(
-			db.prepare("SELECT last_pass_at, evidence_cursor FROM dreaming_state WHERE agent_id = ?").get(AGENT),
+			db
+				.prepare(
+					"SELECT last_pass_at, evidence_cursor, consecutive_failures, last_failure_at FROM dreaming_state WHERE agent_id = ?",
+				)
+				.get(AGENT),
 		).toEqual({
 			last_pass_at: "2026-01-01T00:00:00.000Z",
 			evidence_cursor: cursor,
+			consecutive_failures: 0,
+			last_failure_at: null,
 		});
+	});
+
+	it("clears earlier failures for every scope a successful pass covered", async () => {
+		db.prepare(
+			`INSERT INTO entities
+			 (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
+			 VALUES ('legacy-husk', 'Legacy Husk', 'legacy husk', 'project', ?, 5, datetime('now'), datetime('now'))`,
+		).run(AGENT);
+		await enqueueDreamingHygieneAttention(accessor, AGENT);
+		await recordDreamingFailure(accessor, [AGENT, "beta"]);
+		await recordDreamingFailure(accessor, [AGENT, "beta"]);
+		await runDreamingAgentPass(
+			accessor,
+			{
+				async run() {
+					db.prepare(
+						`INSERT INTO dreaming_state (agent_id, consecutive_failures, last_failure_at)
+						 VALUES ('gamma', 1, strftime('%Y-%m-%d %H:%M:%f', 'now', '+1 minute'))`,
+					).run();
+					return { summary: "Deferred the husk" };
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT, "beta", "gamma"],
+			"incremental-hygiene",
+		);
+		expect(
+			db
+				.prepare(
+					"SELECT agent_id, consecutive_failures, last_failure_at IS NOT NULL AS failed FROM dreaming_state ORDER BY agent_id",
+				)
+				.all(),
+		).toEqual(
+			[
+				{ agent_id: AGENT, consecutive_failures: 0, failed: 0 },
+				{ agent_id: "beta", consecutive_failures: 0, failed: 0 },
+				{ agent_id: "gamma", consecutive_failures: 1, failed: 1 },
+			].sort((a, b) => a.agent_id.localeCompare(b.agent_id)),
+		);
 	});
 
 	it("requires bounded Markdown runbook summaries in every pass mode (#1226)", () => {
