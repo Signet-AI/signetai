@@ -2,11 +2,18 @@ import { stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { AGENT_CONFIG_FILE, readPipelinePauseState } from "@signet/core";
 
+async function fileIdentity(path: string): Promise<{ readonly dev: number; readonly ino: number } | null> {
+	try {
+		const info = await stat(path);
+		return { dev: info.dev, ino: info.ino };
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+		throw error;
+	}
+}
+
 export async function livePauseState(workspace: string, path: string): Promise<boolean | null> {
-	const [target, active] = await Promise.all([
-		stat(path).catch(() => null),
-		stat(join(workspace, AGENT_CONFIG_FILE)).catch(() => null),
-	]);
+	const [target, active] = await Promise.all([fileIdentity(path), fileIdentity(join(workspace, AGENT_CONFIG_FILE))]);
 	if (active === null) return basename(path) === AGENT_CONFIG_FILE ? false : null;
 	if (target === null || target.dev !== active.dev || target.ino !== active.ino) return null;
 	return readPipelinePauseState(workspace).paused;
