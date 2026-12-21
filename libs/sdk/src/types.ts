@@ -414,28 +414,6 @@ export interface StatusResponse {
 	};
 }
 
-export interface TimelineEvent {
-	readonly id: string;
-	readonly entityType: string;
-	readonly entityId: string;
-	readonly event: string;
-	readonly timestamp: string;
-	readonly metadata?: Record<string, unknown>;
-}
-
-export interface TimelineResponse {
-	readonly events: readonly TimelineEvent[];
-}
-
-export interface TimelineExportResponse {
-	readonly meta: {
-		readonly version: string;
-		readonly exportedAt: string;
-		readonly entityId: string;
-	};
-	readonly timeline: TimelineResponse;
-}
-
 export interface PipelineStatusResponse {
 	readonly workers: Record<string, unknown>;
 	readonly queues: {
@@ -1142,59 +1120,4 @@ export interface SkillDeleteResult {
 	readonly name: string;
 	readonly message: string;
 }
-export type {
-	SessionStartResponse,
-	UserPromptSubmitResponse,
-	SessionEndResponse,
-	HookRecallResult,
-	HookRecallResponse,
-	PreCompactionResponse,
-	PreCompactionRequest,
-	CheckpointExtractRequest,
-	CheckpointExtractResponse,
-	CompactionCompleteResponse,
-	SynthesisConfigResponse,
-	SynthesisRequestResponse,
-	UsageCountersResponse,
-	ErrorEvent,
-	ErrorsResponse,
-	LatencyHistogram,
-	LatencyResponse,
-	LogEntry,
-	LogsResponse,
-	MemorySafetyResponse,
-	ContinuityScore,
-	ContinuityResponse,
-	ContinuityLatestResponse,
-	KnowledgeEntity,
-	KnowledgeEntityDetail,
-	KnowledgeEntityListResponse,
-	PinEntityResponse,
-	UnpinEntityResponse,
-	EntityAspect,
-	EntityAspectsResponse,
-	AspectAttribute,
-	AspectAttributesResponse,
-	EntityDependency,
-	EntityDependenciesResponse,
-	KnowledgeStatsResponse,
-	TraversalStatusResponse,
-	ConstellationNode,
-	ConstellationEdge,
-	ConstellationResponse,
-	RepairActionResponse,
-	VectorRepairOptions,
-	VectorRepairResponse,
-	EmbeddingGapsResponse,
-	DedupStatsResponse,
-	DeduplicateResponse,
-	AgentPresence,
-	AgentPresenceContext,
-	AgentSessionInspectMessage,
-	AgentSessionInspectResponse,
-	AgentPresenceListResponse,
-	AgentPresenceUpdateResponse,
-	AgentMessage,
-	AgentMessageListResponse,
-	AgentMessageSendResponse,
-} from "./types-p2.js";
+export type * from "./types-p2.js";
