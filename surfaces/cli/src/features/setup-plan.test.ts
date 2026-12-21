@@ -39,6 +39,11 @@ describe("setupPlanSchema", () => {
 		expect(parseSetupPlan(plan)).toEqual(plan);
 	});
 
+	it("accepts every embedding provider the daemon and dashboard offer", () => {
+		for (const embeddingProvider of ["native", "llama-cpp", "ollama", "openai", "none"])
+			expect(parseSetupPlan({ ...basePlan(), embeddingProvider }).embeddingProvider).toBe(embeddingProvider);
+	});
+
 	it("defaults Dreaming on when a fresh plan omits the field", () => {
 		expect(parseSetupPlan({ ...basePlan(), dreamingEnabled: undefined }).dreamingEnabled).toBe(true);
 	});
