@@ -33,7 +33,6 @@ import type { TranscriptSourceRead } from "../content/compute";
 import { ClientTranscriptRefusedError, isPermanentTranscriptRefusal, statClientTranscriptFile } from "./client-file";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import { pruneTranscriptAudit } from "../store/audit";
-import { repairWorkspaceCanonicalTranscripts } from "../store/canonical-repair";
 import { TranscriptCapturePendingError, captureTranscriptOwned } from "../store/lifecycle";
 import { writeCanonicalTranscriptFromSnapshot } from "./capture";
 import {
@@ -1005,7 +1004,6 @@ export async function startTranscriptCaptureWorker(
 			auditBytesRemoved: auditCleanup.removedBytes,
 		});
 	}
-	const repairFinished = repairWorkspaceCanonicalTranscripts(basePath, stopping.signal);
 
 	const schedule = (delayMs: number): void => {
 		if (stopped) return;
@@ -1069,7 +1067,7 @@ export async function startTranscriptCaptureWorker(
 			if (timer) clearTimeout(timer);
 			timer = null;
 			wakeCaptureWaiters(dbAccessor);
-			await Promise.all([drainFinished, repairFinished]);
+			await drainFinished;
 		},
 		nudge(): void {
 			if (timer) {

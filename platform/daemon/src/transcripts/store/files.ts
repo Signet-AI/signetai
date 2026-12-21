@@ -169,17 +169,6 @@ function owns(scan: Scan, agentId: string, sessionKey: string): boolean {
 	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
 }
 
-export function transcriptLineOwner(bytes: Uint8Array): {
-	readonly agentId: string | null;
-	readonly sessionKey: string | null;
-	readonly sessionId: string | null;
-} {
-	const scan = freshScan();
-	feed(scan, bytes, 0, bytes.length);
-	const text = (index: number): string | null => (scan.kinds[index] === TEXT ? (scan.texts[index] ?? null) : null);
-	return { agentId: text(0), sessionKey: text(1), sessionId: text(2) };
-}
-
 function decodeLine(value: string): LineState | null {
 	const parsed: unknown = attempt(() => JSON.parse(value));
 	if (typeof parsed !== "object" || parsed === null || !("outStart" in parsed) || !("scan" in parsed)) return null;

@@ -28,8 +28,7 @@ import {
 export const WORKSPACE_LAYOUT_UPGRADE_FILE = ".workspace-layout-upgrade.json";
 
 const ARTIFACT_FILE = /^[^/\\]+--(?:summary|transcript|compaction|manifest)\.md$/;
-const TRANSCRIPT_FILE =
-	/^transcript\.jsonl(?:\.(?:lock|snapshot-tmp|rewrite-tmp|repair-tmp|repair-evidence-tmp|repair-evidence\.lock|repair-[0-9a-f]{64}))?$/;
+const TRANSCRIPT_FILE = /^transcript\.jsonl(?:\.(?:lock|snapshot-tmp|rewrite-tmp))?$/;
 const DATABASE_SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
 const LEGACY_DIRECTORIES: ReadonlySet<string> = new Set(["backups", "cache", "imports"]);
 const LEGACY_TEMPLATE_FILES: ReadonlySet<string> = new Set(["requirements.txt", "requirements-base.txt"]);
@@ -253,8 +252,7 @@ function isSignetLegacyData(database: string, path: string): boolean {
 		(DATABASE_SUFFIXES.some((suffix) => name === databaseName + suffix) || name.startsWith(`${databaseName}.bak`))
 	)
 		return true;
-	if (name.startsWith(".canonical-transcript-backfill-") || name.startsWith(".canonical-transcript-repair-"))
-		return true;
+	if (name.startsWith(".canonical-transcript-backfill-")) return true;
 	const existing = entry(path);
 	if (!existing || existing.isSymbolicLink()) return false;
 	if (LEGACY_TEMPLATE_FILES.has(name)) return existing.isFile();

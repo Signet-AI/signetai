@@ -65,13 +65,6 @@ import {
 	transcriptPrefix,
 	transcriptTextToTurns,
 } from "./jsonl";
-import { repairCanonicalTranscript } from "./canonical-repair";
-import {
-	canonicalRepairEvidencePath,
-	isCanonicalRepairEvidencePath,
-	redactRepairEvidence,
-	repairEvidenceCanonicalPath,
-} from "./repair-evidence";
 import { normalizeSessionTranscript, withoutLineBreaks } from "./normalization";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
@@ -665,10 +658,9 @@ export function deleteSessionTranscriptInTx(
 		for (const path of new Set(
 			storedRows.map((stored) => canonicalTranscriptPath(basePath, stored.harness ?? "unknown")),
 		)) {
-			for (const file of [path, canonicalRepairEvidencePath(path)])
-				db.prepare(
-					"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-				).run(...scope, file);
+			db.prepare(
+				"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
+			).run(...scope, path);
 			db.prepare(
 				"INSERT OR IGNORE INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,?,?)",
 			).run(...scope, path, 0, transcriptPrefix([]));
@@ -917,11 +909,9 @@ export function deleteSessionTranscriptInTx(
 			budget -= items.length;
 		}
 		if (budget > 0) {
-			const canonical = canonicalTranscriptPath(basePath, row.harness ?? "unknown");
-			for (const file of [canonical, canonicalRepairEvidencePath(canonical)])
-				db.prepare(
-					"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-				).run(...scope, file);
+			db.prepare(
+				"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
+			).run(...scope, canonicalTranscriptPath(basePath, row.harness ?? "unknown"));
 			phase = "files";
 		}
 	}
@@ -1049,39 +1039,6 @@ export async function deleteSessionTranscriptOwned(
 		if (Date.now() >= deadlineAt - 350) return { ...deletionResult(row), pendingReason: "Owner job budget exhausted" };
 		const canonical =
 			file.canonical !== null || file.path === canonicalTranscriptPath(basePath, row.harness ?? "unknown");
-		if (isCanonicalRepairEvidencePath(file.path)) {
-			try {
-				const redacted = await redactRepairEvidence({
-					basePath,
-					path: repairEvidenceCanonicalPath(file.path),
-					agentId: input.agentId,
-					sessionKey: input.sessionKey,
-					timeoutMs: Math.max(1, deadlineAt - 350 - Date.now()),
-				});
-				await transact(() => {
-					db.prepare(
-						"UPDATE session_transcript_delete_files SET done = 1 WHERE agent_id = ? AND session_key = ? AND generation = ? AND path = ?",
-					).run(input.agentId, input.sessionKey, row.receipt_generation, file.path);
-					if (redacted.files === 0) return;
-					const counts = deletionCounts(row.counts);
-					counts.filePathsCleaned = (counts.filePathsCleaned ?? 0) + 1;
-					db.prepare("UPDATE session_transcript_deletions SET counts = ? WHERE agent_id = ? AND session_key = ?").run(
-						JSON.stringify(counts),
-						input.agentId,
-						input.sessionKey,
-					);
-				});
-				if (redacted.files === 0) batch--;
-				continue;
-			} catch (error) {
-				logger.warn("transcripts", "Transcript repair evidence cleanup pending", {
-					agentId: input.agentId,
-					sessionKey: input.sessionKey,
-					error: error instanceof Error ? error.message : String(error),
-				});
-				return { ...deletionResult(row), pendingReason: error instanceof Error ? error.message : String(error) };
-			}
-		}
 		try {
 			const result = await redactTranscriptFileBatch({
 				basePath,
@@ -1228,7 +1185,6 @@ function createBackfillSeenReader(basePath: string, agentId?: string): BackfillS
 	const load = async (harness: string): Promise<BackfillSeen> => {
 		const path = canonicalTranscriptPath(basePath, harness);
 		try {
-			await repairCanonicalTranscript({ basePath, harness });
 			return { ok: true, classification: await readCanonicalTranscriptSessionKeys({ basePath, harness, agentId }) };
 		} catch (error) {
 			blocked++;
