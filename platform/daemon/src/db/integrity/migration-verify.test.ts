@@ -917,7 +917,7 @@ describe("manual verification of a parked migration checkpoint", () => {
 		});
 	}, 60_000);
 
-	test("stays parked when the full check misses its deadline or the daemon shuts down", async () => {
+	test("cancels only the caller and reports the durable parked state when the owner job ends without committing", async () => {
 		const fixture = parkedFixture();
 		let cancelled = 0;
 		const blocking = new Proxy(fixture.owner, {
@@ -956,4 +956,63 @@ describe("manual verification of a parked migration checkpoint", () => {
 		expect(auditRows(fixture)).toHaveLength(0);
 		expect(fixture.settled).toEqual(["start", "settle"]);
 	}, 60_000);
+
+	test("an owner whose parent exits mid-check rolls back the resolution and exits", async () => {
+		const fixture = parkedFixture();
+		const now = new Date().toISOString();
+		const database = openConnection(fixture.dbPath, { repair: true, networkFilesystem: false, lock: "external", now });
+		database.exec(
+			"CREATE TABLE heavy_parent(a TEXT,b TEXT,c TEXT); CREATE INDEX heavy_parent_a ON heavy_parent(a); CREATE INDEX heavy_parent_b ON heavy_parent(b,a); CREATE INDEX heavy_parent_c ON heavy_parent(c,b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1500000) INSERT INTO heavy_parent SELECT 'a'||i,'b'||(i%97),'c'||(i%13) FROM n",
+		);
+		database.close();
+		const parent = Bun.spawn(
+			[
+				process.execPath,
+				join(import.meta.dir, "../../../test-support/parked-resolution-parent.ts"),
+				fixture.dbPath,
+				fixture.directory,
+				fixture.key,
+			],
+			{ stdout: "pipe", stderr: "inherit" },
+		);
+		const reader = parent.stdout.getReader();
+		const first = await reader.read();
+		const { ownerPid } = JSON.parse(new TextDecoder().decode(first.value)) as { ownerPid: number };
+		expect(ownerPid).toBeGreaterThan(0);
+		await Bun.sleep(1_500);
+		const alive = (pid: number): boolean => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		expect(alive(ownerPid)).toBe(true);
+		const killedAt = Date.now();
+		parent.kill("SIGKILL");
+		await parent.exited;
+		while (alive(ownerPid) && Date.now() - killedAt < 60_000) await Bun.sleep(25);
+		const exitMs = Date.now() - killedAt;
+		expect(alive(ownerPid)).toBe(false);
+		expect(exitMs).toBeLessThan(5_000);
+		const after = openConnection(fixture.dbPath, {
+			repair: true,
+			networkFilesystem: false,
+			lock: "external",
+			readonly: true,
+			now,
+		});
+		try {
+			expect(
+				after
+					.query("SELECT status FROM db_integrity_checkpoints WHERE checkpoint_key=?")
+					.get<{ status: string }>(fixture.key),
+			).toEqual({ status: MIGRATION_VERIFY_PARKED_STATUS });
+		} finally {
+			after.close();
+		}
+		expect(auditRows(fixture)).toHaveLength(0);
+		expect(existsSync(fixture.backupPath)).toBe(true);
+	}, 120_000);
 });
