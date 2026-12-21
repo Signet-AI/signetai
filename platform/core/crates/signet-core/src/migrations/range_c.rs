@@ -5,7 +5,7 @@ mod v177_classifications;
 #[path = "v178_write_inheritance.rs"]
 mod v178_write_inheritance;
 #[path = "v179_dreaming_evidence_leases.rs"]
-mod v179_dreaming_evidence_leases;
+pub(super) mod v179_dreaming_evidence_leases;
 #[path = "v180_hook_transcript_uploads.rs"]
 mod v180_hook_transcript_uploads;
 #[path = "v181_key_session_binding.rs"]
