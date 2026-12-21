@@ -432,8 +432,9 @@ export function startDreamingWorker(
 				if (!result.ok) {
 					throw new DreamingInferenceError(routedFailure(result.error).message, result.attempts);
 				}
+				const served = result.value.attempts.find((attempt) => attempt.ok)?.targetRef;
 				return {
-					summary: `Dreaming agent completed through ${result.value.decision.targetRef}`,
+					summary: `Dreaming agent completed through ${served ?? result.value.decision.targetRef}`,
 					attribution: result.value.attribution,
 					attempts: result.value.attempts,
 				};
