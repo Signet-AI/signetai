@@ -346,26 +346,36 @@ function attentionSourceInDb(db: WriteDb, agentId: string, subjectRef: string) {
 	return row ? { evidenceKind, sourceId, compartmentId: row.compartment_id } : null;
 }
 
+export function dreamingAttentionVisibleInDb(db: ReadDb, agentId: string, id: string, readScope: ReadScope): boolean {
+	const scope = attentionScope(readScope);
+	const row = prepareTypedStatement<{ id: string }>(
+		db,
+		`SELECT id FROM dreaming_attention WHERE id = ? AND agent_id = ? ${scope.sql}`,
+	).get(id, agentId, ...scope.args);
+	return row?.id === id;
+}
+
 export function dreamingAttentionReceiptInDb(
 	db: ReadDb,
 	agentId: string,
-	target:
-		| { readonly id: string }
-		| { readonly kind: DreamingAttentionKind; readonly subjectRef: string; readonly compartmentId: number | null },
-): { readonly id: string; readonly writeId: string | null } | null {
-	const byId = "id" in target;
-	const row = prepareTypedStatement<{ id: string; writeId: string | null }>(
+	writeId: string,
+	subject: { readonly id: string } | { readonly kind: DreamingAttentionKind; readonly subjectRef: string },
+): { readonly id: string; readonly ours: boolean } | null {
+	const byId = "id" in subject;
+	const row = prepareTypedStatement<{ id: string; ours: number }>(
 		db,
-		`SELECT id, write_id AS writeId FROM dreaming_attention
-		 WHERE agent_id = ? AND (id = ? OR (kind = ? AND subject_ref = ? AND compartment_id IS ?)) LIMIT 1`,
+		`SELECT id, write_id IS ? AS ours FROM dreaming_attention
+		 WHERE agent_id = ? AND (write_id = ? OR id = ? OR (kind = ? AND subject_ref = ?))
+		 ORDER BY ours DESC LIMIT 1`,
 	).get(
+		writeId,
 		agentId,
-		byId ? target.id : null,
-		byId ? null : target.kind,
-		byId ? null : normalizedSubjectRef(target.subjectRef),
-		byId ? null : target.compartmentId,
+		writeId,
+		byId ? subject.id : null,
+		byId ? null : subject.kind,
+		byId ? null : normalizedSubjectRef(subject.subjectRef),
 	);
-	return row ? { id: row.id, writeId: row.writeId } : null;
+	return row ? { id: row.id, ours: row.ours === 1 } : null;
 }
 
 export function enqueueDreamingAttentionInTx(

@@ -751,6 +751,55 @@ describe("dreaming operations", () => {
 		expect(JSON.stringify(result)).not.toContain("Unconfirmed entity");
 	});
 
+	it("does not report a flag that classification moved before readback as not applied", async () => {
+		insertEntity("e-flag-moved", "Flag Moved", "flag moved");
+		getDbAccessor().withWriteTx((db) =>
+			db.exec(
+				"INSERT INTO classifications(id,name) VALUES('cls_moved','Moved'); INSERT INTO compartments(id,key) VALUES(91,'cls_moved'); INSERT INTO compartment_members VALUES(91,'cls_moved')",
+			),
+		);
+		const { rebuildCompartments } = await import("../../memory/classifications/classifications");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			return {
+				...handle,
+				result: handle.result.then(async () => {
+					getDbAccessor().withWriteTx((db) =>
+						db.exec(`
+							INSERT INTO memories(id,content,memory_kind,visibility,agent_id,created_at,updated_at) VALUES('m-flag-moved','Flag evidence.','episodic','normal','agent-a','now','now');
+							INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) SELECT 'attention',id,agent_id,'memory','m-flag-moved' FROM dreaming_attention WHERE agent_id='agent-a';
+							INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_by,applied_at) VALUES('memory','m-flag-moved','agent-a','cls_moved','test','now');`),
+					);
+					await rebuildCompartments({ kind: "local" }, "agent-a");
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [flag({ subjectRef: "entity:e-flag-moved", details: { entityId: "e-flag-moved" } })],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT compartment_id FROM dreaming_attention WHERE agent_id = ?").all("agent-a"),
+			),
+		).toEqual([{ compartment_id: 91 }]);
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
+		expect(result.retryFrom).toBeUndefined();
+		expect(JSON.stringify(result)).not.toContain("e-flag-moved");
+	});
+
 	it("does not treat an earlier identical flag as proof that a cancelled flag write applied", async () => {
 		insertEntity("e-flag-twice", "Flag Twice", "flag twice");
 		const earlier = await applyDreamingOperations({
@@ -885,6 +934,52 @@ describe("dreaming operations", () => {
 			ok: true,
 			items: [{ index: 0, ok: true, result: { reviewRequired: true, deduped: true, proposalId } }],
 		});
+		expect(result.retryFrom).toBeUndefined();
+	});
+
+	it("does not report a dedup target that left the partition before readback as not applied", async () => {
+		insertEntity("e-source", "Local-first", "local-first");
+		insertEntity("e-target", "Hosted inference", "hosted inference");
+		insertEpisodicMemory("m-review", "Local-first and hosted inference may be two deployment modes.");
+		getDbAccessor().withWriteTx((db) =>
+			db.exec(
+				"INSERT INTO classifications(id,name) VALUES('cls_moved','Moved'); INSERT INTO compartments(id,key) VALUES(91,'cls_moved'); INSERT INTO compartment_members VALUES(91,'cls_moved')",
+			),
+		);
+		const first = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: [reviewLinkOperation()],
+		});
+		expect(first.ok).toBe(true);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					getDbAccessor().withWriteTx((db) => db.prepare("UPDATE ontology_proposals SET compartment_id = 91").run());
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [reviewLinkOperation()],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(proposalCount()).toBe(1);
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
 		expect(result.retryFrom).toBeUndefined();
 	});
 
