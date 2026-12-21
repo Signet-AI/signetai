@@ -500,8 +500,15 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 		await writeFile(join(root, "a-huge.md"), "x".repeat(NATIVE_SOURCE_WORKER_MAX_MESSAGE_BYTES));
 		await writeFile(join(root, "b-ok.md"), "ok");
 		const source = { root, files: [{ glob: "**/*.md" as const, kind: "markdown" as const }] };
-		const first = await worker.scan({ source, cursor: null, frontier: null, pageSize: 100 });
-		const second = await worker.scan({ source, cursor: first.nextCursor, frontier: first.frontier, pageSize: 100 });
+		const rejected: string[] = [];
+		const continued: string[] = [];
+		let page = await worker.scan({ source, cursor: null, frontier: null, pageSize: 100 });
+		for (let pages = 1; ; pages++) {
+			rejected.push(...page.rejected.map((item) => item.code));
+			continued.push(...page.files.map((file) => file.path));
+			if (page.complete || pages === 20) break;
+			page = await worker.scan({ source, cursor: page.nextCursor, frontier: page.frontier, pageSize: 100 });
+		}
 		const countFds = async (): Promise<number | null> => {
 			if (process.platform !== "linux") return null;
 			return (await readdir("/proc/self/fd")).length;
@@ -546,9 +553,9 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 		process.stdout.write(
 			JSON.stringify({
 				type: "native-source-worker-smoke",
-				rejected: first.rejected.map((item) => item.code),
-				continued: second.files.map((file) => file.path),
-				complete: second.complete,
+				rejected,
+				continued,
+				complete: page.complete,
 				failures,
 				cancelled,
 				fdDelta: baselineFds === null || finalFds === null ? null : finalFds - baselineFds,
