@@ -1,8 +1,14 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addImportedSource, loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
+import {
+	addDiscordSource,
+	addImportedSource,
+	loadSourcesConfig,
+	removeSource,
+	type SignetSourceEntry,
+} from "@signet/core";
 import { Hono } from "hono";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
 import { localPrincipal } from "../../auth/principal";
@@ -10,6 +16,7 @@ import { closeDbAccessor } from "../../db/owner/accessor";
 import { clearSourceIndexProgressForTests } from "../../sources/lifecycle/index-progress";
 import type { NativeMemoryBridgeHandle } from "../../sources/providers/native-memory/provider";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { registerSourceChangeRoutes } from "./source-change-routes";
 import { registerSourcesRoutes } from "./sources-routes";
 
 let dir = "";
@@ -167,6 +174,96 @@ test("moving an Obsidian source re-roots it instead of adding a second source (#
 	const vaults = loadSourcesConfig(dir).sources.filter((source) => source.kind === "obsidian");
 	expect(vaults.map((source) => [source.root, source.name])).toEqual([[join(dir, "vault-b"), "Notes"]]);
 	expect(vaults[0]?.id).toBe(body.source.id);
+});
+
+test("a PATCH whose body arrives after the source was deleted does not recreate it", async () => {
+	const id = await created("discord", discordSettings);
+	const routes = app();
+	let resume!: (body: string) => void;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			resume = (text) => {
+				controller.enqueue(new TextEncoder().encode(text));
+				controller.close();
+			};
+		},
+	});
+	const patched = routes.request(
+		new Request(`http://local/api/sources/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			headers: { "content-type": "application/json" },
+			body,
+			duplex: "half",
+		} as RequestInit),
+	);
+	await Bun.sleep(20);
+	const removed = await routes.request(`/api/sources/${encodeURIComponent(id)}`, { method: "DELETE" });
+	expect(removed.status).toBe(200);
+	expect(await removed.json()).toMatchObject({ removal: "removed" });
+	resume(JSON.stringify({ name: "resurrected" }));
+	expect((await patched).status).toBe(404);
+	expect(stored(id)).toBeUndefined();
+});
+
+describe("a change waiting for the source lease", () => {
+	function gatedRoutes() {
+		let open!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		const hono = new Hono();
+		registerSourceChangeRoutes(hono, {
+			agentsDir: dir,
+			writer: () => ({ ok: true, identity: { agentId: "default", authorUserId: "local", authorCredential: "local" } }),
+			find: (sourceId) => loadSourcesConfig(dir).sources.find((source) => source.id === sourceId),
+			denied: () => false,
+			remove: async () => new Response(null, { status: 500 }),
+			lease: async () => {
+				await gate;
+				return () => {};
+			},
+			refusal: async () => undefined,
+			index: (source) => ({ id: "job", sourceId: source.id, status: "queued", queuedAt: new Date().toISOString() }),
+			present: (_c, source) => source,
+		});
+		return { hono, open };
+	}
+
+	function discord(): SignetSourceEntry {
+		const added = addDiscordSource({ ...discordSettings, syncMode: "gateway-tail" }, dir);
+		if (!added.ok) throw new Error(added.error);
+		return added.source;
+	}
+
+	test.each([
+		["POST", "reindex", undefined],
+		["PATCH", "", { name: "resurrected" }],
+	] as const)("%s %s returns 404 when the source was removed meanwhile", async (method, suffix, body) => {
+		const source = discord();
+		const { hono, open } = gatedRoutes();
+		const pending = hono.request(`/api/sources/${encodeURIComponent(source.id)}${suffix ? `/${suffix}` : ""}`, {
+			method,
+			headers: { "content-type": "application/json" },
+			...(body ? { body: JSON.stringify(body) } : {}),
+		});
+		await Bun.sleep(10);
+		expect(removeSource(source.id, dir).ok).toBe(true);
+		open();
+		expect((await pending).status).toBe(404);
+		expect(stored(source.id)).toBeUndefined();
+	});
+
+	test("re-index returns 409 when the source was re-added with a new generation meanwhile", async () => {
+		const source = discord();
+		const { hono, open } = gatedRoutes();
+		const pending = hono.request(`/api/sources/${encodeURIComponent(source.id)}/reindex`, { method: "POST" });
+		await Bun.sleep(10);
+		expect(removeSource(source.id, dir).ok).toBe(true);
+		const readded = discord();
+		open();
+		expect((await pending).status).toBe(409);
+		expect(stored(source.id)?.generation).toBe(readded.generation);
+	});
 });
 
 test.each([

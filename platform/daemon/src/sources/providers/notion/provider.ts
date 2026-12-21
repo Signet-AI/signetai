@@ -623,6 +623,7 @@ async function purgeStalePages(
 			agentId,
 			sourcePaths: stale.slice(start, start + PURGE_BATCH).map((row) => row.sourcePath),
 			at: syncStartedAt,
+			fence: shouldContinue,
 		});
 	}
 }

@@ -154,7 +154,13 @@ async function syncWebSource(context: SourceProviderSyncContext): Promise<Source
 			content,
 		});
 		indexed = 1;
-		await purgeStaleWebArtifacts(context.source.id, context.agentId, syncStartedAt, new Set([sourcePath]));
+		await purgeStaleWebArtifacts(
+			context.source.id,
+			context.agentId,
+			syncStartedAt,
+			new Set([sourcePath]),
+			context.shouldContinue,
+		);
 		await purgeStaleWebDocumentReferences(context.source.id, context.agentId, new Set([sourceParentPath]));
 		await purgeStaleWebFailureArtifacts(context.source.id, context.agentId);
 		context.onProgress?.({ scanned: 1, total: 1, indexed, currentPath: sourcePath });
@@ -697,6 +703,7 @@ async function purgeStaleWebArtifacts(
 	agentId: string,
 	syncStartedAt: string,
 	seenPaths: ReadonlySet<string>,
+	fence: () => boolean,
 ): Promise<void> {
 	const rows = await dbOwnerQuery<Array<{ readonly rowid: number; readonly source_path: string }>>(
 		{
@@ -713,6 +720,7 @@ async function purgeStaleWebArtifacts(
 		agentId,
 		sourcePaths: rows.filter((row) => !seenPaths.has(row.source_path)).map((row) => row.source_path),
 		at: syncStartedAt,
+		fence,
 	});
 }
 

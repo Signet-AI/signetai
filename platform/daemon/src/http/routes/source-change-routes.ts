@@ -19,6 +19,8 @@ import { authConfig } from "./state.js";
 
 type SourceWriteIdentity = NonNullable<SignetSourceEntry["writeIdentity"]>;
 
+const SOURCE_CHANGED_ERROR = "Source changed while this request was waiting; reload it and retry";
+
 export interface SourceChangeRouteDeps {
 	readonly agentsDir: string;
 	readonly writer: (
@@ -46,6 +48,14 @@ export function registerSourceChangeRoutes(app: Hono, deps: SourceChangeRouteDep
 		return { source, identity: writer.identity };
 	};
 
+	const unchanged = (c: Context, expected: SignetSourceEntry, identity: SourceWriteIdentity): Response | undefined => {
+		const current = deps.find(expected.id, identity.agentId);
+		if (!current || (current.writeIdentity && current.writeIdentity.agentId !== identity.agentId))
+			return c.json({ error: "Source not found" }, 404);
+		if (current.generation !== expected.generation) return c.json({ error: SOURCE_CHANGED_ERROR }, 409);
+		return undefined;
+	};
+
 	app.post("/api/sources/:sourceId/reindex", async (c) => {
 		const found = target(c);
 		if (found instanceof Response) return found;
@@ -55,14 +65,14 @@ export function registerSourceChangeRoutes(app: Hono, deps: SourceChangeRouteDep
 	});
 
 	app.patch("/api/sources/:sourceId", async (c) => {
-		const found = target(c);
-		if (found instanceof Response) return found;
 		let body: unknown;
 		try {
 			body = await jsonBody(c)();
 		} catch {
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
+		const found = target(c);
+		if (found instanceof Response) return found;
 		return change(c, found.source, found.identity, decodeSourceChange(found.source.kind, body));
 	});
 
@@ -82,14 +92,13 @@ export function registerSourceChangeRoutes(app: Hono, deps: SourceChangeRouteDep
 			const refusal = await deps.refusal(path, decoded.kind, identity.agentId);
 			if (refusal) return c.json({ error: refusal }, 400);
 		}
-		const previous = movesSource(source, decoded) ? await deps.remove(c) : undefined;
-		if (previous && previous.status !== 200 && previous.status !== 202) return previous;
-		const release = await deps.lease(c, previous ? sourceIdFor(decoded) : source.id);
+		if (movesSource(source, decoded)) return move(c, source, identity, decoded);
+		const release = await deps.lease(c, source.id);
 		if (typeof release !== "function") return release;
 		try {
-			const result = previous
-				? moveSource(source, decoded, identity, deps.agentsDir)
-				: updateSource(source, decoded, identity, deps.agentsDir);
+			const stale = unchanged(c, source, identity);
+			if (stale) return stale;
+			const result = updateSource(source, decoded, identity, deps.agentsDir);
 			if (result.ok === false)
 				return c.json({ error: result.error }, result.error === SOURCE_IDENTITY_CHANGED_ERROR ? 409 : 400);
 			return c.json(
@@ -98,7 +107,36 @@ export function registerSourceChangeRoutes(app: Hono, deps: SourceChangeRouteDep
 					created: result.created,
 					queued: true,
 					job: deps.index(result.source),
-					...(previous ? { previous: await previous.json() } : {}),
+				},
+				202,
+			);
+		} finally {
+			release();
+		}
+	};
+
+	const move = async (
+		c: Context,
+		source: SignetSourceEntry,
+		identity: SourceWriteIdentity,
+		decoded: SourceChange,
+	): Promise<Response> => {
+		const stale = unchanged(c, source, identity);
+		if (stale) return stale;
+		const previous = await deps.remove(c);
+		if (previous.status !== 200 && previous.status !== 202) return previous;
+		const release = await deps.lease(c, sourceIdFor(decoded));
+		if (typeof release !== "function") return release;
+		try {
+			const result = moveSource(source, decoded, identity, deps.agentsDir);
+			if (result.ok === false) return c.json({ error: result.error, previous: await previous.json() }, 400);
+			return c.json(
+				{
+					source: deps.present(c, result.source),
+					created: result.created,
+					queued: true,
+					job: deps.index(result.source),
+					previous: await previous.json(),
 				},
 				202,
 			);

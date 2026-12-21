@@ -14,6 +14,7 @@ export interface SourceItemPurgeInput {
 	readonly agentId: string;
 	readonly sourcePaths: readonly string[];
 	readonly at: string;
+	readonly fence: () => boolean;
 }
 
 export interface SourceItemPurgeResult {
@@ -34,6 +35,7 @@ export async function purgeSourceItems(input: SourceItemPurgeInput): Promise<Sou
 	for (let start = 0; start < input.sourcePaths.length; start += ITEM_BATCH) {
 		const batch = input.sourcePaths.slice(start, start + ITEM_BATCH);
 		for (const sourcePath of batch) {
+			if (!input.fence()) return { structure, tombstoned };
 			const purged = await purgeSourceArtifactStructureAsync({
 				agentId: input.agentId,
 				sourceId: input.sourceId,
@@ -41,6 +43,7 @@ export async function purgeSourceItems(input: SourceItemPurgeInput): Promise<Sou
 			});
 			structure += purged.entities + purged.aspects + purged.attributes + purged.dependencies;
 		}
+		if (!input.fence()) return { structure, tombstoned };
 		await dbOwnerTransaction(
 			batch.map((sourcePath) => {
 				const tombstone = sourceItemTombstoneStatement({ ...input, sourcePath });
