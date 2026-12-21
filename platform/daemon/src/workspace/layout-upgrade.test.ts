@@ -335,6 +335,7 @@ describe("upgradeWorkspaceLayout", () => {
 		const { root } = v1Workspace();
 		const external = workspace();
 		write(root, "custom-transcripts/codex/transcripts/transcript.jsonl", "{}\n");
+		write(root, "custom-transcripts/codex/transcripts/transcript.jsonl.repair-evidence", "{}\n");
 		persistWorkspaceLayout(root, { version: 1, overrides: { transcripts: "custom-transcripts", cache: external } });
 
 		expect(upgradeWorkspaceLayout(root)).toMatchObject({ status: "upgraded" });
@@ -344,6 +345,7 @@ describe("upgradeWorkspaceLayout", () => {
 		expect(layout.transcripts).toBe(join(root, "custom-transcripts"));
 		expect(layout.cache).toBe(external);
 		expect(readFileSync(join(root, "custom-transcripts/codex/transcript.jsonl"), "utf8")).toBe("{}\n");
+		expect(readFileSync(join(root, "custom-transcripts/codex/transcript.jsonl.repair-evidence"), "utf8")).toBe("{}\n");
 		expect(existsSync(join(root, "custom-transcripts/codex/transcripts"))).toBe(false);
 		expect(existsSync(join(root, "data/legacy-memory/cache/embedding.bin"))).toBe(true);
 	});

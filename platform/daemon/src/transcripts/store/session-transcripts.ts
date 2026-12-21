@@ -66,6 +66,7 @@ import {
 	transcriptTextToTurns,
 } from "./jsonl";
 import { repairCanonicalTranscript } from "./canonical-repair";
+import { canonicalRepairEvidencePath, isCanonicalRepairEvidencePath } from "./jsonl-repair";
 import { normalizeSessionTranscript, withoutLineBreaks } from "./normalization";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
@@ -659,9 +660,10 @@ export function deleteSessionTranscriptInTx(
 		for (const path of new Set(
 			storedRows.map((stored) => canonicalTranscriptPath(basePath, stored.harness ?? "unknown")),
 		)) {
-			db.prepare(
-				"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-			).run(...scope, path);
+			for (const file of [path, canonicalRepairEvidencePath(path)])
+				db.prepare(
+					"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
+				).run(...scope, file);
 			db.prepare(
 				"INSERT OR IGNORE INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,?,?)",
 			).run(...scope, path, 0, transcriptPrefix([]));
@@ -910,9 +912,11 @@ export function deleteSessionTranscriptInTx(
 			budget -= items.length;
 		}
 		if (budget > 0) {
-			db.prepare(
-				"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-			).run(...scope, canonicalTranscriptPath(basePath, row.harness ?? "unknown"));
+			const canonical = canonicalTranscriptPath(basePath, row.harness ?? "unknown");
+			for (const file of [canonical, canonicalRepairEvidencePath(canonical)])
+				db.prepare(
+					"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
+				).run(...scope, file);
 			phase = "files";
 		}
 	}
@@ -1040,6 +1044,7 @@ export async function deleteSessionTranscriptOwned(
 		if (Date.now() >= deadlineAt - 350) return { ...deletionResult(row), pendingReason: "Owner job budget exhausted" };
 		const canonical =
 			file.canonical !== null || file.path === canonicalTranscriptPath(basePath, row.harness ?? "unknown");
+		const repairEvidence = isCanonicalRepairEvidencePath(file.path);
 		try {
 			const result = await redactTranscriptFileBatch({
 				basePath,
@@ -1120,7 +1125,7 @@ export async function deleteSessionTranscriptOwned(
 					row.receipt_generation,
 					file.path,
 				);
-				if (result.done) {
+				if (result.done && !(repairEvidence && result.missing)) {
 					const counts = deletionCounts(row.counts);
 					counts.records = (counts.records ?? 0) + (result.checkpoint?.records ?? 0);
 					counts.filePathsCleaned = (counts.filePathsCleaned ?? 0) + 1;
@@ -1131,6 +1136,7 @@ export async function deleteSessionTranscriptOwned(
 					);
 				}
 			});
+			if (repairEvidence && result.missing) batch--;
 		} catch (error) {
 			logger.warn("transcripts", "Transcript byte cleanup pending", {
 				agentId: input.agentId,

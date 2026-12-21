@@ -25,7 +25,8 @@ import {
 } from "./session-transcripts";
 import { bypassSession, isSessionBypassed } from "../../sessions/tracker";
 import { writeCanonicalTranscriptFromSnapshot } from "../capture/capture";
-import { canonicalTranscriptPath } from "./jsonl";
+import { canonicalTranscriptPath, writeCanonicalTranscriptSnapshot } from "./jsonl";
+import { repairCanonicalTranscript } from "./canonical-repair";
 import { writeSummaryArtifact, indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import { archiveToCold } from "../../workers/retention";
 import { localPrincipal } from "../../auth/principal";
@@ -1582,4 +1583,49 @@ test("record timestamps reject pre-watermark replay even when content has change
 	});
 	expect(output).toBe("Assistant: fresh dated reply");
 	expect(readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8")).not.toContain("old changed content");
+});
+
+test("deleting a session purges its bytes from canonical repair evidence", async () => {
+	const at = "2020-01-01T00:00:00.000Z";
+	for (const key of ["evidence-gone", "evidence-kept"]) {
+		await upsertSessionTranscriptAsync(key, `User: ${key} private quokka`, "codex", null, "review", at);
+		await writeCanonicalTranscriptSnapshot({
+			basePath: root,
+			agentId: "review",
+			harness: "codex",
+			sessionKey: key,
+			sourceFormat: "markdown",
+			capturedAt: at,
+			transcript: `User: ${key} private quokka`,
+		});
+	}
+	const path = canonicalTranscriptPath(root, "codex");
+	const [gone, kept] = readFileSync(path, "utf8").trimEnd().split("\n");
+	writeFileSync(path, `${gone}${kept}\n`);
+	await repairCanonicalTranscript({ basePath: root, harness: "codex" });
+	const sidecar = `${path}.repair-evidence`;
+	const preserved = (): string[] =>
+		readFileSync(sidecar, "utf8")
+			.trimEnd()
+			.split("\n")
+			.filter((line) => line.length > 0)
+			.map((line) => Buffer.from((JSON.parse(line) as { bytes: string }).bytes, "base64").toString("utf8"));
+	expect(preserved().join("")).toContain("evidence-gone private quokka");
+	let result = await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: "evidence-gone",
+		hard: false,
+		changedBy: "test",
+	});
+	for (let i = 0; result.status === "pending" && i < 20; i++)
+		result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: "evidence-gone",
+			hard: false,
+			changedBy: "test",
+		});
+	expect(result.status).toBe("complete");
+	expect(readFileSync(path, "utf8")).not.toContain("evidence-gone private quokka");
+	expect(preserved().join("")).not.toContain("evidence-gone private quokka");
+	expect(preserved().join("")).toContain("evidence-kept private quokka");
 });

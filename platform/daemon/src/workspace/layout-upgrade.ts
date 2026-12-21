@@ -28,7 +28,8 @@ import {
 export const WORKSPACE_LAYOUT_UPGRADE_FILE = ".workspace-layout-upgrade.json";
 
 const ARTIFACT_FILE = /^[^/\\]+--(?:summary|transcript|compaction|manifest)\.md$/;
-const TRANSCRIPT_FILE = /^transcript\.jsonl(?:\.(?:lock|snapshot-tmp|rewrite-tmp))?$/;
+const TRANSCRIPT_FILE =
+	/^transcript\.jsonl(?:\.(?:lock|snapshot-tmp|rewrite-tmp|repair-tmp|repair-evidence(?:\.lock)?))?$/;
 const DATABASE_SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
 const LEGACY_DIRECTORIES: ReadonlySet<string> = new Set(["backups", "cache", "imports"]);
 const LEGACY_TEMPLATE_FILES: ReadonlySet<string> = new Set(["requirements.txt", "requirements-base.txt"]);
