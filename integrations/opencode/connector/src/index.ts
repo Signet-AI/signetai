@@ -63,7 +63,10 @@ function writeConfigValue(save: Save, configPath: string, path: readonly (string
 
 export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
 	const xdg = env.XDG_CONFIG_HOME?.trim();
-	return join(xdg ? resolve(expandHome(xdg)) : join(homedir(), ".config"), "opencode");
+	return join(
+		xdg ? resolve(expandHome(xdg)) : join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".config"),
+		"opencode",
+	);
 }
 
 function configuredDaemonUrl(): string | undefined {

@@ -30,7 +30,7 @@ import { NodeTransport, resolveTarget } from "@signet/sdk/node";
 import { SignetApiError } from "@signet/sdk";
 
 function hermesUserHome(env: NodeJS.ProcessEnv): string {
-	return env.HOME?.trim() || homedir();
+	return env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
 }
 
 export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {

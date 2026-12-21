@@ -1196,7 +1196,7 @@ function unpatchNativePluginConfig(path: string, fs: Fs = direct): boolean {
 
 export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
 	const configured = env.CODEX_HOME?.trim();
-	return configured ? expandHome(configured) : join(homedir(), ".codex");
+	return configured ? expandHome(configured) : join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".codex");
 }
 
 export class CodexConnector extends BaseConnector {
