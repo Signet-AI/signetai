@@ -41,6 +41,13 @@ import {
 	unlinkedMemories,
 } from "../../db/maintenance/repair-selection";
 import { linkMemoryToEntities, previewMemoryEntityLinks } from "../../recall/graph/inline-entity-linker.js";
+import {
+	ALL_AGENTS_SCOPE,
+	decodeRepairCursor,
+	encodeRepairCursor,
+	type RepairCursorKey,
+	type RepairCursorKind,
+} from "../../db/maintenance/repair-cursor";
 import { decodeBody } from "../server/request-body";
 import { json, respondInvalid, respondRepair } from "../server/outcome";
 import { resolveScopedAgent } from "../server/request-scope";
@@ -129,6 +136,16 @@ export function registerRepairRoutes(
 		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
 		return [scoped.agentId];
+	};
+	const readCursor = <K extends RepairCursorKind>(
+		c: Context,
+		kind: K,
+		scope: string,
+		cursor: string | null | undefined,
+	): { readonly key: RepairCursorKey<K> | undefined } | Response => {
+		if (cursor === undefined || cursor === null) return { key: undefined };
+		const decoded = decodeRepairCursor(kind, scope, cursor);
+		return decoded.ok ? { key: decoded.key } : respondInvalid(c, "cursor", decoded.reason);
 	};
 	const forAgents = async (
 		c: Context,
@@ -233,6 +250,8 @@ export function registerRepairRoutes(
 		const body = await decodeBody(c, "ReembedMigrationBody");
 		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		const cursor = readCursor(c, "re-embed-migration", scoped.agentId, body.cursor);
+		if (cursor instanceof Response) return cursor;
 		const result = await reembedModelMigration(
 			accessor(),
 			cfg.pipelineV2,
@@ -243,9 +262,19 @@ export function registerRepairRoutes(
 			scoped.agentId,
 			body.batchSize ?? 50,
 			body.dryRun === true,
-			{ all: body.all === true, cursor: body.cursor ?? undefined },
+			{ all: body.all === true, cursor: cursor.key },
 		);
-		return respondRepair(c, result);
+		const next = result.details?.cursor;
+		return respondRepair(c, {
+			...result,
+			details: {
+				...result.details,
+				cursor:
+					typeof next === "string" && next.length > 0
+						? encodeRepairCursor("re-embed-migration", scoped.agentId, next)
+						: null,
+			},
+		});
 	});
 
 	app.post("/api/repair/resync-vec", async (c) => {
@@ -355,25 +384,29 @@ export function registerRepairRoutes(
 		const body = await decodeBody(c, "PruneGenericEntitiesBody");
 		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
-		const cursor = body.cursor ?? undefined;
+		const cursor = readCursor(c, "prune-generic-entities", scoped.agentId, body.cursor);
+		if (cursor instanceof Response) return cursor;
 		const result = await pruneGenericEntities(accessor(), cfg.pipelineV2, resolveRepairContext(c), repairLimiter, {
 			batchSize: body.batchSize ?? undefined,
 			candidateLimit: body.candidateLimit ?? undefined,
 			inspectionLimit: body.inspectionLimit ?? undefined,
 			dryRun: body.dryRun ?? true,
 			agentId: scoped.agentId,
-			cursor:
-				cursor === undefined
-					? undefined
-					: {
-							updatedAt: cursor.updatedAt,
-							id: cursor.id,
-							agentId: cursor.agentId ?? undefined,
-							scanGeneration: cursor.scanGeneration ?? undefined,
-						},
+			cursor: cursor.key === undefined ? undefined : { ...cursor.key, agentId: scoped.agentId },
 			signal: c.req.raw.signal,
 		});
-		return respondRepair(c, result);
+		const next: unknown = result.details?.cursor;
+		const key =
+			typeof next === "object" && next !== null && "updatedAt" in next && "id" in next && "scanGeneration" in next
+				? { updatedAt: String(next.updatedAt), id: String(next.id), scanGeneration: Number(next.scanGeneration) }
+				: null;
+		return respondRepair(c, {
+			...result,
+			details: {
+				...result.details,
+				cursor: key === null ? null : encodeRepairCursor("prune-generic-entities", scoped.agentId, key),
+			},
+		});
 	});
 
 	app.get("/api/repair/cold-stats", (c) => {
@@ -438,14 +471,17 @@ export function registerRepairRoutes(
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
 		const agentId = scoped.agentId;
 		const batchSize = body.batchSize ?? 500;
-		const cursor = body.cursor ?? "";
+		const decoded = readCursor(c, "relink-entities", agentId, body.cursor);
+		if (decoded instanceof Response) return decoded;
+		const cursor = decoded.key ?? "";
 		const db = accessor();
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		const batch: readonly MemoryRow[] = db.withReadDb(
 			(read: ReadDb) => unlinkedMemories(read, agentId, cursor, batchSize),
 			"db:repair.relink-entities.select",
 		);
-		const next = batch.at(-1)?.id ?? cursor;
+		const nextKey = batch.at(-1)?.id ?? cursor;
+		const next = nextKey ? encodeRepairCursor("relink-entities", agentId, nextKey) : null;
 		const totals = { linked: 0, entities: 0, aspects: 0, attributes: 0, memories: 0 };
 		const add = (result: ReturnType<typeof linkMemoryToEntities>): void => {
 			totals.linked += result.linked;
@@ -488,7 +524,7 @@ export function registerRepairRoutes(
 		}
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		const remaining: number = db.withReadDb(
-			(read: ReadDb) => countUnlinked(read, agentId, next),
+			(read: ReadDb) => countUnlinked(read, agentId, nextKey),
 			"db:repair.relink-entities.remaining",
 		);
 		return json(c, {
@@ -512,10 +548,12 @@ export function registerRepairRoutes(
 		const cfg = resolveMemoryConfig(AGENTS_DIR);
 		if (!cfg.pipelineV2.hints?.enabled) return c.json({ error: "Hints disabled in pipeline config" }, 400);
 		const body = await decodeBody(c, "BackfillHintsBody");
+		const decoded = readCursor(c, "backfill-hints", ALL_AGENTS_SCOPE, body.cursor);
+		if (decoded instanceof Response) return decoded;
 		const db = accessor();
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 		const batch: ReturnType<typeof enqueueHintBatch> = db.withWriteTx(
-			(write: WriteDb) => enqueueHintBatch(write, body.cursor ?? "", body.batchSize ?? 50),
+			(write: WriteDb) => enqueueHintBatch(write, decoded.key ?? "", body.batchSize ?? 50),
 			"db:repair.backfill-hints.enqueue",
 		);
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
@@ -529,7 +567,7 @@ export function registerRepairRoutes(
 			processed: batch.processed,
 			affected: batch.enqueued,
 			remaining,
-			cursor: batch.cursor,
+			cursor: batch.cursor ? encodeRepairCursor("backfill-hints", ALL_AGENTS_SCOPE, batch.cursor) : null,
 			complete: remaining === 0,
 			message:
 				remaining > 0

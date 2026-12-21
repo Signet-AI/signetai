@@ -10,6 +10,7 @@ import { spawnHidden, runMigrations } from "@signet/core";
 import { parseAuthConfig } from "../../auth";
 import type { DbAccessor, ReadAdmissionOptions, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { resetPressureState } from "../../telemetry/pressure/system-pressure";
+import { encodeRepairCursor } from "../../db/maintenance/repair-cursor";
 import { registerRepairRoutes } from "./repair-routes";
 
 let db: Database;
@@ -148,7 +149,11 @@ describe("POST /api/repair/prune-generic-entities", () => {
 			).run("entity-prune-cursor", "Project Phoenix", "project phoenix", "agent-relink", now, now);
 		});
 
-		const cursor = { updatedAt: "0000-01-01T00:00:00.000Z", id: "zzzz", agentId: "agent-relink", scanGeneration: 2 };
+		const cursor = encodeRepairCursor("prune-generic-entities", "agent-relink", {
+			updatedAt: "0000-01-01T00:00:00.000Z",
+			id: "zzzz",
+			scanGeneration: 2,
+		});
 		const response = await makeApp().request("/api/repair/prune-generic-entities", {
 			method: "POST",
 			headers: requestHeaders(),
@@ -172,7 +177,7 @@ describe("POST /api/repair/prune-generic-entities", () => {
 			},
 		});
 	});
-	it("restarts from the beginning for a legacy cursor without a scan generation", async () => {
+	it("rejects a raw object cursor instead of restarting the scan", async () => {
 		const response = await makeApp().request("/api/repair/prune-generic-entities", {
 			method: "POST",
 			headers: requestHeaders(),
@@ -185,8 +190,8 @@ describe("POST /api/repair/prune-generic-entities", () => {
 			}),
 		});
 
-		expect(response.status).toBe(200);
-		expect(await response.json()).toMatchObject({ action: "pruneGenericEntities", success: true });
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({ outcome: { status: "invalid", field: "cursor" } });
 	});
 });
 

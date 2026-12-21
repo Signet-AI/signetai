@@ -440,40 +440,6 @@
       ],
       "title": "Effect"
     },
-    "GenericEntityCursorBody": {
-      "additionalProperties": false,
-      "properties": {
-        "agentId": {
-          "minLength": 1,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "id": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "scanGeneration": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "updatedAt": {
-          "minLength": 1,
-          "type": "string"
-        }
-      },
-      "required": [
-        "updatedAt",
-        "id"
-      ],
-      "title": "GenericEntityCursorBody",
-      "type": "object"
-    },
     "IdSelectionBody": {
       "additionalProperties": false,
       "properties": {
@@ -2868,13 +2834,10 @@
           ]
         },
         "cursor": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/GenericEntityCursorBody"
-            },
-            {
-              "type": "null"
-            }
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
           ]
         },
         "dryRun": {
