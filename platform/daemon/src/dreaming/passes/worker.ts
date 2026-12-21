@@ -712,22 +712,15 @@ export function startDreamingWorker(
 		for (let index = 0; index < count && !stopped && Date.now() < deadline; index += 1) {
 			const partition = scanned[(start + index) % scanned.length];
 			if (partition === undefined) continue;
-			try {
-				await enqueueDreamingHygieneAttention(
-					accessor,
-					partition.agentId,
-					undefined,
-					caps,
-					options.ownerMaintenance,
-					null,
-				);
-				await enqueueDreamingSurprisalAttention(accessor, partition.agentId, cfg, options.ownerMaintenance, null);
-			} catch (e) {
-				logger.error("dreaming-worker", "Dreaming scope check failed", undefined, {
-					agentId: partition.agentId,
-					error: e instanceof Error ? e.message : String(e),
-				});
-			}
+			await enqueueDreamingHygieneAttention(
+				accessor,
+				partition.agentId,
+				undefined,
+				caps,
+				options.ownerMaintenance,
+				null,
+			);
+			await enqueueDreamingSurprisalAttention(accessor, partition.agentId, cfg, options.ownerMaintenance, null);
 		}
 	}
 
