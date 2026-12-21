@@ -1,4 +1,4 @@
-import { catalogModelWarnings, routeBlockedBy, routeTargetNotes } from "@/lib/inference-errors";
+import { catalogModelLabel, catalogModelWarnings, routeBlockedBy, routeTargetNotes } from "@/lib/inference-errors";
 import { Button } from "@/components/ui/button";
 import { SearchField } from "@/components/ui/field";
 import { Metric } from "@/components/ui/metric";
@@ -404,7 +404,10 @@ function TargetEditor({
 		}
 	}, [endpoint, executor, kind, memoryPrivacy, pendingRemote, remoteConsentDismissed, targetName]);
 	const family = backendFamily(executor);
-	const modelOptions = (catalog?.models[family] ?? []).map((m) => ({ value: m.id, label: `${m.name} (${m.id})` }));
+	const modelOptions = (catalog?.models[family] ?? []).map((m) => ({
+		value: m.id,
+		label: catalogModelLabel(catalog, family, m),
+	}));
 
 	const backendOptions = (() => {
 		const opts: { value: string; label: string }[] = [];

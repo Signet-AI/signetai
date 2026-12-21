@@ -1490,10 +1490,15 @@ function chatgptToken(accountId: string): string {
 	return `header.${claims}.signature`;
 }
 
+interface CapturedRequest {
+	readonly url: string;
+	readonly headers: Headers;
+}
+
 async function withChatgptAccount(
 	accountId: string,
-	models: Response | (() => Response),
-	run: (dir: string) => Promise<void>,
+	models: (request: CapturedRequest) => Promise<Response>,
+	run: (dir: string, requests: CapturedRequest[]) => Promise<void>,
 ): Promise<void> {
 	const dir = mkdtempSync(join(tmpdir(), "signet-router-chatgpt-models-"));
 	let keyringValue: string | undefined;
@@ -1545,14 +1550,19 @@ async function withChatgptAccount(
 			access: chatgptToken(accountId),
 			expires: Date.now() + 60 * 60_000,
 		});
-		globalThis.fetch = mock((input: string | URL | Request) => {
-			const url = String(input);
-			if (url.startsWith("https://chatgpt.com/backend-api/codex/models")) {
-				return Promise.resolve(typeof models === "function" ? models() : models);
+		const requests: CapturedRequest[] = [];
+		globalThis.fetch = mock((input: string | URL | Request, init?: RequestInit) => {
+			const request = { url: String(input), headers: new Headers(init?.headers) };
+			requests.push(request);
+			if (request.url.startsWith("https://chatgpt.com/backend-api/codex/models")) return models(request);
+			if (request.url.startsWith("https://chatgpt.com/backend-api/codex/responses")) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ error: { message: "captured inference request" } }), { status: 400 }),
+				);
 			}
-			return Promise.reject(new Error(`unexpected fetch ${url}`));
+			return Promise.reject(new Error(`unexpected fetch ${request.url}`));
 		}) as unknown as typeof fetch;
-		await run(dir);
+		await run(dir, requests);
 	} finally {
 		setSecretKeyringForTests(null);
 		rmSync(dir, { recursive: true, force: true });
@@ -1560,35 +1570,103 @@ async function withChatgptAccount(
 }
 
 describe("InferenceRouter ChatGPT account models", () => {
-	it("reports a target whose model the signed-in ChatGPT account does not offer as broken", async () => {
-		await withChatgptAccount(
-			"account-rejects-model",
-			new Response(JSON.stringify({ models: [{ slug: "gpt-6-luna" }, { slug: "gpt-6-sol" }] }), { status: 200 }),
-			async (dir) => {
+	const listed = (): Promise<Response> =>
+		Promise.resolve(new Response(JSON.stringify({ models: [{ slug: "gpt-6-luna" }, { slug: "gpt-6-sol" }] })));
+
+	it("requests the account model list with the inference request's client identity", async () => {
+		const originalWebSocket = globalThis.WebSocket;
+		const websocketHeaders: Headers[] = [];
+		class RefusedWebSocket {
+			constructor(_url: string | URL, options?: { readonly headers?: HeadersInit }) {
+				websocketHeaders.push(new Headers(options?.headers));
+				throw new Error("websocket refused in test");
+			}
+		}
+		Object.defineProperty(globalThis, "WebSocket", { value: RefusedWebSocket, configurable: true, writable: true });
+		try {
+			await withChatgptAccount("account-identity", listed, async (dir, requests) => {
 				const router = getOrCreateInferenceRouter(dir);
-				const status = await router.status(true);
-				expect(status.ok).toBe(true);
-				if (!status.ok) return;
-				const rejected = status.value.runtimeSnapshot.targets["chatgpt/rejected"];
-				expect(rejected?.available).toBe(false);
-				expect(rejected?.unavailableReason).toContain(
-					"model gpt-6.2-sol is not offered to the signed-in ChatGPT account",
-				);
-				expect(status.value.runtimeSnapshot.targets["chatgpt/offered"]?.available).toBe(true);
-				expect(status.value.modelAccess["chatgpt/offered"]).toEqual({ state: "verified", model: "gpt-6-luna" });
-				expect(status.value.modelAccess["chatgpt/rejected"]?.state).toBe("unsupported");
-				const decision = await router.explain({ operation: "interactive" });
-				expect(decision.ok && decision.value.targetRef).toBe("chatgpt/offered");
-				const pinned = await router.explain({ operation: "interactive", explicitTargets: ["chatgpt/rejected"] });
-				expect(JSON.stringify(pinned)).toContain("model gpt-6.2-sol is not offered to the signed-in ChatGPT account");
-			},
-		);
+				await router.execute({ operation: "interactive", explicitTargets: ["chatgpt/offered"] }, "Hi", {
+					maxTokens: 8,
+					timeoutMs: 5000,
+				});
+				await router.status(true);
+				const inference = requests.find((request) => request.url.includes("/codex/responses"));
+				const list = requests.find((request) => request.url.includes("/codex/models"));
+				expect(inference).toBeDefined();
+				expect(list).toBeDefined();
+				if (!inference || !list) return;
+				for (const name of ["originator", "user-agent", "authorization", "chatgpt-account-id"]) {
+					expect(list.headers.get(name)).toBe(inference.headers.get(name));
+				}
+				expect(list.headers.get("originator")).toBeTruthy();
+				expect(websocketHeaders.length).toBeGreaterThan(0);
+				for (const ws of websocketHeaders) {
+					expect(ws.get("originator")).toBe(list.headers.get("originator"));
+					expect(ws.get("user-agent")).toBe(list.headers.get("user-agent"));
+				}
+				const version = new URL(list.url).searchParams.get("client_version");
+				expect(inference.headers.get("user-agent")?.startsWith(`pi/${version} `)).toBe(true);
+			});
+		} finally {
+			Object.defineProperty(globalThis, "WebSocket", { value: originalWebSocket, configurable: true, writable: true });
+		}
+	});
+
+	it("reports a model the account does not list without blocking routing to it", async () => {
+		await withChatgptAccount("account-omits-model", listed, async (dir) => {
+			const router = getOrCreateInferenceRouter(dir);
+			const status = await router.status(true);
+			expect(status.ok).toBe(true);
+			if (!status.ok) return;
+			expect(status.value.runtimeSnapshot.targets["chatgpt/rejected"]?.available).toBe(true);
+			expect(status.value.modelAccess["chatgpt/offered"]).toEqual({ state: "listed", model: "gpt-6-luna" });
+			expect(status.value.modelAccess["chatgpt/rejected"]).toMatchObject({
+				state: "not_listed",
+				model: "gpt-6.2-sol",
+			});
+			const pinned = await router.explain({ operation: "interactive", explicitTargets: ["chatgpt/rejected"] });
+			expect(pinned.ok && pinned.value.targetRef).toBe("chatgpt/rejected");
+		});
+	});
+
+	it("never waits for the account model list on the routing path", async () => {
+		let release: (() => void) | undefined;
+		const pending = (): Promise<Response> =>
+			new Promise((resolve) => {
+				release = () => resolve(new Response(JSON.stringify({ models: [{ slug: "gpt-6-luna" }] })));
+			});
+		await withChatgptAccount("account-slow-list", pending, async (dir, requests) => {
+			const router = getOrCreateInferenceRouter(dir);
+			const listRequests = (): number => requests.filter((request) => request.url.includes("/codex/models")).length;
+			const deadline = <T>(work: Promise<T>): Promise<T | "timed out"> =>
+				Promise.race([work, new Promise<"timed out">((resolve) => setTimeout(() => resolve("timed out"), 1000))]);
+
+			const decision = await deadline(router.explain({ operation: "interactive" }, true));
+			expect(decision).not.toBe("timed out");
+			expect(listRequests()).toBe(0);
+
+			const status = await deadline(router.status(false));
+			expect(status).not.toBe("timed out");
+			if (status === "timed out" || !status.ok) return;
+			expect(status.value.modelAccess["chatgpt/rejected"]).toEqual({
+				state: "unverified",
+				model: "gpt-6.2-sol",
+				reason: "ChatGPT model list is still loading",
+			});
+			await Bun.sleep(20);
+			expect(listRequests()).toBe(1);
+			release?.();
+			await Bun.sleep(20);
+			const warmed = await router.status(false);
+			expect(warmed.ok && warmed.value.modelAccess["chatgpt/offered"]?.state).toBe("listed");
+		});
 	});
 
 	it("keeps targets usable and reports an unverified model list when the account list is unavailable", async () => {
 		await withChatgptAccount(
 			"account-list-unavailable",
-			() => new Response("upstream unavailable", { status: 503 }),
+			() => Promise.resolve(new Response("upstream unavailable", { status: 503 })),
 			async (dir) => {
 				const router = getOrCreateInferenceRouter(dir);
 				const status = await router.status(true);

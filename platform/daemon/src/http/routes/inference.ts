@@ -29,7 +29,11 @@ import {
 	listOAuthProviderMetadata,
 	startOAuthLogin,
 } from "../../inference/providers/oauth.js";
-import { connectedAccountModels } from "../../inference/providers/account-models.js";
+import {
+	type AccountModelList,
+	connectedAccountModels,
+	warmConnectedAccountModels,
+} from "../../inference/providers/account-models.js";
 import { getInferenceRouterOrNull } from "../../inference/router/router.js";
 import { createDreamingAgentTools } from "../../dreaming/tools/agent-tools";
 import { getDreamingCapability } from "../../dreaming/operations/capabilities";
@@ -1229,30 +1233,19 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 		> = {};
 		const modelErrors: Record<string, string> = {};
 		const recommendedModels: Record<string, string> = {};
-		const modelAccess: Record<
-			string,
-			{ readonly state: "verified" } | { readonly state: "unverified"; readonly reason: string }
-		> = {};
+		const modelAccess: Record<string, AccountModelList> = {};
 		for (const provider of providers) {
 			try {
 				const accountModels = await connectedAccountModels(provider);
-				if (accountModels) {
-					modelAccess[provider] =
-						accountModels.state === "verified"
-							? { state: "verified" }
-							: { state: "unverified", reason: accountModels.reason };
-				}
-				const offered = (id: string): boolean =>
-					accountModels?.state !== "verified" || accountModels.models.includes(id);
-				const catalog = getModels(provider).filter((m) => offered(m.id));
-				const available = catalog.filter((m) => m.input.includes("text"));
+				if (accountModels) modelAccess[provider] = accountModels;
+				const available = getModels(provider).filter((m) => m.input.includes("text"));
 				const defaultId =
 					provider === "openai-codex" || provider === "openai"
 						? MODEL_DEFAULTS.codex
 						: Object.entries(MODEL_DEFAULTS).find(([id]) => id === provider)?.[1];
 				const preferred = available.find((m) => m.id === defaultId);
 				if (preferred) recommendedModels[provider] = preferred.id;
-				models[provider] = catalog.map((m) => ({
+				models[provider] = getModels(provider).map((m) => ({
 					id: m.id,
 					name: m.name,
 					contextWindow: m.contextWindow,
@@ -1283,9 +1276,13 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 	app.post("/api/inference/oauth/login/:id", (c) => {
 		try {
 			if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
+			const providerId = c.req.param("id");
 			const login = startOAuthLogin(
-				c.req.param("id"),
-				() => getInferenceRouterOrNull()?.invalidateCredentialState(),
+				providerId,
+				() => {
+					getInferenceRouterOrNull()?.invalidateCredentialState();
+					warmConnectedAccountModels(providerId);
+				},
 				c.req.raw.signal,
 			);
 			return new Response(login.stream, {
