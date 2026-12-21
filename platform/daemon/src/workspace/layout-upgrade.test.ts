@@ -335,11 +335,6 @@ describe("upgradeWorkspaceLayout", () => {
 		const { root } = v1Workspace();
 		const external = workspace();
 		write(root, "custom-transcripts/codex/transcripts/transcript.jsonl", "{}\n");
-		write(
-			root,
-			"custom-transcripts/codex/transcripts/transcript.jsonl.repair-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			"{}\n",
-		);
 		persistWorkspaceLayout(root, { version: 1, overrides: { transcripts: "custom-transcripts", cache: external } });
 
 		expect(upgradeWorkspaceLayout(root)).toMatchObject({ status: "upgraded" });
@@ -349,15 +344,6 @@ describe("upgradeWorkspaceLayout", () => {
 		expect(layout.transcripts).toBe(join(root, "custom-transcripts"));
 		expect(layout.cache).toBe(external);
 		expect(readFileSync(join(root, "custom-transcripts/codex/transcript.jsonl"), "utf8")).toBe("{}\n");
-		expect(
-			readFileSync(
-				join(
-					root,
-					"custom-transcripts/codex/transcript.jsonl.repair-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				),
-				"utf8",
-			),
-		).toBe("{}\n");
 		expect(existsSync(join(root, "custom-transcripts/codex/transcripts"))).toBe(false);
 		expect(existsSync(join(root, "data/legacy-memory/cache/embedding.bin"))).toBe(true);
 	});
@@ -693,7 +679,6 @@ describe("upgradeWorkspaceLayout", () => {
 			`memory/${backup}`,
 			`memory/${backup}.cursor.json`,
 			"memory/.canonical-transcript-backfill-v1.default",
-			"memory/.canonical-transcript-repair-v1",
 			"memory/requirements.txt",
 			"memory/backups/old.db",
 			"memory/tests/test_signetai_like_escaping.py",
@@ -715,7 +700,6 @@ describe("upgradeWorkspaceLayout", () => {
 			backup,
 			`${backup}.cursor.json`,
 			".canonical-transcript-backfill-v1.default",
-			".canonical-transcript-repair-v1",
 			"requirements.txt",
 			"backups/old.db",
 			"scripts/memory.py",

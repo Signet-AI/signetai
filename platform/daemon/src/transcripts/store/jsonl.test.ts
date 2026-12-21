@@ -1,7 +1,7 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as syncFs from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,8 +12,7 @@ import { closeDbAccessor, hasDbAccessor } from "../../db/owner/accessor";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { ensureCanonicalTranscriptHistory as backfillCanonicalTranscriptHistory } from "./session-transcripts";
-import { repairCanonicalTranscript } from "./canonical-repair";
-import { rewriteCanonicalTranscript } from "./jsonl-repair";
+import { readCanonicalUnits } from "./canonical-reader";
 import {
 	appendCanonicalTranscriptSnapshotIfMissing,
 	appendCanonicalTranscriptTurns,
@@ -3036,6 +3035,7 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 	const separated = "before\u2028middle\u2029after";
 	const markerPath = (root: string, scope = "default") =>
 		join(root, "memory", `.canonical-transcript-backfill-v1.${scope}`);
+	const torn = '{"schema":"signet.transcript.v1","captured_at":"2026-10-0';
 
 	function legacyBytes(text: string): string {
 		return text.replace(/\\u2028/g, "\u2028").replace(/\\u2029/g, "\u2029");
@@ -3093,46 +3093,11 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 		return `${lines.filter((line) => line.trim().length > 0).join("\n")}\n`;
 	}
 
-	function records(root: string): Array<{ readonly session_key: string; readonly content: string }> {
-		return readFileSync(canonicalTranscriptPath(root, "codex"), "utf8")
-			.split("\n")
-			.filter((line) => line.length > 0)
-			.map((line) => JSON.parse(line) as { readonly session_key: string; readonly content: string });
-	}
-
-	function evidenceFiles(path: string): string[] {
-		const dir = dirname(path);
-		return syncFs
-			.readdirSync(dir)
-			.filter((name) => /^transcript\.jsonl\.repair-[0-9a-f]{64}$/.test(name))
-			.map((name) => join(dir, name));
-	}
-
-	function evidence(path: string): Array<{
-		readonly reason: string;
-		readonly sessionKey: string | null;
-		readonly offset: number;
-		readonly bytes: Buffer;
-	}> {
-		return evidenceFiles(path)
-			.map((file) => readFileSync(file, "utf8"))
-			.join("")
-			.trimEnd()
-			.split("\n")
-			.map((line) => {
-				const entry = JSON.parse(line) as {
-					reason: string;
-					session_key: string | null;
-					offset: number;
-					bytes: string;
-				};
-				return {
-					reason: entry.reason,
-					sessionKey: entry.session_key,
-					offset: entry.offset,
-					bytes: Buffer.from(entry.bytes, "base64"),
-				};
-			});
+	async function records(root: string): Promise<Array<[string | null, string]>> {
+		const read: Array<[string | null, string]> = [];
+		for await (const unit of readCanonicalUnits(canonicalTranscriptPath(root, "codex")))
+			if (unit.record) read.push([unit.record.session_key, unit.record.content]);
+		return read;
 	}
 
 	function markdownSession(root: string, sessionKey: string, agentId: string | null = "default"): void {
@@ -3146,11 +3111,16 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 		});
 	}
 
+	const markdownRecords: Array<[string, string]> = [
+		["markdown-session", "markdown-session prompt"],
+		["markdown-session", "markdown-session reply"],
+	];
+
 	test("backfill ingests markdown beside records holding raw line separators", async () => {
 		const root = makeRoot("legacy-raw-separators");
 		const path = await writeLegacySession(root, "raw-session", `User: prompt\n${separated}\nAssistant: ok`);
-		const legacy = readFileSync(path, "utf8");
-		expect(legacy).toContain("\u2028");
+		const legacy = readFileSync(path);
+		expect(legacy.toString("utf8")).toContain("\u2028");
 		markdownSession(root, "markdown-session");
 		const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
 		try {
@@ -3159,12 +3129,11 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 		} finally {
 			warn.mockRestore();
 		}
-		expect(readFileSync(path, "utf8").startsWith(legacy)).toBe(true);
-		expect(records(root).map((record) => [record.session_key, record.content])).toEqual([
+		expect(readFileSync(path).subarray(0, legacy.length).equals(legacy)).toBe(true);
+		expect(await records(root)).toEqual([
 			["raw-session", `prompt\n${separated}`],
 			["raw-session", "ok"],
-			["markdown-session", "markdown-session prompt"],
-			["markdown-session", "markdown-session reply"],
+			...markdownRecords,
 		]);
 		expect(existsSync(markerPath(root))).toBe(true);
 	});
@@ -3181,10 +3150,10 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 			transcript: `User: prompt\n${separated}\nAssistant: extended`,
 		});
 		expect(readFileSync(path, "utf8").trimEnd().split("\n")).toHaveLength(2);
-		expect(records(root).map((record) => record.content)).toEqual([`prompt\n${separated}`, "extended"]);
+		expect((await records(root)).map(([, content]) => content)).toEqual([`prompt\n${separated}`, "extended"]);
 	});
 
-	test("backfill rejoins records an earlier rewrite split at line separators", async () => {
+	test("split records are read in place and backfill ingests markdown without rewriting them", async () => {
 		const root = makeRoot("legacy-split-records");
 		const path = await writeLegacySession(
 			root,
@@ -3192,65 +3161,20 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 			`User: prompt\n${separated}\nAssistant: reply\ntwo\u2029\u2028separators\u2028here`,
 		);
 		writeFileSync(path, rewrittenBy101(readFileSync(path, "utf8")));
-		markdownSession(root, "markdown-session");
-		const info = spyOn(logger, "info").mockImplementation(() => undefined);
-		try {
-			await ensureCanonicalTranscriptHistory(root, "default");
-			expect(info).toHaveBeenCalledWith(
-				"transcripts",
-				"Repaired canonical transcript records",
-				expect.objectContaining({
-					harness: "codex",
-					rejoined: 2,
-					separated: 0,
-					preservedFragments: 0,
-					unrecoverable: 0,
-				}),
-			);
-		} finally {
-			info.mockRestore();
-		}
-		expect(records(root).map((record) => [record.session_key, record.content])).toEqual([
-			["split-session", `prompt\n${separated}`],
-			["split-session", "reply\ntwo\u2029\u2028separators\u2028here"],
-			["markdown-session", "markdown-session prompt"],
-			["markdown-session", "markdown-session reply"],
-		]);
-		expect(existsSync(markerPath(root))).toBe(true);
-	});
-
-	test("backfill moves a torn fragment glued to a complete record into repair evidence", async () => {
-		const root = makeRoot("legacy-glued-fragment");
-		const path = await writeLegacySession(root, "first-session", "User: first");
-		await writeCanonicalTranscriptSnapshot({
-			basePath: root,
-			agentId: "default",
-			harness: "codex",
-			sessionKey: "second-session",
-			sourceFormat: "markdown",
-			transcript: "User: second",
-		});
-		const [first, second] = readFileSync(path, "utf8").trimEnd().split("\n");
-		const torn = '{"schema":"signet.transcript.v1","captured_at":"2026-10-0';
-		writeFileSync(path, `${first}\n${torn}${second}\n`);
+		const damaged = readFileSync(path);
 		markdownSession(root, "markdown-session");
 		await ensureCanonicalTranscriptHistory(root, "default");
-		expect(records(root).map((record) => record.session_key)).toEqual([
-			"first-session",
-			"second-session",
-			"markdown-session",
-			"markdown-session",
+		expect(readFileSync(path).subarray(0, damaged.length).equals(damaged)).toBe(true);
+		expect(await records(root)).toEqual([
+			["split-session", `prompt\n${separated}`],
+			["split-session", "reply\ntwo\u2029\u2028separators\u2028here"],
+			...markdownRecords,
 		]);
-		expect(
-			evidence(path)
-				.filter((entry) => entry.reason === "fragment")
-				.map((entry) => entry.bytes.toString("utf8")),
-		).toEqual([torn]);
 		expect(existsSync(markerPath(root))).toBe(true);
 	});
 
-	test("repair keeps every verified record glued on one line and preserves the torn fragment", async () => {
-		const root = makeRoot("glued-complete");
+	test("glued records are read in place and a torn head is skipped", async () => {
+		const root = makeRoot("legacy-glued-records");
 		const path = await writeLegacySession(root, "first-session", "User: first");
 		for (const sessionKey of ["second-session", "third-session"])
 			await writeCanonicalTranscriptSnapshot({
@@ -3262,105 +3186,18 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 				transcript: `User: ${sessionKey}`,
 			});
 		const [first, second, third] = readFileSync(path, "utf8").trimEnd().split("\n");
-		const torn = '{"schema":"signet.transcript.v1","captured_at":"2026-10-0';
-		const original = `${first}${second}\n${torn}${third}\n`;
-		writeFileSync(path, original);
-		const counts = await repairCanonicalTranscript({ basePath: root, harness: "codex" });
-		expect(records(root).map((record) => record.session_key)).toEqual([
-			"first-session",
-			"second-session",
-			"third-session",
-		]);
-		expect(counts).toMatchObject({ separated: 3, preservedFragments: 1, unrecoverable: 0 });
-		const entries = evidence(path);
-		const rebuilt = Buffer.alloc(Buffer.byteLength(original));
-		for (const entry of entries) entry.bytes.copy(rebuilt, entry.offset);
-		expect(rebuilt.toString("utf8")).toBe(original);
-		expect(entries.map((entry) => [entry.reason, entry.sessionKey])).toEqual([
-			["separated", "first-session"],
-			["separated", "second-session"],
-			["fragment", null],
-			["separated", "third-session"],
-		]);
-		expect(evidenceFiles(path).map((file) => statSync(file).mode & 0o777)).toEqual([0o600]);
-	});
-
-	test("repair copies untouched lines byte for byte", async () => {
-		const root = makeRoot("byte-exact");
-		await writeLegacySession(root, "kept-session", "User: kept");
-		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
-		const [kept, split] = readFileSync(path, "utf8").trimEnd().split("\n");
-		const untouched = Buffer.concat([Buffer.from(`${kept}\r\n`), Buffer.from("not json "), Buffer.from([0xff, 0x0a])]);
-		writeFileSync(path, Buffer.concat([untouched, Buffer.from(rewrittenBy101(split ?? ""))]));
-		const counts = await repairCanonicalTranscript({ basePath: root, harness: "codex" });
-		expect(counts).toMatchObject({ rejoined: 1, unrecoverable: 1, firstUnrecoverableLine: 2 });
-		const after = readFileSync(path);
-		expect(after.subarray(0, untouched.length).equals(untouched)).toBe(true);
-		expect(JSON.parse(after.subarray(untouched.length).toString("utf8")).content).toBe(`prompt\n${separated}`);
-	});
-
-	test("evidence publishes by exclusive copy when the filesystem has no hard links", async () => {
-		const root = makeRoot("evidence-no-link");
-		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
-		const damaged = rewrittenBy101(readFileSync(path, "utf8"));
+		const damaged = Buffer.from(`${first}${second}\n${torn}${third}\n`);
 		writeFileSync(path, damaged);
-		const linking = spyOn(fs, "link").mockImplementation(async () => {
-			throw Object.assign(new Error("link not supported"), { code: "ENOTSUP" });
-		});
-		try {
-			const counts = await rewriteCanonicalTranscript(path);
-			expect(counts.rejoined).toBe(1);
-			expect(linking).toHaveBeenCalled();
-		} finally {
-			linking.mockRestore();
-		}
-		expect(records(root).map((record) => record.content)).toEqual([`prompt\n${separated}`]);
-		const files = evidenceFiles(path);
-		expect(files.map((file) => statSync(file).mode & 0o777)).toEqual([0o600]);
-		const rebuilt = Buffer.alloc(Buffer.byteLength(damaged));
-		for (const entry of evidence(path)) entry.bytes.copy(rebuilt, entry.offset);
-		expect(rebuilt.toString("utf8")).toBe(damaged);
-		expect(existsSync(`${path}.repair-evidence-tmp`)).toBe(false);
-	});
-
-	test("a failed exclusive evidence copy leaves no evidence and the transcript unchanged", async () => {
-		const root = makeRoot("evidence-no-link-failure");
-		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
-		const damaged = rewrittenBy101(readFileSync(path, "utf8"));
-		writeFileSync(path, damaged);
-		const failure = Object.assign(new Error("injected evidence write failure"), { code: "ENOSPC" });
-		const open = fs.open;
-		const linking = spyOn(fs, "link").mockImplementation(async () => {
-			throw Object.assign(new Error("link not supported"), { code: "ENOTSUP" });
-		});
-		const opening = spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof open>) => {
-			const handle = await open(...args);
-			if (/\.repair-[0-9a-f]{64}$/.test(String(args[0])))
-				spyOn(handle, "write").mockImplementation(async () => {
-					throw failure;
-				});
-			return handle;
-		});
-		try {
-			await expect(rewriteCanonicalTranscript(path)).rejects.toBe(failure);
-		} finally {
-			opening.mockRestore();
-			linking.mockRestore();
-		}
-		expect(evidenceFiles(path)).toEqual([]);
-		expect(readFileSync(path, "utf8")).toBe(damaged);
-		expect(existsSync(`${path}.repair-evidence-tmp`)).toBe(false);
-		expect(existsSync(`${path}.repair-tmp`)).toBe(false);
-	});
-
-	test("repair keeps the transcript file mode", async () => {
-		const root = makeRoot("repair-mode");
-		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
-		writeFileSync(path, rewrittenBy101(readFileSync(path, "utf8")));
-		chmodSync(path, 0o600);
-		await repairCanonicalTranscript({ basePath: root, harness: "codex" });
-		expect(records(root).map((record) => record.content)).toEqual([`prompt\n${separated}`]);
-		expect(statSync(path).mode & 0o777).toBe(0o600);
+		markdownSession(root, "markdown-session");
+		await ensureCanonicalTranscriptHistory(root, "default");
+		expect(readFileSync(path).subarray(0, damaged.length).equals(damaged)).toBe(true);
+		expect(await records(root)).toEqual([
+			["first-session", "first"],
+			["second-session", "second-session"],
+			["third-session", "third-session"],
+			...markdownRecords,
+		]);
+		expect(existsSync(markerPath(root))).toBe(true);
 	});
 
 	test("an unreadable record blocks its harness once instead of failing every markdown file", async () => {
@@ -3395,9 +3232,9 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 		expect(existsSync(markerPath(root))).toBe(false);
 	});
 
-	test("a repaired backfill is idempotent across scopes", async () => {
+	test("a backfill over split records is idempotent across scopes", async () => {
 		const root = makeRoot("legacy-idempotent");
-		const path = await writeLegacySession(root, "split-session", `User: ${separated}`);
+		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
 		writeFileSync(path, rewrittenBy101(readFileSync(path, "utf8")));
 		markdownSession(root, "markdown-session");
 		await ensureCanonicalTranscriptHistory(root, "default");
@@ -3421,6 +3258,35 @@ describe("canonical transcripts written before U+2028 / U+2029 escaping", () => 
 		expect(stored.map((record) => [record.agent_id, record.session_key])).toEqual([
 			["main", "main-session"],
 			["main", "main-session"],
+		]);
+	});
+
+	test("a snapshot rewrite keeps other sessions' damaged bytes verbatim", async () => {
+		const root = makeRoot("legacy-snapshot-verbatim");
+		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
+		writeFileSync(path, rewrittenBy101(readFileSync(path, "utf8")));
+		const damaged = readFileSync(path);
+		await writeCanonicalTranscriptSnapshot({
+			basePath: root,
+			agentId: "default",
+			harness: "codex",
+			sessionKey: "live-session",
+			sourceFormat: "live",
+			transcript: "User: first",
+		});
+		await writeCanonicalTranscriptSnapshot({
+			basePath: root,
+			agentId: "default",
+			harness: "codex",
+			sessionKey: "live-session",
+			sourceFormat: "markdown",
+			transcript: "User: first\nAssistant: second",
+		});
+		expect(readFileSync(path).subarray(0, damaged.length).equals(damaged)).toBe(true);
+		expect(await records(root)).toEqual([
+			["split-session", `prompt\n${separated}`],
+			["live-session", "first"],
+			["live-session", "second"],
 		]);
 	});
 });
