@@ -5,6 +5,7 @@ import { oidcSchema, settingsSchema } from "./organization-settings-contract";
 import { operatorActor, operatorRequest } from "../runtime/operator/jobs";
 import { EVERYONE_GROUP_ID, attemptAsync } from "@signet/core";
 import { z } from "zod";
+import { userLookupInput } from "./user-lookup-contract";
 import { readableClassificationsFor } from "../memory/classifications/access";
 import { audienceSubjectFromPrincipal, inFlightClassificationSql, resolveReadScope } from "../recall/scope/read-scope";
 import { dbOwnerOrganizationPurgePlan } from "../db/owner/runtime";
@@ -39,9 +40,6 @@ import { rolePermissions } from "./principal";
 
 const text = z.string().trim().min(1).max(128);
 const lookupLimiter = new AuthRateLimiter(60_000, 30);
-export const userLookupInput = z
-	.object({ q: text.min(2), limit: z.coerce.number().int().min(1).max(50).default(20), cursor: text.optional() })
-	.strict();
 export async function lookupUsers(p: Principal, input: unknown) {
 	if (!(p.permissions.has("admin") || (p.compliance && p.permissions.has("classify"))))
 		throw new IdentityError(403, "permission", "Requires admin or compliance access");

@@ -1,4 +1,4 @@
-import { userLookupInput } from "../../auth/organization-admin";
+import { userLookupInput } from "../../auth/user-lookup-contract";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
