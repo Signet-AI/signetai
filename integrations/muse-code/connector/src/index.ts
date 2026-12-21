@@ -14,14 +14,17 @@ import {
 	resolveSignetAgentId,
 	resolveSignetApiKey,
 	resolveInstallApiKey,
+	buildHookCommand,
+	isSignetHookCommand,
 	parseHookLauncher,
+	quoteCommandArg,
+	type InstallLedger,
 	readMcpLauncher,
 	cliFromMcp,
 	mcpFromCli,
 	type ResolvedCommand,
 	resolveSignetCliCommand,
 	resolveSignetDaemonUrl,
-	resolveSignetMcpCommand,
 	resolveHarnessMcpCommand,
 } from "@signet/connector-base";
 import { expandHome, resolvePromptSubmitTimeoutMs, resolveSessionStartTimeoutMs } from "@signet/core";
@@ -74,15 +77,6 @@ type SettingsRead =
 	| { readonly kind: "ok"; readonly value: Record<string, unknown>; readonly hooks: HookMap }
 	| { readonly kind: "invalid"; readonly reason: string };
 
-const ENV_PREFIX = /^(?:SIGNET_[A-Z_]+=(?:'(?:[^']|'\\'')*'|[^\s'"]+)\s+)*/;
-const SIGNET_INVOCATION =
-	/^(?:'(?:[^']|'\\'')*\/signet'|(?:[^\s'"]*\/)?signet)\s+hook\s+(?:session-start|user-prompt-submit|session-end)\s+-H\s+muse-code(?:\s+--codex-json)?$/i;
-
-function shellArg(value: string): string {
-	if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-	return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
 function defaultWorkspacePath(): string {
 	return join(homedir(), ".agents");
 }
@@ -111,10 +105,16 @@ export function buildMuseHookCommand(
 	subcommand: HookSubcommand,
 	env: MuseRuntimeEnv,
 ): string {
-	const assignments = Object.entries(env).map(([key, value]) => `${key}=${shellArg(value)}`);
-	const output = subcommand === "session-end" ? [] : ["--codex-json"];
-	const invocation = [...signetArgs, "hook", subcommand, "-H", HARNESS_ID, ...output].map(shellArg);
-	return [...assignments, ...invocation].join(" ");
+	const assignments = Object.entries(env).map(([key, value]) => `${key}=${quoteCommandArg(value, "linux")}`);
+	const launcher = { command: signetArgs[0] ?? "signet", args: signetArgs.slice(1) };
+	const invocation = buildHookCommand(
+		launcher,
+		subcommand,
+		HARNESS_ID,
+		subcommand === "session-end" ? {} : { output: "codex-json" },
+		"linux",
+	);
+	return [...assignments, invocation].join(" ");
 }
 
 function sessionStartTimeoutSeconds(): number {
@@ -139,7 +139,7 @@ export function buildMuseHooks(signetArgs: readonly string[], env: MuseRuntimeEn
 }
 
 export function isSignetMuseHookCommand(command: string): boolean {
-	return SIGNET_INVOCATION.test(command.trim().replace(ENV_PREFIX, ""));
+	return isSignetHookCommand(command, HARNESS_ID);
 }
 
 function isSignetHandler(handler: unknown): boolean {
@@ -227,11 +227,13 @@ export function buildMuseMcpServer(env: MuseRuntimeEnv, existing?: ResolvedComma
 		mode: "optional",
 	};
 }
-function writeMuseSettings(path: string, value: unknown): void {
+function writeMuseSettings(path: string, value: unknown, ledger?: InstallLedger): void {
 	const exists = existsSync(path);
 	const target = exists ? realpathSync(path) : path;
 	if (!exists) mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-	atomicWriteText(target, `${JSON.stringify(value, null, 2)}\n`, exists ? undefined : 0o600);
+	const text = `${JSON.stringify(value, null, 2)}\n`;
+	if (ledger) ledger.write(target, text, exists ? {} : { mode: 0o600 });
+	else atomicWriteText(target, text, exists ? undefined : 0o600);
 }
 
 export class MuseCodeConnector extends BaseConnector {
@@ -274,6 +276,7 @@ export class MuseCodeConnector extends BaseConnector {
 			);
 		}
 		const workspace = resolve(expandHome(basePath || defaultWorkspacePath()));
+		const ledger = this.ledger(workspace);
 		const settingsPath = this.getConfigPath();
 		const settings = readMuseSettings(settingsPath);
 		if (settings.kind === "invalid") return refuse(`Refusing to modify ${settingsPath}: ${settings.reason}`);
@@ -299,9 +302,10 @@ export class MuseCodeConnector extends BaseConnector {
 			mcp_servers: { ...servers, signet: buildMuseMcpServer(env, mcp ?? mcpFromCli(launcher)) },
 		};
 		if (JSON.stringify(next) !== JSON.stringify(current)) {
-			writeMuseSettings(settingsPath, next);
+			writeMuseSettings(settingsPath, next, ledger);
 			configsPatched.push(settingsPath);
 		} else {
+			ledger.write(realpathSync(settingsPath), readFileSync(realpathSync(settingsPath)));
 			keepSignetApiKeyFilePrivate(settingsPath);
 		}
 
@@ -320,7 +324,7 @@ export class MuseCodeConnector extends BaseConnector {
 		};
 	}
 
-	async uninstall(): Promise<UninstallResult> {
+	protected async removeSignatures(): Promise<UninstallResult> {
 		const settingsPath = this.getConfigPath();
 		const settings = readMuseSettings(settingsPath);
 		if (settings.kind === "missing") return { filesRemoved: [], configsPatched: [] };

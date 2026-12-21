@@ -126,6 +126,9 @@ describe("buildMuseHookCommand", () => {
 		expect(
 			isSignetMuseHookCommand("/Applications/Signet.app/Contents/MacOS/Signet hook session-end -H muse-code"),
 		).toBe(true);
+		expect(
+			isSignetMuseHookCommand("/usr/bin/node /opt/signet/bin/signet.js hook session-start -H muse-code --codex-json"),
+		).toBe(true);
 		expect(isSignetMuseHookCommand("signet hook session-end -H muse-code-dev")).toBe(false);
 		expect(isSignetMuseHookCommand("wrapper.sh; signet hook session-end -H muse-code")).toBe(false);
 		expect(isSignetMuseHookCommand("signet hook session-start -H muse-code && notify-send done")).toBe(false);
@@ -238,7 +241,7 @@ describe("MuseCodeConnector", () => {
 		const connector = new MuseCodeConnector();
 		await connector.install(workspace());
 
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(workspace());
 
 		expect(result.configsPatched).toEqual([settingsPath()]);
 		expect(readSettings()).toEqual({
@@ -255,7 +258,7 @@ describe("MuseCodeConnector", () => {
 		const broken = `${readFileSync(settingsPath(), "utf-8")}{`;
 		writeFileSync(settingsPath(), broken);
 
-		await expect(connector.uninstall()).rejects.toThrow("Cannot remove Signet entries");
+		await expect(connector.uninstall(workspace())).rejects.toThrow("Cannot remove Signet entries");
 		expect(readFileSync(settingsPath(), "utf-8")).toBe(broken);
 		expect(connector.isInstalled()).toBe(true);
 	});

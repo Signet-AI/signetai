@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	BaseConnector,
 	type InstallResult,
@@ -13,7 +13,6 @@ import {
 	resolveInstallApiKey,
 	resolveSignetDaemonUrl,
 	resolveSignetWorkspacePath,
-	writeManagedExtensionFile,
 } from "@signet/connector-base";
 import { createAgentDir } from "@signet/connector-base/agent-dir";
 import { EXTENSION_BUNDLE } from "./extension-bundle.js";
@@ -79,6 +78,7 @@ export class PiConnector extends BaseConnector {
 	async install(basePath: string): Promise<InstallResult> {
 		const auth = await resolveInstallApiKey();
 		const filesWritten: string[] = [];
+		const ledger = this.ledger(basePath || resolveSignetWorkspacePath());
 		const agentDir = resolvePiAgentDir();
 		const targetPath = managedExtensionFilePath(agentDir, PI_MANAGED_FILENAME);
 
@@ -90,23 +90,24 @@ export class PiConnector extends BaseConnector {
 
 		for (const filePath of this.getManagedCandidatePaths()) {
 			if (filePath === targetPath) continue;
-			removeManagedExtensionFile(filePath, PI_MANAGED_MARKER);
+			if (isManagedExtensionFile(filePath, PI_MANAGED_MARKER)) ledger.remove(filePath);
 		}
 
-		mkdirSync(dirname(targetPath), { recursive: true });
 		const managedContent = buildManagedPiExtensionContent({
 			signetPath: basePath || resolveSignetWorkspacePath(),
 			daemonUrl: resolveSignetDaemonUrl() || MANAGED_DAEMON_URL_DEFAULT,
 			agentId: resolveSignetAgentId(),
 			apiKey: auth.apiKey,
 		});
-		if (writeManagedExtensionFile(targetPath, managedContent)) {
+		if (ledger.write(targetPath, managedContent, { mode: 0o600 })) {
 			filesWritten.push(targetPath);
 		}
 
 		const configPath = getPiConfigPath();
 		const previousConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
-		writeConfiguredPiAgentDir(agentDir);
+		writeConfiguredPiAgentDir(agentDir, process.env, (path, text) => {
+			ledger.write(path, text);
+		});
 		const nextConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
 		if (previousConfig !== nextConfig) {
 			filesWritten.push(configPath);
@@ -120,7 +121,7 @@ export class PiConnector extends BaseConnector {
 		};
 	}
 
-	async uninstall(): Promise<UninstallResult> {
+	protected async removeSignatures(): Promise<UninstallResult> {
 		const filesRemoved: string[] = [];
 		for (const path of this.getManagedCandidatePaths()) {
 			if (removeManagedExtensionFile(path, PI_MANAGED_MARKER)) {

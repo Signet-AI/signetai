@@ -154,7 +154,7 @@ describe("PiConnector", () => {
 		const reloadedConnector = new PiConnector();
 		expect(reloadedConnector.isInstalled()).toBe(true);
 
-		const uninstall = await reloadedConnector.uninstall();
+		const uninstall = await reloadedConnector.uninstall(tmpRoot);
 		expect(uninstall.filesRemoved).toContain(join(customAgentDir, "extensions", "signet-pi.js"));
 		expect(uninstall.filesRemoved).toContain(join(tmpRoot, ".config-home", "signet", "pi.json"));
 		expect(reloadedConnector.isInstalled()).toBe(false);

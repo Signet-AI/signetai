@@ -104,8 +104,8 @@ describe("KimiConnector.install — config.toml hook registration", () => {
 		expect(content).toContain("event = 'SessionStart'");
 		expect(content).toContain("event = 'UserPromptSubmit'");
 		expect(content).toContain("event = 'SessionEnd'");
-		expect(content).toContain("command = 'signet hook session-start -H kimi --kimi-json'");
-		expect(content).toContain("command = 'signet hook user-prompt-submit -H kimi --kimi-json'");
+		expect(content).toContain("command = 'signet hook session-start -H kimi'");
+		expect(content).toContain("command = 'signet hook user-prompt-submit -H kimi'");
 		expect(content).toContain("command = 'signet hook session-end -H kimi'");
 	});
 
@@ -176,7 +176,7 @@ describe("KimiConnector.install — config.toml hook registration", () => {
 				"# Signet lifecycle hook (managed by signet)",
 				"[[hooks]]",
 				"event = 'SessionStart'",
-				"command = 'signet hook session-start -H kimi --kimi-json'",
+				"command = 'signet hook session-start -H kimi'",
 				"timeout = 20",
 				"",
 				"[providers]",
@@ -199,13 +199,9 @@ describe("KimiConnector.install — config.toml hook registration", () => {
 	test("refreshes stale Signet hook commands without duplicating entries", async () => {
 		writeFileSync(
 			configPath,
-			[
-				"[[hooks]]",
-				"event = 'SessionStart'",
-				"command = 'signet hook session-start -H kimi --kimi-json'",
-				"timeout = 99",
-				"",
-			].join("\n"),
+			["[[hooks]]", "event = 'SessionStart'", "command = 'signet hook session-start -H kimi'", "timeout = 99", ""].join(
+				"\n",
+			),
 		);
 
 		await connector().install(tempHome);
@@ -240,8 +236,8 @@ describe("KimiConnector.install — config.toml hook registration", () => {
 		await connector().install(tempHome);
 
 		const content = readFileSync(configPath, "utf-8");
-		expect(content).toContain("signet hook session-start -H kimi --kimi-json");
-		expect(content).toContain("signet hook user-prompt-submit -H kimi --kimi-json");
+		expect(content).toContain("signet hook session-start -H kimi");
+		expect(content).toContain("signet hook user-prompt-submit -H kimi");
 		expect(content).toContain("signet hook session-end -H kimi");
 	});
 });
@@ -302,7 +298,8 @@ describe("KimiConnector.install — mcp.json registration", () => {
 		const result = await connector().install(tempHome);
 
 		expect(readFileSync(mcpPath, "utf-8")).toBe("{ not valid json");
-		expect(result.warnings?.some((w) => w.includes("could not parse"))).toBe(true);
+		expect(result.success).toBe(false);
+		expect(result.skipped).toEqual([{ step: "mcp", reason: `could not parse ${mcpPath}`, required: true }]);
 	});
 });
 
@@ -315,7 +312,7 @@ describe("KimiConnector.uninstall", () => {
 		const c = connector();
 		await c.install(tempHome);
 
-		await c.uninstall();
+		await c.uninstall(tempHome);
 
 		const content = readFileSync(configPath, "utf-8");
 		expect(content).toContain("echo user-hook");
@@ -329,32 +326,42 @@ describe("KimiConnector.uninstall", () => {
 		await c.install(tempHome);
 		expect(readMcpJson().mcpServers).toHaveProperty("signet");
 
-		await c.uninstall();
+		await c.uninstall(tempHome);
 
 		const json = readMcpJson();
 		expect(json.mcpServers).toEqual({ other: { command: "other-mcp" } });
 	});
 
-	test("drops empty mcpServers object when signet was the only server", async () => {
+	test("removes files Signet created and restores files it changed", async () => {
+		writeFileSync(mcpPath, '{"mcpServers":{"other":{"command":"x"}}}');
 		const c = connector();
 		await c.install(tempHome);
 
-		await c.uninstall();
+		await c.uninstall(tempHome);
+
+		expect(readFileSync(mcpPath, "utf-8")).toBe('{"mcpServers":{"other":{"command":"x"}}}');
+		expect(existsSync(configPath)).toBe(false);
+	});
+
+	test("drops empty mcpServers object from a legacy install without a ledger", async () => {
+		writeFileSync(mcpPath, '{"mcpServers":{"signet":{"command":"signet"}}}');
+
+		await connector().uninstall(tempHome);
 
 		expect(readMcpJson()).toEqual({});
 	});
 
 	test("is idempotent on repeated uninstall", async () => {
+		writeFileSync(configPath, "model = 'k'\n");
 		const c = connector();
 		await c.install(tempHome);
-		await c.uninstall();
+		await c.uninstall(tempHome);
 		const configAfter = readFileSync(configPath, "utf-8");
-		const mcpAfter = readFileSync(mcpPath, "utf-8");
 
-		await c.uninstall();
+		await c.uninstall(tempHome);
 
 		expect(readFileSync(configPath, "utf-8")).toBe(configAfter);
-		expect(readFileSync(mcpPath, "utf-8")).toBe(mcpAfter);
+		expect(existsSync(mcpPath)).toBe(false);
 	});
 });
 
@@ -366,17 +373,17 @@ describe("KimiConnector.isInstalled", () => {
 		await c.install(tempHome);
 		expect(c.isInstalled()).toBe(true);
 
-		await c.uninstall();
+		await c.uninstall(tempHome);
 		expect(c.isInstalled()).toBe(false);
 	});
 });
 
 describe("buildKimiHookEntries", () => {
-	test("builds the three lifecycle entries with kimi-json output modes", () => {
-		const entries = buildKimiHookEntries(["signet"], null);
+	test("builds the three lifecycle entries with plain-text output", () => {
+		const entries = buildKimiHookEntries(["signet"]);
 		expect(entries.map((e) => e.event)).toEqual(["SessionStart", "UserPromptSubmit", "SessionEnd"]);
-		expect(entries[0]?.command).toBe("signet hook session-start -H kimi --kimi-json");
-		expect(entries[1]?.command).toBe("signet hook user-prompt-submit -H kimi --kimi-json");
+		expect(entries[0]?.command).toBe("signet hook session-start -H kimi");
+		expect(entries[1]?.command).toBe("signet hook user-prompt-submit -H kimi");
 		expect(entries[2]?.command).toBe("signet hook session-end -H kimi");
 	});
 
@@ -384,7 +391,7 @@ describe("buildKimiHookEntries", () => {
 		process.env.SIGNET_SESSION_START_TIMEOUT = "18000";
 		process.env.SIGNET_PROMPT_SUBMIT_TIMEOUT = "9000";
 
-		const entries = buildKimiHookEntries(["signet"], null);
+		const entries = buildKimiHookEntries(["signet"]);
 
 		expect(entries[0]?.timeout).toBe(23);
 		expect(entries[1]?.timeout).toBe(11);
@@ -405,7 +412,7 @@ describe("removeSignetKimiHookBlocks", () => {
 			"# Signet lifecycle hook (managed by signet)",
 			"[[hooks]]",
 			"event = 'SessionStart'",
-			"command = 'SIGNET_DAEMON_URL=\\'http://10.0.0.2:3850\\' signet hook session-start -H kimi --kimi-json'",
+			"command = 'SIGNET_DAEMON_URL=\\'http://10.0.0.2:3850\\' signet hook session-start -H kimi'",
 			"timeout = 20",
 			"",
 			"[[hooks]]",
@@ -443,7 +450,7 @@ describe("KimiConnector workspace links", () => {
 		expect(readdirSync(kimiDir).filter((name) => lstatSync(join(kimiDir, name)).isSymbolicLink())).toEqual(["skills"]);
 		expect(readlinkSync(join(kimiDir, "skills"))).toBe(join(ws, "skills"));
 
-		await connector().uninstall();
+		await connector().uninstall(ws);
 
 		expect(gone(join(kimiDir, "skills"))).toBe(true);
 	});
@@ -462,7 +469,7 @@ describe("KimiConnector workspace links", () => {
 		expect(readlinkSync(join(kimiDir, "skills", "beta"))).toBe(join(ws, "skills", "beta"));
 		expect(existsSync(join(kimiDir, "skills", "beta", "SKILL.md"))).toBe(true);
 
-		await connector().uninstall();
+		await connector().uninstall(ws);
 
 		expect(gone(join(kimiDir, "skills", "alpha"))).toBe(true);
 		expect(gone(join(kimiDir, "skills", "beta"))).toBe(true);
@@ -520,7 +527,7 @@ describe("KimiConnector workspace links", () => {
 		await connector().install(ws);
 		chmodSync(join(kimiDir, "skills"), 0o000);
 		try {
-			await connector().uninstall();
+			await connector().uninstall(ws);
 		} finally {
 			chmodSync(join(kimiDir, "skills"), 0o755);
 		}
