@@ -4,7 +4,7 @@ import { attempt, attemptAsync, resolveWorkspaceLayout } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { computeContent } from "../content/client";
 import { canonicalTranscriptPath, sanitizeHarnessPath, withTranscriptFileLock } from "./jsonl";
-import { type CanonicalRepairCounts, needsCanonicalRepair } from "./jsonl-repair";
+import { type CanonicalRepairCounts, canonicalRepairEvidencePath, needsCanonicalRepair } from "./jsonl-repair";
 
 const REPAIR_MARKER = ".canonical-transcript-repair-v1";
 const MAX_HARNESS_DIRS = 1024;
@@ -22,7 +22,12 @@ export async function repairCanonicalTranscript(input: {
 	if (!needsCanonicalRepair(scan)) return scan;
 	const repaired = await withTranscriptFileLock(
 		path,
-		() => computeContent({ op: "repair-canonical", path, write: true }, input.signal),
+		() =>
+			withTranscriptFileLock(
+				canonicalRepairEvidencePath(path),
+				() => computeContent({ op: "repair-canonical", path, write: true }, input.signal),
+				{ signal: input.signal },
+			),
 		{ signal: input.signal },
 	);
 	if (needsCanonicalRepair(repaired))
