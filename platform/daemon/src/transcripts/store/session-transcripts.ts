@@ -53,6 +53,7 @@ import { txForgetMemory } from "../../memory/transactions";
 import { writeTranscriptAudit } from "./audit";
 import { redactSessionTranscriptUploadBatchInTx } from "../import/commit";
 import {
+	CanonicalTranscriptReadError,
 	canonicalTranscriptPath,
 	digestTranscriptTurns,
 	legacyTranscriptTurns,
@@ -64,6 +65,7 @@ import {
 	transcriptPrefix,
 	transcriptTextToTurns,
 } from "./jsonl";
+import { repairCanonicalTranscript } from "./jsonl-repair";
 import { normalizeSessionTranscript, withoutLineBreaks } from "./normalization";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
@@ -345,6 +347,8 @@ interface CanonicalBackfillRetry {
 interface CanonicalBackfillGap {
 	readonly markdownFailures?: number;
 	readonly databaseOk?: boolean;
+	readonly blockedHarnesses?: number;
+	readonly skipped?: Readonly<Record<string, number>>;
 	readonly markerWritten?: boolean;
 	readonly threw?: boolean;
 }
@@ -1167,21 +1171,48 @@ export interface SessionTranscriptUpsertOptions {
 	readonly signal?: AbortSignal;
 }
 
-interface BackfillSeen {
-	readonly classification: TranscriptSessionKeyClassification;
+type BackfillSeen =
+	| { readonly ok: true; readonly classification: TranscriptSessionKeyClassification }
+	| { readonly ok: false };
+
+interface BackfillSeenReader {
+	readonly get: (harness: string) => Promise<BackfillSeen>;
+	readonly blocked: () => number;
 }
 
-function createBackfillSeenReader(basePath: string, agentId?: string): (harness: string) => Promise<BackfillSeen> {
+function createBackfillSeenReader(basePath: string, agentId?: string): BackfillSeenReader {
 	const seen = new Map<string, Promise<BackfillSeen>>();
-	return (harness: string) => {
-		const key = sanitizeHarnessPath(harness);
-		const existing = seen.get(key);
-		if (existing) return existing;
-		const loaded = readCanonicalTranscriptSessionKeys({ basePath, harness, agentId }).then((classification) => ({
-			classification,
-		}));
-		seen.set(key, loaded);
-		return loaded;
+	let blocked = 0;
+	const load = async (harness: string): Promise<BackfillSeen> => {
+		const path = canonicalTranscriptPath(basePath, harness);
+		try {
+			const repaired = await repairCanonicalTranscript(path);
+			if (repaired.rejoined + repaired.tornFragments > 0)
+				logger.info("transcripts", "Repaired canonical transcript records", { harness, path, ...repaired });
+			return { ok: true, classification: await readCanonicalTranscriptSessionKeys({ basePath, harness, agentId }) };
+		} catch (error) {
+			blocked++;
+			logger.warn("transcripts", "Canonical transcript unreadable; backfill blocked", {
+				harness,
+				path,
+				...(error instanceof CanonicalTranscriptReadError
+					? { line: error.line, reason: error.reason }
+					: { reason: "read_failed" }),
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return { ok: false };
+		}
+	};
+	return {
+		get: (harness) => {
+			const key = sanitizeHarnessPath(harness);
+			const existing = seen.get(key);
+			if (existing) return existing;
+			const loaded = load(key);
+			seen.set(key, loaded);
+			return loaded;
+		},
+		blocked: () => blocked,
 	};
 }
 
@@ -1273,13 +1304,22 @@ function parseArtifactFrontmatter(content: string): { frontmatter: Record<string
 	return { frontmatter, body: text.slice(end + 5) };
 }
 
+interface MarkdownBackfillResult {
+	readonly failures: number;
+	readonly skipped: Readonly<Record<string, number>>;
+}
+
 async function backfillMarkdownTranscriptArtifacts(
 	basePath: string,
 	agentId: string | undefined,
-	getSeen: (harness: string) => Promise<BackfillSeen>,
-): Promise<number> {
+	seen: BackfillSeenReader,
+): Promise<MarkdownBackfillResult> {
 	const memoryDir = resolveWorkspaceLayout(basePath).transcripts;
-	if (!existsSync(memoryDir)) return 0;
+	const skipped: Record<string, number> = {};
+	if (!existsSync(memoryDir)) return { failures: 0, skipped };
+	const skip = (reason: string): void => {
+		skipped[reason] = (skipped[reason] ?? 0) + 1;
+	};
 	let failures = 0;
 	const liveOnlyReplacements = new Map<
 		string,
@@ -1290,8 +1330,19 @@ async function backfillMarkdownTranscriptArtifacts(
 		const path = join(memoryDir, name);
 		try {
 			const parsed = parseArtifactFrontmatter(readFileSync(path, "utf8"));
-			if (parsed?.frontmatter.kind !== "transcript") continue;
-			const rowAgentId = parsed.frontmatter.agent_id || "default";
+			if (!parsed) {
+				skip("no_frontmatter");
+				continue;
+			}
+			if (parsed.frontmatter.kind !== "transcript") {
+				skip("not_transcript");
+				continue;
+			}
+			const rowAgentId = parsed.frontmatter.agent_id?.trim();
+			if (!rowAgentId) {
+				skip("missing_agent_id");
+				continue;
+			}
 			if (agentId && rowAgentId !== agentId) continue;
 			const harness = parsed.frontmatter.harness || "unknown";
 			const input = {
@@ -1306,7 +1357,12 @@ async function backfillMarkdownTranscriptArtifacts(
 				sourcePath: `memory/${name}`,
 				transcript: parsed.body,
 			};
-			const { classification } = await getSeen(harness);
+			const loaded = await seen.get(harness);
+			if (!loaded.ok) {
+				skip("canonical_unreadable");
+				continue;
+			}
+			const { classification } = loaded;
 			const key = sessionSeqCacheKey(input);
 			if (classification.canonicalKeys.has(key)) {
 				if (diagnoseCompletedMismatch(classification, key, input)) failures++;
@@ -1352,10 +1408,11 @@ async function backfillMarkdownTranscriptArtifacts(
 				kind: "promotion",
 				input: { basePath, agentId: first.identity.agentId, harness, sessionKey: null, replacements: entries },
 			});
-			const { classification } = await getSeen(harness);
+			const loaded = await seen.get(harness);
+			if (!loaded.ok) continue;
 			for (const key of admitted) {
 				const replacement = replacements.get(key);
-				if (replacement) markBackfillCanonical(classification, key, replacement.transcript);
+				if (replacement) markBackfillCanonical(loaded.classification, key, replacement.transcript);
 			}
 		} catch (error) {
 			failures++;
@@ -1366,13 +1423,13 @@ async function backfillMarkdownTranscriptArtifacts(
 			});
 		}
 	}
-	return failures;
+	return { failures, skipped };
 }
 
 async function backfillDatabaseTranscripts(
 	basePath: string,
 	agentId: string | undefined,
-	getSeen: (harness: string) => Promise<BackfillSeen>,
+	seen: BackfillSeenReader,
 ): Promise<boolean> {
 	if (!tableExists("session_transcripts")) return true;
 	const PAGE_SIZE = 100;
@@ -1424,7 +1481,9 @@ async function backfillDatabaseTranscripts(
 					sourceFormat: "db" as const,
 					transcript: row.content,
 				};
-				const { classification } = await getSeen(harness);
+				const loaded = await seen.get(harness);
+				if (!loaded.ok) continue;
+				const { classification } = loaded;
 				const key = sessionSeqCacheKey(input);
 				if (classification.canonicalKeys.has(key)) {
 					if (diagnoseCompletedMismatch(classification, key, input)) mismatches++;
@@ -1462,10 +1521,11 @@ async function backfillDatabaseTranscripts(
 				kind: "promotion",
 				input: { basePath, agentId: first.identity.agentId, harness, sessionKey: null, replacements: entries },
 			});
-			const { classification } = await getSeen(harness);
+			const loaded = await seen.get(harness);
+			if (!loaded.ok) continue;
 			for (const key of admitted) {
 				const replacement = replacements.get(key);
-				if (replacement) markBackfillCanonical(classification, key, replacement.transcript);
+				if (replacement) markBackfillCanonical(loaded.classification, key, replacement.transcript);
 			}
 		}
 	} catch (error) {
@@ -1553,10 +1613,17 @@ async function backfillCanonicalTranscriptHistory(
 	const markerPath = getMarkerPath(basePath, agentId);
 	if (existsSync(markerPath) && markerMatches(markerPath, agentId)) return null;
 
-	const getSeen = createBackfillSeenReader(basePath, agentId);
-	const markdownFailures = await backfillMarkdownTranscriptArtifacts(basePath, agentId, getSeen);
-	const databaseOk = await backfillDatabaseTranscripts(basePath, agentId, getSeen);
-	if (markdownFailures > 0 || !databaseOk) return { markdownFailures, databaseOk };
+	const seen = createBackfillSeenReader(basePath, agentId);
+	const markdown = await backfillMarkdownTranscriptArtifacts(basePath, agentId, seen);
+	const databaseOk = await backfillDatabaseTranscripts(basePath, agentId, seen);
+	const blockedHarnesses = seen.blocked();
+	if (markdown.failures > 0 || !databaseOk || blockedHarnesses > 0)
+		return { markdownFailures: markdown.failures, databaseOk, blockedHarnesses, skipped: markdown.skipped };
+	if (Object.keys(markdown.skipped).length > 0)
+		logger.warn("transcripts", "Markdown transcript artifacts skipped", {
+			agentId: agentId ?? "*",
+			skipped: markdown.skipped,
+		});
 	return writeMarker(markerPath, agentId) ? null : { markerWritten: false };
 }
 
