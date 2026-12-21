@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import { setSecretKeyringForTests } from "@signet/core";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2132,6 +2133,50 @@ ${account ? "      account: gateway\n" : ""}      models:
 			expect(await primaryState(router, false)).toEqual({ available: true, failure: undefined });
 		} finally {
 			Reflect.deleteProperty(process.env, "SIGNET_ROUTER_TEST_GATEWAY_KEY");
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("releases an authentication block when the account's API key is replaced", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-auth-rotated-"));
+		process.env.SIGNET_ROUTER_TEST_GATEWAY_KEY = "revoked-gateway-key";
+		try {
+			writeRejectionConfig(dir, "retired-model", true);
+			globalThis.fetch = mock((input: string | URL | Request) => {
+				const url = String(input);
+				if (url.endsWith("/models")) {
+					return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+				}
+				if (url.startsWith("http://127.0.0.1:1234")) {
+					return Promise.resolve(
+						new Response(JSON.stringify({ error: { message: "Unauthorized: invalid api key" } }), { status: 401 }),
+					);
+				}
+				return Promise.resolve(openAiSseResponse("fallback answer"));
+			}) as unknown as typeof fetch;
+			const router = await rejectPrimary(dir);
+			expect((await primaryState(router, true)).available).toBe(false);
+			process.env.SIGNET_ROUTER_TEST_GATEWAY_KEY = "rotated-gateway-key";
+			expect(await primaryState(router, true)).toEqual({ available: true, failure: undefined });
+			const status = await router.status();
+			const fingerprint = createHash("sha256").update("rotated-gateway-key").digest("hex");
+			expect(JSON.stringify(status)).not.toContain(fingerprint);
+			expect(JSON.stringify(status)).not.toContain("rotated-gateway-key");
+		} finally {
+			Reflect.deleteProperty(process.env, "SIGNET_ROUTER_TEST_GATEWAY_KEY");
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("releases an accountless target's block when all credentials are invalidated", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-router-accountless-credential-"));
+		try {
+			writeRejectionConfig(dir, "retired-model");
+			const router = await rejectPrimary(dir);
+			expect((await primaryState(router, false)).available).toBe(false);
+			router.invalidateCredentialState();
+			expect(await primaryState(router, false)).toEqual({ available: true, failure: undefined });
+		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});

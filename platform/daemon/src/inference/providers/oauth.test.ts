@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { OAuthAuth } from "@earendil-works/pi-ai";
-import { oauthDeviceIdPath, resolveOAuthDeviceId } from "./oauth-device-id";
+import { createOAuthDeviceIdFile, oauthDeviceIdPath, resolveOAuthDeviceId } from "./oauth-device-id";
 import {
 	completeOAuthInteraction,
 	disconnectOAuthProvider,
@@ -373,6 +373,40 @@ describe("OAuth device id file boundary", () => {
 		chmodSync(path, 0o644);
 		await expect(resolveOAuthDeviceId(workspace)).rejects.toThrow("is unsafe");
 		expect(readFileSync(path, "utf8")).toBe(`${UUID}\n`);
+	});
+
+	test("resolves the device id for a workspace selected through a symlink", async () => {
+		const selected = join(root, "selected-workspace");
+		symlinkSync(workspace, selected);
+		const viaLink = await resolveOAuthDeviceId(selected);
+		expect(viaLink).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		expect(await resolveOAuthDeviceId(workspace)).toBe(viaLink);
+		expect(lstatSync(oauthDeviceIdPath(workspace)).isFile()).toBe(true);
+	});
+
+	test("creates the final file exclusively when the filesystem has no hard links", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		const unsupported = async (): Promise<void> => {
+			throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+		};
+		const id = await createOAuthDeviceIdFile(path, unsupported);
+		expect(readFileSync(path, "utf8")).toBe(`${id}\n`);
+		expect(statSync(path).mode & 0o777).toBe(0o600);
+		expect(readdirSync(dirname(path)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+		expect(await createOAuthDeviceIdFile(path, unsupported)).toBe(id);
+	});
+
+	test("waits for a device id that another creator is still writing", async () => {
+		const path = oauthDeviceIdPath(workspace);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		writeFileSync(path, UUID.slice(0, 13), { mode: 0o600 });
+		chmodSync(path, 0o600);
+		const finish = setTimeout(() => writeFileSync(path, `${UUID}\n`), 60);
+		try {
+			expect(await resolveOAuthDeviceId(workspace)).toBe(UUID);
+		} finally {
+			clearTimeout(finish);
+		}
 	});
 
 	test("refuses a device id path that is a directory", async () => {
