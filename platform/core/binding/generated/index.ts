@@ -1,5 +1,8 @@
 export type Admission = { "status": "admitted" } | { "status": "rejected", reason: Rejection, };
 export type AdmissionState = "open" | "draining" | "closed";
+export type ApiKeyCreateBody = { name: string, role?: ApiKeyRole | null, scope?: Record<string, unknown>, permissions?: Array<ApiKeyPermission> | null, connector?: string | null, harness?: string | null, agentId?: string | null, allowedProjects?: Array<string> | null, expiresAt?: string | null, };
+export type ApiKeyPermission = "remember" | "recall" | "modify" | "forget" | "recover" | "admin" | "documents" | "connectors" | "diagnostics" | "analytics" | "classify" | "audit";
+export type ApiKeyRole = "admin" | "operator" | "agent" | "readonly";
 export type BackfillHintsBody = { batchSize?: number | null, cursor?: string | null, };
 export type Cancellation = "pending" | "requested" | "started";
 export type CheckFtsBody = { repair?: boolean | null, };

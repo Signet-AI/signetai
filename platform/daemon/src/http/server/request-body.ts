@@ -73,6 +73,7 @@ export function jsonBody(c: Context) {
 }
 
 export interface RequestBodies {
+	readonly ApiKeyCreateBody: Wire.ApiKeyCreateBody;
 	readonly BackfillHintsBody: Wire.BackfillHintsBody;
 	readonly CheckFtsBody: Wire.CheckFtsBody;
 	readonly ReembedBody: Wire.ReembedBody;

@@ -42,6 +42,107 @@
       "title": "AdmissionState",
       "type": "string"
     },
+    "ApiKeyCreateBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allowedProjects": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "connector": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "permissions": {
+          "items": {
+            "$ref": "#/components/schemas/ApiKeyPermission"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ApiKeyRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ApiKeyCreateBody",
+      "type": "object"
+    },
+    "ApiKeyPermission": {
+      "enum": [
+        "remember",
+        "recall",
+        "modify",
+        "forget",
+        "recover",
+        "admin",
+        "documents",
+        "connectors",
+        "diagnostics",
+        "analytics",
+        "classify",
+        "audit"
+      ],
+      "title": "ApiKeyPermission",
+      "type": "string"
+    },
+    "ApiKeyRole": {
+      "enum": [
+        "admin",
+        "operator",
+        "agent",
+        "readonly"
+      ],
+      "title": "ApiKeyRole",
+      "type": "string"
+    },
     "BackfillHintsBody": {
       "additionalProperties": false,
       "properties": {
