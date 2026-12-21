@@ -1659,12 +1659,22 @@ function runAcpxAttempt(
 							text = stdout.trim();
 						}
 					} catch (error) {
-						reject(error);
+						reject(
+							new InferenceRunError(
+								error instanceof Error ? error.message : String(error),
+								partialAcpxUsage(outputFormat, stdout, stderr),
+							),
+						);
 						return;
 					}
 					if (!text) {
 						if (parsed && (!parsed.finalSeen || parsed.sideEffects)) {
-							reject(new Error(`${config.agent} via ACPX JSON output did not include a final response`));
+							reject(
+								new InferenceRunError(
+									`${config.agent} via ACPX JSON output did not include a final response`,
+									partialAcpxUsage(outputFormat, stdout, stderr),
+								),
+							);
 							return;
 						}
 						reject(
