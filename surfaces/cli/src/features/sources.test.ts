@@ -58,7 +58,7 @@ describe("sources CLI features", () => {
 
 		await removeConfiguredSource(added.source.id, {
 			agentsDir: dir,
-			removeSourceFromDaemon: async () => ({ ok: false, error: "Could not reach Signet daemon" }),
+			removeSourceFromDaemon: async () => ({ ok: false, reason: "offline" }),
 		});
 
 		expect(loadSourcesConfig(dir).sources).toHaveLength(0);
@@ -78,8 +78,11 @@ describe("sources CLI features", () => {
 			agentsDir: dir,
 			removeSourceFromDaemon: async (sourceId) => ({
 				ok: true,
-				purged: 12,
-				source: { name: "CLI Vault", root: vault },
+				data: {
+					purged: 12,
+					removal: "removed",
+					source: { id: sourceId, kind: "obsidian", name: "CLI Vault", root: vault },
+				},
 			}),
 		});
 

@@ -5,6 +5,8 @@ import {
 	type AddGitHubSourceInput,
 	type AddNotionSourceInput,
 	type SignetSourceEntry,
+	type SourceImportStatusResponse,
+	type SourceRemovalResponse,
 	addDiscordSource,
 	addGitHubSource,
 	addNotionSource,
@@ -86,13 +88,10 @@ export async function controlTranscriptImport(
 			: `/api/sources/imports/${encodeURIComponent(jobId ?? "")}${action === "status" ? "" : `/${action}`}`;
 	if (options.watch && action === "status") {
 		for (let attempt = 0; attempt < 120; attempt += 1) {
-			const result = await deps.fetchDaemonImport<SourceImportCreateResponse>(
-				path,
-				action === "status" ? undefined : { method: "POST" },
-			);
+			const result = await deps.fetchDaemonImport<SourceImportStatusResponse>(path);
 			if (!result.ok) return failImport(result.error ?? "status request failed");
 			printImportOutput({ ...result.data, id: jobId, jobId }, options.json);
-			const state = result.data.state;
+			const state = result.data.job.state;
 			if (state === "completed" || state === "completed_with_rejections" || state === "cancelled" || state === "failed")
 				return;
 			await new Promise((resolve) => setTimeout(resolve, 500));
@@ -148,13 +147,7 @@ export type DaemonAddSourceResult =
 	  }
 	| { readonly ok: false; readonly error: string; readonly fallbackToLocal?: boolean };
 
-export type DaemonRemoveSourceResult =
-	| {
-			readonly ok: true;
-			readonly source?: { readonly name?: string; readonly root?: string };
-			readonly purged?: number;
-	  }
-	| { readonly ok: false; readonly error: string };
+export type DaemonRemoveSourceResult = DaemonFetchResult<SourceRemovalResponse>;
 
 export type DaemonSourceSnapshotResult =
 	| {
@@ -437,16 +430,23 @@ export async function removeConfiguredSource(sourceId: string, deps: SourcesDeps
 	if (deps.removeSourceFromDaemon) {
 		const daemonResult = await deps.removeSourceFromDaemon(sourceId);
 		if (daemonResult.ok === true) {
-			const name = daemonResult.source?.name ?? sourceId;
-			console.log(chalk.green(`✓ Removed source: ${name}`));
-			if (daemonResult.source?.root) console.log(chalk.dim(`  ${daemonResult.source.root}`));
-			console.log(chalk.dim(`  Purged ${daemonResult.purged ?? 0} Signet-owned source rows from the daemon database.`));
+			const { source, purged, removal } = daemonResult.data;
+			if (removal === "removed") console.log(chalk.green(`✓ Removed source: ${source.name}`));
+			else
+				console.log(chalk.yellow(`! Removal of ${source.name} is still in progress; the daemon will finish cleanup.`));
+			console.log(chalk.dim(`  ${source.root}`));
+			console.log(chalk.dim(`  Purged ${purged} Signet-owned source rows from the daemon database.`));
 			console.log(chalk.dim("  Source files were not modified."));
 			return;
 		}
-		console.warn(
-			chalk.yellow(`! Daemon purge unavailable (${daemonResult.error}). Falling back to local config-only removal.`),
-		);
+		if (daemonResult.reason !== "offline") {
+			console.error(
+				chalk.red(`✗ ${daemonResult.error ?? `Daemon removal failed (${daemonResult.status ?? daemonResult.reason})`}`),
+			);
+			process.exitCode = 1;
+			return;
+		}
+		console.warn(chalk.yellow("! Signet daemon is not reachable. Falling back to local config-only removal."));
 	}
 
 	const result = removeSource(sourceId, deps.agentsDir);
