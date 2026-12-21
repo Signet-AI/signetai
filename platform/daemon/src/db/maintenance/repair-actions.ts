@@ -1,4 +1,5 @@
 import type { OperationOutcome } from "@signet/core-binding";
+import { QUEUE_BATCH } from "../../runtime/operator/queue-batch";
 import {
 	memoriesFtsNeedsTokenizerRepair,
 	readMemoriesFtsIndexRowCount,
@@ -224,7 +225,7 @@ function writeRepairAudit(db: WriteDb, action: string, ctx: RepairContext, affec
 	});
 }
 
-const DEFAULT_REQUEUE_BATCH = 50;
+const DEFAULT_REQUEUE_BATCH = QUEUE_BATCH.requeueDefault;
 const FTS_HOURLY_BUDGET = 5;
 
 async function withRepairWriteTx<T>(
@@ -246,7 +247,7 @@ export function resetFtsRebuildConfirmation(): void {
 	ftsRebuildInFlight = false;
 }
 const PREVIEW_CAP = 100;
-const MAX_BATCH_HARD_CAP = 1000;
+const MAX_BATCH_HARD_CAP = QUEUE_BATCH.localMax;
 const RETIRED_SUMMARY_REPAIR_MESSAGE =
 	"summary worker retired; session transcripts are completed at session end and delivered directly to Dreaming";
 

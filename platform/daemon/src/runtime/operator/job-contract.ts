@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { QUEUE_BATCH } from "./queue-batch";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import type { EmbeddingConfig, PipelineV2Config } from "../../config/memory-config";
 import type { UnembeddedRow } from "../../embeddings/index/coverage";
@@ -17,10 +18,10 @@ export const operatorInputSchema = z
 				olderThanMs: z.number().int().min(0).max(31_536_000_000).optional(),
 				errorPattern: z.string().max(128).optional(),
 				retentionMs: z.number().int().min(0).max(31_536_000_000).optional(),
-				maxBatch: z.number().int().min(1).max(100).default(20),
+				maxBatch: z.number().int().min(1).max(QUEUE_BATCH.organizationMax).default(QUEUE_BATCH.organizationDefault),
 			})
 			.strict()
-			.default({ dryRun: true, maxBatch: 20 }),
+			.default({ dryRun: true, maxBatch: QUEUE_BATCH.organizationDefault }),
 	})
 	.strict();
 export type OperatorInput = z.infer<typeof operatorInputSchema>;

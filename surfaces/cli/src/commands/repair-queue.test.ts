@@ -148,3 +148,24 @@ describe("repair queue --tables validation", () => {
 		});
 	}
 });
+
+describe("repair queue batch help", () => {
+	it("states the organization default and maximum next to the local ones", () => {
+		const program = new Command();
+		registerRepairQueueCommands(program, {
+			baseUrl: "http://127.0.0.1:9",
+			apiCall: async () => ({ ok: true, data: {} }),
+		});
+		const queue = program.commands
+			.find((command) => command.name() === "repair")
+			?.commands.find((c) => c.name() === "queue");
+		for (const name of ["requeue", "prune"]) {
+			const help = (queue?.commands.find((command) => command.name() === name)?.helpInformation() ?? "").replace(
+				/\s+/g,
+				" ",
+			);
+			expect(help).toContain("20 organization");
+			expect(help).toContain("max 1000 local, 100 organization");
+		}
+	});
+});
