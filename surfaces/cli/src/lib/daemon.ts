@@ -3,7 +3,6 @@ import { atomicPrivateWrite, configDirectory, withFileLock } from "@signet/core/
 import { formatYaml } from "@signet/core";
 import { join } from "node:path";
 import { LOOPBACK_HOST, parseSimpleYaml, resolveSignetDaemonUrl } from "@signet/core";
-import chalk from "chalk";
 import { resolveDefaultBasePath } from "@signet/core";
 import { selectLocalSocket, socketFetch } from "./socket-transport.js";
 import {
@@ -372,14 +371,7 @@ export function readDaemonUrlConfig(agentsDir: string): string | undefined {
 	return resolveSignetDaemonUrl({ env: {}, configUrl: url });
 }
 
-export async function ensureDaemonRunning(
-	check: () => Promise<boolean>,
-	msg = "  Daemon is not running. Start it with: signet daemon start",
-): Promise<boolean> {
-	const running = await check();
-	if (running) {
-		return true;
-	}
-	console.error(chalk.red(msg));
-	return false;
+export async function requireRunningDaemon(check: () => Promise<boolean>): Promise<void> {
+	if (await check()) return;
+	throw new SignetError("Daemon is not running. Start it with: signet daemon start", "daemon_unavailable");
 }

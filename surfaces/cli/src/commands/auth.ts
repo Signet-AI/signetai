@@ -60,7 +60,7 @@ interface DeviceToken {
 	refreshExpiresAt: string;
 }
 
-export function reportAuthError(
+export function reportCommandError(
 	error: unknown,
 	json = false,
 	unauthorizedMessage = "Signet session expired, run `signet login`",
@@ -90,7 +90,7 @@ export function reportAuthError(
 	process.stderr.write(
 		`${json ? JSON.stringify({ error: message, reason, status, ...(error instanceof SignetForbiddenError && error.required ? { required: error.required } : {}) }) : message}\n`,
 	);
-	process.exitCode = status === 401 ? 3 : status === 403 ? 4 : 1;
+	process.exitCode = status === 401 ? 3 : status === 403 ? 4 : reason === "daemon_unavailable" ? 5 : 1;
 }
 export async function authTransport(options: AuthOptions, deps: AuthCommandDeps = {}): Promise<NodeTransport> {
 	const selected = cliTransport();
@@ -115,7 +115,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 		try {
 			await run(resolved);
 		} catch (error) {
-			reportAuthError(error, resolved.json);
+			reportCommandError(error, resolved.json);
 		}
 	};
 	const options = (command: Command) =>
@@ -246,7 +246,8 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 							? "Signed out"
 							: "Signed out locally; server revocation was not confirmed.",
 				);
-				if (failure !== undefined && !(failure instanceof SignetUnauthorizedError)) reportAuthError(failure, opts.json);
+				if (failure !== undefined && !(failure instanceof SignetUnauthorizedError))
+					reportCommandError(failure, opts.json);
 			}),
 		);
 	options(program.command("whoami").description("Show the authenticated identity")).action(
@@ -310,7 +311,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 						),
 					);
 				} catch (error) {
-					reportAuthError(error, opts.json ?? program.opts<AuthOptions>().json);
+					reportCommandError(error, opts.json ?? program.opts<AuthOptions>().json);
 				}
 			},
 		);
@@ -325,7 +326,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 						),
 					);
 				} catch (error) {
-					reportAuthError(error, opts.json ?? program.opts<AuthOptions>().json);
+					reportCommandError(error, opts.json ?? program.opts<AuthOptions>().json);
 				}
 			});
 		}
@@ -341,7 +342,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 				});
 				print(JSON.stringify(result, null, resolved.json ? undefined : 2));
 			} catch (error) {
-				reportAuthError(error, opts.json ?? program.opts<AuthOptions>().json);
+				reportCommandError(error, opts.json ?? program.opts<AuthOptions>().json);
 			}
 		});
 	options(auth.command("profile").description("Show your profile, or change your display name"))

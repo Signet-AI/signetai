@@ -21,7 +21,7 @@ describe("registerKnowledgeCommands", () => {
 		const calls: Array<{ method: string; path: string }> = [];
 		const program = new Command();
 		registerKnowledgeCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (method, path) => {
 				calls.push({ method, path });
 				return {
@@ -94,7 +94,7 @@ describe("registerKnowledgeCommands", () => {
 		let capturedPath = "";
 		const program = new Command();
 		registerKnowledgeCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return {
@@ -121,7 +121,7 @@ describe("registerKnowledgeCommands", () => {
 		const program = new Command();
 		program.exitOverride();
 		registerKnowledgeCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return {
@@ -165,7 +165,7 @@ describe("registerKnowledgeCommands", () => {
 		let capturedPath = "";
 		const program = new Command();
 		registerKnowledgeCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return {
@@ -211,7 +211,7 @@ describe("registerKnowledgeCommands", () => {
 		let capturedPath = "";
 		const program = new Command();
 		registerKnowledgeCommands(program, {
-			ensureDaemonForSecrets: async () => true,
+			requireDaemon: async () => {},
 			secretApiCall: async (_method, path) => {
 				capturedPath = path;
 				return {
