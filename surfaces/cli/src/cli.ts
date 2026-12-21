@@ -1,34 +1,25 @@
 #!/usr/bin/env node
 
 import { attemptAsync } from "@signet/core/attempt";
-import { resolveWorkspaceLayout, spawnSyncHidden as spawnSync } from "@signet/core";
-import {
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	readFileSync,
-	readlinkSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve as resolvePath, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveSignetCliCommand } from "@signet/connector-base";
+import {
+	connectHarness,
+	connectedHarnesses,
+	connectorRegistryKey,
+	recordConnection,
+	resolveSignetCliCommand,
+} from "@signet/connector-base";
+import { SUPPORTED_HARNESSES, createHarnessConnector } from "../../../platform/daemon/src/harness/install/registry.js";
 
-import { OhMyPiConnector } from "@signet/connector-oh-my-pi";
-import { OpenClawConnector } from "@signet/connector-openclaw";
-import { PiConnector } from "@signet/connector-pi";
+import { OpenClawConnector, ensureOpenClawPluginPackage } from "@signet/connector-openclaw";
 import {
 	expandHome,
-	getGlobalInstallCommand,
 	loadConfiguredHarnesses,
 	LOOPBACK_HOST,
 	preflightWorkspace,
 	readStaticIdentity,
-	resolveGlobalPackagePath,
-	resolvePrimaryPackageManager,
 	syncWorkspaceSourceRepo,
 	syncWorkspaceSourceRepoAsync,
 } from "@signet/core";
@@ -163,6 +154,20 @@ function getSkillsSourceDir() {
 	return join(getTemplatesDir(), "skills");
 }
 
+function listConnectedHarnesses(basePath: string): Promise<readonly string[]> {
+	return connectedHarnesses(loadConfiguredHarnesses(basePath), (harness) =>
+		createHarnessConnector(harness, { version: VERSION }),
+	);
+}
+
+async function listDetectedHarnesses(): Promise<readonly string[]> {
+	const detected: string[] = [];
+	for (const harness of SUPPORTED_HARNESSES) {
+		if ((await createHarnessConnector(harness, { version: VERSION }))?.isDetected()) detected.push(harness);
+	}
+	return detected;
+}
+
 async function configureHarnessHooks(
 	harness: string,
 	basePath: string,
@@ -170,148 +175,23 @@ async function configureHarnessHooks(
 		configureOpenClawWorkspace?: boolean;
 		openclawRuntimePath?: "plugin" | "legacy";
 	},
-) {
-	switch (harness) {
-		case "claude-code": {
-			const connector = new (await import("@signet/connector-claude-code")).ClaudeCodeConnector();
-			await connector.install(basePath);
-			break;
-		}
-		case "codex": {
-			const connector = new (await import("@signet/connector-codex")).CodexConnector();
-			const result = await connector.install(basePath);
-			for (const warning of result.warnings ?? []) console.warn(chalk.yellow(`  ${warning}`));
-			break;
-		}
-		case "kimi": {
-			const connector = new (await import("@signet/connector-kimi")).KimiConnector();
-			const result = await connector.install(basePath);
-			if (!result.success) {
-				console.warn(chalk.yellow(`  Warning: Kimi integration setup failed: ${result.message}`));
-			}
-			for (const warning of result.warnings ?? []) {
-				console.warn(chalk.yellow(`  ${warning}`));
-			}
-			break;
-		}
-		case "muse-code": {
-			const connector = new (await import("@signet/connector-muse-code")).MuseCodeConnector();
-			const result = await connector.install(basePath);
-			if (!result.success) {
-				throw new Error(`Muse Code integration setup failed: ${result.message}`);
-			}
-			console.log(chalk.green(`  ✓ ${result.message}`));
-			for (const w of result.warnings ?? []) {
-				console.warn(chalk.yellow(`  ${w}`));
-			}
-			break;
-		}
-		case "opencode": {
-			const connector = new (await import("@signet/connector-opencode")).OpenCodeConnector();
-			const result = await connector.install(basePath);
-			for (const warning of result.warnings ?? []) console.warn(chalk.yellow(`  ${warning}`));
-			break;
-		}
-		case "forge": {
-			const connector = new (await import("@signet/connector-forge")).ForgeConnector();
-			const result = await connector.install(basePath);
-			if (!result.success) {
-				throw new Error(`ForgeCode integration setup failed: ${result.message}`);
-			}
-			console.log(chalk.green(`  ✓ ${result.message}`));
-			for (const w of result.warnings ?? []) {
-				console.warn(chalk.yellow(`  ${w}`));
-			}
-			break;
-		}
-		case "oh-my-pi": {
-			const connector = new OhMyPiConnector();
-			const result = await connector.install(basePath);
-			for (const warning of result.warnings ?? []) console.warn(chalk.yellow(`  ${warning}`));
-			break;
-		}
-		case "pi": {
-			const connector = new PiConnector();
-			const result = await connector.install(basePath);
-			for (const warning of result.warnings ?? []) console.warn(chalk.yellow(`  ${warning}`));
-			break;
-		}
-		case "openclaw": {
-			const connector = new OpenClawConnector();
-			const runtimePath = options?.openclawRuntimePath ?? connector.getConfiguredRuntimePath() ?? "plugin";
-			await connector.install(basePath, {
-				configureWorkspace: options?.configureOpenClawWorkspace ?? false,
-				runtimePath,
-			});
-			if (runtimePath === "plugin") {
-				const globalPkgPath = await ensureOpenClawPluginPackage(basePath);
-				if (globalPkgPath) {
-					const { patched: lPathPatched, warnings: lPathWarnings } = connector.patchLoadPaths(dirname(globalPkgPath));
-					if (lPathPatched.length > 0) {
-						console.log(
-							chalk.green(
-								`  ✓ OpenClaw config updated with plugins.load.paths/plugins.allow (${lPathPatched.length} file(s))`,
-							),
-						);
-					} else if (lPathWarnings.length === 0) {
-						console.log(
-							chalk.dim(
-								"  (no OpenClaw configs found to patch with load.paths; run 'signet setup' again after first OpenClaw launch)",
-							),
-						);
-					}
-				}
-			}
-			break;
-		}
-		case "hermes-agent": {
-			const connector = new (await import("@signet/connector-hermes-agent")).HermesAgentConnector();
-			const result = await connector.install(basePath);
-			if (!result.success) {
-				console.warn(chalk.yellow(`  Warning: Hermes Agent integration setup failed: ${result.message}`));
-			} else {
-				console.log(chalk.green(`  ✓ ${result.message}`));
-				if (result.filesWritten.some((path) => path.includes(`${sep}plugins${sep}signet${sep}`))) {
-					console.log(chalk.green("  ✓ Hermes user plugin refreshed"));
-				}
-				if (result.filesWritten.some((path) => path.includes(`${sep}plugins${sep}memory${sep}signet${sep}`))) {
-					console.log(chalk.green("  ✓ Hermes repo plugin refreshed"));
-				}
-				if (
-					(result.configsPatched ?? []).some((path) => path.endsWith("config.yaml") || path.endsWith("cli-config.yaml"))
-				) {
-					console.log(chalk.green("  ✓ Hermes memory.provider set to signet"));
-				}
-				if ((result.configsPatched ?? []).some((path) => path.endsWith(".env"))) {
-					console.log(chalk.green("  ✓ Hermes Signet environment updated"));
-				}
-			}
-			for (const w of result.warnings ?? []) {
-				console.warn(chalk.yellow(`  ${w}`));
-			}
-			break;
-		}
-		case "gemini": {
-			const connector = new (await import("@signet/connector-gemini")).GeminiConnector();
-			const result = await connector.install(basePath);
-			if (!result.success) {
-				console.warn(chalk.yellow(`  Warning: Gemini CLI integration setup failed: ${result.message}`));
-			}
-			for (const w of result.warnings ?? []) {
-				console.warn(chalk.yellow(`  ${w}`));
-			}
-			break;
-		}
-	}
+): Promise<void> {
+	const connector = await createHarnessConnector(harness, {
+		version: VERSION,
+		openclaw: {
+			configureWorkspace: options?.configureOpenClawWorkspace ?? false,
+			runtimePath: options?.openclawRuntimePath,
+		},
+	});
+	if (!connector) throw new Error(`Unsupported harness: ${harness}`);
+	const result = await connectHarness(connector, basePath);
+	console.log(chalk.green(`  ✓ ${result.message}`));
+	for (const warning of result.warnings ?? []) console.warn(chalk.yellow(`  ${warning}`));
+	await recordConnection(connectorRegistryKey(harness));
 }
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const OPENCLAW_PLUGIN_PACKAGE = "@signetai/signet-memory-openclaw";
-const OPENCLAW_PLUGIN_SYNC_FILENAME = "openclaw-plugin-version";
-const OPENCLAW_PLUGIN_RETRY_FILENAME = "openclaw-plugin-retry-at";
-const OPENCLAW_PLUGIN_RETRY_DELAY_MS = 10 * 60_000;
-
 function getVersionFromPackageJson(packageJsonPath: string): string | null {
 	if (!existsSync(packageJsonPath)) {
 		return null;
@@ -452,75 +332,6 @@ function parseSearchBalanceValue(value: unknown): number | null {
 
 function normalizeAgentPath(pathValue: string): string {
 	return resolvePath(expandHome(pathValue.trim()));
-}
-
-function getOpenClawPluginSyncPath(basePath: string): string {
-	return join(resolveWorkspaceLayout(basePath).runtime, OPENCLAW_PLUGIN_SYNC_FILENAME);
-}
-
-function readOpenClawPluginSyncVersion(basePath: string): string | null {
-	const syncPath = getOpenClawPluginSyncPath(basePath);
-	if (!existsSync(syncPath)) {
-		return null;
-	}
-
-	try {
-		return readFileSync(syncPath, "utf-8").trim() || null;
-	} catch {
-		return null;
-	}
-}
-
-function writeOpenClawPluginSyncVersion(basePath: string, version: string): void {
-	const syncPath = getOpenClawPluginSyncPath(basePath);
-	mkdirSync(dirname(syncPath), { recursive: true });
-	writeFileSync(syncPath, `${version}\n`);
-}
-
-function openClawPluginRetryPath(basePath: string): string {
-	return join(resolveWorkspaceLayout(basePath).runtime, OPENCLAW_PLUGIN_RETRY_FILENAME);
-}
-
-function readOpenClawPluginRetryAt(basePath: string): number | null {
-	const path = openClawPluginRetryPath(basePath);
-	if (!existsSync(path)) {
-		return null;
-	}
-
-	try {
-		const raw = readFileSync(path, "utf-8").trim();
-		const parsed = Number.parseInt(raw, 10);
-		return Number.isInteger(parsed) ? parsed : null;
-	} catch {
-		return null;
-	}
-}
-
-function writeOpenClawPluginRetryAt(basePath: string): void {
-	try {
-		const path = openClawPluginRetryPath(basePath);
-		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, `${Date.now()}\n`);
-	} catch {}
-}
-
-function clearOpenClawPluginRetryAt(basePath: string): void {
-	try {
-		rmSync(openClawPluginRetryPath(basePath), { force: true });
-	} catch {}
-}
-
-function shouldSkipOpenClawPluginRefresh(basePath: string): boolean {
-	const last = readOpenClawPluginRetryAt(basePath);
-	if (last === null) {
-		return false;
-	}
-
-	return Date.now() - last < OPENCLAW_PLUGIN_RETRY_DELAY_MS;
-}
-
-function hasOpenClawPluginRuntime(path: string): boolean {
-	return existsSync(join(path, "dist", "index.js"));
 }
 
 async function syncNativeEmbeddingModel(basePath: string): Promise<{
@@ -670,172 +481,6 @@ async function syncNativeEmbeddingModel(basePath: string): Promise<{
 	return result;
 }
 
-async function ensureOpenClawPluginPackage(
-	basePath: string,
-	options: { force?: boolean; silent?: boolean } = {},
-): Promise<string | undefined> {
-	const connector = new OpenClawConnector();
-	if (connector.getConfiguredRuntimePath() !== "plugin") {
-		return undefined;
-	}
-
-	const packageManager = resolvePrimaryPackageManager({
-		agentsDir: basePath,
-		env: process.env,
-	});
-
-	if (!options.force && readOpenClawPluginSyncVersion(basePath) === VERSION) {
-		const cachedPath = resolveGlobalPackagePath(packageManager.family, OPENCLAW_PLUGIN_PACKAGE);
-		if (cachedPath) {
-			if (!hasOpenClawPluginRuntime(cachedPath)) {
-				if (!options.silent) {
-					console.log(
-						chalk.yellow(
-							`  Warning: cached ${OPENCLAW_PLUGIN_PACKAGE}@${VERSION} is missing dist/index.js; retrying install.`,
-						),
-					);
-				}
-			} else {
-				clearOpenClawPluginRetryAt(basePath);
-				ensureOpenClawExtensionSymlink(cachedPath, options.silent);
-				return cachedPath;
-			}
-		}
-		if (!cachedPath && !options.silent) {
-			console.log(chalk.yellow(`  Warning: cached ${OPENCLAW_PLUGIN_PACKAGE} not found on disk; retrying install.`));
-		}
-	}
-
-	if (!options.force && shouldSkipOpenClawPluginRefresh(basePath)) {
-		return undefined;
-	}
-
-	const installCommand = getGlobalInstallCommand(packageManager.family, `${OPENCLAW_PLUGIN_PACKAGE}@${VERSION}`);
-
-	const result = spawnSync(installCommand.command, installCommand.args, {
-		stdio: options.silent ? "pipe" : "inherit",
-		timeout: 120_000,
-		cwd: tmpdir(),
-		env: process.env,
-	});
-
-	if (result.status !== 0) {
-		writeOpenClawPluginRetryAt(basePath);
-		if (!options.silent) {
-			console.log(chalk.yellow(`  Warning: failed to refresh ${OPENCLAW_PLUGIN_PACKAGE}@${VERSION}`));
-		}
-		return undefined;
-	}
-	const globalPath = resolveGlobalPackagePath(packageManager.family, OPENCLAW_PLUGIN_PACKAGE);
-	if (!globalPath) {
-		writeOpenClawPluginRetryAt(basePath);
-		if (!options.silent) {
-			console.log(
-				chalk.yellow(
-					`  Warning: could not resolve global path for ${OPENCLAW_PLUGIN_PACKAGE} after install; plugin discovery may be incomplete. Run 'signet setup' again if needed.`,
-				),
-			);
-		}
-		return undefined;
-	}
-	if (!hasOpenClawPluginRuntime(globalPath)) {
-		writeOpenClawPluginRetryAt(basePath);
-		if (!options.silent) {
-			console.log(
-				chalk.yellow(
-					`  Warning: installed ${OPENCLAW_PLUGIN_PACKAGE}@${VERSION} is missing dist/index.js; this usually means the published package was not built before publish.`,
-				),
-			);
-		}
-		return undefined;
-	}
-
-	writeOpenClawPluginSyncVersion(basePath, VERSION);
-	clearOpenClawPluginRetryAt(basePath);
-	if (!options.silent) {
-		console.log(chalk.green(`  ✓ OpenClaw plugin refreshed (${OPENCLAW_PLUGIN_PACKAGE}@${VERSION})`));
-	}
-
-	ensureOpenClawExtensionSymlink(globalPath, options.silent);
-	return globalPath;
-}
-function ensureOpenClawExtensionSymlink(globalPath: string, silent?: boolean): void {
-	const stateDirCandidates: string[] = [];
-	if (process.env.OPENCLAW_STATE_DIR) {
-		stateDirCandidates.push(normalizeAgentPath(process.env.OPENCLAW_STATE_DIR));
-	}
-	if (process.env.CLAWDBOT_STATE_DIR) {
-		stateDirCandidates.push(normalizeAgentPath(process.env.CLAWDBOT_STATE_DIR));
-	}
-	if (process.env.OPENCLAW_STATE_HOME) {
-		stateDirCandidates.push(normalizeAgentPath(process.env.OPENCLAW_STATE_HOME));
-	}
-	const home = homedir();
-	for (const name of [".openclaw", ".clawdbot", ".moldbot", ".moltbot"]) {
-		const candidate = join(home, name);
-		if (existsSync(candidate)) {
-			stateDirCandidates.push(candidate);
-		}
-	}
-	if (stateDirCandidates.length === 0) {
-		stateDirCandidates.push(join(home, ".openclaw"));
-	}
-	for (const stateDir of [...new Set(stateDirCandidates)]) {
-		createExtensionSymlink(stateDir, globalPath, silent);
-	}
-}
-
-function createExtensionSymlink(stateDir: string, globalPath: string, silent?: boolean): void {
-	const extensionsDir = join(stateDir, "extensions");
-	const symlinkPath = join(extensionsDir, "signet-memory-openclaw");
-
-	try {
-		mkdirSync(extensionsDir, { recursive: true });
-	} catch (err) {
-		if (!silent) {
-			console.log(chalk.yellow(`  Warning: could not prepare OpenClaw extensions dir at ${extensionsDir}: ${err}`));
-		}
-		return;
-	}
-	try {
-		const stat = lstatSync(symlinkPath);
-		if (stat.isSymbolicLink()) {
-			const currentTarget = readlinkSync(symlinkPath);
-			if (currentTarget === globalPath) {
-				return;
-			}
-			try {
-				rmSync(symlinkPath, { force: true });
-			} catch (rmErr) {
-				if (!silent) {
-					console.log(chalk.yellow(`  Warning: could not remove stale symlink at ${symlinkPath}: ${rmErr}`));
-				}
-				return;
-			}
-		} else {
-			if (!silent) {
-				console.log(
-					chalk.yellow(
-						`  Warning: existing non-symlink at ${symlinkPath}; leaving it in place. Remove it manually to enable the Signet-managed symlink.`,
-					),
-				);
-			}
-			return;
-		}
-	} catch {}
-
-	try {
-		symlinkSync(globalPath, symlinkPath, process.platform === "win32" ? "junction" : "dir");
-		if (!silent) {
-			console.log(chalk.green("  ✓ OpenClaw extension symlink created"));
-		}
-	} catch (err) {
-		if (!silent) {
-			console.log(chalk.yellow(`  Warning: could not create extension symlink: ${err}`));
-		}
-	}
-}
-
 program.name("signet").version(VERSION);
 program.showHelpAfterError();
 program.exitOverride();
@@ -876,7 +521,10 @@ registerCliPreAction(program, {
 	version: VERSION,
 	recordCommandInvoked,
 	flushCliTelemetry,
-	ensureOpenClawPluginPackage,
+	ensureOpenClawPluginPackage: async (agentsDir, options) =>
+		new OpenClawConnector().getConfiguredRuntimePath() === "plugin"
+			? ensureOpenClawPluginPackage(agentsDir, VERSION, options)
+			: undefined,
 });
 
 const healthDeps = {
@@ -942,6 +590,8 @@ const runSyncTemplates = (basePath = AGENTS_DIR): Promise<void> => {
 	return syncTemplates({
 		agentsDir: basePath,
 		configureHarnessHooks,
+		connectedHarnesses: listConnectedHarnesses,
+		detectedHarnesses: listDetectedHarnesses,
 		getSkillsSourceDir,
 		getTemplatesDir,
 		signetLogo,
@@ -1093,6 +743,7 @@ registerRemoteCommands(program, {
 registerConnectorCommands(program, {
 	configUrl: readDaemonUrlConfig(AGENTS_DIR),
 	agentsDir: AGENTS_DIR,
+	version: VERSION,
 });
 
 async function requireDaemon(): Promise<void> {
@@ -1239,9 +890,7 @@ registerUpdateCommands(program, {
 	fetchFromDaemon,
 	getSkillsSourceDir,
 	getTemplatesDir,
-	isOpenClawInstalled: () => new OpenClawConnector().isInstalled(),
-	isOhMyPiInstalled: () => new OhMyPiConnector().isInstalled(),
-	isPiInstalled: () => new PiConnector().isInstalled(),
+	connectedHarnesses: listConnectedHarnesses,
 	offline: offlineUpdate,
 	syncBuiltinSkills,
 	syncWorkspaceSourceRepo,

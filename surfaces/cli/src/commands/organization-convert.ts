@@ -24,7 +24,7 @@ import {
 	connectorKeyFilePath,
 	writeKeyFile,
 } from "../../../../libs/sdk/src/node.js";
-import { connectorRegistryKey } from "../lib/connector-registry.js";
+import { connectorRegistryKey } from "@signet/connector-base";
 import { resolveCliTarget } from "../lib/organization-target.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
 import { readSecretFromStdin } from "../lib/stdin-secret.js";

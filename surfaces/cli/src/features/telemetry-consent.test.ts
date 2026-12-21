@@ -120,9 +120,7 @@ test("a successful interactive update asks once, not a failed or unattended inst
 			configureHarnessHooks: async () => {},
 			getTemplatesDir: () => dir,
 			getSkillsSourceDir: () => dir,
-			isOpenClawInstalled: () => false,
-			isOhMyPiInstalled: () => false,
-			isPiInstalled: () => false,
+			connectedHarnesses: async () => [],
 			syncBuiltinSkills: () => ({ installed: [], updated: [], skipped: [] }),
 			detectInstallations: () => ({
 				target: { kind: "package-manager", family: "bun", executablePath: "fixture" },

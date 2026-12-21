@@ -6,22 +6,35 @@ import type {
 } from "@signet/connector-base";
 import { existsSync } from "node:fs";
 
-export type HarnessConnectorConstructor = new () => BaseConnector;
-export type HarnessConnectorLoader = () => Promise<HarnessConnectorConstructor>;
+export interface HarnessOptions {
+	readonly profile?: string;
+	readonly version?: string;
+	readonly openclaw?: { readonly runtimePath?: "plugin" | "legacy"; readonly configureWorkspace?: boolean };
+}
+export type HarnessConnectorLoader = (options?: HarnessOptions) => Promise<BaseConnector>;
 export type HarnessAction = "connect" | "disconnect" | "repair" | "reinitialize";
 export const HARNESS_INSTALLERS = {
-	"claude-code": () => import("@signet/connector-claude-code").then((module) => module.ClaudeCodeConnector),
-	codex: () => import("@signet/connector-codex").then((module) => module.CodexConnector),
-	"hermes-agent": () => import("@signet/connector-hermes-agent").then((module) => module.HermesAgentConnector),
-	opencode: () => import("@signet/connector-opencode").then((module) => module.OpenCodeConnector),
-	openclaw: () => import("@signet/connector-openclaw").then((module) => module.OpenClawConnector),
-	gemini: () => import("@signet/connector-gemini").then((module) => module.GeminiConnector),
-	pi: () => import("@signet/connector-pi").then((module) => module.PiConnector),
-	"oh-my-pi": () => import("@signet/connector-oh-my-pi").then((module) => module.OhMyPiConnector),
-	kimi: () => import("@signet/connector-kimi").then((module) => module.KimiConnector),
-	"muse-code": () => import("@signet/connector-muse-code").then((module) => module.MuseCodeConnector),
-	forge: () => import("@signet/connector-forge").then((module) => module.ForgeConnector),
+	"claude-code": async () => new (await import("@signet/connector-claude-code")).ClaudeCodeConnector(),
+	codex: async () => new (await import("@signet/connector-codex")).CodexConnector(),
+	"hermes-agent": async (options) =>
+		new (await import("@signet/connector-hermes-agent")).HermesAgentConnector(
+			options?.profile ? { profile: options.profile } : undefined,
+		),
+	opencode: async () => new (await import("@signet/connector-opencode")).OpenCodeConnector(),
+	openclaw: async (options) =>
+		new (await import("@signet/connector-openclaw")).OpenClawConnector({
+			version: options?.version,
+			...options?.openclaw,
+		}),
+	gemini: async () => new (await import("@signet/connector-gemini")).GeminiConnector(),
+	pi: async () => new (await import("@signet/connector-pi")).PiConnector(),
+	"oh-my-pi": async () => new (await import("@signet/connector-oh-my-pi")).OhMyPiConnector(),
+	kimi: async () => new (await import("@signet/connector-kimi")).KimiConnector(),
+	"muse-code": async () => new (await import("@signet/connector-muse-code")).MuseCodeConnector(),
+	forge: async () => new (await import("@signet/connector-forge")).ForgeConnector(),
 } satisfies Readonly<Record<string, HarnessConnectorLoader>>;
+
+export const SUPPORTED_HARNESSES = Object.keys(HARNESS_INSTALLERS);
 
 export interface HarnessConnectorHealth {
 	status: ConnectorHealthStatus;
@@ -165,16 +178,9 @@ export async function inspectRegisteredConnector(
 	lastSeen: string | null,
 	checkedAt: string,
 ): Promise<HarnessConnectorStatus> {
-	let Connector: HarnessConnectorConstructor;
-	try {
-		Connector = await loader();
-	} catch (error) {
-		return unavailableStatus(id, configured, checkedAt, error, lastSeen);
-	}
-
 	let connector: BaseConnector;
 	try {
-		connector = new Connector();
+		connector = await loader();
 	} catch (error) {
 		return unavailableStatus(id, configured, checkedAt, error, lastSeen);
 	}
@@ -249,10 +255,9 @@ export function getHarnessLoader(
 
 export async function createHarnessConnector(
 	id: string,
+	options: HarnessOptions = {},
 	registry: HarnessRegistry = HARNESS_INSTALLERS,
 ): Promise<BaseConnector | null> {
 	const loader = getHarnessLoader(id, registry);
-	if (!loader) return null;
-	const Connector = await loader();
-	return new Connector();
+	return loader ? loader(options) : null;
 }

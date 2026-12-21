@@ -1,10 +1,13 @@
 import { credentialOptions } from "../lib/organization-target.js";
-import { rm, stat } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PendingRevokes, type PendingRevoke } from "../lib/connector-revocations.js";
-import { snapshotInstallation } from "../lib/connector-installation.js";
 import { atomicPrivateWrite, configDirectory, identifier, withFileLock } from "@signet/core/private-state";
-import { connectorRegistryKey } from "../lib/connector-registry.js";
+import { connectHarness, connectorRegistryKey, disconnectHarness } from "@signet/connector-base";
+import {
+	SUPPORTED_HARNESSES,
+	createHarnessConnector,
+} from "../../../../platform/daemon/src/harness/install/registry.js";
 import { attemptAsync, expandHome } from "@signet/core";
 import type { Command } from "commander";
 
@@ -36,49 +39,13 @@ interface ConnectorInstallOptions {
 }
 interface ConnectorDeps extends AuthCommandDeps {
 	readonly agentsDir: string;
+	readonly version?: string;
 }
-export const supportedHarnesses = [
-	"claude-code",
-	"codex",
-	"forge",
-	"gemini",
-	"hermes-agent",
-	"kimi",
-	"muse-code",
-	"opencode",
-	"openclaw",
-	"oh-my-pi",
-	"pi",
-] as const;
-export async function connectorFor(harness: string, profile?: string) {
-	switch (harness) {
-		case "claude-code":
-			return new (await import("@signet/connector-claude-code")).ClaudeCodeConnector();
-		case "codex":
-			return new (await import("@signet/connector-codex")).CodexConnector();
-		case "forge":
-			return new (await import("@signet/connector-forge")).ForgeConnector();
-		case "gemini":
-			return new (await import("@signet/connector-gemini")).GeminiConnector();
-		case "hermes-agent":
-			return new (await import("@signet/connector-hermes-agent")).HermesAgentConnector(
-				profile ? { profile } : undefined,
-			);
-		case "kimi":
-			return new (await import("@signet/connector-kimi")).KimiConnector();
-		case "muse-code":
-			return new (await import("@signet/connector-muse-code")).MuseCodeConnector();
-		case "opencode":
-			return new (await import("@signet/connector-opencode")).OpenCodeConnector();
-		case "openclaw":
-			return new (await import("@signet/connector-openclaw")).OpenClawConnector();
-		case "oh-my-pi":
-			return new (await import("@signet/connector-oh-my-pi")).OhMyPiConnector();
-		case "pi":
-			return new (await import("@signet/connector-pi")).PiConnector();
-		default:
-			throw new Error(`Unsupported harness: ${harness}`);
-	}
+export const supportedHarnesses = SUPPORTED_HARNESSES;
+export async function connectorFor(harness: string, profile?: string, version?: string) {
+	const connector = await createHarnessConnector(harness, { profile, version });
+	if (!connector) throw new Error(`Unsupported harness: ${harness}`);
+	return connector;
 }
 const harnessAliases: ReadonlyMap<string, string> = new Map([["hermes", "hermes-agent"]]);
 function canonicalHarness(harness: string): string {
@@ -144,7 +111,7 @@ export async function installConnector(
 	deps: ConnectorDeps,
 ): Promise<void> {
 	const harness = canonicalHarness(raw);
-	const installer = await connectorFor(harness, options.profile);
+	const installer = await connectorFor(harness, options.profile, deps.version);
 	const target = await resolveTarget({ ...deps, flagUrl: options.url ?? deps.flagUrl });
 	const transport = new NodeTransport(target, { env: deps.env });
 	const identity = await transport.get<Identity>("/api/auth/whoami");
@@ -179,7 +146,6 @@ export async function installConnector(
 		throw new SignetUnauthorizedError("missing_credential");
 	const path = expandHome(options.path ?? deps.agentsDir);
 	if (!path.trim()) throw new Error("A non-empty workspace path is required");
-	const restoreInstallation = await snapshotInstallation([...installer.getInstallPaths(), join(path, "AGENTS.md")]);
 	const previousSecret = previous?.keyFile ? await readKeyFile(previous.keyFile) : undefined;
 	let issued: IssuedKey | undefined;
 	if (manual && deps.flagKey && identity.credential?.id) {
@@ -211,18 +177,17 @@ export async function installConnector(
 	try {
 		const previousUrl = process.env.SIGNET_DAEMON_URL;
 		process.env.SIGNET_DAEMON_URL = target.url;
-		let result: Awaited<ReturnType<typeof installer.install>>;
+		const { HermesAgentConnector } = await import("@signet/connector-hermes-agent");
 		try {
-			result =
-				harness === "hermes-agent" &&
-				installer instanceof (await import("@signet/connector-hermes-agent")).HermesAgentConnector
-					? await installer.install(path, { agentId, memoryPolicy: options.memory, policyGroup: options.group })
-					: await installer.install(path);
+			await connectHarness(installer, path, () =>
+				installer instanceof HermesAgentConnector
+					? installer.install(path, { agentId, memoryPolicy: options.memory, policyGroup: options.group })
+					: installer.install(path),
+			);
 		} finally {
 			if (previousUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
 			else process.env.SIGNET_DAEMON_URL = previousUrl;
 		}
-		if (!result.success) throw new Error(`${result.message}: ${(result.warnings ?? []).join("; ")}`);
 		if (oldRevoke) await pending.add(oldRevoke);
 		swapping = true;
 		if (issued) await writeKeyFile(target.origin, registryKey, issued.secret, deps);
@@ -259,7 +224,10 @@ export async function installConnector(
 			await recover(() => (previous ? registry.set(registryKey, previous) : registry.remove(registryKey)));
 			if (keyFile && keyFile !== previous?.keyFile) await recover(() => rm(keyFile, { force: true }));
 		}
-		await recover(restoreInstallation);
+		if (!previous && swapping)
+			await recover(async () => {
+				await installer.uninstall(path);
+			});
 		if (oldRevoke) await recover(() => pending.remove(oldRevoke));
 		if (issued && !manual) {
 			const orphan = { harness: registryKey, url: target.url, keyId: issued.key.id };
@@ -321,18 +289,7 @@ async function disconnect(raw: string, options: ConnectorInstallOptions, deps: C
 	}
 	const pending = entry?.keyId ? { harness: registryKey, url: entry.url, keyId: entry.keyId } : undefined;
 	if (pending) await new PendingRevokes(deps).add(pending);
-	const result = await installer.uninstall();
-	for (const path of result.filesRemoved) {
-		try {
-			await stat(path);
-		} catch (error) {
-			if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
-			throw error;
-		}
-		throw new Error("Harness integration removal could not be verified; registry state was retained");
-	}
-	if (installer.isInstalled())
-		throw new Error("Harness integration removal could not be verified; registry state was retained");
+	await disconnectHarness(installer, expandHome(options.path ?? deps.agentsDir));
 	if (outbox) await outbox.purge();
 	if (entry?.keyFile) await rm(entry.keyFile, { force: true });
 	await registry.remove(registryKey);

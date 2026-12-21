@@ -13,7 +13,7 @@ import type {
 import { getHarnessLoader, type HarnessAction } from "../../harness/install/registry";
 import { resolveEmbeddedWorkerPath } from "../../runtime/update/native-runtime-assets";
 import { jsonBody } from "../server/request-body";
-import { AGENTS_DIR, authConfig } from "./state";
+import { AGENTS_DIR, CURRENT_VERSION, authConfig } from "./state";
 
 let installing = false;
 let cancelInstall: (() => void) | undefined;
@@ -63,7 +63,12 @@ export async function installHarness(
 			const workerOptions = {
 				env: { ...process.env, SIGNET_PATH: AGENTS_DIR },
 				type: "module",
-				workerData: { id, workspace: AGENTS_DIR, action } satisfies HarnessInstallWorkerRequest,
+				workerData: {
+					id,
+					workspace: AGENTS_DIR,
+					action,
+					version: CURRENT_VERSION,
+				} satisfies HarnessInstallWorkerRequest,
 			} as const;
 			const worker = new Worker(harnessInstallWorkerPath(), workerOptions);
 			let stopped = "";

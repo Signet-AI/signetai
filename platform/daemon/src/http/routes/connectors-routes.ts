@@ -1,12 +1,9 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { findLaunchdExecutable, loadConfiguredHarnesses, spawnHidden as spawn } from "@signet/core";
+import { loadConfiguredHarnesses } from "@signet/core";
 import type { Hono } from "hono";
 import { enumerateHarnessConnectors, inspectHarnessConnector } from "../../harness/health/health.js";
-import { resolveHarnessPythonCommand } from "../../harness/install/python.js";
+import { inspectGeneratedMemory, projectHarnessIdentities } from "../../harness/identity/projection.js";
 import { logger } from "../../runtime/logging/logger.js";
-import { which } from "../../runtime/service/which.js";
-import { AGENTS_DIR, harnessLastSeen, SCRIPTS_DIR } from "./state.js";
+import { AGENTS_DIR, harnessLastSeen } from "./state.js";
 
 const retiredConnectors = {
 	error: "Filesystem connectors are retired; use Sources",
@@ -43,64 +40,12 @@ export function registerConnectorRoutes(app: Hono): void {
 	});
 
 	app.post("/api/harnesses/regenerate", async (c) => {
-		return new Promise<Response>((resolve) => {
-			const script = join(SCRIPTS_DIR, "generate-harness-configs.py");
-
-			if (!existsSync(script)) {
-				resolve(c.json({ success: false, error: "Regeneration script not found" }, 404));
-				return;
-			}
-
-			const python = resolveHarnessPythonCommand(
-				process.platform,
-				which,
-				process.platform === "darwin" ? (findLaunchdExecutable("python3") ?? undefined) : undefined,
-			);
-			if (python === null) {
-				resolve(c.json({ success: false, error: "Python 3 executable not found" }, 500));
-				return;
-			}
-			const proc = spawn(python.executable, [...python.args, script], {
-				timeout: 10000,
-				cwd: AGENTS_DIR,
-			});
-
-			let stdout = "";
-			let stderr = "";
-
-			proc.stdout.on("data", (data) => {
-				stdout += data.toString();
-			});
-			proc.stderr.on("data", (data) => {
-				stderr += data.toString();
-			});
-
-			proc.on("close", (code) => {
-				if (code === 0) {
-					logger.info("harness", "Harness configs regenerated");
-					resolve(
-						c.json({
-							success: true,
-							message: "Configs regenerated successfully",
-							output: stdout,
-						}),
-					);
-				} else {
-					resolve(
-						c.json(
-							{
-								success: false,
-								error: stderr || `Script exited with code ${code}`,
-							},
-							500,
-						),
-					);
-				}
-			});
-
-			proc.on("error", (err) => {
-				resolve(c.json({ success: false, error: err.message }, 500));
-			});
+		const report = await projectHarnessIdentities(AGENTS_DIR, inspectGeneratedMemory);
+		logger.info("harness", "Harness configs regenerated");
+		return c.json({
+			success: true,
+			message: "Configs regenerated successfully",
+			output: [...report.written, ...report.removed].join("\n"),
 		});
 	});
 }

@@ -6,6 +6,7 @@ import {
 	type ScopeFingerprint,
 	type ForgetCandidatesQuery,
 } from "@signet/core-binding";
+import { resolveHome as resolveCodexHome } from "@signet/connector-codex";
 import { auditOrgExport } from "../../auth/organization-admin";
 import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
 import { type PointerRedaction, readPointerMiddleware, responsePointerRedaction } from "../../recall/scope/pointers";
@@ -238,10 +239,6 @@ function collectExplicitTemporalInputs(body: {
 	return { inputs };
 }
 
-function codexHome(): string {
-	return process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
-}
-
 function noteSlug(title: string | undefined, content: string): string {
 	const seed = title?.trim() || content.slice(0, 80);
 	const slug = seed
@@ -273,7 +270,7 @@ export function writeCodexNativeNote(
 	const now = options.now ?? new Date();
 	const timestamp = now.toISOString().replace(/[:.]/g, "-");
 	const slug = noteSlug(input.title, input.content);
-	const dir = join(codexHome(), "memories", "extensions", "ad_hoc", "notes");
+	const dir = join(resolveCodexHome(), "memories", "extensions", "ad_hoc", "notes");
 	mkdirSync(dir, { recursive: true });
 	const baseName = `${timestamp}-${slug}`;
 	const frontmatter = [
