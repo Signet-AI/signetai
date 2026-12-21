@@ -142,55 +142,6 @@ export interface SynthesisRequestResponse {
 	readonly triggered: boolean;
 }
 
-export interface ConnectorRecord {
-	readonly id: string;
-	readonly provider: string;
-	readonly displayName: string;
-	readonly enabled: boolean;
-	readonly configJson: string;
-	readonly cursorJson: string | null;
-	readonly status: string;
-	readonly lastSync: string | null;
-	readonly createdAt: string;
-	readonly updatedAt: string;
-}
-
-export interface ConnectorListResponse {
-	readonly connectors: readonly ConnectorRecord[];
-	readonly count: number;
-}
-
-export interface ConnectorCreateResponse {
-	readonly id: string;
-}
-
-export interface ConnectorSyncResponse {
-	readonly status: string;
-	readonly message?: string;
-}
-
-export interface ConnectorResyncResponse {
-	readonly status: string;
-	readonly total: number;
-	readonly started: number;
-	readonly alreadySyncing: number;
-	readonly unsupported: number;
-	readonly failed: number;
-}
-
-export interface ConnectorDeleteResponse {
-	readonly deleted: boolean;
-}
-
-export interface ConnectorHealthResponse {
-	readonly id: string;
-	readonly status: string;
-	readonly lastSync?: string;
-	readonly documentsCount?: number;
-	readonly memoriesCount?: number;
-	readonly error?: string;
-}
-
 export interface UsageCountersResponse {
 	readonly requests: Record<string, number>;
 	readonly errors: Record<string, number>;

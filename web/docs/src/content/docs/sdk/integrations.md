@@ -109,28 +109,4 @@ With a `NodeTransport`, `sessionEnd`, `checkpointExtract`, and `preCompaction` g
 
 ## Connectors
 
-These methods manage document-source connectors. Requests other than GET require the `admin` permission.
-
-```typescript
-const created = await client.createConnector({
-  provider: "filesystem",
-  displayName: "Project notes",
-  settings: { rootPath: "/workspace/notes" },
-});
-
-await client.syncConnector(created.id);
-const health = await client.getConnectorHealth(created.id);
-```
-
-| Method | Route | Result |
-|---|---|---|
-| `listConnectors()` | `GET /api/connectors` | `{ connectors, count }` |
-| `createConnector({ provider, displayName?, settings? })` | `POST /api/connectors` | `{ id }` (HTTP 201) |
-| `getConnector(id)` | `GET /api/connectors/:id` | `ConnectorRecord` |
-| `syncConnector(id)` | `POST /api/connectors/:id/sync` | `{ status: "syncing", message? }` |
-| `fullSyncConnector(id)` | `POST /api/connectors/:id/sync/full?confirm=true` | `{ status: "syncing", message? }` |
-| `resyncAllConnectors()` | `POST /api/connectors/resync` | `{ status, total, started, alreadySyncing, unsupported, failed }` |
-| `deleteConnector(id, { cascade? })` | `DELETE /api/connectors/:id` | `{ deleted }` |
-| `getConnectorHealth(id)` | `GET /api/connectors/:id/health` | `ConnectorHealthResponse` |
-
-`provider` must be `filesystem`, `github-docs`, or `gdrive`, and `displayName` defaults to the provider name. Only `filesystem` connectors sync; `syncConnector` and `fullSyncConnector` return HTTP 501 for the other providers. A filesystem connector created with `createConnector` currently fails the first sync that writes a file with `connector_agent_required`, even when `settings.agentId` is set; `getConnectorHealth` then reports `status: "error"` ([#2462](https://github.com/Signet-AI/signetai/issues/2462)). Sync runs in the background: the call returns when the sync starts, and a call while a sync is running returns `message: "Already syncing"`. With `cascade: true`, `deleteConnector` also marks matching imported documents as deleted ([#2465](https://github.com/Signet-AI/signetai/issues/2465) tracks which documents match). See [Connectors](/connectors/) for provider settings.
+The connector methods (`listConnectors`, `createConnector`, `syncConnector`, and the rest) were removed with the retired `/api/connectors` routes, which now return HTTP 410. Index folders and services with [Sources](/sources/) instead.

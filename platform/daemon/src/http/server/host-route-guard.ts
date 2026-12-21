@@ -34,7 +34,7 @@ const declarations = Object.values(routeEffects).flatMap((routes) =>
 export function globalHostOperation(method: string, path: string): boolean {
 	return (
 		hostRoutes.some((entry) => entry.method === method && entry.effect === "host" && entry.pattern.test(path)) &&
-		!/^\/api\/(sources\/(github|obsidian|discord)|connectors(?:\/|$)|memory\/)/.test(path)
+		!/^\/api\/(sources\/(github|obsidian|discord)|memory\/)/.test(path)
 	);
 }
 

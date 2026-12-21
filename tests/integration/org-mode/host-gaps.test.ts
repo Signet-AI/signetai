@@ -13,10 +13,10 @@ afterAll(async () => {
 	console.info("HOST_GAP_PROVEN", JSON.stringify(completed));
 	await fixture?.dispose();
 }, 30_000);
-test("gap proofs preserve all 61 operator inventory registrations", () => {
-	expect(inventory).toHaveLength(61);
+test("gap proofs preserve all 53 operator inventory registrations", () => {
+	expect(inventory).toHaveLength(53);
 	expect(hostGapCases.map((entry) => entry.signature).sort()).toEqual(inventory.map((entry) => entry.signature).sort());
-	expect(new Set(hostGapCases.map((entry) => entry.signature)).size).toBe(61);
+	expect(new Set(hostGapCases.map((entry) => entry.signature)).size).toBe(53);
 });
 describe("claimed organization host business operations", () => {
 	for (const gap of inventory)

@@ -1,6 +1,6 @@
 ---
 title: "Runtime extensions API"
-description: "Connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and secret endpoints."
+description: "Retired connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and secret endpoints."
 ---
 
 Connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and
@@ -24,111 +24,10 @@ with `reason: "host_operation_local_only"`. See
 
 ## Connectors
 
-Document connectors index documents from a source. Only the `filesystem`
-provider syncs; `github-docs` and `gdrive` can be registered, but sync requests
-for them return `501`.
-
-All connector routes are host routes. Methods other than `GET` require `admin`.
-
-A connector record has `id`, `provider`, `display_name`, `config_json`,
-`cursor_json`, `status` (`idle`, `syncing`, or `error`), `last_sync_at`,
-`last_error`, `created_at`, and `updated_at`.
-
-### GET /api/connectors
-
-List registered connectors, newest first.
-
-**Response:** `{ "connectors": [ConnectorRecord], "count": number }`.
-
-### POST /api/connectors
-
-Register a connector. Requires `admin`.
-
-| Field | Type | Required | Notes |
-|---|---|---|---|
-| `provider` | string | yes | `filesystem`, `github-docs`, or `gdrive`. |
-| `displayName` | string | no | Defaults to the provider name. |
-| `settings` | object | no | Provider settings. Defaults to `{}`. For the filesystem connector, always set `rootPath` to the absolute directory to sync. |
-
-```json
-{
-  "provider": "filesystem",
-  "displayName": "Notes",
-  "settings": { "rootPath": "/home/me/notes" }
-}
-```
-
-**Response:** `201` with `{ "id": "uuid" }`.
-
-**Errors:** `400` for invalid JSON or an unsupported `provider`.
-
-### GET /api/connectors/:id
-
-Return one connector record. `404` if it does not exist.
-
-### POST /api/connectors/:id/sync
-
-Start an incremental sync in the background. Requires `admin`. Poll
-`GET /api/connectors/:id` or `GET /api/connectors/:id/health` for the result.
-
-**Response:** `{ "status": "syncing" }`, or
-`{ "status": "syncing", "message": "Already syncing" }` if a sync is already
-running.
-
-**Errors:** `404` if the connector does not exist or its stored config is
-invalid. `501` for providers other than `filesystem`.
-
-### POST /api/connectors/:id/sync/full
-
-Start a full resync that ignores the stored cursor. Requires `admin` and the
-query parameter `confirm=true`.
-
-**Response and errors:** same as `POST /api/connectors/:id/sync`, plus `400`
-when `confirm=true` is missing.
-
-### POST /api/connectors/resync
-
-Start an incremental sync for every registered connector. Requires `admin`.
-Takes no body.
-
-**Response:**
-
-```json
-{ "status": "ok", "total": 3, "started": 1, "alreadySyncing": 1, "unsupported": 1, "failed": 0 }
-```
-
-`unsupported` counts connectors whose provider cannot sync. `failed` counts
-connectors whose stored config could not be read. On an internal error the
-route returns `500` with `status: "error"`, an `error` message, and zero
-counts, even if some syncs had already started; check each connector's status
-before retrying.
-
-### DELETE /api/connectors/:id
-
-Remove a connector. Requires `admin`.
-
-| Query | Description |
-|---|---|
-| `cascade` | `true` also marks documents whose source URL starts with the connector's `rootPath` as deleted. |
-
-**Response:** `{ "deleted": true }`. `404` if the connector does not exist.
-
-### GET /api/connectors/:id/health
-
-**Response:**
-
-```json
-{
-  "id": "uuid",
-  "status": "idle",
-  "lastSyncAt": "2026-02-21T09:00:00.000Z",
-  "lastError": null,
-  "documentCount": 142
-}
-```
-
-`documentCount` counts documents under the connector's `rootPath`; it is `0`
-when no `rootPath` is set. `404` if the connector does not exist.
+The filesystem document connector routes were retired. Every `/api/connectors`
+route returns `410` with `code: "CONNECTORS_RETIRED"` and a `replacement` that
+names `POST /api/sources/obsidian`. Use the [Sources API](/api/documents-sources/) to
+index folders. See [Connectors](/connectors/).
 
 ## Agents
 
