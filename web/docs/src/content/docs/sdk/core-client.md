@@ -75,7 +75,7 @@ A call is retried at most `retries` times, all within the single `timeoutMs` bud
 
 ## Responses
 
-A JSON response is parsed and returned. A response without a JSON content type is returned as a string. An empty body, including 204 and 205, returns `undefined`. Methods that export data, such as `exportTelemetry`, are typed to resolve to a string, but resolve to `undefined` when there is nothing to export ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
+A JSON response is parsed and returned. A response without a JSON content type is returned as a string. An empty body, including 204 and 205, returns `undefined`. `exportTelemetry` resolves to an empty string when there is nothing to export.
 
 A non-2xx status rejects with `SignetApiError`, `SignetUnauthorizedError` (401), or `SignetForbiddenError` (403). The error message is the body's `error` string when present. See [Errors](/sdk/types-migration/#errors).
 
@@ -255,7 +255,7 @@ if (!saved.chunked) {
 | `batchModify(patches, { reason?, changed_by? })` | `POST /api/memory/modify` | Up to 200 patches, each with a `reason`. |
 | `getJob(jobId)` | `GET /api/memory/jobs/:id` | Pipeline job status. |
 
-`remember` options: `type`, `importance`, `tags` (comma-separated string), `who`, `project`, `pinned`, `sourceType`, `sourceId`, `sourcePath`, `occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`, `validUntil`, `reviewAfter` (ISO timestamps), `idempotencyKey`, and `runtimePath`. The type also allows `mode`, but the daemon ignores it ([#2458](https://github.com/Signet-AI/signetai/issues/2458)).
+`remember` options: `type`, `importance`, `tags` (comma-separated string), `who`, `project`, `pinned`, `sourceType`, `sourceId`, `sourcePath`, `occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`, `validUntil`, `reviewAfter` (ISO timestamps), `idempotencyKey`, and `runtimePath`.
 
 `remember` returns one of two shapes. Content that the daemon splits into chunks returns `{ chunked: true, ids, group_id, chunk_count }` with no `id`. Otherwise the result has `id` and optional `deduped`, `embedded`, `type`, `tags`, `pinned`, `importance`, and `content`. Check `chunked` before you read `id`.
 
