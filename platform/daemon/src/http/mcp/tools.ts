@@ -1,6 +1,6 @@
 import { registerOrganizationUpgradeTools } from "./organization-upgrade-tools";
 import { operatorSettingsInputSchema } from "../../runtime/operator/settings-contract";
-import { userLookupInput } from "../../auth/organization-admin";
+import { userLookupInput } from "../../auth/user-lookup-contract";
 import { operatorInputSchema } from "../../runtime/operator/job-contract";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SIGNET_GRAPHIQ_PLUGIN_ID } from "@signet/core/plugins";
