@@ -76,6 +76,7 @@ describe("Bun runtime contract", () => {
 				for (const [name, script] of Object.entries(scripts ?? {})) {
 					if (/\btsc\b/.test(script) && (name.startsWith("typecheck") || script.includes("--noEmit")))
 						tsc.push(`${manifest}: ${name}`);
+					if (name === "typecheck" && !/\b(bun|astro) check\b/.test(script)) tsc.push(`${manifest}: ${name}`);
 				}
 			}
 		}
