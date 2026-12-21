@@ -153,7 +153,9 @@ export class OpenCodeConnector extends BaseConnector {
 		ledger.remove(join(opencodePath, "memory.mjs"));
 		ledger.remove(this.getApiKeyFilePath(opencodePath));
 		const pluginFilePath = this.getPluginFilePath(opencodePath);
-		ledger.write(pluginFilePath, buildPluginBundle());
+		ledger.write(pluginFilePath, buildPluginBundle(), {
+			owned: (prior) => prior.toString("utf-8").includes("SIGNET_DAEMON_URL"),
+		});
 		filesWritten.push(pluginFilePath);
 		this.ensureConfigFile(opencodePath, save);
 		this.registerPlugin(opencodePath, save);
@@ -204,7 +206,8 @@ export class OpenCodeConnector extends BaseConnector {
 		return { filesRemoved };
 	}
 	isInstalled(): boolean {
-		return existsSync(this.getPluginFilePath(this.getOpenCodePath()));
+		const plugin = this.getPluginFilePath(this.getOpenCodePath());
+		return existsSync(plugin) && readFileSync(plugin, "utf-8").includes("SIGNET_DAEMON_URL");
 	}
 	static isHarnessInstalled(): boolean {
 		const opencodePath = resolveHome();

@@ -117,7 +117,12 @@ export class OhMyPiConnector extends BaseConnector {
 			agentId: resolveSignetAgentId(),
 			apiKey: auth.apiKey,
 		});
-		if (ledger.write(targetPath, managedContent, { mode: 0o600 })) {
+		if (
+			ledger.write(targetPath, managedContent, {
+				mode: 0o600,
+				owned: (prior) => prior.toString("utf-8").includes(OH_MY_PI_MANAGED_MARKER),
+			})
+		) {
 			filesWritten.push(targetPath);
 		}
 

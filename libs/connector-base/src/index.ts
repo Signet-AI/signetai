@@ -28,6 +28,7 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { readManagedTrimmedEnv } from "./config";
 import { InstallLedger } from "./ledger";
+import { preserving } from "./transaction";
 export { isJsonObject, isExistingFile, readTrimmedEnv, readManagedTrimmedEnv, type ResolvedCommand } from "./config";
 export {
 	atomicWriteJson,
@@ -155,9 +156,11 @@ export abstract class BaseConnector {
 	abstract install(basePath: string): Promise<InstallResult>;
 	protected abstract removeSignatures(basePath: string): Promise<UninstallResult>;
 	async uninstall(basePath: string): Promise<UninstallResult> {
-		const replay = this.ledger(basePath).uninstall();
-		const rest = await this.removeSignatures(basePath);
-		const removed = [...replay.removed, ...rest.filesRemoved];
+		const ledger = this.ledger(basePath);
+		const known = ledger.paths();
+		const replay = ledger.uninstall();
+		const rest = await preserving(known, () => this.removeSignatures(basePath));
+		const removed = [...replay.removed, ...rest.filesRemoved.filter((path) => !known.includes(path))];
 		const patched = [...replay.restored, ...(rest.configsPatched ?? [])];
 		return {
 			filesRemoved: [...new Set(removed)],

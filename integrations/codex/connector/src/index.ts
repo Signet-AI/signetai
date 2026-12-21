@@ -93,7 +93,10 @@ const direct: Fs = {
 function ledgerFs(ledger: InstallLedger): Fs {
 	return {
 		write: (path, content) => {
-			ledger.write(path, content, { write: writeConfigText });
+			ledger.write(path, content, {
+				write: writeConfigText,
+				owned: () => path.split(/[\\/]/).includes("signet-plugin-marketplace"),
+			});
 		},
 		remove: (path) => {
 			ledger.remove(path);
