@@ -17,6 +17,7 @@ import {
 import { dirname, join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { isJsonObject } from "./config";
+import { capture, transaction } from "./transaction";
 import { denied } from "./workspace-links";
 import { atomicWriteText } from "./files";
 
@@ -112,7 +113,15 @@ export class InstallLedger {
 	}
 
 	static open(workspace: string, key: string): InstallLedger {
-		return new InstallLedger(join(resolveWorkspaceLayout(workspace).runtime, "connectors"), ledgerKey(key));
+		return new InstallLedger(InstallLedger.dir(workspace), ledgerKey(key));
+	}
+
+	static transaction<T>(workspace: string, key: string, track: readonly string[], run: () => Promise<T>): Promise<T> {
+		return transaction(join(InstallLedger.dir(workspace), `${ledgerKey(key)}.json`), track, run);
+	}
+
+	private static dir(workspace: string): string {
+		return join(resolveWorkspaceLayout(workspace).runtime, "connectors");
 	}
 
 	get recorded(): boolean {
@@ -135,6 +144,7 @@ export class InstallLedger {
 					? null
 					: this.backup(options.backup ? Buffer.from(options.backup(current)) : current);
 		this.directory(dirname(path));
+		capture(this.file, path);
 		this.record({ kind: "file", path, hash, prior });
 		if (current?.equals(bytes)) {
 			if (options.mode !== undefined && (statSync(path).mode & 0o777) !== options.mode) chmodSync(path, options.mode);
@@ -154,6 +164,7 @@ export class InstallLedger {
 				: current === null
 					? null
 					: this.backup(current);
+		capture(this.file, path);
 		if (current !== null) this.record({ kind: "file", path, hash: digest(current), prior });
 		const result = change();
 		const after = readBytes(path);
@@ -169,6 +180,7 @@ export class InstallLedger {
 			if (current !== target) {
 				const entry = this.find(path);
 				if (entry?.kind !== "link" || entry.target !== current) return "conflict";
+				capture(this.file, path);
 				this.record({ kind: "link", path, target });
 				unlinkSync(path);
 				symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
@@ -178,6 +190,7 @@ export class InstallLedger {
 			return "linked";
 		}
 		this.directory(dirname(path));
+		capture(this.file, path);
 		this.record({ kind: "link", path, target });
 		symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
 		return "linked";
@@ -210,6 +223,7 @@ export class InstallLedger {
 		this.persist();
 		if (current === null) return false;
 		this.backup(current);
+		capture(this.file, path);
 		unlinkSync(path);
 		return true;
 	}
@@ -270,6 +284,7 @@ export class InstallLedger {
 			missing.unshift(dir);
 		}
 		for (const dir of missing) {
+			capture(this.file, dir);
 			this.record({ kind: "dir", path: dir });
 			mkdirSync(dir);
 		}

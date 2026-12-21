@@ -84,3 +84,29 @@ describe("InstallLedger", () => {
 		expect(lstatSync(join(target, "beta")).isSymbolicLink()).toBe(true);
 	});
 });
+
+describe("InstallLedger.transaction", () => {
+	it("restores files, links and the ledger when the attempt fails", async () => {
+		const config = join(home, "settings.json");
+		writeFileSync(config, "before");
+		const ledger = InstallLedger.open(workspace, "demo");
+		ledger.write(join(home, "kept.js"), "v1");
+		await expect(
+			InstallLedger.transaction(workspace, "demo", [config], async () => {
+				const attempt = InstallLedger.open(workspace, "demo");
+				attempt.write(config, "after");
+				attempt.write(join(home, "kept.js"), "v2");
+				attempt.write(join(home, "new", "file.js"), "new");
+				attempt.linkSkills(join(workspace, "skills"), join(home, "skills"));
+				throw new Error("attempt failed");
+			}),
+		).rejects.toThrow("attempt failed");
+		expect(readFileSync(config, "utf-8")).toBe("before");
+		expect(readFileSync(join(home, "kept.js"), "utf-8")).toBe("v1");
+		expect(existsSync(join(home, "new"))).toBe(false);
+		expect(existsSync(join(home, "skills"))).toBe(false);
+		InstallLedger.open(workspace, "demo").uninstall();
+		expect(existsSync(join(home, "kept.js"))).toBe(false);
+		expect(readFileSync(config, "utf-8")).toBe("before");
+	});
+});

@@ -175,38 +175,40 @@ export async function installConnector(
 	const pending = new PendingRevokes(deps);
 	let swapping = false;
 	try {
-		const previousUrl = process.env.SIGNET_DAEMON_URL;
-		process.env.SIGNET_DAEMON_URL = target.url;
-		const { HermesAgentConnector } = await import("@signet/connector-hermes-agent");
-		try {
-			await connectHarness(installer, path, () =>
-				installer instanceof HermesAgentConnector
-					? installer.install(path, { agentId, memoryPolicy: options.memory, policyGroup: options.group })
-					: installer.install(path),
+		await installer.transact(path, async () => {
+			const previousUrl = process.env.SIGNET_DAEMON_URL;
+			process.env.SIGNET_DAEMON_URL = target.url;
+			const { HermesAgentConnector } = await import("@signet/connector-hermes-agent");
+			try {
+				await connectHarness(installer, path, () =>
+					installer instanceof HermesAgentConnector
+						? installer.install(path, { agentId, memoryPolicy: options.memory, policyGroup: options.group })
+						: installer.install(path),
+				);
+			} finally {
+				if (previousUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
+				else process.env.SIGNET_DAEMON_URL = previousUrl;
+			}
+			if (oldRevoke) await pending.add(oldRevoke);
+			swapping = true;
+			if (issued) await writeKeyFile(target.origin, registryKey, issued.secret, deps);
+			await registry.set(registryKey, {
+				url: target.url,
+				...(keyFile ? { keyFile } : {}),
+				...(agentId ? { agentId } : {}),
+				...(issued ? { keyId: issued.key.id, deviceId: issued.key.deviceId ?? identity.credential?.deviceId } : {}),
+			});
+			const registered = (await registry.read())[registryKey];
+			if (registered?.url !== target.url || registered.keyId !== issued?.key.id)
+				throw new Error("Connector registry readback failed");
+			const connected = new NodeTransport(
+				keyFile
+					? { ...target, harness: registryKey, credential: { source: "key-file", get: () => readKeyFile(keyFile) } }
+					: { ...target, harness: registryKey },
+				{ env: deps.env },
 			);
-		} finally {
-			if (previousUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
-			else process.env.SIGNET_DAEMON_URL = previousUrl;
-		}
-		if (oldRevoke) await pending.add(oldRevoke);
-		swapping = true;
-		if (issued) await writeKeyFile(target.origin, registryKey, issued.secret, deps);
-		await registry.set(registryKey, {
-			url: target.url,
-			...(keyFile ? { keyFile } : {}),
-			...(agentId ? { agentId } : {}),
-			...(issued ? { keyId: issued.key.id, deviceId: issued.key.deviceId ?? identity.credential?.deviceId } : {}),
+			await connected.get("/api/auth/whoami");
 		});
-		const registered = (await registry.read())[registryKey];
-		if (registered?.url !== target.url || registered.keyId !== issued?.key.id)
-			throw new Error("Connector registry readback failed");
-		const connected = new NodeTransport(
-			keyFile
-				? { ...target, harness: registryKey, credential: { source: "key-file", get: () => readKeyFile(keyFile) } }
-				: { ...target, harness: registryKey },
-			{ env: deps.env },
-		);
-		await connected.get("/api/auth/whoami");
 	} catch (error) {
 		const failures: unknown[] = [];
 		async function recover(run: () => Promise<void>): Promise<void> {
@@ -224,10 +226,6 @@ export async function installConnector(
 			await recover(() => (previous ? registry.set(registryKey, previous) : registry.remove(registryKey)));
 			if (keyFile && keyFile !== previous?.keyFile) await recover(() => rm(keyFile, { force: true }));
 		}
-		if (!previous && swapping)
-			await recover(async () => {
-				await installer.uninstall(path);
-			});
 		if (oldRevoke) await recover(() => pending.remove(oldRevoke));
 		if (issued && !manual) {
 			const orphan = { harness: registryKey, url: target.url, keyId: issued.key.id };

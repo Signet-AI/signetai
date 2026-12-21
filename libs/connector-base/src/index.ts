@@ -125,6 +125,15 @@ export abstract class BaseConnector {
 	protected ledger(basePath: string): InstallLedger {
 		return InstallLedger.open(expandHome(basePath), this.ledgerKey());
 	}
+	transact<T>(basePath: string, run: () => Promise<T>): Promise<T> {
+		const workspace = expandHome(basePath);
+		return InstallLedger.transaction(
+			workspace,
+			this.ledgerKey(),
+			[...this.getInstallPaths(), join(workspace, "AGENTS.md")],
+			run,
+		);
+	}
 	protected linkWorkspaceSkills(ledger: InstallLedger, basePath: string, home: string): readonly string[] {
 		removeSkillLinks(home);
 		return ledger
