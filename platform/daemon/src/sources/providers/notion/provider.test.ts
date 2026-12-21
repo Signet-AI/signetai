@@ -1179,35 +1179,20 @@ describe("notion-source-provider", () => {
 });
 
 function seedPageRows(sourceId: string, ids: readonly string[], editedMs: number, syncedAtMs: number): void {
+	const iso = new Date(editedMs).toISOString();
+	const pages = JSON.stringify(ids.map((id) => [id, seededHash(id, iso)]));
 	getDbAccessor().withWriteTx((db) => {
-		const insert = db.prepare(
+		db.prepare(
 			`INSERT INTO memory_artifacts
 			 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, harness, captured_at,
 			  content, updated_at, source_mtime_ms, source_id, source_external_id, source_meta_json)
-			 VALUES ('default', ?, ?, 'source_notion_page', ?, ?, 'notion', ?, 'seeded', ?, ?, ?, ?, ?)`,
-		);
-		const iso = new Date(editedMs).toISOString();
-		for (const id of ids) {
-			const path = `notion://sources/${sourceId}/pages/${id}`;
-			insert.run(
-				path,
-				`sha-${id}`,
-				`native:notion:${path}`,
-				`token-${id}`,
-				iso,
-				iso,
-				editedMs,
-				sourceId,
-				id,
-				JSON.stringify({
-					provider: "notion",
-					pageId: id,
-					incomplete: false,
-					syncedAtMs,
-					propertiesHash: seededHash(id, iso),
-				}),
-			);
-		}
+			 SELECT 'default', path, 'sha-' || id, 'source_notion_page', 'native:notion:' || path, 'token-' || id, 'notion', ?1,
+			        'seeded', ?1, ?2, ?3, id,
+			        json_object('provider', 'notion', 'pageId', id, 'incomplete', json('false'), 'syncedAtMs', ?4, 'propertiesHash', hash)
+			 FROM (SELECT value ->> 0 AS id, value ->> 1 AS hash,
+			              'notion://sources/' || ?3 || '/pages/' || (value ->> 0) AS path
+			       FROM json_each(?5))`,
+		).run(iso, editedMs, sourceId, syncedAtMs, pages);
 	});
 }
 
