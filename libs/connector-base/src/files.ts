@@ -9,8 +9,8 @@ import {
 	openSync,
 	readFileSync,
 	renameSync,
+	rmSync,
 	statSync,
-	unlinkSync,
 	writeFileSync,
 	writeSync,
 } from "node:fs";
@@ -29,12 +29,9 @@ function containsSignetApiKey(content: string | Uint8Array): boolean {
 }
 
 export function keepSignetApiKeyFilePrivate(path: string): void {
-	let mode: number;
-	try {
-		mode = statSync(path).mode & 0o777;
-	} catch {
-		return;
-	}
+	const stat = statSync(path, { throwIfNoEntry: false });
+	if (!stat) return;
+	const mode = stat.mode & 0o777;
 	if ((mode & 0o077) === 0 || !containsSignetApiKey(readFileSync(path, "utf-8"))) return;
 	chmodSync(path, mode & 0o700);
 }
@@ -63,20 +60,14 @@ export function writeConfigText(path: string, content: string | Uint8Array): voi
 
 export function atomicWriteText(path: string, content: string | Uint8Array, mode?: number): void {
 	const tmp = join(dirname(path), `.${randomBytes(6).toString("hex")}.tmp`);
-	let writeMode = mode;
-	if (writeMode === undefined) {
-		try {
-			writeMode = statSync(path).mode & 0o777;
-		} catch {}
-	}
+	const existing = mode === undefined ? statSync(path, { throwIfNoEntry: false }) : undefined;
+	let writeMode = mode ?? (existing ? existing.mode & 0o777 : undefined);
 	if (containsSignetApiKey(content)) writeMode = (writeMode ?? 0o600) & 0o700;
 	try {
 		writeFileSync(tmp, content, { mode: writeMode });
 		renameSync(tmp, path);
 	} catch (err) {
-		try {
-			unlinkSync(tmp);
-		} catch {}
+		rmSync(tmp, { force: true });
 		throw err;
 	}
 }
