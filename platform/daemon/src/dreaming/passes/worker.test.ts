@@ -1602,6 +1602,22 @@ describe("dreaming worker agent scope", () => {
 		}
 	});
 
+	it("keeps an expired check's deadline status when its abandoned readiness result arrives", async () => {
+		const worker = startDreamingWorker(accessor, defaultCfg({ backfillOnFirstRun: false }), agentsDir, "default", {
+			checkIntervalMs: 400,
+			checkDeadlineMs: 30,
+			inferenceAvailable: () => new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 80)),
+		});
+		try {
+			await waitFor(() => worker.scheduler.reason === "check_deadline", 3_000);
+			await new Promise((resolve) => setTimeout(resolve, 150));
+			expect(worker.scheduler).toMatchObject({ status: "deferred", reason: "check_deadline" });
+		} finally {
+			worker.stop();
+			await worker.activePass?.catch(() => undefined);
+		}
+	});
+
 	it("keeps the public lane's deadline status when the classified lane has no work", async () => {
 		const worker = startDreamingWorker(
 			slowAccessor(accessor, 25),
