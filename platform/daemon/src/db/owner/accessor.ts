@@ -444,7 +444,7 @@ const MIGRATION_CHECKPOINT_FAILED_STATUS = "failed:integrity-unverified";
 const MIGRATION_VERIFY_CHECKPOINT_PREFIX = "database.migration-verify:";
 function terminalMigrationBackupRefusal(label: string, name: string, status: string | undefined): string {
 	return status === MIGRATION_CHECKPOINT_PARKED_STATUS || status === "parked"
-		? `${label} ${name} could not be verified (${status}); the daemon cannot start with pending migrations. Keep it stopped and preserve the current database. Restore from ${name} only after verifying it is a complete rollback backup; otherwise restore from another verified backup.`
+		? `${label} ${name} from an earlier upgrade was never verified (${status}). The database was not changed; startup cannot continue because pending migrations require a verified rollback point. Operator repair is required.`
 		: `${label} ${name} failed integrity verification (${status}); restore the database from a verified backup before upgrading`;
 }
 export function isGeneratedMigrationBackupName(base: string, name: string): boolean {

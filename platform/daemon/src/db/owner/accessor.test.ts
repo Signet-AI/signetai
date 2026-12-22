@@ -1320,14 +1320,23 @@ describe("DbAccessor", () => {
 	});
 
 	test.each(["cursorless", "zero offset", "source mismatch"])(
-		"names a restorable backup instead of an unavailable daemon repair command (%s)",
+		"refuses a parked backup without changing the database (%s)",
 		async (shape) => {
 			const dbPath = tmpDbPath();
 			const dir = dirname(dbPath);
 			cleanupDirs.push(dir);
-			migrate(dbPath, { targetVersion: 128, networkFilesystem: false, now: new Date().toISOString() });
+			const now = new Date().toISOString();
+			migrate(dbPath, { targetVersion: 128, networkFilesystem: false, now });
 			const backupPath = `${dbPath}.bak-v128-4000`;
 			copyFileSync(dbPath, backupPath);
+			const seed = open(dbPath, { networkFilesystem: false, deferMigrations: true, now });
+			try {
+				seed
+					.connection()
+					.exec("CREATE TABLE refusal_sentinel (value TEXT); INSERT INTO refusal_sentinel VALUES ('keep')");
+			} finally {
+				seed.close();
+			}
 			writeFileSync(`${backupPath}.verdict.json`, JSON.stringify({ status: "degraded:integrity-unverified" }));
 			if (shape !== "cursorless") {
 				const source = statSync(dbPath);
@@ -1343,14 +1352,29 @@ describe("DbAccessor", () => {
 				);
 			}
 			const owner = createDbOwnerClient({ dbPath });
+			const refusal: unknown = await owner
+				.initialize(dir)
+				.then(
+					() => undefined,
+					(error: unknown) => error,
+				)
+				.finally(() => owner.close());
+			const db = openConnection(dbPath, { readonly: true, networkFilesystem: false, now });
 			try {
-				await expect(owner.initialize(dir)).rejects.toThrow(
-					/^(?![^\n]*signet repair migration-verify)[^\n]*daemon cannot start[^\n]*restore[^\n]*test\.db\.bak-v128-4000/i,
-				);
-				expect(existsSync(backupPath)).toBe(true);
+				expect(db.prepare("SELECT value FROM refusal_sentinel").all()).toEqual([{ value: "keep" }]);
+				expect(db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 128 });
 			} finally {
-				await owner.close();
+				db.close();
 			}
+			expect(existsSync(backupPath)).toBe(true);
+			if (!(refusal instanceof Error)) throw new Error("Expected startup refusal");
+			expect(refusal.message).toContain("test.db.bak-v128-4000 from an earlier upgrade was never verified");
+			expect(refusal.message).toContain("The database was not changed");
+			expect(refusal.message).toContain(
+				"startup cannot continue because pending migrations require a verified rollback point",
+			);
+			expect(refusal.message).toContain("Operator repair is required.");
+			expect(refusal.message).not.toMatch(/signet repair migration-verify|\b(?:restore|copy)\b/i);
 		},
 	);
 
