@@ -598,10 +598,22 @@ describe("Rust integrity operation owner", () => {
 		const db = owner.connection();
 		try {
 			db.exec("CREATE TABLE retirement_fixture (n INTEGER); INSERT INTO retirement_fixture VALUES (1)");
+			db.exec("CREATE TEMP TABLE retirement_cache (n INTEGER)");
+			db.prepare("ATTACH DATABASE ? AS attached").run(join(root, "attached.db"));
+			db.exec("CREATE TABLE attached.retirement_fixture (n INTEGER)");
 			db.exec("BEGIN IMMEDIATE; INSERT INTO retirement_fixture VALUES (2)");
 			owner.retireWrites();
 			expect(() => db.exec("COMMIT")).toThrow(expect.objectContaining({ code: "DB_OWNER_RETIRING" }));
 			expect(db.inTransaction).toBe(false);
+			db.prepare("INSERT INTO temp.retirement_cache VALUES (?)").run(1);
+			db.exec("DELETE FROM temp.retirement_cache WHERE n = 2");
+			expect(db.query("SELECT n FROM temp.retirement_cache").all()).toEqual([{ n: 1 }]);
+			db.exec("DELETE FROM temp.retirement_cache");
+			expect(db.query("SELECT n FROM temp.retirement_cache").all()).toEqual([]);
+			expect(() => db.exec("INSERT INTO attached.retirement_fixture VALUES (1)")).toThrow(
+				expect.objectContaining({ code: "DB_OWNER_RETIRING" }),
+			);
+			expect(db.query("SELECT n FROM attached.retirement_fixture").all()).toEqual([]);
 			expect(() => db.prepare("INSERT INTO retirement_fixture VALUES (?)").run(3)).toThrow(
 				"DB owner is retiring; commit refused",
 			);
