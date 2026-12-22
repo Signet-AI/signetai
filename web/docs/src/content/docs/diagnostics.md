@@ -72,7 +72,8 @@ Evidence: `reasons` from `/health/ready`, or the `daemon_readiness_degraded` fin
 | `database unavailable` or owner maintenance closing | Read the daemon log for the database error. Restart only after the cause is fixed.                          |
 | `pending migrations`                                | Read the daemon log for the migration error. Do not delete the database.                                    |
 | Database integrity `corrupt` or `unavailable`       | Follow the guidance in the reason: stop the daemon, back up the database, and repair or restore it offline. |
-| Database integrity `degraded:integrity-unverified`  | Post-migration verification is pending or parked. If the reason names `signet repair migration-verify`, run it, then restart the daemon. Otherwise the automatic check is still running. |
+| `degraded:integrity-unverified` (migration verification) | Wait for automatic verification, or run `signet repair migration-verify` if the reason names it. |
+| `degraded:integrity-unverified` (incremental sweep) | See `databaseIntegrity.incrementalProgress.unverifiedIndexes` for indexes the sweep could not verify. |
 | `queue backlog depth N exceeds 50`                  | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
 | `queue dead-letter rate R exceeds 0.01`             | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
 | `queue oldest pending job age Ns exceeds 300s`      | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
@@ -87,7 +88,7 @@ The daemon checks the database in the background; it does not block readiness wh
 - About 30 seconds after startup, the daemon starts an incremental sweep of the database schema objects. Each slice checks up to 8 objects within a 5-second budget. Slices repeat every second until the sweep completes, and back off up to 30 seconds after a timeout.
 - The sweep saves its position. A schema change restarts it from the beginning.
 - FTS5 virtual tables cannot be checked this way. They are reported as `unverifiable` and do not mark the database unhealthy.
-- Tables over 100,000 rows, and any table whose full check does not fit in one slice, are checked in bounded batches across slices instead: rows are read in rowid chunks, every row is looked up in each of the table's indexes, and every index entry is matched back to its row. Batches do not check b-tree page structure; `quickCheck.messages` says how many tables were covered this way.
+- Tables over 100,000 rows, and any table whose full check does not fit in one slice, are checked in bounded batches across slices instead: rows are read in rowid chunks, every row is looked up in each of the table's indexes, and every index entry is matched back to its row. Large `WITHOUT ROWID` tables and tables that shadow all three rowid aliases (`rowid`, `_rowid_`, `oid`) are skipped rather than checked in batches. Batches do not check b-tree page structure; `quickCheck.messages` says how many tables were covered this way.
 - An index that cannot be checked with bounded lookups leaves integrity `degraded` with the index named, instead of `healthy`.
 - If the `telemetry_events` table fails its full check, the daemon rebuilds that table's indexes and checks it again. When `telemetry_events` is too large for a full check, an index mismatch is reported as `corrupt` and is not rebuilt automatically, because a rebuild of that size does not fit a maintenance slice.
 - Pipeline workers wait for the first slice. FTS startup recovery waits until a full sweep finishes without failures and no migration backup is pending.

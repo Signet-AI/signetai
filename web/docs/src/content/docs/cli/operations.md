@@ -237,7 +237,7 @@ After an upgrade migrates the database, the daemon keeps a rollback backup (`sig
 | `--reason <text>` | `manual migration verification` | Reason recorded in the audit log. |
 | `--json` | off | Print the daemon response as JSON. |
 
-- When the check passes, the daemon records the parked-to-complete change in the audit log, deletes the backup with its cursor and verdict files, and reports healthy. FTS startup recovery runs on the next daemon start.
+- When the check passes, the daemon records the parked-to-complete change in the audit log, deletes the backup with its cursor and verdict files, and clears the migration-verification degradation. Other checks can still keep health degraded. FTS startup recovery remains blocked if another migration backup is pending; otherwise it can run on the next daemon start.
 - When the check finds corruption, the database is marked failed, writes are blocked, and the backup is kept. Restore from a verified backup.
 - When the check cannot finish within its deadline, verification stays parked. Run the command again later.
 - The command refuses a pending verification (the daemon handles it), a failed one, or no backup at all. Only one manual verification runs at a time. If an earlier run recorded the pass but was interrupted before the backup was released, the command finishes the release.
