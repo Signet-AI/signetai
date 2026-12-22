@@ -49,6 +49,7 @@ export interface OpenOptions {
 	readonly strict?: boolean;
 	readonly safeIntegers?: boolean;
 	readonly create?: boolean;
+	readonly resourceIdleMs?: number;
 }
 export interface MigrationProgress {
 	readonly version: number;

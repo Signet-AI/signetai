@@ -18,7 +18,7 @@ struct Resource {
 }
 
 struct Registry {
-    clock: crate::instance::ResourceClock,
+    lifetime: crate::instance::ResourceLifetime,
     resources: HashMap<String, Resource>,
 }
 
@@ -34,11 +34,7 @@ impl Registry {
         let tokens: Vec<_> = self
             .resources
             .iter()
-            .filter(|(_, r)| {
-                (self.clock)().saturating_duration_since(r.last_used) >= Duration::from_secs(300)
-                    || (self.clock)().saturating_duration_since(r.created)
-                        >= Duration::from_secs(21600)
-            })
+            .filter(|(_, r)| self.lifetime.expired(r.created, r.last_used))
             .map(|(id, _)| id.clone())
             .collect();
         let mut failure = None;
@@ -52,7 +48,7 @@ impl Registry {
 }
 
 pub struct Exports {
-    clock: crate::instance::ResourceClock,
+    lifetime: crate::instance::ResourceLifetime,
     path: String,
     allow_rollback: bool,
     workspace: String,
@@ -91,7 +87,7 @@ impl Exports {
     pub fn new(
         path: &str,
         allow_rollback: bool,
-        clock: crate::instance::ResourceClock,
+        lifetime: crate::instance::ResourceLifetime,
     ) -> Result<Self> {
         let path = if path == ":memory:" {
             path.to_owned()
@@ -105,14 +101,14 @@ impl Exports {
         };
         let workspace = format!("{:x}", Sha256::digest(path.as_bytes()));
         Ok(Self {
-            clock: Arc::clone(&clock),
+            lifetime,
             path,
             allow_rollback,
             workspace,
             secret: random()?,
             generation: random()?.chars().take(32).collect(),
             registry: Arc::new(Mutex::new(Registry {
-                clock,
+                lifetime,
                 resources: HashMap::new(),
             })),
             sweeper: None,
@@ -185,7 +181,7 @@ impl Exports {
                 "Export snapshots require a file-backed workspace".into(),
             ));
         }
-        let created = (self.clock)();
+        let created = Instant::now();
         let (scope, principal) = identity(&request.scope, request.client_nonce.as_deref())?;
         request.budget.validate()?;
         let now = time::OffsetDateTime::parse(
@@ -274,7 +270,7 @@ impl Exports {
             ),
             snapshot_id: token,
             schema_version,
-            expires_at: (now + time::Duration::minutes(5))
+            expires_at: (now + self.lifetime.idle)
                 .format(&time::format_description::well_known::Rfc3339)
                 .map_err(|e| Error::Invalid(e.to_string()))?,
         })
@@ -290,11 +286,7 @@ impl Exports {
         if registry
             .resources
             .get(&request.snapshot_id)
-            .is_some_and(|r| {
-                (self.clock)().saturating_duration_since(r.last_used) >= Duration::from_secs(300)
-                    || (self.clock)().saturating_duration_since(r.created)
-                        >= Duration::from_secs(21600)
-            })
+            .is_some_and(|r| self.lifetime.expired(r.created, r.last_used))
         {
             registry.remove(&request.snapshot_id)?;
             return Err(Error::SnapshotExpired);
@@ -326,7 +318,7 @@ impl Exports {
         if let Some(cursor) = &page.next_cursor {
             resource.progress.insert(Some(cursor.clone()), total);
         }
-        resource.last_used = (self.clock)();
+        resource.last_used = Instant::now();
         Ok(page)
     }
 

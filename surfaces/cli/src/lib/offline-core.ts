@@ -6,6 +6,7 @@ import {
 import { attemptAsync, resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
 import {
 	LATEST_SCHEMA_VERSION,
+	MAINTENANCE_CAPS,
 	coreOperationMutates,
 	maintenanceCall,
 	open,
@@ -108,6 +109,7 @@ export const openOfflineCoreHost = async (
 		throw new Error("Offline hosts require an explicit local workspace-maintenance principal");
 	const workspace = realpathSync(resolve(options.workspace));
 	const clientNonce = randomUUID();
+	const resourceIdleMs = options.resourceIdleMs ?? MAINTENANCE_CAPS.exportSnapshotTtlMs;
 	const readonly = options.access === "read" || options.access === "repairRead";
 	const layout = resolveWorkspaceLayout(workspace);
 	const database = layout.database;
@@ -130,6 +132,7 @@ export const openOfflineCoreHost = async (
 			repair: options.access === "repairRead" || options.access === "repairWrite" || options.access === "currentWrite",
 			repairWrite: options.access === "repairWrite" || options.access === "currentWrite",
 			create: options.access === "write",
+			resourceIdleMs: options.resourceIdleMs,
 		});
 	} catch (error) {
 		if (startupLock) releaseSingleInstanceLock(startupLock);
@@ -338,7 +341,7 @@ export const openOfflineCoreHost = async (
 							});
 							if (acknowledged !== true) console.warn("Expired import cleanup was not acknowledged");
 						},
-						Math.max(1, Math.min(300000, 21600000 - (performance.now() - importStarted))),
+						Math.max(1, Math.min(resourceIdleMs, 21600000 - (performance.now() - importStarted))),
 					);
 					importTimer.unref();
 				} else if (op === "offline.importCommit" || op === "offline.importAbort") {

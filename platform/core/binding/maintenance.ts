@@ -88,6 +88,7 @@ export interface OfflineCoreHostOptions {
 	readonly online: "prefer" | "refuse";
 	readonly now: string;
 	readonly networkFilesystem: boolean;
+	readonly resourceIdleMs?: number;
 }
 
 export type OpenOfflineCoreHost = (options: OfflineCoreHostOptions) => Promise<OfflineCoreHost>;
