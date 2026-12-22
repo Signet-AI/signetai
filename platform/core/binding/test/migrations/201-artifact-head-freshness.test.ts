@@ -93,23 +93,43 @@ test("upgrading stales only current heads that cite an unfinished artifact, once
 	const db = createMigrationDb();
 	try {
 		db.migrate({ targetVersion: 200, now: NOW });
-		for (const agent of ["agent-live", "agent-alias", "agent-done", "agent-old"]) {
+		for (const agent of [
+			"agent-live",
+			"agent-alias",
+			"agent-done",
+			"agent-old",
+			"agent-shadow",
+			"agent-typed",
+			"agent-hidden",
+		]) {
 			db.prepare(
 				"INSERT INTO agents (id, name, read_policy, created_at, updated_at) VALUES (?, ?, 'isolated', ?, ?)",
 			).run(agent, agent, NOW, NOW);
 		}
-		for (const [agent, path, session, endedAt] of [
-			["agent-live", "live.md", "live-session", null],
-			["agent-alias", "alias.md", "alias-session", null],
-			["agent-done", "done.md", "done-session", NOW],
-			["agent-old", "old.md", "old-session", null],
+		db.prepare("INSERT INTO compartments (id, key, created_at) VALUES (9, 'hidden', ?)").run(NOW);
+		const EARLIER = "2026-12-20T00:00:00.000Z";
+		for (const [agent, path, session, endedAt, capturedAt, compartment] of [
+			["agent-live", "live.md", "live-session", null, NOW, null],
+			["agent-alias", "alias.md", "alias-session", null, NOW, null],
+			["agent-done", "done.md", "done-session", NOW, NOW, null],
+			["agent-old", "old.md", "old-session", null, NOW, null],
+			["agent-shadow", "shadow-live.md", "shadow-session", null, EARLIER, null],
+			["agent-shadow", "shadow-done.md", "shadow-session", NOW, NOW, null],
+			["agent-typed", "typed.md", "typed-session", null, NOW, null],
+			["agent-hidden", "hidden-live.md", "hidden-session", null, EARLIER, null],
+			["agent-hidden", "hidden-done.md", "hidden-session", NOW, NOW, 9],
 		] as const) {
 			db.prepare(
-				`INSERT INTO memory_artifacts (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token, captured_at, ended_at, content, updated_at)
-				 VALUES (?, ?, 'sha', 'transcript', ?, ?, ?, ?, ?, 'evidence', ?)`,
-			).run(agent, path, session, session, `${session}-token`, NOW, endedAt, NOW);
+				`INSERT INTO memory_artifacts (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token, captured_at, ended_at, content, updated_at, compartment_id)
+				 VALUES (?, ?, 'sha', 'transcript', ?, ?, ?, ?, ?, 'evidence', ?, ?)`,
+			).run(agent, path, session, session, `${path}-token`, capturedAt, endedAt, NOW, compartment);
 		}
-		const head = (agent: string, compartment: number | null, ref: string, current: number) => {
+		const head = (
+			agent: string,
+			compartment: number | null,
+			ref: string | Record<string, unknown>,
+			current: number,
+		) => {
 			const revisionId = `${agent}-revision`;
 			db.prepare(
 				`INSERT INTO memory_head_revisions (id, agent_id, revision, content, content_hash, rendered_token_count, pass_id, base_revision, base_hash, created_at, compartment_id, is_current)
@@ -118,7 +138,12 @@ test("upgrading stales only current heads that cite an unfinished artifact, once
 			db.prepare(
 				`INSERT INTO memory_head_revision_entries (agent_id, revision, entry_id, ordinal, operation, provenance_json, compartment_id, pass_id, revision_id)
 				 VALUES (?, 3, 'entry', 0, 'add', ?, ?, 'old-pass', ?)`,
-			).run(agent, JSON.stringify([{ source_ref: ref, quote: "evidence" }]), compartment, revisionId);
+			).run(
+				agent,
+				JSON.stringify([typeof ref === "string" ? { source_ref: ref, quote: "evidence" } : ref]),
+				compartment,
+				revisionId,
+			);
 			if (compartment === null)
 				db.prepare(
 					"INSERT INTO memory_md_heads (agent_id, content, content_hash, revision, updated_at, revision_id, is_current) VALUES (?, '- evidence', 'hash', 3, ?, ?, ?)",
@@ -128,7 +153,10 @@ test("upgrading stales only current heads that cite an unfinished artifact, once
 		head("agent-alias", 7, "artifact:session:alias-session", 1);
 		head("agent-done", null, "artifact:done.md", 1);
 		head("agent-old", null, "artifact:old.md", 0);
-		for (const agent of ["agent-live", "agent-done"]) {
+		head("agent-shadow", null, "artifact:session:shadow-session", 1);
+		head("agent-typed", null, { source_ref: 0, sourceRef: "artifact:typed.md", quote: "evidence" }, 1);
+		head("agent-hidden", null, "artifact:session:hidden-session", 1);
+		for (const agent of ["agent-live", "agent-done", "agent-shadow"]) {
 			db.prepare(
 				"INSERT INTO dreaming_passes (id, agent_id, mode, status) VALUES (?, ?, 'incremental-content', 'running')",
 			).run(`${agent}-pass`, agent);
@@ -141,18 +169,25 @@ test("upgrading stales only current heads that cite an unfinished artifact, once
 		const expected = {
 			heads: [
 				{ agent_id: "agent-done", revision: 3, is_current: 1 },
+				{ agent_id: "agent-hidden", revision: 4, is_current: 0 },
 				{ agent_id: "agent-live", revision: 4, is_current: 0 },
 				{ agent_id: "agent-old", revision: 3, is_current: 0 },
+				{ agent_id: "agent-shadow", revision: 3, is_current: 1 },
+				{ agent_id: "agent-typed", revision: 4, is_current: 0 },
 			],
 			revisions: [
 				{ agent_id: "agent-alias", is_current: 0 },
 				{ agent_id: "agent-done", is_current: 1 },
+				{ agent_id: "agent-hidden", is_current: 0 },
 				{ agent_id: "agent-live", is_current: 0 },
 				{ agent_id: "agent-old", is_current: 0 },
+				{ agent_id: "agent-shadow", is_current: 1 },
+				{ agent_id: "agent-typed", is_current: 0 },
 			],
 			passes: [
 				{ agent_id: "agent-done", head_base_revision: 3 },
 				{ agent_id: "agent-live", head_base_revision: -1 },
+				{ agent_id: "agent-shadow", head_base_revision: 3 },
 			],
 		};
 		up(db);
