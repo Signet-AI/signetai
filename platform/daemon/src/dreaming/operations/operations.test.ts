@@ -1458,8 +1458,8 @@ describe("dreaming operations", () => {
 				getDbAccessor().withWriteTx((db) =>
 					db
 						.prepare(`INSERT INTO memory_artifacts
-				(agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, content, updated_at)
-				VALUES ('default', 'memory/ac6.md', 'ac6-hash', 'manual', 'ac6-session', 'ac6-token', datetime('now'), ?, datetime('now'))`)
+				(agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, ended_at, content, updated_at)
+				VALUES ('default', 'memory/ac6.md', 'ac6-hash', 'manual', 'ac6-session', 'ac6-token', datetime('now'), datetime('now'), ?, datetime('now'))`)
 						.run(content),
 				);
 			}
