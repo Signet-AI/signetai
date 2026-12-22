@@ -684,6 +684,23 @@ describe("Rust integrity operation owner", () => {
 		expect(messages.join(" ")).toContain("zzzz_swap_a");
 	}, 60_000);
 
+	it("finds the only missing index entry at the minimum rowid", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"CREATE TABLE zzzz_min(a INTEGER); CREATE INDEX zzzz_min_a ON zzzz_min(a) WHERE a > 0; INSERT INTO zzzz_min(rowid,a) VALUES(-9223372036854775808,0); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300) INSERT INTO zzzz_min SELECT i FROM n; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX zzzz_min_a ON zzzz_min(a) WHERE a >= 0' WHERE name='zzzz_min_a'; PRAGMA writable_schema=RESET",
+			);
+		const { last, failures, messages } = sweepFrom(handle, "min.corrupt", "zzzz", {
+			largeTableRows: 10,
+			scanChunkRows: 64,
+			limits: { ...budget, maxRows: 64 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 1, unverifiedIndexes: [] });
+		expect(messages.join(" ")).toContain("1 rows missing index entries, 0 index entries without a matching row");
+	}, 60_000);
+
 	it("advances a telemetry table too large for one slice through durable rowid chunks", () => {
 		const handle = fixture();
 		handle
