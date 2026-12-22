@@ -1,7 +1,20 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import { availableParallelism, tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import recordedSeconds from "./test-timings.json";
+
 export const CLEARED_ENV_KEYS = [
 	"SIGNET_PATH",
 	"SIGNET_WORKSPACE",
@@ -130,36 +143,208 @@ function packageManager(): unknown {
 	return typeof manifest === "object" && manifest !== null ? Reflect.get(manifest, "packageManager") : undefined;
 }
 
-function run(): number {
+const ROOT = join(import.meta.dir, "..");
+const TEST_FILES = "**/*[._]{[tT][eE][sS][tT],[sS][pP][eE][cC]}.*";
+const TEST_NAME = /[._](?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const SKIPPED_DIRECTORY = /(?:^|[\\/])(?:node_modules|\.[^\\/]*)[\\/]/;
+const UNRECORDED_SECONDS = 2;
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const STOP_GRACE_MS = 5_000;
+const GROUPED = process.platform !== "win32";
+
+interface FileResult {
+	readonly file: string;
+	readonly passed: boolean;
+	readonly tests: number;
+	readonly failures: number;
+	readonly skipped: number;
+	readonly seconds: number;
+	readonly output: string;
+}
+
+const recorded = new Map<string, number>(Object.entries(recordedSeconds));
+const seconds = (file: string): number => recorded.get(file) ?? UNRECORDED_SECONDS;
+
+export function discoverTests(patterns: readonly string[], root: string = ROOT): readonly string[] {
+	const scan = (cwd: string) =>
+		[...new Bun.Glob(TEST_FILES).scanSync({ cwd, dot: true })]
+			.filter((path) => TEST_NAME.test(path) && !SKIPPED_DIRECTORY.test(path))
+			.map((path) => join(cwd, path));
+	const files = patterns.flatMap((pattern) => {
+		const path = resolve(root, pattern);
+		if (existsSync(path)) return statSync(path).isDirectory() ? scan(path) : [path];
+		const matches = scan(root).filter((file) => file.includes(pattern));
+		if (matches.length === 0) throw new Error(`No test files match ${pattern}`);
+		return matches;
+	});
+	if (files.length === 0) throw new Error(`No test files in ${patterns.join(" ")}`);
+	return [...new Set(files.map((file) => relative(root, file).replaceAll("\\", "/")))].sort();
+}
+
+export function shardTests(
+	files: readonly string[],
+	shard: string,
+	cost: (file: string) => number = seconds,
+): readonly string[] {
+	const [index = 0, count = 0] = shard.split("/").map(Number);
+	if (!Number.isInteger(index) || !Number.isInteger(count) || index < 1 || index > count)
+		throw new Error(`Invalid shard ${shard}; expected <index>/<count>`);
+	const shards: { total: number; files: string[] }[] = Array.from({ length: count }, () => ({ total: 0, files: [] }));
+	for (const file of slowestFirst(files, cost)) {
+		const target = shards.reduce((least, candidate) => (candidate.total < least.total ? candidate : least));
+		target.files.push(file);
+		target.total += cost(file);
+	}
+	return shards[index - 1]?.files ?? [];
+}
+
+function slowestFirst(files: readonly string[], cost: (file: string) => number): readonly string[] {
+	return [...files].sort((a, b) => cost(b) - cost(a) || a.localeCompare(b));
+}
+
+function reap(child: ChildProcess, signal: NodeJS.Signals): void {
+	if (child.pid === undefined) return;
+	try {
+		if (GROUPED) process.kill(-child.pid, signal);
+		else if (child.exitCode === null) child.kill(signal);
+	} catch (error) {
+		if (!(error instanceof Error) || Reflect.get(error, "code") !== "ESRCH") throw error;
+	}
+}
+
+async function runFile(
+	file: string,
+	flags: readonly string[],
+	live: boolean,
+	stopped: AbortSignal,
+): Promise<FileResult> {
+	const root = createHermeticRoot();
+	const log = join(root, "output.log");
+	const report = join(root, "report.xml");
+	const output = live ? "inherit" : openSync(log, "w");
+	const started = performance.now();
+	const reporting = ["--reporter=junit", `--reporter-outfile=${report}`];
+	const child = spawn(
+		process.execPath,
+		[
+			"test",
+			"--preload",
+			HERMETIC_TEST_GUARD,
+			"--preload",
+			DASHBOARD_BROWSER_MODULES,
+			...reporting,
+			...flags,
+			resolve(ROOT, file),
+		],
+		{
+			cwd: ROOT,
+			env: buildHermeticEnvironment(process.env, root),
+			stdio: [live ? "inherit" : "ignore", output, output],
+			detached: GROUPED,
+		},
+	);
+	let escalation: ReturnType<typeof setTimeout> | undefined;
+	const stop = () => {
+		reap(child, "SIGTERM");
+		escalation = setTimeout(() => reap(child, "SIGKILL"), STOP_GRACE_MS);
+	};
+	stopped.addEventListener("abort", stop, { once: true });
+	try {
+		const status = await new Promise<number>((resolve, reject) => {
+			child.once("error", reject);
+			child.once("exit", (code) => resolve(code ?? 1));
+		});
+		const summary = existsSync(report) ? readFileSync(report, "utf8").match(/<testsuites [^>]*>/)?.[0] : undefined;
+		const count = (name: string) => Number(summary?.match(new RegExp(` ${name}="(\\d+)"`))?.[1] ?? 0);
+		return {
+			file,
+			passed: status === 0 && summary !== undefined && !stopped.aborted,
+			tests: count("tests"),
+			failures: count("failures"),
+			skipped: count("skipped"),
+			seconds: (performance.now() - started) / 1000,
+			output: live ? "" : readFileSync(log, "utf8"),
+		};
+	} finally {
+		stopped.removeEventListener("abort", stop);
+		clearTimeout(escalation);
+		reap(child, "SIGKILL");
+		if (typeof output === "number") closeSync(output);
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+async function runFiles(
+	files: readonly string[],
+	flags: readonly string[],
+	jobs: number,
+	stopped: AbortSignal,
+): Promise<FileResult[]> {
+	const pending = [...slowestFirst(files, seconds)];
+	const results: FileResult[] = [];
+	const worker = async () => {
+		for (let file = pending.shift(); file !== undefined && !stopped.aborted; file = pending.shift()) {
+			const result = await runFile(file, flags, false, stopped);
+			results.push(result);
+			const title = `${result.passed ? "ok" : "FAILED"} ${file} [${result.seconds.toFixed(1)}s]`;
+			const grouped = result.passed && process.env.GITHUB_ACTIONS === "true";
+			console.log(grouped ? `::group::${title}\n${result.output}\n::endgroup::` : `${title}\n${result.output}`);
+		}
+	};
+	await Promise.all(Array.from({ length: jobs }, worker));
+	return results;
+}
+
+async function run(): Promise<number> {
 	const unsupported = unsupportedBun(Bun.version, process.execPath, packageManager());
 	if (unsupported) {
 		console.error(unsupported);
 		return 1;
 	}
-	const root = createHermeticRoot();
-	try {
-		const result = spawnSync(
-			process.execPath,
-			[
-				"test",
-				"--isolate=modules",
-				"--preload",
-				HERMETIC_TEST_GUARD,
-				"--preload",
-				DASHBOARD_BROWSER_MODULES,
-				...process.argv.slice(2),
-			],
-			{
-				cwd: join(import.meta.dir, ".."),
-				env: buildHermeticEnvironment(process.env, root),
-				stdio: "inherit",
-			},
-		);
-		if (result.error) throw result.error;
-		return result.status ?? 1;
-	} finally {
-		rmSync(root, { recursive: true, force: true });
+	const { values, positionals } = parseArgs({
+		allowPositionals: true,
+		options: {
+			shard: { type: "string", default: "1/1" },
+			jobs: { type: "string", default: String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))) },
+			"timings-out": { type: "string" },
+			timeout: { type: "string" },
+			"test-name-pattern": { type: "string", short: "t" },
+		},
+	});
+	const jobs = Number(values.jobs);
+	if (!Number.isInteger(jobs) || jobs < 1) throw new Error(`Invalid --jobs ${values.jobs}`);
+	const pattern = values["test-name-pattern"];
+	const flags = [
+		...(values.timeout === undefined ? [] : ["--timeout", values.timeout]),
+		...(pattern === undefined ? [] : ["-t", pattern]),
+	];
+	const stopping = new AbortController();
+	for (const signal of STOP_SIGNALS) process.on(signal, () => stopping.abort());
+	const files = shardTests(discoverTests(positionals), values.shard);
+	const [only] = files;
+	if (only !== undefined && files.length === 1 && values["timings-out"] === undefined) {
+		const { passed } = await runFile(only, flags, true, stopping.signal);
+		if (!passed) console.error(`FAILED ${only}`);
+		return passed ? 0 : 1;
 	}
+	const results = await runFiles(files, [...flags, "--pass-with-no-tests"], jobs, stopping.signal);
+	const timingsOut = values["timings-out"];
+	if (timingsOut !== undefined)
+		writeFileSync(
+			timingsOut,
+			JSON.stringify(Object.fromEntries(results.map((result) => [result.file, Math.round(result.seconds)]))),
+		);
+	const failed = results.filter((result) => !result.passed).map((result) => result.file);
+	const sum = (kind: "tests" | "failures" | "skipped") => results.reduce((total, result) => total + result[kind], 0);
+	const passes = sum("tests") - sum("failures") - sum("skipped");
+	console.error(` ${passes} pass\n ${sum("skipped")} skip\n ${sum("failures")} fail`);
+	console.error(`Ran ${results.length} of ${files.length} test files, ${failed.length} failed`);
+	for (const file of failed) console.error(`FAILED ${file}`);
+	if (pattern !== undefined && sum("tests") === sum("skipped")) {
+		console.error(`No test ran for ${pattern}`);
+		return 1;
+	}
+	return failed.length === 0 && results.length === files.length ? 0 : 1;
 }
 
-if (import.meta.main) process.exitCode = run();
+if (import.meta.main) process.exitCode = await run();

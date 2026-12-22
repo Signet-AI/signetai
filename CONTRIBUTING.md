@@ -76,21 +76,30 @@ bun run test:hermetic platform/daemon/src/recall/search/memory-search.test.ts
 bun run test:hermetic platform/daemon/
 ```
 
+Each test file runs in its own Bun process with its own temporary home. By
+default up to four files run at once, on at most half the CPU threads, because
+many tests assert real deadlines. `--jobs=<n>` overrides that, and `--timeout`
+and `-t` work as they do in `bun test`.
+
 Do not run bare `bun test` from the repository root. It skips that isolation,
 and the untracked `references/` checkout contains third-party test suites.
 
-The runner executes every file in one Bun process and gives each file fresh
-modules, so a test cannot rely on what an earlier file imported or registered.
-It also points model downloads at an unreachable host. React DOM and Radix
-decide whether a DOM exists when they are first imported, and Radix keeps a
-no-op layout effect for the rest of the file if it was imported without one:
-its dialogs and popovers then never open. The hermetic runner and the dashboard `bunfig.toml`
-preload `surfaces/dashboard/src/test/browser-modules.ts`, which imports both
-under a temporary happy-dom window before any test file runs. Add any other
-dashboard dependency that checks for `document` at import time to that preload.
+A test cannot rely on what another file imported or registered, or on
+downloading a model: the runner points model downloads at an unreachable host.
+React DOM and Radix decide whether a DOM exists when they are first imported,
+and Radix keeps a no-op layout effect for the rest of the file if it was
+imported without one: its dialogs and popovers then never open. The hermetic
+runner and the dashboard `bunfig.toml` preload
+`surfaces/dashboard/src/test/browser-modules.ts`, which imports both under a
+temporary happy-dom window before any test file runs. Add any other dashboard
+dependency that checks for `document` at import time to that preload.
 
 `bun run test` builds everything and runs every workspace test plus the docs
-search tests. It is slow; CI runs it on every pull request.
+search tests. It is slow; CI runs it on every pull request, split into shards
+that each run part of the test files. `scripts/test-timings.json` records the
+slow files so the shards finish at about the same time. A file missing from it
+still runs. When the shards drift apart, refresh it from a finished PR Baseline
+run with `bun scripts/update-test-timings.ts <run id>`.
 
 A bug fix starts with a test that fails on the old code. On a pull request
 whose title starts with `fix` or that carries the `bug` label, the
