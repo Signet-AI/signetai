@@ -40,6 +40,7 @@ export interface NativeHandle {
 	prepare(sql: string): NativeStatement;
 	exec(sql: string): void;
 	pragma<T>(sql: string, safe: boolean): T[];
+	retireWrites(): void;
 	begin(mode: string): number;
 	end(nested: boolean, commit: boolean): void;
 	close(): void;
