@@ -333,7 +333,7 @@ impl IndexPlan {
             .map(|partial| format!(" AND ({partial})"))
             .unwrap_or_default();
         format!(
-            "SELECT count(*) AS n FROM (SELECT {alias} AS sig_r{selected} FROM {table} WHERE {alias} > ?1 AND {alias} <= ?2{partial}) AS sig_a WHERE NOT EXISTS (SELECT 1 FROM {table} AS sig_b INDEXED BY {index} WHERE {where_and}{matched}sig_b.{alias} = sig_a.sig_r)",
+            "SELECT count(*) AS n FROM (SELECT {alias} AS sig_r{selected} FROM {table} WHERE {alias} >= ?1 AND {alias} <= ?2{partial}) AS sig_a WHERE NOT EXISTS (SELECT 1 FROM {table} AS sig_b INDEXED BY {index} WHERE {where_and}{matched}sig_b.{alias} = sig_a.sig_r)",
             alias = self.alias,
             index = quote(&self.name),
             where_and = self.partial_and(),
@@ -501,7 +501,10 @@ pub(crate) fn probe_rows(
 ) -> Result<()> {
     let invalid = || Error::Invalid("Invalid rowid range".into());
     let low = match after {
-        Some(after) => after.parse::<i64>().map_err(|_| invalid())?,
+        Some(after) => match after.parse::<i64>().map_err(|_| invalid())?.checked_add(1) {
+            Some(next) => next,
+            None => return Ok(()),
+        },
         None => i64::MIN,
     };
     let high = last.parse::<i64>().map_err(|_| invalid())?;
