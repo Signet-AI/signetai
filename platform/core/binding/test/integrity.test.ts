@@ -793,6 +793,40 @@ describe("Rust integrity operation owner", () => {
 		60_000,
 	);
 
+	it.each(["ASC", "DESC"])(
+		"resumes one-row index pages across every SQLite key type (%s)",
+		(order) => {
+			const handle = fixture();
+			const db = handle.connection();
+			db.exec(`CREATE TABLE zzzz_keys(k);
+				CREATE UNIQUE INDEX zzzz_keys_i ON zzzz_keys(k ${order});
+				INSERT INTO zzzz_keys VALUES
+					(NULL), (-1e999), (-9223372036854775808), (-5e-324), (-0.0), (5e-324),
+					(9007199254740992.0), (9223372036854775807), (1.7976931348623157e308), (1e999),
+					(''), (CAST(x'610062' AS TEXT)), (CAST(x'FE' AS TEXT)), (CAST(x'FF' AS TEXT)), (x'')`);
+			db.prepare("INSERT INTO zzzz_keys VALUES (?)").run(Number.NaN);
+			expect(db.prepare("SELECT typeof(k) AS kind FROM zzzz_keys WHERE rowid=16").get()).toEqual({ kind: "null" });
+			expect(db.prepare("PRAGMA integrity_check(zzzz_keys)").all()).toEqual([{ integrity_check: "ok" }]);
+			const orderBy = db.prepare(`SELECT rowid FROM zzzz_keys ORDER BY k ${order}, rowid`).all();
+			const boundaries: number[] = [];
+			const { last, failures, messages } = sweepFrom(
+				handle,
+				"unique.key-types",
+				"zzzz",
+				{ largeTableRows: 1, scanChunkRows: 1 },
+				(step) => {
+					const match = /\{"i":"(\d+)"\}\]/.exec(step.checkpoint.objectCursor);
+					if (match) boundaries.push(Number(match[1]));
+				},
+			);
+			expect(failures.slice(0, 1)).toEqual([]);
+			expect(messages).toEqual([]);
+			expect(boundaries.map((rowid) => ({ rowid }))).toEqual(orderBy);
+			expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+		},
+		60_000,
+	);
+
 	it("verifies UNIQUE expression and descending RTRIM keys with NULL and partial exclusions", () => {
 		const handle = fixture();
 		const db = handle.connection();
