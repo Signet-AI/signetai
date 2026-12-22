@@ -169,6 +169,10 @@ describe("DB owner parent binding", () => {
 				if (command === "eof") child.stdin.end();
 				else child.stdin.write(`${JSON.stringify({ type: command })}\n`);
 				await waitFor(() => resultFor("pending") !== undefined);
+				if (command !== "retire_writes") {
+					await waitFor(() => child.exitCode !== null);
+					expect(child.exitCode).toBe(0);
+				}
 				const db = openConnection(dbPath, { readonly: true, networkFilesystem: false, now });
 				try {
 					if (kind === "recall")
