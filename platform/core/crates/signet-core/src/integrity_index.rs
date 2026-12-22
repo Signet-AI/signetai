@@ -633,8 +633,26 @@ pub(crate) fn page_index(
             collected.push(row);
         }
     }
+    let unique_key_sql = plan.unique.then(|| {
+        let terms = plan
+            .terms
+            .iter()
+            .enumerate()
+            .map(|(i, term)| {
+                format!(
+                    "?{} = ?{} COLLATE {}",
+                    i + 1,
+                    n + i + 1,
+                    quote(&term.collate)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        format!("SELECT {terms} AS duplicate")
+    });
     let ok_at = n + 1;
-    for (i, row) in collected.iter().enumerate() {
+    let mut previous = cursor.as_deref();
+    for row in &collected {
         let ok = row.get(ok_at).and_then(Value::as_i64).unwrap_or(0) != 0;
         if !ok {
             state.orphans += 1;
@@ -650,12 +668,30 @@ pub(crate) fn page_index(
                 ));
             }
         }
-        if i > 0 && collected[i - 1][..=n] == row[..=n] {
-            state.duplicates += 1;
-            if state.duplicates == 1 {
-                state.note(format!("index {} has duplicate entries", plan.name));
+        if let Some(prior) = previous {
+            let duplicates_storage_entry = prior[..=n] == row[..=n];
+            let duplicates_unique_key = match &unique_key_sql {
+                Some(sql)
+                    if !row[..n].contains(&Value::Null) && !prior[..n].contains(&Value::Null) =>
+                {
+                    let keys = prior[..n]
+                        .iter()
+                        .chain(&row[..n])
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let equal = tx.query(sql, Params::Positional(&keys))?;
+                    equal.first("duplicate").and_then(Value::as_i64) == Some(1)
+                }
+                _ => false,
+            };
+            if duplicates_storage_entry || duplicates_unique_key {
+                state.duplicates += 1;
+                if state.duplicates == 1 {
+                    state.note(format!("index {} has duplicate entries", plan.name));
+                }
             }
         }
+        previous = Some(row);
     }
     let done = u64::try_from(collected.len()).unwrap_or(u64::MAX) < u64::from(page);
     state.key = if done {
