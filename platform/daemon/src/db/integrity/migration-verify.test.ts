@@ -620,7 +620,9 @@ async function registerFixture(
 	});
 }
 
-function auditRows(fixture: ParkedFixture): Array<{ action: string; target_id: string; detail_json: string }> {
+function auditRows(
+	fixture: ParkedFixture,
+): Array<{ action: string; target_id: string; detail_json: string; actor_user_id: string }> {
 	const database = openConnection(fixture.dbPath, {
 		repair: true,
 		networkFilesystem: false,
@@ -630,14 +632,21 @@ function auditRows(fixture: ParkedFixture): Array<{ action: string; target_id: s
 	});
 	try {
 		return database
-			.query("SELECT action,target_id,detail_json FROM audit_events WHERE target_id=?")
-			.all<{ action: string; target_id: string; detail_json: string }>(fixture.key);
+			.query("SELECT action,target_id,detail_json,actor_user_id FROM audit_events WHERE target_id=?")
+			.all<{ action: string; target_id: string; detail_json: string; actor_user_id: string }>(fixture.key);
 	} finally {
 		database.close();
 	}
 }
 
 describe("manual verification of a parked migration checkpoint", () => {
+	test("bounds the actor in UTF-8 bytes without splitting a character", async () => {
+		const fixture = parkedFixture();
+		await registerFixture(fixture);
+		const result = await reverifyParkedMigration({ actor: "é".repeat(101), reason: "multibyte actor" });
+		expect(result.status).toBe("pass");
+		expect(auditRows(fixture)[0]?.actor_user_id).toBe("é".repeat(100));
+	});
 	test("re-verifies a parked checkpoint through the real owner and releases the backup", async () => {
 		const fixture = parkedFixture();
 		await registerFixture(fixture);

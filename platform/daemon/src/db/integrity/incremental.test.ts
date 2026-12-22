@@ -3,6 +3,7 @@ import { afterAll, beforeAll, afterEach, describe, expect, it } from "bun:test";
 import { closeSync, copyFileSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createDbOwnerClient, DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient } from "../owner/client";
 import {
 	nextIncrementalIntegrityRetryDelay,
@@ -334,7 +335,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 					}
 				`;
 				const child = Bun.spawn([process.execPath, "-e", worker, database.path, database.directory, checkpointKey], {
-					cwd: new URL("../../../../..", import.meta.url).pathname,
+					cwd: fileURLToPath(new URL("../../../../..", import.meta.url)),
 					stdout: "pipe",
 					stderr: "pipe",
 				});
