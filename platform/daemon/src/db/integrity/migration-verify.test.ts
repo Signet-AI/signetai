@@ -600,7 +600,11 @@ function parkedFixture(
 	return fixture;
 }
 
-async function registerFixture(fixture: ParkedFixture, owner: DbOwnerClient = fixture.owner): Promise<void> {
+async function registerFixture(
+	fixture: ParkedFixture,
+	owner: DbOwnerClient = fixture.owner,
+	log?: (message: string, details?: Record<string, unknown>) => void,
+): Promise<void> {
 	await fixture.owner.initialize(fixture.directory);
 	registerParkedMigrationReverify({
 		owner,
@@ -610,6 +614,7 @@ async function registerFixture(fixture: ParkedFixture, owner: DbOwnerClient = fi
 		publishStatus: (state, _messages, guidance) => fixture.published.push({ state, guidance }),
 		armWriteBlock: () => fixture.writeBlocks.push(1),
 		resetGlobalLatch: () => fixture.latches.push(1),
+		log,
 		onStart: () => fixture.settled.push("start"),
 		onSettle: () => fixture.settled.push("settle"),
 	});
@@ -741,6 +746,40 @@ describe("manual verification of a parked migration checkpoint", () => {
 		},
 		60_000,
 	);
+
+	test("returns a clean pass when the owner committed but the caller lost the reply", async () => {
+		const fixture = parkedFixture();
+		const lostReply = "caller lost the committed owner reply";
+		const logged: unknown[] = [];
+		const owner = new Proxy(fixture.owner, {
+			get(target, property) {
+				if (property === "submit")
+					return (request: Parameters<DbOwnerClient["submit"]>[0], options: Parameters<DbOwnerClient["submit"]>[1]) => {
+						const handle = target.submit(request, options);
+						if (request.kind !== "integrity" || request.command.op !== "integrity.checkpointResolveParked")
+							return handle;
+						return {
+							...handle,
+							result: handle.result.then(() => {
+								throw new Error(lostReply);
+							}),
+						};
+					};
+				const value = Reflect.get(target, property, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+		await registerFixture(fixture, owner, (_message, details) => logged.push(details?.error));
+		const result = await reverifyParkedMigration({ actor: "operator", reason: "lost reply" });
+		expect(result).toMatchObject({
+			status: "pass",
+			checkpointStatus: "complete",
+			messages: [],
+			migrationBackupPending: false,
+		});
+		expect(logged).toContain(lostReply);
+		expect(auditRows(fixture)).toHaveLength(1);
+	}, 60_000);
 
 	test("refuses every checkpoint state that is not parked", async () => {
 		await expect(reverifyParkedMigration({ actor: "operator", reason: "r" })).rejects.toMatchObject({

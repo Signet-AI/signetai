@@ -556,8 +556,12 @@ export async function reverifyParkedMigration(
 					messages = resolved.messages;
 					auditId = resolved.auditId ?? null;
 				} catch (error) {
-					messages = [error instanceof Error ? error.message : String(error)];
+					const message = error instanceof Error ? error.message : String(error);
+					runtime.log?.("Manual migration verification owner reply failed; checking durable status", {
+						error: message,
+					});
 					status = (await readMigrationVerifyCheckpoint(runtime.owner, key, 5_000)).status;
+					if (status !== "complete") messages = [message];
 					if (status !== MIGRATION_VERIFY_PARKED_STATUS) auditId = `integrity:${requestId}`;
 				}
 			} finally {
