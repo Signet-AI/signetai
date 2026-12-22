@@ -958,83 +958,93 @@ describe("manual verification of a parked migration checkpoint", () => {
 		expect(fixture.settled).toEqual(["start", "settle"]);
 	}, 60_000);
 
-	test("an owner whose parent exits mid-check rolls back the resolution and exits", async () => {
-		const fixture = parkedFixture();
-		const now = new Date().toISOString();
-		const database = openConnection(fixture.dbPath, { repair: true, networkFilesystem: false, lock: "external", now });
-		database.exec(
-			"CREATE TABLE heavy_parent(a TEXT,b TEXT,c TEXT); CREATE INDEX heavy_parent_a ON heavy_parent(a); CREATE INDEX heavy_parent_b ON heavy_parent(b,a); CREATE INDEX heavy_parent_c ON heavy_parent(c,b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1500000) INSERT INTO heavy_parent SELECT 'a'||i,'b'||(i%97),'c'||(i%13) FROM n",
-		);
-		database.close();
-		const alive = (pid: number): boolean => {
-			try {
-				process.kill(pid, 0);
-				return true;
-			} catch {
-				return false;
-			}
-		};
-		const parent = spawnChild(
-			process.execPath,
-			[
-				join(import.meta.dir, "../../../test-support/parked-resolution-parent.ts"),
-				fixture.dbPath,
-				fixture.directory,
-				fixture.key,
-			],
-			{ detached: true, stdio: ["ignore", "pipe", "inherit"] },
-		);
-		const parentExited = new Promise<void>((resolve) => parent.once("exit", () => resolve()));
-		const group = parent.pid;
-		let ownerPid = 0;
-		try {
-			const line = await new Promise<string>((resolve, reject) => {
-				let buffered = "";
-				parent.stdout?.on("data", (chunk: Buffer) => {
-					buffered += chunk.toString("utf8");
-					const end = buffered.indexOf("\n");
-					if (end !== -1) resolve(buffered.slice(0, end));
-				});
-				parent.once("exit", () => reject(new Error("parent exited before reporting its owner")));
-			});
-			ownerPid = (JSON.parse(line) as { ownerPid: number }).ownerPid;
-			expect(ownerPid).toBeGreaterThan(0);
-			await Bun.sleep(1_500);
-			expect(alive(ownerPid)).toBe(true);
-			const killedAt = Date.now();
-			parent.kill("SIGKILL");
-			await parentExited;
-			while (alive(ownerPid) && Date.now() - killedAt < 60_000) await Bun.sleep(25);
-			expect(alive(ownerPid)).toBe(false);
-			expect(Date.now() - killedAt).toBeLessThan(5_000);
-			const after = openConnection(fixture.dbPath, {
+	test.skipIf(process.platform === "win32")(
+		"an owner whose parent exits mid-check rolls back the resolution and exits",
+		async () => {
+			const fixture = parkedFixture();
+			const now = new Date().toISOString();
+			const database = openConnection(fixture.dbPath, {
 				repair: true,
 				networkFilesystem: false,
 				lock: "external",
-				readonly: true,
 				now,
 			});
-			try {
-				expect(
-					after
-						.query("SELECT status FROM db_integrity_checkpoints WHERE checkpoint_key=?")
-						.get<{ status: string }>(fixture.key),
-				).toEqual({ status: MIGRATION_VERIFY_PARKED_STATUS });
-			} finally {
-				after.close();
-			}
-			expect(auditRows(fixture)).toHaveLength(0);
-			expect(existsSync(fixture.backupPath)).toBe(true);
-		} finally {
-			for (const target of [group === undefined ? 0 : -group, ownerPid]) {
-				if (target === 0) continue;
+			database.exec(
+				"CREATE TABLE heavy_parent(a TEXT,b TEXT,c TEXT); CREATE INDEX heavy_parent_a ON heavy_parent(a); CREATE INDEX heavy_parent_b ON heavy_parent(b,a); CREATE INDEX heavy_parent_c ON heavy_parent(c,b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1500000) INSERT INTO heavy_parent SELECT 'a'||i,'b'||(i%97),'c'||(i%13) FROM n",
+			);
+			database.close();
+			const alive = (pid: number): boolean => {
 				try {
-					process.kill(target, "SIGKILL");
-				} catch {}
+					process.kill(pid, 0);
+					return true;
+				} catch {
+					return false;
+				}
+			};
+			const parent = spawnChild(
+				process.execPath,
+				[
+					join(import.meta.dir, "../../../test-support/parked-resolution-parent.ts"),
+					fixture.dbPath,
+					fixture.directory,
+					fixture.key,
+				],
+				{ detached: true, stdio: ["ignore", "pipe", "inherit"] },
+			);
+			const parentExited = new Promise<void>((resolve) => parent.once("exit", () => resolve()));
+			const group = parent.pid;
+			let ownerPid = 0;
+			try {
+				const line = await new Promise<string>((resolve, reject) => {
+					let buffered = "";
+					parent.stdout?.on("data", (chunk: Buffer) => {
+						buffered += chunk.toString("utf8");
+						const end = buffered.indexOf("\n");
+						if (end !== -1) resolve(buffered.slice(0, end));
+					});
+					parent.once("exit", (code) =>
+						reject(new Error(`parked resolution parent exited before its job was active (code ${code})`)),
+					);
+				});
+				ownerPid = (JSON.parse(line) as { ownerPid: number }).ownerPid;
+				expect(ownerPid).toBeGreaterThan(0);
+				expect(alive(ownerPid)).toBe(true);
+				const killedAt = Date.now();
+				parent.kill("SIGKILL");
+				await parentExited;
+				while (alive(ownerPid) && Date.now() - killedAt < 60_000) await Bun.sleep(25);
+				expect(alive(ownerPid)).toBe(false);
+				expect(Date.now() - killedAt).toBeLessThan(5_000);
+				const after = openConnection(fixture.dbPath, {
+					repair: true,
+					networkFilesystem: false,
+					lock: "external",
+					readonly: true,
+					now,
+				});
+				try {
+					expect(
+						after
+							.query("SELECT status FROM db_integrity_checkpoints WHERE checkpoint_key=?")
+							.get<{ status: string }>(fixture.key),
+					).toEqual({ status: MIGRATION_VERIFY_PARKED_STATUS });
+				} finally {
+					after.close();
+				}
+				expect(auditRows(fixture)).toHaveLength(0);
+				expect(existsSync(fixture.backupPath)).toBe(true);
+			} finally {
+				for (const target of [group === undefined ? 0 : -group, ownerPid]) {
+					if (target === 0) continue;
+					try {
+						process.kill(target, "SIGKILL");
+					} catch {}
+				}
+				await Promise.race([parentExited, Bun.sleep(10_000)]);
+				const reapedBy = Date.now() + 10_000;
+				while (ownerPid > 0 && alive(ownerPid) && Date.now() < reapedBy) await Bun.sleep(25);
 			}
-			await Promise.race([parentExited, Bun.sleep(10_000)]);
-			const reapedBy = Date.now() + 10_000;
-			while (ownerPid > 0 && alive(ownerPid) && Date.now() < reapedBy) await Bun.sleep(25);
-		}
-	}, 120_000);
+		},
+		120_000,
+	);
 });
