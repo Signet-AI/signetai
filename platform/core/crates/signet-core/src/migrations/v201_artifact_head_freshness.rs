@@ -7,12 +7,12 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
     columns: &[],
 };
 
-const SUPPORT_REF: &str = "trim(CASE WHEN json_type(support.value,'$.source_ref')='text' THEN json_extract(support.value,'$.source_ref') WHEN json_type(support.value,'$.sourceRef')='text' THEN json_extract(support.value,'$.sourceRef') ELSE '' END)";
+const WHITESPACE: &str = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
 const PREFIXES: &str = "SELECT 'memory:' AS prefix UNION ALL SELECT 'artifact:' UNION ALL SELECT 'source:' UNION ALL SELECT 'transcript:' UNION ALL SELECT 'session:' UNION ALL SELECT 'summary:'";
 const VISIBLE_COMPARTMENTS: &str = "SELECT c.id FROM compartments c WHERE EXISTS (SELECT 1 FROM compartment_members own WHERE own.compartment_id=c.id) AND NOT EXISTS (SELECT 1 FROM compartment_members member WHERE member.compartment_id=c.id AND NOT EXISTS (SELECT 1 FROM compartment_members allowed WHERE allowed.compartment_id=rev.compartment_id AND allowed.classification_id=member.classification_id))";
 
 fn readable(alias: &str, id: &str) -> String {
-    let trimmed = format!("trim({id})");
+    let trimmed = format!("trim({id},{WHITESPACE})");
     let stripped = format!(
         "COALESCE((SELECT substr({trimmed},length(p.prefix)+1) FROM ({PREFIXES}) p WHERE substr({trimmed},1,length(p.prefix))=p.prefix),{trimmed})"
     );
@@ -27,7 +27,10 @@ fn readable(alias: &str, id: &str) -> String {
 }
 
 fn affected_revisions() -> String {
-    let id = format!("substr({SUPPORT_REF},10)");
+    let support_ref = format!(
+        "trim(CASE WHEN json_type(support.value,'$.source_ref')='text' THEN json_extract(support.value,'$.source_ref') WHEN json_type(support.value,'$.sourceRef')='text' THEN json_extract(support.value,'$.sourceRef') ELSE '' END,{WHITESPACE})"
+    );
+    let id = format!("substr({support_ref},10)");
     let live = readable("ma", &id);
     let finished = readable("done", &id);
     format!(
@@ -38,7 +41,7 @@ fn affected_revisions() -> String {
 			json_each(CASE WHEN json_valid(e.provenance_json) THEN e.provenance_json ELSE '[]' END) support,
 			memory_artifacts ma
 		WHERE e.revision_id=rev.id AND e.operation!='remove' AND support.type='object'
-			AND substr({SUPPORT_REF},1,9)='artifact:'
+			AND substr({support_ref},1,9)='artifact:'
 			AND ma.ended_at IS NULL AND {live}
 			AND NOT EXISTS (
 				SELECT 1 FROM memory_artifacts done
