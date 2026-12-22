@@ -827,6 +827,21 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "healthy", repairGuidance: null });
 	});
 
+	it("reports proven corruption despite incomplete index coverage", () => {
+		resetGlobalIntegrityLatch();
+		const unverifiedIndexes = ["unsupported_index"];
+		const degradationReason = "degraded:integrity-unverified";
+		updateDatabaseIntegrityStatus(
+			{ ...progress("complete", 1), phase: "degraded", degradationReason, unverifiedIndexes },
+			["missing index entry"],
+		);
+		expect(getDatabaseIntegrityStatus()).toMatchObject({
+			state: "corrupt",
+			quickCheck: { ok: false, messages: ["missing index entry"] },
+			incrementalProgress: { degradationReason, unverifiedIndexes },
+		});
+	});
+
 	it("reports an operational timeout without repair guidance", () => {
 		resetGlobalIntegrityLatch();
 		updateDatabaseIntegrityStatus(progress("timed_out"));

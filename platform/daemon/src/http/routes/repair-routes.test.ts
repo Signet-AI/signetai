@@ -350,6 +350,24 @@ describe("POST /api/repair/migration-verify", () => {
 		expect(events).toEqual([]);
 	});
 
+	it("rejects a 2001-byte reason before querying the owner", async () => {
+		const events: string[] = [];
+		const pending = { current: backupPath };
+		register("degraded:integrity-unverified", events, pending);
+		const send = (reason: string) =>
+			makeApp().request("/api/repair/migration-verify", {
+				method: "POST",
+				headers: requestHeaders(),
+				body: JSON.stringify({ reason }),
+			});
+		const rejected = await send("界".repeat(667));
+		expect(rejected.status).toBe(400);
+		expect(await rejected.json()).toMatchObject({ outcome: { status: "invalid", field: "reason" } });
+		expect(events).toEqual([]);
+		expect(pending.current).toBe(backupPath);
+		expect((await send(`${"界".repeat(666)}ab`)).status).toBe(200);
+	});
+
 	it("returns the passing operation result with 200", async () => {
 		const events: string[] = [];
 		register("degraded:integrity-unverified", events, { current: backupPath });

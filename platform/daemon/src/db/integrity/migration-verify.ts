@@ -13,6 +13,11 @@ import {
 	resolveParkedMigrationVerify,
 	type MigrationVerifyCheckpoint,
 } from "./incremental";
+import {
+	getDatabaseIntegrityStatus,
+	invalidateDegradedIntegritySweep,
+	type DatabaseIntegrityProgress,
+} from "./integrity";
 import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "./migration-verify-command";
 import { runOwnerJob } from "../maintenance/maintenance";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
@@ -300,6 +305,7 @@ export async function runMigrationIntegrityVerifyGate(
 	options.publishStatus?.("degraded", ["degraded:integrity-unverified"]);
 	const attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(options.databaseSizeBytes ?? 0);
 	const attemptCount = await store.incrementIncompleteAttempt();
+	const previousSweep = getDatabaseIntegrityStatus().incrementalProgress;
 	const result = await (
 		options.runAttempt ??
 		(() =>
@@ -314,7 +320,7 @@ export async function runMigrationIntegrityVerifyGate(
 	if (options.runAttempt !== undefined) await options.onProgress?.(result);
 
 	if (result.phase === "pass") {
-		await completeMigrationVerifyPass(options, () => store.markTerminal("complete"), result);
+		await completeMigrationVerifyPass(options, () => store.markTerminal("complete"), result, previousSweep);
 		return { phase: "pass", attemptCount, admitted: result.admitted, scheduled: false };
 	}
 	if (result.phase === "failed") {
@@ -377,6 +383,7 @@ async function completeMigrationVerifyPass(
 	effects: MigrationVerifyOutcomeEffects,
 	recordComplete: () => Promise<unknown>,
 	result: MigrationVerifyResult,
+	previousSweep: DatabaseIntegrityProgress | null,
 ): Promise<void> {
 	await rm(migrationVerifyVerdictPath(effects.backupPath), { force: true });
 	await recordComplete();
@@ -388,6 +395,7 @@ async function completeMigrationVerifyPass(
 		});
 		throw error;
 	}
+	invalidateDegradedIntegritySweep(previousSweep);
 	effects.resetGlobalLatch?.();
 	effects.publishStatus?.("healthy");
 	effects.log?.("Global integrity check passed; rollback backup pruned", { elapsedMs: result.elapsedMs });
@@ -511,7 +519,7 @@ export async function reverifyParkedMigration(
 					: `Migration verification is ${checkpoint.status}, not parked`,
 			);
 		const actor = request.actor.trim().slice(0, 200) || "operator";
-		const reason = request.reason.trim().slice(0, 2000) || "manual migration verification";
+		const reason = request.reason.trim() || "manual migration verification";
 		const requestId = randomUUID();
 		const effects: MigrationVerifyOutcomeEffects = {
 			backupPath,
@@ -526,11 +534,13 @@ export async function reverifyParkedMigration(
 		let messages: readonly string[] = [];
 		let status: string = checkpoint.status;
 		let auditId: string | null = null;
+		let previousSweep: DatabaseIntegrityProgress | null = null;
 		if (checkpoint.status === MIGRATION_VERIFY_PARKED_STATUS) {
 			runtime.onStart?.();
 			try {
 				attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(await runtime.databaseSizeBytes());
 				try {
+					previousSweep = getDatabaseIntegrityStatus().incrementalProgress;
 					const resolved = await resolveParkedMigrationVerify(runtime.owner, key, {
 						requestId,
 						actor,
@@ -557,7 +567,7 @@ export async function reverifyParkedMigration(
 			elapsedMs: Date.now() - startedAt,
 			attemptDeadlineMs,
 		};
-		if (result.phase === "pass") await completeMigrationVerifyPass(effects, async () => {}, result);
+		if (result.phase === "pass") await completeMigrationVerifyPass(effects, async () => {}, result, previousSweep);
 		else if (result.phase === "failed") await recordMigrationVerifyFailure(effects, async () => {}, result);
 		else
 			runtime.log?.("Manual migration verification incomplete; checkpoint stays parked", {
