@@ -684,6 +684,38 @@ describe("Rust integrity operation owner", () => {
 		expect(messages.join(" ")).toContain("zzzz_swap_a");
 	}, 60_000);
 
+	it.each([false, true])(
+		"verifies chunked partial UNIQUE keys across pages (duplicate: %s)",
+		(duplicate) => {
+			const handle = fixture();
+			const db = handle.connection();
+			db.exec(
+				"CREATE TABLE zzzz_unique(a TEXT, active INTEGER); CREATE INDEX zzzz_unique_a ON zzzz_unique(a COLLATE NOCASE) WHERE active = 1; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<24) INSERT INTO zzzz_unique SELECT printf('z%03d', i),1 FROM n; INSERT INTO zzzz_unique VALUES (NULL,1),(NULL,1),('aa',1),('AA',0),('ab',1)",
+			);
+			if (duplicate) db.exec("UPDATE zzzz_unique SET a='AA' WHERE a='ab'");
+			db.exec(
+				"PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE UNIQUE INDEX zzzz_unique_a ON zzzz_unique(a COLLATE NOCASE) WHERE active = 1' WHERE name='zzzz_unique_a'; PRAGMA writable_schema=RESET",
+			);
+			const { last, failures, messages } = sweepFrom(handle, "unique.keys", "zzzz", {
+				largeTableRows: 4,
+				scanChunkRows: 3,
+				limits: { ...budget, maxRows: 64 },
+			});
+			expect(failures).toEqual([]);
+			expect(last).toMatchObject({
+				status: "complete",
+				hasMore: false,
+				failedTables: duplicate ? 1 : 0,
+				unverifiedIndexes: [],
+			});
+			if (duplicate)
+				expect(messages.join(" ")).toContain(
+					"0 rows missing index entries, 0 index entries without a matching row, 1 duplicate index entries",
+				);
+		},
+		60_000,
+	);
+
 	it("finds the only missing index entry at the minimum rowid", () => {
 		const handle = fixture();
 		handle
