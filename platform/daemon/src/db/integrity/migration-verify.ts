@@ -37,6 +37,17 @@ export function migrationVerifyVerdictPath(backupPath: string): string {
 	return `${backupPath}.verdict.json`;
 }
 
+function cutAtBytes(text: string, limit: number): string {
+	let bytes = 0;
+	let out = "";
+	for (const char of text) {
+		bytes += Buffer.byteLength(char);
+		if (bytes > limit) return out;
+		out += char;
+	}
+	return out;
+}
+
 export function readMigrationVerifySidecarStatus(backupPath: string): string | undefined {
 	try {
 		const parsed = JSON.parse(readFileSync(migrationVerifyVerdictPath(backupPath), "utf8")) as {
@@ -519,7 +530,7 @@ export async function reverifyParkedMigration(
 					? "Migration verification is still pending; the daemon verifies it automatically"
 					: `Migration verification is ${checkpoint.status}, not parked`,
 			);
-		const actor = request.actor.trim().slice(0, 200) || "operator";
+		const actor = cutAtBytes(request.actor.trim(), 200) || "operator";
 		const reason = request.reason.trim() || "manual migration verification";
 		const requestId = randomUUID();
 		const effects: MigrationVerifyOutcomeEffects = {
