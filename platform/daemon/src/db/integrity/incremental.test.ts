@@ -281,6 +281,93 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(scans).toContain("table:a_new_fts");
 	}, 20_000);
 
+	it.each(["restart", "schema change"])(
+		"keeps unverified index coverage scoped across %s",
+		async (event) => {
+			const database = makeDatabase();
+			const db = testDatabase(database.path);
+			db.exec(`CREATE TABLE "!coverage" (value TEXT);
+			CREATE INDEX coverage_unverified ON "!coverage"(value) /* fixture */ WHERE value IS NOT NULL;
+			INSERT INTO "!coverage" VALUES ('a'), ('b');`);
+			db.close();
+			await database.owner.initialize(database.directory);
+			const checkpointKey = `test.integrity.coverage.${event === "restart" ? "restart" : "schema"}`;
+			let first = await runIncrementalDatabaseIntegrityCheck({
+				owner: database.owner,
+				checkpointKey,
+				tablesPerRun: 1,
+				largeTableRows: 1,
+			});
+			for (let slice = 0; slice < 3 && first.checkedObjects === 0; slice++) {
+				first = await runIncrementalDatabaseIntegrityCheck({
+					owner: database.owner,
+					checkpointKey,
+					tablesPerRun: 1,
+					largeTableRows: 1,
+				});
+			}
+			expect(first).toMatchObject({
+				phase: "running",
+				checkedObjects: 1,
+				lastObject: "table:!coverage",
+				unverifiedIndexes: ["!coverage.coverage_unverified"],
+			});
+			const options = { owner: database.owner, checkpointKey, largeTableRows: 1, tablesPerRun: 64, maxWorkUnits: 64 };
+			if (event === "restart") {
+				await database.owner.close();
+				const worker = `
+					import { createDbOwnerClient } from "./platform/daemon/src/db/owner/client.ts";
+					import { runIncrementalDatabaseIntegrityCheck } from "./platform/daemon/src/db/integrity/incremental.ts";
+					const [dbPath, directory, checkpointKey] = process.argv.slice(-3);
+					const owner = createDbOwnerClient({ dbPath });
+					try {
+						await owner.initialize(directory);
+						for (let turn = 0; turn < 32; turn++) {
+							const result = await runIncrementalDatabaseIntegrityCheck({ owner, checkpointKey, largeTableRows: 1, tablesPerRun: 64, maxWorkUnits: 64 });
+							if (result.phase !== "running") {
+								console.log(JSON.stringify(result));
+								break;
+							}
+						}
+					} finally {
+						await owner.close();
+					}
+				`;
+				const child = Bun.spawn([process.execPath, "-e", worker, database.path, database.directory, checkpointKey], {
+					cwd: new URL("../../../../..", import.meta.url).pathname,
+					stdout: "pipe",
+					stderr: "pipe",
+				});
+				const [status, stdout, stderr] = await Promise.all([
+					child.exited,
+					new Response(child.stdout).text(),
+					new Response(child.stderr).text(),
+				]);
+				if (status !== 0) throw new Error(stderr);
+				const finish: unknown = JSON.parse(stdout.trim().split("\n").at(-1) ?? "null");
+				expect(finish).toMatchObject({
+					phase: "degraded",
+					failedObjects: 0,
+					unverifiedIndexes: ["!coverage.coverage_unverified"],
+					degradationReason:
+						"degraded:integrity-unverified: indexes not verifiable with bounded probes: !coverage.coverage_unverified",
+				});
+			} else {
+				const changed = testDatabase(database.path);
+				changed.exec("DROP INDEX coverage_unverified");
+				changed.close();
+				const finish = await completeSweep(options);
+				expect(finish).toMatchObject({
+					phase: "complete",
+					failedObjects: 0,
+					unverifiedIndexes: [],
+					degradationReason: null,
+				});
+			}
+		},
+		60_000,
+	);
+
 	it("commits one table frontier per bounded slice and resumes", async () => {
 		const database = makeDatabase();
 		await database.owner.initialize(database.directory);
