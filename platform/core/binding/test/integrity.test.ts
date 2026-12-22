@@ -594,6 +594,7 @@ describe("Rust integrity operation owner", () => {
 		key: string,
 		cursor: string,
 		payload: Readonly<Record<string, unknown>>,
+		afterStep?: (step: IntegrityStepResponse) => void,
 	): {
 		readonly last: IntegrityStepResponse | undefined;
 		readonly failures: readonly string[];
@@ -613,12 +614,15 @@ describe("Rust integrity operation owner", () => {
 				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
 					checkpointKey: key,
 					scope,
+					limits: budget,
 					...payload,
 				});
 				messages.push(...last.messages);
 			} catch (error) {
 				failures.push(error instanceof Error ? error.message : String(error));
+				continue;
 			}
+			afterStep?.(last);
 		}
 		return { last, failures, messages };
 	}
@@ -715,6 +719,100 @@ describe("Rust integrity operation owner", () => {
 		},
 		60_000,
 	);
+
+	it.each([
+		["replace", "INSERT OR REPLACE INTO zzzz_live VALUES ('b',20)"],
+		["delete and reinsert", "DELETE FROM zzzz_live WHERE k='b'; INSERT INTO zzzz_live VALUES ('b',9)"],
+		["rename and reuse", "UPDATE zzzz_live SET k='zz' WHERE k='b'; INSERT INTO zzzz_live VALUES ('b',9)"],
+	])(
+		"does not report duplicate UNIQUE keys after %s between pages",
+		(_name, sql) => {
+			const handle = fixture();
+			const db = handle.connection();
+			db.exec(
+				"CREATE TABLE zzzz_live(k TEXT UNIQUE, v INTEGER); INSERT INTO zzzz_live VALUES ('a',1),('b',2),('c',3),('d',4)",
+			);
+			let wrote = false;
+			const { last, failures, messages } = sweepFrom(
+				handle,
+				"unique.live",
+				"zzzz",
+				{
+					largeTableRows: 1,
+					scanChunkRows: 2,
+				},
+				(step) => {
+					if (
+						!wrote &&
+						step.checkpoint.objectCursor.includes('"index":0') &&
+						step.checkpoint.objectCursor.includes('{"i":"2"}]')
+					) {
+						db.exec(sql);
+						wrote = true;
+					}
+				},
+			);
+			expect(wrote).toBe(true);
+			expect(db.prepare("PRAGMA integrity_check(zzzz_live)").all()).toEqual([{ integrity_check: "ok" }]);
+			expect(failures).toEqual([]);
+			expect(messages).toEqual([]);
+			expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+		},
+		60_000,
+	);
+
+	it.each([1, 8])(
+		"verifies distinct malformed UTF-8 in UNIQUE text keys (page size %s)",
+		(scanChunkRows) => {
+			const handle = fixture();
+			const db = handle.connection();
+			db.exec(
+				"CREATE TABLE zzzz_bytes(k TEXT UNIQUE); INSERT INTO zzzz_bytes VALUES (CAST(x'FE' AS TEXT)),(CAST(x'FF' AS TEXT)),('a'),('A'),(NULL),(NULL)",
+			);
+			expect(db.prepare("PRAGMA integrity_check(zzzz_bytes)").all()).toEqual([{ integrity_check: "ok" }]);
+			let indexPages = 0;
+			const { last, failures, messages } = sweepFrom(
+				handle,
+				"unique.bytes",
+				"zzzz",
+				{ largeTableRows: 1, scanChunkRows },
+				(step) => {
+					if (step.checkpoint.objectCursor.includes('"key":')) indexPages++;
+				},
+			);
+			expect(failures).toEqual([]);
+			expect(messages).toEqual([]);
+			if (scanChunkRows === 1) expect(indexPages).toBe(6);
+			expect(last).toMatchObject({
+				status: "complete",
+				failedTables: 0,
+				unverifiedIndexes: [],
+				checkpoint: { scannedTables: 1 },
+			});
+		},
+		60_000,
+	);
+
+	it("verifies UNIQUE expression and descending RTRIM keys with NULL and partial exclusions", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(
+			"CREATE TABLE zzzz_collations(a TEXT, b TEXT, active INTEGER); CREATE UNIQUE INDEX zzzz_collations_expr ON zzzz_collations(lower(a) COLLATE NOCASE DESC, b COLLATE RTRIM DESC) WHERE active = 1; INSERT INTO zzzz_collations VALUES ('A','x ',1),('a','x',0),('a','y',1),('A',NULL,1),('a',NULL,1),(NULL,'z',1),(NULL,'z ',1),('b','x',1)",
+		);
+		expect(db.prepare("PRAGMA integrity_check(zzzz_collations)").all()).toEqual([{ integrity_check: "ok" }]);
+		const { last, failures, messages } = sweepFrom(handle, "unique.collations", "zzzz", {
+			largeTableRows: 1,
+			scanChunkRows: 2,
+		});
+		expect(failures).toEqual([]);
+		expect(messages).toEqual([]);
+		expect(last).toMatchObject({
+			status: "complete",
+			failedTables: 0,
+			unverifiedIndexes: [],
+			checkpoint: { scannedTables: 1 },
+		});
+	}, 60_000);
 
 	it("finds the only missing index entry at the minimum rowid", () => {
 		const handle = fixture();

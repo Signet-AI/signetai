@@ -340,7 +340,42 @@ impl IndexPlan {
         )
     }
 
-    fn page_sql(&self, prefix: usize, after: Option<After>, rowid: bool) -> String {
+    fn duplicate_sql(&self) -> String {
+        let table = quote(&self.table);
+        let selected = self
+            .terms
+            .iter()
+            .enumerate()
+            .map(|(i, term)| format!(", {} AS sig_k{i}", term.expr))
+            .collect::<String>();
+        let matching = self
+            .terms
+            .iter()
+            .enumerate()
+            .map(|(i, term)| {
+                format!(
+                    " AND +sig_a.sig_k{i} = +sig_b.sig_k{i} COLLATE {}",
+                    quote(&term.collate)
+                )
+            })
+            .collect::<String>();
+        let source = format!(
+            "SELECT {alias} AS sig_r{selected} FROM {table} NOT INDEXED WHERE {partial}1",
+            alias = self.alias,
+            partial = self.partial_and()
+        );
+        format!(
+            "SELECT count(*) AS n FROM json_each(?1) AS sig_pair CROSS JOIN ({source}) AS sig_a CROSS JOIN ({source}) AS sig_b WHERE sig_a.sig_r = json_extract(sig_pair.value,'$[0]') AND sig_b.sig_r = json_extract(sig_pair.value,'$[1]'){matching}"
+        )
+    }
+
+    fn page_sql(
+        &self,
+        prefix: usize,
+        after: Option<After>,
+        rowid: bool,
+        cursor: Option<&[serde_json::Value]>,
+    ) -> String {
         let table = quote(&self.table);
         let n = self.terms.len();
         let selected = self
@@ -349,18 +384,34 @@ impl IndexPlan {
             .enumerate()
             .map(|(i, term)| format!("{} AS sig_k{i}, ", term.expr))
             .collect::<String>();
+        let parameter = |i: usize| {
+            let pos = i + 1;
+            if cursor
+                .and_then(|key| key.get(i))
+                .is_some_and(|value| value.get("x").is_some())
+            {
+                format!("+CAST(?{pos} AS TEXT)")
+            } else {
+                format!("?{pos}")
+            }
+        };
         let mut constraints = Vec::new();
         for (i, term) in self.terms.iter().enumerate().take(prefix) {
-            constraints.push(format!("{} IS ?{}", term.compared(), i + 1));
+            constraints.push(format!("{} IS {}", term.compared(), parameter(i)));
         }
         if let Some(after) = after {
             let term = &self.terms[prefix];
-            constraints.push(match after {
-                After::Greater => format!("{} > ?{}", term.compared(), prefix + 1),
-                After::Less => format!("{} < ?{}", term.compared(), prefix + 1),
-                After::NotNull => format!("{} >= ?{}", term.compared(), prefix + 1),
-                After::IsNull => format!("{} IS ?{}", term.compared(), prefix + 1),
-            });
+            let operator = match after {
+                After::Greater => ">",
+                After::Less => "<",
+                After::NotNull => ">=",
+                After::IsNull => "IS",
+            };
+            constraints.push(format!(
+                "{} {operator} {}",
+                term.compared(),
+                parameter(prefix)
+            ));
         }
         if rowid {
             constraints.push(format!("{} > ?{}", self.alias, n + 1));
@@ -394,8 +445,12 @@ impl IndexPlan {
             .as_ref()
             .map(|partial| format!(" AND ({partial})"))
             .unwrap_or_default();
+        let keys = (0..n).map(|i| format!("CASE WHEN typeof(sig_k{i})='text' THEN CAST(sig_k{i} AS BLOB) ELSE sig_k{i} END AS sig_v{i}, ")).collect::<String>();
+        let text_flags = (0..n)
+            .map(|i| format!(", typeof(sig_k{i})='text' AS sig_t{i}"))
+            .collect::<String>();
         format!(
-            "SELECT sig_p.*, EXISTS (SELECT 1 FROM {table} AS sig_x WHERE sig_x.{alias} = sig_p.sig_r{partial}{matched}) AS sig_ok FROM (SELECT {selected}{alias} AS sig_r FROM {table} AS sig_e INDEXED BY {index} WHERE {where_and}{constraints} ORDER BY {order}{alias} LIMIT ?{limit}) AS sig_p",
+            "SELECT {keys}sig_r, EXISTS (SELECT 1 FROM {table} AS sig_x WHERE sig_x.{alias} = sig_p.sig_r{partial}{matched}) AS sig_ok{text_flags} FROM (SELECT {selected}{alias} AS sig_r FROM {table} AS sig_e INDEXED BY {index} WHERE {where_and}{constraints} ORDER BY {order}{alias} LIMIT ?{limit}) AS sig_p",
             alias = self.alias,
             index = quote(&self.name),
             where_and = self.partial_and(),
@@ -470,7 +525,7 @@ fn verify_plans(tx: &mut Tx<'_>, plan: &IndexPlan) -> Result<bool> {
     for (prefix, after, rowid) in plan.shapes() {
         let details = match plan_details(
             tx,
-            &plan.page_sql(prefix, after, rowid),
+            &plan.page_sql(prefix, after, rowid, None),
             plan.terms.len() + 2,
         ) {
             Ok(details) => details,
@@ -530,15 +585,23 @@ pub(crate) fn probe_rows(
     Ok(())
 }
 
-fn to_json(value: &Value) -> serde_json::Value {
+fn to_json(value: &Value, text: bool) -> serde_json::Value {
     match value {
         Value::Null => serde_json::Value::Null,
         Value::Integer(n) => serde_json::json!({ "i": n.to_string() }),
         Value::Real(n) => serde_json::json!({ "r": n }),
         Value::Text(text) => serde_json::json!({ "t": text }),
-        Value::Blob(bytes) => serde_json::json!({
-            "b": bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
-        }),
+        Value::Blob(bytes) => {
+            let hex = bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            if text {
+                serde_json::json!({ "x": hex })
+            } else {
+                serde_json::json!({ "b": hex })
+            }
+        }
     }
 }
 
@@ -559,6 +622,7 @@ fn from_json(value: &serde_json::Value) -> Result<Value> {
     }
     let hex = object
         .get("b")
+        .or_else(|| object.get("x"))
         .and_then(serde_json::Value::as_str)
         .ok_or_else(invalid)?;
     if hex.len() % 2 != 0 {
@@ -575,9 +639,12 @@ pub(crate) fn page_index(
     tx: &mut Tx<'_>,
     plan: &IndexPlan,
     page: u32,
+    max_work_units: u64,
     state: &mut ChunkState,
 ) -> Result<bool> {
     let n = plan.terms.len();
+    let work_limited_rows = max_work_units / (n as u64 + 1);
+    let page = page.min(u32::try_from(work_limited_rows.max(1)).unwrap_or(u32::MAX));
     let cursor = match &state.key {
         Some(key) if key.len() == n + 1 => {
             Some(key.iter().map(from_json).collect::<Result<Vec<_>>>()?)
@@ -626,33 +693,18 @@ pub(crate) fn page_index(
         }
         params[n + 1] = Value::Integer(remaining);
         let rows = tx.query(
-            &plan.page_sql(prefix, after, rowid),
+            &plan.page_sql(prefix, after, rowid, state.key.as_deref()),
             Params::Positional(&params),
         )?;
         for row in rows.rows {
             collected.push(row);
         }
     }
-    let unique_key_sql = plan.unique.then(|| {
-        let terms = plan
-            .terms
-            .iter()
-            .enumerate()
-            .map(|(i, term)| {
-                format!(
-                    "?{} = ?{} COLLATE {}",
-                    i + 1,
-                    n + i + 1,
-                    quote(&term.collate)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        format!("SELECT {terms} AS duplicate")
-    });
+    let mut prior_rowid = cursor.as_ref().and_then(|key| key[n].as_i64());
+    let mut unique_pairs = Vec::new();
+    let mut duplicates = 0;
     let ok_at = n + 1;
-    let mut previous = cursor.as_deref();
-    for row in &collected {
+    for (i, row) in collected.iter().enumerate() {
         let ok = row.get(ok_at).and_then(Value::as_i64).unwrap_or(0) != 0;
         if !ok {
             state.orphans += 1;
@@ -668,38 +720,46 @@ pub(crate) fn page_index(
                 ));
             }
         }
-        if let Some(prior) = previous {
-            let duplicates_storage_entry = prior[..=n] == row[..=n];
-            let duplicates_unique_key = match &unique_key_sql {
-                Some(sql)
-                    if !row[..n].contains(&Value::Null) && !prior[..n].contains(&Value::Null) =>
-                {
-                    let keys = prior[..n]
-                        .iter()
-                        .chain(&row[..n])
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    let equal = tx.query(sql, Params::Positional(&keys))?;
-                    equal.first("duplicate").and_then(Value::as_i64) == Some(1)
-                }
-                _ => false,
-            };
-            if duplicates_storage_entry || duplicates_unique_key {
-                state.duplicates += 1;
-                if state.duplicates == 1 {
-                    state.note(format!("index {} has duplicate entries", plan.name));
-                }
+        let rowid = row[n]
+            .as_i64()
+            .ok_or_else(|| Error::Invalid("Invalid index rowid".into()))?;
+        if let Some(prior) = prior_rowid {
+            if prior == rowid {
+                duplicates += u64::from(i > 0);
+            } else if plan.unique {
+                unique_pairs.push([prior, rowid]);
             }
         }
-        previous = Some(row);
+        prior_rowid = Some(rowid);
+    }
+    if !unique_pairs.is_empty() {
+        let pairs =
+            serde_json::to_string(&unique_pairs).map_err(|e| Error::Invalid(e.to_string()))?;
+        let rows = tx.query(&plan.duplicate_sql(), Params::Positional(&[pairs.into()]))?;
+        duplicates += integer(&rows, 0, "n")
+            .and_then(|count| u64::try_from(count).ok())
+            .ok_or_else(|| Error::Invalid("Invalid duplicate index count".into()))?;
+    }
+    if duplicates != 0 {
+        if state.duplicates == 0 {
+            state.note(format!("index {} has duplicate entries", plan.name));
+        }
+        state.duplicates += duplicates;
     }
     let done = u64::try_from(collected.len()).unwrap_or(u64::MAX) < u64::from(page);
     state.key = if done {
         None
     } else {
-        collected
-            .last()
-            .map(|row| row[..=n].iter().map(to_json).collect())
+        collected.last().map(|row| {
+            row[..=n]
+                .iter()
+                .enumerate()
+                .map(|(i, value)| {
+                    let text = row.get(n + 2 + i).and_then(Value::as_i64) == Some(1);
+                    to_json(value, text)
+                })
+                .collect()
+        })
     };
     Ok(done)
 }
