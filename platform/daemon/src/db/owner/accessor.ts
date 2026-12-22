@@ -62,7 +62,6 @@ import type { DbSpaceMetrics } from "../maintenance/vacuum";
 import { convertToIncrementalVacuum, DbSpacePreflightError, ensureVacuumConversionState } from "../maintenance/vacuum";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { resetFtsIndexState, setFtsIndexIncomplete } from "../integrity/fts-index-state";
-import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "../integrity/migration-verify-command";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { observeDbLatency } from "../../telemetry/pressure/runtime-pressure";
 import {
@@ -445,7 +444,7 @@ const MIGRATION_CHECKPOINT_FAILED_STATUS = "failed:integrity-unverified";
 const MIGRATION_VERIFY_CHECKPOINT_PREFIX = "database.migration-verify:";
 function terminalMigrationBackupRefusal(label: string, name: string, status: string | undefined): string {
 	return status === MIGRATION_CHECKPOINT_PARKED_STATUS || status === "parked"
-		? `${label} ${name} could not be verified (${status}); run \`${MIGRATION_VERIFY_OPERATOR_COMMAND}\` to re-verify the database and release it`
+		? `${label} ${name} could not be verified (${status}); the daemon cannot start with pending migrations. Keep it stopped and preserve the current database. Restore from ${name} only after verifying it is a complete rollback backup; otherwise restore from another verified backup.`
 		: `${label} ${name} failed integrity verification (${status}); restore the database from a verified backup before upgrading`;
 }
 export function isGeneratedMigrationBackupName(base: string, name: string): boolean {
