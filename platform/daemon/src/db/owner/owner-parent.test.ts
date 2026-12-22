@@ -1,12 +1,125 @@
-import { migrate } from "@signet/core-binding";
+import { migrate, openConnection } from "@signet/core-binding";
+import type { DbOwnerEvent, DbOwnerRequest } from "./protocol";
+import { DbOwnerLineBuffer } from "./line-buffer";
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { pipeline } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 describe("DB owner parent binding", () => {
+	test.each([
+		["shutdown", "DB_OWNER_RETIRING"],
+		["retire_writes", "STALE_EPOCH"],
+	])(
+		"rejects a delegated write awaiting its import on %s",
+		async (command, errorCode) => {
+			const directory = mkdtempSync(join(tmpdir(), "owner-retiring-write-"));
+			const dbPath = join(directory, "memory.db");
+			const entered = join(directory, "entered");
+			const released = join(directory, "release");
+			const fixture = join(import.meta.dir, "../../../test-support/retiring-write-worker.ts");
+			const workerPath = join(directory, "db-owner-worker.js");
+			const now = new Date().toISOString();
+			let worker: ReturnType<typeof launch> | undefined;
+			function launch() {
+				return spawn(process.execPath, [workerPath], {
+					stdio: ["pipe", "pipe", "inherit"],
+					env: {
+						...process.env,
+						SIGNET_DB_OWNER_DB_PATH: dbPath,
+						SIGNET_DB_OWNER_WORKER: "1",
+						SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
+						SIGNET_TEST_RETIRE_COMMAND: command,
+					},
+				});
+			}
+			try {
+				const built = await Bun.build({
+					entrypoints: [join(import.meta.dir, "db-owner-worker.ts")],
+					target: "bun",
+					outdir: directory,
+					external: ["@signet/core-binding", "@signet/core"],
+					plugins: [
+						{
+							name: "pause projection import",
+							setup(build) {
+								build.onResolve({ filter: /projection-owner$/ }, (args) =>
+									args.kind === "dynamic-import" ? { path: fixture } : undefined,
+								);
+							},
+						},
+					],
+				});
+				if (!built.success) throw new Error(built.logs.join("\n"));
+				symlinkSync(join(import.meta.dir, "../../../node_modules"), join(directory, "node_modules"), "junction");
+				migrate(dbPath, { networkFilesystem: false, now });
+				const child = launch();
+				worker = child;
+				const events: DbOwnerEvent[] = [];
+				const input = new DbOwnerLineBuffer();
+				child.stdout.setEncoding("utf8");
+				child.stdout.on("data", (chunk: string) => {
+					for (const line of input.read(chunk)) if (line.length > 0) events.push(JSON.parse(line));
+				});
+				const submit = (id: string, lane: "write" | "maintenance", request: DbOwnerRequest): void => {
+					const now = Date.now();
+					child.stdin.write(
+						`${JSON.stringify({
+							type: "submit",
+							job: {
+								id,
+								operation: id,
+								lane,
+								enqueuedAt: now,
+								deadlineAt: now + 15_000,
+								estimatedWorkUnits: 1,
+								request,
+							},
+						})}\n`,
+					);
+				};
+				const waitFor = async (predicate: () => boolean): Promise<void> => {
+					const deadline = Date.now() + 10_000;
+					while (!predicate() && child.exitCode === null && Date.now() < deadline) await Bun.sleep(5);
+				};
+				const resultFor = (id: string) => events.find((event) => event.type === "result" && event.jobId === id);
+				await waitFor(() => events.some((event) => event.type === "ready"));
+				submit("init", "maintenance", { kind: "initialize", agentsDir: directory });
+				await waitFor(() => resultFor("init") !== undefined);
+				expect(resultFor("init")).toMatchObject({ outcome: "completed" });
+				submit("projection", "write", {
+					kind: "embedding_projection",
+					request: { store: "embeddings", projection: "vec_embeddings", ids: [], resetDimensions: 17 },
+				});
+				await waitFor(() => existsSync(entered));
+				expect(existsSync(entered)).toBe(true);
+				child.stdin.write(`${JSON.stringify({ type: command })}\n`);
+				await waitFor(() => resultFor("projection") !== undefined);
+				const db = openConnection(dbPath, { readonly: true, networkFilesystem: false, now });
+				try {
+					expect(db.prepare("SELECT sql FROM sqlite_schema WHERE name='vec_embeddings'").get()?.sql).not.toContain(
+						"FLOAT[17]",
+					);
+				} finally {
+					db.close();
+				}
+				expect(existsSync(released) || child.exitCode !== null).toBe(true);
+				expect(resultFor("projection")).toMatchObject({ outcome: "failed", error: { code: errorCode } });
+			} finally {
+				if (worker !== undefined && worker.exitCode === null && worker.signalCode === null) {
+					const exited = new Promise<void>((resolve) => worker?.once("exit", () => resolve()));
+					worker.kill("SIGKILL");
+					await exited;
+				}
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+		45_000,
+	);
+
 	test("an owner whose expected parent is not its parent refuses to open the database", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "owner-parent-"));
 		const dbPath = join(directory, "memory.db");
@@ -60,25 +173,22 @@ describe("DB owner parent binding", () => {
 			dbPath,
 			releaseFile,
 		];
-		const parent =
+		const parent = spawn(process.execPath, parentArgs, { stdio: ["pipe", "pipe", "inherit"], detached: true });
+		const reader =
 			options.pausedBacklog === undefined
-				? spawn(process.execPath, parentArgs, { stdio: ["pipe", "pipe", "inherit"], detached: true })
-				: spawn(
-						"sh",
-						[
-							"-c",
-							'"$0" "$1" "$2" "$3" "$4" | "$0" "$5" "$6"',
-							process.execPath,
-							...parentArgs,
-							join(import.meta.dir, "../../../test-support/slow-reader.ts"),
-							pauseFile,
-						],
-						{ stdio: ["pipe", "pipe", "inherit"], detached: true },
-					);
+				? undefined
+				: spawn(process.execPath, [join(import.meta.dir, "../../../test-support/slow-reader.ts"), pauseFile], {
+						stdio: ["pipe", "pipe", "inherit"],
+					});
+		if (reader !== undefined)
+			pipeline(parent.stdout, reader.stdin, (error) => {
+				if (error && !reader.killed) reader.kill();
+			});
+		const stdout = reader === undefined ? parent.stdout : reader.stdout;
 		const parentExited = new Promise<void>((resolve) => parent.once("exit", () => resolve()));
 		const events: Record<string, unknown>[] = [];
 		let buffered = "";
-		parent.stdout?.on("data", (chunk: Buffer) => {
+		stdout.on("data", (chunk: Buffer) => {
 			buffered += chunk.toString("utf8");
 			let newline = buffered.indexOf("\n");
 			while (newline !== -1) {
@@ -168,6 +278,7 @@ describe("DB owner parent binding", () => {
 			};
 		} finally {
 			lock?.close();
+			reader?.kill("SIGKILL");
 			for (const target of [parent.pid === undefined ? 0 : -parent.pid, workerPid]) {
 				if (target === 0) continue;
 				try {
@@ -179,194 +290,210 @@ describe("DB owner parent binding", () => {
 		}
 	}
 
-	test("an owner whose parent dies mid-job reports OWNER_ORPHANED for that job and exits", async () => {
-		const outcome = await orphanScenario(
-			"orphaned-write",
-			{
-				kind: "transaction",
-				transaction: {
-					statements: [
-						{ sql: "CREATE TABLE orphan_fixture(x INTEGER)", result: "run" },
-						{
-							sql: "INSERT INTO orphan_fixture WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000000) SELECT i FROM n",
-							result: "run",
-						},
-					],
+	test.skipIf(process.platform === "win32")(
+		"an owner whose parent dies mid-job reports OWNER_ORPHANED for that job and exits",
+		async () => {
+			const outcome = await orphanScenario(
+				"orphaned-write",
+				{
+					kind: "transaction",
+					transaction: {
+						statements: [
+							{ sql: "CREATE TABLE orphan_fixture(x INTEGER)", result: "run" },
+							{
+								sql: "INSERT INTO orphan_fixture WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000000) SELECT i FROM n",
+								result: "run",
+							},
+						],
+					},
 				},
-			},
-			{ holdWriteLock: false },
-		);
-		expect(outcome.result).toMatchObject({
-			outcome: "failed",
-			error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },
-		});
-		expect(outcome.workerExited).toBe(true);
-	}, 120_000);
-
-	test("an orphaned transcript write reports OWNER_ORPHANED instead of the rollback error", async () => {
-		const transcript = (sessionKey: string) => ({
-			kind: "session_transcript_write",
-			input: {
-				agentId: "agent-a",
-				sessionKey,
-				harness: "orphan",
-				project: "project-a",
-				transcript: `User: ${sessionKey} evidence`,
-			},
-		});
-		const outcome = await orphanScenario("orphaned-transcript", transcript("orphaned"), {
-			warm: transcript("warm"),
-			holdWriteLock: true,
-		});
-		expect(outcome.result).toMatchObject({
-			outcome: "failed",
-			error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },
-		});
-		expect(outcome.workerExited).toBe(true);
-	}, 120_000);
-
-	test("an orphan exit delivers the failure frame to a paused reader before exiting", async () => {
-		const outcome = await orphanScenario(
-			"orphaned-backlogged-write",
-			{
-				kind: "transaction",
-				transaction: {
-					statements: [
-						{ sql: "CREATE TABLE orphan_backlog(x INTEGER)", result: "run" },
-						{
-							sql: "INSERT INTO orphan_backlog WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000000) SELECT i FROM n",
-							result: "run",
-						},
-					],
-				},
-			},
-			{ holdWriteLock: false, pausedBacklog: 6 },
-		);
-		expect(outcome.backlogDelivered).toBe(6);
-		expect(outcome.result).toMatchObject({
-			outcome: "failed",
-			error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },
-		});
-		expect(outcome.workerExited).toBe(true);
-	}, 120_000);
-
-	test("an owner retired by a failed FTS rollback starts no further job", async () => {
-		const directory = mkdtempSync(join(tmpdir(), "owner-poisoned-fts-"));
-		const dbPath = join(directory, "memory.db");
-		const releaseFile = join(directory, "release-parent");
-		const trace = join(directory, "poisoned-sql.trace");
-		const commitGate = join(directory, "commit-result-gate");
-		const arm = join(directory, "arm-fts-fault");
-		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
-		const parent = spawn(
-			process.execPath,
-			[
-				join(import.meta.dir, "../../../test-support/orphan-parent.ts"),
-				join(import.meta.dir, "../../../test-support/poisoned-fts-worker.ts"),
-				dbPath,
-				releaseFile,
-			],
-			{
-				stdio: ["pipe", "pipe", "inherit"],
-				detached: true,
-				env: {
-					...process.env,
-					SIGNET_TEST_POISONED_SQL_TRACE: trace,
-					SIGNET_TEST_POISONED_FTS_ARM: arm,
-					SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS: "200",
-					SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE: commitGate,
-				},
-			},
-		);
-		const events: Record<string, unknown>[] = [];
-		let buffered = "";
-		parent.stdout?.on("data", (chunk: Buffer) => {
-			buffered += chunk.toString("utf8");
-			let newline = buffered.indexOf("\n");
-			while (newline !== -1) {
-				events.push(JSON.parse(buffered.slice(0, newline)) as Record<string, unknown>);
-				buffered = buffered.slice(newline + 1);
-				newline = buffered.indexOf("\n");
-			}
-		});
-		const waitFor = async (predicate: () => boolean, timeoutMs: number): Promise<boolean> => {
-			const deadline = Date.now() + timeoutMs;
-			while (!predicate() && Date.now() < deadline) await Bun.sleep(10);
-			return predicate();
-		};
-		const frame = (id: string, lane: string, request: unknown): string => {
-			const now = Date.now();
-			return `${JSON.stringify({
-				type: "submit",
-				job: {
-					id,
-					operation: id,
-					lane,
-					workloadClass: lane === "write" ? "foreground" : "maintenance",
-					enqueuedAt: now,
-					deadlineAt: now + 60_000,
-					estimatedWorkUnits: 1,
-					cancellation: "pending",
-					request,
-				},
-			})}\n`;
-		};
-		const statements = (...sql: string[]) => ({
-			kind: "transaction",
-			transaction: { statements: sql.map((text) => ({ sql: text, result: "run" })) },
-		});
-		const resultFor = (id: string) => events.find((event) => event.type === "result" && event.jobId === id);
-		const alive = (pid: number): boolean => {
-			try {
-				process.kill(pid, 0);
-				return true;
-			} catch {
-				return false;
-			}
-		};
-		let workerPid = 0;
-		try {
-			expect(await waitFor(() => events.some((event) => event.type === "ready"), 30_000)).toBe(true);
-			workerPid = Number(events.find((event) => event.type === "ready")?.pid);
-			parent.stdin?.write(frame("initialize", "maintenance", { kind: "initialize", agentsDir: directory }));
-			expect(await waitFor(() => resultFor("initialize") !== undefined, 30_000)).toBe(true);
-			expect(resultFor("initialize")).toMatchObject({ outcome: "completed" });
-			await Bun.sleep(200);
-			writeFileSync(commitGate, "");
-			parent.stdin?.write(
-				frame("schedule-fts", "write", statements("INSERT INTO no_such_table VALUES (1)")) +
-					frame(
-						"queue-fts-repair",
-						"write",
-						statements("UPDATE fts_shard_repairs SET source_root=1, job_id=NULL, phase='pending'"),
-					) +
-					frame("after-poison", "write", statements("CREATE TABLE after_poison_marker(x INTEGER)")),
+				{ holdWriteLock: false },
 			);
-			expect(await waitFor(() => resultFor("schedule-fts") !== undefined, 30_000)).toBe(true);
-			writeFileSync(arm, "");
-			expect(await waitFor(() => !alive(workerPid), 30_000)).toBe(true);
-			expect(resultFor("schedule-fts")).toMatchObject({ outcome: "failed" });
-			expect(resultFor("queue-fts-repair")).toMatchObject({ outcome: "completed" });
-			expect(existsSync(commitGate)).toBe(false);
-			expect(resultFor("after-poison")).toBeUndefined();
-			const executed = existsSync(trace) ? readFileSync(trace, "utf8") : "";
-			expect(executed).not.toContain("BEGIN");
-			expect(executed).not.toContain("after_poison_marker");
-			const db = new Database(dbPath, { readonly: true });
-			try {
-				expect(db.query("SELECT name FROM sqlite_schema WHERE name='after_poison_marker'").get()).toBeNull();
-			} finally {
-				db.close();
-			}
-		} finally {
-			for (const target of [parent.pid === undefined ? 0 : -parent.pid, workerPid]) {
-				if (target === 0) continue;
+			expect(outcome.result).toMatchObject({
+				outcome: "failed",
+				error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },
+			});
+			expect(outcome.workerExited).toBe(true);
+		},
+		120_000,
+	);
+
+	test.skipIf(process.platform === "win32")(
+		"an orphaned transcript write reports OWNER_ORPHANED instead of the rollback error",
+		async () => {
+			const transcript = (sessionKey: string) => ({
+				kind: "session_transcript_write",
+				input: {
+					agentId: "agent-a",
+					sessionKey,
+					harness: "orphan",
+					project: "project-a",
+					transcript: `User: ${sessionKey} evidence`,
+				},
+			});
+			const outcome = await orphanScenario("orphaned-transcript", transcript("orphaned"), {
+				warm: transcript("warm"),
+				holdWriteLock: true,
+			});
+			expect(outcome.result).toMatchObject({
+				outcome: "failed",
+				error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },
+			});
+			expect(outcome.workerExited).toBe(true);
+		},
+		120_000,
+	);
+
+	test.skipIf(process.platform === "win32")(
+		"an orphan exit delivers the failure frame to a paused reader before exiting",
+		async () => {
+			const outcome = await orphanScenario(
+				"orphaned-backlogged-write",
+				{
+					kind: "transaction",
+					transaction: {
+						statements: [
+							{ sql: "CREATE TABLE orphan_backlog(x INTEGER)", result: "run" },
+							{
+								sql: "INSERT INTO orphan_backlog WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000000) SELECT i FROM n",
+								result: "run",
+							},
+						],
+					},
+				},
+				{ holdWriteLock: false, pausedBacklog: 6 },
+			);
+			expect(outcome.backlogDelivered).toBe(6);
+			expect(outcome.result).toMatchObject({
+				outcome: "failed",
+				error: { code: "OWNER_ORPHANED", message: "DB owner parent exited; commit refused" },
+			});
+			expect(outcome.workerExited).toBe(true);
+		},
+		120_000,
+	);
+
+	test.skipIf(process.platform === "win32")(
+		"an owner retired by a failed FTS rollback starts no further job",
+		async () => {
+			const directory = mkdtempSync(join(tmpdir(), "owner-poisoned-fts-"));
+			const dbPath = join(directory, "memory.db");
+			const releaseFile = join(directory, "release-parent");
+			const trace = join(directory, "poisoned-sql.trace");
+			const commitGate = join(directory, "commit-result-gate");
+			const arm = join(directory, "arm-fts-fault");
+			migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
+			const parent = spawn(
+				process.execPath,
+				[
+					join(import.meta.dir, "../../../test-support/orphan-parent.ts"),
+					join(import.meta.dir, "../../../test-support/poisoned-fts-worker.ts"),
+					dbPath,
+					releaseFile,
+				],
+				{
+					stdio: ["pipe", "pipe", "inherit"],
+					detached: true,
+					env: {
+						...process.env,
+						SIGNET_TEST_POISONED_SQL_TRACE: trace,
+						SIGNET_TEST_POISONED_FTS_ARM: arm,
+						SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS: "200",
+						SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE: commitGate,
+					},
+				},
+			);
+			const events: Record<string, unknown>[] = [];
+			let buffered = "";
+			parent.stdout?.on("data", (chunk: Buffer) => {
+				buffered += chunk.toString("utf8");
+				let newline = buffered.indexOf("\n");
+				while (newline !== -1) {
+					events.push(JSON.parse(buffered.slice(0, newline)) as Record<string, unknown>);
+					buffered = buffered.slice(newline + 1);
+					newline = buffered.indexOf("\n");
+				}
+			});
+			const waitFor = async (predicate: () => boolean, timeoutMs: number): Promise<boolean> => {
+				const deadline = Date.now() + timeoutMs;
+				while (!predicate() && Date.now() < deadline) await Bun.sleep(10);
+				return predicate();
+			};
+			const frame = (id: string, lane: string, request: unknown): string => {
+				const now = Date.now();
+				return `${JSON.stringify({
+					type: "submit",
+					job: {
+						id,
+						operation: id,
+						lane,
+						workloadClass: lane === "write" ? "foreground" : "maintenance",
+						enqueuedAt: now,
+						deadlineAt: now + 60_000,
+						estimatedWorkUnits: 1,
+						cancellation: "pending",
+						request,
+					},
+				})}\n`;
+			};
+			const statements = (...sql: string[]) => ({
+				kind: "transaction",
+				transaction: { statements: sql.map((text) => ({ sql: text, result: "run" })) },
+			});
+			const resultFor = (id: string) => events.find((event) => event.type === "result" && event.jobId === id);
+			const alive = (pid: number): boolean => {
 				try {
-					process.kill(target, "SIGKILL");
-				} catch {}
+					process.kill(pid, 0);
+					return true;
+				} catch {
+					return false;
+				}
+			};
+			let workerPid = 0;
+			try {
+				expect(await waitFor(() => events.some((event) => event.type === "ready"), 30_000)).toBe(true);
+				workerPid = Number(events.find((event) => event.type === "ready")?.pid);
+				parent.stdin?.write(frame("initialize", "maintenance", { kind: "initialize", agentsDir: directory }));
+				expect(await waitFor(() => resultFor("initialize") !== undefined, 30_000)).toBe(true);
+				expect(resultFor("initialize")).toMatchObject({ outcome: "completed" });
+				await Bun.sleep(200);
+				writeFileSync(commitGate, "");
+				parent.stdin?.write(
+					frame("schedule-fts", "write", statements("INSERT INTO no_such_table VALUES (1)")) +
+						frame(
+							"queue-fts-repair",
+							"write",
+							statements("UPDATE fts_shard_repairs SET source_root=1, job_id=NULL, phase='pending'"),
+						) +
+						frame("after-poison", "write", statements("CREATE TABLE after_poison_marker(x INTEGER)")),
+				);
+				expect(await waitFor(() => resultFor("schedule-fts") !== undefined, 30_000)).toBe(true);
+				writeFileSync(arm, "");
+				expect(await waitFor(() => !alive(workerPid), 30_000)).toBe(true);
+				expect(resultFor("schedule-fts")).toMatchObject({ outcome: "failed" });
+				expect(resultFor("queue-fts-repair")).toMatchObject({ outcome: "completed" });
+				expect(existsSync(commitGate)).toBe(false);
+				expect(resultFor("after-poison")).toBeUndefined();
+				const executed = existsSync(trace) ? readFileSync(trace, "utf8") : "";
+				expect(executed).not.toContain("BEGIN");
+				expect(executed).not.toContain("after_poison_marker");
+				const db = new Database(dbPath, { readonly: true });
+				try {
+					expect(db.query("SELECT name FROM sqlite_schema WHERE name='after_poison_marker'").get()).toBeNull();
+				} finally {
+					db.close();
+				}
+			} finally {
+				for (const target of [parent.pid === undefined ? 0 : -parent.pid, workerPid]) {
+					if (target === 0) continue;
+					try {
+						process.kill(target, "SIGKILL");
+					} catch {}
+				}
+				await waitFor(() => workerPid === 0 || !alive(workerPid), 10_000);
+				rmSync(directory, { recursive: true, force: true });
 			}
-			await waitFor(() => workerPid === 0 || !alive(workerPid), 10_000);
-			rmSync(directory, { recursive: true, force: true });
-		}
-	}, 120_000);
+		},
+		120_000,
+	);
 });
