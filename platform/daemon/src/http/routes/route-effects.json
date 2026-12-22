@@ -430,6 +430,7 @@
 		"POST /api/repair/cluster-entities": "records",
 		"POST /api/repair/dead-memories/forget": "records",
 		"POST /api/repair/deduplicate": "records",
+		"POST /api/repair/migration-verify": "records",
 		"POST /api/repair/prune-chunk-groups": "records",
 		"POST /api/repair/prune-generic-entities": "records",
 		"POST /api/repair/prune-singleton-entities": "records",
