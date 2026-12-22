@@ -226,6 +226,9 @@ export class CoreHandle {
 	connection(): Connection {
 		return this.sql;
 	}
+	retireWrites(): void {
+		invoke(() => this.native.retireWrites());
+	}
 	call<T>(op: string, payload: unknown, requestId?: string): T {
 		const projection = op === "content.redactPointers" || op === "content.publicResponse";
 		const encoded = projection ? pointerWirePayload(payload) : { payload: wirePayload(payload), escaped: false };

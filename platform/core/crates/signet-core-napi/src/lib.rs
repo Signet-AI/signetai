@@ -250,6 +250,14 @@ impl NativeHandle {
     }
 
     #[napi]
+    pub fn retire_writes(&self) -> napi::Result<()> {
+        if let Some(instance) = lock(&self.shared)?.as_mut() {
+            instance.retire_writes().map_err(error)?;
+        }
+        Ok(())
+    }
+
+    #[napi]
     pub fn begin(&self, mode: String) -> napi::Result<u32> {
         live(&mut *lock(&self.shared)?)?.begin(&mode).map_err(error)
     }

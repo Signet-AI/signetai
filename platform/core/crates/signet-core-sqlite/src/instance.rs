@@ -976,6 +976,10 @@ impl Instance {
         self.finish(own, result)
     }
 
+    pub fn retire_writes(&mut self) -> Result<()> {
+        self.conn.inner_mut().retire_writes()
+    }
+
     pub fn begin(&mut self, mode: &str) -> Result<u32> {
         if !matches!(mode, "DEFERRED" | "IMMEDIATE" | "EXCLUSIVE") {
             return Err(signet_core::Error::Invalid(
