@@ -214,7 +214,7 @@ export async function runIncrementalDatabaseIntegrityCheck(
 			if (result.status === "complete") phase = "complete";
 			else if (result.status !== "running" && !result.hasMore) {
 				phase = "degraded";
-				const indexes = cp.unverifiedIndexes ?? [];
+				const indexes = cp.unverifiedIndexes;
 				reason =
 					indexes.length > 0
 						? `${result.status}: indexes not verifiable with bounded probes: ${indexes.join(", ")}`

@@ -827,6 +827,50 @@ describe("Rust integrity operation owner", () => {
 		60_000,
 	);
 
+	it.each([
+		["legacy REAL", [{ r: null }, { i: "2" }]],
+		["wrong width", [{ i: "2" }]],
+	] as const)(
+		"restarts an index after a persisted %s cursor",
+		(_kind, key) => {
+			const handle = fixture();
+			const db = handle.connection();
+			const checkpointKey = "unique.restart";
+			db.exec("CREATE TABLE zzzz_restart(k UNIQUE); INSERT INTO zzzz_restart VALUES ('a'),(1e999),('b'),('c')");
+			let replaced = false;
+			let nextCursor: string | undefined;
+			const { last, failures, messages } = sweepFrom(
+				handle,
+				checkpointKey,
+				"zzzz",
+				{ largeTableRows: 1, scanChunkRows: 1 },
+				(step) => {
+					const cursor = step.checkpoint.objectCursor;
+					if (replaced) {
+						nextCursor ??= cursor;
+						return;
+					}
+					if (!cursor.includes('{"i":"2"}]')) return;
+					const changed = cursor.replace(/"key":\[.*?\],"missing"/, `"key":${JSON.stringify(key)},"missing"`);
+					expect(changed).not.toBe(cursor);
+					db.prepare("UPDATE db_integrity_checkpoints SET object_cursor=? WHERE checkpoint_key=?").run(
+						`\0${JSON.stringify([changed, []])}`,
+						checkpointKey,
+					);
+					replaced = true;
+				},
+			);
+			expect(replaced).toBe(true);
+			expect(db.prepare("PRAGMA integrity_check(zzzz_restart)").all()).toEqual([{ integrity_check: "ok" }]);
+			expect(failures.at(0)).toBeUndefined();
+			expect(nextCursor).toContain('{"i":"2"}]');
+			expect(nextCursor).not.toContain('"r":null');
+			expect(messages).toEqual([]);
+			expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+		},
+		60_000,
+	);
+
 	it("verifies UNIQUE expression and descending RTRIM keys with NULL and partial exclusions", () => {
 		const handle = fixture();
 		const db = handle.connection();
