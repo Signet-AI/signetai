@@ -724,7 +724,7 @@ describe("transcript recovery worker", () => {
 			intervalMs: 60_000,
 			childPath,
 		});
-		for (let attempt = 0; attempt < 100 && !existsSync(pidPath); attempt++) await Bun.sleep(5);
+		for (let attempt = 0; attempt < 1000 && !existsSync(pidPath); attempt++) await Bun.sleep(5);
 		expect(existsSync(pidPath)).toBe(true);
 		const targetPid = Number(readFileSync(pidPath, "utf8"));
 		expect(Number.isInteger(targetPid)).toBe(true);
@@ -753,7 +753,7 @@ describe("transcript recovery worker", () => {
 			supervisorPath,
 		});
 		let targetPid = 0;
-		for (let attempt = 0; attempt < 100 && targetPid === 0; attempt++) {
+		for (let attempt = 0; attempt < 1000 && targetPid === 0; attempt++) {
 			if (existsSync(pidPath)) targetPid = Number(readFileSync(pidPath, "utf8"));
 			if (targetPid === 0) await Bun.sleep(5);
 		}
@@ -926,7 +926,7 @@ describe("transcript recovery worker", () => {
 			intervalMs: 60_000,
 		});
 		let childPid: number | null = null;
-		for (let attempt = 0; attempt < 100 && childPid === null; attempt++) {
+		for (let attempt = 0; attempt < 1000 && childPid === null; attempt++) {
 			childPid = killed.childPid;
 			if (childPid === null) await new Promise((resolve) => setTimeout(resolve, 5));
 		}

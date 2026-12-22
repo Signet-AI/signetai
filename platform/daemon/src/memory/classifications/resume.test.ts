@@ -66,8 +66,8 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 			throw new Error("missing job");
 		for (let turn = 0; turn < 10000; turn++) {
 			const result = await request(first)({ op: "execute", jobId: enqueue.jobId });
-			if (typeof result !== "object" || result === null || !("phase" in result) || result.phase !== "preparing-shards")
-				break;
+			if (typeof result !== "object" || result === null || !("phase" in result)) break;
+			if (result.phase !== "preparing-shards" && result.phase !== "prepared-shards") break;
 		}
 		expect(await query(first)).toMatchObject({ status: "running" });
 		await first.close();
