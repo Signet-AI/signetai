@@ -589,7 +589,7 @@ fn to_json(value: &Value, text: bool) -> serde_json::Value {
     match value {
         Value::Null => serde_json::Value::Null,
         Value::Integer(n) => serde_json::json!({ "i": n.to_string() }),
-        Value::Real(n) => serde_json::json!({ "r": n }),
+        Value::Real(n) => serde_json::json!({ "r": n.to_bits().to_string() }),
         Value::Text(text) => serde_json::json!({ "t": text }),
         Value::Blob(bytes) => {
             let hex = bytes
@@ -614,8 +614,15 @@ fn from_json(value: &serde_json::Value) -> Result<Value> {
     if let Some(n) = object.get("i").and_then(serde_json::Value::as_str) {
         return n.parse().map(Value::Integer).map_err(|_| invalid());
     }
-    if let Some(n) = object.get("r").and_then(serde_json::Value::as_f64) {
-        return Ok(Value::Real(n));
+    if let Some(real) = object.get("r") {
+        if let Some(bits) = real.as_str() {
+            return bits
+                .parse::<u64>()
+                .map(f64::from_bits)
+                .map(Value::Real)
+                .map_err(|_| invalid());
+        }
+        return real.as_f64().map(Value::Real).ok_or_else(invalid);
     }
     if let Some(text) = object.get("t").and_then(serde_json::Value::as_str) {
         return Ok(Value::Text(text.to_owned()));
