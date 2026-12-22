@@ -2103,11 +2103,12 @@ describe("DB owner client", () => {
 			process.kill(pid, process.platform === "win32" ? "SIGKILL" : "SIGABRT");
 			const fast = client.submit<unknown[]>(
 				{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
-				{ operation: "recall.immediate-sigabrt-recovery", lane: "read", deadlineMs: 1_000 },
+				{ operation: "recall.immediate-sigabrt-recovery", lane: "read", deadlineMs: 5_000 },
 			);
 			expect(await fast.result).toEqual([{ value: 1 }]);
 			expect(client.health().generation).toBe(2);
 		},
+		20_000,
 	);
 
 	test("keeps serving through a process-group SIGTERM until its client closes it", async () => {

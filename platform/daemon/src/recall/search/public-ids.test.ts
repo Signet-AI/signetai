@@ -214,7 +214,9 @@ test("public recall ids and payloads do not change when hidden artifacts precede
 test("pending FTS repair is retryable without exposing stale public results", async () => {
 	await seedWorld("world-repair-pending", 3);
 	try {
-		await repairFtsAdmissionThroughOwner(await getDbOwnerForAccessor(getDbAccessor()));
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		await repairFtsAdmissionThroughOwner(owner);
+		owner.setWriteBlocked(true);
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.prepare(
 				"UPDATE fts_shard_repairs SET active_generation=0,phase='pending' WHERE base IN ('memories_fts','memory_artifacts_fts')",

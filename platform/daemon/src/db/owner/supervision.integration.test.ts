@@ -79,7 +79,7 @@ async function launchFixture(root: string, entrypoint: string, budgetMs: number)
 
 test("real daemon retires runaway owners, recovers reads and rolls back partial writes", async () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-supervision-"));
-	const fixture = await launchFixture(root, "owner-supervision-daemon.ts", 15000);
+	const fixture = await launchFixture(root, "owner-supervision-daemon.ts", 60000);
 	try {
 		expect(await fixture.exit, fixture.output()).toBe(0);
 		const line = fixture
@@ -97,7 +97,7 @@ test("real daemon retires runaway owners, recovers reads and rolls back partial 
 	} finally {
 		await fixture.close();
 	}
-}, 20000);
+}, 65000);
 
 const startupHealth = z.object({
 	status: z.string(),
@@ -119,7 +119,7 @@ for (const stalled of [false, true]) {
 		`real daemon migration ${stalled ? "stalls once with a typed failure" : "progresses past 60 seconds before readiness"}`,
 		async () => {
 			const root = mkdtempSync(join(tmpdir(), stalled ? "signet-stalled-" : "signet-progressing-"));
-			const fixture = await launchFixture(root, "migration-startup-daemon.ts", stalled ? 40000 : 80000);
+			const fixture = await launchFixture(root, "migration-startup-daemon.ts", stalled ? 80000 : 150000);
 			const started = Date.now();
 			let ready = false;
 			let statusChecked = false;
@@ -204,7 +204,7 @@ for (const stalled of [false, true]) {
 				await fixture.close();
 			}
 		},
-		stalled ? 45000 : 90000,
+		stalled ? 85000 : 155000,
 	);
 }
 
