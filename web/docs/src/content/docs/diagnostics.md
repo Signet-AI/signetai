@@ -72,7 +72,7 @@ Evidence: `reasons` from `/health/ready`, or the `daemon_readiness_degraded` fin
 | `database unavailable` or owner maintenance closing | Read the daemon log for the database error. Restart only after the cause is fixed.                          |
 | `pending migrations`                                | Read the daemon log for the migration error. Do not delete the database.                                    |
 | Database integrity `corrupt` or `unavailable`       | Follow the guidance in the reason: stop the daemon, back up the database, and repair or restore it offline. |
-| Database integrity `degraded:integrity-unverified`  | Migration verification is parked. Run `signet repair migration-verify`, then restart the daemon.            |
+| Database integrity `degraded:integrity-unverified`  | Post-migration verification is pending or parked. If the reason names `signet repair migration-verify`, run it, then restart the daemon. Otherwise the automatic check is still running. |
 | `queue backlog depth N exceeds 50`                  | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
 | `queue dead-letter rate R exceeds 0.01`             | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
 | `queue oldest pending job age Ns exceeds 300s`      | See [Work piles up](#work-piles-up-or-jobs-die).                                                            |
