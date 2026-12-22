@@ -840,6 +840,17 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			quickCheck: { ok: false, messages: ["missing index entry"] },
 			incrementalProgress: { degradationReason, unverifiedIndexes },
 		});
+		updateDatabaseIntegrityStatus({
+			...progress("complete", 1),
+			phase: "degraded",
+			degradationReason,
+			unverifiedIndexes,
+		});
+		expect(getDatabaseIntegrityStatus()).toMatchObject({
+			state: "corrupt",
+			integrity: "incremental integrity check failed",
+			incrementalProgress: { degradationReason, unverifiedIndexes },
+		});
 	});
 
 	it("reports an operational timeout without repair guidance", () => {
