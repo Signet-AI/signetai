@@ -678,7 +678,7 @@ describe("secret operations and the workspace owner", () => {
 				"const client = createDaemonClient(9, agentsDir);",
 				"const program = new Command();",
 				"registerOrganizationTarget(program);",
-				"registerSecretCommands(program, { ensureDaemonForSecrets: async () => true, secretApiCall: createSecretCommandApiCall({ daemonApiCall: client.secretApiCall, offlineApiCall: createOfflineSecretApiCall(), daemonWorkspace: createDaemonWorkspaceProbe(client.fetchDaemonResult), agentsDir }) });",
+				"registerSecretCommands(program, { requireDaemon: async () => {}, secretApiCall: createSecretCommandApiCall({ daemonApiCall: client.secretApiCall, offlineApiCall: createOfflineSecretApiCall(), daemonWorkspace: createDaemonWorkspaceProbe(client.fetchDaemonResult), agentsDir }) });",
 				"await program.parseAsync(process.argv.slice(2), { from: 'user' });",
 				"process.exit(0);",
 			].join("\n"),
