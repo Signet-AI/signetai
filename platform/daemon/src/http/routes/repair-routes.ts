@@ -584,16 +584,19 @@ export function registerRepairRoutes(
 	app.post("/api/repair/migration-verify", async (c) => {
 		const body = await decodeBody(c, "MigrationVerifyBody");
 		const context = resolveRepairContext(c);
+		const reason = body.reason ?? context.reason;
+		if (Buffer.byteLength(reason) > 2000) return respondInvalid(c, "reason", "Must be at most 2000 UTF-8 bytes");
 		try {
-			const result = await reverifyParkedMigration({
-				actor: context.actor,
-				reason: body.reason?.trim() ?? context.reason,
-			});
+			const result = await reverifyParkedMigration({ actor: context.actor, reason });
 			if (result.status === "pass") return respondRepair(c, { ...result, outcome: { status: "completed" } });
-			const reason = result.messages.join("; ");
+			const detail = result.messages.join("; ");
 			if (result.status === "failed")
-				return respondRepair(c, { ...result, outcome: { status: "failed", code: "integrity_failed", reason } }, 422);
-			return respondRepair(c, { ...result, outcome: { status: "unavailable", reason, retryAfterMs: 1000 } });
+				return respondRepair(
+					c,
+					{ ...result, outcome: { status: "failed", code: "integrity_failed", reason: detail } },
+					422,
+				);
+			return respondRepair(c, { ...result, outcome: { status: "unavailable", reason: detail, retryAfterMs: 1000 } });
 		} catch (error) {
 			if (
 				isDbOwnerUnavailable(error) ||

@@ -30,6 +30,7 @@ export interface DatabaseIntegrityProgress {
 	readonly ownerExecutionMs: number;
 	readonly cancellationReason: string | null;
 	readonly degradationReason: string | null;
+	readonly unverifiedIndexes?: readonly string[];
 }
 
 export interface IntegrityCheckStatus {
@@ -224,15 +225,16 @@ export function updateDatabaseIntegrityStatus(
 	const degraded = progress.phase === "degraded" || progress.degradationReason !== null;
 	const ftsVerification: FtsVerificationStatus =
 		progress.skippedObjects > 0 ? "unverifiable" : progress.phase === "complete" ? "complete" : "pending";
-	const state: DatabaseIntegrityState = operationalFailure
-		? "unavailable"
-		: degraded
-			? "degraded"
+	const state: DatabaseIntegrityState =
+		operationalFailure && progress.failedObjects === 0
+			? "unavailable"
 			: failed
 				? "corrupt"
-				: progress.phase === "complete"
-					? "healthy"
-					: "unknown";
+				: degraded
+					? "degraded"
+					: progress.phase === "complete"
+						? "healthy"
+						: "unknown";
 	const phase: DatabaseIntegrityStatus["phase"] =
 		globalIntegrityState === "degraded"
 			? "degraded"
@@ -272,6 +274,15 @@ export function updateDatabaseIntegrityStatus(
 		incrementalProgress: progress,
 	};
 }
+export function invalidateDegradedIntegritySweep(previous: DatabaseIntegrityProgress | null): void {
+	if (previous === null || latestStatus.incrementalProgress !== previous || incrementalIntegrityState !== "degraded")
+		return;
+	incrementalIntegrityState = "unknown";
+	incrementalIntegrityMessage = null;
+	incrementalQuickCheck = UNKNOWN_CHECK;
+	latestStatus = { ...latestStatus, incrementalProgress: null };
+}
+
 export function publishDatabaseIntegrityStatus(
 	state: "healthy" | GlobalIntegrityState,
 	messages: readonly string[] = [],

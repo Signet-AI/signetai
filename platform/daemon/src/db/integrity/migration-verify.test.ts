@@ -5,6 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRetainedMigrationVerifyStatus } from "./migration-startup";
 import {
+	getDatabaseIntegrityStatus,
+	publishDatabaseIntegrityStatus,
+	resetGlobalIntegrityLatch,
+	updateDatabaseIntegrityStatus,
+} from "./integrity";
+import {
 	readMigrationVerifySidecarStatus,
 	MIGRATION_VERIFY_FAILED_STATUS,
 	MIGRATION_VERIFY_OPERATOR_GUIDANCE,
@@ -659,6 +665,62 @@ describe("manual verification of a parked migration checkpoint", () => {
 			reason: "no_backup",
 		});
 	}, 60_000);
+
+	test.each([false, true])(
+		"supersedes only older degraded sweep coverage (newer verdict: %s)",
+		async (newer) => {
+			const fixture = parkedFixture();
+			await fixture.owner.initialize(fixture.directory);
+			const progress = {
+				checkpointKey: "database.quick-check",
+				phase: "degraded",
+				checkedObjects: 1,
+				skippedObjects: 0,
+				failedObjects: 0,
+				remainingObjects: 0,
+				lastObject: null,
+				databasePagesObserved: 0,
+				databaseBytesObserved: 0,
+				elapsedMs: 1,
+				ownerQueueAdmissionMs: 0,
+				ownerExecutionMs: 1,
+				cancellationReason: null,
+				degradationReason: "index coverage unavailable",
+				unverifiedIndexes: ["old_index"],
+			} as const;
+			resetGlobalIntegrityLatch();
+			try {
+				updateDatabaseIntegrityStatus(progress);
+				expect(getDatabaseIntegrityStatus().state).toBe("degraded");
+				registerParkedMigrationReverify({
+					owner: fixture.owner,
+					pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
+					databaseSizeBytes: async () => statSync(fixture.dbPath).size,
+					pruneBackup: (backup) => {
+						pruneMigrationBackupsAfterIntegrity(fixture.dbPath, undefined, backup);
+						if (newer) updateDatabaseIntegrityStatus({ ...progress, unverifiedIndexes: ["new_index"] });
+					},
+					publishStatus: (state, messages) => publishDatabaseIntegrityStatus(state, messages),
+					resetGlobalLatch: resetGlobalIntegrityLatch,
+				});
+				expect((await reverifyParkedMigration({ actor: "operator", reason: "coverage" })).status).toBe("pass");
+				expect(getDatabaseIntegrityStatus()).toMatchObject(
+					newer
+						? { state: "degraded", incrementalProgress: { unverifiedIndexes: ["new_index"] } }
+						: { state: "healthy", incrementalProgress: null },
+				);
+			} finally {
+				resetGlobalIntegrityLatch();
+				updateDatabaseIntegrityStatus({
+					...progress,
+					phase: "complete",
+					degradationReason: null,
+					unverifiedIndexes: [],
+				});
+			}
+		},
+		60_000,
+	);
 
 	test("refuses every checkpoint state that is not parked", async () => {
 		await expect(reverifyParkedMigration({ actor: "operator", reason: "r" })).rejects.toMatchObject({
