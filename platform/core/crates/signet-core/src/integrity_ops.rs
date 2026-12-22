@@ -6,6 +6,7 @@ use crate::{
 };
 
 const TABLE: &str = "db_integrity_checkpoints";
+const COVERAGE_PREFIX: char = '\0';
 const TELEMETRY_CURSOR: &str = "\u{ffff}:telemetry_integrity";
 const CATALOG: &str = "SELECT name, type, sql, name || ':' || type AS cursor FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name <> 'db_integrity_checkpoints' AND NOT (type = 'table' AND name = 'telemetry_events') AND type IN ('table','index','view','trigger')";
 
@@ -74,6 +75,15 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
     }
     let status = serde_json::from_value(serde_json::Value::String(text(&rows, "status")?))
         .map_err(|e| Error::Invalid(e.to_string()))?;
+    let stored_cursor = text(&rows, "object_cursor")?;
+    let (object_cursor, unverified_indexes) =
+        if let Some(encoded) = stored_cursor.strip_prefix(COVERAGE_PREFIX) {
+            serde_json::from_str(encoded).map_err(|error| {
+                Error::Invalid(format!("Invalid integrity sweep checkpoint: {error}"))
+            })?
+        } else {
+            (stored_cursor, Vec::new())
+        };
     Ok(Some(IntegrityCheckpoint {
         checkpoint_key: checkpoint_key.into(),
         cursor: text(&rows, "cursor")?,
@@ -81,7 +91,8 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
         failed_tables: number(&rows, "failed_tables")?,
         skipped_tables: number(&rows, "skipped_objects")?,
         scanned_tables: number(&rows, "scanned_objects")?,
-        object_cursor: text(&rows, "object_cursor")?,
+        object_cursor,
+        unverified_indexes,
         object_rowid: rows
             .first("object_rowid")
             .and_then(Value::as_str)
@@ -115,8 +126,15 @@ fn persist(tx: &mut Tx<'_>, cp: &mut IntegrityCheckpoint, now: &str) -> Result<(
             .map(Value::from)
             .map_err(|_| Error::Invalid("Checkpoint counter overflow".into()))
     };
+    let object_cursor = if cp.unverified_indexes.is_empty() {
+        std::borrow::Cow::Borrowed(cp.object_cursor.as_str())
+    } else {
+        let encoded = serde_json::to_string(&(cp.object_cursor.as_str(), &cp.unverified_indexes))
+            .map_err(|error| Error::Invalid(error.to_string()))?;
+        std::borrow::Cow::Owned(format!("{COVERAGE_PREFIX}{encoded}"))
+    };
     tx.execute("UPDATE db_integrity_checkpoints SET cursor=?, checked_tables=?, failed_tables=?, skipped_objects=?, scanned_objects=?, object_cursor=?, object_rowid=CAST(? AS INTEGER), pages_checked=?, bytes_checked=?, attempt_count=?, schema_version=?, status=?, updated_at=? WHERE checkpoint_key=?", Params::Positional(&[
-        cp.cursor.as_str().into(), n(cp.checked_tables)?, n(cp.failed_tables)?, n(cp.skipped_tables)?, n(cp.scanned_tables)?, cp.object_cursor.as_str().into(), Value::from(cp.object_rowid.as_deref()), n(cp.pages_checked)?, n(cp.bytes_checked)?, i64::from(cp.attempt_count).into(), cp.schema_version.into(), status_text(&cp.status)?.into(), now.into(), cp.checkpoint_key.as_str().into()
+        cp.cursor.as_str().into(), n(cp.checked_tables)?, n(cp.failed_tables)?, n(cp.skipped_tables)?, n(cp.scanned_tables)?, object_cursor.as_ref().into(), Value::from(cp.object_rowid.as_deref()), n(cp.pages_checked)?, n(cp.bytes_checked)?, i64::from(cp.attempt_count).into(), cp.schema_version.into(), status_text(&cp.status)?.into(), now.into(), cp.checkpoint_key.as_str().into()
     ]))?;
     now.clone_into(&mut cp.updated_at);
     Ok(())
@@ -462,6 +480,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
         skipped_tables: 0,
         scanned_tables: 0,
         object_cursor: String::new(),
+        unverified_indexes: Vec::new(),
         object_rowid: None,
         pages_checked: 0,
         bytes_checked: 0,
@@ -758,6 +777,8 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
             cp.failed_tables += u64::from(failed);
             cp.scanned_tables += u64::from(scanned && !failed);
             if !unverified_indexes.is_empty() {
+                cp.unverified_indexes
+                    .extend(unverified_indexes.iter().cloned());
                 cp.status = IntegrityCheckpointStatus::DegradedIntegrityUnverified;
             }
         }
