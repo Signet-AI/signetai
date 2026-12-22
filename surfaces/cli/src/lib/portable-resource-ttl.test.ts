@@ -5,15 +5,20 @@ import { join } from "node:path";
 import { open, maintenanceCall } from "@signet/core-binding";
 import { openOfflineCoreHost, offlineCoreOptions } from "./offline-core";
 
-test("successful pages and chunks renew idle expiry beyond five minutes total age", async () => {
+const resourceIdleMs = 6000;
+
+test("successful pages and chunks renew idle expiry beyond one idle lifetime", async () => {
 	const root = mkdtempSync(join(tmpdir(), "portable-renewal-"));
 	const workspace = join(root, "import");
 	mkdirSync(join(workspace, "memory"), { recursive: true });
 	const now = new Date().toISOString();
 	open(join(workspace, "memory", "memories.db"), { now, networkFilesystem: false }).close();
-	const host = await openOfflineCoreHost(offlineCoreOptions(workspace, "write", "refuse"));
+	const host = await openOfflineCoreHost({
+		...offlineCoreOptions(workspace, "write", "refuse"),
+		resourceIdleMs,
+	});
 	await host.initialize(now);
-	const exported = open(join(root, "export.db"), { now, networkFilesystem: false });
+	const exported = open(join(root, "export.db"), { now, networkFilesystem: false, resourceIdleMs });
 	const principal = { kind: "workspaceMaintenance", operatorId: "signet-cli", local: true } as const;
 	const scope = { kind: "workspaceBackup", principal } as const;
 	const snapshot = maintenanceCall(exported, "offline.exportOpen", {
@@ -39,13 +44,13 @@ test("successful pages and chunks renew idle expiry beyond five minutes total ag
 			includeEmbeddings: false,
 		});
 	try {
-		await Bun.sleep(200000);
-		await chunk("renew-200");
+		await Bun.sleep(3500);
+		await chunk("renew-first");
 		expect(page().complete).toBe(true);
-		await Bun.sleep(110000);
-		await chunk("renew-310");
+		await Bun.sleep(3500);
+		await chunk("renew-second");
 		expect(page().complete).toBe(true);
-		await Bun.sleep(301000);
+		await Bun.sleep(resourceIdleMs + 1000);
 		await expect(chunk("idle-expired")).rejects.toThrow();
 		expect(() => page()).toThrow("expired");
 	} finally {
@@ -53,4 +58,4 @@ test("successful pages and chunks renew idle expiry beyond five minutes total ag
 		exported.close();
 		rmSync(root, { recursive: true, force: true });
 	}
-}, 650000);
+}, 60000);

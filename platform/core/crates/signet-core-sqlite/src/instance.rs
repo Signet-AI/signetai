@@ -1,10 +1,33 @@
 use crate::{Sqlite, policy, storage::sqlite_error};
 use serde::{Deserialize, Serialize};
 use signet_core::{Changes, Connection, Params, Result};
-use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-pub(crate) type ResourceClock = Arc<dyn Fn() -> Instant + Send + Sync>;
+const RESOURCE_CEILING: Duration = Duration::from_secs(21600);
+
+#[derive(Clone, Copy)]
+pub(crate) struct ResourceLifetime {
+    pub idle: Duration,
+}
+
+impl ResourceLifetime {
+    fn new(idle_ms: Option<u64>) -> Result<Self> {
+        use signet_core::maintenance_contract::EXPORT_SNAPSHOT_TTL_MS;
+        let idle_ms = idle_ms.unwrap_or(EXPORT_SNAPSHOT_TTL_MS);
+        if idle_ms == 0 || idle_ms > EXPORT_SNAPSHOT_TTL_MS {
+            return Err(signet_core::Error::Invalid(
+                "resourceIdleMs must be between 1 and the default resource lifetime".into(),
+            ));
+        }
+        Ok(Self {
+            idle: Duration::from_millis(idle_ms),
+        })
+    }
+
+    pub fn expired(self, created: Instant, last_used: Instant) -> bool {
+        last_used.elapsed() >= self.idle || created.elapsed() >= RESOURCE_CEILING
+    }
+}
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,6 +50,7 @@ pub struct OpenOptions {
     pub join_epoch: Option<u64>,
     #[serde(default)]
     pub maintenance: bool,
+    pub resource_idle_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -74,7 +98,7 @@ pub fn latest_version() -> u32 {
 
 impl Instance {
     pub fn open(path: &str, options: OpenOptions) -> Result<Self> {
-        let clock: ResourceClock = Arc::new(Instant::now);
+        let lifetime = ResourceLifetime::new(options.resource_idle_ms)?;
         if options.target_version.is_some() {
             return Err(signet_core::Error::TargetVersion);
         }
@@ -100,17 +124,14 @@ impl Instance {
         } else {
             signet_core::ordering::acquire_epoch(&mut conn, "native", &now)?
         };
-        let exports = crate::export_resources::Exports::new(
-            path,
-            options.require_workspace_lock,
-            Arc::clone(&clock),
-        )?;
+        let exports =
+            crate::export_resources::Exports::new(path, options.require_workspace_lock, lifetime)?;
         Ok(Self {
             imports: imports::Imports::new(
                 options.require_workspace_lock
                     && options.lock != Some(Lock::External)
                     && !options.readonly,
-                clock,
+                lifetime,
             ),
             exports,
             conn: signet_core::compartment_cache::CompartmentConnection::new(conn),

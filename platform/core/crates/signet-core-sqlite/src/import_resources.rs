@@ -1,5 +1,5 @@
 use signet_core::{Connection, Error, Result, executor, maintenance_contract::*};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 struct Resource {
     id: String,
@@ -13,7 +13,7 @@ struct Resource {
 pub struct Imports {
     allowed: bool,
     resource: Option<Resource>,
-    clock: crate::instance::ResourceClock,
+    lifetime: crate::instance::ResourceLifetime,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(payload: serde_json::Value) -> Result<T> {
@@ -37,10 +37,10 @@ fn request_id<'a>(payload: &'a str, envelope: Option<&str>) -> Result<&'a str> {
 }
 
 impl Imports {
-    pub fn new(allowed: bool, clock: crate::instance::ResourceClock) -> Self {
+    pub fn new(allowed: bool, lifetime: crate::instance::ResourceLifetime) -> Self {
         Self {
             allowed,
-            clock,
+            lifetime,
             resource: None,
         }
     }
@@ -54,11 +54,7 @@ impl Imports {
 
     pub fn admit(&mut self, conn: &mut dyn Connection, op: &str) -> Result<()> {
         if let Some(resource) = &self.resource {
-            if (self.clock)().saturating_duration_since(resource.last_used)
-                >= Duration::from_secs(300)
-                || (self.clock)().saturating_duration_since(resource.created)
-                    >= Duration::from_secs(21600)
-            {
+            if self.lifetime.expired(resource.created, resource.last_used) {
                 self.abort(conn)?;
                 return Err(Error::SnapshotExpired);
             }
@@ -124,8 +120,8 @@ impl Imports {
                     id: id.clone(),
                     principal: identity,
                     target: request.target_agent_id,
-                    created: (self.clock)(),
-                    last_used: (self.clock)(),
+                    created: Instant::now(),
+                    last_used: Instant::now(),
                     totals: OfflineImportBundleResponse {
                         embeddings_restored: 0,
                         embeddings_skipped: 0,
@@ -167,7 +163,7 @@ impl Imports {
                     },
                 )?;
                 if let Some(resource) = self.resource.as_mut() {
-                    resource.last_used = (self.clock)();
+                    resource.last_used = Instant::now();
                 }
                 encode(result)
             }
