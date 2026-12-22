@@ -20,7 +20,6 @@ function summarize(data: MigrationVerifyResponse, completed: boolean): string {
 		const passed = `Migration verification passed; ${backup} was pruned.`;
 		if (data.migrationBackupPending === true)
 			return chalk.yellow(`${passed} Another migration backup is pending; FTS startup recovery remains blocked.`);
-		if (data.ftsStartupRecovery === "blocked") return chalk.yellow(`${passed} FTS startup recovery remains blocked.`);
 		if (data.ftsStartupRecovery === "next_start")
 			return chalk.green(`${passed} Restart the daemon to run FTS startup recovery.`);
 		return chalk.green(passed);
