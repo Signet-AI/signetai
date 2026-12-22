@@ -605,40 +605,39 @@ fn to_json(value: &Value, text: bool) -> serde_json::Value {
     }
 }
 
-fn from_json(value: &serde_json::Value) -> Result<Value> {
-    let invalid = || Error::Invalid("Invalid index cursor".into());
+fn from_json(value: &serde_json::Value) -> Option<Value> {
     if value.is_null() {
-        return Ok(Value::Null);
+        return Some(Value::Null);
     }
-    let object = value.as_object().ok_or_else(invalid)?;
+    let object = value.as_object()?;
     if let Some(n) = object.get("i").and_then(serde_json::Value::as_str) {
-        return n.parse().map(Value::Integer).map_err(|_| invalid());
+        return n.parse().ok().map(Value::Integer);
     }
     if let Some(real) = object.get("r") {
         if let Some(bits) = real.as_str() {
             return bits
                 .parse::<u64>()
+                .ok()
                 .map(f64::from_bits)
-                .map(Value::Real)
-                .map_err(|_| invalid());
+                .filter(|n| !n.is_nan())
+                .map(Value::Real);
         }
-        return real.as_f64().map(Value::Real).ok_or_else(invalid);
+        return real.as_f64().map(Value::Real);
     }
     if let Some(text) = object.get("t").and_then(serde_json::Value::as_str) {
-        return Ok(Value::Text(text.to_owned()));
+        return Some(Value::Text(text.to_owned()));
     }
     let hex = object
         .get("b")
         .or_else(|| object.get("x"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(invalid)?;
-    if hex.len() % 2 != 0 {
-        return Err(invalid());
+        .and_then(serde_json::Value::as_str)?;
+    if hex.len() % 2 != 0 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
     }
     (0..hex.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| invalid()))
-        .collect::<Result<Vec<u8>>>()
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()
         .map(Value::Blob)
 }
 
@@ -652,13 +651,15 @@ pub(crate) fn page_index(
     let n = plan.terms.len();
     let work_limited_rows = max_work_units / (n as u64 + 1);
     let page = page.min(u32::try_from(work_limited_rows.max(1)).unwrap_or(u32::MAX));
-    let cursor = match &state.key {
-        Some(key) if key.len() == n + 1 => {
-            Some(key.iter().map(from_json).collect::<Result<Vec<_>>>()?)
-        }
-        Some(_) => return Err(Error::Invalid("Invalid index cursor width".into())),
-        None => None,
-    };
+    let cursor = state
+        .key
+        .as_ref()
+        .filter(|key| key.len() == n + 1)
+        .and_then(|key| key.iter().map(from_json).collect::<Option<Vec<_>>>())
+        .filter(|key| matches!(key[n], Value::Integer(_)));
+    if cursor.is_none() {
+        state.key = None;
+    }
     let mut shapes: Vec<(usize, Option<After>, bool)> = Vec::new();
     match &cursor {
         None => shapes.push((0, None, false)),
