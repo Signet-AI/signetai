@@ -248,10 +248,10 @@ export function updateDatabaseIntegrityStatus(
 	const incrementalIntegrity =
 		errors.length > 0
 			? errors.join("; ")
-			: degraded
-				? progress.degradationReason
-				: failed
-					? "incremental integrity check failed"
+			: failed
+				? "incremental integrity check failed"
+				: degraded
+					? progress.degradationReason
 					: operationalFailure
 						? "incremental integrity check unavailable"
 						: null;
