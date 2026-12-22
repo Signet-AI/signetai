@@ -1055,7 +1055,7 @@ impl Instance {
             }
             return Ok(StatementStart::Read);
         }
-        if readonly || self.epoch == 0 || self.checked {
+        if readonly || self.epoch == 0 || self.checked || self.conn.inner().writes_retired() {
             return Ok(StatementStart::Read);
         }
         if matches!(
