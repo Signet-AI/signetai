@@ -7,11 +7,26 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
     columns: &[],
 };
 
-const SUPPORT_REF: &str = "trim(COALESCE(json_extract(support.value,'$.source_ref'),json_extract(support.value,'$.sourceRef'),''))";
+const SUPPORT_REF: &str = "trim(CASE WHEN json_type(support.value,'$.source_ref')='text' THEN json_extract(support.value,'$.source_ref') WHEN json_type(support.value,'$.sourceRef')='text' THEN json_extract(support.value,'$.sourceRef') ELSE '' END)";
 const PREFIXES: &str = "SELECT 'memory:' AS prefix UNION ALL SELECT 'artifact:' UNION ALL SELECT 'source:' UNION ALL SELECT 'transcript:' UNION ALL SELECT 'session:' UNION ALL SELECT 'summary:'";
+const VISIBLE_COMPARTMENTS: &str = "SELECT c.id FROM compartments c WHERE EXISTS (SELECT 1 FROM compartment_members own WHERE own.compartment_id=c.id) AND NOT EXISTS (SELECT 1 FROM compartment_members member WHERE member.compartment_id=c.id AND NOT EXISTS (SELECT 1 FROM compartment_members allowed WHERE allowed.compartment_id=rev.compartment_id AND allowed.classification_id=member.classification_id))";
+
+fn readable(alias: &str, id: &str) -> String {
+    format!(
+        r###"{alias}.agent_id=rev.agent_id AND COALESCE({alias}.is_deleted,0)=0
+			AND ({alias}.compartment_id IS NULL OR {alias}.compartment_id IN ({VISIBLE_COMPARTMENTS}))
+			AND ({alias}.source_path={id} OR EXISTS (
+				SELECT 1 FROM ({PREFIXES}) kind, (SELECT '' AS prefix UNION ALL {PREFIXES}) candidate
+				WHERE candidate.prefix || CASE WHEN substr({id},1,length(kind.prefix))=kind.prefix THEN substr({id},length(kind.prefix)+1) ELSE {id} END
+					IN ({alias}.source_node_id, {alias}.session_id, {alias}.session_key, {alias}.session_token)
+			))"###
+    )
+}
 
 fn affected_revisions() -> String {
     let id = format!("substr({SUPPORT_REF},10)");
+    let live = readable("ma", &id);
+    let finished = readable("done", &id);
     format!(
         r###"SELECT rev.id, rev.agent_id, rev.compartment_id FROM memory_head_revisions rev
 	WHERE (rev.is_current=1 OR EXISTS (SELECT 1 FROM memory_md_heads h WHERE h.revision_id=rev.id AND h.is_current=1))
@@ -21,12 +36,11 @@ fn affected_revisions() -> String {
 			memory_artifacts ma
 		WHERE e.revision_id=rev.id AND e.operation!='remove' AND support.type='object'
 			AND substr({SUPPORT_REF},1,9)='artifact:'
-			AND ma.agent_id=rev.agent_id AND ma.ended_at IS NULL
-			AND (ma.source_path={id} OR EXISTS (
-				SELECT 1 FROM ({PREFIXES}) kind, (SELECT '' AS prefix UNION ALL {PREFIXES}) candidate
-				WHERE candidate.prefix || CASE WHEN substr({id},1,length(kind.prefix))=kind.prefix THEN substr({id},length(kind.prefix)+1) ELSE {id} END
-					IN (ma.source_node_id, ma.session_id, ma.session_key, ma.session_token)
-			))
+			AND ma.ended_at IS NULL AND {live}
+			AND NOT EXISTS (
+				SELECT 1 FROM memory_artifacts done
+				WHERE done.ended_at IS NOT NULL AND done.captured_at > ma.captured_at AND {finished}
+			)
 	)"###
     )
 }
