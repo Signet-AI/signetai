@@ -1,6 +1,8 @@
 import { migrate, openConnection } from "@signet/core-binding";
 import type { DbOwnerEvent, DbOwnerRequest } from "./protocol";
 import { DbOwnerLineBuffer } from "./line-buffer";
+import { loadMemoryConfig } from "../../config/memory-config";
+import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
@@ -11,16 +13,22 @@ import { join } from "node:path";
 
 describe("DB owner parent binding", () => {
 	test.each([
-		["shutdown", "DB_OWNER_RETIRING"],
-		["retire_writes", "STALE_EPOCH"],
-	])(
-		"rejects a delegated write awaiting its import on %s",
-		async (command, errorCode) => {
+		["projection", "shutdown"],
+		["projection", "retire_writes"],
+		["recall", "shutdown"],
+		["recall", "eof"],
+		["recall", "retire_writes"],
+		["autocommit", "retire_writes"],
+	] as const)(
+		"refuses %s writes after %s while its import is pending",
+		async (kind, command) => {
 			const directory = mkdtempSync(join(tmpdir(), "owner-retiring-write-"));
 			const dbPath = join(directory, "memory.db");
 			const entered = join(directory, "entered");
 			const released = join(directory, "release");
 			const fixture = join(import.meta.dir, "../../../test-support/retiring-write-worker.ts");
+			const importFilter =
+				kind === "recall" ? /memory-search$/ : kind === "autocommit" ? /audit-owner$/ : /projection-owner$/;
 			const workerPath = join(directory, "db-owner-worker.js");
 			const now = new Date().toISOString();
 			let worker: ReturnType<typeof launch> | undefined;
@@ -44,9 +52,9 @@ describe("DB owner parent binding", () => {
 					external: ["@signet/core-binding", "@signet/core"],
 					plugins: [
 						{
-							name: "pause projection import",
+							name: "pause owner import",
 							setup(build) {
-								build.onResolve({ filter: /projection-owner$/ }, (args) =>
+								build.onResolve({ filter: importFilter }, (args) =>
 									args.kind === "dynamic-import" ? { path: fixture } : undefined,
 								);
 							},
@@ -64,7 +72,7 @@ describe("DB owner parent binding", () => {
 				child.stdout.on("data", (chunk: string) => {
 					for (const line of input.read(chunk)) if (line.length > 0) events.push(JSON.parse(line));
 				});
-				const submit = (id: string, lane: "write" | "maintenance", request: DbOwnerRequest): void => {
+				const submit = (id: string, lane: "read" | "write" | "maintenance", request: DbOwnerRequest): void => {
 					const now = Date.now();
 					child.stdin.write(
 						`${JSON.stringify({
@@ -90,24 +98,100 @@ describe("DB owner parent binding", () => {
 				submit("init", "maintenance", { kind: "initialize", agentsDir: directory });
 				await waitFor(() => resultFor("init") !== undefined);
 				expect(resultFor("init")).toMatchObject({ outcome: "completed" });
-				submit("projection", "write", {
-					kind: "embedding_projection",
-					request: { store: "embeddings", projection: "vec_embeddings", ids: [], resetDimensions: 17 },
-				});
+				if (kind === "recall") {
+					submit("seed", "write", {
+						kind: "transaction",
+						transaction: {
+							statements: [
+								{
+									sql: "INSERT INTO memories(id,content,type,agent_id,visibility,created_at,updated_at,updated_by) VALUES('fixture','owner retirement fixture','fact','agent-a','global',datetime('now'),datetime('now'),'test')",
+									result: "run",
+								},
+							],
+						},
+					});
+					await waitFor(() => resultFor("seed") !== undefined);
+					expect(resultFor("seed")).toMatchObject({ outcome: "completed" });
+					const raw = loadMemoryConfig(directory);
+					submit("pending", "read", {
+						kind: "recall",
+						payload: {
+							agentId: "agent-a",
+							queryEmbedding: null,
+							params: {
+								query: "owner retirement fixture",
+								keywordQuery: "owner retirement fixture",
+								limit: 5,
+								agentId: "agent-a",
+								readScope: localTestReadScope("agent-a"),
+								readPolicy: "isolated",
+								trackRecallAccess: true,
+								claimRecallResults: false,
+							},
+							config: {
+								...raw,
+								embedding: { ...raw.embedding, provider: "none" },
+								search: { ...raw.search, rehearsal_enabled: false, min_score: 0 },
+								pipelineV2: {
+									...raw.pipelineV2,
+									graph: { ...raw.pipelineV2.graph, enabled: false },
+									reranker: { ...raw.pipelineV2.reranker, enabled: false },
+								},
+							},
+						},
+					});
+				} else if (kind === "autocommit") {
+					submit("seed", "write", {
+						kind: "transaction",
+						transaction: {
+							statements: [
+								{
+									sql: "INSERT INTO api_keys(id,prefix,name,key_hash,kind,created_at) VALUES('retirement-key','retirement','retirement','fixture','connector',datetime('now'))",
+									result: "run",
+								},
+							],
+						},
+					});
+					await waitFor(() => resultFor("seed") !== undefined);
+					expect(resultFor("seed")).toMatchObject({ outcome: "completed" });
+					submit("pending", "write", {
+						kind: "connector_errors",
+						input: { keyId: "retirement-key", record: { status: 403, reason: "denied", requestId: "fixture" } },
+					});
+				} else {
+					submit("pending", "write", {
+						kind: "embedding_projection",
+						request: { store: "embeddings", projection: "vec_embeddings", ids: [], resetDimensions: 17 },
+					});
+				}
 				await waitFor(() => existsSync(entered));
 				expect(existsSync(entered)).toBe(true);
-				child.stdin.write(`${JSON.stringify({ type: command })}\n`);
-				await waitFor(() => resultFor("projection") !== undefined);
+				if (command === "eof") child.stdin.end();
+				else child.stdin.write(`${JSON.stringify({ type: command })}\n`);
+				await waitFor(() => resultFor("pending") !== undefined);
 				const db = openConnection(dbPath, { readonly: true, networkFilesystem: false, now });
 				try {
-					expect(db.prepare("SELECT sql FROM sqlite_schema WHERE name='vec_embeddings'").get()?.sql).not.toContain(
-						"FLOAT[17]",
-					);
+					if (kind === "recall")
+						expect(db.prepare("SELECT access_count FROM memories WHERE id='fixture'").get()).toEqual({
+							access_count: 0,
+						});
+					else if (kind === "autocommit")
+						expect(
+							db
+								.prepare(
+									"SELECT count(*) AS n FROM audit_events WHERE target_id='retirement-key' AND action='auth.failure'",
+								)
+								.get(),
+						).toEqual({ n: 0 });
+					else
+						expect(db.prepare("SELECT sql FROM sqlite_schema WHERE name='vec_embeddings'").get()?.sql).not.toContain(
+							"FLOAT[17]",
+						);
 				} finally {
 					db.close();
 				}
 				expect(existsSync(released) || child.exitCode !== null).toBe(true);
-				expect(resultFor("projection")).toMatchObject({ outcome: "failed", error: { code: errorCode } });
+				expect(resultFor("pending")).toMatchObject({ outcome: "failed", error: { code: "DB_OWNER_RETIRING" } });
 			} finally {
 				if (worker !== undefined && worker.exitCode === null && worker.signalCode === null) {
 					const exited = new Promise<void>((resolve) => worker?.once("exit", () => resolve()));

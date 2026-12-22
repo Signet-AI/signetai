@@ -2405,6 +2405,7 @@ async function scopedHybridRecall(
 				});
 			}
 		} catch (e) {
+			if (e instanceof Error && "code" in e && e.code === "DB_OWNER_RETIRING") throw e;
 			logger.warn("memory", "Failed to update access tracking", e as Error);
 		}
 		const recallTimings = timings.finish();
