@@ -666,9 +666,15 @@ describe("manual verification of a parked migration checkpoint", () => {
 		});
 	}, 60_000);
 
-	test.each([false, true])(
-		"supersedes only older degraded sweep coverage (newer verdict: %s)",
-		async (newer) => {
+	test.each([
+		[false, false, false],
+		[false, true, false],
+		[true, false, false],
+		[true, true, false],
+		[true, true, true],
+	] as const)(
+		"supersedes only older degraded sweep coverage (cleanup retry: %s, newer verdict: %s, corrupt: %s)",
+		async (cleanupRetry, newer, corrupt) => {
 			const fixture = parkedFixture();
 			await fixture.owner.initialize(fixture.directory);
 			const progress = {
@@ -692,22 +698,36 @@ describe("manual verification of a parked migration checkpoint", () => {
 			try {
 				updateDatabaseIntegrityStatus(progress);
 				expect(getDatabaseIntegrityStatus().state).toBe("degraded");
+				if (cleanupRetry) {
+					await Bun.sleep(2);
+					await resolveParkedMigrationVerify(fixture.owner, fixture.key, {
+						requestId: "interrupted-sweep",
+						actor: "operator",
+						reason: "coverage",
+						deadlineMs: 60_000,
+					});
+					if (newer) updateDatabaseIntegrityStatus({ ...progress, unverifiedIndexes: ["new_index"] });
+					if (corrupt) publishDatabaseIntegrityStatus("corrupt", ["new corruption"]);
+				}
 				registerParkedMigrationReverify({
 					owner: fixture.owner,
 					pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
 					databaseSizeBytes: async () => statSync(fixture.dbPath).size,
 					pruneBackup: (backup) => {
 						pruneMigrationBackupsAfterIntegrity(fixture.dbPath, undefined, backup);
-						if (newer) updateDatabaseIntegrityStatus({ ...progress, unverifiedIndexes: ["new_index"] });
+						if (newer && !cleanupRetry)
+							updateDatabaseIntegrityStatus({ ...progress, unverifiedIndexes: ["new_index"] });
 					},
 					publishStatus: (state, messages) => publishDatabaseIntegrityStatus(state, messages),
 					resetGlobalLatch: resetGlobalIntegrityLatch,
 				});
 				expect((await reverifyParkedMigration({ actor: "operator", reason: "coverage" })).status).toBe("pass");
 				expect(getDatabaseIntegrityStatus()).toMatchObject(
-					newer
-						? { state: "degraded", incrementalProgress: { unverifiedIndexes: ["new_index"] } }
-						: { state: "healthy", incrementalProgress: null },
+					corrupt
+						? { state: "corrupt", integrity: "new corruption" }
+						: newer
+							? { state: "degraded", incrementalProgress: { unverifiedIndexes: ["new_index"] } }
+							: { state: "healthy", incrementalProgress: null },
 				);
 			} finally {
 				resetGlobalIntegrityLatch();

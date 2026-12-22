@@ -690,6 +690,9 @@
         },
         "status": {
           "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "updatedAt": {
+          "type": "string"
         }
       },
       "required": [
@@ -704,7 +707,8 @@
         "bytesChecked",
         "attemptCount",
         "schemaVersion",
-        "status"
+        "status",
+        "updatedAt"
       ],
       "title": "IntegrityCheckpoint",
       "type": "object"

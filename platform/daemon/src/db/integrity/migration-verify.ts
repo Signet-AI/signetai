@@ -14,6 +14,7 @@ import {
 	type MigrationVerifyCheckpoint,
 } from "./incremental";
 import {
+	degradedIntegritySweepBefore,
 	getDatabaseIntegrityStatus,
 	invalidateDegradedIntegritySweep,
 	type DatabaseIntegrityProgress,
@@ -396,7 +397,7 @@ async function completeMigrationVerifyPass(
 		throw error;
 	}
 	invalidateDegradedIntegritySweep(previousSweep);
-	effects.resetGlobalLatch?.();
+	if (getDatabaseIntegrityStatus().state !== "corrupt") effects.resetGlobalLatch?.();
 	effects.publishStatus?.("healthy");
 	effects.log?.("Global integrity check passed; rollback backup pruned", { elapsedMs: result.elapsedMs });
 }
@@ -534,7 +535,10 @@ export async function reverifyParkedMigration(
 		let messages: readonly string[] = [];
 		let status: string = checkpoint.status;
 		let auditId: string | null = null;
-		let previousSweep: DatabaseIntegrityProgress | null = null;
+		let previousSweep =
+			checkpoint.status === "complete" && checkpoint.updatedAt !== undefined
+				? degradedIntegritySweepBefore(Date.parse(checkpoint.updatedAt))
+				: null;
 		if (checkpoint.status === MIGRATION_VERIFY_PARKED_STATUS) {
 			runtime.onStart?.();
 			try {

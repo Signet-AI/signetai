@@ -68,7 +68,7 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
     {
         return Ok(None);
     }
-    let rows = tx.query("SELECT cursor, checked_tables, failed_tables, skipped_objects, scanned_objects, object_cursor, CAST(object_rowid AS TEXT) AS object_rowid, pages_checked, bytes_checked, attempt_count, schema_version, status FROM db_integrity_checkpoints WHERE checkpoint_key=?", Params::Positional(&[checkpoint_key.into()]))?;
+    let rows = tx.query("SELECT cursor, checked_tables, failed_tables, skipped_objects, scanned_objects, object_cursor, CAST(object_rowid AS TEXT) AS object_rowid, pages_checked, bytes_checked, attempt_count, schema_version, status, updated_at FROM db_integrity_checkpoints WHERE checkpoint_key=?", Params::Positional(&[checkpoint_key.into()]))?;
     if rows.is_empty() {
         return Ok(None);
     }
@@ -96,6 +96,7 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
             .and_then(Value::as_i64)
             .ok_or_else(|| Error::Invalid("Invalid checkpoint schema".into()))?,
         status,
+        updated_at: text(&rows, "updated_at")?,
     }))
 }
 
@@ -108,7 +109,7 @@ fn ensure(tx: &mut Tx<'_>, checkpoint_key: &str, now: &str) -> Result<IntegrityC
     read(tx, checkpoint_key)?.ok_or_else(|| Error::Invalid("Checkpoint is missing".into()))
 }
 
-fn persist(tx: &mut Tx<'_>, cp: &IntegrityCheckpoint, now: &str) -> Result<()> {
+fn persist(tx: &mut Tx<'_>, cp: &mut IntegrityCheckpoint, now: &str) -> Result<()> {
     let n = |value: u64| {
         i64::try_from(value)
             .map(Value::from)
@@ -117,6 +118,7 @@ fn persist(tx: &mut Tx<'_>, cp: &IntegrityCheckpoint, now: &str) -> Result<()> {
     tx.execute("UPDATE db_integrity_checkpoints SET cursor=?, checked_tables=?, failed_tables=?, skipped_objects=?, scanned_objects=?, object_cursor=?, object_rowid=CAST(? AS INTEGER), pages_checked=?, bytes_checked=?, attempt_count=?, schema_version=?, status=?, updated_at=? WHERE checkpoint_key=?", Params::Positional(&[
         cp.cursor.as_str().into(), n(cp.checked_tables)?, n(cp.failed_tables)?, n(cp.skipped_tables)?, n(cp.scanned_tables)?, cp.object_cursor.as_str().into(), Value::from(cp.object_rowid.as_deref()), n(cp.pages_checked)?, n(cp.bytes_checked)?, i64::from(cp.attempt_count).into(), cp.schema_version.into(), status_text(&cp.status)?.into(), now.into(), cp.checkpoint_key.as_str().into()
     ]))?;
+    now.clone_into(&mut cp.updated_at);
     Ok(())
 }
 
@@ -151,7 +153,7 @@ pub fn checkpoint_attempt(
         .attempt_count
         .checked_add(1)
         .ok_or_else(|| Error::Invalid("Checkpoint attempts overflow".into()))?;
-    persist(tx, &cp, &request.now)?;
+    persist(tx, &mut cp, &request.now)?;
     Ok(IntegrityCheckpointAttemptResponse { checkpoint: cp })
 }
 
@@ -170,7 +172,7 @@ pub fn checkpoint_terminal(
         return Err(Error::Invalid("Checkpoint terminal status conflict".into()));
     }
     cp.status = request.status.clone();
-    persist(tx, &cp, &request.now)?;
+    persist(tx, &mut cp, &request.now)?;
     Ok(IntegrityCheckpointTerminalResponse { checkpoint: cp })
 }
 
@@ -243,7 +245,7 @@ pub fn checkpoint_resolve_parked(
         } else {
             IntegrityCheckpointStatus::FailedIntegrityUnverified
         };
-        persist(tx, &cp, &request.now)?;
+        persist(tx, &mut cp, &request.now)?;
         let to = status_text(&cp.status)?;
         let audit_id = format!("integrity:{}", request.request_id);
         let detail = serde_json::json!({ "from": from, "to": to, "reason": request.reason, "schemaVersion": schema_version, "checked": checked, "findings": if ok { 0 } else { messages.len() } });
@@ -466,6 +468,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
         attempt_count: 0,
         schema_version: i64::from(schema_version),
         status: IntegrityCheckpointStatus::Running,
+        updated_at: request.now.clone(),
     };
     let mut cp = read(tx, &request.checkpoint_key)?.unwrap_or_else(initial);
     let sweep_degraded = matches!(
@@ -819,7 +822,7 @@ pub fn step_commit(
         }
     }
     ensure(tx, &request.checkpoint_key, &request.now)?;
-    persist(tx, &scan.response.checkpoint, &request.now)
+    persist(tx, &mut scan.response.checkpoint, &request.now)
         .map_err(|error| stage(error, "checkpoint commit"))?;
     Ok(scan.response)
 }
