@@ -584,7 +584,13 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                                 Error::Invalid("Integrity index cursor is out of range".into())
                             })?;
                             let page = scan_chunk_rows.min(request.limits.max_rows);
-                            let done = integrity_index::page_index(tx, plan, page, &mut state)?;
+                            let done = integrity_index::page_index(
+                                tx,
+                                plan,
+                                page,
+                                request.limits.max_work_units,
+                                &mut state,
+                            )?;
                             scanned = true;
                             if done {
                                 state.index = (index + 1 < plans.len()).then_some(index + 1);
