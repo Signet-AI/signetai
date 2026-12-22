@@ -594,7 +594,7 @@ describe("Rust integrity operation owner", () => {
 	it("refuses explicit and autocommit writes on a retired connection only", () => {
 		const root = mkdtempSync(join(tmpdir(), "integrity-retirement-"));
 		const path = join(root, "signet.db");
-		const owner = open(path, { networkFilesystem: false, now, bindToParent: process.ppid });
+		const owner = open(path, { networkFilesystem: false, now, bindToParent: process.ppid, lock: "external" });
 		const db = owner.connection();
 		try {
 			db.exec("CREATE TABLE retirement_fixture (n INTEGER); INSERT INTO retirement_fixture VALUES (1)");
@@ -606,9 +606,16 @@ describe("Rust integrity operation owner", () => {
 				"DB owner is retiring; commit refused",
 			);
 			expect(db.query("SELECT n FROM retirement_fixture").all()).toEqual([{ n: 1 }]);
-			const other = open(path, { networkFilesystem: false, now, repair: true, lock: "external" });
+			const other = open(path, { networkFilesystem: false, now, repair: true });
 			try {
-				other.connection().exec("INSERT INTO retirement_fixture VALUES (4)");
+				const autocommit = other.connection();
+				expect(autocommit.epoch).toBe(0);
+				autocommit.exec("INSERT INTO retirement_fixture VALUES (4)");
+				other.retireWrites();
+				expect(autocommit.inTransaction).toBe(false);
+				expect(() => autocommit.exec("INSERT INTO retirement_fixture VALUES (5)")).toThrow(
+					expect.objectContaining({ code: "DB_OWNER_RETIRING" }),
+				);
 				expect(db.query("SELECT n FROM retirement_fixture ORDER BY n").all()).toEqual([{ n: 1 }, { n: 4 }]);
 			} finally {
 				other.close();
