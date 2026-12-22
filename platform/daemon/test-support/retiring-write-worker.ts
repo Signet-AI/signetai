@@ -9,10 +9,13 @@ const command = process.env.SIGNET_TEST_RETIRE_COMMAND;
 const onCommand = (chunk: string): void => {
 	if (chunk.includes(`"type":"${command}"`)) writeFileSync(release, "");
 };
-process.stdin.on("data", onCommand);
+if (command === "eof") process.stdin.once("end", () => writeFileSync(release, ""));
+else process.stdin.on("data", onCommand);
 writeFileSync(entered, "");
 const deadline = Date.now() + 10_000;
 while (!existsSync(release) && Date.now() < deadline) await Bun.sleep(5);
 if (!existsSync(release)) throw new Error("Projection import was not released");
 
 export { executeEmbeddingProjection } from "../src/embeddings/vectors/projection-owner";
+export { activeMemoryStateSql, hybridRecall } from "../src/recall/search/memory-search";
+export { connectorErrorsInOwner } from "../src/auth/audit-owner";
