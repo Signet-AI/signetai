@@ -1,4 +1,5 @@
 import { migrate, openConnection } from "@signet/core-binding";
+import { resolveWorkspaceLayout } from "@signet/core";
 import type { DbOwnerEvent, DbOwnerRequest } from "./protocol";
 import { DbOwnerLineBuffer } from "./line-buffer";
 import { loadMemoryConfig } from "../../config/memory-config";
@@ -6,7 +7,7 @@ import { localTestReadScope } from "../../recall/scope/test-support/local-read-s
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { pipeline } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,16 +20,31 @@ describe("DB owner parent binding", () => {
 		["recall", "eof"],
 		["recall", "retire_writes"],
 		["autocommit", "retire_writes"],
+		["vacuum", "retire_writes"],
+		["transcript", "retire_writes"],
+		["scoped head", "retire_writes"],
+		["committed transaction", "shutdown"],
 	] as const)(
-		"refuses %s writes after %s while its import is pending",
+		"handles %s across %s",
 		async (kind, command) => {
 			const directory = mkdtempSync(join(tmpdir(), "owner-retiring-write-"));
-			const dbPath = join(directory, "memory.db");
-			const entered = join(directory, "entered");
-			const released = join(directory, "release");
+			const data = kind === "transcript" ? join(directory, "memory") : directory;
+			if (data !== directory) mkdirSync(data);
+			const dbPath = join(data, kind === "transcript" ? "memories.db" : "memory.db");
+			const entered = join(data, "entered");
+			const released = join(data, "release");
 			const fixture = join(import.meta.dir, "../../../test-support/retiring-write-worker.ts");
-			const importFilter =
-				kind === "recall" ? /memory-search$/ : kind === "autocommit" ? /audit-owner$/ : /projection-owner$/;
+			const importFilter = {
+				recall: /memory-search$/,
+				autocommit: /audit-owner$/,
+				projection: /projection-owner$/,
+				vacuum: /maintenance\/vacuum$/,
+				transcript: /store\/session-transcripts$/,
+				"scoped head": /$^/,
+				"committed transaction": /$^/,
+			}[kind];
+			const committedFixture = join(import.meta.dir, "../../../test-support/committed-owner-result.ts");
+			const commitGate = join(directory, "commit-gate");
 			const workerPath = join(directory, "db-owner-worker.js");
 			const now = new Date().toISOString();
 			let worker: ReturnType<typeof launch> | undefined;
@@ -41,6 +57,7 @@ describe("DB owner parent binding", () => {
 						SIGNET_DB_OWNER_WORKER: "1",
 						SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
 						SIGNET_TEST_RETIRE_COMMAND: command,
+						SIGNET_TEST_COMMITTED_OWNER_RESULT_GATE: commitGate,
 					},
 				});
 			}
@@ -54,9 +71,16 @@ describe("DB owner parent binding", () => {
 						{
 							name: "pause owner import",
 							setup(build) {
-								build.onResolve({ filter: importFilter }, (args) =>
-									args.kind === "dynamic-import" ? { path: fixture } : undefined,
-								);
+								if (kind === "committed transaction") {
+									build.onLoad({ filter: /db-owner-worker\.ts$/ }, ({ path }) => ({
+										contents: `import { withWritePrincipal } from ${JSON.stringify(committedFixture)};\n${readFileSync(path, "utf8").replace("	withWritePrincipal,\n", "")}`,
+										loader: "ts",
+									}));
+								} else {
+									build.onResolve({ filter: importFilter }, (args) =>
+										args.kind === "dynamic-import" ? { path: fixture } : undefined,
+									);
+								}
 							},
 						},
 					],
@@ -64,6 +88,14 @@ describe("DB owner parent binding", () => {
 				if (!built.success) throw new Error(built.logs.join("\n"));
 				symlinkSync(join(import.meta.dir, "../../../node_modules"), join(directory, "node_modules"), "junction");
 				migrate(dbPath, { networkFilesystem: false, now });
+				if (kind === "vacuum") {
+					const legacy = new Database(dbPath);
+					try {
+						legacy.exec("PRAGMA auto_vacuum=NONE; VACUUM");
+					} finally {
+						legacy.close();
+					}
+				}
 				const child = launch();
 				worker = child;
 				const events: DbOwnerEvent[] = [];
@@ -98,6 +130,49 @@ describe("DB owner parent binding", () => {
 				submit("init", "maintenance", { kind: "initialize", agentsDir: directory });
 				await waitFor(() => resultFor("init") !== undefined);
 				expect(resultFor("init")).toMatchObject({ outcome: "completed" });
+				if (kind === "committed transaction") {
+					writeFileSync(commitGate, "");
+					submit("pending", "write", {
+						kind: "transaction",
+						transaction: { statements: [{ sql: "CREATE TABLE committed_fixture (n INTEGER)", result: "run" }] },
+					});
+					await waitFor(() => existsSync(`${commitGate}.committed`));
+					expect(existsSync(`${commitGate}.committed`)).toBe(true);
+					child.stdin.write(`${JSON.stringify({ type: command })}\n`);
+					await waitFor(() => child.exitCode !== null);
+					expect(child.exitCode).toBe(0);
+					const db = new Database(dbPath, { readonly: true });
+					try {
+						expect(db.query("SELECT n FROM committed_fixture").all()).toEqual([]);
+					} finally {
+						db.close();
+					}
+					expect(resultFor("pending")).toMatchObject({
+						outcome: "owner_died",
+						error: { code: "DB_OWNER_COMMITTED_WITHOUT_RESULT" },
+					});
+					return;
+				}
+				if (kind === "scoped head") {
+					const inspect = (content: string): DbOwnerRequest => ({
+						kind: "memory_head",
+						request: {
+							action: "inspect",
+							agentId: "agent-a",
+							content: `<!-- signet-generated-memory -->\n${content}`,
+							readScope: { ...localTestReadScope("agent-a"), compartments: [] },
+						},
+					});
+					const staleHead = { outcome: "completed", result: { generated: true, status: "stale" } };
+					submit("before", "read", inspect("first"));
+					await waitFor(() => resultFor("before") !== undefined);
+					expect(resultFor("before")).toMatchObject(staleHead);
+					child.stdin.write(`${JSON.stringify({ type: command })}\n`);
+					submit("after", "read", inspect("different content"));
+					await waitFor(() => resultFor("after") !== undefined);
+					expect(resultFor("after")).toMatchObject(staleHead);
+					return;
+				}
 				if (kind === "recall") {
 					submit("seed", "write", {
 						kind: "transaction",
@@ -158,6 +233,26 @@ describe("DB owner parent binding", () => {
 						kind: "connector_errors",
 						input: { keyId: "retirement-key", record: { status: 403, reason: "denied", requestId: "fixture" } },
 					});
+				} else if (kind === "vacuum") {
+					submit("pending", "maintenance", { kind: "vacuum_conversion" });
+				} else if (kind === "transcript") {
+					submit("pending", "write", {
+						kind: "session_transcript_capture",
+						input: {
+							kind: "audit",
+							input: {
+								basePath: directory,
+								agentId: "agent-a",
+								sourceIdentity: "retirement-audit",
+								sourcePath: null,
+								sourceSha256: null,
+								sourceSizeBytes: null,
+								sourceFormat: null,
+								sessionId: "retirement-audit",
+								sessionKey: "retirement-audit",
+							},
+						},
+					});
 				} else {
 					submit("pending", "write", {
 						kind: "embedding_projection",
@@ -187,6 +282,9 @@ describe("DB owner parent binding", () => {
 								)
 								.get(),
 						).toEqual({ n: 0 });
+					else if (kind === "vacuum") expect(db.query("PRAGMA auto_vacuum").get()).toEqual({ auto_vacuum: 0 });
+					else if (kind === "transcript")
+						expect(existsSync(join(resolveWorkspaceLayout(directory).runtime, "logs", "transcripts"))).toBe(false);
 					else
 						expect(db.prepare("SELECT sql FROM sqlite_schema WHERE name='vec_embeddings'").get()?.sql).not.toContain(
 							"FLOAT[17]",
@@ -194,8 +292,11 @@ describe("DB owner parent binding", () => {
 				} finally {
 					db.close();
 				}
-				expect(existsSync(released) || child.exitCode !== null).toBe(true);
-				expect(resultFor("pending")).toMatchObject({ outcome: "failed", error: { code: "DB_OWNER_RETIRING" } });
+				expect(existsSync(released)).toBe(command === "retire_writes");
+				expect(resultFor("pending")).toMatchObject({
+					outcome: "failed",
+					error: { code: command === "retire_writes" ? "STALE_EPOCH" : "DB_OWNER_RETIRING" },
+				});
 			} finally {
 				if (worker !== undefined && worker.exitCode === null && worker.signalCode === null) {
 					const exited = new Promise<void>((resolve) => worker?.once("exit", () => resolve()));
