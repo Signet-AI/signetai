@@ -1251,8 +1251,8 @@ describe("Sources routes", () => {
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
-				 (agent_id, source_path, source_sha256, source_kind, source_id, session_id, session_token, harness, captured_at, content, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				 (agent_id, source_path, source_sha256, source_kind, source_id, session_id, session_token, harness, captured_at, ended_at, content, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			).run(
 				"default",
 				join(vault, "permanent", "Note.md"),
@@ -1262,6 +1262,7 @@ describe("Sources routes", () => {
 				"session",
 				"token",
 				"obsidian",
+				"2026-01-01T00:00:00.000Z",
 				"2026-01-01T00:00:00.000Z",
 				"# Note",
 				"2026-01-01T00:00:00.000Z",
@@ -1314,8 +1315,8 @@ describe("Sources routes", () => {
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
-				 (agent_id, source_path, source_sha256, source_kind, source_id, source_root, session_id, session_token, harness, captured_at, content, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				 (agent_id, source_path, source_sha256, source_kind, source_id, source_root, session_id, session_token, harness, captured_at, ended_at, content, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			).run(
 				"default",
 				"discord://guild/123456789012345678",
@@ -1326,6 +1327,7 @@ describe("Sources routes", () => {
 				"session",
 				"token",
 				"discord",
+				"2026-01-01T00:00:00.000Z",
 				"2026-01-01T00:00:00.000Z",
 				"Guild",
 				"2026-01-01T00:00:00.000Z",
