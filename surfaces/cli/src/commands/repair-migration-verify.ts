@@ -8,16 +8,23 @@ export const MIGRATION_VERIFY_REQUEST_TIMEOUT_MS = 16 * 60_000;
 interface MigrationVerifyResponse {
 	readonly status?: unknown;
 	readonly backup?: unknown;
+	readonly migrationBackupPending?: unknown;
+	readonly ftsStartupRecovery?: unknown;
 	readonly outcome?: unknown;
 	readonly error?: unknown;
 }
 
 function summarize(data: MigrationVerifyResponse, completed: boolean): string {
 	const backup = typeof data.backup === "string" ? data.backup : "the rollback backup";
-	if (completed)
-		return chalk.green(
-			`Migration verification passed; ${backup} was pruned. Restart the daemon to run FTS startup recovery.`,
-		);
+	if (completed) {
+		const passed = `Migration verification passed; ${backup} was pruned.`;
+		if (data.migrationBackupPending === true)
+			return chalk.yellow(`${passed} Another migration backup is pending; FTS startup recovery remains blocked.`);
+		if (data.ftsStartupRecovery === "blocked") return chalk.yellow(`${passed} FTS startup recovery remains blocked.`);
+		if (data.ftsStartupRecovery === "next_start")
+			return chalk.green(`${passed} Restart the daemon to run FTS startup recovery.`);
+		return chalk.green(passed);
+	}
 	if (data.status === "failed")
 		return chalk.red(
 			`Migration verification found integrity problems; ${backup} is retained. Restore it from a verified backup.`,

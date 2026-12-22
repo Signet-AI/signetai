@@ -47,7 +47,16 @@ describe("signet repair migration-verify", () => {
 
 	it("posts one bounded request to the repair route and exits 0 on pass", async () => {
 		const calls = await run(
-			{ ok: true, data: { status: "pass", backup: "signet.db.bak-v175-1", outcome: { status: "completed" } } },
+			{
+				ok: true,
+				data: {
+					status: "pass",
+					backup: "signet.db.bak-v175-1",
+					outcome: { status: "completed" },
+					migrationBackupPending: false,
+					ftsStartupRecovery: "next_start",
+				},
+			},
 			["--reason", "operator recovery"],
 		);
 		expect(calls).toEqual([
@@ -63,6 +72,23 @@ describe("signet repair migration-verify", () => {
 		]);
 		expect(process.exitCode).toBe(0);
 		expect(lines.join("\n")).toContain("signet.db.bak-v175-1 was pruned");
+		expect(lines.join("\n")).toContain("Restart the daemon");
+	});
+
+	it("reports the remaining FTS block after a successful check", async () => {
+		await run({
+			ok: true,
+			data: {
+				status: "pass",
+				outcome: { status: "completed" },
+				migrationBackupPending: true,
+				ftsStartupRecovery: "blocked",
+			},
+		});
+		const printed = lines.join("\n");
+		expect(process.exitCode).toBe(0);
+		expect(printed).toContain("FTS startup recovery remains blocked");
+		expect(printed).not.toContain("Restart the daemon");
 	});
 
 	it("exits 1 and keeps the parked state visible when the check does not finish", async () => {
