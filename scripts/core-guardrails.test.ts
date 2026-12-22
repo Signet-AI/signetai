@@ -243,6 +243,7 @@ test("required CI rejects a missing Rust gate and a skipped dependency", async (
 		"SIGNET_CORE_FFI_PATH",
 		"platform/core/binding/connection.test.ts",
 		"build --release",
+		"--shard=${{ matrix.shard }}/${{ strategy.job-total }}",
 	]) {
 		expect(auditCoreCi({ ...sources, "core-asan": (sources["core-asan"] ?? "").replace(gate, "removed") })).toContain(
 			`core-asan omits gate ${gate}`,
