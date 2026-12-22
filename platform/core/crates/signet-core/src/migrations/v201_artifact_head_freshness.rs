@@ -12,13 +12,16 @@ const PREFIXES: &str = "SELECT 'memory:' AS prefix UNION ALL SELECT 'artifact:' 
 const VISIBLE_COMPARTMENTS: &str = "SELECT c.id FROM compartments c WHERE EXISTS (SELECT 1 FROM compartment_members own WHERE own.compartment_id=c.id) AND NOT EXISTS (SELECT 1 FROM compartment_members member WHERE member.compartment_id=c.id AND NOT EXISTS (SELECT 1 FROM compartment_members allowed WHERE allowed.compartment_id=rev.compartment_id AND allowed.classification_id=member.classification_id))";
 
 fn readable(alias: &str, id: &str) -> String {
+    let trimmed = format!("trim({id})");
+    let stripped = format!(
+        "COALESCE((SELECT substr({trimmed},length(p.prefix)+1) FROM ({PREFIXES}) p WHERE substr({trimmed},1,length(p.prefix))=p.prefix),{trimmed})"
+    );
     format!(
         r###"{alias}.agent_id=rev.agent_id AND COALESCE({alias}.is_deleted,0)=0
 			AND ({alias}.compartment_id IS NULL OR {alias}.compartment_id IN ({VISIBLE_COMPARTMENTS}))
 			AND ({alias}.source_path={id} OR EXISTS (
-				SELECT 1 FROM ({PREFIXES}) kind, (SELECT '' AS prefix UNION ALL {PREFIXES}) candidate
-				WHERE candidate.prefix || CASE WHEN substr({id},1,length(kind.prefix))=kind.prefix THEN substr({id},length(kind.prefix)+1) ELSE {id} END
-					IN ({alias}.source_node_id, {alias}.session_id, {alias}.session_key, {alias}.session_token)
+				SELECT 1 FROM (SELECT NULLIF({trimmed},'') AS candidate UNION ALL SELECT NULLIF({stripped},'') UNION ALL SELECT kind.prefix || {stripped} FROM ({PREFIXES}) kind) ids
+				WHERE ids.candidate IN ({alias}.source_node_id, {alias}.session_id, {alias}.session_key, {alias}.session_token)
 			))"###
     )
 }
