@@ -390,6 +390,7 @@ pub struct IntegrityCheckpoint {
     pub attempt_count: u32,
     pub schema_version: i64,
     pub status: IntegrityCheckpointStatus,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

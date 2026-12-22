@@ -136,6 +136,7 @@ let globalIntegrityState: GlobalIntegrityState | null = null;
 let globalIntegrityMessage: string | null = null;
 let globalIntegrityGuidance: string | null = null;
 let incrementalIntegrityState: DatabaseIntegrityState = "unknown";
+let incrementalVerdictAt = 0;
 let incrementalIntegrityMessage: string | null = null;
 let globalQuickCheck: IntegrityCheckStatus = UNKNOWN_CHECK;
 let incrementalQuickCheck: IntegrityCheckStatus = UNKNOWN_CHECK;
@@ -256,6 +257,7 @@ export function updateDatabaseIntegrityStatus(
 						? "incremental integrity check unavailable"
 						: null;
 	incrementalIntegrityState = state;
+	incrementalVerdictAt = Date.now();
 	incrementalIntegrityMessage = incrementalIntegrity;
 	incrementalQuickCheck = failed
 		? { ok: false, messages: errors.length > 0 ? errors : ["incremental integrity check failed"] }
@@ -274,6 +276,12 @@ export function updateDatabaseIntegrityStatus(
 		incrementalProgress: progress,
 	};
 }
+export function degradedIntegritySweepBefore(verifiedAt: number): DatabaseIntegrityProgress | null {
+	return incrementalIntegrityState === "degraded" && incrementalVerdictAt < verifiedAt
+		? latestStatus.incrementalProgress
+		: null;
+}
+
 export function invalidateDegradedIntegritySweep(previous: DatabaseIntegrityProgress | null): void {
 	if (previous === null || latestStatus.incrementalProgress !== previous || incrementalIntegrityState !== "degraded")
 		return;

@@ -246,6 +246,7 @@ export async function runIncrementalDatabaseIntegrityCheck(
 export interface MigrationVerifyCheckpoint {
 	readonly attemptCount: number;
 	readonly status: IntegrityCheckpointStatus;
+	readonly updatedAt?: string;
 }
 export async function readMigrationVerifyCheckpoint(
 	owner: DbOwnerClient,
@@ -253,7 +254,9 @@ export async function readMigrationVerifyCheckpoint(
 	deadlineMs = 5_000,
 ): Promise<MigrationVerifyCheckpoint> {
 	const cp = await getCheckpoint(owner, checkpointKey(key), { deadlineMs });
-	return { attemptCount: cp?.attemptCount ?? 0, status: cp?.status ?? "running" };
+	return cp === undefined
+		? { attemptCount: 0, status: "running" }
+		: { attemptCount: cp.attemptCount, status: cp.status, updatedAt: cp.updatedAt };
 }
 export async function incrementMigrationVerifyAttempt(
 	owner: DbOwnerClient,
