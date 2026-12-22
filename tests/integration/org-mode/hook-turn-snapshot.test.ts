@@ -8,66 +8,15 @@ import { OrgDaemon } from "./daemon";
 import { transitionTranscriptCaptureInTx } from "../../../platform/daemon/src/transcripts/capture/owner";
 import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../../../platform/daemon/src/db/owner/accessor";
 import { Fixture, connector } from "./fixture";
-import { record, request, success, text, until, type Credential, type Reply } from "./http";
-
-const hash = (bytes: string): string => createHash("sha256").update(bytes).digest("hex");
-async function retryUnderPressure(deliver: () => Promise<Reply>): Promise<Reply> {
-	const end = Date.now() + 30_000;
-	while (true) {
-		const reply = await deliver();
-		if (reply.status !== 503 || Date.now() >= end) return reply;
-		await Bun.sleep(100);
-	}
-}
-
-async function snapshot(
-	daemon: OrgDaemon,
-	credential: Credential,
-	agentId: string,
-	sessionKey: string,
-	boundary: "turn" | "final",
-	base: string,
-	delta: string,
-	harness = "codex",
-) {
-	const declared = await request(daemon.origin, "/api/hooks/session-end/uploads", credential, "POST", {
-		agentId,
-		sessionKey,
-		harness,
-		boundary,
-		baseOffset: Buffer.byteLength(base),
-		baseSha256: hash(base),
-		totalBytes: Buffer.byteLength(delta),
-		sha256: hash(delta),
-	});
-	if (declared.status === 409) return declared;
-	const id = text(success(declared, "snapshot declaration").uploadId);
-	if (delta.length) {
-		const uploaded = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
-			method: "PATCH",
-			headers: {
-				authorization: `Bearer ${credential.bearer}`,
-				"content-type": "application/octet-stream",
-				"upload-offset": "0",
-				"upload-checksum": hash(delta),
-			},
-			body: delta,
-		});
-		assert.equal(uploaded.status, 200, await uploaded.text());
-	}
-	const deliver = () =>
-		request(daemon.origin, "/api/hooks/session-end", credential, "POST", {
-			agentId,
-			sessionKey,
-			harness,
-			reason: boundary === "turn" ? "turn_snapshot" : "session_shutdown",
-			transcriptUpload: { uploadId: id },
-		});
-	const [first, duplicate] = await Promise.all([retryUnderPressure(deliver), retryUnderPressure(deliver)]);
-	assert.equal(duplicate.status, first.status);
-	assert.deepEqual(duplicate.body, first.body);
-	return first;
-}
+import {
+	assertStagingReleased,
+	committed,
+	hash,
+	retryUnderPressure,
+	snapshot,
+	uploadLarge,
+} from "./hook-snapshot-support";
+import { record, request, success, text, until, type Credential } from "./http";
 
 test("A21 turn snapshots append a checked base and a final boundary preserves complete evidence", async () => {
 	const daemon = await OrgDaemon.create();
@@ -480,21 +429,6 @@ test("A21 resumed sessions append turns that extend a closed head", async () => 
 	}
 }, 240_000);
 
-async function committed(daemon: OrgDaemon, credential: Credential, agentId: string, jobId: unknown, label: string) {
-	await until(
-		async () => {
-			const status = await request(
-				daemon.origin,
-				`/api/hooks/transcript-capture/${text(jobId)}?agentId=${agentId}`,
-				credential,
-			);
-			return status.status === 200 && record(status.body).status === "completed";
-		},
-		label,
-		60_000,
-	);
-}
-
 async function settleIdleHeads(daemon: OrgDaemon): Promise<void> {
 	await daemon.stop();
 	initDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
@@ -701,46 +635,6 @@ function claudeRecord(role: "user" | "assistant", content: string, turn = 0): st
 		.join("");
 }
 
-async function uploadLarge(
-	daemon: OrgDaemon,
-	credential: Credential,
-	agentId: string,
-	sessionKey: string,
-	harness: string,
-	bytes: Buffer,
-): Promise<string> {
-	const id = text(
-		success(
-			await request(daemon.origin, "/api/hooks/session-end/uploads", credential, "POST", {
-				agentId,
-				harness,
-				sessionKey,
-				boundary: "turn",
-				baseOffset: 0,
-				baseSha256: hash(""),
-				totalBytes: bytes.length,
-				sha256: createHash("sha256").update(bytes).digest("hex"),
-			}),
-			"large declaration",
-		).uploadId,
-	);
-	for (let offset = 0; offset < bytes.length; offset += 1024 * 1024) {
-		const chunk = bytes.subarray(offset, offset + 1024 * 1024);
-		const response = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
-			method: "PATCH",
-			headers: {
-				authorization: `Bearer ${credential.bearer}`,
-				"content-type": "application/octet-stream",
-				"upload-offset": String(offset),
-				"upload-checksum": createHash("sha256").update(chunk).digest("hex"),
-			},
-			body: chunk,
-		});
-		assert.equal(response.status, 200, await response.text());
-	}
-	return id;
-}
-
 function deliverUpload(
 	daemon: OrgDaemon,
 	credential: Credential,
@@ -783,28 +677,6 @@ function probeReads(daemon: OrgDaemon, credential: Credential, agentId: string, 
 		assert(p95 !== undefined);
 		return p95;
 	};
-}
-
-function assertStagingReleased(daemon: OrgDaemon, agentId: string, sessionKey: string): void {
-	const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
-	try {
-		assert.deepEqual(db.prepare("SELECT reserved_bytes FROM source_import_capacity").get(), { reserved_bytes: 0 });
-		assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks").get(), { count: 0 });
-		assert.deepEqual(
-			db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_uploads WHERE storage_state <> 'consumed'").get(),
-			{ count: 0 },
-		);
-		assert.deepEqual(
-			db
-				.prepare(
-					"SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ? AND status <> 'completed'",
-				)
-				.get(agentId, sessionKey),
-			{ count: 0 },
-		);
-	} finally {
-		db.close();
-	}
 }
 
 test("A21 50 MiB resumed hidden-context sessions extend finalized evidence", async () => {
@@ -928,139 +800,6 @@ test("A21 250 MiB rewrites of finalized evidence are refused without blocking ow
 		await daemon.dispose();
 	}
 }, 600_000);
-
-function readLatencies(daemon: OrgDaemon, credential: Credential, agentId: string, sessionKey: string) {
-	const latencies: number[] = [];
-	let stop = false;
-	const probe = (async () => {
-		while (!stop) {
-			const started = performance.now();
-			const response = await request(
-				daemon.origin,
-				`/api/sessions/${sessionKey}/transcript?agent_id=${agentId}`,
-				credential,
-			);
-			latencies.push(performance.now() - started);
-			assert.equal(response.status, 200);
-			await new Promise((resolve) => setTimeout(resolve, 25));
-		}
-	})();
-	return async () => {
-		stop = true;
-		await probe;
-		latencies.sort((a, b) => a - b);
-		const at = (fraction: number) => Math.round(latencies[Math.floor(latencies.length * fraction)] ?? 0);
-		return { reads: latencies.length, p50: at(0.5), p95: at(0.95), max: at(0.9999) };
-	};
-}
-
-async function deliverPatiently(
-	daemon: OrgDaemon,
-	credential: Credential,
-	agentId: string,
-	sessionKey: string,
-	uploadId: string,
-): Promise<Awaited<ReturnType<typeof request>>> {
-	const response = await fetch(`${daemon.origin}/api/hooks/session-end`, {
-		method: "POST",
-		headers: { authorization: `Bearer ${text(credential.bearer)}`, "content-type": "application/json" },
-		body: JSON.stringify({
-			agentId,
-			harness: "codex",
-			sessionKey,
-			reason: "turn_snapshot",
-			transcriptUpload: { uploadId },
-		}),
-		signal: AbortSignal.timeout(600_000),
-	});
-	return { status: response.status, body: await response.json(), headers: response.headers };
-}
-
-async function finalizedRewrite(daemon: OrgDaemon, user: { connector: Credential; agentId: string }, session: string) {
-	const final = success(
-		await snapshot(
-			daemon,
-			user.connector,
-			user.agentId,
-			session,
-			"final",
-			"",
-			"User: original q\nAssistant: original a\n",
-		),
-		"final",
-	);
-	await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "final committed");
-	return Buffer.from("User: original q\nAssistant: REWRITTEN a\n");
-}
-
-function assertRefusedRewrite(result: Awaited<ReturnType<typeof request>>, label: string): void {
-	assert.equal(result.status, 409, `${label}: ${JSON.stringify(result.body)}`);
-	assert.equal(record(result.body).reason, "transcript_rewrite_on_closed_session");
-	assert.equal(record(result.body).retryable, false);
-}
-
-test("A21 a 250 MiB worst-case comparison of finalized evidence runs to a verdict", async () => {
-	const daemon = await OrgDaemon.create();
-	try {
-		const fixture = await Fixture.createIdentity(daemon),
-			user = fixture.user("alice");
-		const session = "large-worst-case";
-		const head = await finalizedRewrite(daemon, user, session);
-		const bytes = Buffer.alloc(250 * 1024 * 1024, "<\n");
-		head.copy(bytes);
-		const id = await uploadLarge(daemon, user.connector, user.agentId, session, "codex", bytes);
-		const stopProbe = readLatencies(daemon, user.session, user.agentId, session);
-		const started = performance.now();
-		let result: Awaited<ReturnType<typeof request>>;
-		try {
-			result = await deliverPatiently(daemon, user.connector, user.agentId, session, id);
-		} finally {
-			console.log("250 MiB worst-case comparison reads", JSON.stringify(await stopProbe()));
-		}
-		console.log("250 MiB worst-case comparison ms", Math.round(performance.now() - started));
-		assertRefusedRewrite(result, "250 MiB worst-case comparison");
-		const replay = await deliverPatiently(daemon, user.connector, user.agentId, session, id);
-		assert.deepEqual(replay.body, result.body);
-		assertStagingReleased(daemon, user.agentId, session);
-	} finally {
-		await daemon.dispose();
-	}
-}, 900_000);
-
-test("A21 four concurrent 100 MiB comparisons all run to a verdict", async () => {
-	const daemon = await OrgDaemon.create();
-	try {
-		const fixture = await Fixture.createIdentity(daemon);
-		const users = ["alice", "bob", "carol", "cora"].map((name) => fixture.user(name));
-		const ids: string[] = [];
-		for (const [index, user] of users.entries()) {
-			const session = `concurrent-${index}`;
-			const head = await finalizedRewrite(daemon, user, session);
-			const bytes = Buffer.alloc(100 * 1024 * 1024, "<\n");
-			head.copy(bytes);
-			ids.push(await uploadLarge(daemon, user.connector, user.agentId, session, "codex", bytes));
-		}
-		const reader = users[0];
-		assert(reader);
-		const stopProbe = readLatencies(daemon, reader.session, reader.agentId, "concurrent-0");
-		const started = performance.now();
-		let results: Awaited<ReturnType<typeof request>>[] = [];
-		try {
-			results = await Promise.all(
-				users.map((user, index) =>
-					deliverPatiently(daemon, user.connector, user.agentId, `concurrent-${index}`, ids[index] ?? ""),
-				),
-			);
-		} finally {
-			console.log("4x100 MiB comparison reads", JSON.stringify(await stopProbe()));
-		}
-		console.log("4x100 MiB comparison ms", Math.round(performance.now() - started));
-		for (const [index, result] of results.entries()) assertRefusedRewrite(result, `100 MiB comparison ${index}`);
-		for (const [index, user] of users.entries()) assertStagingReleased(daemon, user.agentId, `concurrent-${index}`);
-	} finally {
-		await daemon.dispose();
-	}
-}, 900_000);
 
 test("A21 a full snapshot cannot silently rewrite headless completed evidence", async () => {
 	const daemon = await OrgDaemon.create();
@@ -1260,7 +999,7 @@ test("A21 finalized history stays append-only after resume and restart", async (
 		);
 		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "final committed");
 		const extension = success(
-			await snapshot(daemon, user.connector, user.agentId, session, "turn", "", original + "User: extra\n"),
+			await snapshot(daemon, user.connector, user.agentId, session, "turn", "", `${original}User: extra\n`),
 			"extension",
 		);
 		await committed(daemon, user.connector, user.agentId, extension.transcriptCaptureJobId, "extension committed");
@@ -1274,7 +1013,7 @@ test("A21 finalized history stays append-only after resume and restart", async (
 			await request(daemon.origin, `/api/sessions/${session}/transcript?agent_id=${user.agentId}`, user.session),
 			"retained evidence",
 		);
-		assert.equal(evidence.content, (original + "User: extra\n").trim());
+		assert.equal(evidence.content, `${original}User: extra\n`.trim());
 		assert.equal(evidence.completedAt, null);
 	} finally {
 		await daemon.dispose();
@@ -1420,7 +1159,7 @@ test("A21 turn commits release raw staging and idle settlement closes abandoned 
 			await snapshot(daemon, user.connector, user.agentId, "plain-turns", "turn", plain, "\nUser: delta"),
 			"canonical-base delta",
 		);
-		assert.equal(next.transcriptSha256, hash(plain + "\nUser: delta"));
+		assert.equal(next.transcriptSha256, hash(`${plain}\nUser: delta`));
 		await until(
 			async () => {
 				const status = await request(
