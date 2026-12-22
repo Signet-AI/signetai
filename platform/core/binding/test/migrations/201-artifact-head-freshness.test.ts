@@ -101,6 +101,7 @@ test("upgrading stales only current heads that cite an unfinished artifact, once
 			"agent-shadow",
 			"agent-typed",
 			"agent-hidden",
+			"agent-prefixed",
 		]) {
 			db.prepare(
 				"INSERT INTO agents (id, name, read_policy, created_at, updated_at) VALUES (?, ?, 'isolated', ?, ?)",
@@ -118,6 +119,8 @@ test("upgrading stales only current heads that cite an unfinished artifact, once
 			["agent-typed", "typed.md", "typed-session", null, NOW, null],
 			["agent-hidden", "hidden-live.md", "hidden-session", null, EARLIER, null],
 			["agent-hidden", "hidden-done.md", "hidden-session", NOW, NOW, 9],
+			["agent-prefixed", "prefixed-live.md", "prefixed-session", null, EARLIER, null],
+			["agent-prefixed", "prefixed-done.md", "session:session:prefixed-session", NOW, NOW, null],
 		] as const) {
 			db.prepare(
 				`INSERT INTO memory_artifacts (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token, captured_at, ended_at, content, updated_at, compartment_id)
@@ -156,6 +159,7 @@ test("upgrading stales only current heads that cite an unfinished artifact, once
 		head("agent-shadow", null, "artifact:session:shadow-session", 1);
 		head("agent-typed", null, { source_ref: 0, sourceRef: "artifact:typed.md", quote: "evidence" }, 1);
 		head("agent-hidden", null, "artifact:session:hidden-session", 1);
+		head("agent-prefixed", null, "artifact:session:prefixed-session", 1);
 		for (const agent of ["agent-live", "agent-done", "agent-shadow"]) {
 			db.prepare(
 				"INSERT INTO dreaming_passes (id, agent_id, mode, status) VALUES (?, ?, 'incremental-content', 'running')",
@@ -172,6 +176,7 @@ test("upgrading stales only current heads that cite an unfinished artifact, once
 				{ agent_id: "agent-hidden", revision: 4, is_current: 0 },
 				{ agent_id: "agent-live", revision: 4, is_current: 0 },
 				{ agent_id: "agent-old", revision: 3, is_current: 0 },
+				{ agent_id: "agent-prefixed", revision: 4, is_current: 0 },
 				{ agent_id: "agent-shadow", revision: 3, is_current: 1 },
 				{ agent_id: "agent-typed", revision: 4, is_current: 0 },
 			],
@@ -181,6 +186,7 @@ test("upgrading stales only current heads that cite an unfinished artifact, once
 				{ agent_id: "agent-hidden", is_current: 0 },
 				{ agent_id: "agent-live", is_current: 0 },
 				{ agent_id: "agent-old", is_current: 0 },
+				{ agent_id: "agent-prefixed", is_current: 0 },
 				{ agent_id: "agent-shadow", is_current: 1 },
 				{ agent_id: "agent-typed", is_current: 0 },
 			],
