@@ -1,4 +1,5 @@
 import { spawnHidden as spawn } from "@signet/core/child-process";
+import { endStdin } from "../runtime/service/child-stdin";
 
 export const BITWARDEN_SESSION_SECRET = "BITWARDEN_SESSION";
 export const BITWARDEN_ACTIVE_PROVIDER_SECRET = "SIGNET_SECRETS_ACTIVE_PROVIDER";
@@ -469,7 +470,6 @@ function runBw(
 			if (code === 0) resolve(stdout.trim());
 			else reject(new Error((stderr || stdout || `bw exited with code ${code}`).trim()));
 		});
-		if (options.input !== undefined) proc.stdin?.end(options.input);
-		else proc.stdin?.end();
+		endStdin(proc, options.input);
 	});
 }

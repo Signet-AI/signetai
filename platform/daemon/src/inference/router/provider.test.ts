@@ -1583,6 +1583,22 @@ printf '%s\n' '{"type":"result","text":"final answer"}'
 		}
 	});
 
+	it("reports the exit of an ACPX process that never read its prompt", async () => {
+		const root = join(tmpdir(), `signet-acpx-unread-prompt-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(root, { recursive: true });
+		const bin = join(root, "fake-acpx-exits.sh");
+		writeFileSync(bin, "#!/usr/bin/env bash\necho 'not signed in' >&2\nexit 3\n");
+		chmodSync(bin, 0o755);
+		try {
+			const provider = createAcpxProvider({ agent: "codex", bin });
+			await expect(provider.generate("x".repeat(4 * 1024 * 1024), { timeoutMs: 5000 })).rejects.toThrow(
+				"codex via ACPX exited 3: not signed in",
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("uses ACP JSON-RPC message chunks as final text when completion carries only stop metadata", async () => {
 		const root = join(tmpdir(), `signet-acpx-jsonrpc-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(root, { recursive: true });
