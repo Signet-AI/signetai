@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { open } from "../../index.ts";
 
@@ -7,14 +6,27 @@ if (mode === undefined || dbPath === undefined || key === undefined || resultPat
 	throw new Error("usage: orphaned-resolution.ts <parent|child> <db> <checkpoint key> <result file>");
 
 if (mode === "parent") {
-	const child = spawn(process.execPath, [import.meta.path, "child", dbPath, key, resultPath], {
+	const child = Bun.spawn([process.execPath, import.meta.path, "child", dbPath, key, resultPath], {
 		detached: true,
-		stdio: "ignore",
+		stdin: "ignore",
+		stdout: "ignore",
+		stderr: "inherit",
 	});
-	child.unref();
-	writeFileSync(`${resultPath}.pid`, String(child.pid));
-	while (!existsSync(`${resultPath}.calling`)) await Bun.sleep(5);
-	await Bun.sleep(300);
+	try {
+		writeFileSync(`${resultPath}.pid`, String(child.pid));
+		const deadline = Date.now() + 15_000;
+		while (!existsSync(`${resultPath}.calling`)) {
+			if (child.exitCode !== null || child.signalCode !== null)
+				throw new Error(`Resolution child exited before its handshake (${child.exitCode ?? child.signalCode})`);
+			if (Date.now() >= deadline) throw new Error("Timed out waiting for the resolution child handshake");
+			await Bun.sleep(5);
+		}
+		await Bun.sleep(300);
+	} catch (error) {
+		if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		await child.exited;
+		throw error;
+	}
 	process.exit(0);
 }
 

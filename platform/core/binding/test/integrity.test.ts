@@ -575,66 +575,113 @@ describe("Rust integrity operation owner", () => {
 		});
 	});
 
-	it("refuses to open a parent-bound connection whose expected parent is not the current parent", () => {
+	it.skipIf(process.platform === "win32")(
+		"refuses to open a parent-bound connection whose expected parent is not the current parent",
+		() => {
+			const root = mkdtempSync(join(tmpdir(), "integrity-parent-"));
+			try {
+				expect(() =>
+					open(join(root, "signet.db"), { networkFilesystem: false, now, bindToParent: process.pid }),
+				).toThrow("DB owner parent exited; commit refused");
+				const bound = open(join(root, "signet.db"), { networkFilesystem: false, now, bindToParent: process.ppid });
+				bound.close();
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform !== "win32")("opens a connection with a no-op parent binding on Windows", () => {
 		const root = mkdtempSync(join(tmpdir(), "integrity-parent-"));
 		try {
-			expect(() => open(join(root, "signet.db"), { networkFilesystem: false, now, bindToParent: process.pid })).toThrow(
-				"DB owner parent exited; commit refused",
-			);
-			const bound = open(join(root, "signet.db"), { networkFilesystem: false, now, bindToParent: process.ppid });
+			const bound = open(join(root, "signet.db"), { networkFilesystem: false, now, bindToParent: process.pid });
 			bound.close();
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
 
-	it("rolls back a parked resolution whose bound parent exited before commit", async () => {
-		const root = mkdtempSync(join(tmpdir(), "integrity-orphan-"));
-		const path = join(root, "signet.db");
-		const resultPath = join(root, "result.json");
-		const key = "database.migration-verify:signet.db.bak-v175-1";
-		const setup = open(path, { networkFilesystem: false, now });
-		setup
-			.connection()
-			.exec(
-				"CREATE TABLE IF NOT EXISTS db_integrity_checkpoints(checkpoint_key TEXT PRIMARY KEY,cursor TEXT NOT NULL DEFAULT '',checked_tables INTEGER NOT NULL DEFAULT 0,failed_tables INTEGER NOT NULL DEFAULT 0,pages_checked INTEGER NOT NULL DEFAULT 0,bytes_checked INTEGER NOT NULL DEFAULT 0,attempt_count INTEGER NOT NULL DEFAULT 0,skipped_objects INTEGER NOT NULL DEFAULT 0,scanned_objects INTEGER NOT NULL DEFAULT 0,object_cursor TEXT NOT NULL DEFAULT '',object_rowid INTEGER,schema_version INTEGER NOT NULL DEFAULT -1,status TEXT NOT NULL DEFAULT 'running',updated_at TEXT NOT NULL)",
-			);
-		parkedCheckpoint(setup, key);
-		setup.close();
-		let childPid: number | undefined;
-		try {
-			const parent = Bun.spawn(
-				[process.execPath, join(import.meta.dir, "support/orphaned-resolution.ts"), "parent", path, key, resultPath],
-				{ stdout: "ignore", stderr: "inherit" },
-			);
-			expect(await parent.exited).toBe(0);
-			childPid = Number(readFileSync(`${resultPath}.pid`, "utf8"));
-			const deadline = Date.now() + 60_000;
-			while (!existsSync(resultPath) && Date.now() < deadline) await Bun.sleep(25);
-			const outcome = JSON.parse(readFileSync(resultPath, "utf8")) as { ok?: unknown; error?: string; code?: string };
-			expect(outcome.ok).toBeUndefined();
-			expect(outcome).toMatchObject({ error: "DB owner parent exited; commit refused", code: "OWNER_ORPHANED" });
-			const after = open(path, { networkFilesystem: false, now });
+	it.skipIf(process.platform === "win32")(
+		"rolls back a parked resolution whose bound parent exited before commit",
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), "integrity-orphan-"));
+			const path = join(root, "signet.db");
+			const resultPath = join(root, "result.json");
+			const key = "database.migration-verify:signet.db.bak-v175-1";
+			const setup = open(path, { networkFilesystem: false, now });
+			setup
+				.connection()
+				.exec(
+					"CREATE TABLE IF NOT EXISTS db_integrity_checkpoints(checkpoint_key TEXT PRIMARY KEY,cursor TEXT NOT NULL DEFAULT '',checked_tables INTEGER NOT NULL DEFAULT 0,failed_tables INTEGER NOT NULL DEFAULT 0,pages_checked INTEGER NOT NULL DEFAULT 0,bytes_checked INTEGER NOT NULL DEFAULT 0,attempt_count INTEGER NOT NULL DEFAULT 0,skipped_objects INTEGER NOT NULL DEFAULT 0,scanned_objects INTEGER NOT NULL DEFAULT 0,object_cursor TEXT NOT NULL DEFAULT '',object_rowid INTEGER,schema_version INTEGER NOT NULL DEFAULT -1,status TEXT NOT NULL DEFAULT 'running',updated_at TEXT NOT NULL)",
+				);
+			parkedCheckpoint(setup, key);
+			setup.close();
+			let childPid: number | undefined;
 			try {
-				expect(checkpointStatus(after, key)).toBe("degraded:integrity-unverified");
-				expect(
-					after
-						.connection()
-						.query("SELECT count(*) n FROM audit_events WHERE action='database.migration_verify.resolve_parked'")
-						.get(),
-				).toEqual({ n: 0 });
-			} finally {
-				after.close();
-			}
-		} finally {
-			if (childPid !== undefined && Number.isSafeInteger(childPid) && childPid > 0) {
+				const parent = Bun.spawn(
+					[process.execPath, join(import.meta.dir, "support/orphaned-resolution.ts"), "parent", path, key, resultPath],
+					{ stdout: "ignore", stderr: "inherit" },
+				);
+				expect(await parent.exited).toBe(0);
+				childPid = Number(readFileSync(`${resultPath}.pid`, "utf8"));
+				const deadline = Date.now() + 60_000;
+				while (!existsSync(resultPath) && Date.now() < deadline) await Bun.sleep(25);
+				const outcome = JSON.parse(readFileSync(resultPath, "utf8")) as { ok?: unknown; error?: string; code?: string };
+				expect(outcome.ok).toBeUndefined();
+				expect(outcome).toMatchObject({ error: "DB owner parent exited; commit refused", code: "OWNER_ORPHANED" });
+				const after = open(path, { networkFilesystem: false, now });
 				try {
-					process.kill(childPid, "SIGKILL");
-				} catch {}
+					expect(checkpointStatus(after, key)).toBe("degraded:integrity-unverified");
+					expect(
+						after
+							.connection()
+							.query("SELECT count(*) n FROM audit_events WHERE action='database.migration_verify.resolve_parked'")
+							.get(),
+					).toEqual({ n: 0 });
+				} finally {
+					after.close();
+				}
+			} finally {
+				if (childPid !== undefined && Number.isSafeInteger(childPid) && childPid > 0) {
+					try {
+						process.kill(childPid, "SIGKILL");
+					} catch {}
+				}
+				rmSync(root, { recursive: true, force: true });
 			}
-			rmSync(root, { recursive: true, force: true });
-		}
-	}, 90_000);
+		},
+		90_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"fails the orphan handshake when the child cannot open its database",
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), "integrity-orphan-handshake-"));
+			const parent = Bun.spawn(
+				[
+					process.execPath,
+					join(import.meta.dir, "support/orphaned-resolution.ts"),
+					"parent",
+					root,
+					"unused",
+					join(root, "result"),
+				],
+				{ stdout: "ignore", stderr: "pipe" },
+			);
+			const timeout = setTimeout(() => parent.kill("SIGKILL"), 5_000);
+			try {
+				const [code, stderr] = await Promise.all([parent.exited, new Response(parent.stderr).text()]);
+				expect(code).toBe(1);
+				expect(stderr).toContain("Resolution child exited before its handshake");
+			} finally {
+				clearTimeout(timeout);
+				if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
+				await parent.exited;
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+		20_000,
+	);
 
 	it("records failed from the owner's own check when the database has findings", () => {
 		const handle = fixture();
