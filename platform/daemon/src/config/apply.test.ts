@@ -7,6 +7,7 @@ import { loadMemoryConfig } from "./memory-config";
 import { applyRuntimeConfig, registerTelemetryRefresh } from "./apply";
 import { livePauseState } from "./active-config";
 import { openRuntimeConfig, runtimeConfigHealth } from "./runtime-config-store";
+import { publishRuntimeConfig } from "./runtime-file";
 
 const dirs: string[] = [];
 
@@ -190,5 +191,14 @@ describe("POST /api/config", () => {
 		expect(lstatSync(join(dir, "agent.yaml")).isSymbolicLink()).toBe(true);
 		expect(readFileSync(target, "utf8")).toBe(GRAPH_ON);
 		expect(statSync(target).mode & 0o777).toBe(0o640);
+	});
+
+	it.skipIf(process.platform === "win32")("makes agent.yaml private when the daemon edits it", async () => {
+		const dir = workspace(GRAPH_OFF);
+		const file = join(dir, "agent.yaml");
+		chmodSync(file, 0o644);
+		await publishRuntimeConfig(dir, GRAPH_ON);
+		expect(readFileSync(file, "utf8")).toBe(GRAPH_ON);
+		expect(statSync(file).mode & 0o777).toBe(0o600);
 	});
 });
