@@ -244,7 +244,7 @@ After an upgrade migrates the database, the daemon keeps a rollback backup (`sig
 - When the check cannot finish within its deadline, verification stays parked. Run the command again later.
 - The command refuses a pending verification (the daemon handles it), a failed one, or no backup at all. Only one manual verification runs at a time. If an earlier run recorded the pass but was interrupted before the backup was released, the command finishes the release.
 
-The check takes the database owner for its whole run, up to 15 minutes on a large database, so other database work waits. The command exits `0` when verification passes, `1` for a failed, incomplete, or refused verification, and `5` when the CLI cannot reach the daemon. Authentication and permission errors use the [standard exit codes](/cli/environment/#exit-codes). The command manages a local daemon; for an organization, run it on the instance host.
+The check takes the database owner for its whole run, up to 15 minutes on a large database, so other database work waits. The command exits `0` when verification passes, `1` for a failed, incomplete, or refused verification, and `5` when the CLI cannot reach the daemon. Authentication and permission errors use the [standard exit codes](/cli/environment/#exit-codes). The command manages a local daemon. If the CLI targets a remote instance, it refuses; pass `--local` or run it on the instance host.
 
 ```bash
 signet repair migration-verify
