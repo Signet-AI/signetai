@@ -60,6 +60,15 @@ export const CLEARED_ENV_KEYS = [
 type HermeticEnvironment = NodeJS.ProcessEnv;
 
 export const HERMETIC_TEST_GUARD = join(import.meta.dir, "hermetic-test-guard.ts");
+export const DASHBOARD_BROWSER_MODULES = join(
+	import.meta.dir,
+	"..",
+	"surfaces",
+	"dashboard",
+	"src",
+	"test",
+	"browser-modules.ts",
+);
 
 function createHermeticRoot(): string {
 	const candidates = [tmpdir(), import.meta.dir];
@@ -138,12 +147,16 @@ async function run(): Promise<number> {
 		return 1;
 	}
 	const root = createHermeticRoot();
-	const child = spawn(process.execPath, ["test", "--preload", HERMETIC_TEST_GUARD, ...process.argv.slice(2)], {
-		cwd: join(import.meta.dir, ".."),
-		env: buildHermeticEnvironment(process.env, root),
-		stdio: "inherit",
-		detached: GROUPED,
-	});
+	const child = spawn(
+		process.execPath,
+		["test", "--preload", HERMETIC_TEST_GUARD, "--preload", DASHBOARD_BROWSER_MODULES, ...process.argv.slice(2)],
+		{
+			cwd: join(import.meta.dir, ".."),
+			env: buildHermeticEnvironment(process.env, root),
+			stdio: "inherit",
+			detached: GROUPED,
+		},
+	);
 	const forward = (signal: NodeJS.Signals) => reap(child, signal);
 	for (const signal of FORWARDED_SIGNALS) process.on(signal, forward);
 	try {
