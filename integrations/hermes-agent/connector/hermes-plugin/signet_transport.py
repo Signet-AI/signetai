@@ -1897,9 +1897,6 @@ class NodeTransport(SignetTransport):
         if method.upper() == "POST" and path != "/api/hooks/session-end" and self._remote_hook(path,body,**options):
             end=options.get("deadline",time.time()*1000+self.timeout*1000)/1000
             body=_capture_remote_session_end(body,None,None,None,end,options.get("cancel"))
-            if path == "/api/hooks/pre-compaction" and isinstance(body,dict) and isinstance(body.get("transcript"),str):
-                context=body.get("sessionContext")
-                body={**body,"sessionContext":context+"\n\n"+body["transcript"] if isinstance(context,str) and context else body["transcript"]}
         used = [None]
         acquired = [False]
         deadline = options.get("deadline")
@@ -1932,9 +1929,6 @@ class NodeTransport(SignetTransport):
             if method.upper() != "POST" or not path.startswith("/api/hooks/") or path == "/api/hooks/session-end" or self.target.remote or not _hook_upload_required(error,body): raise
             end=options.get("deadline",time.time()*1000+self.timeout*1000)/1000
             captured=_capture_remote_session_end(body,None,None,None,end,options.get("cancel"))
-            if path == "/api/hooks/pre-compaction" and isinstance(captured,dict) and isinstance(captured.get("transcript"),str):
-                context=captured.get("sessionContext")
-                captured={**captured,"sessionContext":context+"\n\n"+captured["transcript"] if isinstance(context,str) and context else captured["transcript"]}
             return self._send(method,path,captured,captured_headers=captured_headers,**options)
 
     def request(self, method, path, body=None, **options):

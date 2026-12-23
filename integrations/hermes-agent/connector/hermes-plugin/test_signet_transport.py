@@ -609,7 +609,7 @@ sys.exit(78)
                     self.assertNotIn("transcriptPath", body)
                     self.assertNotIn("transcript_path", body)
                     self.assertEqual(body["transcript"], transcript)
-                    if hook == "pre-compaction": self.assertIn(transcript, body["sessionContext"])
+                    self.assertNotIn("sessionContext", body)
 
     @unittest.skipUnless(sys.platform.startswith("linux"),"Linux ownership race")
     def test_stale_lock_cleanup_preserves_replacement_generation(self):
