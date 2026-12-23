@@ -21,7 +21,7 @@ import {
 import { getSourceProvider } from "./provider-registry";
 import { purgeSourceOwnedRows } from "./purge";
 import { sourceRunAgent } from "./source-index";
-import { type SourceRunHold, type SourceRuns, sourceRuns } from "./source-runs";
+import { failureOf, type SourceRunHold, type SourceRuns, sourceRuns } from "./source-runs";
 
 export const SOURCE_RUN_DRAIN_MS = 10_000;
 
@@ -67,17 +67,14 @@ export async function removeConfiguredSource(input: SourceRemovalInput): Promise
 		recordTombstone(source, agentId, agentsDir);
 		drained = await hold.drained(input.drainMs ?? SOURCE_RUN_DRAIN_MS);
 		const progress = { purged: 0 };
-		try {
-			await purgeRemovedSource(input, progress);
-		} catch (error) {
-			logger.warn("system", `Source deletion deferred for ${source.id}; retry remains available`, {
-				error: error instanceof Error ? error.message : String(error),
-			});
+		const error = await failureOf(() => purgeRemovedSource(input, progress));
+		if (error !== undefined) {
+			logger.warn("system", `Source deletion deferred for ${source.id}; retry remains available`, { error });
 			return { status: "pending", purged: progress.purged };
 		}
 		if (!drained) return { status: "cleanup_pending", purged: progress.purged };
 		runs.forget(runAgent, source.id);
-		return { status: clearedTombstone(input) ? "removed" : "cleanup_pending", purged: progress.purged };
+		return { status: (await clearedTombstone(input)) ? "removed" : "cleanup_pending", purged: progress.purged };
 	} finally {
 		if (drained) release();
 		else void finishRemoval(input, runs, hold).finally(release);
@@ -87,15 +84,15 @@ export async function removeConfiguredSource(input: SourceRemovalInput): Promise
 async function finishRemoval(input: SourceRemovalInput, runs: SourceRuns, hold: SourceRunHold): Promise<void> {
 	await hold.settled;
 	if (runs.stopping) return;
-	try {
-		await purgeRemovedSource(input, { purged: 0 });
-		runs.forget(sourceRunAgent(input.source), input.source.id);
-		clearedTombstone(input);
-	} catch (error) {
+	const error = await failureOf(() => purgeRemovedSource(input, { purged: 0 }));
+	if (error !== undefined) {
 		logger.warn("system", `Source deletion finalization failed for source ${input.source.id}; deferring to next boot`, {
-			error: error instanceof Error ? error.message : String(error),
+			error,
 		});
+		return;
 	}
+	runs.forget(sourceRunAgent(input.source), input.source.id);
+	await clearedTombstone(input);
 }
 
 async function purgeRemovedSource(input: SourceRemovalInput, progress: { purged: number }): Promise<void> {
@@ -128,16 +125,16 @@ export async function cleanupSourceDeletionTombstones(
 			releases.push(release);
 			const configured = loadSourcesConfig(agentsDir).sources.find((entry) => entry.id === source.id);
 			if (configured !== undefined && configured.generation !== source.generation) continue;
-			try {
-				await purgeRemovedSource({ source, agentId, agentsDir, purgeNativeSource }, { purged: 0 });
-				processed.add(id);
-			} catch (error) {
+			const error = await failureOf(() =>
+				purgeRemovedSource({ source, agentId, agentsDir, purgeNativeSource }, { purged: 0 }),
+			);
+			if (error === undefined) processed.add(id);
+			else
 				logger.warn(
 					"system",
 					`Source-deletion tombstone cleanup failed for source ${source.id}; deferring to next boot`,
-					{ error: error instanceof Error ? error.message : String(error) },
+					{ error },
 				);
-			}
 		}
 		saveTombstones(
 			loadSourceDeletionTombstones(agentsDir).filter((tombstone) => !processed.has(tombstone.id)),
@@ -176,16 +173,11 @@ function recordTombstone(source: SignetSourceEntry, agentId: string, agentsDir: 
 	);
 }
 
-function clearedTombstone({ source, agentId, agentsDir }: SourceRemovalInput): boolean {
-	try {
-		saveTombstones(withoutTombstone(source, agentId, agentsDir), agentsDir);
-		return true;
-	} catch (error) {
-		logger.warn("system", `Source deletion completed for ${source.id}; cleanup marker remains for retry`, {
-			error: error instanceof Error ? error.message : String(error),
-		});
-		return false;
-	}
+async function clearedTombstone({ source, agentId, agentsDir }: SourceRemovalInput): Promise<boolean> {
+	const error = await failureOf(() => saveTombstones(withoutTombstone(source, agentId, agentsDir), agentsDir));
+	if (error !== undefined)
+		logger.warn("system", `Source deletion completed for ${source.id}; cleanup marker remains for retry`, { error });
+	return error === undefined;
 }
 
 function withoutTombstone(

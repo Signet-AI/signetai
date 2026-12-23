@@ -2,7 +2,7 @@ import { loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { admitSourceIndex, isGatewayTail, type SourceIndexDeps, sourceRunAgent } from "./source-index";
 import { isSourceGenerationTombstoned, loadTombstonedSourceGenerations } from "./source-removal";
-import { type SourceRunHistory, sourceRuns } from "./source-runs";
+import { failureOf, type SourceRunHistory, sourceRuns } from "./source-runs";
 import { sourceCapabilities } from "./update";
 
 const TICK_MS = 5_000;
@@ -12,18 +12,13 @@ const RESYNC_INTERVAL_MS: ReadonlyMap<SignetSourceEntry["kind"], number> = new M
 	["notion", 5 * 60_000],
 ]);
 
-export function startSourceSchedule(deps: SourceIndexDeps, tickMs = TICK_MS): () => void {
-	const tick = (): void => {
-		try {
-			admitDueSources(deps, Date.now());
-		} catch (error) {
-			logger.warn("watcher", "Failed scheduling configured sources", {
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
+export function startSourceSchedule(deps: SourceIndexDeps): () => void {
+	const tick = async (): Promise<void> => {
+		const error = await failureOf(() => admitDueSources(deps, Date.now()));
+		if (error !== undefined) logger.warn("watcher", "Failed scheduling configured sources", { error });
 	};
-	tick();
-	const timer = setInterval(tick, tickMs);
+	void tick();
+	const timer = setInterval(tick, TICK_MS);
 	timer.unref?.();
 	return () => clearInterval(timer);
 }
