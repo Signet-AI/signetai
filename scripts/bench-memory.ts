@@ -826,25 +826,44 @@ function resolveMemoryBenchPlan(args: string[], env: NodeJS.ProcessEnv): MemoryB
 	return JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
 }
 
+const inferenceTargetSchema = z.object({ executor: z.string().optional(), endpoint: z.string().optional() });
+
 const workspaceAgentSchema = z.object({
-	embedding: z.object({ provider: z.string() }).optional(),
+	embedding: z
+		.object({ provider: z.string().optional(), base_url: z.string().optional(), endpoint: z.string().optional() })
+		.optional(),
 	memory: z
 		.object({ dreaming: z.object({ policies: z.record(z.string(), z.string()).optional() }).optional() })
 		.optional(),
 	inference: z.object({
-		targets: z.object({
-			background: z.object({
-				executor: z.string(),
-				endpoint: z.string().optional(),
-				models: z.object({ default: z.object({ model: z.string() }) }),
-			}),
-		}),
+		targets: z
+			.object({
+				background: z.object({
+					executor: z.string(),
+					endpoint: z.string().optional(),
+					models: z.object({ default: z.object({ model: z.string() }) }),
+				}),
+			})
+			.catchall(inferenceTargetSchema),
 	}),
 });
 
-function readBenchWorkspace(agentsDir: string): z.infer<typeof workspaceAgentSchema> | null {
+type BenchWorkspace = z.infer<typeof workspaceAgentSchema>;
+
+function readBenchWorkspace(agentsDir: string): BenchWorkspace | null {
 	if (!isSetUp(agentsDir)) return null;
 	return workspaceAgentSchema.parse(parseYaml(readFileSync(join(agentsDir, "agent.yaml"), "utf8")));
+}
+
+function workspaceEmbedding(workspace: BenchWorkspace | null): { provider: string; endpoint?: string } {
+	if (!workspace) return { provider: BENCH_EMBEDDING_PROVIDER };
+	const provider = workspace.embedding?.provider ?? BENCH_EMBEDDING_PROVIDER;
+	const endpoint = workspace.embedding?.base_url ?? workspace.embedding?.endpoint;
+	return ["native", "local", "none"].includes(provider) || !endpoint ? { provider } : { provider, endpoint };
+}
+
+function isLocalEmbedding({ provider, endpoint }: { provider: string; endpoint?: string }): boolean {
+	return ["native", "local", "none"].includes(provider) || isLocalEndpoint(endpoint ?? "");
 }
 
 function sha256(text: string): string {
@@ -923,6 +942,7 @@ async function main(): Promise<void> {
 		SIGNET_BENCH_AGENT_ID: process.env.SIGNET_BENCH_AGENT_ID || "memorybench",
 		SIGNET_BENCH_PROFILE: parsed.profile,
 		SIGNET_BENCH_PROJECT: process.env.SIGNET_BENCH_PROJECT || "memorybench",
+		...(parsed.localOnly ? { SIGNET_TELEMETRY_OPTOUT: "1" } : {}),
 	};
 	const setupArgs = buildSetupArgs(agentsDir, port, model);
 	const snapshotApiKey = openRouterSnapshotApiKey(process.env);
@@ -936,19 +956,36 @@ async function main(): Promise<void> {
 		const memorybench = resolvesPlan
 			? resolveMemoryBenchPlan(memorybenchArgs, { ...env, HOME: process.env.HOME })
 			: null;
+		const embeddings = workspaceEmbedding(existing);
 		const dreaming: PlannedModel = {
 			model: model.model,
 			provider: model.providerFamily,
 			endpoint: model.providerFamily === "openai-compatible" ? model.endpoint : null,
 		};
 		if (parsed.localOnly) {
-			const remote = remoteModels({
+			const otherTargets = Object.entries(existing?.inference.targets ?? {}).filter(([name]) => name !== "background");
+			const refused = remoteModels({
 				dreaming,
+				...Object.fromEntries(
+					otherTargets.map(([name, other]) => [
+						`inference target ${name}`,
+						{
+							model: other.executor ?? "unknown executor",
+							provider: other.executor ?? "unknown",
+							endpoint: other.executor === "openai-compatible" ? (other.endpoint ?? null) : null,
+						},
+					]),
+				),
 				extraction: memorybench?.extraction,
 				answering: memorybench?.answering,
 				judge: memorybench?.judge,
-			});
-			if (remote.length > 0) throw new Error(`--local-only refuses a remote model: ${remote.join(", ")}`);
+			}).map((model) => `a remote model: ${model}`);
+			if (memorybench?.provider !== "signet") refused.push(`MemoryBench provider ${memorybench?.provider}`);
+			if (!isLocalEmbedding(embeddings)) {
+				refused.push(`embedding provider ${embeddings.provider} (${embeddings.endpoint ?? "default endpoint"})`);
+			}
+			if (snapshotNeeded) refused.push("the OpenRouter price snapshot");
+			if (refused.length > 0) throw new Error(`--local-only refuses ${refused.join(", ")}`);
 		}
 		const plan = {
 			...memorybench,
@@ -956,7 +993,7 @@ async function main(): Promise<void> {
 			profile: parsed.profile,
 			command: memorybenchArgs,
 			dreaming,
-			embeddings: { provider: existing ? (existing.embedding?.provider ?? null) : BENCH_EMBEDDING_PROVIDER },
+			embeddings,
 			policies: describeBenchPolicies(process.env, existing?.memory?.dreaming?.policies),
 		};
 

@@ -118,7 +118,7 @@ MemoryBench.
 | Flag | Effect |
 |------|--------|
 | `--dry-run` | Print the run plan and the setup and MemoryBench commands, then exit. Skips the build, daemon, and OpenRouter snapshots, and creates no workspace. |
-| `--local-only` | For `run` and `ingest`: refuse unless every model in the plan is on a loopback endpoint. Dreaming must use the `openai-compatible` provider family. |
+| `--local-only` | For `run` and `ingest`: refuse anything that could send data off this machine. Every model and every inference target in a reused workspace must be on a loopback endpoint (Dreaming through the `openai-compatible` family), the embedding provider must be `native`, `none`, or on a loopback endpoint, the MemoryBench provider must be `signet` (the `rules` profile), and no OpenRouter price snapshot may be needed. Daemon telemetry is turned off. Dataset and embedding model downloads are not blocked. |
 | `--full` | Run every question instead of the default sample. |
 | `--profile <name>` | `dreaming` (default), `rules`, or `supermemory-parity`. See [Profiles](#profiles). |
 | `--no-build` | Skip `bun run build`. The dashboard is still built if `surfaces/dashboard/build/index.html` is missing. |

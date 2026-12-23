@@ -305,6 +305,57 @@ describe("benchmark launchers", () => {
 		).toContain("--local-only refuses a remote model: dreaming glm-5.3-flash");
 	}, 60_000);
 
+	function localWorkspace(embedding: string, extraTarget = ""): string {
+		write(join(root, "local/agents/data/signet.db"), "");
+		write(
+			join(root, "local/agents/agent.yaml"),
+			`${embedding}inference:
+  targets:
+    background:
+      executor: openai-compatible
+      endpoint: http://127.0.0.1:8000/v1
+      models:
+        default:
+          model: local-model
+${extraTarget}`,
+		);
+		return join(root, "local");
+	}
+
+	const localOnly = (workspace: string, args: string[] = []): Result =>
+		wrapper(["ingest", "--local-only", "--dry-run", "--profile", "rules", "--workspace", workspace, ...args], {
+			OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
+		});
+
+	test.each([
+		["embedding:\n  provider: openai\n", "", [], "embedding provider openai (default endpoint)"],
+		["embedding:\n  provider: ollama\n  base_url: https://embed.example.com\n", "", [], "embedding provider ollama"],
+		["", "    extra:\n      executor: anthropic\n", [], "inference target extra"],
+		["", "", ["-p", "rag"], "MemoryBench provider rag"],
+	])(
+		"--local-only refuses %j %j %j",
+		(embedding, target, args, reason) => {
+			const result = localOnly(localWorkspace(embedding, target), args);
+
+			expect(result.status).not.toBe(0);
+			expect(result.output).toContain(reason);
+		},
+		60_000,
+	);
+
+	test.each([
+		["embedding:\n  provider: none\n"],
+		["embedding:\n  provider: ollama\n  base_url: http://127.0.0.1:11434\n"],
+	])(
+		"--local-only accepts %j",
+		(embedding) => {
+			const result = localOnly(localWorkspace(embedding));
+
+			expect(result.status, result.output).toBe(0);
+		},
+		60_000,
+	);
+
 	test.each([[["--dry-run"]], [[]]])(
 		"a missing credential leaves no scratch directory %p",
 		(args) => {
