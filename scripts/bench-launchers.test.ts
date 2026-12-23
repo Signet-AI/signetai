@@ -179,6 +179,7 @@ describe("benchmark launchers", () => {
 			const command = launched(run);
 			const actual = plans(exec(process.execPath, [...command.args, "--dry-run"], command.env).output)[0];
 
+			if (name === "full") expect(command.args).toContain("--full");
 			expect(meta.questions).toBe(count);
 			expect(meta.plan).toEqual(actual);
 			expect(actual).toMatchObject({ profile: "dreaming", questions: { mode, count }, policies: "default" });
@@ -217,8 +218,8 @@ describe("benchmark launchers", () => {
 		const meta = startRun("unpoliced", [], inherited);
 		const command = launched("unpoliced", inherited);
 
-		expect(meta).toMatchObject({ policies: "default", plan: { policies: "default" } });
 		expect(command.env.SIGNET_BENCH_DREAMING_POLICIES_FILE).toBe("");
+		expect(meta).toMatchObject({ policies: "default", plan: { policies: "default" } });
 	}, 60_000);
 
 	test("the evidence bundle holds the policies a pod run used", () => {
@@ -226,7 +227,6 @@ describe("benchmark launchers", () => {
 		write(file, JSON.stringify({ content: "Keep decisions." }));
 		const sha = createHash("sha256").update(readFileSync(file, "utf8")).digest("hex");
 		const meta = startRun("policed", ["--policies", file]);
-		expect(meta).toMatchObject({ policies: sha.slice(0, 12), plan: { policies: { sha256: sha } } });
 
 		const data = join(pod, "runs/policed-ws/agents/data");
 		mkdirSync(data, { recursive: true });
@@ -241,6 +241,7 @@ describe("benchmark launchers", () => {
 		const snapshot = new Database(join(bundle, "db_snapshot.db"), { readonly: true });
 		expect(snapshot.query("select content from dreaming_policies").all()).toEqual([{ content: "Keep decisions." }]);
 		snapshot.close();
+		expect(meta).toMatchObject({ policies: sha.slice(0, 12), plan: { policies: { sha256: sha } } });
 	}, 60_000);
 
 	const canary = (args: string[] = [], env: Record<string, string> = {}): Result =>
