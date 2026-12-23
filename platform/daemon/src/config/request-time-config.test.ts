@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,4 +99,37 @@ describe("request-time agent.yaml readers use the runtime config snapshot", () =
 		expect(after.startup).toEqual([]);
 		expect(after.packageManager).toBe("pnpm");
 	});
+});
+
+describe("POST /api/config", () => {
+	it("applies a saved agent.yaml to the next request", () => {
+		const dir = workspace();
+		const script = `
+			import { Hono } from "hono";
+			const { openRuntimeConfig } = await import(${JSON.stringify(join(import.meta.dir, "runtime-config-store.ts"))});
+			const { registerMiscRoutes } = await import(${JSON.stringify(join(import.meta.dir, "../http/routes/misc-routes.ts"))});
+			const { loadMemoryConfig } = await import(${JSON.stringify(join(import.meta.dir, "memory-config.ts"))});
+			const workspace = process.env.SIGNET_PATH;
+			const before = openRuntimeConfig(workspace).memory.pipelineV2.graph.enabled;
+			const app = new Hono();
+			registerMiscRoutes(app);
+			const response = await app.request("/api/config", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					file: "agent.yaml",
+					content: "memory:\\n  pipelineV2:\\n    graph:\\n      enabled: false\\n",
+				}),
+			});
+			const after = loadMemoryConfig(workspace).pipelineV2.graph.enabled;
+			console.log(JSON.stringify({ status: response.status, before, after }));
+			process.exit(0);
+		`;
+		const output = execFileSync(process.execPath, ["--eval", script], {
+			encoding: "utf8",
+			env: { ...process.env, SIGNET_PATH: dir },
+			timeout: 20_000,
+		});
+		expect(JSON.parse(output.trim().split("\n").at(-1) ?? "")).toEqual({ status: 200, before: true, after: false });
+	}, 30_000);
 });

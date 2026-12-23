@@ -1,7 +1,6 @@
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { PiAgentRetryPolicy, PiAgentTool } from "../providers/pi-agent-protocol";
-import { randomUUID } from "node:crypto";
-import { stat as statAsync } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, join, normalize, resolve } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type {
@@ -25,7 +24,6 @@ import {
 	parseRoutingConfig,
 	parseRoutingTargetRef,
 	AGENT_CONFIG_FILE,
-	resolveAgentConfigFile,
 	resolveAcpxModelSelection,
 	resolveRoutingDecision,
 	routingTelemetryAttribution,
@@ -534,7 +532,7 @@ export class InferenceRouter {
 		if (this.configLoad) return this.configLoad;
 
 		const generation = this.configGeneration;
-		const load = this.loadConfigFromDisk();
+		const load = this.readConfigSnapshot();
 		const pending = load.then((result) => {
 			if (generation === this.configGeneration) this.configCache = result;
 			return result;
@@ -549,17 +547,13 @@ export class InferenceRouter {
 		return tracked;
 	}
 
-	private async loadConfigFromDisk(): Promise<RouterResult<LoadedRoutingConfig>> {
-		let raw: unknown = {};
-		let path: string | null = null;
-		let signature = "no-config";
+	private async readConfigSnapshot(): Promise<RouterResult<LoadedRoutingConfig>> {
+		let raw: Record<string, unknown>;
+		let path: string | null;
 		try {
-			path = resolveAgentConfigFile(this.agentsDir);
-			if (path !== null) {
-				const stat = await statAsync(path);
-				signature = `${path}:${stat.mtimeMs}:${stat.size}`;
-				raw = readRuntimeConfig(this.agentsDir).yaml;
-			}
+			const runtime = readRuntimeConfig(this.agentsDir);
+			raw = runtime.yaml;
+			path = runtime.path ?? null;
 		} catch (error) {
 			return {
 				ok: false,
@@ -569,6 +563,8 @@ export class InferenceRouter {
 				},
 			};
 		}
+		const signature =
+			path === null ? "no-config" : `${path}:${createHash("sha256").update(JSON.stringify(raw)).digest("hex")}`;
 
 		const parsed = parseRoutingConfig(raw);
 		if (!parsed.ok) {
