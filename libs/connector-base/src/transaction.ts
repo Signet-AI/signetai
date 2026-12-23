@@ -100,12 +100,8 @@ function rollback(undo: ReadonlyMap<string, Undo>): unknown[] {
 	return failures;
 }
 
-export function inTransaction(): boolean {
-	return flow.getStore() !== undefined;
-}
-
 export async function transaction<T>(track: readonly string[], run: () => Promise<T>): Promise<T> {
-	if (inTransaction()) return run();
+	if (flow.getStore()) return run();
 	const undo = new Map<string, Undo>();
 	return flow.run(undo, async () => {
 		for (const path of track) capture(path);
