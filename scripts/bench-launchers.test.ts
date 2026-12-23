@@ -244,6 +244,35 @@ describe("benchmark launchers", () => {
 		expect(meta).toMatchObject({ policies: sha.slice(0, 12), plan: { policies: { sha256: sha } } });
 	}, 60_000);
 
+	test("a resumed pod run records and bundles the policies its workspace holds", () => {
+		const workspace = join(pod, "runs/kept-ws");
+		write(join(workspace, "agents/data/signet.db"), "");
+		write(
+			join(workspace, "agents/agent.yaml"),
+			`memory:
+  dreaming:
+    policies:
+      content: Keep decisions.
+inference:
+  targets:
+    background:
+      executor: openai-compatible
+      endpoint: http://127.0.0.1:8091/v1
+      models:
+        default:
+          model: served-model
+`,
+		);
+		checkpoint("kept", ["q1"]);
+		const content = JSON.stringify({ content: "Keep decisions." });
+
+		const meta = startRun("kept", ["--resume"]);
+		exec("bash", [join(pod, "kit/pod/collect.sh"), "kept"]);
+
+		expect(meta.policies).toBe(createHash("sha256").update(content).digest("hex").slice(0, 12));
+		expect(readFileSync(join(pod, "evidence/kept/kept.policies.json"), "utf8")).toBe(content);
+	}, 60_000);
+
 	const canary = (args: string[] = [], env: Record<string, string> = {}): Result =>
 		exec(
 			process.execPath,

@@ -882,10 +882,12 @@ function sha256(text: string): string {
 function describeBenchPolicies(
 	env: NodeJS.ProcessEnv,
 	workspacePolicies: Record<string, string> | undefined,
-): "default" | { readonly file: string | null; readonly sha256: string } {
+): "default" | { readonly file: string | null; readonly sha256: string; readonly content?: string } {
 	const file = env.SIGNET_BENCH_DREAMING_POLICIES_FILE?.trim();
 	if (file && benchDreamingPolicies(env)) return { file, sha256: sha256(readFileSync(file, "utf8")) };
-	return workspacePolicies ? { file: null, sha256: sha256(JSON.stringify(workspacePolicies)) } : "default";
+	if (!workspacePolicies) return "default";
+	const content = JSON.stringify(workspacePolicies);
+	return { file: null, sha256: sha256(content), content };
 }
 
 function remoteModels(models: Record<string, PlannedModel | undefined>): string[] {

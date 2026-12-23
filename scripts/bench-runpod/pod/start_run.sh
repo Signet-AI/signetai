@@ -52,7 +52,6 @@ if [ $resume = 0 ]; then
   fi
 fi
 policy_file=$([ -f /workspace/runs/$run.policies.json ] && echo /workspace/runs/$run.policies.json)
-policy_sha=$( [ -n "$policy_file" ] && sha256sum "$policy_file" | cut -c1-12 || echo default)
 [ $resume = 1 ] && redir=">>" || redir=">"
 cat > /workspace/runs/$run.cmd.sh <<EOF
 source /workspace/kit/pod/env.sh
@@ -91,6 +90,7 @@ planned=$(bash /workspace/runs/$run.cmd.sh plan 2>&1)
 plan=$(sed -n 's/^Run plan: //p' <<< "$planned")
 [ -n "$plan" ] || { echo "$planned"; echo "could not resolve the run plan for $run; not launched"; rm -f /workspace/runs/$run.cmd.sh; exit 2; }
 questions=$(python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin)['questions']['count']))" <<< "$plan")
+policy_sha=$(python3 -c "import json,sys; p=json.load(sys.stdin)['policies']; print(p if p == 'default' else p['sha256'][:12])" <<< "$plan")
 echo "Run plan: $plan"
 rm -f /workspace/runs/$run.exit /workspace/runs/$run.collected /workspace/runs/$run.pulled
 eval "cat $redir /workspace/runs/$run.meta" <<EOF
