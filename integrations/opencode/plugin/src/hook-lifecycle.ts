@@ -8,8 +8,4 @@ export const hookLifecycle = {
 		"stale-session-sweep": "final",
 	},
 	sessionExit: "session.deleted",
-	turnContext: ["dynamicContext", "clockContext"],
-	assistantTurns: "turn-end",
-	preCompaction: "experimental.session.compacting",
-	compactionSummary: "session.compacted",
 } as const;

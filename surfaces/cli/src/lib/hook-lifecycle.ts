@@ -1,4 +1,4 @@
-import { nativeHookBoundary, type HookContract } from "../../../../libs/sdk/src/node.js";
+import { nativeHookBoundary, type HookLifecycleMapping } from "../../../../libs/sdk/src/node.js";
 import { hookLifecycle as mapping0 } from "../../../../integrations/claude-code/connector/src/hook-lifecycle.js";
 import { hookLifecycle as mapping1 } from "../../../../integrations/codex/connector/src/hook-lifecycle.js";
 import { hookLifecycle as mapping2 } from "../../../../integrations/muse-code/connector/src/hook-lifecycle.js";
@@ -12,7 +12,7 @@ import { hookLifecycle as mapping9 } from "../../../../integrations/forge/connec
 import { hookLifecycle as mapping10 } from "../../../../integrations/gemini/connector/src/hook-lifecycle.js";
 import { hookLifecycle as mapping11 } from "../../../../integrations/unreal/hook-lifecycle.js";
 
-export const hookLifecycleMappings: Readonly<Record<string, HookContract>> = {
+export const hookLifecycleMappings: Readonly<Record<string, HookLifecycleMapping>> = {
 	"claude-code": mapping0,
 	codex: mapping1,
 	"muse-code": mapping2,

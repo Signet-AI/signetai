@@ -6,14 +6,6 @@ export interface HookLifecycleMapping {
 	readonly sessionExit?: string | null;
 }
 
-export interface HookContract extends HookLifecycleMapping {
-	readonly sessionExit: string | null;
-	readonly turnContext: readonly string[];
-	readonly assistantTurns: string | null;
-	readonly preCompaction: string | null;
-	readonly compactionSummary: string | null;
-}
-
 export interface TurnContext {
 	readonly dynamicContext: string;
 	readonly clockContext: string;
