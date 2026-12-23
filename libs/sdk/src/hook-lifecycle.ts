@@ -9,3 +9,7 @@ export function nativeHookBoundary(mapping: HookLifecycleMapping | undefined, ev
 	const boundary = mapping && Object.hasOwn(mapping.events, event) ? mapping.events[event] : undefined;
 	return boundary === "turn" || boundary === "final" ? boundary : undefined;
 }
+
+export function finalSessionReason(reason: unknown): string {
+	return reason === "clear" ? reason : "session_shutdown";
+}

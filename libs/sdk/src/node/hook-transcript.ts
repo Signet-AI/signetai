@@ -10,6 +10,10 @@ export function hasTranscriptPath(body: unknown): boolean {
 	);
 }
 
+export function hasTranscript(body: unknown): boolean {
+	return typeof body === "object" && body !== null && ("transcript" in body || "transcriptUpload" in body);
+}
+
 export async function captureHookTranscript(
 	path: string,
 	body: unknown,

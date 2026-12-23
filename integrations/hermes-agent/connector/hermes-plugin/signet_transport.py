@@ -32,6 +32,10 @@ def native_hook_boundary(mapping, event):
     return boundary if boundary in ("turn", "final") else None
 
 
+def final_session_reason(reason):
+    return reason if reason == "clear" else "session_shutdown"
+
+
 def _upload_state(value):
     if not isinstance(value,dict) or value.get("uploadId") is not None and (not isinstance(value.get("uploadId"),str) or not re.fullmatch(r"[a-f0-9-]{36}",value["uploadId"])) or any(type(value.get(k)) is not int for k in ("receivedBytes","totalBytes")) or not 0 <= value["receivedBytes"] <= value["totalBytes"] <= 64*1024**3 or value["totalBytes"] < 0 or not isinstance(value.get("sha256"),str) or not re.fullmatch(r"[a-f0-9]{64}",value["sha256"]) or not isinstance(value.get("fingerprint"),str) or len(value["fingerprint"]) > 200:
         raise ValueError("Invalid upload checkpoint")
@@ -73,6 +77,25 @@ class _SnapshotState:
         _atomic_write(self.file,_json_dump({"version":1,"scope":self.scope,"offset":offset,"sha256":sha256,"checksum":_snapshot_digest([self.scope,offset,sha256])}))
 
 
+def _capture_boundary(body,declared):
+    boundary=body.get("boundary","turn" if body.get("reason")=="turn_snapshot" else "final") if declared is None else declared
+    if boundary not in ("turn","final"): raise ValueError("Invalid transcript boundary")
+    return boundary
+
+
+def _without_source(body,state,request,boundary):
+    payload={k:v for k,v in body.items() if k not in ("transcriptPath","transcript")}
+    if request is None: return payload
+    if state is not None and state["uploadId"] is not None and state["receivedBytes"]==state["totalBytes"]:
+        try:
+            request("GET","/api/hooks/session-end/uploads/"+state["uploadId"])
+            return {**payload,"transcriptUpload":{"uploadId":state["uploadId"]}}
+        except SignetApiError as error:
+            if error.status not in (404,410): raise
+    if _capture_boundary(body,boundary)=="turn": return payload
+    return {**payload,"reason":final_session_reason(payload.get("reason"))}
+
+
 def _capture_remote_session_end(body,state,checkpoint,request,end,cancel,*,snapshot_directory=None,origin=None,on_prepared=None,boundary=None):
     if not isinstance(body,dict): return body
     session=body.get("sessionKey",body.get("sessionId"))
@@ -85,9 +108,13 @@ def _capture_remote_session_end(body,state,checkpoint,request,end,cancel,*,snaps
     if not paths and (request is None or not isinstance(inline,str) or not inline): return body
     body={k:v for k,v in body.items() if k != "transcript_path"}
     if paths: body={**body,"transcriptPath":paths[0]}
-    data=inline.encode("utf-8") if isinstance(inline,str) and not paths else b""
     _check_control(end,cancel)
-    fd=os.open(paths[0],os.O_RDONLY|getattr(os,"O_NONBLOCK",0)) if paths else None
+    try:
+        fd=os.open(paths[0],os.O_RDONLY|getattr(os,"O_NONBLOCK",0)) if paths else None
+    except FileNotFoundError:
+        if not isinstance(inline,str) or not inline: return _without_source(body,state,request,boundary)
+        fd=None
+    data=inline.encode("utf-8") if fd is None else b""
     try:
         before=os.fstat(fd) if fd is not None else None
         size=before.st_size if before is not None else len(data)
@@ -124,8 +151,7 @@ def _capture_remote_session_end(body,state,checkpoint,request,end,cancel,*,snaps
             if state["fingerprint"] != identity or state["totalBytes"]+state.get("baseOffset",0) != size:
                 raise ValueError("Transcript changed since upload admission")
         snapshot=_SnapshotState(snapshot_directory,origin,body)
-        boundary=body.get("boundary","turn" if body.get("reason")=="turn_snapshot" else "final") if boundary is None else boundary
-        if boundary not in ("turn","final"): raise ValueError("Invalid transcript boundary")
+        boundary=_capture_boundary(body,boundary)
         def hash_state(previous=None):
             base_offset=previous.get("baseOffset",0) if previous is not None else min(snapshot.acknowledged["offset"] if snapshot.acknowledged else 0,size)
             prefix=hashlib.sha256()
