@@ -1299,7 +1299,19 @@ function configureProvider(
 	return { configPath, backupPath };
 }
 
-function cleanProvider(content: string, backup: ProviderBackup | null): string | null {
+type PreviousProvider = Pick<ProviderBackup, "providerKind" | "previousProvider">;
+
+function originalProvider(original: string): PreviousProvider | null {
+	const lines = original.split(/\r?\n/);
+	const dotted = findDottedProvider(lines);
+	if (dotted !== null)
+		return { providerKind: "dotted", previousProvider: parseDottedProviderLine(lines[dotted] ?? "") || "''" };
+	const block = findMemoryBlock(lines);
+	if (block === null || block === "missing" || block.provider === null) return null;
+	return { providerKind: "nested", previousProvider: parseProviderLine(lines[block.provider] ?? "") || "''" };
+}
+
+function cleanProvider(content: string, backup: PreviousProvider | null): string | null {
 	const cleaned = withoutProvider(content, backup);
 	const config = attempt(() => parseYamlDocument(cleaned) ?? {});
 	if (!isJsonObject(config)) return null;
@@ -1307,7 +1319,7 @@ function cleanProvider(content: string, backup: ProviderBackup | null): string |
 	return provider === "signet" || config["memory.provider"] === "signet" ? null : cleaned;
 }
 
-function withoutProvider(content: string, backup: ProviderBackup | null): string {
+function withoutProvider(content: string, backup: PreviousProvider | null): string {
 	const lines = content.replace(/\r\n/g, "\n").split("\n");
 	const block = findMemoryBlock(lines);
 	const dottedProvider = findDottedProvider(lines);
@@ -1892,7 +1904,8 @@ export class HermesAgentConnector extends BaseConnector {
 	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
 		const home = this.getHermesHome();
 		return {
-			[this.getConfigPath()]: (text) => cleanProvider(text, readProviderBackup(home)),
+			[this.getConfigPath()]: (text, original) =>
+				cleanProvider(text, original ? originalProvider(original) : readProviderBackup(home)),
 			[join(home, ".env")]: restoreEnv,
 		};
 	}
