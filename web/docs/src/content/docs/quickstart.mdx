@@ -25,7 +25,7 @@ Then check the command:
 signet --version
 ```
 
-It prints a version number. If it prints `Signet native binary is missing`, run the npm 12 command.
+It prints a version number. If it prints `Signet native binary is missing` and you have npm 12, run the npm 12 command. On an older npm, use a [native installer](/getting-started/install/) instead.
 
 ## 2. Run setup
 
@@ -35,13 +35,13 @@ In an interactive terminal:
 signet setup
 ```
 
-Setup creates a workspace in `~/.agents` and starts the local daemon. It then asks `Send anonymous usage data?`; press Enter for no. Last, it prints a line like this and opens the page:
+Setup creates a workspace in `~/.agents` and starts the local daemon. If it asks `Send anonymous usage data?`, press Enter for no. Last, it prints a line like this and opens the page:
 
 ```text
 Continue setup: http://127.0.0.1:3850/#setup/personal
 ```
 
-If nothing opens, paste the URL into your browser.
+In 1.0.1 the URL ends in `/#setup`. If nothing opens, paste the URL that your terminal printed into your browser.
 
 ## 3. Finish onboarding
 
@@ -65,7 +65,7 @@ If a **Usage data** step appears before the summary, answer it to continue.
 signet status
 ```
 
-Look for `Daemon running` and `Memories: 1`. Status also warns `Memory is paused until you connect a provider`. That refers to [Dreaming](/pipeline/), the background work that needs a model. Saving and searching still work.
+Look for `Daemon running` and `Memories: 1`. Status may also warn `Memory is paused until you connect a provider`. That refers to [Dreaming](/pipeline/), the background work that needs a model. Saving and searching still work.
 
 Now search for the memory:
 
@@ -73,7 +73,7 @@ Now search for the memory:
 signet recall "Bun"
 ```
 
-The result includes your memory:
+The result includes your memory. Your score, ID, and date can differ, and the ID is shortened here:
 
 ```text
 Found 1 memory (keyword).

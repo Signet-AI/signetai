@@ -9,14 +9,20 @@ Run these commands on the machine that runs the daemon. For Docker, follow [Back
 
 Back up the workspace. A new version can migrate the database and move workspace files, and neither change is undone by installing an older version.
 
-```bash
-signet workspace status
-signet daemon stop
-cp -a ~/.agents ~/agents-backup
-signet daemon start
-```
+1. Run `signet workspace status` and note the `Active` path. The steps on this page use `~/.agents`; if your path is different, replace it everywhere.
+2. Stop the daemon and copy the workspace to a new directory:
 
-Replace `~/.agents` with the path that `signet workspace status` prints. The copy contains your memories and secrets, so keep it private. It does not include files that symbolic links or [path overrides](/workspace-v2/#path-overrides) place outside the workspace. Git sync is not a complete backup; see [Protection and restore status](/workspace-v2/#protection-and-restore-status).
+   ```bash
+   signet daemon stop &&
+     mkdir -m 700 ~/agents-backup-1 &&
+     cp -a ~/.agents/. ~/agents-backup-1/
+   ```
+
+   If `~/agents-backup-1` already exists, the command stops; choose another name. Do not update until the copy finishes without an error.
+
+3. Start the daemon again with `signet daemon start`.
+
+The copy contains your memories and secrets, so keep it private. If symbolic links or [path overrides](/workspace-v2/#path-overrides) place the database or other files outside the workspace, copy those separately while the daemon is stopped. Git sync is not a complete backup; see [Protection and restore status](/workspace-v2/#protection-and-restore-status).
 
 ## Check and install
 
@@ -26,26 +32,30 @@ signet update install
 signet daemon restart
 ```
 
-`signet update install` does not restart the daemon. The old version keeps running until you do.
+Always restart after installing. Until you do, the old version can keep running.
 
 The update commands also work while the daemon is stopped.
 
-`signet update install` prints `Already running the latest version` and exits `0` even when it could not reach GitHub or npm (BUGREF-D-1). Run `signet update check --force` first; it reports the error.
+Read the result of `signet update check --force` before you install. If every release lookup fails, the check reports the error, but `signet update install` can print `Already running the latest version` and exit `0` (BUGREF-D-1).
 
 ### What an update changes
 
 `signet update install`:
 
-1. Installs the new version the same way Signet was installed. For npm, pnpm, Bun, or Yarn it runs that package manager's global install. For a native install it downloads the release and checks each file's size and SHA-256 against the release manifest. If both kinds are present, it updates the native one.
+1. Installs the new version the same way Signet was installed. For npm, pnpm, Bun, or Yarn it runs that package manager's global install; for npm 12, see [Update with npm 12](#update-with-npm-12). For a native install it downloads the release and checks each file's size and SHA-256 against the release manifest. If both kinds are present, it updates the native one.
 2. Runs the installed binary to confirm its version.
-3. Updates built-in skills and re-registers hooks for the harnesses it finds. This includes harnesses you disconnected, if their config files are still there ([#2482](https://github.com/Signet-AI/signetai/issues/2482)).
-4. Updates the source checkout at `<workspace>/signetai`, if you have one. Local changes on its default branch are stashed, and the command prints how to restore them.
+3. Tries to update built-in skills and to re-register hooks for Claude Code, Codex, OpenCode, OpenClaw, Oh My Pi, and Pi when it finds them. It does not report a harness that fails. This includes harnesses you disconnected, if their config files are still there ([#2482](https://github.com/Signet-AI/signetai/issues/2482)).
+4. Tries to update the source checkout at `<workspace>/signetai`, if you have one. It only fast-forwards the default branch, and skips a checkout that is on another branch or has local commits. If it stashes local changes, it prints how to restore them.
 
 If a native install is active and a package-manager copy is also present, it prints how to remove the copy.
 
+### Update with npm 12
+
+With npm 12's default settings, the install that `signet update install` runs skips the Signet binary, so the update fails (BUGREF-C-1). Install the new version yourself with the [npm 12 command](/getting-started/install/#install-a-specific-version), then run `signet daemon restart`.
+
 ### If the update fails
 
-The command prints the reason and exits `1`. Your workspace is not changed by a failed download or check, so do not delete workspace files to get past an error. You can install the new version directly with your original [install method](/getting-started/install/), then run `signet daemon restart`. Do this when a package manager needs permissions the daemon does not have.
+If the install fails, the command prints the reason and exits `1`. Your workspace is not changed by a failed download or check, so do not delete workspace files to get past an error. You can install the new version directly with your original [install method](/getting-started/install/), then run `signet daemon restart`. Do this when a package manager needs permissions the daemon does not have.
 
 ## Verify the running daemon
 
@@ -55,7 +65,7 @@ signet status
 curl -sS http://127.0.0.1:3850/health/ready
 ```
 
-`signet --version` is the installed version. The `version` field of `GET /health` is the version the daemon is running. If they differ, restart the daemon. Use your own address if the daemon is not on the default port.
+`signet --version` is the installed version. In the response to the last command, `version` is the version the daemon is running. If they differ, restart the daemon. `status` should be `ready`; if it is `not_ready`, `reasons` says why. Use your own address if the daemon is not on the default port.
 
 Then save and recall a memory to confirm that it works end to end.
 
@@ -72,7 +82,7 @@ signet update channel nightly
 signet update channel stable
 ```
 
-Changing the channel installs nothing. Run `signet update install` afterward.
+After you change the channel, run `signet update install`. If automatic installation is on, the running daemon checks the new channel right away and can install a newer build itself.
 
 Updates only move to a newer version. After you switch from nightly to stable, you stay on the nightly build until a newer stable version is released. To go back sooner, [roll back](#roll-back).
 
@@ -87,10 +97,10 @@ signet update disable
 
 The interval is in seconds, from 300 to 604800. The default is 21600 (6 hours). The daemon also checks as soon as you enable it and each time it starts.
 
-After an automatic install, the daemon restarts itself:
+After an automatic install, the daemon tries to restart:
 
-- **macOS**: launchd starts the new version.
-- **Linux**: when systemd runs the daemon, which is the default for `signet daemon start`, systemd stops the replacement along with the old daemon, and Signet stays stopped (BUGREF-D-2). Run `signet daemon start`, or leave automatic installation off.
+- **macOS**: launchd normally starts the new version.
+- **Linux**: when systemd runs the daemon, which is the default for `signet daemon start`, systemd can stop the replacement too and leave Signet stopped (BUGREF-D-2). Check `signet status` and run `signet daemon start` if needed, or leave automatic installation off.
 
 Automatic installs do not update built-in skills or harness hooks. Run `signet sync` afterward.
 
@@ -131,7 +141,7 @@ If `agent.yaml` uses Windows (CRLF) line endings and already has an `updates` bl
 
 The desktop app updates separately from the CLI. It checks for a release shortly after it opens and asks before it downloads or installs one. To check yourself, choose **Check for Updates…** in the tray menu.
 
-This works for release builds on macOS and Windows, and for the AppImage on Linux. For the `.deb` package, download the new version from [GitHub Releases](https://github.com/Signet-AI/signetai/releases). For an app you built from source, run `signet desktop install` again. On Linux, `signet update install` also rebuilds a source-built app when its checkout is at `<workspace>/signetai`.
+This works for release builds on macOS and Windows, and for the AppImage on Linux. For the `.deb` package, download the new version from [GitHub Releases](https://github.com/Signet-AI/signetai/releases). For an app you built from source, run `signet desktop install` again. On Linux, `signet update install` also tries to rebuild an app that `signet desktop install` set up, once the source checkout at `<workspace>/signetai` is up to date.
 
 ## Workspace layout upgrade
 
@@ -164,30 +174,32 @@ The Docker image sets `auth.mode: team` for a new workspace. A mounted workspace
 
 ## Roll back
 
-There is no rollback command. Install the older version, and restore the backup you made before the update. Memories saved since that backup are lost.
+There is no rollback command. Install the older version, and restore the backup you made before the update. The restored workspace does not have memories saved since that backup; they stay in the copy you move aside.
 
-1. Turn off automatic installation and stop the daemon:
+Use the workspace and backup paths from [Before updating](#before-updating). If a step fails, fix it before you go on.
+
+1. Stop the daemon, move the current workspace aside, and restore the backup. If `~/agents-after-update-1` already exists, choose another name:
+
+   ```bash
+   signet daemon stop &&
+     test ! -e ~/agents-after-update-1 &&
+     mv ~/.agents ~/agents-after-update-1 &&
+     mkdir -m 700 ~/.agents &&
+     cp -a ~/agents-backup-1/. ~/.agents/
+   ```
+
+2. If you backed up files outside the workspace, restore them to their original paths.
+3. Turn off automatic installation in the restored workspace, so the newer version does not come back:
 
    ```bash
    signet update disable
-   signet daemon stop
+   signet update status
    ```
 
-2. Move the current workspace aside and restore the backup:
+   Go on only when the status shows `Auto-install: disabled`.
 
-   ```bash
-   mv ~/.agents ~/agents-after-update
-   cp -a ~/agents-backup ~/.agents
-   ```
-
-3. [Install the older version](/getting-started/install/#install-a-specific-version) with the method you used before.
-4. Start the daemon and [verify it](#verify-the-running-daemon):
-
-   ```bash
-   signet daemon start
-   ```
-
-5. The restored `agent.yaml` has your old update settings. If automatic installation was on, run `signet update disable` again so the newer version does not come back.
+4. [Install the older version](/getting-started/install/#install-a-specific-version) with the method you used before.
+5. Run `signet daemon start`, then [verify it](#verify-the-running-daemon).
 
 Do not start an older version on the upgraded workspace. Do not rename the database or edit the layout version to make it start.
 

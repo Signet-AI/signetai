@@ -15,7 +15,7 @@ signet status
 The output shows whether the daemon is running, its address and uptime, the memory
 queue, and the workspace path. `signet daemon status` prints the same report.
 
-`signet status` exits `0` even when the daemon is stopped. In a script, use
+A stopped daemon does not make `signet status` exit with an error. In a script, use
 `signet doctor`, which exits `0` when healthy, `2` when degraded, and `1` when
 unavailable.
 
@@ -44,6 +44,9 @@ Whether the daemon comes back by itself depends on the system:
   start again at your next login
   ([#2382](https://github.com/Signet-AI/signetai/issues/2382)).
 
+If systemd or launchd cannot launch the daemon, `start` runs it as an ordinary
+background process, which nothing restarts if it exits.
+
 To stop background memory extraction but keep the daemon running, use
 `signet daemon pause`, then `signet daemon resume`.
 
@@ -63,10 +66,10 @@ signet daemon logs --follow
 signet daemon logs --level warn
 ```
 
-`--follow` needs a running daemon. When the daemon is stopped, the command reads
-only today's log file (by UTC date), and it applies `--level` and `--category` after
-taking the last `-n` lines, so older matches can be missing (BUGREF-F-2). Raise `-n`
-to see more.
+`--follow` needs a running daemon. When the daemon is stopped or does not return its
+logs, the command reads only today's log file (by UTC date), and it applies `--level`
+and `--category` after taking the last `-n` lines, so older matches can be missing
+(BUGREF-F-2). Raise `-n` to see more.
 
 Log files are in `runtime/logs/` in the workspace, or `.daemon/logs/` in a workspace
 that still uses the v1 layout. [Logs and local state](/daemon/#logs-and-local-state)
@@ -97,10 +100,14 @@ For a daemon that won't start, isn't ready, or falls behind, follow
 `SIGNET_DAEMON_URL`, or `daemon.url` in `agent.yaml`, points the CLI at another
 daemon. `signet status` and `signet dashboard` then use that daemon.
 
-Start, stop, and restart a remote daemon on its own host. From another machine,
-`signet daemon stop` can report "Daemon stopped" while the remote daemon keeps
-running (BUGREF-F-3), and `signet daemon logs` reads from port 3850 on your own
-machine (BUGREF-F-4).
+Start and stop a remote daemon on its own host. From another machine,
+`signet daemon start` and `signet daemon stop` refuse to act on a remote address.
+
+If you reach the daemon through a loopback address, such as an SSH tunnel, and are
+not signed in, the CLI treats it as local. `signet daemon stop` can then report
+"Daemon stopped" while that daemon keeps running (BUGREF-F-3), and
+`signet daemon logs` tries port 3850 on your own machine, whatever port the URL
+names (BUGREF-F-4).
 
 For a signed-in organization, `restart` and `logs` act on the organization instead.
 See [Organization administration](/organization/administration/).

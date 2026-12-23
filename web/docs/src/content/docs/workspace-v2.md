@@ -68,13 +68,16 @@ workspace root, see
 ## `files/` import inbox
 
 Drop a file into `files/` and the daemon imports it. A `.jsonl` file is
-imported as a transcript; any other file is imported as a document. Signet
-keeps the original at `data/imports/<key>/original`, then removes the file
-from `files/`. Keep your own copy elsewhere.
+imported as a transcript. Other files are imported as documents, if the
+[format is supported](/getting-started/connect-sources/#import-local-documents).
+Signet keeps the original at `data/imports/<key>/original`, then tries to
+remove the file from `files/`. Keep your own copy elsewhere.
 
-- The inbox turns on the first time the daemon finds it empty. Files that were
-  there before that are not imported. Move them out, wait a few seconds, then
-  move them back.
+- The inbox turns on the first time the daemon finds nothing in it to import.
+  Files that were there before that are not imported. Move them out, wait a few
+  seconds, then move them back.
+- If you drop a file that was already imported, with the same name and content,
+  it stays in `files/` and is not imported again.
 - Each file can be up to 25 MiB.
 - Names that start with `.` or end in `.part`, `.tmp`, or `.crdownload` are
   ignored.
@@ -92,12 +95,14 @@ You do not run a command for this. Follow [Upgrading](/upgrading/) to back up
 and update, then restart the daemon. It upgrades the workspace before it opens
 the database.
 
-Afterward, run `signet status`. If the upgrade did not happen, it prints
-`Workspace layout upgrade blocked; still on layout v1` with the reason.
+Afterward, run `signet status`. If the upgrade was blocked and the daemon is
+running on v1, it prints `Workspace layout upgrade blocked; still on layout v1`
+with the reason. If the daemon did not start, see
+[The daemon refuses to start](#the-daemon-refuses-to-start).
 `GET /api/status` reports the current version as `workspaceLayout.version`.
 
-On Windows, the upgrade currently fails on every start and the workspace stays
-on v1, which keeps working
+On Windows, the upgrade can fail while moving `.daemon/`. The workspace then
+stays on v1, which keeps working
 ([#2173](https://github.com/Signet-AI/signetai/issues/2173)).
 
 ### What moves
@@ -173,17 +178,19 @@ not test one.
 |---|---|
 | `root-authored` | `protected` when `workspace-layout.json`, `agent.yaml`, `.sigignore`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md` are all committed to the workspace's Git repository with no changes; otherwise `missing` |
 | `skills` | `protected` when `skills/` is its own Git repository with no uncommitted changes; otherwise `missing` |
-| `managed-originals`, `sqlite`, `transcripts` | `protected` when a backup directory in the workspace root has a valid receipt; otherwise `missing` |
-| `external-sources` | `protected` with no connected sources; otherwise `external` |
+| `managed-originals`, `sqlite`, `transcripts` | `protected` when Signet finds a backup receipt in one of a few fixed directories in the workspace root, such as `backup/`; otherwise `missing`. It does not look in `data/snapshots/` or check the backup's contents. |
+| `external-sources` | `external` when `sources.json` exists, even if it lists no sources; otherwise `protected` |
 | `runtime` | `protected` with proof that it was recreated; otherwise `unverified` |
 | `filesystem-cache` | Always `excluded-rebuildable` |
-| `secrets` | `protected` when an external keyring is available; otherwise `unverified` |
+| `secrets` | `protected` when an external keyring is reported as available; otherwise `unverified`. Signet does not test recovery. |
 
-Overall status is `protected` only when every component is protected or
-rebuildable and a restore test from the last 30 days covers them.
+Overall status is `protected` only when every component is `protected` or
+`excluded-rebuildable`, and an unexpired restore receipt covers all the
+`protected` ones and matches their current state. A receipt lasts at most 30
+days.
 
 Signet does not currently write the backup receipts, the runtime proof, or the
-restore test result, and its own `.gitignore` excludes
+restore receipt, and its own `.gitignore` excludes
 `workspace-layout.json`. Expect `missing` or `unverified` for those components
 even when you have good backups (BUGREF-E-6). Here, `missing` means the
 evidence is missing, not the data.

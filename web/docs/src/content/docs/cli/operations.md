@@ -3,7 +3,7 @@ title: "Runtime operations"
 description: "Check status, run doctor, open the dashboard, manage the daemon, route inference, repair the queue, update, and bypass hooks."
 ---
 
-These commands inspect and control a running Signet. When the daemon is down, `route`, `repair queue`, and `bypass` exit `1`, and `repair migration-verify` exits `5`; see [Exit codes and automation](/cli/environment/).
+These commands inspect and control a running Signet. When the daemon is down, `route`, `repair queue`, and `bypass` exit `1`, and `repair migration-verify` exits `5`. `route pin` and `route unpin` edit `agent.yaml` and work offline. See [Exit codes and automation](/cli/environment/).
 
 Against a signed-in organization, `doctor`, `logs`, `restart`, `pause`, `resume`, and `repair queue` act on the organization instead. Organization commands are in [Organization commands](/cli/organization/).
 
@@ -226,7 +226,7 @@ signet repair queue requeue --older-than 1d --apply
 signet repair queue requeue --tables capture --apply
 ```
 
-The command exits `1` when the repair fails or is refused, or when it cannot reach the daemon.
+The command exits `1` when the repair fails or is refused, or when it cannot reach the daemon. Against an organization, exit `0` without `--wait` means only that the job was submitted; pass `--wait` to exit `1` when the job fails. Authentication and permission errors use the [standard exit codes](/cli/environment/#exit-codes).
 
 See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
 

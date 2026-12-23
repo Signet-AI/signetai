@@ -429,7 +429,7 @@ In organization mode returns `403` with `reason: "org_policy"`.
 }
 ```
 
-`preview` and `totalMatching` are present only in a dry run. `preview` lists at
+A completed dry run adds `preview` and `totalMatching`. `preview` lists at
 most 100 rows. `outcome` is described under
 [Repair](/api/operations/#repair).
 
@@ -445,7 +445,7 @@ Optional headers are the ones listed there; `x-signet-reason` defaults to
 | `403` | `refused`, `policy` | `memory.pipelineV2.autonomous.frozen` is set, or the actor type is `agent` and `autonomous.enabled` is `false`. |
 | `410` | `refused`, `retired` | `tables` includes `summary`. |
 | `429` | `refused`, `cooldown` or `budget` | The actor type is `agent` and the action is in cooldown (`repair.requeueCooldownMs`) or its hourly budget (`repair.requeueHourlyBudget`) is used up. Has `Retry-After`. |
-| `500` | `failed` | Other failures. |
+| `500` | `failed` | The repair itself failed. |
 
 ### GET /api/features
 

@@ -38,14 +38,16 @@ credential returns `401`. See
   streams its body. A larger body returns `413`.
 - List routes take `limit` and `offset`, or a route-specific bounded limit.
   Out-of-range values return `400` or are clamped where noted.
-- A request body needs `Content-Type: application/json` unless the route takes
-  raw bytes. Another type returns `415` with `reason: "unsupported_media_type"`;
-  malformed JSON returns `400` with `reason: "invalid_request"`.
+- Send a request body with `Content-Type: application/json` unless the route
+  documents another format. Another type returns `415` with
+  `reason: "unsupported_media_type"`; malformed JSON returns `400` with
+  `reason: "invalid_request"`.
 - Errors are `{ "error": "human-readable message" }`. Many routes add a
   machine-readable `reason` or `code`, and some add fields such as `status`,
   `required`, `retryable`, or `missingCapabilities`.
-- Repair, queue repair, API key creation, and some hook routes add an `outcome`
-  object that says what happened, such as `completed`, `refused`, or `invalid`.
+- Many repair results, some hook results, and API key validation errors include
+  an `outcome` object that says what happened, such as `completed`, `refused`,
+  or `invalid`.
   See [Repair](/api/operations/#repair).
 
 ## Local workspace maintenance
@@ -88,7 +90,7 @@ sign-in, people, teams, and classifications are in the
 | `409` | Version conflict or invalid state. |
 | `410` | The route or option is retired. |
 | `413` | Request body or result too large. |
-| `415` | The request body is not `application/json`. |
+| `415` | The request body has an unsupported content type. |
 | `429` | Rate limit, or a repair cooldown or budget. See [Rate limits](/auth/#rate-limits). |
 | `503` | Busy, starting, shutting down, or the database owner is unavailable. See below. |
 
@@ -128,7 +130,7 @@ Retry it if it must be delivered.
 |---|---|
 | `{ "error": "server initializing" }` | `team` or `hybrid` mode and the auth secret is not loaded yet. |
 | `{ "error": "shutting down" }` | The daemon is stopping. Health routes still answer. |
-| `{ "error", "repairGuidance" }` | Writes are blocked because [migration verification](/diagnostics/#database-integrity-checks) found corruption or has not finished. Applies to every method except `GET`, `HEAD`, and `OPTIONS`. |
+| `{ "error", "repairGuidance" }` | Writes are blocked because [migration verification](/diagnostics/#database-integrity-checks) found corruption, or because startup is waiting for an earlier verification. Routine background verification does not block writes. Applies to every method except `GET`, `HEAD`, and `OPTIONS`. |
 | `reason: "organization_requires_team_mode"` | The workspace is an organization but the daemon is not in `team` mode. Health routes still answer. |
 | `{ "error", "code", "retryable" }` with `Retry-After: 1` | The database owner is unavailable, for example busy, starting, or over its queue limit. `code` names the condition. Retry when `retryable` is `true`. |
 

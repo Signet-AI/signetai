@@ -395,7 +395,7 @@ unclaimed `team` daemon stop working when the organization is claimed
 
 | Status | When |
 |---|---|
-| `400` | The body is not a JSON object, has an unknown field, `name` is empty or too long, `role` or a permission is invalid, or `expiresAt` is not an ISO date-time string with a time zone (a date alone, a number, and an empty string are rejected). Omit `expiresAt` or send `null` for a key that does not expire. A wrong field also returns `outcome: { "status": "invalid", "field", "reason" }`. |
+| `400` | The body is not a JSON object, has an unknown field, `name` is empty or too long, `role` or a permission is invalid, or `expiresAt` is not an ISO date-time string with a time zone (a date alone, a number, and an empty string are rejected). Omit `expiresAt` or send `null` for a key that does not expire. An unknown field or an invalid value also returns `outcome: { "status": "invalid", "field", "reason" }`; a blank or too-long `name` returns only `error`. |
 | `403` | The credential lacks `admin`. |
 | `429` | Rate limited. |
 

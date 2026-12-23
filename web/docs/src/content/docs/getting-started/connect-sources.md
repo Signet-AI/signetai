@@ -61,8 +61,10 @@ choose **Add & index**. Signet queues an index job for that page.
    daemon, upload from your browser.
 3. Pick an option under **If a content hash already exists**.
 4. Choose **Import & index**. The dialog stays open and shows a result for each
-   file.
-5. If any failed, fix the cause and choose **Retry failed imports**.
+   file, or one error if Signet rejects the whole import.
+5. If some files failed, fix the cause and choose **Retry failed imports**. If the
+   whole import was rejected, change the selection and choose **Import & index**
+   again.
 
 The browser chooser accepts `.txt`, `.md`, `.markdown`, `.json`, `.html`, `.htm`,
 `.csv`, `.doc`, `.docx`, `.docm`, `.odt`, `.rtf`, `.pdf`, `.ppt`, `.pptx`, `.ppsx`,
@@ -77,7 +79,9 @@ and indexes a text version of it.
 - 25 MiB per file, before and after conversion to text.
 - 100 MiB per import.
 
-Too many files, or more than 100 MiB of files, rejects the whole import. An empty,
+Too many files, more than 100 MiB of files, or any `.jsonl` file rejects the whole
+import. Import `.jsonl` exports through
+[**Agent transcripts**](#import-agent-transcripts) instead. Any other empty,
 unsupported, oversized, or unreadable file fails on its own and the others
 continue. Status codes and response fields are in the
 [file import API](/api/documents-sources/#file-imports).
@@ -106,12 +110,12 @@ Use this for Signet transcript exports in JSONL format. To create one, see
 3. Select the **Target agent** that will own the conversations. When the daemon
    runs in `local` auth mode, only its own agent works; any other agent in the list
    fails with `agent scope denied` (BUGREF-F-6).
-4. Choose **Import & index**. The dialog uploads the files, starts the job, and
-   shows its ID.
+4. Choose **Import & index**. The dialog creates a job and shows its ID, then
+   uploads the files and starts the job. Keep the dialog open until the
+   "Importing" message is gone, and check that no error replaced it.
 
-Once the job has started, you can close the dialog. Follow the job under
-**Settings → Data & files → File imports**. To pause, resume, retry, or cancel it,
-use [`signet sources imports`](/sources/#transcript-imports).
+Follow the job under **Settings → Data & files → File imports**. To pause, resume,
+retry, or cancel it, use [`signet sources imports`](/sources/#transcript-imports).
 
 `signet import` is a different command. It restores a
 [portable bundle](/cli/data-portability/#export-and-import-a-portable-bundle).
@@ -137,10 +141,10 @@ The job line shows one of:
 | Text | Meaning |
 |---|---|
 | `queued…` | The job is waiting to start. |
-| A percentage and a path | The job is running. |
+| A percentage, then a path or `scanning` | The job is running. |
 | `indexed N` | The last job finished. |
 | `error` | The last job failed, or finished with items it could not fetch. |
-| `no job` | The daemon has no job to show. This is normal after a restart, for imported files, and in an organization. |
+| `no job` | The dashboard has no job status to show. This is normal after a restart, for imported files, and in an organization. |
 
 `no job` also appears when an Obsidian job paused because the embedding provider is
 unavailable (BUGREF-F-5).

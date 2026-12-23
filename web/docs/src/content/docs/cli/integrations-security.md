@@ -133,7 +133,7 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook stop` | Record the reply that ends a turn. |
 | `signet hook session-end` | Close the session and queue its transcript for Dreaming. |
 | `signet hook pre-compaction` | Return summary instructions before the harness compacts the session. |
-| `signet hook compaction-complete` | Save the summary after compaction. If the daemon refuses it, prints `Summary not saved` and the reason. |
+| `signet hook compaction-complete` | Save the summary after compaction. If transcript admission refuses it, prints `Summary not saved` and the reason. For a bypassed or temporary session it prints `Summary saved` although nothing is stored (BUGREF-A-7). |
 | `signet hook synthesis` | Print the rendered `MEMORY.md` projection. It does not write `MEMORY.md` or start Dreaming; for that, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
 | `signet hook remember`, `signet hook recall` | Translate old harness memory commands. They read a JSON payload from stdin. |
 
@@ -298,9 +298,9 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 | `signet sources import <files...>` | Import transcript files. See [Data and portability](/cli/data-portability/#import-exported-transcripts). |
 | `signet sources imports ...` | Check and control transcript imports. Same page. |
 
-`add github`, `add notion`, and `add discord` go through the daemon, which queues an index job. If the daemon can't be reached, they save the settings only; start the daemon and run the same command again to index the source. `add obsidian` writes the settings itself, and a running daemon picks the vault up on its next scan.
+`add github`, `add notion`, and `add discord` go through the daemon, which queues an index job. If the daemon can't be reached or doesn't answer in time, they save the settings only; start the daemon and run the same command again to index the source. `add obsidian` writes the settings itself, and a running daemon picks the vault up on its next scan.
 
-Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again: `add` sends a default for each filter list, state, and on/off option you leave out, and that replaces the stored value.
+Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again: options that have a default, such as GitHub state and labels or Discord mode and channels, replace the stored value when you leave them out.
 
 `add obsidian` options: `--name <name>`, and `--exclude <glob>` (repeatable; dot-folders and Obsidian internals are already skipped).
 

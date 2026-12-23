@@ -449,23 +449,25 @@ Unless noted, gated actions return `RepairResult`:
 | prune-chunk-groups | 60 s | 5 |
 | prune-singleton-entities, prune-generic-entities | 60 s | 10 |
 
-**Request bodies.** Repair and queue-repair bodies are checked against
-Signet's generated request schemas. A wrong type, a value outside the listed
+**Request bodies.** Routes that take a JSON body check it against Signet's
+generated request schemas. A wrong type, a value outside the listed
 range, an empty `ids` list, or an unknown field returns `400` with `error` and
 `outcome: { "status": "invalid", "field", "reason" }`; nothing is changed.
 Malformed JSON returns `400` with `reason: "invalid_request"`.
 
 **Outcomes.** Gated actions, retention-sweep, migration-verify, and
 [queue repair](/api/health-status/#post-apidiagnosticsqueuerepair) return an
-`outcome` object, and the HTTP status comes from it:
+`outcome` object. It sets the HTTP status unless the route documents another
+one:
 
 | `outcome.status` | HTTP | Meaning |
 |---|---|---|
 | `completed` | `200` | This request's work finished. `success` is `true` only here. A bounded repair can still have work left; read `details`. |
 | `partial` | `200` | The request stopped early. Repeat it to continue. |
-| `skipped` | `200` | Work was not applied; `reason` says why. |
+| `skipped` | `200` | The remaining work was skipped; `reason` says why. `affected` counts changes already committed. |
+| `invalid` | `400` | `field` and `reason` say what to fix in the request. |
 | `refused` | `429`, `403`, `409`, or `410` | Not admitted. `kind` is `cooldown` or `budget` (`429`), `policy` (`403`), `conflict` (`409`), or `retired` (`410`). |
-| `unavailable` | `503` with `Retry-After` | Retry later. |
+| `unavailable` | `503` | Retry later, after `Retry-After` when it is present. |
 | `failed` | `500` | `code` and `reason` describe the failure. `affected` counts changes already committed. |
 
 A `429` from the per-action gate has `outcome.retryAfterMs` and a
@@ -473,8 +475,9 @@ A `429` from the per-action gate has `outcome.retryAfterMs` and a
 `message` gives the reason.
 
 relink-entities, backfill-hints, dead-memories/forget, cluster-entities,
-rebuild-indexes, and the `GET` routes return their own shapes without
-`outcome` or `success`.
+rebuild-indexes, and the `GET` routes return their own shapes on success,
+without `outcome` or `success`. Errors raised outside the repair itself can
+return only `error`.
 
 **Agent scope.** Entity and memory repairs act on one agent, resolved like the
 other agent-scoped routes, except backfill-hints and rebuild-indexes, which
@@ -483,10 +486,10 @@ pinned rows. deduplicate, prune-chunk-groups, and prune-singleton-entities
 also accept `"scope": "all"` (without `agentId`; `400` with it) to run once per
 agent. With more than one agent, the result sums `affected`, joins the
 messages, sets `details.agents` to the number of agents, and uses the first
-`outcome` that is not `completed`. With `x-signet-actor-type: agent`, a live
-`"scope": "all"` request repairs only the first agent: that run starts the
-cooldown that refuses the rest, so the request returns `429` after making
-changes (BUGREF-B1-2).
+`outcome` that is not `completed`. With `x-signet-actor-type: agent`, the
+cooldown and budget are checked again for each agent, so one agent's run can
+cause the rest to be refused with `429` (BUGREF-B1-2). Read `affected` and
+`message` to see whether anything changed before the refusal.
 
 **Resumable cursors.** relink-entities, backfill-hints, re-embed-migration, and
 prune-generic-entities return an opaque `cursor` string. Send it back unchanged
@@ -538,7 +541,8 @@ tokenizer drift.
 **Request body** (optional): `{ "repair": true }` rebuilds or recreates the
 index when it is inconsistent. For agent and daemon actors, a row-count
 mismatch is rebuilt only when a second repair request still finds it; an
-operator request rebuilds at once.
+operator request rebuilds on the first. If a rebuild is already running, the
+request reports that and does not start another.
 
 Returns `RepairResult`. `success: true` means the check ran, not that the
 index is consistent; read `message`. When the index state is missing, the
@@ -615,16 +619,17 @@ batches.
 
 `maxBatches` is accepted and ignored: each request runs one batch.
 
-With `fullSweep: true` the response `details` include the `operationId`,
-`status`, and `remaining`. While `details.status` is `running`, repeat the
-request with that `operationId` to process the next batch. An unknown
-`operationId` returns `400`. One that belongs to another agent, embedding
-model, or embedding profile returns `409` and marks that operation `failed`.
+With `fullSweep: true`, `details` normally has the `operationId`, `status`,
+and `remaining`. While `details.status` is `running`, repeat the request with
+that `operationId` to process the next batch. An unknown `operationId` returns
+`400`. One that belongs to another agent, embedding model, or embedding
+profile returns `409` and marks that operation `failed`. A `failed` operation
+cannot be resumed: it returns `500` with `code: "repair_failed"`.
 
 | Result | HTTP | `outcome` |
 |---|---|---|
 | The batch ran, or nothing is missing | `200` | `completed` |
-| Stopped by the time or byte limit, or by the client disconnecting | `200` | `partial` |
+| Stopped by the time or byte limit, or by the client disconnecting, with no failures | `200` | `partial` |
 | Another embedding repair holds the lease | `409` | `refused`, `conflict` |
 | The repair's cooldown or hourly budget is used up, or every remaining memory is waiting out a retry delay | `429` | `refused`, `cooldown` or `budget` |
 | Some memories could not be embedded or saved | `500` | `failed`, `code: "repair_incomplete"`. Memories already embedded are kept and counted in `affected`. |
@@ -656,7 +661,7 @@ from the configured embedding target, for one agent.
 | `cursor` | string | none | Opaque `details.cursor` from a previous response. |
 
 A batch with no failures returns `200` and a `details.cursor` past the last
-memory it embedded. Repeat with that cursor until `details.selectedThisBatch`
+memory it selected. Repeat with that cursor until `details.selectedThisBatch`
 is `0`. Other results:
 
 - `500` with `code: "repair_incomplete"`: some memories failed or changed
@@ -667,7 +672,8 @@ is `0`. Other results:
   again.
 - `200` with `outcome.status: "skipped"`: the configured embedding profile is
   not the active one, or stopped being active during the batch.
-  `details.cursor` is `null`.
+  `details.cursor` is `null`. Memories already re-embedded are kept and
+  counted in `affected`.
 
 `dryRun: true` returns `totalMatching` and `details`: a `null` `cursor`, `selected`,
 `selectedThisBatch`, `agentId`, `sources` (source model and dimensions;
@@ -739,10 +745,11 @@ returns `403` with only `error`.
 - Progress is checkpointed per operation and agent. Repeat the request while
   `status` is `running`. `success` is `true` only when `status` is
   `complete`.
-- A `running` result returns `200` with `outcome.status: "partial"`. A
-  `failed` result returns `500` with `code: "vector_repair_failed"`.
-- A gate refusal has the same fields, with `status: "failed"` and
-  `checkpointId: "not-created"`.
+- Paused work returns `200` with `outcome.status: "partial"`. A failure
+  returns `500` with `code: "vector_repair_failed"`; its `status` can still be
+  `running`, so read `outcome` for the result of the request.
+- A gate refusal has `status: "failed"`, `checkpointId: "not-created"`, and no
+  `details`.
 - `remaining` is a presence marker (`0` none, `1` some), not a count;
   `remainingStatus` is `none` or `some`.
 - `skipped` counts malformed or oversized canonical vectors. `failed` counts
@@ -767,8 +774,8 @@ Exact-duplicate statistics for one agent (`agentId` query parameter or
 ```
 
 `exactClusters` counts groups of active, unpinned memories without a manual
-override that share a content hash, scope, project, visibility, and
-classification; `exactExcess` counts the extra copies; `totalActive` counts
+override that share a content hash, scope, project, visibility, and set of
+classifications; `exactExcess` counts the extra copies; `totalActive` counts
 the agent's active memories.
 
 ### POST /api/repair/deduplicate
@@ -783,16 +790,13 @@ override are excluded.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `agentId` | string | credential's agent, else daemon agent | Also `agent_id`, query parameter, or header. |
-| `scope` | string | | `"all"` runs once per agent. |
-| `batchSize` | integer | `memory.pipelineV2.repair.dedupBatchSize` (100) | Groups per request, 1–500. |
+| `scope` | `agent` or `all` | `agent` | `all` runs once per agent. |
+| `batchSize` | integer | `memory.pipelineV2.repair.dedupBatchSize` (100) | Most groups to process, 1–500. A dry run with `semanticEnabled` applies it to exact and similar groups separately. |
 | `dryRun` | boolean | `false` | Count without deleting. |
 | `semanticEnabled` | boolean | `false` | Also match by vector similarity. |
 | `semanticThreshold` | number | `memory.pipelineV2.repair.dedupSemanticThreshold` (0.92) | 0–1. |
 
-Similarity matching searches the vectors of every agent, so it can also merge
-another agent's near-duplicates
-([#1783](https://github.com/Signet-AI/signetai/issues/1783)). Leave
-`semanticEnabled` off in a workspace with more than one agent.
+Use `semanticEnabled` only in a workspace with one agent.
 
 Returns `RepairResult` plus `clusters`. A `"scope": "all"` result for more than
 one agent has no `clusters`.
@@ -963,9 +967,10 @@ through the DB owner and records the outcome. Used by
 `signet repair migration-verify`.
 
 **Request body** (optional): empty, or `{ "reason": "..." }` with a
-nonblank string of at most 2000 UTF-8 bytes. Defaults to the
-`x-signet-reason` header (same limit), then `manual repair`. Any other body
-returns `400` before any work starts, as described under [Repair](#repair).
+nonblank string of at most 2000 UTF-8 bytes. Without it, the
+`x-signet-reason` header (same limit) or a generic reason is recorded. Any
+other body returns `400` before any work starts, as described under
+[Repair](#repair).
 
 The DB owner runs the full integrity check itself and records the outcome
 in the same job; no caller-supplied result is accepted. The check can take up
@@ -982,11 +987,11 @@ finding and `404` for a missing backup.
 
 | Status | Meaning |
 |---|---|
-| `200` | `status: "pass"`. The checkpoint is `complete`, the parked-to-complete change is audited, and that backup, cursor, and verdict are deleted. `ftsStartupRecovery: "next_start"` applies only when no migration backup remains. Otherwise `migrationBackupPending: true` and `ftsStartupRecovery: "blocked"`. |
+| `200` | `status: "pass"`. The checkpoint is `complete`, the parked-to-complete change is audited, and that backup is deleted. `ftsStartupRecovery: "next_start"` applies only when no migration backup remains. Otherwise `migrationBackupPending: true` and `ftsStartupRecovery: "blocked"`. |
 | `422` | `status: "failed"`. The check found corruption. The checkpoint is `failed:integrity-unverified`, writes are blocked, and the backup is kept. |
 | `503` | `status: "incomplete"` when the check missed its deadline or the daemon is shutting down; the checkpoint stays parked. Also `reason: "unavailable"` before integrity maintenance starts or when the database owner is unavailable. |
 | `404` | `reason: "no_backup"`. No rollback backup is waiting for verification. |
-| `409` | `reason: "not_parked"` (the daemon is still verifying automatically) or `"in_progress"` (another manual verification is running). |
+| `409` | `reason: "not_parked"` (the backup is not parked, usually because the daemon is still verifying it automatically) or `"in_progress"` (another manual verification is running). |
 
 After verification finds corruption, the daemon answers every request other
 than `GET`, `HEAD`, and `OPTIONS` with `503` and only `error` and
@@ -1012,7 +1017,7 @@ checks, read `databaseIntegrity` in
 
 Run the integrity check, a full-text index check with repair, and a re-embed
 pass of up to 200 memories missing embeddings, across all agents. Takes no
-body. The later steps run even when the integrity check fails
+body. The later steps run even when the integrity check reports problems
 ([#1782](https://github.com/Signet-AI/signetai/issues/1782)).
 
 **Response** (`200`, also when a step finds a problem)
@@ -1028,7 +1033,8 @@ body. The later steps run even when the integrity check fails
 
 `embeddings.totalMissing` counts the memories in this batch that are still
 missing an embedding, not all of them; use
-[`GET /api/repair/embedding-gaps`](#get-apirepairembedding-gaps) for totals.
+[`GET /api/repair/embedding-gaps`](#get-apirepairembedding-gaps) for one
+agent's totals.
 Read `fts.message` for the full-text result. `summary` says `FTS: consistent`
 whenever nothing was rebuilt, including when the check was refused
 (BUGREF-B1-3).

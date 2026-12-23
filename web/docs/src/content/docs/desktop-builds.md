@@ -26,7 +26,7 @@ Before it syncs source or installs dependencies, `build` and `install` check the
 
 ## When a build fails
 
-A failed `build` or `install` exits `1` and ends with `Signet desktop build failed` or `Signet desktop install failed`, followed by the step that failed. If the Rust core addon is the cause, look higher up for a line that starts with `build-core-binding:`. It names the command, the directory it ran in, and a fix.
+A failed `build` or `install` exits `1` and ends with `Signet desktop build failed` or `Signet desktop install failed`, followed by the error. If the Rust core addon is the cause, look higher up for a line that starts with `build-core-binding:`, or for a compiler or file error.
 
 | Message | What to do |
 |---|---|
@@ -34,7 +34,7 @@ A failed `build` or `install` exits `1` and ends with `Signet desktop build fail
 | `Signet desktop requires Bun 1.4.2 or newer; found ...` | Upgrade Bun. |
 | `build-core-binding: could not find "cargo" on PATH` | Install the Rust version the message names with `rustup toolchain install <version>`, and put `~/.cargo/bin` on `PATH`. |
 | `build-core-binding:` with a `cargo build` command that `exited with status ...` | Read the compiler output above it. The message repeats the Rust install steps, but the cause can be a compile error. |
-| `build-core-binding:` with a `tsc` command that `exited with status ...` | Run `bun install` at the repository root. |
+| `build-core-binding:` with a `tsc` command that `exited with status ...` | Read the TypeScript output above it. If TypeScript or a dependency is missing, run `bun install` at the repository root. |
 | `Could not update Signet source checkout before desktop build: ...` | Fix the Git problem it names, or build your own clone with `--repo`. |
 
 If your changes were stashed before the failure, the message also gives the command that restores them.

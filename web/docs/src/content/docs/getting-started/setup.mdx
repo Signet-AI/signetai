@@ -15,7 +15,7 @@ signet setup
 
 Setup asks **How would you like to use Signet?** Choose **Personal workspace** to continue on this page. For the other two choices, see [Set up an organization](/organization/setup/).
 
-Any option skips that question and sets up a personal workspace, unless the option is `--join` or `--host`. To put the workspace somewhere other than the default `~/.agents`:
+To put a personal workspace somewhere other than the default `~/.agents`, pass `--path`. This skips the question:
 
 ```bash
 signet setup --path ~/signet-workspace
@@ -223,7 +223,7 @@ On a workspace that already has a database, `signet setup --non-interactive` app
 
 It ignores other configuration flags, including the name, provider, and remote URL flags, and still exits `0` ([#2319](https://github.com/Signet-AI/signetai/issues/2319)). Change those in the dashboard or in [`agent.yaml`](/configuration/).
 
-On a directory that has identity files or `agent.yaml` but no database, setup keeps your files and connects the harnesses it detects. In this case:
+On a directory that has identity files or `agent.yaml` but no database, setup works in place: it creates or updates `agent.yaml`, adds missing workspace files, and connects the harnesses it detects. Back up any file you need to keep unchanged. In this case:
 
 - It ignores `--harness`, `--name`, `--network-mode`, and `--remote-url`, and starts a local daemon (BUGREF-E-2). Run `signet connect <harness>` afterward.
 - It lists Kimi as found but does not connect it (BUGREF-E-3). Run `signet connect kimi`.
@@ -284,7 +284,7 @@ Good to know:
 | Message | What to do |
 |---|---|
 | `signet setup is interactive and requires a TTY.` | Use an interactive terminal or [headless setup](#headless-setup). |
-| `Keychain access requires interactive mode` | Headless setup stops here when `SIGNET_DAEMON_URL` is set or your selected workspace has a `daemon.url` (BUGREF-E-1). Add `--local`. |
+| `Keychain access requires interactive mode` | When `SIGNET_DAEMON_URL` is set or your selected workspace has a `daemon.url`, headless setup can stop here while looking for a saved sign-in (BUGREF-E-1). For local setup, add `--local`. |
 | `Another workspace is running at this address.` | Stop that daemon, or select its workspace, before you continue. |
 | `Could not start Signet.` or `Signet is not ready` | Run `signet doctor`. Setup keeps the workspace. |
 | `Workspace saved, but these agent integrations failed` | Run `signet sync`, then `signet setup`. |

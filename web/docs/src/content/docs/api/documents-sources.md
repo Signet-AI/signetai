@@ -171,7 +171,7 @@ without turning it into saved memories. Source kinds are `obsidian`,
 | `POST /api/sources/discord` | `connectors`; also `admin` when `syncMode` is `desktop-cache` or `desktopCachePath` is set. |
 | `POST /api/sources/github`, `notion`, `web` | `connectors` |
 | `GET /api/sources/:sourceId/snapshot`, `POST /api/sources/:sourceId/snapshot/import` | `connectors` |
-| `DELETE /api/sources/:sourceId`, `PATCH /api/sources/:sourceId`, `POST /api/sources/:sourceId/reindex` | `connectors`; a `PATCH` that sets an Obsidian `root` or a Discord `desktopCachePath` also needs `admin`. In a claimed organization, that `PATCH` runs only on the instance host unless the `sources.filesystem` [remote feature](/api/organization/#remote-features) is allowed. |
+| `DELETE /api/sources/:sourceId`, `PATCH /api/sources/:sourceId`, `POST /api/sources/:sourceId/reindex` | `connectors`; a `PATCH` that sets an Obsidian `root` or a Discord `desktopCachePath` also needs `admin`. In a claimed organization, run that `PATCH` on the instance host. Remote access needs the `sources.filesystem` [remote feature](/api/organization/#remote-features) and an unrestricted administrator session. |
 | `POST /api/sources/import` | `documents`; the `paths` field also requires `admin`. |
 | `/api/sources/imports` and everything below it | `modify` |
 
@@ -319,13 +319,14 @@ matching row applies:
 | `health.status` | When |
 |-----------------|------|
 | `unhealthy` | `permission.status` is `denied`. |
-| `degraded` | Source failures, partial or stale Discord checkpoints, tombstones of removed items (`purge.deletedArtifacts`), or orphan chunks. Tombstones stay until the source is removed, so one removed item keeps the source `degraded` (BUGREF-A-2). |
+| `degraded` | Source failures, partial or stale Discord checkpoints, tombstones (`purge.deletedArtifacts`), or orphan chunks. Re-indexing does not clear the tombstone of an item that stays gone (BUGREF-A-2). |
 | `healthy` | An evidence count found artifacts, chunks, or imported conversations. |
 | `unknown` | An evidence count could not be read and no other count found anything. |
 | `empty` | Every evidence count was read and found nothing: no artifacts, no chunks, and for `import` sources no imported conversations. |
 
-With `unknown`, `error` explains why and the counts are placeholders.
-`stats.error` is set when the artifact and chunk counts failed.
+With `unknown`, `error` explains why, and some values can be missing or
+placeholders. `stats.error` is set when the source statistics could not be
+read; the counts in `stats` are then `0`.
 
 - `checkpoints` and `latestCheckpointAt` are populated only for Discord. A
   checkpoint is stale when it is more than 60 seconds older than the source's
@@ -573,17 +574,18 @@ or from `desktop-cache`.
 
 For an Obsidian source, a new `root` moves the source. The new folder is
 checked first: it must resolve to an existing directory (`400` otherwise),
-and no other source may already index it (`409`). Only then is the old source
-removed through `DELETE /api/sources/:sourceId` and the new folder added with
-the old name and excludes. The response then includes `previous`, the removal
-response for the old source. A move that fails these checks leaves the source
-unchanged.
+and no other source may already index it (`409`). A move that fails these
+checks leaves the source unchanged. The daemon then starts removing the old
+source, as `DELETE /api/sources/:sourceId` does, and adds the new folder. It
+keeps the old `name` and `excludeGlobs` unless the request sets them.
 
-The source is read again after the request body arrives and once more while
-the change holds the source's lock. If the source was removed in the
-meantime the route returns `404`; if its `generation` changed, for example
-because it was removed and added again, it returns `409`. Nothing is written in
-either case.
+The response includes `previous`, the removal response for the old source.
+Check `previous.removal`, because cleanup can still be pending. If adding the
+new folder fails after the removal started, the old source is not restored.
+
+If the source is removed while the request waits, the route returns `404`. If
+its `generation` changes, for example because it was removed and added again,
+it returns `409`. Nothing is written in either case.
 
 **Response**: `202`, the [add-source response](#add-source-response) without
 `indexed`. `import` sources cannot be changed (`400`).

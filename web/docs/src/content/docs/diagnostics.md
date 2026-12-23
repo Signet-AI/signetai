@@ -91,10 +91,10 @@ The daemon checks the database in the background; it does not block readiness wh
 - If the `telemetry_events` table fails its full check, the daemon rebuilds that table's indexes and checks it again. When `telemetry_events` is too large for a full check, an index mismatch is reported as `corrupt` and is not rebuilt automatically, because a rebuild of that size does not fit a maintenance slice.
 - Pipeline workers do not wait for the sweep. If a migration backup is pending, they wait until its verification starts. They do not start while writes are blocked.
 - FTS startup recovery runs only after a full sweep ends `healthy` with no migration backup pending. A `degraded` sweep skips it until the next daemon start.
-- After a migration, the daemon keeps the rollback backup until a full integrity check passes. An attempt that cannot finish is repeated 30 minutes later. After eight such attempts, verification parks and `repairGuidance` names `signet repair migration-verify`. See [`signet repair migration-verify`](/cli/operations/#signet-repair-migration-verify).
+- After a migration, the daemon keeps the rollback backup until a full integrity check passes. An attempt that cannot finish is repeated about 30 minutes later. After eight unfinished attempts, verification parks and `repairGuidance` names `signet repair migration-verify`. See [`signet repair migration-verify`](/cli/operations/#signet-repair-migration-verify). If verification cannot start, the daemon can stop retrying sooner without parking; the daemon log has the error.
 - If that check finds corruption, the daemon blocks writes: every API request other than `GET`, `HEAD`, and `OPTIONS` returns 503. Restore the database from a verified backup.
 
-The result is the `databaseIntegrity` object in `/health` and `/health/ready`. `/health` reports `degraded` while integrity is `corrupt`, `unavailable`, or `degraded`. `/health/ready` fails only for `corrupt` and `unavailable`.
+The result is `databaseIntegrity` in `/health` and `checks.databaseIntegrity` in `/health/ready`. `/health` reports `degraded` while integrity is `corrupt`, `unavailable`, or `degraded`. Of these, only `corrupt` and `unavailable` make `/health/ready` fail.
 
 When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, nothing was found to be damaged, but a check is incomplete:
 
@@ -102,7 +102,7 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 | --- | --- |
 | `repairGuidance` names `signet repair migration-verify` | Run that command. |
 | `incrementalProgress.unverifiedIndexes` lists indexes | The sweep could not verify those indexes. To check them, run `GET /api/repair/integrity-check` at a quiet time; it blocks other requests while it runs. |
-| Neither | Migration verification has not finished. Wait for it. If it does not change after a few hours, read the daemon log. |
+| Neither | Migration verification or the sweep has not finished. Wait for it. If it does not change after a few hours, read the daemon log. |
 
 ## Work piles up or jobs die
 
@@ -165,7 +165,7 @@ All `/api/repair/*` routes need the `admin` permission. Use them for a diagnosed
 | `POST /api/repair/resync-vec`            | Fill the vector index from canonical embeddings.                                           |
 | `POST /api/repair/clean-orphans`         | Delete embeddings of deleted or missing memories.                                          |
 | `GET /api/repair/dedup-stats`            | Exact-duplicate counts for one agent.                                                      |
-| `POST /api/repair/deduplicate`           | Merge one agent's duplicate memories.                                                      |
+| `POST /api/repair/deduplicate`           | Merge one agent's exact duplicate memories.                                                |
 | `POST /api/repair/relink-entities`       | Link unlinked memories to graph entities (up to 500 per call).                             |
 | `POST /api/repair/cluster-entities`      | Recompute entity communities for one agent.                                                |
 | `POST /api/repair/prune-chunk-groups`    | Remove chunk-group entities.                                                               |
@@ -185,9 +185,9 @@ Most repair actions, including the `signet repair queue` actions, pass a gate be
 
 - `memory.pipelineV2.autonomous.frozen: true` refuses gated repairs for every caller.
 - Callers are operators by default. A request with `x-signet-actor-type: agent` is refused when `memory.pipelineV2.autonomous.enabled` is false, and otherwise is limited by the cooldowns and hourly budgets under `memory.pipelineV2.repair`. Operator and daemon requests skip these limits, except that `re-embed` holds every caller to one repair at a time and to its own cooldown and hourly budget.
-- `x-signet-reason`, `x-signet-actor`, `x-signet-actor-type`, and `x-signet-request-id` are recorded in the repair audit history. When the request has a credential, its subject is recorded instead of `x-signet-actor`.
+- `x-signet-reason`, `x-signet-actor`, `x-signet-actor-type`, and `x-signet-request-id` set the audit details for most repairs. When the request has a credential, its subject is recorded instead of `x-signet-actor`.
 
-A gated repair reports what happened in `outcome`, and the HTTP status follows it: 403 when policy refuses it, 429 for a cooldown or budget, 409 when another repair is running, 503 when the database is unavailable, and 500 when the repair failed. Look at `outcome.reason` before you retry. The full table is in [Operations API](/api/operations/#repair); the configuration keys are in [Pipeline configuration](/configuration/pipeline/#maintenance).
+A gated repair reports what happened in `outcome`, and the HTTP status follows it: 403 when policy refuses it, 429 for a cooldown or budget, 409 when another repair is running, and 500 when the repair failed. Look at `outcome.reason` before you retry. A response without `outcome` has the cause in `error`. The full table is in [Operations API](/api/operations/#repair); the configuration keys are in [Pipeline configuration](/configuration/pipeline/#maintenance).
 
 ## Escalation order
 
