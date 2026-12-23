@@ -13,7 +13,6 @@ import { Hono } from "hono";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
 import { localPrincipal } from "../../auth/principal";
 import { closeDbAccessor } from "../../db/owner/accessor";
-import { clearSourceIndexProgressForTests } from "../../sources/lifecycle/index-progress";
 import type { NativeMemoryBridgeHandle } from "../../sources/providers/native-memory/provider";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { registerSourceChangeRoutes } from "./source-change-routes";
@@ -24,7 +23,6 @@ let previousPath: string | undefined;
 let fetchSpy: ReturnType<typeof spyOn> | undefined;
 
 beforeEach(async () => {
-	clearSourceIndexProgressForTests();
 	dir = mkdtempSync(join(tmpdir(), "signet-source-change-"));
 	for (const vault of ["vault-a", "vault-b"]) {
 		mkdirSync(join(dir, vault), { recursive: true });
@@ -42,7 +40,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	fetchSpy?.mockRestore();
-	clearSourceIndexProgressForTests();
 	await closeDbAccessor();
 	if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = previousPath;

@@ -10,7 +10,6 @@ import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import * as reads from "../../recall/scope/content-read";
 import { hashNormalizedBody } from "../../sources/lifecycle/artifact-body";
 import { type Counted, projectSourceHealth } from "../../sources/lifecycle/health";
-import { clearSourceIndexProgressForTests } from "../../sources/lifecycle/index-progress";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { registerSourcesRoutes } from "./sources-routes";
 
@@ -18,7 +17,6 @@ let dir = "";
 let previousPath: string | undefined;
 
 beforeEach(async () => {
-	clearSourceIndexProgressForTests();
 	dir = mkdtempSync(join(tmpdir(), "signet-source-health-"));
 	previousPath = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = dir;
@@ -28,7 +26,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-	clearSourceIndexProgressForTests();
 	await closeDbAccessor();
 	if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = previousPath;

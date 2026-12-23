@@ -1,0 +1,232 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+	attempt,
+	loadSourcesConfig,
+	removeSourceIfGeneration,
+	resolveDefaultBasePath,
+	resolveWorkspaceLayout,
+	type SignetSourceEntry,
+} from "@signet/core";
+import { logger } from "../../runtime/logging/logger";
+import { removeSourceLifecycleState } from "../../telemetry/search/source-lifecycle";
+import { purgeNativeMemorySourceArtifacts } from "../providers/native-memory/provider";
+import {
+	beginSourceDeletion,
+	isSourceDeletionInFlight,
+	SOURCE_DELETION_IN_PROGRESS_ERROR,
+	SOURCE_OPERATION_IN_PROGRESS_ERROR,
+} from "./deletion-lock";
+import { getSourceProvider } from "./provider-registry";
+import { purgeSourceOwnedRows } from "./purge";
+import { sourceRunAgent } from "./source-index";
+import { type SourceRunHold, type SourceRuns, sourceRuns } from "./source-runs";
+
+export const SOURCE_RUN_DRAIN_MS = 10_000;
+
+export interface SourceRemovalInput {
+	readonly source: SignetSourceEntry;
+	readonly agentId: string;
+	readonly agentsDir: string;
+	readonly runs?: SourceRuns;
+	readonly purgeNativeSource?: typeof purgeNativeMemorySourceArtifacts;
+	readonly drainMs?: number;
+}
+
+export type SourceRemoval =
+	| { readonly status: "busy"; readonly error: string }
+	| { readonly status: "removed" | "cleanup_pending" | "pending"; readonly purged: number };
+
+interface SourceDeletionTombstone {
+	readonly id: string;
+	readonly source: SignetSourceEntry;
+	readonly agentId: string;
+	readonly deletedAt: string;
+}
+
+export async function removeConfiguredSource(input: SourceRemovalInput): Promise<SourceRemoval> {
+	const { source, agentId, agentsDir } = input;
+	const releaseLease = beginSourceDeletion(source.id);
+	if (releaseLease === undefined)
+		return {
+			status: "busy",
+			error: isSourceDeletionInFlight(source.id)
+				? SOURCE_DELETION_IN_PROGRESS_ERROR
+				: SOURCE_OPERATION_IN_PROGRESS_ERROR,
+		};
+	const runs = input.runs ?? sourceRuns;
+	const runAgent = sourceRunAgent(source);
+	const hold = runs.hold(runAgent, source.id);
+	const release = (): void => {
+		hold.release();
+		releaseLease();
+	};
+	let drained = true;
+	try {
+		recordTombstone(source, agentId, agentsDir);
+		drained = await hold.drained(input.drainMs ?? SOURCE_RUN_DRAIN_MS);
+		const progress = { purged: 0 };
+		try {
+			await purgeRemovedSource(input, progress);
+		} catch (error) {
+			logger.warn("system", `Source deletion deferred for ${source.id}; retry remains available`, {
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return { status: "pending", purged: progress.purged };
+		}
+		if (!drained) return { status: "cleanup_pending", purged: progress.purged };
+		runs.forget(runAgent, source.id);
+		return { status: clearedTombstone(input) ? "removed" : "cleanup_pending", purged: progress.purged };
+	} finally {
+		if (drained) release();
+		else void finishRemoval(input, runs, hold).finally(release);
+	}
+}
+
+async function finishRemoval(input: SourceRemovalInput, runs: SourceRuns, hold: SourceRunHold): Promise<void> {
+	await hold.settled;
+	if (runs.stopping) return;
+	try {
+		await purgeRemovedSource(input, { purged: 0 });
+		runs.forget(sourceRunAgent(input.source), input.source.id);
+		clearedTombstone(input);
+	} catch (error) {
+		logger.warn("system", `Source deletion finalization failed for source ${input.source.id}; deferring to next boot`, {
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+}
+
+async function purgeRemovedSource(input: SourceRemovalInput, progress: { purged: number }): Promise<void> {
+	const { source, agentId, agentsDir } = input;
+	await removeSourceLifecycleState(source, agentId);
+	progress.purged += await purgeSourceOwnedRows({ sourceId: source.id, agentId });
+	const provider = getSourceProvider(source.kind);
+	if (provider?.toNativeSource)
+		progress.purged += await (input.purgeNativeSource ?? purgeNativeMemorySourceArtifacts)(
+			provider.toNativeSource(source),
+			agentId,
+		);
+	else if (provider) progress.purged += await provider.purge(source, agentId);
+	const removed = removeSourceIfGeneration(source.id, source.generation, agentsDir);
+	if (!removed.ok) throw new Error(removed.error);
+}
+
+export async function cleanupSourceDeletionTombstones(
+	agentsDir = resolveDefaultBasePath(),
+	purgeNativeSource: typeof purgeNativeMemorySourceArtifacts = purgeNativeMemorySourceArtifacts,
+): Promise<void> {
+	const tombstones = loadSourceDeletionTombstones(agentsDir);
+	if (tombstones.length === 0) return;
+	const processed = new Set<string>();
+	const releases: Array<() => void> = [];
+	try {
+		for (const { id, source, agentId } of tombstones) {
+			const release = beginSourceDeletion(source.id);
+			if (release === undefined) continue;
+			releases.push(release);
+			const configured = loadSourcesConfig(agentsDir).sources.find((entry) => entry.id === source.id);
+			if (configured !== undefined && configured.generation !== source.generation) continue;
+			try {
+				await purgeRemovedSource({ source, agentId, agentsDir, purgeNativeSource }, { purged: 0 });
+				processed.add(id);
+			} catch (error) {
+				logger.warn(
+					"system",
+					`Source-deletion tombstone cleanup failed for source ${source.id}; deferring to next boot`,
+					{ error: error instanceof Error ? error.message : String(error) },
+				);
+			}
+		}
+		saveTombstones(
+			loadSourceDeletionTombstones(agentsDir).filter((tombstone) => !processed.has(tombstone.id)),
+			agentsDir,
+		);
+	} finally {
+		for (const release of releases) release();
+	}
+}
+
+export function loadTombstonedSourceGenerations(agentsDir: string, agentId?: string): ReadonlySet<string> {
+	return new Set(
+		loadSourceDeletionTombstones(agentsDir)
+			.filter((tombstone) => agentId === undefined || tombstone.agentId === agentId)
+			.map((tombstone) => sourceGenerationKey(tombstone.source))
+			.filter((generation): generation is string => generation !== undefined),
+	);
+}
+
+export function isSourceGenerationTombstoned(source: SignetSourceEntry, generations: ReadonlySet<string>): boolean {
+	const key = sourceGenerationKey(source);
+	return key !== undefined && generations.has(key);
+}
+
+function sourceGenerationKey(source: SignetSourceEntry): string | undefined {
+	return source.generation === undefined ? undefined : `${source.id}\u0000${source.generation}`;
+}
+
+function recordTombstone(source: SignetSourceEntry, agentId: string, agentsDir: string): void {
+	saveTombstones(
+		[
+			...withoutTombstone(source, agentId, agentsDir),
+			{ id: randomUUID(), source, agentId, deletedAt: new Date().toISOString() },
+		],
+		agentsDir,
+	);
+}
+
+function clearedTombstone({ source, agentId, agentsDir }: SourceRemovalInput): boolean {
+	try {
+		saveTombstones(withoutTombstone(source, agentId, agentsDir), agentsDir);
+		return true;
+	} catch (error) {
+		logger.warn("system", `Source deletion completed for ${source.id}; cleanup marker remains for retry`, {
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return false;
+	}
+}
+
+function withoutTombstone(
+	source: SignetSourceEntry,
+	agentId: string,
+	agentsDir: string,
+): readonly SourceDeletionTombstone[] {
+	return loadSourceDeletionTombstones(agentsDir).filter(
+		(entry) =>
+			entry.source.id !== source.id || entry.agentId !== agentId || entry.source.generation !== source.generation,
+	);
+}
+
+function loadSourceDeletionTombstones(agentsDir: string): readonly SourceDeletionTombstone[] {
+	const path = tombstonesPath(agentsDir);
+	if (!existsSync(path)) return [];
+	const parsed = attempt((): unknown => JSON.parse(readFileSync(path, "utf8")));
+	return Array.isArray(parsed) ? parsed.filter(isSourceDeletionTombstone) : [];
+}
+
+function saveTombstones(tombstones: readonly SourceDeletionTombstone[], agentsDir: string): void {
+	const path = tombstonesPath(agentsDir);
+	mkdirSync(dirname(path), { recursive: true });
+	const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+	writeFileSync(tmp, `${JSON.stringify(tombstones, null, 2)}\n`, "utf8");
+	renameSync(tmp, path);
+}
+
+function tombstonesPath(agentsDir: string): string {
+	return join(resolveWorkspaceLayout(agentsDir).runtime, "source-deletion-tombstones.json");
+}
+
+function isSourceDeletionTombstone(value: unknown): value is SourceDeletionTombstone {
+	if (typeof value !== "object" || value === null) return false;
+	const source: unknown = Reflect.get(value, "source");
+	if (typeof source !== "object" || source === null) return false;
+	return [
+		Reflect.get(value, "id"),
+		Reflect.get(value, "agentId"),
+		Reflect.get(value, "deletedAt"),
+		Reflect.get(source, "id"),
+		Reflect.get(source, "kind"),
+	].every((field) => typeof field === "string");
+}

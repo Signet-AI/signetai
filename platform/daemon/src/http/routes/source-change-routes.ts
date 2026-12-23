@@ -1,7 +1,7 @@
 import type { SignetSourceEntry } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";
-import type { SourceIndexJob } from "../../sources/lifecycle/index-progress";
+import type { SourceIndexJob } from "../../sources/lifecycle/source-runs";
 import {
 	decodeSourceChange,
 	moveSource,
@@ -31,7 +31,7 @@ export interface SourceChangeRouteDeps {
 	readonly remove: (c: Context) => Promise<Response>;
 	readonly lease: (c: Context, sourceId: string | undefined) => Promise<(() => void) | Response>;
 	readonly refusal: (path: string, kind: "obsidian" | "discord", agentId: string) => Promise<string | undefined>;
-	readonly index: (source: SignetSourceEntry) => SourceIndexJob;
+	readonly index: (source: SignetSourceEntry) => SourceIndexJob | undefined;
 	readonly present: (c: Context, source: SignetSourceEntry) => unknown;
 }
 
@@ -101,12 +101,13 @@ export function registerSourceChangeRoutes(app: Hono, deps: SourceChangeRouteDep
 			const result = updateSource(source, decoded, identity, deps.agentsDir);
 			if (result.ok === false)
 				return c.json({ error: result.error }, result.error === SOURCE_IDENTITY_CHANGED_ERROR ? 409 : 400);
+			const job = deps.index(result.source);
 			return c.json(
 				{
 					source: deps.present(c, result.source),
 					created: result.created,
-					queued: true,
-					job: deps.index(result.source),
+					queued: job !== undefined,
+					job,
 				},
 				202,
 			);
@@ -132,12 +133,13 @@ export function registerSourceChangeRoutes(app: Hono, deps: SourceChangeRouteDep
 		try {
 			const result = moveSource(source, decoded, identity, deps.agentsDir);
 			if (result.ok === false) return c.json({ error: result.error, previous: await previous.json() }, 400);
+			const job = deps.index(result.source);
 			return c.json(
 				{
 					source: deps.present(c, result.source),
 					created: result.created,
-					queued: true,
-					job: deps.index(result.source),
+					queued: job !== undefined,
+					job,
 					previous: await previous.json(),
 				},
 				202,

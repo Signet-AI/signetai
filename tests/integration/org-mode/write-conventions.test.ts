@@ -34,13 +34,16 @@ test("tracked test descriptions do not contain lane labels", () => {
 });
 test("source indexing cannot invent a daemon agent for an unadopted source", () => {
 	const fallbacks: string[] = [];
-	visit(source("platform/daemon/src/http/routes/sources-routes.ts"), (node) => {
+	let executors = 0;
+	visit(source("platform/daemon/src/sources/lifecycle/source-index.ts"), (node) => {
 		if (!ts.isFunctionDeclaration(node) || node.name?.text !== "executeSourceIndexJob") return;
+		executors++;
 		visit(node, (child) => {
 			if (ts.isCallExpression(child) && child.expression.getText() === "resolveDaemonAgentId")
 				fallbacks.push(child.getText());
 		});
 	});
+	expect(executors).toBe(1);
 	expect(fallbacks).toEqual([]);
 });
 test("denied-write sweep detects updates that preserve table row counts", () => {
