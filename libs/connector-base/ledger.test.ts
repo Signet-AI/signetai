@@ -371,3 +371,46 @@ describe("transaction", () => {
 		expect(existsSync(join(root, ".config"))).toBe(false);
 	});
 });
+
+describe("backups of a shared config the person edits", () => {
+	const clean = (_path: string, text: string): string => text.replace("signet\n", "");
+	const shared = (): InstallLedger => new InstallLedger(InstallLedger.id("demo", home), clean).enter(workspace);
+	const backups = (): string[] => readdirSync(join(store(), "backups"));
+
+	it("leaves none behind after edited connect and disconnect cycles", () => {
+		const config = join(home, "config");
+		writeFileSync(config, "mine 0\n");
+		for (let i = 1; i <= 5; i++) {
+			shared().write(config, `${readFileSync(config, "utf-8")}signet\n`);
+			writeFileSync(config, `mine ${i}\nsignet\n`);
+			shared().uninstall();
+			expect(readFileSync(config, "utf-8")).toBe(`mine ${i}\n`);
+		}
+		expect(backups()).toEqual([]);
+	});
+
+	it("keeps only the newest while connected", () => {
+		const config = join(home, "config");
+		writeFileSync(config, "mine 0\n");
+		for (let i = 1; i <= 5; i++) {
+			shared().write(config, `mine ${i - 1}\nsignet\n`);
+			writeFileSync(config, `mine ${i}\nsignet\n`);
+		}
+		expect(backups()).toHaveLength(1);
+		shared().write(config, "mine 5\nsignet\n");
+		shared().uninstall();
+		expect(readFileSync(config, "utf-8")).toBe("mine 5\n");
+	});
+
+	it("keeps the person's own file when they edit the one that replaced it", () => {
+		const plugin = join(home, "plugin");
+		writeFileSync(plugin, "their own plugin\n");
+		open().write(plugin, "plugin v1\n");
+		writeFileSync(plugin, "plugin v1, edited\n");
+		open().write(plugin, "plugin v2\n");
+		open().uninstall();
+		expect(backups().map((name) => readFileSync(join(store(), "backups", name), "utf-8"))).toContain(
+			"their own plugin\n",
+		);
+	});
+});

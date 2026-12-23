@@ -164,6 +164,7 @@ export class InstallLedger {
 		const path = followLink(file);
 		const bytes = Buffer.from(content);
 		const current = readBytes(path);
+		const superseded = this.superseded(path, current);
 		const prior = this.prior(path, current);
 		capture(path);
 		this.directory(dirname(path));
@@ -171,6 +172,7 @@ export class InstallLedger {
 		this.record({ kind: "file", path, hash: digest(bytes), prior });
 		if (current?.equals(bytes)) {
 			if (options.mode !== undefined && (statSync(path).mode & 0o777) !== options.mode) chmodSync(path, options.mode);
+			if (superseded !== null) this.reclaim(superseded);
 			return false;
 		}
 		try {
@@ -181,12 +183,14 @@ export class InstallLedger {
 			this.persist();
 			throw error;
 		}
+		if (superseded !== null) this.reclaim(superseded);
 		return true;
 	}
 
 	adopt<T>(file: string, change: () => T): T {
 		const path = followLink(file);
 		const current = readBytes(path);
+		const superseded = this.superseded(path, current);
 		const prior = this.prior(path, current);
 		capture(path);
 		this.record({ kind: "file", path, hash: null, prior });
@@ -194,6 +198,7 @@ export class InstallLedger {
 		const after = readBytes(path);
 		if (after === null) this.forget(path);
 		else this.record({ kind: "file", path, hash: digest(after), prior });
+		if (superseded !== null) this.reclaim(superseded);
 		return result;
 	}
 
@@ -261,19 +266,29 @@ export class InstallLedger {
 			const outcome = this.undo(entry);
 			if (outcome === "removed") removed.push(entry.path);
 			if (outcome === "restored" || outcome === "cleaned") restored.push(entry.path);
-			if (outcome === "restored" && entry.kind === "file" && entry.prior !== null) used.add(entry.prior);
+			if ((outcome === "restored" || outcome === "cleaned") && entry.kind === "file" && entry.prior !== null)
+				used.add(entry.prior);
 			if (outcome === "cleaned" || outcome === "kept" || outcome === "stuck") kept.push(entry.path);
 			if (outcome === "stuck") stuck.unshift(entry);
 		}
 		this.entries = stuck;
 		if (stuck.length === 0) this.owner = null;
 		this.persist();
-		for (const hash of used) {
-			const backup = join(this.backups, hash);
-			if (kept.includes(backup) || stuck.some((entry) => entry.kind === "file" && entry.prior === hash)) continue;
-			if (existsSync(backup)) removeFile(backup);
-		}
+		for (const hash of used) if (!kept.includes(join(this.backups, hash))) this.reclaim(hash);
 		return { removed, restored, kept };
+	}
+
+	private reclaim(hash: string): void {
+		if (this.entries.some((entry) => entry.kind === "file" && entry.prior === hash)) return;
+		const backup = join(this.backups, hash);
+		if (existsSync(backup)) removeFile(backup);
+	}
+
+	private superseded(path: string, current: Buffer | null): string | null {
+		const entry = this.find(path);
+		if (entry?.kind !== "file" || entry.prior === null || current === null) return null;
+		const cleaned = this.cleaned(path, current, entry);
+		return cleaned === null || cleaned.equals(current) ? null : entry.prior;
 	}
 
 	private interrupted(entry: Entry): string | null {
