@@ -312,27 +312,37 @@ export function formatSessionEndDigest(state: ContinuityState, structuralSnapsho
 	return parts.join("\n");
 }
 
-export function formatRecoveryDigest({ digest }: Pick<CheckpointRow, "digest">, budgetChars: number): string {
-	if (budgetChars <= 0) return "";
-	if (digest.length <= budgetChars) return digest;
-	const section = (title: string): number => {
-		const index = digest.lastIndexOf(`\n### ${title}`);
-		return index < 0 ? digest.length : index;
-	};
-	const activityStart = Math.min(section("Recent Prompts"), section("Memory Activity"));
-	const structuralStart = Math.min(section("Structural Context"), activityStart);
-	const contextStart = digest.slice(0, structuralStart).indexOf("\n### Session Context");
-	const head = digest.slice(0, contextStart < 0 ? structuralStart : contextStart);
-	const structural = digest.slice(structuralStart, activityStart);
-	const room = budgetChars - head.length - structural.length;
-	if (room <= 0) return `${(head + structural).slice(0, budgetChars)}\n[truncated]`;
-	const activity = newestChars(digest.slice(activityStart), room);
-	const context = newestChars(digest.slice(head.length, structuralStart), room - activity.length);
-	return head + context + structural + activity;
-}
+const TRUNCATED = "\n[truncated]";
 
-function newestChars(text: string, budgetChars: number): string {
-	return text.length <= budgetChars ? text : `\n[truncated]\n${text.slice(text.length - Math.max(0, budgetChars))}`;
+export function formatRecoveryDigest({ digest }: Pick<CheckpointRow, "digest">, limit: number): string {
+	if (digest.length <= limit) return digest;
+	let room = Math.max(0, limit - TRUNCATED.length);
+	if (room === 0) return "";
+	const before = (heading: string, end: number): number => {
+		const index = digest.slice(0, end).lastIndexOf(heading);
+		return index < 0 ? end : index;
+	};
+	const queriesAt = before("\n### Memory Activity", digest.length);
+	const promptsAt = before("\n### Recent Prompts", queriesAt);
+	const newestAt = promptsAt + Math.max(0, digest.slice(promptsAt, queriesAt).lastIndexOf("\n- "));
+	const structureAt = before("\n### Structural Context", promptsAt);
+	const context = digest.slice(0, structureAt).indexOf("\n### Session Context");
+	const contextAt = context < 0 ? structureAt : context;
+	const take = (start: number, end: number, newest = false): string => {
+		let text = newest
+			? digest.slice(Math.max(start, end - room), end)
+			: digest.slice(start, Math.min(end, start + room));
+		if (newest && text.length < end - start) text = text.slice(Math.max(0, text.indexOf("\n")));
+		room -= text.length;
+		return text;
+	};
+	const header = take(0, contextAt);
+	const newestPrompt = take(newestAt, queriesAt);
+	const structure = take(structureAt, promptsAt);
+	const olderPrompts = take(promptsAt, newestAt, true);
+	const sessionContext = take(contextAt, structureAt, true);
+	const queries = take(queriesAt, digest.length);
+	return header + sessionContext + structure + olderPrompts + newestPrompt + queries + TRUNCATED;
 }
 
 function formatDuration(ms: number): string {

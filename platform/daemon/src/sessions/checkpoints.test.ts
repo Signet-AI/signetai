@@ -484,46 +484,51 @@ describe("formatSessionEndDigest", () => {
 });
 
 describe("formatRecoveryDigest", () => {
-	const structural = "### Structural Context\nFocal entities: signetai\nActive constraints: 3";
-	const digestOf = (sessionContext: string, prompts: readonly string[]): string =>
+	const header = "## Pre-Compaction Checkpoint\nProject: /tmp/project";
+	const structure = "### Structural Context\nFocal entities: signetai\nActive constraints: 3";
+	const digestOf = (context: string, prompts: readonly string[], queries = ""): string =>
 		[
-			"## Pre-Compaction Checkpoint\nProject: /tmp/project",
-			sessionContext && `### Session Context\n${sessionContext}`,
-			structural,
+			header,
+			context && `### Session Context\n${context}`,
+			structure,
 			`### Recent Prompts\n${prompts.map((prompt) => `- ${prompt}`).join("\n")}`,
+			queries && `### Memory Activity\nQueries: ${queries}`,
 		]
 			.filter(Boolean)
 			.join("\n\n");
+	const filler = "filler\n".repeat(500);
+	const prompts = ["first", "second", "third"].map((name) => `${name} prompt ${"p".repeat(180)}`);
 
 	it.each([
+		{ name: "a transcript", digest: digestOf(`oldest turn\n${filler}newest turn`, ["latest"]), keeps: ["newest turn"] },
+		{ name: "a long query list", digest: digestOf("", prompts, "query, ".repeat(500)), keeps: prompts },
 		{
-			name: "a transcript in the session context",
-			digest: digestOf(`User: oldest turn\n${"filler\n".repeat(500)}User: newest turn`, ["latest prompt"]),
-			keeps: ["newest turn", "latest prompt"],
-			drops: "oldest turn",
-		},
-		{
-			name: "long prompt sections",
-			digest: digestOf("", ["oldest prompt", "x".repeat(4000), "latest prompt"]),
-			keeps: ["latest prompt"],
-			drops: "oldest prompt",
-		},
-		{
-			name: "a session context that quotes digest headings",
-			digest: digestOf(`### Structural Context\n### Recent Prompts\n${"filler\n".repeat(500)}newest turn`, ["latest"]),
+			name: "quoted headings",
+			digest: digestOf(`### Structural Context\n### Recent Prompts\n${filler}newest turn`, ["latest"]),
 			keeps: ["newest turn", "- latest"],
-			drops: "### Structural Context\n### Recent Prompts",
 		},
-	])("keeps the header, structural context, and newest turns of $name", ({ digest, keeps, drops }) => {
-		const recovery = formatRecoveryDigest({ digest }, 600);
-		for (const text of ["## Pre-Compaction Checkpoint", structural, "[truncated]", ...keeps])
-			expect(recovery).toContain(text);
-		expect(recovery).not.toContain(drops);
-		expect(recovery.length).toBeLessThan(640);
+		{
+			name: "ten long prompts",
+			digest: digestOf("", [...prompts, ...prompts, ...prompts, "latest"]),
+			keeps: ["latest"],
+		},
+	])("keeps the header, newest prompts and structure beside $name", ({ digest, keeps }) => {
+		const recovery = formatRecoveryDigest({ digest }, 800);
+		for (const text of [header, structure, "[truncated]", ...keeps]) expect(recovery).toContain(text);
 	});
 
-	it("returns a digest within the budget unchanged", () => {
-		const digest = digestOf("short", ["prompt"]);
+	it("never exceeds the limit and drops queries, context, older prompts, structure, then the newest prompt", () => {
+		const digest = digestOf(filler, ["older", "latest"], "query");
+		const seen = [header, "- latest", structure, "- older", "filler", "query"].map(() => Number.POSITIVE_INFINITY);
+		for (let limit = 0; limit <= digest.length; limit++) {
+			const recovery = formatRecoveryDigest({ digest }, limit);
+			expect(recovery.length).toBeLessThanOrEqual(limit);
+			[header, "- latest", structure, "- older", "filler", "query"].forEach((text, index) => {
+				if (recovery.includes(text)) seen[index] = Math.min(seen[index] ?? limit, limit);
+			});
+		}
+		expect(seen).toEqual([...seen].sort((a, b) => a - b));
+		expect(seen.at(-1)).toBeLessThanOrEqual(digest.length);
 		expect(formatRecoveryDigest({ digest }, digest.length)).toBe(digest);
 	});
 });
