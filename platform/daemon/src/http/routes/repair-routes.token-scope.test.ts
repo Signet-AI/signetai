@@ -111,6 +111,38 @@ describe.each(agentLimited)("agent targets for %s", (_name, credential) => {
 	});
 });
 
+describe("dead-memory review and apply", () => {
+	it("shows one agent's rows and audits the authenticated caller", async () => {
+		const at = new Date().toISOString();
+		for (const agent of ["agent-a", "agent-b"]) {
+			db.prepare(
+				`INSERT INTO memories (id, content, type, agent_id, confidence, created_at, updated_at, updated_by)
+				 VALUES (?, ?, 'fact', ?, 0.01, ?, ?, 'test')`,
+			).run(`dead-${agent}`, agent, agent, at, at);
+		}
+		const headers = {
+			authorization: `Bearer ${token({})}`,
+			"Content-Type": "application/json",
+			"x-signet-actor": "someone-else",
+		};
+
+		const preview = await app().request("/api/repair/dead-memories?agentId=agent-a", { headers });
+		expect(await preview.json()).toMatchObject({ count: 1, memories: [{ id: "dead-agent-a" }] });
+		await app().request("/api/repair/dead-memories/forget", {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ agentId: "agent-a", ids: ["dead-agent-a", "dead-agent-b"] }),
+		});
+
+		expect(db.prepare("SELECT id FROM memories WHERE is_deleted = 0").all<{ id: string }>()).toEqual([
+			{ id: "dead-agent-b" },
+		]);
+		expect(db.prepare("SELECT changed_by FROM memory_history WHERE memory_id = 'system'").get()).toEqual({
+			changed_by: "operator",
+		});
+	});
+});
+
 describe.each([
 	["an unrestricted admin token", () => token({})],
 	["an unrestricted admin API key", () => apiKey("key-open")],
