@@ -82,54 +82,58 @@ function note(name: string, body: string): File {
 
 const kinds = ["folder", "empty", "oversized", "unreadable", "duplicate", "collision"] as const;
 
-test("every multipart entry gets exactly one outcome at any batch position", async () => {
-	for (const [index, kind] of kinds.entries()) {
-		for (const position of [0, 1, 2]) {
-			const tag = `${index}-${position}`;
-			const key = `batch-${tag}`;
-			const seedName = `seed-${tag}.md`;
-			const seed = new FormData();
-			seed.append("files", note(seedName, `seed ${tag}`));
-			expect((await post(seed, key)).status).toBe(201);
+test.skipIf(process.platform === "win32")(
+	"every multipart entry gets exactly one outcome at any batch position",
+	async () => {
+		for (const [index, kind] of kinds.entries()) {
+			for (const position of [0, 1, 2]) {
+				const tag = `${index}-${position}`;
+				const key = `batch-${tag}`;
+				const seedName = `seed-${tag}.md`;
+				const seed = new FormData();
+				seed.append("files", note(seedName, `seed ${tag}`));
+				expect((await post(seed, key)).status).toBe(201);
 
-			const entries: (File | string)[] = [note(`a-${tag}.md`, `alpha ${tag}`), note(`b-${tag}.md`, `beta ${tag}`)];
-			const path = join(dir, `${kind}-${tag}.md`);
-			if (kind === "folder") mkdirSync(path);
-			if (kind === "unreadable") {
-				writeFileSync(path, "locked");
-				chmodSync(path, 0o000);
+				const entries: (File | string)[] = [note(`a-${tag}.md`, `alpha ${tag}`), note(`b-${tag}.md`, `beta ${tag}`)];
+				const path = join(dir, `${kind}-${tag}.md`);
+				if (kind === "folder") mkdirSync(path);
+				if (kind === "unreadable") {
+					writeFileSync(path, "locked");
+					chmodSync(path, 0o000);
+				}
+				const bad =
+					kind === "folder" || kind === "unreadable"
+						? path
+						: kind === "empty"
+							? note(`empty-${tag}.md`, "")
+							: kind === "oversized"
+								? note(`big-${tag}.md`, "x".repeat(25 * 1024 * 1024 + 1))
+								: note(seedName, kind === "duplicate" ? `seed ${tag}` : `changed ${tag}`);
+				entries.splice(position, 0, bad);
+				const form = new FormData();
+				for (const entry of entries) form.append(typeof entry === "string" ? "paths" : "files", entry);
+
+				const response = await post(form, key);
+				const body: { readonly files: readonly Entry[] } = await response.json();
+				const outcomes = Object.fromEntries(body.files.map((file) => [file.fileName, file.outcome]));
+				const badName = typeof bad === "string" ? `${kind}-${tag}.md` : bad.name;
+
+				expect({ kind, position, count: body.files.length, outcomes }).toEqual({
+					kind,
+					position,
+					count: 3,
+					outcomes: {
+						[`a-${tag}.md`]: "imported",
+						[`b-${tag}.md`]: "imported",
+						[badName]: kind === "duplicate" ? "already_imported" : "rejected",
+					},
+				});
+				expect(response.status).toBe(kind === "duplicate" ? 201 : 207);
 			}
-			const bad =
-				kind === "folder" || kind === "unreadable"
-					? path
-					: kind === "empty"
-						? note(`empty-${tag}.md`, "")
-						: kind === "oversized"
-							? note(`big-${tag}.md`, "x".repeat(25 * 1024 * 1024 + 1))
-							: note(seedName, kind === "duplicate" ? `seed ${tag}` : `changed ${tag}`);
-			entries.splice(position, 0, bad);
-			const form = new FormData();
-			for (const entry of entries) form.append(typeof entry === "string" ? "paths" : "files", entry);
-
-			const response = await post(form, key);
-			const body: { readonly files: readonly Entry[] } = await response.json();
-			const outcomes = Object.fromEntries(body.files.map((file) => [file.fileName, file.outcome]));
-			const badName = typeof bad === "string" ? `${kind}-${tag}.md` : bad.name;
-
-			expect({ kind, position, count: body.files.length, outcomes }).toEqual({
-				kind,
-				position,
-				count: 3,
-				outcomes: {
-					[`a-${tag}.md`]: "imported",
-					[`b-${tag}.md`]: "imported",
-					[badName]: kind === "duplicate" ? "already_imported" : "rejected",
-				},
-			});
-			expect(response.status).toBe(kind === "duplicate" ? 201 : 207);
 		}
-	}
-}, 120_000);
+	},
+	120_000,
+);
 
 test("a conflict after an imported file still reports both files", async () => {
 	const first = new FormData();

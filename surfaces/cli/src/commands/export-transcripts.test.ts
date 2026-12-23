@@ -1,5 +1,5 @@
 import "../../../../tests/support/connector-safety.js";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,4 +130,21 @@ test("CLI fails explicitly when the owner service is unavailable", async () => {
 	}
 	expect(error).toBeInstanceOf(Error);
 	expect(String(error)).toContain("offline");
+});
+
+test("CLI says how many conversations the export skipped", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "signet-export-skip-"));
+	const warnings = spyOn(console, "error").mockImplementation(() => {});
+	const program = new Command();
+	registerExportTranscriptsCommand(program.command("export"), {
+		AGENTS_DIR: directory,
+		fetchDaemonStream: async () => ({ ok: true, response: new Response('{"kind":"summary","skipped":2}\n') }),
+	});
+	try {
+		await program.parseAsync(["node", "test", "export", "transcripts", "--output", join(directory, "export.jsonl")]);
+		expect(String(warnings.mock.calls.at(-1)?.[0])).toContain("Skipped 2 conversation");
+	} finally {
+		warnings.mockRestore();
+		await rm(directory, { recursive: true, force: true });
+	}
 });
