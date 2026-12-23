@@ -1,9 +1,9 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Hono } from "hono";
 import { legacyPrincipal, localPrincipal } from "../../auth/principal";
 import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-agent/__tests__/cross-agent-fixture";
@@ -18,7 +18,7 @@ const previousSignetPath = process.env.SIGNET_PATH;
 const suiteDir = mkdtempSync(join(tmpdir(), "signet-notification-routes-suite-"));
 process.env.SIGNET_PATH = suiteDir;
 const { registerHooksRoutes } = await import("./hooks-routes");
-const { authConfig } = await import("./state");
+const { authConfig, getCurrentMemoryDbPath } = await import("./state");
 
 let dir = "";
 let app: Hono;
@@ -122,7 +122,7 @@ describe("cross-agent notification routes", () => {
 			code: "SYNTHESIS_COMPLETION_RETIRED",
 			version: 1,
 			deprecatedRoute: "/api/hooks/synthesis/complete",
-			replacement: { method: "POST", path: "/api/synthesis/trigger" },
+			replacement: { method: "POST", path: "/api/dream/trigger" },
 			migration: "Dreaming owns manifest-gated MEMORY.md head publication; do not submit content directly.",
 		});
 		expect(readFileSync(memoryPath, "utf8")).toBe(before);
@@ -374,5 +374,48 @@ describe("cross-agent notification routes", () => {
 		expect(await response.json()).toEqual({
 			error: "Cross-agent message capacity reached; wait for retention cleanup before retrying",
 		});
+	});
+});
+
+describe("hook operation outcomes", () => {
+	it("retires the synthesis trigger and names the Dreaming trigger", async () => {
+		const response = await post("/api/synthesis/trigger", {});
+		expect(response.status).toBe(410);
+		expect(await response.json()).toMatchObject({
+			replacement: { method: "POST", path: "/api/dream/trigger" },
+			outcome: { status: "refused", kind: "retired" },
+		});
+	});
+
+	it("rejects claimOnly session-start without a sessionKey instead of reporting a claim", async () => {
+		const response = await post("/api/hooks/session-start", {
+			harness: "codex",
+			runtimePath: "plugin",
+			claimOnly: true,
+		});
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({ outcome: { status: "invalid", field: "sessionKey" } });
+	});
+
+	it("reports a refused compaction summary as not saved", async () => {
+		const database = getCurrentMemoryDbPath();
+		mkdirSync(dirname(database), { recursive: true });
+		if (!existsSync(database)) writeFileSync(database, "");
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db
+				.prepare(
+					"INSERT INTO session_transcript_deletions (agent_id, session_key, watermark, blocked, phase) VALUES ('default', 'deleted-session', ?, 1, 'complete')",
+				)
+				.run(new Date().toISOString()),
+		);
+		const response = await post("/api/hooks/compaction-complete", {
+			harness: "codex",
+			sessionKey: "deleted-session",
+			summary: "The team agreed to ship the outcome contract after review.",
+		});
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body).toMatchObject({ success: false, saved: false, outcome: { status: "skipped" } });
+		expect(body).not.toHaveProperty("bypassed");
 	});
 });

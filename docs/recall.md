@@ -10,8 +10,8 @@ Owner: `authorizeScoredCandidates` in `platform/daemon/src/recall/search/memory-
 
 ## Source rescue rows never claim a scope they can't prove
 
-Source chunks and native memory artifacts join recall as synthetic rows, not `memories` records. Memory-only filters (`type`, `tags`, `who`, `pinned`, `importance_min`, `scope`) switch these paths off, and source-chunk vector fallback is off for project-scoped recall and under date bounds, because chunk embeddings carry neither a project binding nor the content's own date.
+Source chunks and native memory artifacts join recall as synthetic rows, not `memories` records. Memory-only filters (`type`, `tags`, `who`, `pinned`, `importance_min`, `scope`; `hasMemoryOnlyFilters`) switch these paths off. Source-chunk vector fallback is also off for project-scoped recall, for read scopes restricted to projects, and under date bounds, because chunk embeddings carry neither a project binding nor the content's own date.
 
 Why: a source row that cannot satisfy a filter must not be returned as if it did.
 
-Owner: `platform/daemon/src/recall/search/memory-search.ts`.
+Owner: `platform/daemon/src/recall/search/memory-search.ts` (`buildSourceChunkVectorHits`), `platform/daemon/src/recall/search/filters.ts`.

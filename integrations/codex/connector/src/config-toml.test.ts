@@ -2,7 +2,18 @@ import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { isJsonObject } from "@signet/connector-base";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1793,5 +1804,122 @@ describe("CodexConnector.isInstalled", () => {
 			}),
 		);
 		expect(connector().isInstalled()).toBe(false);
+	});
+});
+
+function linkWorkspace(name = "workspace"): string {
+	const path = join(tempHome, name);
+	for (const dir of ["skills/alpha", "memory", ".secrets", ".git"]) mkdirSync(join(path, dir), { recursive: true });
+	writeFileSync(join(path, "agent.yaml"), "name: test\n");
+	writeFileSync(join(path, "AGENTS.md"), "# agents\n");
+	return path;
+}
+
+function gone(path: string): boolean {
+	return lstatSync(path, { throwIfNoEntry: false }) === undefined;
+}
+
+describe("CodexConnector workspace links", () => {
+	test("links the workspace skills directory and removes it on uninstall", async () => {
+		const ws = linkWorkspace();
+		await connector().install(ws);
+
+		expect(readdirSync(codexDir).filter((name) => lstatSync(join(codexDir, name)).isSymbolicLink())).toEqual([
+			"skills",
+		]);
+		expect(readlinkSync(join(codexDir, "skills"))).toBe(join(ws, "skills"));
+
+		await connector().uninstall();
+
+		expect(gone(join(codexDir, "skills"))).toBe(true);
+	});
+
+	test("links each skill, including linked skills, into an existing skills directory", async () => {
+		const ws = linkWorkspace();
+		const vendor = join(tempHome, "vendor", "beta");
+		mkdirSync(vendor, { recursive: true });
+		writeFileSync(join(vendor, "SKILL.md"), "# beta\n");
+		symlinkSync(vendor, join(ws, "skills", "beta"));
+		mkdirSync(join(codexDir, "skills", "mine"), { recursive: true });
+
+		await connector().install(ws);
+
+		expect(readlinkSync(join(codexDir, "skills", "alpha"))).toBe(join(ws, "skills", "alpha"));
+		expect(readlinkSync(join(codexDir, "skills", "beta"))).toBe(join(ws, "skills", "beta"));
+		expect(existsSync(join(codexDir, "skills", "beta", "SKILL.md"))).toBe(true);
+
+		await connector().uninstall();
+
+		expect(gone(join(codexDir, "skills", "alpha"))).toBe(true);
+		expect(gone(join(codexDir, "skills", "beta"))).toBe(true);
+		expect(lstatSync(join(codexDir, "skills", "mine")).isDirectory()).toBe(true);
+	});
+
+	test("removes workspace directory links from earlier installs and keeps everything else", async () => {
+		const ws = linkWorkspace();
+		const other = join(tempHome, "other");
+		mkdirSync(other);
+		for (const name of ["memory", ".secrets", ".git", "skills", "AGENTS.md"])
+			symlinkSync(join(ws, name), join(codexDir, name));
+		symlinkSync(other, join(codexDir, "notes"));
+
+		await connector().install(ws);
+
+		for (const name of ["memory", ".secrets", ".git"]) expect(gone(join(codexDir, name))).toBe(true);
+		expect(readlinkSync(join(codexDir, "skills"))).toBe(join(ws, "skills"));
+		expect(readlinkSync(join(codexDir, "AGENTS.md"))).toBe(join(ws, "AGENTS.md"));
+		expect(readlinkSync(join(codexDir, "notes"))).toBe(other);
+	});
+
+	test.each([false, true])(
+		"reconnecting to another workspace switches the skill links; existing dir=%p",
+		async (real) => {
+			const first = linkWorkspace();
+			const second = linkWorkspace("second");
+			if (real) mkdirSync(join(codexDir, "skills"));
+			await connector().install(first);
+
+			await connector().install(second);
+
+			expect(readlinkSync(real ? join(codexDir, "skills", "alpha") : join(codexDir, "skills"))).toBe(
+				real ? join(second, "skills", "alpha") : join(second, "skills"),
+			);
+		},
+	);
+
+	test("cleans a Codex home that is itself a symlink", async () => {
+		const ws = linkWorkspace();
+		const real = join(tempHome, "real-home");
+		rmSync(codexDir, { recursive: true, force: true });
+		mkdirSync(real);
+		symlinkSync(real, codexDir);
+		symlinkSync(join(ws, "memory"), join(real, "memory"));
+
+		await connector().install(ws);
+
+		expect(gone(join(real, "memory"))).toBe(true);
+	});
+
+	test.skipIf(process.getuid?.() === 0)("uninstall succeeds when the skills directory is unreadable", async () => {
+		const ws = linkWorkspace();
+		mkdirSync(join(codexDir, "skills"));
+		await connector().install(ws);
+		chmodSync(join(codexDir, "skills"), 0o000);
+		try {
+			await connector().uninstall();
+		} finally {
+			chmodSync(join(codexDir, "skills"), 0o755);
+		}
+		expect(lstatSync(join(codexDir, "skills")).isDirectory()).toBe(true);
+	});
+
+	test("native plugin install removes workspace directory links and keeps the skills link", async () => {
+		const ws = linkWorkspace();
+		for (const name of ["memory", ".secrets", "skills"]) symlinkSync(join(ws, name), join(codexDir, name));
+
+		await nativePluginConnector().install(ws);
+
+		for (const name of ["memory", ".secrets"]) expect(gone(join(codexDir, name))).toBe(true);
+		expect(readlinkSync(join(codexDir, "skills"))).toBe(join(ws, "skills"));
 	});
 });

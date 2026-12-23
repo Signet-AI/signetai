@@ -362,8 +362,8 @@ function seedArtifact(
 	db.prepare(
 		`INSERT INTO memory_artifacts
 		 (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token,
-		  captured_at, content, updated_at, is_deleted)
-		 VALUES (?, ?, ?, 'source_obsidian_markdown', ?, ?, ?, ?, ?, ?, 0)`,
+		  captured_at, ended_at, content, updated_at, is_deleted)
+		 VALUES (?, ?, ?, 'source_obsidian_markdown', ?, ?, ?, ?, '2026-01-01T00:00:00.000Z', ?, ?, 0)`,
 	).run(agentId, path, revision, `session-${path}`, `session-${path}`, `token-${path}`, capturedAt, content, arrivedAt);
 }
 

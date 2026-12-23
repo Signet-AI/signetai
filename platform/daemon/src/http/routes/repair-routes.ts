@@ -1,23 +1,28 @@
 import { spawnHidden } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
+import { ParkedMigrationReverifyRefused, reverifyParkedMigration } from "../../db/integrity/migration-verify";
+import { getDbOwnerMaintenance } from "../../db/maintenance/maintenance";
+import { getDreamingWorkerAgentIds } from "../../dreaming/passes/worker";
 import { type AuthConfig, requirePermission } from "../../auth";
 import type { ReadDb, WriteDb } from "../../db/owner/accessor";
 import { type DbAccessor, getDbAccessor } from "../../db/owner/accessor.js";
+import { isDbOwnerUnavailable } from "../../db/owner/client";
 import { fetchEmbedding } from "../../inference/embeddings/fetch.js";
-import { linkMemoryToEntities, previewMemoryEntityLinks } from "../../recall/graph/inline-entity-linker.js";
 import { loadMemoryConfig } from "../../config/memory-config.js";
 import { clusterEntities } from "../../ontology/graph/community-detection.js";
 import { getRetentionWorker } from "../../workers/index.js";
+import { retentionPurged } from "../../workers/retention.js";
 import {
 	checkFtsConsistency,
 	cleanOrphanedEmbeddings,
+	combineRepairResults,
 	deduplicateMemories,
 	findDeadMemories,
 	forgetDeadMemories,
-	type GenericEntityCursor,
 	getDedupStats,
 	getEmbeddingGapStats,
+	backfillHintBatch,
 	integrityCheck,
 	pruneChunkGroupEntities,
 	pruneGenericEntities,
@@ -25,13 +30,22 @@ import {
 	type RepairContext,
 	type RepairResult,
 	rebuildDerivedIndexes,
+	relinkEntityBatch,
 	reembedMissingMemories,
 	reembedModelMigration,
 	releaseStaleLeases,
 	requeueDeadJobs,
 	resyncVectorIndex,
 } from "../../db/maintenance/repair-actions.js";
-import { jsonBody } from "../server/request-body";
+import {
+	ALL_AGENTS_SCOPE,
+	decodeRepairCursor,
+	encodeRepairCursor,
+	type RepairCursorKey,
+	type RepairCursorKind,
+} from "../../db/maintenance/repair-cursor";
+import { decodeBody } from "../server/request-body";
+import { json, respondInvalid, respondRepair } from "../server/outcome";
 import { resolveScopedAgent } from "../server/request-scope";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { which } from "../../runtime/service/which.js";
@@ -45,64 +59,39 @@ function resolveRepairContext(c: Context): RepairContext {
 	return { reason, actor, actorType, requestId };
 }
 
-function repairHttpStatus(result: RepairResult): 200 | 400 | 429 | 500 {
-	if (result.success) return 200;
-	if (result.details?.status === "running") return 200;
-	if (result.details?.invalidInput === true) return 400;
-	if (
-		/cooldown active|hourly budget exhausted|retry backoff|denied by policy gate|autonomous\.|agents cannot trigger repairs|already in progress|owner (?:admission|job).*?(?:deadline|queue)|global vector reconciliation|cancelled|time budget|byte budget/i.test(
-			result.message,
-		)
-	) {
-		return 429;
-	}
-	return 500;
+interface AgentBody {
+	readonly agentId?: string | null;
+	readonly agent_id?: string | null;
 }
 
-type VectorRepairOptions = {
-	batchSize?: number;
-	maxVectorBytes?: number;
-	maxBatches?: number;
-	runBudgetMs?: number;
-	signal?: AbortSignal;
-};
-
-function readPositiveNumber(body: Readonly<Record<string, unknown>>, key: string): number | undefined {
-	const value = body[key];
-	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+interface VectorBody extends AgentBody {
+	readonly batchSize?: number | null;
+	readonly maxVectorBytes?: number | null;
+	readonly maxBatches?: number | null;
+	readonly runBudgetMs?: number | null;
 }
 
-function vectorRepairOptions(
-	body: Readonly<Record<string, unknown>>,
-	signal: AbortSignal | undefined,
-): VectorRepairOptions {
-	const options: VectorRepairOptions = {};
-	for (const key of ["batchSize", "maxVectorBytes", "maxBatches", "runBudgetMs"] as const) {
-		const value = readPositiveNumber(body, key);
-		if (value !== undefined) options[key] = value;
-	}
-	if (signal !== undefined) options.signal = signal;
-	return options;
+function vectorRepairOptions(body: VectorBody, signal: AbortSignal) {
+	return {
+		batchSize: body.batchSize ?? undefined,
+		maxVectorBytes: body.maxVectorBytes ?? undefined,
+		maxBatches: body.maxBatches ?? undefined,
+		runBudgetMs: body.runBudgetMs ?? undefined,
+		signal,
+	};
 }
 
-function rejectGlobalVectorRepair(body: Readonly<Record<string, unknown>>): Response | null {
-	if (body.allAgents !== true && readString(body, "scope") !== "all") return null;
+function rejectGlobalVectorRepair(body: { readonly allAgents?: boolean | null; readonly scope?: string | null }) {
+	if (body.allAgents !== true && body.scope !== "all") return null;
 	return Response.json(
 		{ error: "global vector reconciliation is not exposed; provide one resolved agentId" },
 		{ status: 403 },
 	);
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-	return value as Record<string, unknown>;
-}
-
-function readString(record: Readonly<Record<string, unknown>>, key: string): string | undefined {
-	const value = record[key];
-	if (typeof value !== "string") return undefined;
-	const trimmed = value.trim();
-	return trimmed.length > 0 ? trimmed : undefined;
+function readString(value: string | null | undefined): string | undefined {
+	const trimmed = value?.trim();
+	return trimmed ? trimmed : undefined;
 }
 
 export function registerRepairRoutes(
@@ -119,6 +108,53 @@ export function registerRepairRoutes(
 	const resolveMemoryConfig = deps.loadMemoryConfig ?? loadMemoryConfig;
 	const resolveExecutable = deps.resolveExecutable ?? which;
 	const spawnCommand = deps.spawnCommand ?? spawnHidden;
+	const accessor = (): DbAccessor => deps.getDbAccessor?.() ?? getDbAccessor();
+	const scopedAgent = (c: Context, body: AgentBody) =>
+		resolveScopedAgent(
+			c.get("auth")?.claims ?? null,
+			effectiveAuthConfig.mode,
+			readString(body.agentId) ??
+				readString(body.agent_id) ??
+				c.req.query("agentId") ??
+				c.req.query("agent_id") ??
+				c.req.header("x-signet-agent-id"),
+			resolveDaemonAgentId(),
+		);
+	const targetAgents = async (
+		c: Context,
+		body: AgentBody & { readonly scope?: string | null },
+	): Promise<readonly string[] | Response> => {
+		if (body.scope === "all") {
+			if (readString(body.agentId) ?? readString(body.agent_id))
+				return respondInvalid(c, "scope", "scope all cannot be combined with agentId");
+			return await getDreamingWorkerAgentIds(accessor(), resolveDaemonAgentId(), getDbOwnerMaintenance() ?? undefined);
+		}
+		const scoped = scopedAgent(c, body);
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		return [scoped.agentId];
+	};
+	const readCursor = <K extends RepairCursorKind>(
+		c: Context,
+		kind: K,
+		scope: string,
+		cursor: string | null | undefined,
+	): { readonly key: RepairCursorKey<K> | undefined } | Response => {
+		if (cursor === undefined || cursor === null) return { key: undefined };
+		const decoded = decodeRepairCursor(kind, scope, cursor);
+		return decoded.ok ? { key: decoded.key } : respondInvalid(c, "cursor", decoded.reason);
+	};
+	const forAgents = async (
+		c: Context,
+		action: string,
+		agents: readonly string[],
+		run: (agentId: string) => Promise<RepairResult>,
+	): Promise<Response> => {
+		if (agents.length === 1 && agents[0] !== undefined) return respondRepair(c, await run(agents[0]));
+		const results: RepairResult[] = [];
+		for (const agentId of agents) results.push(await run(agentId));
+		return respondRepair(c, combineRepairResults(action, results));
+	};
+
 	app.use("/api/repair/*", async (c, next) => {
 		if (c.get("organization"))
 			return c.json({ error: "Use a tracked organization operator job", reason: "tracked_job_required" }, 409);
@@ -131,46 +167,41 @@ export function registerRepairRoutes(
 	});
 
 	app.post("/api/repair/requeue-dead", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
-		const ctx = resolveRepairContext(c);
-		const result = await requeueDeadJobs(getDbAccessor(), cfg.pipelineV2, ctx, repairLimiter);
-		return c.json(result, result.success ? 200 : 429);
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		return respondRepair(c, await requeueDeadJobs(accessor(), cfg.pipelineV2, resolveRepairContext(c), repairLimiter));
 	});
 
 	app.post("/api/repair/release-leases", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
-		const ctx = resolveRepairContext(c);
-		const result = await releaseStaleLeases(getDbAccessor(), cfg.pipelineV2, ctx, repairLimiter);
-		return c.json(result, result.success ? 200 : 429);
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		return respondRepair(
+			c,
+			await releaseStaleLeases(accessor(), cfg.pipelineV2, resolveRepairContext(c), repairLimiter),
+		);
 	});
 
 	app.post("/api/repair/check-fts", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
-		const ctx = resolveRepairContext(c);
-		let repair = false;
-		try {
-			const body = await jsonBody(c)();
-			repair = body?.repair === true;
-		} catch {}
-		const result = await checkFtsConsistency(getDbAccessor(), cfg.pipelineV2, ctx, repairLimiter, repair);
-		return c.json(result, result.success ? 200 : 429);
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		const body = await decodeBody(c, "CheckFtsBody");
+		return respondRepair(
+			c,
+			await checkFtsConsistency(
+				accessor(),
+				cfg.pipelineV2,
+				resolveRepairContext(c),
+				repairLimiter,
+				body.repair === true,
+			),
+		);
 	});
 
 	app.post("/api/repair/retention-sweep", async (c) => {
 		const worker = getRetentionWorker();
 		if (!worker) return c.json({ error: "retention worker unavailable" }, 503);
 		const details = await worker.sweep();
-		const affected =
-			details.graphLinksPurged +
-			details.embeddingsPurged +
-			details.tombstonesPurged +
-			details.historyPurged +
-			details.completedJobsPurged +
-			details.deadJobsPurged +
-			details.sessionRecallEventsPurged;
-		return c.json({
+		const affected = retentionPurged(details);
+		return respondRepair(c, {
 			action: "retention_sweep",
-			success: true,
+			outcome: { status: "completed" },
 			affected,
 			message: `retention sweep completed; ${affected} row(s) purged`,
 			details,
@@ -178,191 +209,129 @@ export function registerRepairRoutes(
 	});
 
 	app.get("/api/repair/embedding-gaps", async (c) => {
-		const accessor = deps.getDbAccessor?.() ?? getDbAccessor();
-		const scoped = resolveScopedAgent(
-			c.get("auth")?.claims ?? null,
-			effectiveAuthConfig.mode,
-			c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id"),
-			resolveDaemonAgentId(),
-		);
+		const scoped = scopedAgent(c, {});
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
-		const stats = await getEmbeddingGapStats(accessor, scoped.agentId);
-		return c.json(stats);
+		return json(c, await getEmbeddingGapStats(accessor(), scoped.agentId));
 	});
 
 	app.post("/api/repair/re-embed", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
-		const accessor = deps.getDbAccessor?.() ?? getDbAccessor();
-		const ctx = resolveRepairContext(c);
-		let batchSize = 20;
-		let dryRun = false;
-		let fullSweep = false;
-		let operationId: string | undefined;
-		let invalidBatchSize = false;
-
-		let body: Record<string, unknown> = {};
-		try {
-			body = asRecord(await jsonBody(c)());
-			if (typeof body.dryRun === "boolean") dryRun = body.dryRun;
-			if (typeof body.fullSweep === "boolean") fullSweep = body.fullSweep;
-			operationId = readString(body, "operationId") ?? readString(body, "operation_id");
-		} catch {}
-		const options = vectorRepairOptions(body, c.req.raw.signal);
-		if ("batchSize" in body) {
-			if (options.batchSize === undefined || !Number.isInteger(options.batchSize)) {
-				invalidBatchSize = true;
-			} else {
-				batchSize = options.batchSize;
-			}
-		}
-		const scoped = resolveScopedAgent(
-			c.get("auth")?.claims ?? null,
-			effectiveAuthConfig.mode,
-			readString(body, "agentId") ??
-				readString(body, "agent_id") ??
-				c.req.query("agentId") ??
-				c.req.query("agent_id") ??
-				c.req.header("x-signet-agent-id"),
-			resolveDaemonAgentId(),
-		);
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		const body = await decodeBody(c, "ReembedBody");
+		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
-		if (invalidBatchSize) return c.json({ error: "batchSize must be a positive integer" }, 400);
-
 		const result = await reembedMissingMemories(
-			accessor,
-			cfg.pipelineV2,
-			ctx,
-			repairLimiter,
-			fetchEmbedding,
-			cfg.embedding,
-			scoped.agentId,
-			batchSize,
-			dryRun,
-			fullSweep,
-			operationId ?? c.req.query("operationId") ?? c.req.query("operation_id") ?? undefined,
-			undefined,
-			options,
-		);
-
-		return c.json(result, repairHttpStatus(result));
-	});
-
-	app.post("/api/repair/re-embed-migration", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
-		const body = asRecord(await jsonBody(c)().catch((): Record<string, unknown> => ({})));
-		const scoped = resolveScopedAgent(
-			c.get("auth")?.claims ?? null,
-			effectiveAuthConfig.mode,
-			readString(body, "agentId") ??
-				readString(body, "agent_id") ??
-				c.req.query("agentId") ??
-				c.req.query("agent_id") ??
-				c.req.header("x-signet-agent-id"),
-			resolveDaemonAgentId(),
-		);
-		if (scoped.error) return c.json({ error: scoped.error }, 403);
-		const result = await reembedModelMigration(
-			getDbAccessor(),
+			accessor(),
 			cfg.pipelineV2,
 			resolveRepairContext(c),
 			repairLimiter,
 			fetchEmbedding,
 			cfg.embedding,
 			scoped.agentId,
-			typeof body.batchSize === "number" ? body.batchSize : 50,
+			body.batchSize ?? 20,
 			body.dryRun === true,
-			body.all === true,
+			body.fullSweep === true,
+			readString(body.operationId) ??
+				readString(body.operation_id) ??
+				c.req.query("operationId") ??
+				c.req.query("operation_id") ??
+				undefined,
+			undefined,
+			vectorRepairOptions(body, c.req.raw.signal),
 		);
-		return c.json(result, repairHttpStatus(result));
+		return respondRepair(c, result);
+	});
+
+	app.post("/api/repair/re-embed-migration", async (c) => {
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		const body = await decodeBody(c, "ReembedMigrationBody");
+		const scoped = scopedAgent(c, body);
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		const cursor = readCursor(c, "re-embed-migration", scoped.agentId, body.cursor);
+		if (cursor instanceof Response) return cursor;
+		const result = await reembedModelMigration(
+			accessor(),
+			cfg.pipelineV2,
+			resolveRepairContext(c),
+			repairLimiter,
+			fetchEmbedding,
+			cfg.embedding,
+			scoped.agentId,
+			body.batchSize ?? 50,
+			body.dryRun === true,
+			{ all: body.all === true, cursor: cursor.key },
+		);
+		const next = result.details?.cursor;
+		return respondRepair(c, {
+			...result,
+			details: {
+				...result.details,
+				cursor:
+					typeof next === "string" && next.length > 0
+						? encodeRepairCursor("re-embed-migration", scoped.agentId, next)
+						: null,
+			},
+		});
 	});
 
 	app.post("/api/repair/resync-vec", async (c) => {
 		const cfg = resolveMemoryConfig(AGENTS_DIR);
-		const body = asRecord(await jsonBody(c)().catch((): Record<string, unknown> => ({})));
-		const ctx = resolveRepairContext(c);
+		const body = await decodeBody(c, "VectorRepairBody");
 		const globalRejection = rejectGlobalVectorRepair(body);
 		if (globalRejection !== null) return globalRejection;
-		const scoped = resolveScopedAgent(
-			c.get("auth")?.claims ?? null,
-			effectiveAuthConfig.mode,
-			readString(body, "agentId") ??
-				readString(body, "agent_id") ??
-				c.req.query("agentId") ??
-				c.req.query("agent_id") ??
-				c.req.header("x-signet-agent-id"),
-			resolveDaemonAgentId(),
-		);
+		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
 		const result = await resyncVectorIndex(
-			deps.getDbAccessor?.() ?? getDbAccessor(),
+			accessor(),
 			cfg.pipelineV2,
-			ctx,
+			resolveRepairContext(c),
 			repairLimiter,
 			scoped.agentId,
 			vectorRepairOptions(body, c.req.raw.signal),
 		);
-		return c.json(result, repairHttpStatus(result));
+		return respondRepair(c, result);
 	});
 
 	app.post("/api/repair/clean-orphans", async (c) => {
 		const cfg = resolveMemoryConfig(AGENTS_DIR);
-		const body = asRecord(await jsonBody(c)().catch((): Record<string, unknown> => ({})));
-		const ctx = resolveRepairContext(c);
+		const body = await decodeBody(c, "VectorRepairBody");
 		const globalRejection = rejectGlobalVectorRepair(body);
 		if (globalRejection !== null) return globalRejection;
-		const scoped = resolveScopedAgent(
-			c.get("auth")?.claims ?? null,
-			effectiveAuthConfig.mode,
-			readString(body, "agentId") ??
-				readString(body, "agent_id") ??
-				c.req.query("agentId") ??
-				c.req.query("agent_id") ??
-				c.req.header("x-signet-agent-id"),
-			resolveDaemonAgentId(),
-		);
+		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
 		const options = vectorRepairOptions(body, c.req.raw.signal);
 		const result = await cleanOrphanedEmbeddings(
-			deps.getDbAccessor?.() ?? getDbAccessor(),
+			accessor(),
 			cfg.pipelineV2,
-			ctx,
+			resolveRepairContext(c),
 			repairLimiter,
-			options.batchSize ?? Number.MAX_SAFE_INTEGER,
+			options.batchSize,
 			scoped.agentId,
-			{
-				maxVectorBytes: options.maxVectorBytes,
-				maxBatches: options.maxBatches,
-				runBudgetMs: options.runBudgetMs,
-				signal: options.signal,
-				throwOnFailure: false,
-			},
+			{ ...options, throwOnFailure: false },
 		);
-		return c.json(result, repairHttpStatus(result));
+		return respondRepair(c, result);
 	});
 
 	app.get("/api/repair/dedup-stats", async (c) => {
-		const stats = await getDedupStats(getDbAccessor());
-		return c.json(stats);
+		const scoped = scopedAgent(c, {});
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		return json(c, await getDedupStats(accessor(), scoped.agentId));
 	});
 
 	app.post("/api/repair/deduplicate", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		const body = await decodeBody(c, "DeduplicateBody");
+		const agents = await targetAgents(c, body);
+		if (agents instanceof Response) return agents;
 		const ctx = resolveRepairContext(c);
-		const options: {
-			batchSize?: number;
-			dryRun?: boolean;
-			semanticThreshold?: number;
-			semanticEnabled?: boolean;
-		} = {};
-		try {
-			const body = await jsonBody(c)();
-			if (typeof body?.batchSize === "number") options.batchSize = body.batchSize;
-			if (typeof body?.dryRun === "boolean") options.dryRun = body.dryRun;
-			if (typeof body?.semanticThreshold === "number") options.semanticThreshold = body.semanticThreshold;
-			if (typeof body?.semanticEnabled === "boolean") options.semanticEnabled = body.semanticEnabled;
-		} catch {}
-		const result = await deduplicateMemories(getDbAccessor(), cfg.pipelineV2, ctx, repairLimiter, options);
-		return c.json(result, repairHttpStatus(result));
+		return forAgents(c, "deduplicateMemories", agents, (agentId) =>
+			deduplicateMemories(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
+				agentId,
+				batchSize: body.batchSize ?? undefined,
+				dryRun: body.dryRun ?? undefined,
+				semanticThreshold: body.semanticThreshold ?? undefined,
+				semanticEnabled: body.semanticEnabled ?? undefined,
+			}),
+		);
 	});
 
 	app.post("/api/repair/backfill-skipped", (c) =>
@@ -376,81 +345,64 @@ export function registerRepairRoutes(
 	);
 
 	app.post("/api/repair/prune-chunk-groups", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		const body = await decodeBody(c, "PruneChunkGroupsBody");
+		const agents = await targetAgents(c, body);
+		if (agents instanceof Response) return agents;
 		const ctx = resolveRepairContext(c);
-		let batchSize = 500;
-		let dryRun = false;
-		try {
-			const body = await jsonBody(c)();
-			if (typeof body?.batchSize === "number") batchSize = body.batchSize;
-			if (typeof body?.dryRun === "boolean") dryRun = body.dryRun;
-		} catch {}
-		const result = await pruneChunkGroupEntities(getDbAccessor(), cfg.pipelineV2, ctx, repairLimiter, {
-			batchSize,
-			dryRun,
-		});
-		return c.json(result, repairHttpStatus(result));
+		return forAgents(c, "pruneChunkGroupEntities", agents, (agentId) =>
+			pruneChunkGroupEntities(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
+				agentId,
+				batchSize: body.batchSize ?? undefined,
+				dryRun: body.dryRun === true,
+			}),
+		);
 	});
 
 	app.post("/api/repair/prune-singleton-entities", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		const body = await decodeBody(c, "PruneEntitiesBody");
+		const agents = await targetAgents(c, body);
+		if (agents instanceof Response) return agents;
 		const ctx = resolveRepairContext(c);
-		let batchSize = 200;
-		let dryRun = false;
-		let maxMentions = 1;
-		try {
-			const body = await jsonBody(c)();
-			if (typeof body?.batchSize === "number") batchSize = body.batchSize;
-			if (typeof body?.dryRun === "boolean") dryRun = body.dryRun;
-			if (typeof body?.maxMentions === "number") maxMentions = body.maxMentions;
-		} catch {}
-		const result = await pruneSingletonExtractedEntities(getDbAccessor(), cfg.pipelineV2, ctx, repairLimiter, {
-			batchSize,
-			dryRun,
-			maxMentions,
-		});
-		return c.json(result, repairHttpStatus(result));
+		return forAgents(c, "pruneSingletonExtractedEntities", agents, (agentId) =>
+			pruneSingletonExtractedEntities(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
+				agentId,
+				batchSize: body.batchSize ?? undefined,
+				dryRun: body.dryRun === true,
+				maxMentions: body.maxMentions ?? undefined,
+			}),
+		);
 	});
 
 	app.post("/api/repair/prune-generic-entities", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
-		const ctx = resolveRepairContext(c);
-		let batchSize = 100;
-		let candidateLimit: number | undefined;
-		let inspectionLimit: number | undefined;
-		let cursor: GenericEntityCursor | undefined;
-		let dryRun = true;
-		let body: Record<string, unknown> = {};
-		try {
-			body = asRecord(await jsonBody(c)());
-			if (typeof body?.batchSize === "number") batchSize = body.batchSize;
-			if (typeof body?.candidateLimit === "number") candidateLimit = body.candidateLimit;
-			if (typeof body?.inspectionLimit === "number") inspectionLimit = body.inspectionLimit;
-			if (body.cursor !== undefined) cursor = body.cursor as GenericEntityCursor;
-			if (typeof body?.dryRun === "boolean") dryRun = body.dryRun;
-		} catch {}
-		const scoped = resolveScopedAgent(
-			c.get("auth")?.claims ?? null,
-			effectiveAuthConfig.mode,
-			readString(body, "agentId") ??
-				readString(body, "agent_id") ??
-				c.req.query("agentId") ??
-				c.req.query("agent_id") ??
-				c.req.header("x-signet-agent-id"),
-			resolveDaemonAgentId(),
-		);
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		const body = await decodeBody(c, "PruneGenericEntitiesBody");
+		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
-		const accessor = deps.getDbAccessor?.() ?? getDbAccessor();
-		const result = await pruneGenericEntities(accessor, cfg.pipelineV2, ctx, repairLimiter, {
-			batchSize,
-			candidateLimit,
-			inspectionLimit,
-			dryRun,
+		const cursor = readCursor(c, "prune-generic-entities", scoped.agentId, body.cursor);
+		if (cursor instanceof Response) return cursor;
+		const result = await pruneGenericEntities(accessor(), cfg.pipelineV2, resolveRepairContext(c), repairLimiter, {
+			batchSize: body.batchSize ?? undefined,
+			candidateLimit: body.candidateLimit ?? undefined,
+			inspectionLimit: body.inspectionLimit ?? undefined,
+			dryRun: body.dryRun ?? true,
 			agentId: scoped.agentId,
-			cursor,
+			cursor: cursor.key === undefined ? undefined : { ...cursor.key, agentId: scoped.agentId },
 			signal: c.req.raw.signal,
 		});
-		return c.json(result, repairHttpStatus(result));
+		const next: unknown = result.details?.cursor;
+		const key =
+			typeof next === "object" && next !== null && "updatedAt" in next && "id" in next && "scanGeneration" in next
+				? { updatedAt: String(next.updatedAt), id: String(next.id), scanGeneration: Number(next.scanGeneration) }
+				: null;
+		return respondRepair(c, {
+			...result,
+			details: {
+				...result.details,
+				cursor: key === null ? null : encodeRepairCursor("prune-generic-entities", scoped.agentId, key),
+			},
+		});
 	});
 
 	app.get("/api/repair/cold-stats", (c) => {
@@ -499,12 +451,7 @@ export function registerRepairRoutes(
 	});
 
 	app.post("/api/repair/cluster-entities", (c) => {
-		const scoped = resolveScopedAgent(
-			c.get("auth")?.claims ?? null,
-			effectiveAuthConfig.mode,
-			c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id"),
-			resolveDaemonAgentId(),
-		);
+		const scoped = scopedAgent(c, {});
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 		const result = getDbAccessor().withWriteTx(
@@ -515,267 +462,108 @@ export function registerRepairRoutes(
 	});
 
 	app.post("/api/repair/relink-entities", async (c) => {
-		let batchSize = 500;
-		let dryRun = false;
-		let body: Record<string, unknown> = {};
-		try {
-			body = asRecord(await jsonBody(c)());
-			if (typeof body.batchSize === "number" && Number.isFinite(body.batchSize) && body.batchSize > 0) {
-				batchSize = Math.min(Math.floor(body.batchSize), 500);
-			}
-			if (typeof body.dryRun === "boolean") dryRun = body.dryRun;
-		} catch {}
-		const scoped = resolveScopedAgent(
-			c.get("auth")?.claims ?? null,
-			effectiveAuthConfig.mode,
-			readString(body, "agentId") ??
-				readString(body, "agent_id") ??
-				c.req.query("agentId") ??
-				c.req.query("agent_id") ??
-				c.req.header("x-signet-agent-id"),
-			resolveDaemonAgentId(),
-		);
+		const body = await decodeBody(c, "KeysetRepairBody");
+		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
-		const accessor = deps.getDbAccessor?.() ?? getDbAccessor();
-
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const unlinked = accessor.withReadDb(
-			(db: ReadDb) =>
-				db
-					.prepare(
-						`SELECT id, content FROM memories
-			 WHERE is_deleted = 0
-			   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
-			   AND id NOT IN (SELECT DISTINCT memory_id FROM memory_entity_mentions)
-			 LIMIT ?`,
-					)
-					.all(scoped.agentId, batchSize) as Array<{ id: string; content: string }>,
-			"db:repair.relink-entities.select",
-		);
-
-		if (unlinked.length === 0) {
-			return c.json({
-				action: "relink-entities",
-				dryRun,
-				processed: 0,
-				linked: 0,
-				entities: 0,
-				aspects: 0,
-				attributes: 0,
-				remaining: 0,
-				...(dryRun ? { projectedRemaining: 0 } : {}),
-				message: "all memories linked",
-			});
-		}
-
-		if (dryRun) {
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-			const preview = accessor.withReadDb((db: ReadDb) => {
-				let linked = 0;
-				let entities = 0;
-				let aspects = 0;
-				let attributes = 0;
-				let linkedMemories = 0;
-
-				for (const mem of unlinked) {
-					const result = previewMemoryEntityLinks(db, mem.id, mem.content, scoped.agentId);
-					linked += result.linked;
-					entities += result.entityIds.length;
-					aspects += result.aspects;
-					attributes += result.attributes;
-					if (result.linked > 0) linkedMemories++;
-				}
-
-				const remaining = (
-					db
-						.prepare(
-							`SELECT COUNT(*) as cnt FROM memories
-			 WHERE is_deleted = 0
-			   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
-			   AND id NOT IN (SELECT DISTINCT memory_id FROM memory_entity_mentions)`,
-						)
-						.get(scoped.agentId) as { cnt: number }
-				).cnt;
-
-				return { linked, entities, aspects, attributes, linkedMemories, remaining };
-			}, "db:repair.relink-entities.preview");
-			const projectedRemaining = Math.max(0, preview.remaining - preview.linkedMemories);
-			return c.json({
+		const agentId = scoped.agentId;
+		const batchSize = body.batchSize ?? 500;
+		const decoded = readCursor(c, "relink-entities", agentId, body.cursor);
+		if (decoded instanceof Response) return decoded;
+		const cursor = decoded.key ?? "";
+		const batch = await relinkEntityBatch(accessor(), { agentId, batchSize, cursor, dryRun: body.dryRun === true });
+		const next = batch.cursor ? encodeRepairCursor("relink-entities", agentId, batch.cursor) : null;
+		const counts = {
+			processed: batch.processed,
+			linked: batch.linked,
+			entities: batch.entities,
+			aspects: batch.aspects,
+			attributes: batch.attributes,
+		};
+		if (body.dryRun === true) {
+			const projectedRemaining = Math.max(0, batch.remaining - batch.memories);
+			return json(c, {
 				action: "relink-entities",
 				dryRun: true,
-				processed: unlinked.length,
-				linked: preview.linked,
-				entities: preview.entities,
-				aspects: preview.aspects,
-				attributes: preview.attributes,
-				remaining: preview.remaining,
+				...counts,
+				remaining: batch.remaining,
 				projectedRemaining,
-				message: `dry run: ${preview.linked} link(s) would be added across ${preview.linkedMemories} memories; ${projectedRemaining} would remain unlinked`,
+				cursor: next,
+				affected: 0,
+				complete: batch.processed < batchSize,
+				message: `dry run: ${batch.linked} link(s) would be added across ${batch.memories} memories; ${projectedRemaining} would remain unlinked`,
 			});
 		}
-
-		let linked = 0;
-		let entities = 0;
-		let aspects = 0;
-		let attributes = 0;
-
-		for (const mem of unlinked) {
-			// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-			const result = accessor.withWriteTx(
-				(db: WriteDb) => linkMemoryToEntities(db, mem.id, mem.content, scoped.agentId),
-				"db:repair.relink-entities.write",
-			);
-			linked += result.linked;
-			entities += result.entityIds.length;
-			aspects += result.aspects;
-			attributes += result.attributes;
-		}
-
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const remaining = accessor.withReadDb(
-			(db: ReadDb) =>
-				(
-					db
-						.prepare(
-							`SELECT COUNT(*) as cnt FROM memories
-			 WHERE is_deleted = 0
-			   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
-			   AND id NOT IN (SELECT DISTINCT memory_id FROM memory_entity_mentions)`,
-						)
-						.get(scoped.agentId) as { cnt: number }
-				).cnt,
-			"db:repair.relink-entities.remaining",
-		);
-
-		return c.json({
+		return json(c, {
 			action: "relink-entities",
 			dryRun: false,
-			processed: unlinked.length,
-			linked,
-			entities,
-			aspects,
-			attributes,
-			remaining,
-			message: remaining > 0 ? `${remaining} memories still need linking — call again` : "all memories linked",
+			...counts,
+			remaining: batch.remaining,
+			cursor: next,
+			affected: batch.memories,
+			complete: batch.remaining === 0,
+			message:
+				batch.remaining > 0
+					? `${batch.remaining} memories still need linking — call again with cursor`
+					: "all memories visited",
 		});
 	});
 
 	app.post("/api/repair/backfill-hints", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
-		if (!cfg.pipelineV2.hints?.enabled) {
-			return c.json({ error: "Hints disabled in pipeline config" }, 400);
-		}
-
-		let batchSize = 50;
-		try {
-			const body = await jsonBody(c)();
-			if (typeof body?.batchSize === "number") batchSize = Math.min(body.batchSize, 200);
-		} catch {}
-
-		const accessor = getDbAccessor();
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const unhinted = accessor.withReadDb(
-			(db: ReadDb) =>
-				db
-					.prepare(
-						`SELECT m.id, m.content FROM memories m
-			 WHERE m.is_deleted = 0 AND m.scope IS NULL
-			   AND m.id NOT IN (SELECT DISTINCT memory_id FROM memory_hints)
-			 ORDER BY m.created_at DESC
-			 LIMIT ?`,
-					)
-					.all(batchSize) as Array<{ id: string; content: string }>,
-			"db:repair.backfill-hints.select",
-		);
-
-		if (unhinted.length === 0) {
-			return c.json({
-				action: "backfill-hints",
-				enqueued: 0,
-				remaining: 0,
-				message: "all unscoped memories have hints",
-			});
-		}
-
-		const { enqueueHintsJob: enqueue } = await import("../../workers/prospective-index.js");
-		let enqueued = 0;
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-		accessor.withWriteTx((db: WriteDb) => {
-			for (const mem of unhinted) {
-				enqueue(db, mem.id, mem.content);
-				enqueued++;
-			}
-		}, "db:repair.backfill-hints.enqueue");
-
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const remaining = accessor.withReadDb(
-			(db: ReadDb) =>
-				(
-					db
-						.prepare(
-							`SELECT COUNT(*) as cnt FROM memories
-			 WHERE is_deleted = 0 AND scope IS NULL
-			   AND id NOT IN (SELECT DISTINCT memory_id FROM memory_hints)`,
-						)
-						.get() as { cnt: number }
-				).cnt,
-			"db:repair.backfill-hints.remaining",
-		);
-
-		return c.json({
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		if (!cfg.pipelineV2.hints?.enabled) return c.json({ error: "Hints disabled in pipeline config" }, 400);
+		const body = await decodeBody(c, "BackfillHintsBody");
+		const decoded = readCursor(c, "backfill-hints", ALL_AGENTS_SCOPE, body.cursor);
+		if (decoded instanceof Response) return decoded;
+		const batch = await backfillHintBatch(accessor(), { batchSize: body.batchSize ?? 50, cursor: decoded.key ?? "" });
+		const remaining = batch.remaining;
+		return json(c, {
 			action: "backfill-hints",
-			enqueued,
+			enqueued: batch.enqueued,
+			processed: batch.processed,
+			affected: batch.enqueued,
 			remaining,
+			cursor: batch.cursor ? encodeRepairCursor("backfill-hints", ALL_AGENTS_SCOPE, batch.cursor) : null,
+			complete: remaining === 0,
 			message:
 				remaining > 0
-					? `${remaining} unscoped memories still need hints — call again`
-					: "all unscoped memories have hints",
+					? `${remaining} unscoped memories still need hints — call again with cursor`
+					: "all unscoped memories have hints or queued hint jobs",
 		});
 	});
 
 	app.get("/api/repair/dead-memories", (c) => {
 		const maxConfidence = Number(c.req.query("maxConfidence") ?? "0.1");
 		const maxAccessDays = Number(c.req.query("maxAccessDays") ?? "90");
-		const limit = Math.min(Number(c.req.query("limit") ?? "200"), 500);
+		const limit = Number(c.req.query("limit") ?? "200");
 		if (
 			!Number.isFinite(maxConfidence) ||
 			!Number.isFinite(maxAccessDays) ||
-			!Number.isFinite(limit) ||
+			!Number.isInteger(limit) ||
 			maxConfidence < 0 ||
 			maxConfidence > 1 ||
 			maxAccessDays < 0 ||
-			limit < 0
+			limit < 1 ||
+			limit > 500
 		) {
-			return c.json({ error: "maxConfidence must be 0–1, maxAccessDays and limit must be non-negative" }, 400);
+			return c.json({ error: "maxConfidence must be 0–1, maxAccessDays non-negative, limit 1–500" }, 400);
 		}
+		const scoped = scopedAgent(c, {});
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		const dead = getDbAccessor().withReadDb(
-			(db: ReadDb) => findDeadMemories(db, { maxConfidence, maxAccessDays, limit }),
+		const dead: ReturnType<typeof findDeadMemories> = accessor().withReadDb(
+			(db: ReadDb) => findDeadMemories(db, scoped.agentId, { maxConfidence, maxAccessDays, limit }),
 			"db:repair.dead-memories.read",
 		);
 		return c.json({ count: dead.length, memories: dead });
 	});
 
 	app.post("/api/repair/dead-memories/forget", async (c) => {
-		let ids: unknown;
-		try {
-			const body = await jsonBody(c)();
-			ids = body?.ids;
-		} catch {
-			return c.json({ error: "Request body must be JSON with an ids array" }, 400);
-		}
-		if (!Array.isArray(ids) || ids.length === 0) {
-			return c.json({ error: "ids must be a non-empty array" }, 400);
-		}
-		if (ids.length > 500) {
-			return c.json({ error: "Maximum 500 ids per batch" }, 400);
-		}
-		const validIds = ids.filter((id): id is string => typeof id === "string" && id.length > 0);
-		if (validIds.length !== ids.length) {
-			return c.json({ error: "All ids must be non-empty strings" }, 400);
-		}
-		const forgotten = forgetDeadMemories(getDbAccessor(), validIds);
-		return c.json({ forgotten });
+		const body = await decodeBody(c, "IdSelectionBody");
+		const scoped = scopedAgent(c, body);
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		const ids = [...new Set(body.ids)];
+		const forgotten = await forgetDeadMemories(accessor(), scoped.agentId, ids);
+		return json(c, { forgotten, requested: ids.length, skipped: ids.length - forgotten });
 	});
 
 	const TROUBLESHOOT_COMMANDS: Record<string, readonly [string, ReadonlyArray<string>]> = {
@@ -793,23 +581,58 @@ export function registerRepairRoutes(
 		update: ["signet", ["update", "install"]],
 	};
 
-	app.get("/api/repair/integrity-check", (c) => {
-		const result = integrityCheck(getDbAccessor());
-		return c.json(result);
+	app.post("/api/repair/migration-verify", async (c) => {
+		const body = await decodeBody(c, "MigrationVerifyBody");
+		const context = resolveRepairContext(c);
+		const reason = body.reason ?? context.reason;
+		if (Buffer.byteLength(reason) > 2000) return respondInvalid(c, "reason", "Must be at most 2000 UTF-8 bytes");
+		try {
+			const result = await reverifyParkedMigration({ actor: context.actor, reason });
+			if (result.status === "pass") return respondRepair(c, { ...result, outcome: { status: "completed" } });
+			const detail = result.messages.join("; ");
+			if (result.status === "failed")
+				return respondRepair(
+					c,
+					{ ...result, outcome: { status: "failed", code: "integrity_failed", reason: detail } },
+					422,
+				);
+			return respondRepair(c, { ...result, outcome: { status: "unavailable", reason: detail, retryAfterMs: 1000 } });
+		} catch (error) {
+			if (
+				isDbOwnerUnavailable(error) ||
+				(error instanceof ParkedMigrationReverifyRefused && error.reason === "unavailable")
+			)
+				return respondRepair(c, {
+					error: error.message,
+					reason: "unavailable",
+					outcome: { status: "unavailable", reason: error.message, retryAfterMs: 1000 },
+				});
+			if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
+			return respondRepair(
+				c,
+				{
+					error: error.message,
+					reason: error.reason,
+					outcome: { status: "refused", kind: "conflict", reason: error.message },
+				},
+				error.reason === "no_backup" ? 404 : undefined,
+			);
+		}
 	});
 
+	app.get("/api/repair/integrity-check", async (c) => json(c, await integrityCheck(accessor())));
+
 	app.post("/api/repair/rebuild-indexes", async (c) => {
-		const cfg = loadMemoryConfig(AGENTS_DIR);
-		const ctx = resolveRepairContext(c);
+		const cfg = resolveMemoryConfig(AGENTS_DIR);
 		const result = await rebuildDerivedIndexes(
-			getDbAccessor(),
+			accessor(),
 			cfg.pipelineV2,
-			ctx,
+			resolveRepairContext(c),
 			repairLimiter,
 			fetchEmbedding,
 			cfg.embedding,
 		);
-		return c.json(result);
+		return json(c, result);
 	});
 
 	app.get("/api/troubleshoot/commands", (c) => {
@@ -822,8 +645,7 @@ export function registerRepairRoutes(
 	});
 
 	app.post("/api/troubleshoot/exec", async (c) => {
-		const body = await jsonBody(c)().catch(() => null);
-		const key = typeof body === "object" && body !== null && "key" in body ? String(body.key) : "";
+		const { key } = await decodeBody(c, "TroubleshootExecBody");
 
 		const cmd = TROUBLESHOOT_COMMANDS[key];
 		if (!cmd) {

@@ -107,7 +107,7 @@ function failureClass(
 			sourceFingerprint: null,
 		};
 	}
-	if (source.kind === "transcript" && !source.completed) {
+	if (!source.completed) {
 		return { kind, id: source.id, failureClass: "incomplete_transcript", sourceFingerprint: sourceFingerprint(source) };
 	}
 	if (!renderDreamingEvidence(source).includes(reference.quote)) {

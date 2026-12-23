@@ -2,7 +2,7 @@ import chalk from "chalk";
 import type { Command } from "commander";
 
 interface KnowledgeDeps {
-	readonly ensureDaemonForSecrets: () => Promise<boolean>;
+	readonly requireDaemon: () => Promise<void>;
 	readonly secretApiCall: (
 		method: string,
 		path: string,
@@ -299,7 +299,7 @@ export function registerKnowledgeCommands(program: Command, deps: KnowledgeDeps)
 			.option("--max-claims <n>", "Max claims per group", Number.parseInt)
 			.option("--max-total-claims <n>", "Max claim summaries across the tree", Number.parseInt),
 	).action(async (entity: string | undefined, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		if (!entity) {
 			if (options.maxAspects !== undefined) params.set("limit", String(options.maxAspects));
@@ -330,7 +330,7 @@ export function registerKnowledgeCommands(program: Command, deps: KnowledgeDeps)
 			.option("-l, --limit <n>", "Max entities to return", Number.parseInt)
 			.option("--offset <n>", "Pagination offset", Number.parseInt),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		if (options.query) params.set("q", options.query);
 		if (options.type) params.set("type", options.type);
@@ -345,7 +345,7 @@ export function registerKnowledgeCommands(program: Command, deps: KnowledgeDeps)
 	addCommonOptions(
 		knowledge.command("entity").description("Resolve one entity by name").argument("<name>", "Entity name"),
 	).action(async (name: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({ name });
 		appendAgent(params, options.agent);
 		const data = await apiGet(deps, "/api/knowledge/navigation/entity", params);
@@ -356,7 +356,7 @@ export function registerKnowledgeCommands(program: Command, deps: KnowledgeDeps)
 	addCommonOptions(
 		knowledge.command("aspects").description("List aspects under an entity").argument("<entity>", "Entity name"),
 	).action(async (entity: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({ entity });
 		appendAgent(params, options.agent);
 		const data = await apiGet(deps, "/api/knowledge/navigation/aspects", params);
@@ -378,7 +378,7 @@ export function registerKnowledgeCommands(program: Command, deps: KnowledgeDeps)
 			.argument("<entity>", "Entity name")
 			.argument("<aspect>", "Aspect name"),
 	).action(async (entity: string, aspect: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({ entity, aspect });
 		appendAgent(params, options.agent);
 		const data = await apiGet(deps, "/api/knowledge/navigation/groups", params);
@@ -407,7 +407,7 @@ export function registerKnowledgeCommands(program: Command, deps: KnowledgeDeps)
 			.option("-l, --limit <n>", "Max claims to return", Number.parseInt)
 			.option("--offset <n>", "Pagination offset", Number.parseInt),
 	).action(async (entity: string, aspect: string, group: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({ entity, aspect, group });
 		if (options.limit !== undefined) params.set("limit", String(options.limit));
 		if (options.offset !== undefined) params.set("offset", String(options.offset));
@@ -443,7 +443,7 @@ export function registerKnowledgeCommands(program: Command, deps: KnowledgeDeps)
 			.option("-l, --limit <n>", "Max attributes to return", Number.parseInt)
 			.option("--offset <n>", "Pagination offset", Number.parseInt),
 	).action(async (entity: string, aspect: string, group: string, claim: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({ entity, aspect, group, claim });
 		if (options.status) params.set("status", options.status);
 		if (options.kind) params.set("kind", options.kind);
@@ -462,7 +462,7 @@ export function registerKnowledgeCommands(program: Command, deps: KnowledgeDeps)
 			.option("-l, --limit <n>", "Max rows per report section", Number.parseInt)
 			.option("--memory-limit <n>", "Recent memories to scan for safe mention candidates", Number.parseInt),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		if (options.limit !== undefined) params.set("limit", String(options.limit));
 		if (options.memoryLimit !== undefined) params.set("memory_limit", String(options.memoryLimit));

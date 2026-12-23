@@ -28,7 +28,7 @@ auth:
   mode: team
 ```
 
-In `team` mode, `network.mode: tailscale` binds loopback plus the machine's tailnet addresses, not every interface. If the machine has no tailnet address, the daemon stays on loopback. Outside `team` mode, a non-loopback bind is refused. [Network binding](/daemon/#network-binding) covers the `SIGNET_BIND` override. Use `team`, not `hybrid`: `hybrid` skips the credential check for anything that reaches the daemon over loopback without forwarding headers, such as an SSH tunnel or port forward. See [Modes](/auth/#modes).
+Outside `team` mode, a non-loopback bind is refused. After the restart, check `binding.addresses` in `GET /health` to see which addresses the daemon bound. [Network binding](/daemon/#network-binding) covers the `SIGNET_BIND` override. Use `team`, not `hybrid`: `hybrid` skips the credential check for anything that reaches the daemon over loopback without forwarding headers, such as an SSH tunnel or port forward. See [Modes](/auth/#modes).
 
 ## 2. Sign in and connect
 
@@ -165,9 +165,10 @@ normal session-end handler. A process exit or lost acknowledgement does not
 restart the transfer: replay reads the daemon's durable offset and continues
 from there without rereading the earlier client-file bytes.
 
-Session end, `pre-compaction`, and `session-checkpoint-extract` send a
-transcript above the 4 MiB inline limit through the same upload and pass its
-reference with the hook. `user-prompt-submit` sends no transcript.
+The Node SDK also uses this upload for a `pre-compaction` or
+`session-checkpoint-extract` transcript above the 4 MiB inline limit, and the
+Hermes transport for an inline `session-checkpoint-extract` transcript above it.
+Neither sends a transcript with `user-prompt-submit`.
 
 Keep the original transcript file until handoff is acknowledged. A changed
 file is rejected and its outbox reference stays pending; replacement contents

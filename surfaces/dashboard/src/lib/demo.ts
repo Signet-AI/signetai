@@ -141,6 +141,7 @@ const demoSources: SourcesResponse = {
 			updatedAt: "2026-08-07T08:00:00.000Z",
 			lastIndexedAt: "2026-08-07T08:00:00.000Z",
 			excludeGlobs: ["**/.trash/**"],
+			capabilities: { reindex: true, move: true },
 			stats: { artifacts: 412, chunks: 12980, indexed: 12980 },
 			health: {
 				status: "healthy",
@@ -164,6 +165,7 @@ const demoSources: SourcesResponse = {
 				state: "all",
 				includeComments: true,
 			},
+			capabilities: { reindex: true, move: false },
 			stats: { artifacts: 96, chunks: 3420, indexed: 3420 },
 			health: {
 				status: "healthy",
@@ -182,11 +184,29 @@ const demoSources: SourcesResponse = {
 			updatedAt: "2026-08-07T01:45:00.000Z",
 			lastIndexedAt: "2026-08-07T01:45:00.000Z",
 			providerSettings: { guildIds: ["demo-guild"], tokenRef: "discord-demo-token" },
+			capabilities: { reindex: true, move: false },
 			stats: { artifacts: 388, chunks: 6114, indexed: 6114 },
 			health: {
 				status: "healthy",
 				latestArtifactAt: "2026-08-07T01:45:00.000Z",
 				failures: { total: 0, recoverable: 0 },
+			},
+		},
+		{
+			id: "demo-import",
+			kind: "import",
+			name: "claude-export.jsonl",
+			root: "claude-export.jsonl",
+			enabled: true,
+			mode: "read-only",
+			createdAt: "2026-08-01T10:00:00.000Z",
+			updatedAt: "2026-08-01T10:00:00.000Z",
+			capabilities: { reindex: false, move: false },
+			stats: { artifacts: 0, chunks: 0, indexed: 0 },
+			health: {
+				status: "healthy",
+				failures: { total: 0, recoverable: 0 },
+				importedConversations: 42,
 			},
 		},
 	],
@@ -1018,7 +1038,8 @@ export function installDemoApi(target: ApiClient): void {
 	target.updateMemory = async () => ({ ok: true });
 	target.deleteMemory = async () => ({ ok: true });
 	target.reindexSource = async () => ({ ok: true });
-	target.removeSource = async () => ({ ok: true });
+	target.removeSource = async () => ({ ok: true, removal: "removed" });
+	target.moveSource = async () => ({ ok: true });
 	target.addSource = async () => ({ ok: true });
 	target.pickDirectory = async () => ({ ok: false, unavailable: true });
 	target.getSourceSnapshot = async () => null;

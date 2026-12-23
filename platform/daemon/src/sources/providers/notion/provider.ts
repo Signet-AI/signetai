@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { purgeSourceItems } from "../../lifecycle/item-purge";
 import {
 	type SignetSourceEntry,
 	type SourceFailureState,
@@ -617,20 +618,13 @@ async function purgeStalePages(
 	await recordConfirmedLive(source.id, agentId, confirmedLive);
 	for (let start = 0; start < stale.length; start += PURGE_BATCH) {
 		if (!shouldContinue()) return;
-		const batch = stale.slice(start, start + PURGE_BATCH);
-		for (const row of batch) {
-			await purgeSourceArtifactStructureAsync({ agentId, sourceId: source.id, sourcePath: row.sourcePath });
-		}
-		await dbOwnerTransaction(
-			[
-				ownerStatement(
-					`UPDATE memory_artifacts SET is_deleted = 1, updated_at = ?
-					 WHERE agent_id = ? AND source_id = ? AND rowid IN (${batch.map(() => "?").join(", ")})`,
-					[syncStartedAt, agentId, source.id, ...batch.map((row) => row.rowid)],
-				),
-			],
-			{ operation: "sources.notion.purge_stale", lane: "write", deadlineMs: 30_000, estimatedWorkUnits: batch.length },
-		);
+		await purgeSourceItems({
+			sourceId: source.id,
+			agentId,
+			sourcePaths: stale.slice(start, start + PURGE_BATCH).map((row) => row.sourcePath),
+			at: syncStartedAt,
+			fence: shouldContinue,
+		});
 	}
 }
 

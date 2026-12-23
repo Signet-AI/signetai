@@ -20,7 +20,7 @@ import {
 import { SignetApiError, SignetUnauthorizedError } from "../../../../libs/sdk/src/index.js";
 import { runConnectorMcp } from "../lib/connector-mcp.js";
 import { inspectConnectorFiles } from "../lib/connector-doctor.js";
-import { reportAuthError, type AuthCommandDeps } from "./auth.js";
+import { reportCommandError, type AuthCommandDeps } from "./auth.js";
 
 interface ConnectorInstallOptions {
 	url?: string;
@@ -134,7 +134,7 @@ async function finishRevocation(
 		await pending.remove(record);
 		return "revoked";
 	} catch (error) {
-		reportAuthError(error, json);
+		reportCommandError(error, json);
 		return "pending";
 	}
 }
@@ -281,7 +281,7 @@ export async function installConnector(
 	try {
 		await connected.flush();
 	} catch (error) {
-		reportAuthError(error, options.json);
+		reportCommandError(error, options.json);
 	}
 	const revocation = await finishRevocation(oldRevoke, deps, options.json);
 	console.log(
@@ -409,7 +409,7 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 					run(harness, options, { ...deps, ...(flagKey ? { flagKey } : {}) }),
 				);
 			} catch (error) {
-				reportAuthError(
+				reportCommandError(
 					error,
 					options.json,
 					options.apiKeyStdin
@@ -426,7 +426,7 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 			try {
 				await runConnectorMcp(connectorRegistryKey(canonicalHarness(harness), undefined, deps.env), deps);
 			} catch (error) {
-				reportAuthError(error);
+				reportCommandError(error);
 			}
 		});
 	addOptions(program.command("connect <harness>")).action(action(installConnector));
@@ -503,7 +503,7 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 				}
 				console.log(JSON.stringify(rows, null, opts.json ? undefined : 2));
 			} catch (error) {
-				reportAuthError(error, opts.json);
+				reportCommandError(error, opts.json);
 			}
 		});
 	connector
@@ -608,7 +608,7 @@ export function registerConnectorCommands(program: Command, baseDeps: ConnectorD
 					),
 				);
 			} catch (error) {
-				reportAuthError(error, opts.json);
+				reportCommandError(error, opts.json);
 			}
 		});
 }

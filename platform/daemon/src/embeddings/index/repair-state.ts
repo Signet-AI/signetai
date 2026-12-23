@@ -16,6 +16,7 @@ export interface EmbeddingRepairAdmission {
 	readonly allowed: boolean;
 	readonly lease?: EmbeddingRepairLease;
 	readonly reason?: string;
+	readonly kind?: "cooldown" | "budget" | "conflict";
 }
 
 export interface EmbeddingRepairFailure {
@@ -270,13 +271,14 @@ export async function acquireEmbeddingRepairLease(
 			const row = ensureBudget(db, now);
 			const leaseExpiry = parseMs(row.lease_expires_at);
 			if (row.lease_id !== null && leaseExpiry !== null && leaseExpiry > now) {
-				return { allowed: false, reason: "embedding repair already in progress" };
+				return { allowed: false, kind: "conflict", reason: "embedding repair already in progress" };
 			}
 
 			const lastCompletedAt = parseMs(row.last_completed_at);
 			if (lastCompletedAt !== null && now - lastCompletedAt < cooldownMs) {
 				return {
 					allowed: false,
+					kind: "cooldown",
 					reason: `embedding repair cooldown active, ${cooldownMs - (now - lastCompletedAt)}ms remaining`,
 				};
 			}
@@ -285,7 +287,11 @@ export async function acquireEmbeddingRepairLease(
 			const inWindow = windowStartedAt !== null && now - windowStartedAt < HOUR_MS;
 			const batchesStarted = inWindow ? row.batches_started : 0;
 			if (batchesStarted >= hourlyBudget) {
-				return { allowed: false, reason: `embedding repair hourly budget exhausted (${hourlyBudget} batches/hr)` };
+				return {
+					allowed: false,
+					kind: "budget",
+					reason: `embedding repair hourly budget exhausted (${hourlyBudget} batches/hr)`,
+				};
 			}
 			const lease: EmbeddingRepairLease = { id: crypto.randomUUID() };
 			const windowStart = inWindow ? row.window_started_at : iso(now);

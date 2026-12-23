@@ -6,7 +6,7 @@ import type { Command } from "commander";
 import ora from "ora";
 
 interface SecretDeps {
-	readonly ensureDaemonForSecrets: () => Promise<boolean>;
+	readonly requireDaemon: () => Promise<void>;
 	readonly secretApiCall: (
 		method: string,
 		path: string,
@@ -46,7 +46,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("put <name> [value]")
 		.description("Store a secret (prompted if value omitted)")
 		.action(async (name: string, rawValue?: string) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 
 			const value = rawValue ?? (await password({ message: `Enter value for ${chalk.bold(name)}:`, mask: "•" }));
 			if (!value) {
@@ -73,7 +73,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("list")
 		.description("List secret names (never values)")
 		.action(async () => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			try {
 				const { ok, data } = await deps.secretApiCall("GET", "/api/secrets");
 				if (!ok) {
@@ -98,7 +98,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("delete <name>")
 		.description("Delete a secret")
 		.action(async (name: string) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const confirmed = await confirm({ message: `Delete secret ${chalk.bold(name)}?`, default: false });
 			if (!confirmed) return;
 			const spinner = ora("Deleting...").start();
@@ -120,7 +120,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("get <name>")
 		.description("Explain how to use a secret (values are never exposed)")
 		.action(async (name: string) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			try {
 				const { ok, data } = await deps.secretApiCall("GET", "/api/secrets");
 				if (!ok) {
@@ -160,7 +160,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.option("-s, --secret <name>", "Secret to inject (repeatable, must precede command)", append, [] as string[])
 		.option("--timeout <seconds>", "Maximum subprocess runtime before Signet terminates it", "300")
 		.action(async (parts: string[], opts: { secret: string[]; timeout: string }) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			if (opts.secret.length === 0) {
 				console.error(chalk.red("  At least one --secret is required."));
 				console.log(chalk.dim("  NOTE: --secret flags must come before the command token."));
@@ -247,7 +247,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("exec-status <jobId>")
 		.description("Check an asynchronous secret exec job")
 		.action(async (jobId: string) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			try {
 				const { ok, data } = await deps.secretApiCall("GET", `/api/secrets/exec/${jobId}`, undefined, 10_000);
 				if (!ok) {
@@ -276,7 +276,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("has <name>")
 		.description("Check if a secret exists (exits 0 if found, 1 if not)")
 		.action(async (name: string) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			try {
 				const { data } = await deps.secretApiCall("GET", "/api/secrets");
 				const exists = readStringArray(data, "secrets").includes(name);
@@ -294,7 +294,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("connect [token]")
 		.description("Connect 1Password using a service account token")
 		.action(async (rawToken?: string) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const token = rawToken ?? (await password({ message: "1Password service account token:", mask: "•" }));
 			if (!token) {
 				console.error(chalk.red("  Token cannot be empty"));
@@ -319,7 +319,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("status")
 		.description("Show 1Password connection status")
 		.action(async () => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			try {
 				const { ok, data } = await deps.secretApiCall("GET", "/api/secrets/1password/status");
 				if (!ok) {
@@ -352,7 +352,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("vaults")
 		.description("List accessible 1Password vaults")
 		.action(async () => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			try {
 				const { ok, data } = await deps.secretApiCall("GET", "/api/secrets/1password/vaults");
 				if (!ok) {
@@ -381,7 +381,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.option("--overwrite", "Overwrite existing Signet secrets with the same name", false)
 		.option("--token <token>", "Use token for this import without saving it")
 		.action(async (options: { vault: string[]; prefix: string; overwrite: boolean; token?: string }) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const spinner = ora("Importing from 1Password...").start();
 			try {
 				const { ok, data } = await deps.secretApiCall("POST", "/api/secrets/1password/import", {
@@ -413,7 +413,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("disconnect")
 		.description("Disconnect 1Password and remove stored service account token")
 		.action(async () => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const confirmed = await confirm({ message: "Disconnect 1Password integration?", default: false });
 			if (!confirmed) return;
 			const spinner = ora("Disconnecting 1Password...").start();
@@ -440,7 +440,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.option("--folder <folderId>", "Folder id for Signet-managed Bitwarden items")
 		.option("--session-stdin", "Read the Bitwarden session token from stdin instead of prompting", false)
 		.action(async (options: { activate: boolean; folder?: string; sessionStdin: boolean }) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const session = options.sessionStdin
 				? await readSecretFromStdin()
 				: await password({ message: "Bitwarden session token (`bw unlock --raw`):", mask: "•" });
@@ -476,7 +476,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("status")
 		.description("Show Bitwarden connection and provider status")
 		.action(async () => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			try {
 				const { ok, data } = await deps.secretApiCall("GET", "/api/secrets/bitwarden/status");
 				if (!ok) {
@@ -511,7 +511,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("use <provider>")
 		.description("Switch active Signet secret provider: local or bitwarden")
 		.action(async (provider: string) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			if (provider !== "local" && provider !== "bitwarden") {
 				console.error(chalk.red("  Provider must be 'local' or 'bitwarden'."));
 				process.exit(1);
@@ -528,7 +528,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("folders")
 		.description("List Bitwarden folders")
 		.action(async () => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const { ok, data } = await deps.secretApiCall("GET", "/api/secrets/bitwarden/folders");
 			if (!ok) {
 				console.error(chalk.red(`  Error: ${readError(data)}`));
@@ -547,7 +547,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.option("--overwrite", "Overwrite existing Bitwarden items with the same name", false)
 		.option("--folder <folderId>", "Bitwarden folder id to place migrated secrets in")
 		.action(async (options: { write: boolean; deleteLocal: boolean; overwrite: boolean; folder?: string }) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			if (options.deleteLocal && !options.write) {
 				console.error(chalk.red("  --delete-local requires --write."));
 				process.exit(1);
@@ -592,7 +592,7 @@ export function registerSecretCommands(program: Command, deps: SecretDeps): void
 		.command("disconnect")
 		.description("Disconnect Bitwarden and return to the local Signet secret provider")
 		.action(async () => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const confirmed = await confirm({ message: "Disconnect Bitwarden integration?", default: false });
 			if (!confirmed) return;
 			const spinner = ora("Disconnecting Bitwarden...").start();

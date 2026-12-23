@@ -861,13 +861,13 @@ export async function softDeleteArtifactRowsForPath(
 		? [
 				ownerStatement(
 					`UPDATE memory_artifacts
-					 SET is_deleted = 1, deleted_at = ?, updated_at = ?
+					 SET is_deleted = 1, deleted_at = ?, updated_at = ?, content = '', memory_sentence = NULL
 					 WHERE source_path = ? AND agent_id = ? AND COALESCE(is_deleted, 0) = 0`,
 					[deletedAt, deletedAt, sourcePath, agentId],
 				),
 				ownerStatement(
 					`UPDATE memory_artifacts
-					 SET is_deleted = 1, deleted_at = ?, updated_at = ?
+					 SET is_deleted = 1, deleted_at = ?, updated_at = ?, content = '', memory_sentence = NULL
 					 WHERE source_path = ? AND agent_id = ? AND COALESCE(is_deleted, 0) = 0`,
 					[deletedAt, deletedAt, absolutePath, agentId],
 				),
@@ -875,13 +875,13 @@ export async function softDeleteArtifactRowsForPath(
 		: [
 				ownerStatement(
 					`UPDATE memory_artifacts
-					 SET is_deleted = 1, deleted_at = ?, updated_at = ?
+					 SET is_deleted = 1, deleted_at = ?, updated_at = ?, content = '', memory_sentence = NULL
 					 WHERE source_path = ? AND COALESCE(is_deleted, 0) = 0`,
 					[deletedAt, deletedAt, sourcePath],
 				),
 				ownerStatement(
 					`UPDATE memory_artifacts
-					 SET is_deleted = 1, deleted_at = ?, updated_at = ?
+					 SET is_deleted = 1, deleted_at = ?, updated_at = ?, content = '', memory_sentence = NULL
 					 WHERE source_path = ? AND COALESCE(is_deleted, 0) = 0`,
 					[deletedAt, deletedAt, absolutePath],
 				),

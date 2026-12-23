@@ -104,10 +104,16 @@ export interface CheckpointExtractResponse {
 	readonly transcriptCaptureJobId?: string;
 }
 
+export interface PinnedEntity {
+	readonly id: string;
+	readonly name: string;
+	readonly pinnedAt: string;
+}
+
 export interface PreCompactionRequest {
 	readonly sessionKey: string;
 	readonly context?: string;
-	readonly harness?: string;
+	readonly harness: string;
 	readonly agentId?: string;
 	readonly project?: string;
 	readonly sessionContext?: string;
@@ -124,8 +130,10 @@ export interface PreCompactionResponse {
 }
 
 export interface CompactionCompleteResponse {
-	readonly message: string;
+	readonly message?: string;
 	readonly success?: boolean;
+	readonly saved?: boolean;
+	readonly outcome?: { readonly status: string; readonly reason?: string };
 	readonly memoryId?: string | null;
 	readonly contextEpoch?: number;
 }
@@ -140,55 +148,6 @@ export interface SynthesisConfigResponse {
 export interface SynthesisRequestResponse {
 	readonly message: string;
 	readonly triggered: boolean;
-}
-
-export interface ConnectorRecord {
-	readonly id: string;
-	readonly provider: string;
-	readonly displayName: string;
-	readonly enabled: boolean;
-	readonly configJson: string;
-	readonly cursorJson: string | null;
-	readonly status: string;
-	readonly lastSync: string | null;
-	readonly createdAt: string;
-	readonly updatedAt: string;
-}
-
-export interface ConnectorListResponse {
-	readonly connectors: readonly ConnectorRecord[];
-	readonly count: number;
-}
-
-export interface ConnectorCreateResponse {
-	readonly id: string;
-}
-
-export interface ConnectorSyncResponse {
-	readonly status: string;
-	readonly message?: string;
-}
-
-export interface ConnectorResyncResponse {
-	readonly status: string;
-	readonly total: number;
-	readonly started: number;
-	readonly alreadySyncing: number;
-	readonly unsupported: number;
-	readonly failed: number;
-}
-
-export interface ConnectorDeleteResponse {
-	readonly deleted: boolean;
-}
-
-export interface ConnectorHealthResponse {
-	readonly id: string;
-	readonly status: string;
-	readonly lastSync?: string;
-	readonly documentsCount?: number;
-	readonly memoriesCount?: number;
-	readonly error?: string;
 }
 
 export interface UsageCountersResponse {

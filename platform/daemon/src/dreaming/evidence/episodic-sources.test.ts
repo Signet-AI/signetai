@@ -40,7 +40,7 @@ describe("episodic source selection", () => {
 				["exact.md", 18, "2026-01-01"],
 			] as const) {
 				db.prepare(
-					`INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,source_node_id,session_id,session_token,content,agent_id,compartment_id,captured_at,updated_at) VALUES(?,'','file','shared','session','token','preference evidence','ant',?,?,?)`,
+					`INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,source_node_id,session_id,session_token,content,agent_id,compartment_id,captured_at,ended_at,updated_at) VALUES(?,'','file','shared','session','token','preference evidence','ant',?,?,'2026-01-01T00:00:00.000Z',?)`,
 				).run(path, label, time, time);
 			}
 			const readScope = { reach: { kind: "own", agentId: "ant" }, compartments: [18], projects: null } as const;
@@ -105,8 +105,8 @@ describe("episodic source selection", () => {
 					id === "public" ? "2026-01-01" : "2026-02-01",
 					id === "public" ? "2026-01-01" : "2026-02-01",
 				);
-				db.prepare(`INSERT INTO memory_artifacts (source_path,source_sha256,source_kind,session_id,session_token,content,agent_id,project,compartment_id,captured_at,updated_at)
-				 VALUES (?, '', 'note', ?, ?, 'needle', 'ant', ?, ?, ?, ?)`).run(
+				db.prepare(`INSERT INTO memory_artifacts (source_path,source_sha256,source_kind,session_id,session_token,content,agent_id,project,compartment_id,captured_at,ended_at,updated_at)
+				 VALUES (?, '', 'note', ?, ?, 'needle', 'ant', ?, ?, ?, '2026-01-01T00:00:00.000Z', ?)`).run(
 					id,
 					id,
 					id,
@@ -168,8 +168,8 @@ describe("episodic source selection", () => {
 	it("does not let a hidden artifact revision suppress the readable duplicate during classification", () => {
 		getDbAccessor().withWriteTx((db) => {
 			for (const id of ["visible", "hidden"]) {
-				db.prepare(`INSERT INTO memory_artifacts (agent_id,source_path,source_sha256,source_kind,source_id,session_id,session_key,session_token,project,captured_at,content,updated_at,is_deleted)
-				VALUES ('ant',?,'same-hash','note','managed',?,?,?,'atlas',?,'needle','2026-02-01',0)`).run(
+				db.prepare(`INSERT INTO memory_artifacts (agent_id,source_path,source_sha256,source_kind,source_id,session_id,session_key,session_token,project,captured_at,ended_at,content,updated_at,is_deleted)
+				VALUES ('ant',?,'same-hash','note','managed',?,?,?,'atlas',?,'2026-01-01T00:00:00.000Z','needle','2026-02-01',0)`).run(
 					id,
 					id,
 					id,
@@ -207,9 +207,9 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token,
-				  project, harness, captured_at, content, updated_at, is_deleted)
+				  project, harness, captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/note.md', 'sha', 'source_obsidian_markdown', 'session-a', 'session-a', 'token-a',
-				  '/repo', 'obsidian', '2026-08-01T10:00:00.000Z', 'artifact evidence', '2026-08-01T10:00:00.000Z', 0)`,
+				  '/repo', 'obsidian', '2026-08-01T10:00:00.000Z', '2026-08-01T10:00:00.000Z', 'artifact evidence', '2026-08-01T10:00:00.000Z', 0)`,
 			).run();
 			db.prepare(
 				`INSERT INTO session_transcripts
@@ -333,9 +333,9 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/deploy.md', 'sha-deploy', 'source_obsidian_markdown', 'session-deploy',
-				  'session-deploy', 'token-deploy', '2026-08-08T10:00:00.000Z', ?,
+				  'session-deploy', 'token-deploy', '2026-08-08T10:00:00.000Z', '2026-08-08T10:00:00.000Z', ?,
 				  '2026-08-08T10:00:00.000Z', 0)`,
 			).run(stored);
 		});
@@ -370,8 +370,9 @@ describe("episodic source selection", () => {
 			).run();
 			db.prepare(
 				`INSERT INTO memory_artifacts
-				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, content, updated_at, is_deleted)
+				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'z-artifact.md', 'sha-newest-tie', 'source_markdown', 'session-tie', 'token-tie',
+				 '2026-08-01T06:30:00Z',
 				 '2026-08-01T06:30:00Z', 'artifact evidence', '2026-08-01T06:30:00Z', 0)`,
 			).run();
 			db.prepare(
@@ -403,8 +404,9 @@ describe("episodic source selection", () => {
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
-				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, content, updated_at, is_deleted)
+				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/older.md', 'sha', 'source_obsidian_markdown', 'session-a', 'token-a',
+				  '2026-07-31 23:00:00',
 				  '2026-07-31 23:00:00', 'older artifact', '2026-07-31 23:00:00', 0)`,
 			).run();
 			db.prepare(
@@ -433,8 +435,9 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sessions/compaction.md', 'sha-compaction', 'compaction', 'session-a', 'session-a', 'token-a',
+				  '2026-08-01T12:00:00.000Z',
 				  '2026-08-01T12:00:00.000Z', 'compaction evidence', '2026-08-01T12:00:00.000Z', 0)`,
 			).run();
 			db.prepare(
@@ -455,9 +458,9 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sessions/sessionless-compaction.md', 'sha-sessionless', 'compaction', 'sessionless',
-				 'token-sessionless', '2026-08-01T12:30:00.000Z', 'sessionless compaction evidence',
+				 'token-sessionless', '2026-08-01T12:30:00.000Z', '2026-08-01T12:30:00.000Z', 'sessionless compaction evidence',
 				 '2026-08-01T12:30:00.000Z', 0)`,
 			).run();
 			db.prepare(
@@ -478,17 +481,17 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sessions/recovery-manifest.md', 'sha-manifest', 'manifest', 'session-recovery',
-				 'token-recovery', '2026-08-01T12:00:00.000Z', 'structural metadata only',
+				 'token-recovery', '2026-08-01T12:00:00.000Z', '2026-08-01T12:00:00.000Z', 'structural metadata only',
 				 '2026-08-01T12:00:00.000Z', 0)`,
 			).run();
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sessions/recovery-transcript.md', 'sha-recovery', 'transcript', 'session-recovery',
-				 'session-recovery', 'token-recovery', '2026-08-01T13:00:00.000Z', 'recovered transcript',
+				 'session-recovery', 'token-recovery', '2026-08-01T13:00:00.000Z', '2026-08-01T13:00:00.000Z', 'recovered transcript',
 				 '2026-08-01T13:00:00.000Z', 0)`,
 			).run();
 		});
@@ -503,9 +506,9 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sessions/paired.md', 'sha-paired', 'transcript', 'session-paired', 'session-paired',
-				  'token-paired', '2026-08-01T12:00:00.000Z', 'paired session evidence', '2026-08-01T12:00:00.000Z', 0)`,
+				  'token-paired', '2026-08-01T12:00:00.000Z', '2026-08-01T12:00:00.000Z', 'paired session evidence', '2026-08-01T12:00:00.000Z', 0)`,
 			).run();
 			db.prepare(
 				`INSERT INTO session_transcripts
@@ -516,9 +519,9 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_key, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sessions/orphan.md', 'sha-orphan', 'transcript', 'session-orphan', 'session-orphan',
-				  'token-orphan', '2026-08-01T13:00:00.000Z', 'orphan session evidence', '2026-08-01T13:00:00.000Z', 0)`,
+				  'token-orphan', '2026-08-01T13:00:00.000Z', '2026-08-01T13:00:00.000Z', 'orphan session evidence', '2026-08-01T13:00:00.000Z', 0)`,
 			).run();
 		});
 
@@ -552,8 +555,9 @@ describe("episodic source selection", () => {
 			).run();
 			db.prepare(
 				`INSERT INTO memory_artifacts
-				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, content, updated_at, is_deleted)
+				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/needle.md', 'needle-sha', 'source_markdown', 'session-a', 'token-a',
+				  '2026-08-01T11:00:00.000Z',
 				  '2026-08-01T11:00:00.000Z', 'Needle in source evidence', '2026-08-01T11:00:00.000Z', 0)`,
 			).run();
 			db.prepare(
@@ -564,8 +568,9 @@ describe("episodic source selection", () => {
 			).run();
 			db.prepare(
 				`INSERT INTO memory_artifacts
-				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, content, updated_at, is_deleted)
+				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('other', 'sources/other.md', 'other-sha', 'source_markdown', 'session-b', 'token-b',
+				  '2026-08-01T13:00:00.000Z',
 				  '2026-08-01T13:00:00.000Z', 'Needle for another agent', '2026-08-01T13:00:00.000Z', 0)`,
 			).run();
 		});
@@ -577,13 +582,42 @@ describe("episodic source selection", () => {
 		]);
 	});
 
+	it("keeps an unfinished artifact out of every Dreaming evidence path until it ends", () => {
+		const finish = () =>
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE memory_artifacts SET ended_at = '2026-08-01T12:00:00.000Z' WHERE source_path = 'live.md'",
+				).run();
+			});
+		const observe = () =>
+			getDbAccessor().withReadDb((db) => ({
+				read: readEpisodicSource(db, { agentId: "ant", from: "artifact:live.md" })?.completed,
+				explicit: searchDreamingEvidenceInDb(db, { agentId: "ant", sourceRef: "artifact:live.md" }).ok,
+				searched: searchEpisodicSources(db, { agentId: "ant", query: "Needle", kind: "artifact" }).length,
+				listed: readRecentEpisodicSources(db, "ant", 20, ["artifact"]).length,
+				counted: countEpisodicDreamingEvidenceSources(db, "ant", ["artifact"], 10).eligible,
+				scanned: scanEpisodicSourceCandidates(db, "ant", 10).refs.length,
+			}));
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				`INSERT INTO memory_artifacts
+				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, content, updated_at, is_deleted)
+				 VALUES ('ant', 'live.md', 'live-sha', 'transcript', 'live-session', 'live-token',
+				  '2026-08-01T11:00:00.000Z', 'Needle still being written', '2026-08-01T11:00:00.000Z', 0)`,
+			).run();
+		});
+		expect(observe()).toEqual({ read: false, explicit: false, searched: 0, listed: 0, counted: 0, scanned: 0 });
+		finish();
+		expect(observe()).toEqual({ read: true, explicit: true, searched: 1, listed: 1, counted: 1, scanned: 1 });
+	});
+
 	it("dedupes content-identical artifacts by source and agent", () => {
 		getDbAccessor().withWriteTx((db) => {
 			const insert = db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, source_id, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
-				 VALUES (?, ?, 'same-content', 'source_markdown', ?, 'session-a', 'token-a', ?, ?, ?, ?)`,
+				  captured_at, ended_at, content, updated_at, is_deleted)
+				 VALUES (?, ?, 'same-content', 'source_markdown', ?, 'session-a', 'token-a', ?, '2026-01-01T00:00:00.000Z', ?, ?, ?)`,
 			);
 			for (const [agentId, sourceId, sourcePath, capturedAt, content, isDeleted] of [
 				["ant", null, "imports/old.md", "2026-08-01T10:00:00.000Z", "old", 0],
@@ -612,8 +646,9 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, source_id, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'imports/revised.md', 'sha-old', 'source_markdown', 'import-a', 'session-a', 'token-a',
+				  '2026-08-01T11:00:00.000Z',
 				  '2026-08-01T11:00:00.000Z', 'Old fact', '2026-08-01T11:00:00.000Z', 0)`,
 			).run();
 			db.prepare(
@@ -641,17 +676,17 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/sentinel.md', 'sha-sentinel', 'source_obsidian_markdown', 'session-a',
-				  'token-a', '1980-01-01T06:00:00.000Z', 'sentinel artifact evidence',
+				  'token-a', '1980-01-01T06:00:00.000Z', '1980-01-01T06:00:00.000Z', 'sentinel artifact evidence',
 				  '2026-08-01T10:00:00.000Z', 0)`,
 			).run();
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/modern.md', 'sha-modern', 'source_obsidian_markdown', 'session-a',
-				  'token-a', '2026-08-01T11:00:00.000Z', 'modern artifact evidence',
+				  'token-a', '2026-08-01T11:00:00.000Z', '2026-08-01T11:00:00.000Z', 'modern artifact evidence',
 				  '2026-08-01T11:00:00.000Z', 0)`,
 			).run();
 		});
@@ -674,9 +709,9 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/space-format.md', 'sha-space', 'source_obsidian_markdown', 'session-a',
-				  'token-a', '2026-08-01 12:00:00', 'space format artifact evidence',
+				  'token-a', '2026-08-01 12:00:00', '2026-08-01 12:00:00', 'space format artifact evidence',
 				  '2026-08-01 12:00:00', 0)`,
 			).run();
 			db.prepare(
@@ -712,25 +747,25 @@ describe("episodic source selection", () => {
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/sentinel.md', 'sha-sentinel', 'source_obsidian_markdown', 'session-a',
-				  'token-a', '1980-01-01T06:00:00.000Z', 'sentinel artifact evidence',
+				  'token-a', '1980-01-01T06:00:00.000Z', '1980-01-01T06:00:00.000Z', 'sentinel artifact evidence',
 				  '2026-08-01T10:00:00.000Z', 0)`,
 			).run();
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/first.md', 'sha-first', 'source_obsidian_markdown', 'session-a',
-				  'token-a', '2026-08-01T11:00:00.000Z', 'first artifact evidence',
+				  'token-a', '2026-08-01T11:00:00.000Z', '2026-08-01T11:00:00.000Z', 'first artifact evidence',
 				  '2026-08-01T11:00:00.000Z', 0)`,
 			).run();
 			db.prepare(
 				`INSERT INTO memory_artifacts
 				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token,
-				  captured_at, content, updated_at, is_deleted)
+				  captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('ant', 'sources/second.md', 'sha-second', 'source_obsidian_markdown', 'session-a',
-				  'token-a', '2026-08-01T12:00:00.000Z', 'second artifact evidence',
+				  'token-a', '2026-08-01T12:00:00.000Z', '2026-08-01T12:00:00.000Z', 'second artifact evidence',
 				  '2026-08-01T12:00:00.000Z', 0)`,
 			).run();
 		});

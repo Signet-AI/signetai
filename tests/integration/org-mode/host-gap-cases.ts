@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect } from "bun:test";
+import { socketFetch } from "../../../surfaces/cli/src/lib/socket-transport";
 import { fixtureAnswer, type HostFixture, eventRows, rows } from "./host-fixture";
 import { record, success, text, until, type Reply } from "./http";
 
@@ -37,64 +38,6 @@ async function snapshot(host: HostFixture, sql: string, params: string[]): Promi
 		copy.close();
 		await rm(path, { force: true });
 	}
-}
-for (const signature of [
-	"GET /api/connectors",
-	"GET /api/connectors/:id",
-	"GET /api/connectors/:id/health",
-	"POST /api/connectors",
-	"DELETE /api/connectors/:id",
-	"POST /api/connectors/:id/sync",
-	"POST /api/connectors/:id/sync/full",
-	"POST /api/connectors/resync",
-]) {
-	proof(signature, async (host) => {
-		const rootPath = join(host.daemon.root, `connector-${randomUUID()}`);
-		await mkdir(rootPath);
-		const registered = ok(
-			await host.local("/api/connectors", "POST", {
-				provider: "filesystem",
-				displayName: "Host fixture",
-				settings: { rootPath },
-			}),
-			"connector fixture registration",
-			201,
-		);
-		const connectorId = text(registered.id);
-		const [method, rawPath] = signature.split(" ");
-		assert(method && rawPath);
-		const path = rawPath.replace(":id", connectorId) + (rawPath.endsWith("/full") ? "?confirm=true" : "");
-		try {
-			if (signature === "POST /api/connectors") {
-				const row = ok(await host.local(`/api/connectors/${connectorId}`), "registered connector readback");
-				expect(record(JSON.parse(text(row.config_json))).settings).toEqual({ rootPath });
-			} else {
-				const result = ok(await host.local(path, method, method === "POST" ? {} : undefined), signature);
-				if (signature === "GET /api/connectors")
-					expect(rows(result.connectors).some((row) => row.id === connectorId)).toBe(true);
-				else if (signature === "GET /api/connectors/:id") expect(result.id).toBe(connectorId);
-				else if (signature.endsWith("/health")) {
-					expect(result.id).toBe(connectorId);
-					expect(result.documentCount).toBe(0);
-				} else if (method === "DELETE") {
-					expect(result.deleted).toBe(true);
-					expect((await host.local(`/api/connectors/${connectorId}`)).status).toBe(404);
-				} else {
-					if (signature.endsWith("/resync")) {
-						expect(result.started).toBe(1);
-						expect(result.failed).toBe(0);
-					} else expect(result.status).toBe("syncing");
-					await until(async () => {
-						const row = ok(await host.local(`/api/connectors/${connectorId}`), "connector sync readback");
-						return row.status === "idle" && typeof row.last_sync_at === "string" && row.last_error === null;
-					}, "connector scan completion and durable cursor");
-				}
-			}
-		} finally {
-			if (method !== "DELETE") ok(await host.local(`/api/connectors/${connectorId}`, "DELETE"), "connector undo");
-			await rm(rootPath, { recursive: true });
-		}
-	});
 }
 proof("GET /api/harnesses", async (host) => {
 	const value = ok(await host.local("/api/harnesses"), "harness inventory");
@@ -309,17 +252,55 @@ for (const name of ["pre-compaction", "user-prompt-submit", "session-end", "sess
 				"enable checkpoint capture",
 			);
 		try {
-			const result = ok(
-				await host.local(`/api/hooks/${name}`, "POST", {
-					harness: "claude-code",
-					agentId: "default",
-					sessionKey: hook.sessionKey,
-					transcriptPath: hook.transcriptPath,
-					userMessage: "Host fixture inline prompt.",
-					reason: "session_shutdown",
-				}),
-				`hook ${name}`,
-			);
+			const input = {
+				harness: "claude-code",
+				agentId: "default",
+				sessionKey: hook.sessionKey,
+				userMessage: "Host fixture inline prompt.",
+				reason: "session_shutdown",
+			};
+			const denied = await host.local(`/api/hooks/${name}`, "POST", {
+				...input,
+				transcriptPath: hook.transcriptPath,
+			});
+			expect(denied.status).toBe(403);
+			expect(record(denied.body).reason).toBe("host_operation_local_only");
+			const transcript = await readFile(hook.transcriptPath, "utf8");
+			let evidence: { transcript: string } | { transcriptUpload: { uploadId: string } } = { transcript };
+			if (name === "pre-compaction") {
+				const bytes = Buffer.from(transcript);
+				const sha256 = createHash("sha256").update(bytes).digest("hex");
+				const upload = ok(
+					await host.local("/api/hooks/session-end/uploads", "POST", {
+						...input,
+						boundary: "turn",
+						totalBytes: bytes.length,
+						sha256,
+					}),
+					"declare pre-compaction upload",
+					201,
+				);
+				const uploadId = text(upload.uploadId);
+				expect(Number(upload.chunkBytes)).toBeGreaterThanOrEqual(bytes.length);
+				const chunk = await socketFetch(
+					host.socket,
+					`${host.daemon.origin}/api/hooks/session-end/uploads/${uploadId}`,
+					{
+						method: "PATCH",
+						headers: {
+							"content-type": "application/octet-stream",
+							"x-signet-agent-id": "default",
+							"upload-offset": "0",
+							"upload-checksum": sha256,
+						},
+						body: bytes,
+					},
+				);
+				expect(chunk.status).toBe(200);
+				expect(record(await chunk.json()).receivedBytes).toBe(bytes.length);
+				evidence = { transcriptUpload: { uploadId } };
+			}
+			const result = ok(await host.local(`/api/hooks/${name}`, "POST", { ...input, ...evidence }), `hook ${name}`);
 			if (name === "pre-compaction") {
 				expect(text(result.summaryPrompt).length).toBeGreaterThan(0);
 				await until(

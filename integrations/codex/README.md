@@ -26,11 +26,16 @@ older Codex installs.
   `UserPromptSubmit`, `PreToolUse`, and `Stop` when native plugin hooks are not
   available
 - Falls back to direct `hooks.json` and `[mcp_servers.signet]` patching for
-  older Codex versions
+  older Codex versions, and links the workspace `skills/` directory into
+  `CODEX_HOME`. If `CODEX_HOME/skills` is already a directory, it links each
+  workspace skill directory whose name is not taken. Links to another Signet
+  workspace's skills are removed first. No other workspace directory is linked
 - Indexes Codex native memory files as Signet source artifacts without editing
   Codex-generated `MEMORY.md` or `memory_summary.md`
 - Configurable timeout grace periods (5 s for SessionStart, 2 s for UserPromptSubmit)
-- Supports remote daemon URL via `SIGNET_DAEMON_URL` environment variable
+- Reaches the daemon at the URL saved by `signet connect`, then
+  `SIGNET_DAEMON_URL`, then `SIGNET_HOST`/`SIGNET_PORT`; the MCP entry runs
+  `signet connector mcp codex` and holds no key
 - Discovers and validates the bundled desktop Node runtime on install and
   refreshes only stale Signet-owned hook and MCP commands after a desktop
   packaging update
@@ -38,36 +43,44 @@ older Codex installs.
 ## Installation
 
 ```bash
-signet setup --harness codex
-signet connect codex --url http://signet-home.tailnet:3850 --api-key sig_sk_...
+signet connect codex
 ```
 
-For a remote Codex install that must write to one Signet agent, create the API
-key with that agent scope on the daemon machine before installing:
+For a remote daemon, sign in once and connect; `signet connect` stores a
+device-bound key for Codex in an owner-only key file:
 
 ```bash
-signet api-key create --name "codex tailnet" --connector codex --agent-id <agent-name>
-signet connect codex --url http://signet-home.tailnet:3850 --api-key sig_sk_...
+signet login --url https://signet.example.com
+signet connect codex --agent <agent>
 ```
 
-The `--agent-id` on `signet api-key create` is enforced by daemon auth scope;
-Codex requests using that key default to the scoped agent and cannot access another
-agent's scoped data.
+`--api-key-stdin` accepts an already issued device-bound Codex connector key on
+stdin. Signet rejects `--api-key` so keys never appear in argv.
 
-Interactive setup can also detect Codex CLI and offer to configure it. On a
-machine where you only want to install the Codex integration, use the standalone
-npm installer. The same installer works when the only Codex executable is the
-one bundled by ChatGPT.app:
+Interactive setup can also detect Codex CLI and offer to configure it. The npm
+installer runs the same connector, including when the only Codex executable is
+the one bundled by ChatGPT.app:
 
 ```bash
-npx -y @signetai/codex-plugin install --url http://signet-home.tailnet:3850 --api-key sig_sk_...
+npx -y @signetai/codex-plugin install
 ```
+
+With `--url` or `--api-key-stdin`, the installer hands off to
+`signet connect codex`. The installer does not include the Signet CLI. When it
+finds no existing or installed launcher, the hooks and MCP entry it writes run
+`signet` from `PATH`, so install the CLI first or set `SIGNET_CLI_PATH`.
 
 ## Uninstallation
 
-The connector package exposes programmatic cleanup that removes plugin,
-compatibility hook, and MCP registrations. Codex native memories and Signet
-daemon memories are preserved.
+```bash
+signet disconnect codex
+```
+
+This removes the plugin, compatibility hooks, MCP registration, links to a
+Signet workspace's skills, and links in `CODEX_HOME` that point to a
+same-named directory in a Signet workspace, even ones you made. A real `skills` directory, your own files, and links
+to other places stay. Codex native memories and Signet daemon memories are
+preserved.
 
 ## Package
 

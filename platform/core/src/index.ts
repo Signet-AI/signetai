@@ -513,6 +513,8 @@ export type {
 	SignetSourceMode,
 	SignetSourceProviderSettings,
 	SignetSourcesConfig,
+	SourceImportStatusResponse,
+	SourceRemovalResponse,
 	WebSourceSettings,
 } from "./sources-config";
 export {
@@ -730,26 +732,6 @@ export {
 } from "./signet-installation";
 export { DAEMON_DERIVED_MEMORY_SOURCE_TYPES, isDaemonDerivedMemorySourceType } from "./memory-provenance";
 export { SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "./ontology-topology";
-export {
-	CONNECTOR_PROVIDERS,
-	CONNECTOR_STATUSES,
-	DOCUMENT_STATUSES,
-	DOCUMENT_SOURCE_TYPES,
-} from "./connector-types";
-export type {
-	ConnectorProvider,
-	ConnectorStatus,
-	DocumentStatus,
-	DocumentSourceType,
-	ConnectorConfig,
-	SyncCursor,
-	SyncResult,
-	SyncError,
-	ConnectorResource,
-	ConnectorRuntime,
-	DocumentRow,
-	ConnectorRow,
-} from "./connector-types";
 export { parseTranscriptMessages, buildExportTranscriptRecord } from "./transcript-export";
 
 export { parseAssistantChatEvent } from "./assistant-chat";

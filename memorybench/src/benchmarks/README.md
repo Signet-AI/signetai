@@ -51,6 +51,11 @@ Optional members:
 | `longmemeval` | HuggingFace xiaowu0162/longmemeval-cleaned | Long-term memory evaluation |
 | `convomem` | HuggingFace Salesforce/ConvoMem | Conversational memory benchmark |
 | `beam-1m` / `beam-10m` | Pinned Hugging Face BEAM revisions via `beam prepare` | Ten memory abilities over 1M / 10M token conversations |
+| `dreaming-scenarios` | Committed fixture in `config/dreaming-gate/` | Synthetic Dreaming contract scenarios for the `signet-dreaming` provider |
+
+LoCoMo, LongMemEval, and ConvoMem download on first use. BEAM never downloads
+during a run. Running and scoring each benchmark is documented in
+[Benchmarks](https://docs.signetai.sh/benchmarking/).
 
 ## Question Types
 
@@ -96,3 +101,8 @@ Optional members:
 | `preference_following` | preference | Adapt to evolving user preferences |
 | `summarization` | summary | Summarize dialogue content |
 | `temporal_reasoning` | temporal | Reason about explicit and implicit time relations |
+
+### dreaming-scenarios
+| Type | Alias | Description |
+|------|-------|-------------|
+| `dreaming-contract` | dreaming | Synthetic, source-backed Dreaming contract scenarios |

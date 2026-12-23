@@ -16,7 +16,6 @@
 	"platform/core/src/child-process.test.ts": "2.9",
 	"platform/core/src/child-process.ts": "2.9",
 	"platform/core/src/compartment-shards.ts": "2.2",
-	"platform/core/src/connector-types.ts": "2.9",
 	"platform/core/src/constants.ts": "2.9",
 	"platform/core/src/credential-detection.test.ts": "2.9",
 	"platform/core/src/credential-detection.ts": "2.9",

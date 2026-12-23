@@ -3,7 +3,7 @@ title: "CLI Reference"
 description: "Every signet command, what it does, and where it is documented."
 ---
 
-`signet` is the command-line interface to Signet. It sets up a workspace, runs the daemon, reads and writes memory, connects harnesses, and administers organizations. Run `signet <command> --help` for the options in your installed release.
+`signet` is the command-line interface to Signet. It sets up a workspace, runs the daemon, reads and writes memory, connects harnesses, and administers organizations. Run `signet <command> --help` for the options in your installed release, and `signet --version` for its version.
 
 > Workspace note: check which workspace a command will use with `signet workspace status`. The resolution order is in [Workspace selection](/configuration/workspace-identity/#workspace-selection).
 
@@ -35,7 +35,8 @@ Global options such as `--json`, `--local`, `--org`, `--url`, and `--agent` are 
 | `signet daemon` | Start, stop, restart, pause, resume, and read logs of the daemon. | [Runtime operations](/cli/operations/#daemon-commands) |
 | `signet start`, `stop`, `restart`, `pause`, `resume`, `logs` | Aliases for the `signet daemon` commands. | [Runtime operations](/cli/operations/#daemon-commands) |
 | `signet route` | Inspect and control inference routing. Alias `inference`. | [Runtime operations](/cli/operations/#signet-route) |
-| `signet repair` | Repair the memory job queue. | [Runtime operations](/cli/operations/#signet-repair-queue) |
+| `signet repair queue` | Repair the memory job queue. | [Runtime operations](/cli/operations/#signet-repair-queue) |
+| `signet repair migration-verify` | Re-verify a parked migration backup. | [Runtime operations](/cli/operations/#signet-repair-migration-verify) |
 | `signet update` | Check for and install updates. | [Runtime operations](/cli/operations/#signet-update) |
 | `signet telemetry` | Show or change usage data consent. | [Runtime operations](/cli/operations/#signet-telemetry) |
 | `signet desktop` | Build and install the desktop app from source. | [Runtime operations](/cli/operations/#signet-desktop) |
@@ -44,7 +45,7 @@ Global options such as `--json`, `--local`, `--org`, `--url`, and `--agent` are 
 | `signet export` | Export a portable bundle or session transcripts. | [Data and portability](/cli/data-portability/) |
 | `signet import` | Import a bundle or organization evidence. | [Data and portability](/cli/data-portability/#export-and-import-a-portable-bundle) |
 | `signet embed` | Audit and backfill embeddings. | [Data and portability](/cli/data-portability/#audit-embedding-coverage) |
-| `signet migrate-schema` | Migrate an old database to the current schema. | [Data and portability](/cli/data-portability/#schema-and-vector-migrations) |
+| `signet migrate-schema` | Check the database schema; upgrade it with the daemon stopped. | [Data and portability](/cli/data-portability/#schema-and-vector-migrations) |
 | `signet migrate-vectors` | Rebuild vector storage offline. | [Data and portability](/cli/data-portability/#schema-and-vector-migrations) |
 | `signet login`, `logout`, `whoami` | Sign in to an organization and check who you are. | [Integrations and security](/cli/integrations-security/#login-and-session-management) |
 | `signet remote` | Make this Signet reachable from your other devices. | [Integrations and security](/cli/integrations-security/#signet-remote) |

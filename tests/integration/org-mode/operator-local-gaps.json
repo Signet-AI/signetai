@@ -1,37 +1,5 @@
 [
 	{
-		"signature": "GET /api/connectors",
-		"input": ""
-	},
-	{
-		"signature": "GET /api/connectors/:id",
-		"input": ""
-	},
-	{
-		"signature": "GET /api/connectors/:id/health",
-		"input": ""
-	},
-	{
-		"signature": "POST /api/connectors",
-		"input": ""
-	},
-	{
-		"signature": "DELETE /api/connectors/:id",
-		"input": ""
-	},
-	{
-		"signature": "POST /api/connectors/:id/sync",
-		"input": ""
-	},
-	{
-		"signature": "POST /api/connectors/:id/sync/full",
-		"input": ""
-	},
-	{
-		"signature": "POST /api/connectors/resync",
-		"input": ""
-	},
-	{
 		"signature": "GET /api/harnesses",
 		"input": ""
 	},
@@ -97,19 +65,19 @@
 	},
 	{
 		"signature": "POST /api/hooks/pre-compaction",
-		"input": "with a transcript path"
+		"input": "rejects a transcript path and scans an uploaded transcript"
 	},
 	{
 		"signature": "POST /api/hooks/user-prompt-submit",
-		"input": "with a transcript path"
+		"input": "rejects a transcript path and accepts inline transcript bytes"
 	},
 	{
 		"signature": "POST /api/hooks/session-end",
-		"input": "with a transcript path"
+		"input": "rejects a transcript path and accepts inline transcript bytes"
 	},
 	{
 		"signature": "POST /api/hooks/session-checkpoint-extract",
-		"input": "with a transcript path"
+		"input": "rejects a transcript path and accepts inline transcript bytes"
 	},
 	{
 		"signature": "GET /api/plugins",

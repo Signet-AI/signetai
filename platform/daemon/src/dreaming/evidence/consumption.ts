@@ -304,6 +304,7 @@ export function verifiedDreamingEvidenceDelivery(
 	});
 	if (
 		source === null ||
+		!source.completed ||
 		source.kind !== delivery.kind ||
 		source.id !== delivery.id ||
 		(source.sourceEntryId !== null && source.sourceEntryId !== delivery.sourceEntryId) ||
@@ -989,7 +990,7 @@ export function pendingDreamingEvidenceContinuations(
 			     OR (dec.source_kind = 'artifact' AND EXISTS (
 			       SELECT 1 FROM memory_artifacts ma
 			       WHERE ma.agent_id = dec.agent_id AND ma.source_path = dec.source_id AND ma.compartment_id IS ?
-			         AND COALESCE(ma.is_deleted, 0) = 0 AND length(ma.content) > 0
+			         AND COALESCE(ma.is_deleted, 0) = 0 AND ma.ended_at IS NOT NULL AND length(ma.content) > 0
 			         AND dec.source_captured_at = ma.captured_at
 			         AND dec.source_entry_id = COALESCE(ma.source_id, '')
 			         AND dec.source_revision = CASE
@@ -1104,7 +1105,8 @@ function sourceCandidateBranches(
 		{
 			kind: "artifact",
 			select: `SELECT ma.source_path AS id FROM memory_artifacts ma
-			 WHERE ma.agent_id = ? AND ma.compartment_id IS ? AND COALESCE(ma.is_deleted, 0) = 0 AND length(ma.content) > 0
+			 WHERE ma.agent_id = ? AND ma.compartment_id IS ? AND COALESCE(ma.is_deleted, 0) = 0 AND ma.ended_at IS NOT NULL
+			   AND length(ma.content) > 0
 			   AND (ma.source_id = ? OR (? IS NOT NULL AND ma.harness = 'obsidian' AND ma.source_id IS NULL AND ma.source_path >= ? AND ma.source_path < ?))`,
 			args: [
 				agentId,

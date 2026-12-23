@@ -3,7 +3,6 @@ import { atomicPrivateWrite, configDirectory, withFileLock } from "@signet/core/
 import { formatYaml } from "@signet/core";
 import { join } from "node:path";
 import { LOOPBACK_HOST, parseSimpleYaml, resolveSignetDaemonUrl } from "@signet/core";
-import chalk from "chalk";
 import { resolveDefaultBasePath } from "@signet/core";
 import { selectLocalSocket, socketFetch } from "./socket-transport.js";
 import {
@@ -120,7 +119,7 @@ export function createDaemonClient(
 	readonly fetchFromDaemon: DaemonFetch;
 	readonly fetchDaemonResult: <T>(
 		path: string,
-		opts?: RequestInit & { timeout?: number },
+		opts?: RequestInit & { timeout?: number; socketOnly?: boolean },
 	) => Promise<DaemonFetchResult<T>>;
 	readonly fetchDaemonStream: (path: string, opts?: RequestInit & { timeout?: number }) => Promise<DaemonStreamResult>;
 	readonly fetchDaemonRaw: (path: string, opts?: RequestInit & { timeout?: number }) => Promise<DaemonStreamResult>;
@@ -134,7 +133,7 @@ export function createDaemonClient(
 		["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname);
 
 	let usedTransport: "socket" | "tcp" = "tcp";
-	const localFetch = async (requestUrl: string, options: RequestInit): Promise<Response> => {
+	const localFetch = async (requestUrl: string, options: RequestInit, socketOnly = false): Promise<Response> => {
 		const target = cliTarget();
 		const socket = await selectLocalSocket(
 			cliWorkspace() ?? agentsDir ?? resolveDefaultBasePath(),
@@ -144,7 +143,11 @@ export function createDaemonClient(
 		usedTransport = socket ? "socket" : "tcp";
 		const headers = new Headers(options.headers);
 		if (cliAgent()) headers.set("x-signet-agent-id", cliAgent() ?? "");
-		if (!socket) return fetch(requestUrl, { ...options, headers });
+		if (!socket) {
+			if (socketOnly)
+				throw new SignetError("This request is sent only over the private local socket", "local_socket_unavailable");
+			return fetch(requestUrl, { ...options, headers });
+		}
 		try {
 			return await socketFetch(socket, requestUrl, { ...options, headers });
 		} catch (error) {
@@ -157,11 +160,13 @@ export function createDaemonClient(
 
 	const fetchDaemonResult = async <T>(
 		path: string,
-		opts?: RequestInit & { timeout?: number },
+		opts?: RequestInit & { timeout?: number; socketOnly?: boolean },
 	): Promise<DaemonFetchResult<T>> => {
-		const { timeout, ...fetchOpts } = opts || {};
+		const { timeout, socketOnly, ...fetchOpts } = opts || {};
 		const remote = cliTransport();
 		if (remote) {
+			if (socketOnly)
+				throw new SignetError("This request is sent only over the private local socket", "local_socket_unavailable");
 			if (fetchOpts.body !== undefined && typeof fetchOpts.body !== "string")
 				throw new Error("This organization operation requires a JSON request body");
 			return {
@@ -179,11 +184,15 @@ export function createDaemonClient(
 		}
 		try {
 			const signal = AbortSignal.timeout(timeout || 5_000);
-			const res = await localFetch(`${cliTarget()?.url ?? url}${path}`, {
-				...fetchOpts,
-				headers: withAuthHeaders(fetchOpts.headers),
-				signal,
-			});
+			const res = await localFetch(
+				`${cliTarget()?.url ?? url}${path}`,
+				{
+					...fetchOpts,
+					headers: withAuthHeaders(fetchOpts.headers),
+					signal,
+				},
+				socketOnly,
+			);
 			if (!res.ok) {
 				const response = await readHttpErrorBody(res);
 				return { ok: false, reason: "http", status: res.status, ...response };
@@ -362,14 +371,7 @@ export function readDaemonUrlConfig(agentsDir: string): string | undefined {
 	return resolveSignetDaemonUrl({ env: {}, configUrl: url });
 }
 
-export async function ensureDaemonRunning(
-	check: () => Promise<boolean>,
-	msg = "  Daemon is not running. Start it with: signet daemon start",
-): Promise<boolean> {
-	const running = await check();
-	if (running) {
-		return true;
-	}
-	console.error(chalk.red(msg));
-	return false;
+export async function requireRunningDaemon(check: () => Promise<boolean>): Promise<void> {
+	if (await check()) return;
+	throw new SignetError("Daemon is not running. Start it with: signet daemon start", "daemon_unavailable");
 }

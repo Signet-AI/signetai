@@ -67,8 +67,6 @@ import type {
 	StatusResponse,
 	TelemetryEventsResponse,
 	TelemetryStatsResponse,
-	TimelineExportResponse,
-	TimelineResponse,
 } from "./types.js";
 
 export interface SignetClientConfig {
@@ -119,7 +117,6 @@ export class SignetClient extends SignetClientHelpers {
 			readonly validFrom?: string;
 			readonly validUntil?: string;
 			readonly reviewAfter?: string;
-			readonly mode?: "auto" | "sync" | "async";
 			readonly idempotencyKey?: string;
 			readonly runtimePath?: string;
 		},
@@ -381,12 +378,6 @@ export class SignetClient extends SignetClientHelpers {
 	async whoami(control?: RequestControl): Promise<{ authenticated: boolean; claims: unknown }> {
 		return this.transport.get<{ authenticated: boolean; claims: unknown }>("/api/auth/whoami", undefined, control);
 	}
-	async getTimeline(entityId: string, control?: RequestControl): Promise<TimelineResponse> {
-		return this.transport.get<TimelineResponse>(`/api/timeline/${entityId}`, undefined, control);
-	}
-	async exportTimeline(entityId: string, control?: RequestControl): Promise<TimelineExportResponse> {
-		return this.transport.get<TimelineExportResponse>(`/api/timeline/${entityId}/export`, undefined, control);
-	}
 	async getPipelineStatus(control?: RequestControl): Promise<PipelineStatusResponse> {
 		return this.transport.get<PipelineStatusResponse>("/api/pipeline/status", undefined, control);
 	}
@@ -426,7 +417,7 @@ export class SignetClient extends SignetClientHelpers {
 		opts?: { readonly since?: string; readonly limit?: number },
 		control?: RequestControl,
 	): Promise<string> {
-		return this.transport.get<string>(
+		const body = await this.transport.get<string | undefined>(
 			"/api/telemetry/export",
 			{
 				since: opts?.since,
@@ -434,6 +425,7 @@ export class SignetClient extends SignetClientHelpers {
 			},
 			control,
 		);
+		return body ?? "";
 	}
 	async getMemorySearchTelemetry(
 		opts?: {
@@ -810,111 +802,6 @@ export {
 	SignetNetworkError,
 	SignetTimeoutError,
 } from "./errors.js";
-export type {
-	PreCompactionRequest,
-	PreCompactionResponse,
-	CheckpointExtractRequest,
-	CheckpointExtractResponse,
-	AccountingCoverage,
-	AccountingCoverageTotals,
-	AccountingProvenance,
-	AccountingSummaryProvenance,
-	AggregateRecallUsage,
-	AggregateRecallUsageStage,
-	BatchModifyItemResult,
-	BatchModifyResponse,
-	CheckpointListResponse,
-	ConfigListResponse,
-	ConfigWriteResponse,
-	DeleteResult,
-	DocumentChunksResponse,
-	DocumentCreateResult,
-	DocumentDeleteResult,
-	DocumentListResponse,
-	DocumentRecord,
-	DreamingCacheAccounting,
-	DreamingCacheAccountingTotals,
-	EmbeddingHealthResponse,
-	EmbeddingProjectionResponse,
-	EmbeddingStatusResponse,
-	FeaturesResponse,
-	ForgetExecuteResponse,
-	ForgetPreviewResponse,
-	ForgetResponse,
-	GitConfig,
-	GitPullResult,
-	GitPushResult,
-	GitStatus,
-	GitSyncResult,
-	GreetingResponse,
-	HarnessListResponse,
-	HarnessRegenerateResponse,
-	HealthResponse,
-	LivenessResponse,
-	HistoryEvent,
-	HistoryResponse,
-	IdentityResponse,
-	JobStatus,
-	MemoryListResponse,
-	MemoryRecord,
-	MemorySearchTelemetryItem,
-	MemorySearchTelemetryResponse,
-	MemorySearchTelemetryResult,
-	ModifyResult,
-	BitwardenConnectResult,
-	BitwardenMigrationResult,
-	BitwardenStatus,
-	OnePasswordConnectResult,
-	OnePasswordImportResult,
-	OnePasswordStatus,
-	PipelineStatusResponse,
-	PluginAuditEvent,
-	PluginAuditListResponse,
-	PluginAuditResult,
-	PluginAuditSource,
-	PluginConnectorSummary,
-	PluginDashboardSummary,
-	PluginDiagnosticsResponse,
-	PluginHealth,
-	PluginLifecycleState,
-	PluginListResponse,
-	PluginPromptContribution,
-	PluginPromptContributionDiagnostic,
-	PluginPromptContributionListResponse,
-	PluginPromptMode,
-	PluginPromptSummary,
-	PluginPromptTarget,
-	PluginRegistryRecord,
-	PluginRouteSummary,
-	PluginSdkSummary,
-	PluginSurfaceBase,
-	PluginSurfaceSummary,
-	PluginToolSummary,
-	RecallResponse,
-	RecallResult,
-	RecoverResult,
-	SdkRecallOptions,
-	RememberResult,
-	SecretExecJob,
-	SecretExecOptions,
-	SecretExecResult,
-	SecretListResponse,
-	SessionInfo,
-	SessionListResponse,
-	SkillBrowseResponse,
-	SkillBrowseResult,
-	SkillDeleteResult,
-	SkillGetResponse,
-	SkillInstallResult,
-	SkillListResponse,
-	SkillMeta,
-	SkillSearchResponse,
-	StatusResponse,
-	TelemetryEventsResponse,
-	TelemetryStatsResponse,
-	TimelineExportResponse,
-	TimelineResponse,
-	InstalledSkill,
-} from "./types.js";
+export type * from "./types.js";
 
 export { SignetCredentialError } from "./errors.js";

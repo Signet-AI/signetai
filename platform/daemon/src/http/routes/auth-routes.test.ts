@@ -320,6 +320,25 @@ describe("admin routes", () => {
 		expect(((await res.json()) as { error: string }).error).toBe("name must be at most 128 characters");
 	});
 
+	test("rejects a non-string expiry instead of creating a key that never expires", async () => {
+		if (!state.authSecret) throw new Error("expected auth secret");
+		const { createToken } = await import("../../auth");
+		const admin = createToken(state.authSecret, { sub: "expiry-probe", scope: {}, role: "admin" }, 60);
+		for (const body of [
+			{ name: "numeric-expiry", expiresAt: 1_900_000_000_000 },
+			{ name: "text-expiry", expiresAt: "next tuesday" },
+			{ name: "bad-permission", permissions: ["everything"] },
+		]) {
+			const res = await app.request("/api/auth/api-keys", {
+				method: "POST",
+				headers: { ...bearer(admin), "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+			expect(res.status).toBe(400);
+			expect(await res.json()).toMatchObject({ outcome: { status: "invalid" } });
+		}
+	});
+
 	test("a non-admin credential gets 403 from key management, not a server error", async () => {
 		const res = await app.request("/api/auth/api-keys", { headers: bearer(KEY) });
 		expect(res.status).toBe(403);

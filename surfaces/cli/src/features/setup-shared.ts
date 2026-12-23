@@ -20,7 +20,7 @@ export type HarnessChoice =
 	| "muse-code"
 	| "hermes-agent"
 	| "gemini";
-export type EmbeddingProviderChoice = "native" | "ollama" | "openai" | "none";
+export type EmbeddingProviderChoice = "native" | "llama-cpp" | "ollama" | "openai" | "none";
 export type ExtractionProviderChoice =
 	| "acpx"
 	| "claude-code"
@@ -56,7 +56,13 @@ export const SETUP_HARNESS_CHOICES: readonly HarnessChoice[] = [
 	"hermes-agent",
 	"gemini",
 ];
-export const EMBEDDING_PROVIDER_CHOICES: readonly EmbeddingProviderChoice[] = ["native", "ollama", "openai", "none"];
+export const EMBEDDING_PROVIDER_CHOICES: readonly EmbeddingProviderChoice[] = [
+	"native",
+	"llama-cpp",
+	"ollama",
+	"openai",
+	"none",
+];
 export const EXTRACTION_PROVIDER_CHOICES: readonly ExtractionProviderChoice[] = [
 	"acpx",
 	"claude-code",

@@ -1,11 +1,23 @@
 # Organization-mode real-daemon acceptance
 
-Run from the repository root on Linux with `setsid` and `ps` available. This harness never connects to an existing daemon. Every invocation creates its own HOME, XDG directories, workspace, database, auth secret, and ephemeral loopback port. It verifies `/health` identifies its child PID and workspace, then waits for the DB owner. Teardown signals only the process group it started and checks that both daemon and owner are gone. Port 3850 and the developer's workspace are not used.
+These tests check organization mode against real daemons: credential binding,
+classification and read isolation, Dreaming citation rules, attribution, and
+harness connection without leaked secrets. `acceptance.test.ts` holds the
+AC1 to AC10 acceptance cases; `self.test.ts` checks the harness mechanics. The
+other `*.test.ts` files in this directory cover narrower organization-mode
+behavior with the same isolation.
+
+Run from the repository root on Linux with `setsid` and `ps` available. The
+harness never connects to an existing daemon. Each run creates its own HOME,
+XDG directories, workspace, database, auth secret, and ephemeral loopback port.
+It checks that `/health` reports its own child PID and workspace, then waits for
+the DB owner. Teardown signals only the process group it started and checks
+that both the daemon and the DB owner are gone. Port 3850 and your real
+workspace are not used.
 
 ## Build and run
 
 ```sh
-export PATH=/home/nicholai/.bun/bin:$PATH
 BUN=$(command -v bun)
 "$BUN" install
 "$BUN" run build:core
@@ -17,20 +29,27 @@ BUN=$(command -v bun)
 "$BUN" x biome check tests/integration/org-mode evals/org-load
 ```
 
-These use the same hermetic runner as `bun run test:hermetic`. Calling the pinned executable directly avoids a dependency-local older `bun` taking precedence inside a package script. Check the version printed by the test runner, not just the outer shell.
+These use the same hermetic runner as `bun run test:hermetic`. Calling one Bun
+executable directly avoids an older dependency-local `bun` taking over inside a
+package script. Check the Bun version the test runner prints, not only the
+outer shell's.
 
-To test a branch, check it out in a disposable worktree, include this lane's commit, rebuild the workspace dependencies there, and run the commands above. No separate service, external inference provider, or credentials are needed. Tests use their own generated passwords and keys; they do not print secrets.
+No separate service, external inference provider, or credentials are needed.
+The tests generate their own passwords and keys and do not print secrets. A
+green self-test proves only the harness mechanics, not organization isolation.
 
-The baseline `25ae89272` should pass the self-tests and fail acceptance. Missing organization setup fails explicitly at the `POST /api/org/claim` stdout-token prerequisite. AC3 independently demonstrates the old empty-scope acceptance. Do not skip these failures or treat them as acceptance passes.
-
-For a compiled native binary:
+To test a compiled native binary:
 
 ```sh
 SIGNET_DAEMON_BIN=/absolute/path/to/signet-linux-x64 \
   "$BUN" scripts/run-hermetic-tests.ts tests/integration/org-mode/acceptance.test.ts
 ```
 
-The binary is invoked directly with `SIGNET_DAEMON_ENTRYPOINT=1`, the same isolated configuration, and the same health/teardown checks. Database initialization still uses the checkout's core migrations, so the binary and checkout must have the same schema. Build the binary using the repository's native build procedure first. Source-daemon success is not evidence of compiled-binary success.
+The binary runs directly with `SIGNET_DAEMON_ENTRYPOINT=1`, the same isolated
+configuration, and the same health and teardown checks. Database initialization
+still uses the checkout's core migrations, so the binary and the checkout must
+have the same schema. Build the binary with the repository's native build
+first. A passing source daemon is not evidence that the compiled binary passes.
 
 ## Fixture and proof boundaries
 
@@ -50,14 +69,4 @@ AC10 builds the CLI and invokes `connect` for each supported harness in a fresh 
 
 ## AC8 eval artifact
 
-AC8 seeds ten fixed Atlas facts across Alice, Bob, Carol, and the engineering agent, runs ten fixed organization-agent recall questions, and writes `atlas-recall.json` under `SIGNET_ORG_EVAL_OUTPUT_DIR`, defaulting to a `signet-org-mode-results` directory in the test's temporary directory. Set the variable to an absolute scratch directory to retain the artifact after the hermetic runner cleans up. The score is required-fact presence in returned recall context, not an LLM answer judge. Quality does not fail the test; request/fixture errors do. Results are generated, ignored artifacts: attach the actual JSON to the integrated PR rather than committing a guessed score. No result on base is expected because organization bootstrap is absent.
-
-## Integration prerequisites
-
-- AC1/2/8/10: organization claim, invites, group/team agents, device approval/token exchange, connector-key issuance, and user lifecycle APIs (contract sections 3 and 7).
-- AC3: legacy-team authentication must reject a non-admin empty scope with `401 empty_scope`.
-- AC4/5/9: classification audiences, atomic apply jobs, compartment indexes/shards, and the unified read predicate across all cataloged routes (sections 4 and 5).
-- AC5/6/7: native Dreaming citation propagation/rejection and credential-bound speaker/person projection. AC7 requests unnamed shared-agent evidence through the native evidence capability and requires two distinct person bindings; a timeout is a failure, not evidence that a pass ran.
-- AC10: CLI stdin provisioning and connector migration to protected key storage/registry resolution. Unsupported flags fail by harness name.
-
-Run the complete acceptance suite on the coordinator's integrated branch. A green self-test is only harness-mechanics proof, not organization isolation proof.
+AC8 seeds ten fixed Atlas facts across Alice, Bob, Carol, and the engineering agent, runs ten fixed organization-agent recall questions, and writes `atlas-recall.json` under `SIGNET_ORG_EVAL_OUTPUT_DIR`. The default is a `signet-org-mode-results` directory under the system temporary directory. Set the variable to an absolute scratch directory to keep the artifact after the hermetic runner cleans up. The score is the presence of required facts in the returned recall context, not an LLM answer judge. Quality does not fail the test; request and fixture errors do. The JSON is a generated artifact and is not committed: attach the actual file to a pull request instead of quoting a score.

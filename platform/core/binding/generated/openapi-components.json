@@ -42,6 +42,130 @@
       "title": "AdmissionState",
       "type": "string"
     },
+    "ApiKeyCreateBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allowedProjects": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "connector": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "permissions": {
+          "items": {
+            "$ref": "#/components/schemas/ApiKeyPermission"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ApiKeyRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ApiKeyCreateBody",
+      "type": "object"
+    },
+    "ApiKeyPermission": {
+      "enum": [
+        "remember",
+        "recall",
+        "modify",
+        "forget",
+        "recover",
+        "admin",
+        "documents",
+        "connectors",
+        "diagnostics",
+        "analytics",
+        "classify",
+        "audit"
+      ],
+      "title": "ApiKeyPermission",
+      "type": "string"
+    },
+    "ApiKeyRole": {
+      "enum": [
+        "admin",
+        "operator",
+        "agent",
+        "readonly"
+      ],
+      "title": "ApiKeyRole",
+      "type": "string"
+    },
+    "BackfillHintsBody": {
+      "additionalProperties": false,
+      "properties": {
+        "batchSize": {
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "BackfillHintsBody",
+      "type": "object"
+    },
     "Cancellation": {
       "enum": [
         "pending",
@@ -50,6 +174,19 @@
       ],
       "title": "Cancellation",
       "type": "string"
+    },
+    "CheckFtsBody": {
+      "additionalProperties": false,
+      "properties": {
+        "repair": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "CheckFtsBody",
+      "type": "object"
     },
     "CliTelemetryEvent": {
       "additionalProperties": false,
@@ -149,6 +286,65 @@
       "title": "DeadlineUpdate",
       "type": "object"
     },
+    "DeduplicateBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "batchSize": {
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RepairTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "semanticEnabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "semanticThreshold": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "title": "DeduplicateBody",
+      "type": "object"
+    },
     "Effect": {
       "oneOf": [
         {
@@ -243,6 +439,37 @@
         }
       ],
       "title": "Effect"
+    },
+    "IdSelectionBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 500,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "title": "IdSelectionBody",
+      "type": "object"
     },
     "IndexAdmissionRepairStepRequest": {
       "additionalProperties": false,
@@ -463,6 +690,16 @@
         },
         "status": {
           "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "unverifiedIndexes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string"
         }
       },
       "required": [
@@ -477,7 +714,8 @@
         "bytesChecked",
         "attemptCount",
         "schemaVersion",
-        "status"
+        "status",
+        "updatedAt"
       ],
       "title": "IntegrityCheckpoint",
       "type": "object"
@@ -556,6 +794,75 @@
         }
       },
       "title": "IntegrityCheckpointGetResponse",
+      "type": "object"
+    },
+    "IntegrityCheckpointResolveParkedRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "budget": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "checkpointKey": {
+          "type": "string"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "checkpointKey",
+        "actor",
+        "reason",
+        "budget"
+      ],
+      "title": "IntegrityCheckpointResolveParkedRequest",
+      "type": "object"
+    },
+    "IntegrityCheckpointResolveParkedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "auditId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checked": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checkpoint": {
+          "$ref": "#/components/schemas/IntegrityCheckpoint"
+        },
+        "messages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "checkpoint",
+        "messages",
+        "checked"
+      ],
+      "title": "IntegrityCheckpointResolveParkedResponse",
       "type": "object"
     },
     "IntegrityCheckpointStatus": {
@@ -746,6 +1053,13 @@
         },
         "status": {
           "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "unverifiedIndexes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -870,6 +1184,47 @@
       "title": "Job",
       "type": "object"
     },
+    "KeysetRepairBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "batchSize": {
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "KeysetRepairBody",
+      "type": "object"
+    },
     "Lane": {
       "enum": [
         "read",
@@ -951,6 +1306,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "maxFullCheckWorkUnits": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "maxImportChunkRows": {
           "format": "uint",
           "minimum": 0,
@@ -1002,6 +1362,7 @@
         "maxBudgetBytes",
         "maxPageBytes",
         "maxWorkUnits",
+        "maxFullCheckWorkUnits",
         "maxDeadlineMs",
         "maxLogChunkBytes",
         "maxTelemetryPending",
@@ -1312,6 +1673,19 @@
         "errors"
       ],
       "title": "MigrationResult",
+      "type": "object"
+    },
+    "MigrationVerifyBody": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "title": "MigrationVerifyBody",
       "type": "object"
     },
     "OfflineExportCloseRequest": {
@@ -1871,6 +2245,171 @@
       "title": "OfflineVectorInspectResponse",
       "type": "object"
     },
+    "OperationOutcome": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "const": "completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "const": "accepted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "partial",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "skipped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/components/schemas/RefusalKind"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "retryAfterMs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "status": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "invalid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "field",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "retryAfterMs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason",
+            "retryAfterMs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "code",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "OperationOutcome"
+    },
     "Outcome": {
       "enum": [
         "completed",
@@ -2270,6 +2809,245 @@
       "title": "PortableRelation",
       "type": "object"
     },
+    "PruneChunkGroupsBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "batchSize": {
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RepairTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "PruneChunkGroupsBody",
+      "type": "object"
+    },
+    "PruneEntitiesBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "batchSize": {
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "maxMentions": {
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RepairTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "PruneEntitiesBody",
+      "type": "object"
+    },
+    "PruneGenericEntitiesBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "batchSize": {
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "candidateLimit": {
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "inspectionLimit": {
+          "format": "uint32",
+          "maximum": 5000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "PruneGenericEntitiesBody",
+      "type": "object"
+    },
+    "QueueRepairAction": {
+      "enum": [
+        "requeue",
+        "cancel",
+        "prune"
+      ],
+      "title": "QueueRepairAction",
+      "type": "string"
+    },
+    "QueueRepairBody": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/components/schemas/QueueRepairAction"
+        },
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "errorPattern": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 500,
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "maxBatch": {
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "olderThanMs": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retentionMs": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tables": {
+          "items": {
+            "$ref": "#/components/schemas/QueueTable"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "QueueRepairBody",
+      "type": "object"
+    },
     "QueueRequest": {
       "oneOf": [
         {
@@ -2600,6 +3378,15 @@
       ],
       "title": "QueueResponse"
     },
+    "QueueTable": {
+      "enum": [
+        "memory",
+        "summary",
+        "capture"
+      ],
+      "title": "QueueTable",
+      "type": "string"
+    },
     "RecoveryLeaseAudit": {
       "additionalProperties": false,
       "properties": {
@@ -2750,6 +3537,139 @@
       "title": "RecoveryStartupStepResponse",
       "type": "object"
     },
+    "ReembedBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "batchSize": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fullSweep": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "maxBatches": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxVectorBytes": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "operationId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runBudgetMs": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "ReembedBody",
+      "type": "object"
+    },
+    "ReembedMigrationBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "all": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "batchSize": {
+          "format": "uint32",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "ReembedMigrationBody",
+      "type": "object"
+    },
+    "RefusalKind": {
+      "enum": [
+        "cooldown",
+        "budget",
+        "policy",
+        "conflict",
+        "retired"
+      ],
+      "title": "RefusalKind",
+      "type": "string"
+    },
     "Rejection": {
       "enum": [
         "queue_full",
@@ -2761,6 +3681,51 @@
         "owner_died"
       ],
       "title": "Rejection",
+      "type": "string"
+    },
+    "RepairProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "affected": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "processed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remaining": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "processed",
+        "affected",
+        "remaining",
+        "complete"
+      ],
+      "title": "RepairProgress",
+      "type": "object"
+    },
+    "RepairTarget": {
+      "enum": [
+        "agent",
+        "all"
+      ],
+      "title": "RepairTarget",
       "type": "string"
     },
     "Request": {
@@ -3106,6 +4071,86 @@
         "affected"
       ],
       "title": "TelemetryCliFinishResponse",
+      "type": "object"
+    },
+    "TroubleshootExecBody": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "TroubleshootExecBody",
+      "type": "object"
+    },
+    "VectorRepairBody": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allAgents": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "batchSize": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxBatches": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxVectorBytes": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "runBudgetMs": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RepairTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "VectorRepairBody",
       "type": "object"
     },
     "VectorRepairPhase": {

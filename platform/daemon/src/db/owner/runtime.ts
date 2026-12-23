@@ -224,13 +224,6 @@ async function executeInlineOwnerRequest(
 			deadlineAt,
 		);
 	}
-	if (request.kind === "filesystem_document_write") {
-		const { writeFilesystemDocumentInTx } = await import("../../embeddings/vectors/projection-owner");
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			if (!("exec" in db)) throw new Error("Filesystem documents require owner write access");
-			return writeFilesystemDocumentInTx(db, request.input);
-		});
-	}
 	if (request.kind === "session_finalizer_author") {
 		const { readSessionFinalizerAuthorInTx } = await import("./helpers");
 		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) =>
@@ -1188,22 +1181,6 @@ export async function dbOwnerDreamingEvidenceCoverage(
 	);
 }
 
-export async function dbOwnerFilesystemDocument(
-	accessor: DbAccessor,
-	input: Parameters<typeof import("../../embeddings/vectors/projection-owner").writeFilesystemDocumentInTx>[1],
-): Promise<ReturnType<typeof import("../../embeddings/vectors/projection-owner").writeFilesystemDocumentInTx>> {
-	return await submitWithAdmission(
-		await getDbOwnerForAccessor(accessor),
-		{ kind: "filesystem_document_write", input },
-		{
-			operation: "documents.filesystem.write",
-			lane: "write",
-			workloadClass: "maintenance",
-			deadlineMs: 5000,
-			estimatedWorkUnits: 1,
-		},
-	);
-}
 export async function dbOwnerSessionFinalizerAuthor(
 	accessor: DbAccessor,
 	agentId: string,

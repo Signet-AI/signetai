@@ -998,80 +998,88 @@ fn partition_memory_heads(conn: &mut dyn Connection) -> Result<()> {
         "session_transcripts",
         "session_summaries",
     ] {
-        let subset = |row: &str, label: &str| {
-            format!(
-                "({row}.compartment_id IS NULL OR ({label} IS NOT NULL AND NOT EXISTS (\n SELECT 1 FROM compartment_members evidence WHERE evidence.compartment_id={row}.compartment_id AND NOT EXISTS (\n SELECT 1 FROM compartment_members audience WHERE audience.compartment_id={label} AND audience.classification_id=evidence.classification_id))))"
-            )
-        };
         for operation in ["UPDATE", "DELETE"] {
-            let update = operation == "UPDATE";
-            let suffix = if update { "au" } else { "ad" };
-            let agents = if update {
-                "(OLD.agent_id,NEW.agent_id)"
+            install_head_freshness_trigger(conn, table, operation)?;
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::migrations) fn install_head_freshness_trigger(
+    conn: &mut dyn Connection,
+    table: &str,
+    operation: &str,
+) -> Result<()> {
+    let subset = |row: &str, label: &str| {
+        format!(
+            "({row}.compartment_id IS NULL OR ({label} IS NOT NULL AND NOT EXISTS (\n SELECT 1 FROM compartment_members evidence WHERE evidence.compartment_id={row}.compartment_id AND NOT EXISTS (\n SELECT 1 FROM compartment_members audience WHERE audience.compartment_id={label} AND audience.classification_id=evidence.classification_id))))"
+        )
+    };
+    let update = operation == "UPDATE";
+    let suffix = if update { "au" } else { "ad" };
+    let agents = if update {
+        "(OLD.agent_id,NEW.agent_id)"
+    } else {
+        "(OLD.agent_id)"
+    };
+    let global_memory = if update {
+        "(COALESCE(OLD.visibility,'global')='global' OR COALESCE(NEW.visibility,'global')='global')"
+    } else {
+        "COALESCE(OLD.visibility,'global')='global'"
+    };
+    let public_agents = if table == "memories" {
+        format!(
+            "(agent_id IN {agents} OR ({global_memory} AND (agent_id IN (SELECT id FROM agents WHERE read_policy='shared') OR agent_id IN (SELECT id FROM agents WHERE read_policy='group' AND policy_group IN (SELECT policy_group FROM agents WHERE id IN {agents})))) )"
+        )
+    } else {
+        format!("agent_id IN {agents}")
+    };
+    let visible = if update {
+        "(OLD.compartment_id IS NULL OR NEW.compartment_id IS NULL)"
+    } else {
+        "OLD.compartment_id IS NULL"
+    };
+    let visibility = |label: &str| {
+        if update {
+            format!("({} OR {})", subset("OLD", label), subset("NEW", label))
+        } else {
+            subset("OLD", label)
+        }
+    };
+    let revision_visible = visibility("memory_head_revisions.compartment_id");
+    let pass_visible = visibility("dreaming_passes.compartment_id");
+    let content_changed = match table {
+        "memories" => {
+            "OLD.content IS NOT NEW.content OR OLD.superseded_by IS NOT NEW.superseded_by OR OLD.stale_at IS NOT NEW.stale_at OR OLD.is_deleted IS NOT NEW.is_deleted OR OLD.visibility IS NOT NEW.visibility OR OLD.scope IS NOT NEW.scope OR OLD.memory_kind IS NOT NEW.memory_kind"
+        }
+        "memory_artifacts" => {
+            "OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))"
+        }
+        "session_transcripts" => {
+            "(OLD.completed_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.completed_at IS NULL))"
+        }
+        _ => {
+            "(OLD.content IS NOT NEW.content OR OLD.source_ref IS NOT NEW.source_ref OR OLD.source_type IS NOT NEW.source_type OR OLD.depth IS NOT NEW.depth)"
+        }
+    };
+    let changed = if update {
+        format!(
+            " WHEN {} (OLD.agent_id IS NOT NEW.agent_id OR OLD.compartment_id IS NOT NEW.compartment_id OR {content_changed})",
+            if table == "session_summaries" {
+                "(OLD.depth=0 OR NEW.depth=0) AND"
             } else {
-                "(OLD.agent_id)"
-            };
-            let global_memory = if update {
-                "(COALESCE(OLD.visibility,'global')='global' OR COALESCE(NEW.visibility,'global')='global')"
-            } else {
-                "COALESCE(OLD.visibility,'global')='global'"
-            };
-            let public_agents = if table == "memories" {
-                format!(
-                    "(agent_id IN {agents} OR ({global_memory} AND (agent_id IN (SELECT id FROM agents WHERE read_policy='shared') OR agent_id IN (SELECT id FROM agents WHERE read_policy='group' AND policy_group IN (SELECT policy_group FROM agents WHERE id IN {agents})))) )"
-                )
-            } else {
-                format!("agent_id IN {agents}")
-            };
-            let visible = if update {
-                "(OLD.compartment_id IS NULL OR NEW.compartment_id IS NULL)"
-            } else {
-                "OLD.compartment_id IS NULL"
-            };
-            let visibility = |label: &str| {
-                if update {
-                    format!("({} OR {})", subset("OLD", label), subset("NEW", label))
-                } else {
-                    subset("OLD", label)
-                }
-            };
-            let revision_visible = visibility("memory_head_revisions.compartment_id");
-            let pass_visible = visibility("dreaming_passes.compartment_id");
-            let content_changed = match table {
-                "memories" => {
-                    "OLD.content IS NOT NEW.content OR OLD.superseded_by IS NOT NEW.superseded_by OR OLD.stale_at IS NOT NEW.stale_at OR OLD.is_deleted IS NOT NEW.is_deleted OR OLD.visibility IS NOT NEW.visibility OR OLD.scope IS NOT NEW.scope OR OLD.memory_kind IS NOT NEW.memory_kind"
-                }
-                "memory_artifacts" => {
-                    "OLD.content IS NOT NEW.content OR OLD.is_deleted IS NOT NEW.is_deleted"
-                }
-                "session_transcripts" => {
-                    "(OLD.completed_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.completed_at IS NULL))"
-                }
-                _ => {
-                    "(OLD.content IS NOT NEW.content OR OLD.source_ref IS NOT NEW.source_ref OR OLD.source_type IS NOT NEW.source_type OR OLD.depth IS NOT NEW.depth)"
-                }
-            };
-            let changed = if update {
-                format!(
-                    " WHEN {} (OLD.agent_id IS NOT NEW.agent_id OR OLD.compartment_id IS NOT NEW.compartment_id OR {content_changed})",
-                    if table == "session_summaries" {
-                        "(OLD.depth=0 OR NEW.depth=0) AND"
-                    } else {
-                        ""
-                    }
-                )
-            } else if table == "session_summaries" {
-                " WHEN OLD.depth=0".into()
-            } else {
-                String::new()
-            };
-            conn.execute_batch(&format!(r###"DROP TRIGGER IF EXISTS {table}_head_freshness_{suffix};
+                ""
+            }
+        )
+    } else if table == "session_summaries" {
+        " WHEN OLD.depth=0".into()
+    } else {
+        String::new()
+    };
+    conn.execute_batch(&format!(r###"DROP TRIGGER IF EXISTS {table}_head_freshness_{suffix};
 				CREATE TRIGGER {table}_head_freshness_{suffix} AFTER {operation} ON {table}{changed} BEGIN
 					UPDATE memory_md_heads SET revision=revision+1,is_current=0 WHERE {public_agents} AND {visible};
 					UPDATE memory_head_revisions SET is_current=0 WHERE agent_id IN {agents} AND {revision_visible};
 					UPDATE dreaming_passes SET head_base_revision=-1 WHERE status='running' AND mode='incremental-content' AND agent_id IN {agents} AND {pass_visible};
-				END;"###))?;
-        }
-    }
-    Ok(())
+				END;"###))
 }

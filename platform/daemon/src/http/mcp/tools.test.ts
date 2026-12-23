@@ -1,3 +1,4 @@
+import { userLookupInput } from "../../auth/user-lookup-contract";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -238,6 +239,9 @@ describe("createMcpServer", () => {
 		expect(capture.method).toBe("POST");
 		expect((await callTool(server, "signet_org_user_lookup", { q: "alice" })).isError).toBe(true);
 		expect(capture.url).toBe("http://localhost:3850/api/org/users/lookup?q=alice");
+		const lookupSchema = getRegisteredTools(server).signet_org_user_lookup?.inputSchema;
+		expect(lookupSchema).toBe(userLookupInput);
+		expect(userLookupInput.safeParse({ q: "a" }).success).toBe(false);
 		expect((await callTool(server, "signet_operator_doctor", {})).isError).toBe(true);
 		expect(capture.url).toBe("http://localhost:3850/api/org/operator/doctor");
 		expect((await callTool(server, "signet_operator_restart", {})).isError).toBe(true);

@@ -29,7 +29,7 @@ beforeEach(() => {
 	);
 	for (const compartment of [1]) {
 		db.query(
-			`INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,source_id,content,agent_id,compartment_id,captured_at,updated_at) VALUES('shared.md','same','file','session','token','source','evidence','alice',?,'2026-01-01','2026-01-01')`,
+			`INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,source_id,content,agent_id,compartment_id,captured_at,ended_at,updated_at) VALUES('shared.md','same','file','session','token','source','evidence','alice',?,'2026-01-01','2026-01-01','2026-01-01')`,
 		).run(compartment);
 	}
 });
@@ -144,7 +144,7 @@ it("skips a vanished delivered source without wedging the pass or changing anoth
 	if (!delivery) throw new Error("missing actual delivered excerpt");
 	db.query("DELETE FROM memory_artifacts WHERE compartment_id=1").run();
 	db.query(
-		`INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,source_id,content,agent_id,compartment_id,captured_at,updated_at) VALUES('shared.md','same','file','session','token','source','evidence','alice',NULL,'2026-01-01','2026-01-01')`,
+		`INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,source_id,content,agent_id,compartment_id,captured_at,ended_at,updated_at) VALUES('shared.md','same','file','session','token','source','evidence','alice',NULL,'2026-01-01','2026-01-01','2026-01-01')`,
 	).run();
 	expect(
 		readEpisodicSource(db, { agentId: "alice", from: "artifact:shared.md", exactCompartment: null }),
@@ -223,7 +223,7 @@ it("refreshes large imported sources with bounded actual-source citations", () =
 	db.transaction(() => {
 		for (let n = 0; n < 201; n++)
 			db.query(
-				`INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,source_id,content,agent_id,compartment_id,captured_at,updated_at) VALUES(?,'same','file','session','token','source','evidence','alice',1,'2026-01-01','2026-01-01')`,
+				`INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,source_id,content,agent_id,compartment_id,captured_at,ended_at,updated_at) VALUES(?,'same','file','session','token','source','evidence','alice',1,'2026-01-01','2026-01-01','2026-01-01')`,
 			).run(`bulk-${n}.md`);
 	})();
 	expect(() => db.transaction(() => importedSourceAttentionUpsert(db, "alice", "source"))()).not.toThrow();

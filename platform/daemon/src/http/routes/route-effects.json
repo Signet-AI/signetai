@@ -50,16 +50,10 @@
 		"PUT /api/classifications/:id/${audienceOp}": "records"
 	},
 	"http/routes/connectors-routes.ts": {
-		"DELETE /api/connectors/:id": "host",
-		"GET /api/connectors": "host",
-		"GET /api/connectors/:id": "host",
-		"GET /api/connectors/:id/health": "host",
+		"ALL /api/connectors": "records",
+		"ALL /api/connectors/*": "records",
 		"GET /api/harnesses": "host",
 		"GET /api/harnesses/:id/health": "host",
-		"POST /api/connectors": "host",
-		"POST /api/connectors/:id/sync": "host",
-		"POST /api/connectors/:id/sync/full": "host",
-		"POST /api/connectors/resync": "host",
 		"POST /api/harnesses/regenerate": "host"
 	},
 	"http/routes/core-maintenance.ts": {
@@ -436,6 +430,7 @@
 		"POST /api/repair/cluster-entities": "records",
 		"POST /api/repair/dead-memories/forget": "records",
 		"POST /api/repair/deduplicate": "records",
+		"POST /api/repair/migration-verify": "records",
 		"POST /api/repair/prune-chunk-groups": "records",
 		"POST /api/repair/prune-generic-entities": "records",
 		"POST /api/repair/prune-singleton-entities": "records",
@@ -497,6 +492,10 @@
 		"GET /api/skills/browse": "host",
 		"GET /api/skills/search": "host",
 		"POST /api/skills/install": "host"
+	},
+	"http/routes/source-change-routes.ts": {
+		"PATCH /api/sources/:sourceId": "evidence",
+		"POST /api/sources/:sourceId/reindex": "evidence"
 	},
 	"http/routes/sources-routes.ts": {
 		"DELETE /api/sources/:sourceId": "records",

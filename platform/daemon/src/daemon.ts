@@ -206,8 +206,11 @@ import {
 } from "./config/memory-config";
 import { registerGlobalMiddleware } from "./http/server/middleware";
 import {
+	cancelParkedMigrationReverify,
 	createMigrationVerifySetupRetry,
+	MIGRATION_VERIFY_OPERATOR_GUIDANCE,
 	migrationVerifyCheckpointKey,
+	registerParkedMigrationReverify,
 	runMigrationIntegrityVerifyGate,
 } from "./db/integrity/migration-verify";
 import {
@@ -532,10 +535,6 @@ async function ownerQueuePressureSnapshot(owner: DbOwnerClient): Promise<QueuePr
 	};
 }
 
-export function countConnectorsActive(connectors: readonly { readonly status: string }[]): number {
-	return connectors.filter((cn) => cn.status !== "error").length;
-}
-
 export const app = new Hono();
 export const daemonMigrationControl = new MigrationControlBoundary(`daemon:${process.pid}:${randomUUID()}`);
 
@@ -704,7 +703,7 @@ function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | u
 				try {
 					const liveCfg = loadMemoryConfig(AGENTS_DIR);
 					const owner = daemonDbOwner();
-					const [memoryRow, connectors, queue] = await Promise.all([
+					const [memoryRow, queue] = await Promise.all([
 						dbOwnerQuery<{ readonly cnt?: number } | null>(
 							ownerStatement(
 								"SELECT COUNT(*) as cnt FROM memories WHERE is_deleted = 0 OR is_deleted IS NULL",
@@ -712,10 +711,6 @@ function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | u
 								"get",
 							),
 							{ operation: "heartbeat.memory-count", lane: "read", deadlineMs: 5_000 },
-						),
-						dbOwnerQuery<readonly { readonly status: string }[]>(
-							ownerStatement("SELECT * FROM connectors ORDER BY created_at DESC", [], "all"),
-							{ operation: "heartbeat.list-connectors", lane: "read", deadlineMs: 5_000 },
 						),
 						ownerQueuePressureSnapshot(owner),
 					]);
@@ -761,7 +756,6 @@ function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | u
 						version: CURRENT_VERSION,
 						platform: process.platform,
 						memoryCount,
-						connectorsActive: countConnectorsActive(connectors),
 						pipelineMode: readPipelineMode(liveCfg.pipelineV2),
 						extractionProvider: providerRuntimeResolution.extraction.effective,
 						embeddingProvider: liveCfg.embedding.provider,
@@ -2433,6 +2427,7 @@ function requestShutdown(reason: string, exitCode: number, error?: unknown, runC
 		return;
 	}
 	setShuttingDown(true);
+	cancelParkedMigrationReverify();
 	logger.info("daemon", `Received ${reason}; shutting down`, { exitCode });
 	if (!runCleanup) {
 		writeDaemonLifecycle(AGENTS_DIR, buildShutdownTerminalRecord(reason, exitCode, error));
@@ -2737,12 +2732,14 @@ async function main() {
 		);
 		releaseMigrationIntegrityWriteBlock();
 		if (retainedMigrationStatus === MIGRATION_VERIFY_PARKED_STATUS || retainedMigrationReadFailed) {
+			const parked = retainedMigrationStatus === MIGRATION_VERIFY_PARKED_STATUS;
 			publishDatabaseIntegrityStatus(
 				"degraded",
-				retainedMigrationStatus === MIGRATION_VERIFY_PARKED_STATUS
-					? ["degraded:integrity-unverified", "manual integrity verification is available"]
+				parked
+					? ["degraded:integrity-unverified", MIGRATION_VERIFY_OPERATOR_GUIDANCE]
 					: ["degraded:integrity-unverified"],
 				owner,
+				parked ? MIGRATION_VERIFY_OPERATOR_GUIDANCE : null,
 			);
 		}
 	}
@@ -3331,8 +3328,26 @@ async function main() {
 			});
 		}
 		let retainedCorruptMaintenanceLogged = false;
+		const registerManualMigrationVerify = (onStart?: () => void, onSettle?: () => void): void => {
+			const owner = dbOwnerClient;
+			if (owner === null) return;
+			registerParkedMigrationReverify({
+				owner,
+				pendingBackupPath: () => pendingMigrationBackupPath(MEMORY_DB),
+				databaseSizeBytes: async () => (await statAsync(MEMORY_DB)).size,
+				pruneBackup: (backupPath) => pruneMigrationBackupsAfterIntegrity(MEMORY_DB, undefined, backupPath),
+				publishStatus: (state, messages, guidance) =>
+					publishDatabaseIntegrityStatus(state, messages, owner, guidance ?? null),
+				armWriteBlock: armMigrationIntegrityWriteBlock,
+				resetGlobalLatch: resetGlobalIntegrityLatch,
+				log: (message, details) => logger.info("startup-recovery", message, details),
+				onStart,
+				onSettle,
+			});
+		};
 		deferredRuntimeScheduler.scheduleIntegrity(async (): Promise<void> => {
 			if (retainedMigrationCorrupt) {
+				registerManualMigrationVerify();
 				if (!retainedCorruptMaintenanceLogged) {
 					retainedCorruptMaintenanceLogged = true;
 					logger.warn(
@@ -3396,11 +3411,21 @@ async function main() {
 				integritySliceTimer.unref?.();
 			};
 			let scheduledVerifyRuntimeGateReleased = false;
+			registerManualMigrationVerify(
+				() => {
+					globalVerifyInFlight = true;
+				},
+				() => {
+					globalVerifyInFlight = false;
+					if (integritySlicePending) scheduleIntegritySlice(0);
+				},
+			);
 			const publishMigrationVerifyStatus = (
 				state: "healthy" | "corrupt" | "degraded",
 				messages?: readonly string[],
+				repairGuidance?: string,
 			): void => {
-				publishDatabaseIntegrityStatus(state, messages, owner);
+				publishDatabaseIntegrityStatus(state, messages, owner, repairGuidance ?? null);
 				if (state === "degraded" && !scheduledVerifyRuntimeGateReleased) {
 					scheduledVerifyRuntimeGateReleased = true;
 					deferredRuntimeGate.completeIntegrity();

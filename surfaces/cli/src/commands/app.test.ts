@@ -1,9 +1,31 @@
 import "../../../../tests/support/connector-safety.js";
 import { describe, expect, test } from "bun:test";
 import { Command, CommanderError } from "commander";
+import {
+	EMBEDDING_PROVIDER_CHOICES,
+	EXTRACTION_PROVIDER_CHOICES,
+	SETUP_HARNESS_CHOICES,
+} from "../features/setup-shared.js";
 import { registerAppCommands, registerDefaultAction } from "./app.js";
 
 describe("registerAppCommands", () => {
+	test("setup help lists every value setup accepts", () => {
+		const program = new Command();
+		registerAppCommands(program, {
+			collectListOption: (value, previous) => [...previous, value],
+			configureAgent: async () => {},
+			launchDashboard: async () => {},
+			migrateSchema: async () => {},
+			setupWizard: async () => {},
+			showDoctor: async () => {},
+			showStatus: async () => {},
+			syncTemplates: async () => {},
+		});
+		const help = program.commands.find((command) => command.name() === "setup")?.helpInformation() ?? "";
+		for (const value of [...SETUP_HARNESS_CHOICES, ...EMBEDDING_PROVIDER_CHOICES, ...EXTRACTION_PROVIDER_CHOICES])
+			expect(help.replace(/\s+/g, " ")).toContain(value);
+	});
+
 	test("wraps sync action so Commander args do not leak into the dependency", async () => {
 		const calls: unknown[][] = [];
 		const program = new Command();

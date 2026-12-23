@@ -147,12 +147,6 @@
 			"step": "2.8"
 		},
 		{
-			"path": "platform/daemon/src/http/routes/connectors-routes.ts",
-			"line": 295,
-			"call": "accessor.withWriteTx",
-			"step": "2.10"
-		},
-		{
 			"path": "platform/daemon/src/http/routes/memory-routes.ts",
 			"line": 1707,
 			"call": "runWriteTxAsync",
@@ -582,30 +576,6 @@
 			"path": "platform/daemon/src/sources/providers/discord/provider.ts",
 			"line": 980,
 			"call": "getDbAccessor().withWriteTxAsync",
-			"step": "2.5"
-		},
-		{
-			"path": "platform/daemon/src/sources/providers/filesystem/connector-registry.ts",
-			"line": 8,
-			"call": "accessor.withWriteTx",
-			"step": "2.5"
-		},
-		{
-			"path": "platform/daemon/src/sources/providers/filesystem/connector-registry.ts",
-			"line": 23,
-			"call": "accessor.withWriteTx",
-			"step": "2.5"
-		},
-		{
-			"path": "platform/daemon/src/sources/providers/filesystem/connector-registry.ts",
-			"line": 35,
-			"call": "accessor.withWriteTx",
-			"step": "2.5"
-		},
-		{
-			"path": "platform/daemon/src/sources/providers/filesystem/connector-registry.ts",
-			"line": 53,
-			"call": "accessor.withWriteTx",
 			"step": "2.5"
 		},
 		{

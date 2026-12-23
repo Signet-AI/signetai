@@ -126,6 +126,7 @@ import {
 	recordPipelineOperation,
 } from "../../runtime/logging/pipeline-operation";
 import { effectiveRecallLimit, recordRecallAttempt, recordRecallOutcome } from "../../telemetry/search/recall";
+import { respondInvalid, respondOutcome } from "../server/outcome";
 import { jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import { isNoiseSession } from "../../sessions/noise";
@@ -507,6 +508,9 @@ function registerSessionStart(app: Hono): void {
 			const runtimePath = resolveRuntimePath(c, body);
 			if (body.claimOnly === true && !runtimePath) {
 				return c.json({ error: "claimOnly requires a runtime path" }, 400);
+			}
+			if (body.claimOnly === true && !body.sessionKey) {
+				return respondInvalid(c, "sessionKey", "claimOnly requires a sessionKey");
 			}
 			if (runtimePath) body.runtimePath = runtimePath;
 
@@ -1544,19 +1548,22 @@ function registerPreCompaction(app: Hono): void {
 				return c.json({ instructions: "", bypassed: true });
 			}
 
-			if (authConfig.mode === "local" && !upload && transcriptPath) await ensureAgentRegistered(agentId);
+			const transcript = typeof rawBody.transcript === "string" ? rawBody.transcript : "";
+			if (authConfig.mode === "local" && !upload && (transcriptPath || transcript))
+				await ensureAgentRegistered(agentId);
 			const result = await handlePreCompaction(
 				{ ...body, author: c.get("author") },
 				await resolveHookReadScope(c, agentId, { useDefaultReadAgent: true }),
 				workspaceRoots(),
 				upload,
 			);
-			if (!upload && transcriptPath)
+			if (!upload && (transcriptPath || (transcript && body.sessionKey)))
 				scheduleTranscriptSkillScan({
-					transcriptPath,
+					...(transcriptPath
+						? { transcriptPath, agentsDir: workspaceRoots() }
+						: { raw: transcript, size: Buffer.byteLength(transcript), source: "inline:pre-compaction" }),
 					harness: body.harness,
 					agentId,
-					agentsDir: workspaceRoots(),
 					expectedSessionId: body.sessionKey,
 					signal: bindAbort.signal,
 				});
@@ -1669,7 +1676,12 @@ function registerCompactionComplete(app: Hono): void {
 					now,
 					capturedAt,
 				});
-				if (!admitted) return c.json({ success: true, bypassed: true });
+				if (!admitted)
+					return respondOutcome(
+						c,
+						{ status: "skipped", reason: "session transcript admission refused the summary" },
+						{ success: false, saved: false },
+					);
 
 				try {
 					await writeCompactionArtifact({
@@ -1710,25 +1722,6 @@ function registerCompactionComplete(app: Hono): void {
 				cwd: cwd ?? undefined,
 				sessionKey: body.sessionKey,
 			});
-
-			void getSynthesisWorker()
-				?.triggerNow({
-					force: true,
-					source: "compaction-complete",
-					agentId,
-				})
-				.then((result) => {
-					if (!result.skipped) return;
-					logger.info("synthesis", "Skipped MEMORY.md synthesis after compaction", {
-						reason: result.reason,
-						sessionKey: body.sessionKey,
-					});
-				})
-				.catch((error) => {
-					logger.warn("synthesis", "Failed to trigger MEMORY.md synthesis after compaction", {
-						error: error instanceof Error ? error.message : String(error),
-					});
-				});
 
 			return c.json({
 				success: true,
@@ -2402,25 +2395,23 @@ function registerSynthesis(app: Hono): void {
 				code: "SYNTHESIS_COMPLETION_RETIRED",
 				version: 1,
 				deprecatedRoute: "/api/hooks/synthesis/complete",
-				replacement: { method: "POST", path: "/api/synthesis/trigger" },
+				replacement: { method: "POST", path: "/api/dream/trigger" },
 				migration: "Dreaming owns manifest-gated MEMORY.md head publication; do not submit content directly.",
 			},
 			410,
 		);
 	});
-	app.post("/api/synthesis/trigger", async (c) => {
-		try {
-			const worker = getSynthesisWorker();
-			if (!worker) {
-				return c.json({ error: "Synthesis worker not running" }, 503);
-			}
-			const result = await worker.triggerNow();
-			return c.json(result);
-		} catch (e) {
-			logger.error("synthesis", "Synthesis trigger failed", e as Error);
-			return c.json({ error: "Synthesis trigger failed" }, 500);
-		}
-	});
+	app.post("/api/synthesis/trigger", (c) =>
+		respondOutcome(
+			c,
+			{ status: "refused", kind: "retired", reason: "MEMORY.md is published by Dreaming" },
+			{
+				error: "synthesis trigger is retired; use POST /api/dream/trigger",
+				code: "SYNTHESIS_TRIGGER_RETIRED",
+				replacement: { method: "POST", path: "/api/dream/trigger" },
+			},
+		),
+	);
 	app.get("/api/synthesis/status", (c) => {
 		const worker = getSynthesisWorker();
 		const config = DEFAULT_SYNTHESIS_WORKER_CONFIG;

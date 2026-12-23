@@ -3,6 +3,7 @@ import { afterAll, beforeAll, afterEach, describe, expect, it } from "bun:test";
 import { closeSync, copyFileSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createDbOwnerClient, DbOwnerDeadlineError, DbOwnerError, type DbOwnerClient } from "../owner/client";
 import {
 	nextIncrementalIntegrityRetryDelay,
@@ -281,6 +282,93 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(scans).toContain("table:a_new_fts");
 	}, 20_000);
 
+	it.each(["restart", "schema change"])(
+		"keeps unverified index coverage scoped across %s",
+		async (event) => {
+			const database = makeDatabase();
+			const db = testDatabase(database.path);
+			db.exec(`CREATE TABLE "!coverage" (value TEXT);
+			CREATE INDEX coverage_unverified ON "!coverage"(value) /* fixture */ WHERE value IS NOT NULL;
+			INSERT INTO "!coverage" VALUES ('a'), ('b');`);
+			db.close();
+			await database.owner.initialize(database.directory);
+			const checkpointKey = `test.integrity.coverage.${event === "restart" ? "restart" : "schema"}`;
+			let first = await runIncrementalDatabaseIntegrityCheck({
+				owner: database.owner,
+				checkpointKey,
+				tablesPerRun: 1,
+				largeTableRows: 1,
+			});
+			for (let slice = 0; slice < 3 && first.checkedObjects === 0; slice++) {
+				first = await runIncrementalDatabaseIntegrityCheck({
+					owner: database.owner,
+					checkpointKey,
+					tablesPerRun: 1,
+					largeTableRows: 1,
+				});
+			}
+			expect(first).toMatchObject({
+				phase: "running",
+				checkedObjects: 1,
+				lastObject: "table:!coverage",
+				unverifiedIndexes: ["!coverage.coverage_unverified"],
+			});
+			const options = { owner: database.owner, checkpointKey, largeTableRows: 1, tablesPerRun: 64, maxWorkUnits: 64 };
+			if (event === "restart") {
+				await database.owner.close();
+				const worker = `
+					import { createDbOwnerClient } from "./platform/daemon/src/db/owner/client.ts";
+					import { runIncrementalDatabaseIntegrityCheck } from "./platform/daemon/src/db/integrity/incremental.ts";
+					const [dbPath, directory, checkpointKey] = process.argv.slice(-3);
+					const owner = createDbOwnerClient({ dbPath });
+					try {
+						await owner.initialize(directory);
+						for (let turn = 0; turn < 32; turn++) {
+							const result = await runIncrementalDatabaseIntegrityCheck({ owner, checkpointKey, largeTableRows: 1, tablesPerRun: 64, maxWorkUnits: 64 });
+							if (result.phase !== "running") {
+								console.log(JSON.stringify(result));
+								break;
+							}
+						}
+					} finally {
+						await owner.close();
+					}
+				`;
+				const child = Bun.spawn([process.execPath, "-e", worker, database.path, database.directory, checkpointKey], {
+					cwd: fileURLToPath(new URL("../../../../..", import.meta.url)),
+					stdout: "pipe",
+					stderr: "pipe",
+				});
+				const [status, stdout, stderr] = await Promise.all([
+					child.exited,
+					new Response(child.stdout).text(),
+					new Response(child.stderr).text(),
+				]);
+				if (status !== 0) throw new Error(stderr);
+				const finish: unknown = JSON.parse(stdout.trim().split("\n").at(-1) ?? "null");
+				expect(finish).toMatchObject({
+					phase: "degraded",
+					failedObjects: 0,
+					unverifiedIndexes: ["!coverage.coverage_unverified"],
+					degradationReason:
+						"degraded:integrity-unverified: indexes not verifiable with bounded probes: !coverage.coverage_unverified",
+				});
+			} else {
+				const changed = testDatabase(database.path);
+				changed.exec("DROP INDEX coverage_unverified");
+				changed.close();
+				const finish = await completeSweep(options);
+				expect(finish).toMatchObject({
+					phase: "complete",
+					failedObjects: 0,
+					unverifiedIndexes: [],
+					degradationReason: null,
+				});
+			}
+		},
+		60_000,
+	);
+
 	it("commits one table frontier per bounded slice and resumes", async () => {
 		const database = makeDatabase();
 		await database.owner.initialize(database.directory);
@@ -522,7 +610,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			runBudgetMs: 60_000,
 			ownerDeadlineMs: 5_000,
 			largeTableRows: 1_000,
-			scanChunkRows: 400,
+			scanChunkRows: 1_200,
 		};
 
 		const results = [];
@@ -533,25 +621,32 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			if (result.phase === "complete") break;
 		}
 
+		const tableCursor = (step: IntegrityStepResponse): string =>
+			(step.checkpoint.objectCursor || step.cursor).split("\u001f")[0] ?? "";
 		const midTable = statements.find((step) => step.checkpoint.objectCursor === "history:table");
 		expect(midTable?.remaining).toBeGreaterThan(0);
 		expect(midTable?.checkpoint.scannedTables).toBe(0);
 		const final = results.at(-1);
 		expect(final).toMatchObject({ phase: "complete", failedObjects: 0, scannedObjects: 1, remainingObjects: 0 });
-		const scans = statements.filter(
-			(step) => (step.checkpoint.objectCursor || step.cursor) === "history:table" && step.scannedRows > 0,
-		);
+		const scans = statements.filter((step) => tableCursor(step) === "history:table" && step.scannedRows > 0);
 		expect(scans.length).toBe(Math.ceil(4801 / 400));
+		expect(scans.filter((step) => step.checkpoint.objectCursor === "history:table")).toHaveLength(
+			Math.ceil(4801 / 400) - 1,
+		);
 		expect(scans.reduce((total, step) => total + step.scannedRows, 0)).toBe(4801);
 		expect(scans[0]?.scannedRows).toBe(400);
-		const resumeAfter = scans.slice(0, -1).map((step) => BigInt(step.checkpoint.objectRowid ?? "0"));
+		const resumeAfter = scans
+			.filter((step) => step.checkpoint.objectCursor === "history:table")
+			.map((step) => BigInt(step.checkpoint.objectRowid ?? "0"));
 		for (let index = 1; index < resumeAfter.length; index++)
 			expect(resumeAfter[index] ?? 0n).toBeGreaterThan(resumeAfter[index - 1] ?? 0n);
 		expect(resumeAfter.at(-1)).toBe(9007199254740993n);
 		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "healthy", phase: "complete" });
 		expect(getDatabaseIntegrityStatus().quickCheck).toMatchObject({
 			ok: true,
-			messages: [expect.stringContaining("1 large table was read in bounded rowid chunks instead of quick_check")],
+			messages: [
+				expect.stringContaining("1 large table was verified in bounded rowid and index batches instead of quick_check"),
+			],
 		});
 	}, 20_000);
 
@@ -772,8 +867,85 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(getDatabaseIntegrityStatus()).toMatchObject({
 			state: "corrupt",
 			integrity: "global integrity failure",
-			quickCheck: quickCheckBefore,
+			quickCheck: { ok: false, messages: ["global integrity failure"] },
 		});
+		expect(quickCheckBefore.messages).not.toContain("global integrity failure");
 		publishDatabaseIntegrityStatus("healthy");
+	});
+
+	const progress = (phase: "running" | "complete" | "timed_out", failedObjects = 0) => ({
+		checkpointKey: "database.quick-check",
+		phase,
+		checkedObjects: 3,
+		skippedObjects: 0,
+		failedObjects,
+		remainingObjects: phase === "complete" ? 0 : 1,
+		lastObject: "table:gamma",
+		databasePagesObserved: 3,
+		databaseBytesObserved: 12_288,
+		elapsedMs: 4,
+		ownerQueueAdmissionMs: 0,
+		ownerExecutionMs: 1,
+		cancellationReason: null,
+		degradationReason: null,
+	});
+
+	it("never publishes healthy next to a stale failed quick check", () => {
+		resetGlobalIntegrityLatch();
+		updateDatabaseIntegrityStatus(progress("complete", 1), ["row 7 missing from index"]);
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "corrupt", quickCheck: { ok: false } });
+		updateDatabaseIntegrityStatus(progress("running"));
+		publishDatabaseIntegrityStatus("healthy");
+		const status = getDatabaseIntegrityStatus();
+		expect(status.state).toBe("healthy");
+		expect(status.quickCheck).toEqual({ ok: true, messages: [] });
+		expect(status.repairGuidance).toBeNull();
+	});
+
+	it("publishes parked-migration guidance only while the parked verdict wins", () => {
+		resetGlobalIntegrityLatch();
+		const guidance = "Run signet repair migration-verify";
+		publishDatabaseIntegrityStatus("degraded", ["degraded:integrity-unverified"], undefined, guidance);
+		updateDatabaseIntegrityStatus(progress("complete"));
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "degraded", repairGuidance: guidance });
+		updateDatabaseIntegrityStatus(progress("timed_out"));
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "unavailable", repairGuidance: null });
+		resetGlobalIntegrityLatch();
+		updateDatabaseIntegrityStatus(progress("complete"));
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "healthy", repairGuidance: null });
+	});
+
+	it("reports proven corruption despite incomplete index coverage", () => {
+		resetGlobalIntegrityLatch();
+		const unverifiedIndexes = ["unsupported_index"];
+		const degradationReason = "degraded:integrity-unverified";
+		updateDatabaseIntegrityStatus(
+			{ ...progress("complete", 1), phase: "degraded", degradationReason, unverifiedIndexes },
+			["missing index entry"],
+		);
+		expect(getDatabaseIntegrityStatus()).toMatchObject({
+			state: "corrupt",
+			quickCheck: { ok: false, messages: ["missing index entry"] },
+			incrementalProgress: { degradationReason, unverifiedIndexes },
+		});
+		updateDatabaseIntegrityStatus({
+			...progress("complete", 1),
+			phase: "degraded",
+			degradationReason,
+			unverifiedIndexes,
+		});
+		expect(getDatabaseIntegrityStatus()).toMatchObject({
+			state: "corrupt",
+			integrity: "incremental integrity check failed",
+			incrementalProgress: { degradationReason, unverifiedIndexes },
+		});
+	});
+
+	it("reports an operational timeout without repair guidance", () => {
+		resetGlobalIntegrityLatch();
+		updateDatabaseIntegrityStatus(progress("timed_out"));
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "unavailable", repairGuidance: null });
+		expect(getDatabaseIntegrityStatus().quickCheck.ok).toBe(false);
+		updateDatabaseIntegrityStatus(progress("complete"));
 	});
 });

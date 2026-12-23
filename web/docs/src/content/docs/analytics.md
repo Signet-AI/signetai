@@ -68,7 +68,7 @@ Delivery is best effort and never blocks the daemon:
 - A failed request leaves the events queued. After 3 consecutive failures, the flush interval is multiplied by 5 until a delivery succeeds.
 - Delivery is at least once. If the daemon stops after PostHog accepts a batch but before it marks the batch sent, the batch is sent again after a 10-minute claim timeout.
 - Undelivered events are capped at 20,000 for the daemon and 5,000 for the CLI. The oldest are dropped first.
-- The CLI writes its event to the same table and starts a background delivery with a 2-second request timeout.
+- The CLI queues its event through the running daemon, or directly under the workspace lock when no daemon runs, and starts a background delivery with a 2-second request timeout. It never creates or migrates the database: with no database or an outdated schema, the event is not queued. With no database, it still appends the event to the workspace telemetry log, then skips queueing and delivery silently. When queueing or delivery fails with an error, such as a request timeout, it prints `Signet CLI telemetry unavailable; command continues.` once and the command runs normally.
 
 ## Configuration
 
@@ -116,7 +116,7 @@ Normal usage events never include:
 - Raw session keys. Session events carry a hash of the session key.
 - Credentials as event properties.
 
-Crash reports (`error.occurred`) are different. They contain the error type, the error message truncated to 400 characters, the first eight nonempty lines of the stack (the first line is usually the error heading), and uptime. Control characters in the message are replaced with spaces. The message and stack lines can contain whatever text the error had. Resource and runtime-pressure data is sent as coarse buckets, not raw values.
+Crash reports (`error.occurred`) are different. They contain the error type, the error message truncated to 400 characters, up to eight lines of the stack when there is one, and uptime. The message and stack can include local paths and other text from the error. Resource and runtime-pressure data is sent as coarse buckets, not raw values.
 
 ## Events
 

@@ -5,6 +5,7 @@ import { oidcSchema, settingsSchema } from "./organization-settings-contract";
 import { operatorActor, operatorRequest } from "../runtime/operator/jobs";
 import { EVERYONE_GROUP_ID, attemptAsync } from "@signet/core";
 import { z } from "zod";
+import { userLookupInput } from "./user-lookup-contract";
 import { readableClassificationsFor } from "../memory/classifications/access";
 import { audienceSubjectFromPrincipal, inFlightClassificationSql, resolveReadScope } from "../recall/scope/read-scope";
 import { dbOwnerOrganizationPurgePlan } from "../db/owner/runtime";
@@ -44,10 +45,7 @@ export async function lookupUsers(p: Principal, input: unknown) {
 		throw new IdentityError(403, "permission", "Requires admin or compliance access");
 	if (p.boundAgentId !== null) throw new IdentityError(403, "agent_not_permitted");
 	if (p.allowedProjects !== null) throw new IdentityError(403, "project_not_permitted");
-	const data = z
-		.object({ q: text.min(2), limit: z.coerce.number().int().min(1).max(50).default(20), cursor: text.optional() })
-		.strict()
-		.parse(input);
+	const data = userLookupInput.parse(input);
 	const principalId = p.userId ?? `${p.credential.kind}:${p.credential.id}`;
 	if (!lookupLimiter.check(principalId).allowed) throw new IdentityError(429, "rate_limit");
 	lookupLimiter.record(principalId);

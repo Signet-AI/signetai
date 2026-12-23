@@ -1,6 +1,6 @@
 ---
 title: "Data and portability commands"
-description: "Export and import bundles and transcripts, migrate the database and vectors, and audit embeddings."
+description: "Export and import bundles and transcripts, migrate the database and vectors, take setup snapshots, and audit embeddings."
 ---
 
 ## Export and import a portable bundle
@@ -25,11 +25,18 @@ Exports identity files, `agent.yaml`, memories, entities, relations, and install
 | `--json` | off | Write one JSON file instead of a directory. |
 | `--include-embeddings` | off | Include stored vectors for the active embedding model and dimensions, along with that profile in the manifest. Import restores them only when the target's active model and dimensions match. |
 
-Local export uses the running daemon when available, otherwise an offline read host, and fails if there is no database. Choose a new output path or an existing empty directory for every export; nonempty destinations are never overwritten, and missing parents are created. Single-file JSON publication requires filesystem hard-link support; unsupported filesystems return `EXPORT_PUBLISH_UNSUPPORTED` rather than weakening the atomic no-replace guarantee. Export files are created privately (`0600` on Unix). A directory's `manifest.json` is published last by atomic rename and is required to import the bundle. Single-file JSON exports are written to a private temporary file and published atomically without replacing another file. An interrupted export is not a completed bundle. Individual portable records are limited to 16 MiB minus 64 KiB; a single record larger than the normal 1 MiB page budget is exported on its own. An oversized or malformed record produces an error identifying its table and row rather than a successful partial bundle. Unreadable skill files and directories are skipped with warnings.
+- Export reads through the running daemon when it owns the workspace, so you do not need to stop it. Without a daemon, the CLI reads the database directly under the workspace lock. Export fails if there is no database.
+- Every page of one export reads the same database version, so the bundle is consistent even while the daemon keeps writing.
+- The output path must not exist yet, or must be an empty directory. Export never overwrites a file or a nonempty directory, and it creates missing parent directories.
+- Files are created private (`0600` on Unix). A directory bundle's `manifest.json` is written last, and import requires it, so an interrupted export is not a usable bundle. A `--json` file is written to a temporary file and then published without replacing another file. Both formats publish with a hard link (the directory format for its `manifest.json`), so on a filesystem without hard-link support, export fails with `EXPORT_PUBLISH_UNSUPPORTED`.
+- One record can be at most 16 MiB minus 64 KiB. A larger or malformed record stops the export with an error naming its table and row. There is no limit on the number of records or the bundle size.
+- Unreadable skill files and directories are skipped with warnings.
 
-A claimed organization's export through the running daemon's local maintenance API applies the signed-in owner's classification audience to memories, entities, and both relation endpoints, including classifications being applied. Its manifest records `audienceScoped: true`; it is not a full-workspace backup. Agent-scoped owner exports also omit non-global memories authored by other users. Online claimed-owner export requires a signed-in session over direct loopback, not the host socket, whose OS principal has no `userId`. Offline OS-level exports remain full-workspace backups, as do personal and unclaimed exports. The `--json` help text says the default is a ZIP file, but the default is a directory ([#2407](https://github.com/Signet-AI/signetai/issues/2407)).
+In a claimed organization, an export through the running daemon contains only what the signed-in owner can read under their classifications, and an agent export also leaves out other users' non-global memories. The manifest marks this with `audienceScoped: true`; it is not a full-workspace backup. Run it on the instance host as `signet export --local` while signed in as the owner, either with `signet login` against the daemon that owns the workspace, or with `SIGNET_API_KEY` set to the owner's session and `SIGNET_DAEMON_URL` set to that daemon's address. The CLI sends that session with the export's maintenance requests only over the host's private socket, never over TCP; if the socket is unavailable, those requests fail instead of falling back to TCP. When a stored `signet login` session has expired, the CLI refreshes it by sending the refresh token to the same daemon's loopback `/api/auth/refresh` over TCP, as every login refresh does. It uses only a credential for the daemon that owns the workspace, and sends none if `SIGNET_DAEMON_URL` or the saved login URL points at another instance. Without a session the socket request acts as the host operator and is refused with "Organization owner required for audience-scoped maintenance"; another user's session is refused with "Local workspace owner required", and an expired or revoked one fails with `401`. Over TCP, even direct loopback, the daemon refuses it with `host_operation_local_only`. An export with the daemon stopped is a full-workspace backup, as is every export of a personal or unclaimed workspace.
 
-The portable JSON format still uses manifest version `1.0`, but output is not byte-identical to older releases: absent optional fields are omitted instead of written as `null`, and record files are ordered by ID rather than creation time. Memory rows can additionally carry `source_id`, `session_key`, `author_user_id`, `compartment_id`, `content_hash`, and an optional `embedding`; entity rows can carry `compartment_id`. The manifest adds `audienceScoped` and optional `embeddingProfile`. Consumers should read keys rather than depend on field order or explicit nulls.
+The `--json` help text says the default is a ZIP file, but the default is a directory ([#2407](https://github.com/Signet-AI/signetai/issues/2407)).
+
+The bundle format is still manifest version `1.0`, but output is not byte-identical to older releases: absent optional fields are omitted instead of written as `null`, and records are ordered by ID rather than creation time. Memory rows can also carry `source_id`, `session_key`, `author_user_id`, `compartment_id`, `content_hash`, and `embedding`; entity rows can carry `compartment_id`. The manifest adds `audienceScoped` and an optional `embeddingProfile`. Read fields by key; do not depend on field order or explicit nulls.
 
 ### `signet export bundle` against an organization
 
@@ -55,8 +62,14 @@ Restores a bundle into the workspace database.
 
 - Import writes the database directly, so it refuses to run while the daemon owns the workspace. Run `signet daemon stop`, import, then start the daemon.
 - A database that belongs to a claimed organization refuses offline import with `org_policy`.
-- Records stream in bounded chunks inside one offline database transaction; there is no total record or bundle-byte cap. Import and export resources expire after five minutes idle, renewed by each successful chunk or page, and always end after six hours. The hard limit permits long large-corpus transfers while bounding retained transactions and WAL growth; a transfer that exceeds six hours must be restarted. A failed chunk, cancelled import, expiry, or terminated process rolls back all imported records. Schema initialization or upgrades commit separately, after manifest validation and before restoring records.
-- Individual records and metadata files are limited to 16 MiB minus 64 KiB; metadata is also limited to 32 MiB total and 10,000 files. JSON record files are streamed from the original bundle without a plaintext temporary corpus. The completion manifest is parsed and validated before schema initialization; a supplied memory `content_hash` must match SHA-256 of the shared normalized hash basis (lowercased, whitespace-collapsed, with trailing punctuation removed), not the raw stored text. If normalization leaves an empty basis, it hashes the lowercased stored content instead. When manifest statistics are present, memory, entity, relation, and skill totals must match the bundle; mismatched record totals roll back the import before commit. Import diagnostics use original file line positions. Identity and skill files are restored after the database commit; a file-write failure is reported as partial, not as a rolled-back database import.
+- Import runs in one database transaction, streaming records from the bundle in chunks. A failed chunk, a cancelled import, or a process killed before the database commit rolls back every imported record. There is no limit on the number of records or the bundle size.
+- An import must finish within six hours, and each chunk must follow the last within five minutes. Restart an import that runs out of time.
+- Import checks `manifest.json` before it opens the database. A schema upgrade, if one is needed, commits on its own before records are restored, so it stays in place if the import then fails.
+- One record or metadata file can be at most 16 MiB minus 64 KiB. Metadata is limited to 32 MiB and 10,000 files in total.
+- When the manifest has statistics, the memory, entity, relation, and skill totals must match the bundle, or the import rolls back.
+- A memory's `content_hash`, when present, must be the SHA-256 of its normalized text (lowercased, whitespace collapsed, trailing `.`, `,`, `!`, `?`, `;`, and `:` removed), or of the lowercased text when normalization leaves nothing.
+- Errors about a specific record line, such as invalid JSON, give the line number in the original file. A record over the size limit is reported without a line number.
+- Identity and skill files are written after the database commit. If one of those writes fails, the command reports a partial import; the database records stay imported.
 - Existing memories are never changed. A memory whose ID already exists is skipped.
 - Import reports restored and skipped embedding counts. Vectors with a missing or mismatched profile, wrong dimensions, or an existing memory ID are skipped; the memory content can still import. A new workspace without an active profile does not adopt the bundle's model. Regenerate skipped vectors using the target workspace's embedding configuration.
 
@@ -113,7 +126,7 @@ signet sources imports status <job-id> --agent <id> --watch
 | Command | What it does |
 |---|---|
 | `signet sources imports list` | List import jobs. |
-| `signet sources imports status <jobId>` | Show one job. `--watch` polls every half second, but it does not detect when the job finishes: it stops after 120 polls and reports failure ([#2411](https://github.com/Signet-AI/signetai/issues/2411)). Run `status` without `--watch` to check a job. |
+| `signet sources imports status <jobId>` | Show one job. `--watch` polls every half second and stops when the job is `completed`, `completed_with_rejections`, `cancelled`, or `failed`, or after 120 polls. |
 | `signet sources imports pause <jobId>` | Pause it. |
 | `signet sources imports resume <jobId>` | Resume it. |
 | `signet sources imports retry <jobId>` | Retry it. |
@@ -146,11 +159,7 @@ signet migrate-vectors --yes --remove-zvec
 
 Back up the workspace and check which workspace is selected before you migrate.
 
-`signet migrate-schema` checks the selected workspace through its current owner. With a running daemon it is inspect-only: it reports whether the schema is current or behind, and exits `1` if the schema is behind or inspection fails. It never stops or restarts the daemon. To apply an upgrade, stop the daemon explicitly, back up the workspace, and rerun the command offline. Offline migration holds the workspace lock; a held lock without a reachable owner is unavailable, not permission to open another writer. `-p, --path <path>` selects the workspace.
-
-Local bundle export and setup's workspace snapshots can use the running daemon without stopping it. Export pages read an immutable, scoped snapshot. Workspace snapshots exclude the daemon's temporary `backups/core` allocations, and release the allocated database after copying, including when the copy fails. Abandoned allocations expire after five idle minutes; the CLI renews allocations during an asynchronous copy, and the expiry clock starts only after snapshot creation completes. Renewals cannot extend allocations beyond six hours. If the daemon already reclaimed an allocation, host close reports `SNAPSHOT_EXPIRED` as a warning; a completed copy remains successful. In a claimed organization, physical snapshots are host-only: run the CLI on the instance host using its private Unix socket, not a dashboard session. Restart cleanup removes only daemon-recorded allocations and preserves unrelated files. UUID-named snapshot files from releases that did not write allocation records are not removed automatically; inspect and remove those old files manually.
-
-Snapshot creation has a 30-second native deadline and a 1 GiB database-size limit. These bounds protect the shared maintenance owner from an unbounded copy or verification; they are not a promise that every database below the size limit can finish on slow storage. A deadline or verification failure is an error, removes the partial artifact, and never produces a successful backup receipt. Keep a separate verified backup if this bounded snapshot cannot finish.
+`signet migrate-schema` checks the selected workspace's schema. With a running daemon it only inspects: it reports whether the schema is current and exits `1` if the schema is behind or cannot be read. It never stops or restarts the daemon. To upgrade, stop the daemon, back up the workspace, and run the command again. Offline migration holds the workspace lock; if the lock is held and no daemon answers, the command fails instead of opening a second writer. `-p, --path <path>` selects the workspace.
 
 `signet migrate-vectors` rebuilds vector storage offline.
 
@@ -166,6 +175,16 @@ Snapshot creation has a 30-second native deadline and a 1 GiB database-size limi
 - It does not run against a remote target.
 - If it stops partway, run it again to continue from its checkpoint.
 - An empty legacy vector table does not mean an organization workspace still needs migrating.
+
+## Setup workspace snapshots
+
+When setup protects a workspace with a local snapshot (`--create-local-backup`; see [Headless setup](/getting-started/setup/#headless-setup)), it copies the workspace into a new directory under `~/.signet/backups`. If that directory is inside the workspace (for example, a workspace at `~/.signet`), it uses `~/.signet-backups` instead, and if both are inside the workspace, a `signet-backups` directory in the system temp directory.
+
+- The database is copied through its current owner. With a running daemon, the daemon writes a verified copy under the workspace's `backups/core` directory; the CLI copies it into the snapshot and then releases it, also when the copy fails. Without a daemon, the CLI writes the copy itself under the workspace lock. Snapshots never include `backups/core`.
+- The database copy has a 30-second deadline and a 1 GiB size limit, so a workspace whose database is larger than 1 GiB cannot be snapshotted ([#2503](https://github.com/Signet-AI/signetai/issues/2503)). On slow storage, a smaller database can still miss the deadline. A failure is an error and leaves no partial snapshot. Keep a separate verified backup if the snapshot cannot finish.
+- In a claimed organization, the daemon makes this copy only for a CLI on the instance host using its private Unix socket, never for a dashboard session.
+- The CLI renews the daemon's copy while it copies. An abandoned copy expires five minutes after it was created or last renewed, and never lasts more than six hours. If the daemon already removed it, the CLI warns with `SNAPSHOT_EXPIRED`; a finished copy is still valid.
+- After a restart, the daemon removes only the copies it recorded. UUID-named `.db` files left in `backups/core` by older releases are not removed automatically; delete them by hand.
 
 ## Audit embedding coverage
 
@@ -189,4 +208,4 @@ signet embed backfill --model-mismatch --dry-run
 | `--json` | off | Print JSON. |
 | `--wait` | off | Organization targets: wait for the job. |
 
-Both commands need the daemon. Against a signed-in organization they run as tracked jobs, and `--all` and `--model-mismatch` are refused; run those on the host with `--local`. See [Daemon commands](/cli/operations/#daemon-commands) if the daemon is not running.
+Both commands need the daemon and exit `5` when the [daemon check](/cli/environment/#daemon-not-running) fails. Against a signed-in organization they skip that check, run as tracked jobs, exit `1` when the instance cannot be reached, and refuse `--all` and `--model-mismatch`; run those on the host with `--local`. See [Daemon commands](/cli/operations/#daemon-commands) if the daemon is not running.

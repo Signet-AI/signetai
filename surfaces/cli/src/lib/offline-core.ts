@@ -19,7 +19,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
-import { cliTarget } from "./organization-target.js";
+import type { TargetCredential } from "../../../../libs/sdk/src/node.js";
+import { cliLocalCredential, cliTarget } from "./organization-target.js";
 
 export function offlineCoreOptions(
 	workspace: string,
@@ -145,7 +146,12 @@ export const openOfflineCoreHost = async (
 		const client = createDaemonClient(3850, workspace);
 		if (cliTarget()?.remote === true || !["127.0.0.1", "localhost", "[::1]"].includes(new URL(client.url).hostname))
 			throw new Error("A local workspace requires a local owner transport");
-		const health = await client.fetchDaemonResult<{ readonly agentsDir?: string; readonly epoch?: number }>("/health", {
+		const health = await client.fetchDaemonResult<{
+			readonly agentsDir?: string;
+			readonly epoch?: number;
+			readonly port?: number;
+			readonly organizationMode?: { readonly requiresTeam?: boolean };
+		}>("/health", {
 			timeout: 2000,
 		});
 		if (
@@ -155,6 +161,22 @@ export const openOfflineCoreHost = async (
 			realpathSync(resolve(health.data.agentsDir)) !== workspace
 		)
 			throw new Error("Workspace owner unavailable or belongs to another workspace");
+		const daemonPort = health.data.port;
+		const claimedOrigin =
+			client.transport === "socket" &&
+			health.data.organizationMode?.requiresTeam === true &&
+			typeof daemonPort === "number" &&
+			Number.isInteger(daemonPort) &&
+			daemonPort > 0 &&
+			daemonPort < 65536
+				? `http://127.0.0.1:${daemonPort}`
+				: undefined;
+		let exportCredential: Promise<{ readonly source: TargetCredential; token: string } | null> | undefined;
+		const resolveExportCredential = async (origin: string) => {
+			const source = await cliLocalCredential(origin);
+			const token = await source?.get();
+			return source && token ? { source, token } : null;
+		};
 		let closed = false;
 		const snapshots = new Set<string>();
 		let snapshotTimer: ReturnType<typeof setInterval> | undefined;
@@ -189,20 +211,32 @@ export const openOfflineCoreHost = async (
 				checkPrincipal(options, payload);
 				if (readonly && coreOperationMutates(op)) throw new Error("Read-only core host cannot mutate");
 				const request: Record<string, unknown> = { ...payload };
-				if (["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op))
-					request.clientNonce = clientNonce;
+				const exporting = ["offline.exportOpen", "offline.exportPage", "offline.exportClose"].includes(op);
+				if (exporting) request.clientNonce = clientNonce;
 				if (op === "storage.snapshot") Reflect.deleteProperty(request, "destination");
-				const result = await client
-					.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
-						method: "POST",
-						headers: { "Content-Type": "application/json" },
-						body: JSON.stringify({ op, payload: request }),
-						timeout: 30000,
-					})
-					.catch((error: unknown) => {
-						if (error instanceof Error && "body" in error) throw maintenanceError(error.body, error);
-						throw error;
-					});
+				const credential =
+					exporting && claimedOrigin ? await (exportCredential ??= resolveExportCredential(claimedOrigin)) : null;
+				const send = (token: string | null) =>
+					client
+						.fetchDaemonResult<MaintenanceResponses[K]>("/api/maintenance/core", {
+							method: "POST",
+							headers: {
+								"Content-Type": "application/json",
+								...(token ? { Authorization: `Bearer ${token}` } : {}),
+							},
+							body: JSON.stringify({ op, payload: request }),
+							timeout: 30000,
+							socketOnly: token !== null,
+						})
+						.catch((error: unknown) => {
+							if (error instanceof Error && "body" in error) throw maintenanceError(error.body, error);
+							throw error;
+						});
+				let result = await send(credential?.token ?? null);
+				if (!result.ok && result.status === 401 && credential?.source.refresh) {
+					credential.token = await credential.source.refresh(credential.token);
+					result = await send(credential.token);
+				}
 				if (!result.ok)
 					throw maintenanceError(
 						result.body,

@@ -1,5 +1,6 @@
 import { runOrganizationOperatorJob } from "./organization-jobs.js";
 import chalk from "chalk";
+import { QUEUE_BATCH, queueBatchHelp } from "../../../../platform/daemon/src/runtime/operator/queue-batch.js";
 import type { Command } from "commander";
 import {
 	type DispatchRepairArgs,
@@ -27,10 +28,9 @@ function parseTablesOption(value: unknown, program: Command): ("memory" | "summa
 	}
 }
 
-export function registerRepairQueueCommands(program: Command, deps: RepairQueueDeps): void {
-	const queue = program
-		.command("repair")
-		.description("Operator repair commands")
+export function registerRepairQueueCommands(program: Command, deps: RepairQueueDeps): Command {
+	const repair = program.command("repair").description("Operator repair commands");
+	const queue = repair
 		.command("queue")
 		.description("Repair the memory job queue; the historical summary target is retired (issue #901)");
 
@@ -44,7 +44,7 @@ export function registerRepairQueueCommands(program: Command, deps: RepairQueueD
 		)
 		.option("--older-than <duration>", "e.g. 7d, 12h, 30m, 60000ms")
 		.option("--error-pattern <pattern>", "LIKE %pattern% over error column")
-		.option("--max-batch <n>", "cap on rows touched (default: 50)")
+		.option("--max-batch <n>", queueBatchHelp(QUEUE_BATCH.requeueDefault))
 		.option("--wait", "Wait for the organization job to settle")
 		.option("--json", "Machine-readable organization job output")
 		.option("--apply", "mutate; without this the command only previews")
@@ -113,7 +113,7 @@ export function registerRepairQueueCommands(program: Command, deps: RepairQueueD
 		.option("--ids <list>", "comma-separated ids")
 		.option("--tables <list>", "memory|summary (summary is retired; default: both)")
 		.option("--older-than <duration>", "retention window (default: 90d). All matched rows must be older than this.")
-		.option("--max-batch <n>", "cap on rows touched (default: 1000, hard cap)")
+		.option("--max-batch <n>", queueBatchHelp(QUEUE_BATCH.pruneDefault))
 		.option("--wait", "Wait for the organization job to settle")
 		.option("--json", "Machine-readable organization job output")
 		.option("--apply", "mutate; without this the command only previews")
@@ -140,4 +140,5 @@ export function registerRepairQueueCommands(program: Command, deps: RepairQueueD
 				process.exitCode = 1;
 			}
 		});
+	return repair;
 }

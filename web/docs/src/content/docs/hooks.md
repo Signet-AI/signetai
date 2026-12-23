@@ -30,7 +30,7 @@ A harness that reconnects to a restarted daemon mid-session sends `claimOnly: tr
 
 ### Prompt submit
 
-Prompt submit runs on every user turn but adds memory only when it has a reason to. It appends the user turn to the live transcript, then looks for known people, projects, and active aliases in the prompt. See [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit).
+Prompt submit runs on every user turn but adds memory only when it has a reason to. It appends the user turn to the live transcript, then looks for known people, projects, and active aliases in the prompt. It does not read a transcript, and the SDK sends none with it. See [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit).
 
 ### Stop
 
@@ -38,7 +38,7 @@ Stop records the reply that ends each turn. Without it, the live transcript woul
 
 ### Compaction
 
-When a harness compacts its context, the agent loses earlier turns. Pre-compaction gives the harness instructions for a durable summary. Compaction complete saves that summary as a `session_summary` memory and a temporal artifact linked to the session, unless the session is classified as noise. It also starts a new context epoch, so memories delivered before compaction can be delivered again. See [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) and [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete).
+When a harness compacts its context, the agent loses earlier turns. Pre-compaction gives the harness instructions for a durable summary. When the request references an uploaded transcript, pre-compaction also queues capture of that snapshot without ending the session. Compaction complete saves that summary as a `session_summary` memory and a temporal artifact linked to the session, unless the session is classified as noise. It also starts a new context epoch, so memories delivered before compaction can be delivered again. See [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) and [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete).
 
 Compaction complete takes its project from the stored transcript, then from `project`. When the transcript is not stored yet and the request sends only `cwd`, the summary is saved with no project ([#2346](https://github.com/Signet-AI/signetai/issues/2346)). Send `project` when compaction can come before the first transcript write.
 
@@ -48,7 +48,7 @@ Session end marks a real boundary. Only these `reason` values count: `clear`, `s
 
 Session end does not write a session summary. The daemon also finalizes abandoned sessions itself, at most 10 per 15-minute sweep, using the `stale-session-sweep` reason.
 
-Remote connectors upload transcript files above the 4 MiB inline limit before session end, scoped to the original principal, credential, agent, harness, and session, with no local-daemon fallback. The SDK outbox keeps the upload ID and offset so an interrupted harness resumes from the bytes the daemon actually received. See [`POST /api/hooks/session-end/uploads`](/api/sessions-hooks/#post-apihookssession-enduploads).
+A transcript above the 4 MiB inline limit is uploaded in chunks first, then referenced from session end, pre-compaction, or a mid-session checkpoint (`session-checkpoint-extract`). Remote connectors upload transcript files this way too. Each upload is scoped to the original principal, credential, agent, harness, and session, with no local-daemon fallback. The SDK outbox keeps the upload ID and offset so an interrupted harness resumes from the bytes the daemon actually received. See [`POST /api/hooks/session-end/uploads`](/api/sessions-hooks/#post-apihookssession-enduploads).
 
 `queued: true` does not mean capture finished. A capture job is marked `dead` after five failed attempts. Stopping the daemon during a capture is not a failed attempt, but a capture still running when the daemon was killed or crashed is, because Signet cannot tell whether the capture caused the crash. After two such crashes in a row the job is `quarantined` and never retried automatically; its staged transcript is kept and diagnostics report it. After fixing the cause, retry it with `signet repair queue requeue --tables capture --apply`.
 
@@ -118,10 +118,13 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 Notes:
 
 - Codex, Muse Code, and OpenClaw have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
-- Pi's `session_switch` and `session_fork` are kept for older Pi releases. Current Pi sends `session_shutdown` before it replaces a session. Either way, the old session is captured as final before the new one starts.
+- The pi extension ends the previous session with `session_switch` or `session_fork` when Pi sends `session_before_switch` or `session_before_fork`, and ends the current session with `session_shutdown` when Pi shuts down. The old session is captured as final before the new one starts.
+- Hermes Agent's `on_session_end` final boundary applies to remote connections only. On a local connection `on_session_end` sends no reason, so the daemon treats it as the end of a turn and does not capture the transcript. A remote connection marks it final ([#2014](https://github.com/Signet-AI/signetai/issues/2014)).
 - Oh My Pi captures the previous session file after a switch or branch. `session_branch` is an Oh My Pi event, not a Pi event.
 
 When a connector targets a remote instance, it reads the transcript file on your machine and uploads the bytes; the instance never reads a path on your machine. Later turns upload only the new bytes, and an interrupted upload resumes instead of duplicating evidence. See [Remote harness connectors](/remote-connectors/).
+
+Only a daemon in `local` auth mode accepts a transcript file path. In `hybrid` and `team` mode it refuses paths even from the same machine; connectors built on the Signet SDK, including `signet hook`, then resend the transcript bytes instead.
 
 A transcript snapshot is evidence, not memory. Memory derived from snapshots comes only from Dreaming, and only that memory reaches automatic context. Explicit recall can search readable transcript evidence directly.
 
@@ -129,11 +132,11 @@ A transcript snapshot is evidence, not memory. Memory derived from snapshots com
 
 Agent sessions can send each other messages. Messages are stored durably and stay unread for a recipient until that agent acknowledges them or the seven-day retention window passes. Acknowledgement is per agent, so one agent acknowledging a broadcast does not hide it from others.
 
-Session start and prompt submit append unread messages to their response, up to five per hook, with each message cut to its first 1,800 characters plus an ellipsis. A harness can also check for messages at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). That endpoint does no recall and no transcript work. It accepts `SessionStart` and `UserPromptSubmit` for every harness, plus each harness's own hook names listed in the [harness table](#harness-capabilities).
+Session start and prompt submit append unread messages to their response, up to five per hook, with each message cut to its first 1,800 characters plus an ellipsis. A harness can also check for messages at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). That endpoint does no recall and no transcript work. It accepts `SessionStart` and `UserPromptSubmit` for every harness, plus hook names specific to each harness. The hooks each integration uses are in the [harness table](#harness-capabilities).
 
 Delivery is not acknowledgement. An agent must call `agent_message_ack` (or [the ack endpoint](/api/sessions-hooks/#post-apicross-agentmessagesmessageidack)) after it handles a message, or later hooks deliver it again. Peer messages are labeled as untrusted coordination data, not instructions.
 
-Harnesses that carry Signet's messaging tools (Claude Code, Codex, OpenCode, Gemini CLI, Kimi, Muse Code, ForgeCode, Hermes Agent, and pi) get an Agent Messaging section at session start. It names the session's agent and session key, explains direct messages versus the board, and lists up to five active board topics.
+Harnesses that carry Signet's messaging tools and send session start (Claude Code, Codex, OpenCode, Kimi, Muse Code, Hermes Agent, and pi) get an Agent Messaging section at session start. Kimi's session-start hook currently fails before it reaches the daemon ([#2350](https://github.com/Signet-AI/signetai/issues/2350)). It names the session's agent and session key, explains direct messages versus the board, and lists up to five active board topics.
 
 ## Direct-message wake
 
@@ -165,6 +168,9 @@ Connectors that write hook commands or MCP entries (Claude Code, Codex, Gemini, 
 1. `SIGNET_HOOK_COMMAND`, then `SIGNET_CLI_PATH`, when set.
 2. The Signet launcher already registered in that harness's hooks or MCP entry.
 3. Package and runtime discovery.
+4. `signet` from `PATH`, when nothing else is found.
+
+The npm connector installers do not include the Signet CLI. When none of the first three steps finds a launcher, the hooks and MCP entries they write run `signet`, which fails when it is not on `PATH`. Install the CLI first, or set `SIGNET_CLI_PATH` or `SIGNET_HOOK_COMMAND`.
 
 Keeping an existing launcher means a container-based install does not overwrite a working host path. Sync replaces an existing launcher only when its path is missing and the path's first two directories exist, which shows it is checking the same filesystem. Otherwise it keeps the launcher: silently when the launcher is present, with a warning when its path cannot be verified. Sync keeps other tools' hooks and MCP servers.
 
@@ -179,20 +185,20 @@ SIGNET_HOOK_COMMAND='["/host/bin/node","/host/signetai/bin/signet.js"]' signet s
 
 ## Harness capabilities
 
-Every harness accepts `SessionStart` and `UserPromptSubmit` for notifications. The table lists the extra notification hooks and the wake path for each harness. Setup and installed hooks are on each harness page.
+The notifications endpoint accepts `SessionStart` and `UserPromptSubmit` for every harness. The table lists the other hooks each integration checks for messages from, and its wake path. Setup and installed hooks are on each harness page.
 
 | Harness | Extra notification hooks | Wake |
 |---|---|---|
 | [Claude Code](/harnesses/claude-code/) | `PreToolUse` | `asyncRewake` hooks on `SessionStart` and `Stop` run `signet hook wake`, so an idle session can wake |
 | [Codex](/harnesses/codex/) | `PreToolUse` | A synchronous `Stop` hook runs `signet hook wake --no-wait`, so messages arrive when a turn ends; no idle wake |
-| [Hermes Agent](/harnesses/hermes-agent/) | `on_turn_start`, `prefetch`, `sync_turn`, `on_delegation` | A background waiter injects with `inject_message` |
+| [Hermes Agent](/harnesses/hermes-agent/) | `on_delegation` | A background waiter injects with `inject_message` |
 | [pi](/harnesses/pi/) | `context` | A background waiter sends a follow-up user message |
-| [OpenCode](/harnesses/opencode/) | `chat.message`, `tool.execute.before`, `experimental.chat.system.transform` | Hook delivery only |
-| [OpenClaw](/harnesses/openclaw/) | `message_received`, `before_tool_call`, `before_prompt_build`, `before_agent_start` | Hook delivery only |
+| [OpenCode](/harnesses/opencode/) | `tool.execute.before`, `experimental.chat.system.transform` | Hook delivery only |
+| [OpenClaw](/harnesses/openclaw/) | `message_received`, `before_tool_call`, `before_prompt_build` | Hook delivery only |
 | [Oh My Pi](/harnesses/oh-my-pi/) | `before_agent_start` | Hook delivery only |
 | [Kimi Code](/harnesses/kimi/) | None | Hook delivery only |
 | [Muse Code](/harnesses/muse-code/) | None | Hook delivery only |
-| Gemini CLI | `poll` | Hook delivery only |
+| [Gemini CLI](/harnesses/gemini/) | None. The connector installs no hooks; `GEMINI.md` tells the model to check `agent_message_inbox` each turn | No wake |
 
 Kimi's connector installs its session-start and prompt-submit hooks with a `--kimi-json` flag that `signet hook` does not accept, so those two hooks fail before they reach the daemon ([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
 

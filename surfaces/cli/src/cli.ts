@@ -43,7 +43,7 @@ import { registerAccelerateCommands } from "./commands/accelerate.js";
 import { registerAgentCommands } from "./commands/agent.js";
 import { registerApiKeyCommands } from "./commands/api-key.js";
 import { registerAppCommands, registerDefaultAction } from "./commands/app.js";
-import { registerAuthCommands, reportAuthError } from "./commands/auth.js";
+import { registerAuthCommands, reportCommandError } from "./commands/auth.js";
 import { registerOrganizationCommands } from "./commands/organization.js";
 import { registerRemoteCommands } from "./commands/remote.js";
 import { convertWorkspace, registerOrganizationConvert } from "./commands/organization-convert.js";
@@ -71,6 +71,7 @@ import { registerKnowledgeCommands } from "./commands/knowledge.js";
 import { registerMemoryCommands } from "./commands/memory.js";
 import { registerOntologyCommands } from "./commands/ontology.js";
 import { registerPortableCommands } from "./commands/portable.js";
+import { registerRepairMigrationVerifyCommand } from "./commands/repair-migration-verify.js";
 import { registerRepairQueueCommands } from "./commands/repair-queue.js";
 import { registerRouteCommands } from "./commands/route.js";
 import { registerSecretCommands } from "./commands/secret.js";
@@ -98,7 +99,7 @@ import { copyDirRecursive, syncBuiltinSkills, syncTemplates } from "./features/s
 import { flushCliTelemetry, recordCommandInvoked } from "./features/telemetry.js";
 import { signetBanner } from "./lib/banner.js";
 import { registerCliPreAction } from "./lib/cli-pre-action.js";
-import { createDaemonClient, ensureDaemonRunning, readDaemonUrlConfig, saveDaemonLoginUrl } from "./lib/daemon.js";
+import { createDaemonClient, readDaemonUrlConfig, requireRunningDaemon, saveDaemonLoginUrl } from "./lib/daemon.js";
 import { createOfflineSecretApiCall, createSecretCommandApiCall } from "./lib/secrets.js";
 import {
 	checkForUpdates,
@@ -1093,8 +1094,8 @@ registerConnectorCommands(program, {
 	agentsDir: AGENTS_DIR,
 });
 
-async function ensureDaemonForSecrets(): Promise<boolean> {
-	return ensureDaemonRunning(isDaemonRunning);
+async function requireDaemon(): Promise<void> {
+	await requireRunningDaemon(isDaemonRunning);
 }
 
 const { fetchFromDaemon, fetchDaemonResult, fetchDaemonStream, fetchDaemonRaw, secretApiCall } = createDaemonClient(
@@ -1111,18 +1112,19 @@ const secretCommandApiCall = createSecretCommandApiCall({
 });
 const SKILLS_DIR = join(AGENTS_DIR, "skills");
 
-registerRepairQueueCommands(program, {
+const repair = registerRepairQueueCommands(program, {
 	baseUrl: `http://${LOOPBACK_HOST}:${DEFAULT_PORT}`,
 	apiCall: secretApiCall,
 });
+registerRepairMigrationVerifyCommand(repair, fetchDaemonResult);
 
 registerSecretCommands(program, {
-	ensureDaemonForSecrets: async () => true,
+	requireDaemon: async () => {},
 	secretApiCall: secretCommandApiCall,
 });
 
 registerApiKeyCommands(program, {
-	ensureDaemonRunning: ensureDaemonForSecrets,
+	requireDaemon,
 	apiCall: secretApiCall,
 });
 
@@ -1141,17 +1143,17 @@ registerSourcesCommands(program, {
 });
 
 registerMemoryCommands(program, {
-	ensureDaemonForSecrets,
+	requireDaemon,
 	secretApiCall,
 });
 
 registerKnowledgeCommands(program, {
-	ensureDaemonForSecrets,
+	requireDaemon,
 	secretApiCall,
 });
 
 registerOntologyCommands(program, {
-	ensureDaemonForSecrets,
+	requireDaemon,
 	secretApiCall,
 });
 
@@ -1283,7 +1285,7 @@ if (isDaemonEntrypoint) {
 	} catch (error) {
 		if (error instanceof CommanderError) {
 			process.exitCode = error.exitCode;
-			if (error.exitCode !== 0 && process.argv.includes("--json")) reportAuthError(error, true);
-		} else reportAuthError(error, process.argv.includes("--json"));
+			if (error.exitCode !== 0 && process.argv.includes("--json")) reportCommandError(error, true);
+		} else reportCommandError(error, process.argv.includes("--json"));
 	}
 }

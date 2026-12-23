@@ -3,7 +3,7 @@ import chalk from "chalk";
 import type { Command } from "commander";
 
 interface OntologyDeps {
-	readonly ensureDaemonForSecrets: () => Promise<boolean>;
+	readonly requireDaemon: () => Promise<void>;
 	readonly secretApiCall: (
 		method: string,
 		path: string,
@@ -1020,7 +1020,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("-l, --limit <n>", "Max proposals to return", Number.parseInt)
 			.option("--offset <n>", "Pagination offset", Number.parseInt),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		if (options.status) params.set("status", options.status);
@@ -1035,7 +1035,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 	addCommonOptions(
 		ontology.command("proposal").description("Show one ontology proposal").argument("<id>", "Proposal id"),
 	).action(async (id: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		const data = await apiGet(deps, `/api/ontology/proposals/${encodeURIComponent(id)}`, params);
@@ -1045,7 +1045,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 	addCommonOptions(
 		ontology.command("evidence").description("Show evidence for one ontology proposal").argument("<id>", "Proposal id"),
 	).action(async (id: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		const data = await apiGet(deps, `/api/ontology/proposals/${encodeURIComponent(id)}/evidence`, params);
@@ -1059,7 +1059,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.description("Show evidence for one applied ontology link")
 			.argument("<id>", "Link id"),
 	).action(async (id: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		const data = await apiGet(deps, `/api/ontology/links/${encodeURIComponent(id)}/evidence`, params);
@@ -1080,7 +1080,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("-l, --limit <n>", "Max claim values to return", Number.parseInt)
 			.option("--offset <n>", "Pagination offset", Number.parseInt),
 	).action(async (entity: string, aspect: string, group: string, claim: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({ entity, aspect, group, claim });
 		appendAgent(params, options.agent);
 		if (options.kind) params.set("kind", options.kind);
@@ -1107,7 +1107,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("--max-depth <n>", "Max lineage depth (0-3)", Number.parseInt)
 			.option("--session-key <key>", "Fail closed when provenance leaves this session"),
 	).action(async (entity: string, aspect: string, group: string, claim: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({ entity, aspect, group, claim });
 		appendAgent(params, options.agent);
 		for (const [key, value] of [
@@ -1131,7 +1131,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.description("Show pending claim-value proposal conflicts")
 			.option("-l, --limit <n>", "Max pending proposals to scan", Number.parseInt),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		if (options.limit !== undefined) params.set("limit", String(options.limit));
@@ -1154,7 +1154,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("-l, --limit <n>", "Max contradictions to return", Number.parseInt)
 			.option("--offset <n>", "Pagination offset", Number.parseInt),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		for (const [key, value] of [
 			["entity", options.entity],
@@ -1190,7 +1190,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("--query <text>", "Filter assertion text")
 			.option("-l, --limit <n>", "Max assertions to return", Number.parseInt),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		for (const [key, value] of [
 			["entity", options.entity],
@@ -1221,7 +1221,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<id>", "Assertion id")
 			.option("--observer <name>", "Observer scope, must match --agent in the agent-only MVP"),
 	).action(async (id: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		if (options.observer) params.set("observer_id", options.observer);
@@ -1250,7 +1250,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("--evidence-file <path>", "JSON evidence file, array or single object")
 			.option("--created-by <name>", "Audit creator", "operator"),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		if (!options.entity && !options.entityId) {
 			console.error(chalk.red("--entity or --entity-id is required"));
 			process.exit(1);
@@ -1285,7 +1285,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<id>", "Assertion id")
 			.requiredOption("--attribute-id <id>", "Claim attribute id"),
 	).action(async (id: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		const query = params.toString();
@@ -1306,7 +1306,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("--reason <text>", "Archive reason")
 			.option("--actor <name>", "Audit actor", "operator"),
 	).action(async (id: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		const query = params.toString();
@@ -1336,7 +1336,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("--evidence-file <path>", "JSON evidence file, array or single object")
 			.option("--created-by <name>", "Audit creator", "operator"),
 	).action(async (id: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		const query = params.toString();
@@ -1368,7 +1368,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.requiredOption("--file <path>", "JSON assertion array or { assertions }")
 			.option("--created-by <name>", "Audit creator", "operator"),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const raw = readJsonFile(options.file);
 		const assertions = Array.isArray(raw) ? raw : (readArray(asRecord(raw), "assertions") ?? []);
 		const written: unknown[] = [];
@@ -1401,7 +1401,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.option("--created-by <name>", "Audit creator", "ontology-extract")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const data = await apiPost(
 				deps,
 				"/api/ontology/extract",
@@ -1436,7 +1436,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.option("--created-by <name>", "Audit creator", "ontology-consolidate")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const data = await apiPost(
 				deps,
 				"/api/ontology/consolidate",
@@ -1465,7 +1465,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("-l, --limit <n>", "Max objects to return", Number.parseInt)
 			.option("--offset <n>", "Pagination offset", Number.parseInt),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		if (options.query) params.set("q", options.query);
 		if (options.type) params.set("type", options.type);
@@ -1484,7 +1484,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<id-or-name>", "Object id, or object name when --name is set")
 			.option("--name", "Resolve the object by name instead of id"),
 	).action(async (idOrName: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		if (options.name) {
@@ -1503,7 +1503,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<object-id>", "Object/entity id")
 			.option("--direction <direction>", "incoming, outgoing, or both"),
 	).action(async (objectId: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		if (options.direction) params.set("direction", options.direction);
 		appendAgent(params, options.agent);
@@ -1520,7 +1520,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<aspect>", "Aspect name")
 			.argument("<group>", "Group key"),
 	).action(async (entity: string, aspect: string, group: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({ entity, aspect, group });
 		appendAgent(params, options.agent);
 		const data = await apiGet(deps, "/api/knowledge/navigation/claims", params);
@@ -1536,7 +1536,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<name>", "Entity name")
 			.requiredOption("--type <type>"),
 	).action(async (name: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(deps, "create_entity", { name, entity_type: options.type }, options);
 		printOperationResult(data, options, "entity create");
 	});
@@ -1547,7 +1547,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<selector>", "Entity id or exact canonical name")
 			.argument("<new-name>", "New entity name"),
 	).action(async (selector: string, newName: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(deps, "rename_entity", { selector, new_name: newName }, options);
 		printOperationResult(data, options, "entity rename");
 	});
@@ -1558,7 +1558,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<target>", "Target entity selector")
 			.argument("<source...>", "Source entity selectors"),
 	).action(async (target: string, source: readonly string[], options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(
 			deps,
 			"merge_entities",
@@ -1579,7 +1579,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("--rationale <text>", "Short rationale")
 			.option("--evidence-file <path>", "JSON evidence file, array or single object"),
 	).action(async (target: string, source: readonly string[], options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await apiPost(deps, "/api/ontology/proposals/repair/merge-plan", {
 			agent_id: options.agent,
 			target_entity: target,
@@ -1599,7 +1599,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.description("Archive an entity")
 			.argument("<selector>", "Entity id or exact canonical name"),
 	).action(async (selector: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(deps, "archive_entity", { selector, reason: options.reason }, options);
 		printOperationResult(data, options, "entity archive");
 	});
@@ -1611,7 +1611,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<entity-id>")
 			.option("--status <status>", "Alias status: active, archived, all"),
 	).action(async (entityId: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		if (typeof options.status === "string") params.set("status", options.status);
@@ -1628,7 +1628,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("--confidence <n>", "Alias confidence 0..1", Number.parseFloat)
 			.option("--source <text>", "Alias source label"),
 	).action(async (entityId: string, aliasValue: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		const query = params.toString();
@@ -1647,7 +1647,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 	addCommonOptions(
 		alias.command("archive").description("Archive an entity alias").argument("<entity-id>").argument("<alias-id>"),
 	).action(async (entityId: string, aliasId: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams();
 		appendAgent(params, options.agent);
 		const query = params.toString();
@@ -1673,7 +1673,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.requiredOption("--value <text>", "Claim value")
 			.option("--kind <kind>", "attribute or constraint"),
 	).action(async (entityName: string, aspect: string, group: string, claimKey: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(
 			deps,
 			"set_claim_value",
@@ -1699,7 +1699,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<claim>", "Claim key")
 			.option("--kind <kind>", "attribute or constraint"),
 	).action(async (entityName: string, aspect: string, group: string, claimKey: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({ entity: entityName, aspect, group, claim: claimKey });
 		appendAgent(params, options.agent);
 		if (options.kind) params.set("kind", options.kind);
@@ -1717,7 +1717,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.requiredOption("--version <n>", "Version number", Number.parseInt)
 			.option("--kind <kind>", "attribute or constraint"),
 	).action(async (entityName: string, aspect: string, group: string, claimKey: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const params = new URLSearchParams({
 			entity: entityName,
 			aspect,
@@ -1733,7 +1733,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 	addOperationOptions(
 		claim.command("archive").description("Archive a claim value").requiredOption("--attribute-id <id>"),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(
 			deps,
 			"archive_claim_value",
@@ -1745,7 +1745,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 	addOperationOptions(
 		claim.command("restore").description("Restore a claim version").requiredOption("--attribute-id <id>"),
 	).action(async (options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(deps, "restore_claim_version", { attribute_id: options.attributeId }, options);
 		printOperationResult(data, options, "claim restore");
 	});
@@ -1758,7 +1758,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<entity>", "Entity selector")
 			.argument("<name>", "Aspect name"),
 	).action(async (entityName: string, name: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(deps, "create_aspect", { entity: entityName, name }, options);
 		printOperationResult(data, options, "aspect create");
 	});
@@ -1770,7 +1770,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<selector>", "Aspect selector")
 			.argument("<new-name>", "New aspect name"),
 	).action(async (entityName: string, selector: string, newName: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(
 			deps,
 			"rename_aspect",
@@ -1786,7 +1786,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<entity>", "Entity selector")
 			.argument("<selector>", "Aspect selector"),
 	).action(async (entityName: string, selector: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(
 			deps,
 			"archive_aspect",
@@ -1804,7 +1804,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.argument("<source...>", "Source aspect selectors")
 			.option("--new-name <name>", "Rename the merged aspect"),
 	).action(async (entityName: string, target: string, source: readonly string[], options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(
 			deps,
 			"merge_aspects",
@@ -1827,7 +1827,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("--strength <n>", "Strength from 0 to 1", Number.parseFloat)
 			.option("--confidence <n>", "Confidence from 0 to 1", Number.parseFloat),
 	).action(async (source: string, type: string, target: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(
 			deps,
 			"create_link",
@@ -1854,7 +1854,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			.option("--strength <n>", "Strength from 0 to 1", Number.parseFloat)
 			.option("--confidence <n>", "Confidence from 0 to 1", Number.parseFloat),
 	).action(async (id: string, options) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const data = await postOperation(
 			deps,
 			"update_link",
@@ -1871,7 +1871,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 	});
 	addOperationOptions(link.command("archive").description("Archive a link").argument("<id>", "Link id")).action(
 		async (id: string, options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const data = await postOperation(deps, "archive_link", { id, reason: options.reason }, options);
 			printOperationResult(data, options, "link archive");
 		},
@@ -1892,7 +1892,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 				console.error(chalk.red("--dry-run and --propose cannot be used together"));
 				process.exit(1);
 			}
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const operations = readOperationJsonl(path);
 			const data = await apiPost(deps, "/api/ontology/operations/batch", {
 				agent_id: options.agent,
@@ -1911,7 +1911,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.description("Show graph-related Pipeline V2 status")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const status = asRecord(await apiGet(deps, "/api/status", new URLSearchParams()));
 			const pipe = asRecord(status.pipelineV2);
 			const data = {
@@ -1950,7 +1950,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.description("Show graph-related Pipeline V2 config")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const status = asRecord(await apiGet(deps, "/api/status", new URLSearchParams()));
 			const pipe = asRecord(status.pipelineV2);
 			const data = {
@@ -1975,7 +1975,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.description("Explain what can currently mutate or shape the graph")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const status = asRecord(await apiGet(deps, "/api/status", new URLSearchParams()));
 			const pipe = asRecord(status.pipelineV2);
 			const autonomous = asRecord(pipe.autonomous);
@@ -2071,7 +2071,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 			if (options.orphans && !options.json) {
 				console.log(chalk.dim("  --orphans is reserved; only duplicate repair will run"));
 			}
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const data = await apiPost(deps, "/api/ontology/proposals/repair/duplicates", {
 				agent_id: options.agent,
 				created_by: options.createdBy,
@@ -2098,7 +2098,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.option("--agent <name>", "Agent scope, default default")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const body = {
 				agent_id: options.agent,
 				operation: options.operation,
@@ -2129,7 +2129,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.option("--source-root <path>", "Default evidence source root")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const proposals = readProposalFile(options.file);
 			if (proposals.length === 0) {
 				console.error(chalk.red("No importable ontology proposals found"));
@@ -2157,7 +2157,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.option("--actor <name>", "Audit actor", "operator")
 		.option("--json", "Output as JSON")
 		.action(async (id: string, options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const params = new URLSearchParams();
 			appendAgent(params, options.agent);
 			const query = params.toString();
@@ -2179,7 +2179,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.option("--actor <name>", "Audit actor", "operator")
 		.option("--json", "Output as JSON")
 		.action(async (id: string, options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const params = new URLSearchParams();
 			appendAgent(params, options.agent);
 			const query = params.toString();

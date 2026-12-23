@@ -5,7 +5,7 @@ import { withJson } from "./shared.js";
 import { cliAgent, cliTransport } from "../lib/organization-target.js";
 
 interface ApiKeyDeps {
-	readonly ensureDaemonRunning: () => Promise<boolean>;
+	readonly requireDaemon: () => Promise<void>;
 	readonly apiCall: DaemonApiCall;
 }
 
@@ -71,7 +71,7 @@ export function registerApiKeyCommands(program: Command, deps: ApiKeyDeps): void
 				console.log(JSON.stringify(result, null, options.json ? undefined : 2));
 				return;
 			}
-			if (!(await deps.ensureDaemonRunning())) process.exit(1);
+			await deps.requireDaemon();
 			const payload = {
 				name: options.name,
 				connector: options.connector,
@@ -123,7 +123,7 @@ export function registerApiKeyCommands(program: Command, deps: ApiKeyDeps): void
 				);
 				return;
 			}
-			if (!(await deps.ensureDaemonRunning())) process.exit(1);
+			await deps.requireDaemon();
 			const res = await deps.apiCall("GET", "/api/auth/api-keys");
 			if (!res.ok) {
 				console.error(chalk.red(`Error: ${readError(res.data)}`));
@@ -164,7 +164,7 @@ export function registerApiKeyCommands(program: Command, deps: ApiKeyDeps): void
 				);
 				return;
 			}
-			if (!(await deps.ensureDaemonRunning())) process.exit(1);
+			await deps.requireDaemon();
 			const res = await deps.apiCall("DELETE", `/api/auth/api-keys/${encodeURIComponent(idOrPrefix)}`);
 			if (!res.ok) {
 				console.error(chalk.red(`Error: ${readError(res.data)}`));

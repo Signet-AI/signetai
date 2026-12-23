@@ -41,26 +41,27 @@ Exceptions:
 |---|---|---|---|
 | `SIGNET_PORT` | `3850` | Daemon listen port. Clients use it to build the local daemon URL | daemon, CLI, connectors, plugins |
 | `SIGNET_HOST` | `127.0.0.1` | Host that clients use for the local daemon URL. A hostname or IP address, not a URL | daemon, CLI, connectors, plugins |
-| `SIGNET_BIND` | from `network.mode` | Daemon listen address. `localhost` mode binds `127.0.0.1`. In team mode, `tailscale` mode binds loopback plus tailnet addresses, and an explicit address is used as given. Outside team mode a non-loopback bind is refused and the daemon listens on `127.0.0.1`. `GET /health` reports the result in `binding` | daemon, `signet daemon start` |
+| `SIGNET_BIND` | from `network.mode` | Daemon listen address. `localhost` mode binds `127.0.0.1`. In team mode, an explicit address is used as given. Outside team mode a non-loopback bind is refused and the daemon listens on `127.0.0.1`. `GET /health` reports the result in `binding` | daemon, `signet daemon start` |
 | `SIGNET_DAEMON_URL` | unset | Daemon origin for clients, such as `https://signet.example.com` | CLI, connectors, plugins |
 | `SIGNET_AGENT_ID` | `default` | Agent that requests act for when they do not name one | daemon, CLI hooks, connectors, plugins |
-| `SIGNET_TRUSTED_DAEMON_ORIGINS` | unset | Comma-separated remote daemon origins that the Hermes Agent plugin may send its API key to | Hermes Agent |
 | `SIGNET_ACP_ALLOWED_ORIGINS` | unset | Comma-separated origins allowed as an ACP `baseUrl` even when they use `http` or a private or local host | daemon |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama URL for the native-embedding fallback and the Ollama status probe. Must be a full URL | daemon |
 
-Client URL resolution in the CLI and the clients that use Signet's shared resolver:
+CLI commands normally pick the daemon URL for their requests in this order. `--url` takes precedence over the list. `--local` selects `http://127.0.0.1:$SIGNET_PORT` and cannot be combined with `--url` or `--org`. With `--non-interactive`, when no `--org`, URL, `SIGNET_DAEMON_URL`, or API key is set, the CLI uses the local daemon even if `SIGNET_HOST` is set.
 
 1. `SIGNET_DAEMON_URL`.
-2. `daemon.url` in `agent.yaml` (CLI only).
+2. `daemon.url` in the client config file that `signet login` writes (`~/.config/signet/config.yaml`, or `%APPDATA%\signet\config.yaml` on Windows), or in `agent.yaml` when that file does not exist. Skipped when `SIGNET_HOST` or `SIGNET_PORT` is set.
 3. `http://$SIGNET_HOST:$SIGNET_PORT`.
+
+Some requests go elsewhere. The check for a running daemon can use a different address (see [Daemon not running](/cli/environment/#daemon-not-running)), and so can `signet daemon logs` (see [Work with a remote daemon](/getting-started/operate/#work-with-a-remote-daemon)).
+
+When no other URL is configured, other clients that use Signet's shared resolver use `SIGNET_DAEMON_URL`, then `http://$SIGNET_HOST:$SIGNET_PORT`.
 
 These clients reject a `SIGNET_DAEMON_URL` that has a path, query, fragment, or embedded credentials. They also reject a `SIGNET_PORT` outside 1–65535. The daemon does not reject a bad port: it falls back to 3850.
 
-The OpenCode, pi, and Oh My Pi runtime integrations use `SIGNET_DAEMON_URL` when it is set and otherwise a fixed local default. They do not build a URL from `SIGNET_HOST` and `SIGNET_PORT`. Set the full `SIGNET_DAEMON_URL` for them when the daemon is not at the default address.
+The OpenCode, pi, Oh My Pi, and Hermes Agent runtime integrations first use the URL that `signet connect` saved for that harness. Then they use `SIGNET_DAEMON_URL`, and then `http://$SIGNET_HOST:$SIGNET_PORT`.
 
 When `signet daemon start` runs with `SIGNET_HOST` set and `SIGNET_BIND` unset, the daemon binds to `SIGNET_HOST`.
-
-The Hermes Agent plugin sends its token only to loopback daemons and the origins in `SIGNET_TRUSTED_DAEMON_ORIGINS`. Its installer adds the origin of `SIGNET_DAEMON_URL` to that list when you install with an API key.
 
 ## Authentication credentials
 
@@ -73,7 +74,7 @@ The Hermes Agent plugin sends its token only to loopback daemons and the origins
 | `SIGNET_ADMIN_PASSWORD` | unset | Plaintext dashboard password. Turns on password login | daemon |
 | `SIGNET_ADMIN_PASSWORD_HASH` | `auth.login.password.passwordHash` | `pbkdf2-sha256$...` password hash. Turns on password login | daemon |
 
-Harness integrations resolve their daemon target and key through the Signet registry. Connector installers do not write `SIGNET_API_KEY`, `SIGNET_TOKEN`, or bearer headers into installed hooks, MCP configs, or process arguments. Hermes snapshots the active profile from `HERMES_HOME`; it does not use process-global URL or key variables as its connection authority. Store these values in a secret manager or the service environment, not in committed files. Token roles, scopes, and password login are described in [Authentication](/auth/).
+Harness integrations resolve their daemon target and key through the Signet registry. Connector installers do not write `SIGNET_API_KEY`, `SIGNET_TOKEN`, or bearer headers into installed hooks, MCP configs, or process arguments. The Hermes Agent provider reads `HERMES_HOME` and the URL and key variables once, when it starts, and uses the registry entry for the active Hermes profile. Store these values in a secret manager or the service environment, not in committed files. Token roles, scopes, and password login are described in [Authentication](/auth/).
 
 ## Hook timeouts
 
@@ -100,7 +101,7 @@ Who reads them:
 | Claude Code generated hooks | hook timeout = ⌈(budget + 5000 ms) / 1000⌉ s | hook timeout = ⌈(budget + 5000 ms) / 1000⌉ s |
 | Codex, Kimi, Muse Code generated hooks | hook timeout = ⌈budget / 1000⌉ + 5 s | hook timeout = ⌈budget / 1000⌉ + 2 s |
 
-The generated hook timeouts are written when the connector is installed. Rerun `signet sync` after you change a timeout variable so the harness config picks it up. `signet sync` rewrites hooks only for the harnesses listed in the selected workspace's `agent.yaml`. For a connector installed with `npx @signetai/connector-<harness> install --path`, rerun that install with the same options you used the first time, such as `--path`, `--url`, and `--api-key`, instead. Only the Muse Code hooks also store the variable itself. For Claude Code, Codex, and Kimi, also set it in the environment the harness starts from; otherwise `signet hook` inside the longer hook timeout still waits only the default.
+The generated hook timeouts are written when the connector is installed. Rerun `signet sync` after you change a timeout variable so the harness config picks it up. `signet sync` rewrites hooks only for the harnesses listed in the selected workspace's `agent.yaml`. For a connector installed with `npx @signetai/connector-<harness> install --path`, rerun that install with the same options you used the first time, such as `--path`, `--url`, and `--api-key-stdin`, instead. Only the Muse Code hooks also store the variable itself. For Claude Code, Codex, and Kimi, also set it in the environment the harness starts from; otherwise `signet hook` inside the longer hook timeout still waits only the default.
 
 ## Hook and connector switches
 
@@ -120,6 +121,16 @@ The generated hook timeouts are written when the connector is installed. Rerun `
 
 Session bypass through the API is described in [Bypass](/hooks/#bypass).
 
+## Codex connector
+
+| Variable | Default | Effect | Read by |
+|---|---|---|---|
+| `CODEX_HOME` | `~/.codex` | Codex state folder the connector writes to. The daemon's `signet_save_note` MCP tool also writes under it | Codex install, daemon |
+| `CODEX_CLI_PATH` | unset | Codex executable to try first when the connector looks for one that supports `codex plugin` | Codex install |
+| `CODEX_APP_PATH`, `CHATGPT_APP_PATH` | unset | Extra desktop app folders to search for a bundled Codex executable | Codex install |
+
+See [Codex](/harnesses/codex/).
+
 ## Runtime and daemon process
 
 | Variable | Default | Effect |
@@ -129,6 +140,8 @@ Session bypass through the API is described in [Bypass](/hooks/#bypass).
 | `SIGNET_DB_OWNER_START_TIMEOUT_MS` | `15000` | How long the daemon waits for the database owner process to start, in ms |
 | `SIGNET_DAEMON_RUNTIME` | `compiled` | Daemon runtime for `signet daemon start`: `compiled` or `bun-js`. Any other value is an error |
 | `SIGNET_DAEMON_JS_PATH` | unset | `daemon.js` bundle to run with `bun-js`. The `--daemon-js-path` flag overrides it |
+| `SIGNET_INSPECTOR_PUBLIC` | unset | Public Bun inspector address, such as `127.0.0.1:9229/json`, for a daemon you start with the CLI. `BUN_INSPECT` takes precedence. See [Profile the daemon](/cli/profiling/) |
+| `SIGNET_FILE_PICKER`, `SIGNET_DIRECTORY_PICKER` | platform picker | Command the daemon runs to open a file or folder picker |
 | `SIGNET_DOWNLOAD_BASE` | GitHub release URL | Base URL for native update downloads |
 | `SIGNET_SOURCE_DIR` | unset | Source checkout used by `signet desktop` commands when `--repo` is not given |
 | `SIGNET_HOOK_HEAD_IDLE_TTL_MS` | `43200000` (12 hours) | How long an unfinished transcript snapshot upload from a hook may sit idle before the daemon deletes it, in ms. Must be an integer from 1 through 604800000 (7 days), or the daemon does not start |

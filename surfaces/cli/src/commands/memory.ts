@@ -23,7 +23,7 @@ function collectHint(value: string, previous: string[] = []): string[] {
 }
 
 interface MemoryDeps {
-	readonly ensureDaemonForSecrets: () => Promise<boolean>;
+	readonly requireDaemon: () => Promise<void>;
 	readonly secretApiCall: (
 		method: string,
 		path: string,
@@ -38,7 +38,7 @@ interface MemoryDeps {
 export function registerMemoryCommands(program: Command, deps: MemoryDeps): void {
 	const memory = program.command("memory").description("Read visible memories");
 	const readMemory = async (path: string, json = false) => {
-		if (!(await deps.ensureDaemonForSecrets())) return;
+		await deps.requireDaemon();
 		const result = await deps.secretApiCall("GET", path);
 		if (!result.ok) throw new Error("Memory read failed");
 		if (json) {
@@ -78,7 +78,7 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 		.option("--json")
 		.option("--agent <id>")
 		.action(async (query: string, options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			const result = await deps.secretApiCall("POST", "/api/memory/recall", { query });
 			if (!result.ok) throw new Error("Search failed");
 			if (options.json) {
@@ -109,7 +109,7 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 		.option("--supersedes <id>", "Id of the memory this write supersedes (wires vN -> vN+1 lineage)")
 		.option("--private", "Set visibility to private", false)
 		.action(async (content: string, options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 
 			const spinner = ora("Saving memory...").start();
 			const { ok, data } = await deps.secretApiCall(
@@ -195,7 +195,7 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 		.option("--include-recalled", "Include memories already recalled in this session context", false)
 		.option("--json", "Output as JSON")
 		.action(async (query: string, options) => {
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 
 			const aggregateRequested = options.aggregate === true || options.aggregateBudget !== "small";
 			const timeoutMs = aggregateRequested ? AGGREGATE_MEMORY_RECALL_TIMEOUT_MS : MEMORY_RECALL_TIMEOUT_MS;
@@ -270,7 +270,7 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
 			if (await runOrganizationOperatorJob({ action: "embed.audit" }, options)) return;
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 
 			const spinner = ora("Checking embedding coverage...").start();
 			const { ok, data } = await deps.secretApiCall("GET", "/api/repair/embedding-gaps");
@@ -347,7 +347,7 @@ export function registerMemoryCommands(program: Command, deps: MemoryDeps): void
 				);
 				return;
 			}
-			if (!(await deps.ensureDaemonForSecrets())) return;
+			await deps.requireDaemon();
 			if (options.all === true && options.dryRun !== true && options.modelMismatch !== true) {
 				console.error(
 					"--all re-embeds every active memory; pass --dry-run to preview or --model-mismatch to confirm a migration.",

@@ -1,17 +1,17 @@
 ---
 title: "SDK"
-description: "Typed TypeScript client for the Signet daemon."
+description: "Typed TypeScript client for the Signet daemon HTTP API."
 ---
 
-`@signetai/sdk` is the typed HTTP client for the Signet daemon. Its core entry is browser-safe and does not import Node or the core barrel. The Node entry adds target resolution, credential storage, refresh, and durable delivery:
+The Signet SDK is a typed HTTP client for the Signet daemon. The root entry runs in browsers and does not import Node built-ins. The `node` entry adds target resolution, credential storage, login refresh, and durable session-end delivery.
 
-| Import | Surface |
-|---|---|
-| `@signetai/sdk` | `SignetClient`, errors, and public types |
-| `@signetai/sdk/node` | `resolveTarget`, `NodeTransport`, `createNodeClient`, registry, login store, and outbox |
-| `@signetai/sdk/react` | React provider and memory hooks |
-| `@signetai/sdk/ai-sdk` | Vercel AI SDK adapters |
-| `@signetai/sdk/openai` | OpenAI function-tool adapters |
+## Package
+
+The workspace package is `@signet/sdk`. Release staging publishes it to npm as `@signetai/sdk` and rewrites the imports inside the published files to that name. The examples in this section use the published name.
+
+:::caution
+The public npm registry does not serve `@signetai/sdk` yet ([#2460](https://github.com/Signet-AI/signetai/issues/2460)). Inside the Signet monorepo, depend on the `@signet/sdk` workspace package instead and import from `@signet/sdk` in place of `@signetai/sdk`.
+:::
 
 ```bash
 bun add @signetai/sdk
@@ -19,11 +19,25 @@ bun add @signetai/sdk
 npm install @signetai/sdk
 ```
 
+The package is ESM only. Optional peer dependencies: `react` 18 or later for the `react` entry, and `zod` 3 or later for the `ai-sdk` entry.
+
+## Entry points
+
+| Import | Contents |
+|---|---|
+| `@signetai/sdk` | `SignetClient` (also exported as `SignetSDK` and `Signet`), `SignetTransport`, error classes, response types |
+| `@signetai/sdk/node` | `resolveTarget`, `createNodeClient`, `NodeTransport`, `ConnectorRegistry`, key-file helpers, `LoginStore`, `DurableOutbox` |
+| `@signetai/sdk/react` | `SignetProvider`, `useSignet`, `useMemorySearch`, `useMemory` |
+| `@signetai/sdk/ai-sdk` | `memoryTools`, `getMemoryContext` |
+| `@signetai/sdk/openai` | `memoryToolDefinitions`, `executeMemoryTool` |
+
 ## In this section
 
-- [SDK quickstart](/sdk/getting-started/): construct the client and make a first memory call.
-- [Core client](/sdk/core-client/): memory operations, auth, and queued secret execution.
-- [SDK integrations](/sdk/integrations/): React, AI SDK, OpenAI, lifecycle hooks, and connectors.
-- [Operations SDK](/sdk/operations/): plugins, skills, telemetry, repair, configuration, and embeddings.
-- [Knowledge and agents](/sdk/knowledge-agents/): knowledge graph and cross-agent coordination.
-- [Helpers, types, and migration](/sdk/types-migration/): supported helpers, exported types, errors, and version guidance.
+- [SDK quickstart](/sdk/getting-started/): construct a client and make the first memory calls.
+- [Core client](/sdk/core-client/): client options, request control, retries, Node target resolution, credentials, durable delivery, and the memory, document, session, secret, and token methods.
+- [SDK integrations](/sdk/integrations/): React, Vercel AI SDK, OpenAI tools, and lifecycle hooks.
+- [Operations SDK](/sdk/operations/): plugins, skills, analytics, telemetry, diagnostics, repair, embeddings, configuration, harnesses, and git sync.
+- [Knowledge and agents](/sdk/knowledge-agents/): knowledge graph, cross-agent presence and messages, and the board.
+- [Helpers, types, and migration](/sdk/types-migration/): helper methods, errors, exported types, and upgrade notes.
+
+Request and response schemas for the routes behind each method are on the [HTTP API](/api/) pages.

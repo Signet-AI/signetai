@@ -30,7 +30,7 @@ The other organization and account commands on this page currently run only on t
 
 ## Private host socket
 
-On Linux and macOS the daemon listens on a private Unix socket for its own workspace. For a local target the CLI uses that socket when it exists. It does not need a login or API key. A remote target never uses the socket.
+On Linux and macOS the daemon listens on a private Unix socket for its own workspace. For a local target the CLI uses that socket when it exists. It does not need a login or API key: a request without a credential acts as the host operator. A request that carries a credential acts as that user instead, and a bad credential is refused rather than falling back to the operator. The CLI sends one over the socket only for `signet export --local`, where an organization owner's session authorizes the [audience-scoped export](/cli/data-portability/). A remote target never uses the socket.
 
 - The socket lives in `$XDG_RUNTIME_DIR/signet/`, or in `$TMPDIR/signet-<uid>/` when `XDG_RUNTIME_DIR` is unset or the path would be too long for a Unix socket. Its file name is derived from the workspace path.
 - The CLI uses the socket only if you own it, its mode is `0600`, and its directory is a real directory with mode `0700`. Otherwise the command fails with `local_socket_unsafe`.
@@ -54,7 +54,7 @@ Most organization commands print the daemon's JSON response, indented. With `--j
 | Exit code | Meaning |
 |---:|---|
 | `0` | The request succeeded. |
-| `1` | Validation, network, or server error. |
+| `1` | Validation, network, or server error, including an instance that cannot be reached. |
 | `3` | Not signed in, or the session expired (HTTP 401). Run `signet login`. |
 | `4` | Permission denied (HTTP 403). |
 

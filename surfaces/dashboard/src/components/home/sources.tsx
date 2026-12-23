@@ -30,8 +30,6 @@ const HEALTH_STATUS: Record<string, { tone: StatusTone; label: string } | undefi
 	unknown: { tone: "neutral", label: "Couldn't check" },
 };
 
-const REINDEXABLE_KINDS = new Set(["obsidian", "web", "github", "notion", "discord"]);
-
 export interface SourceIssue {
 	readonly tone: StatusTone;
 	readonly title: string;
@@ -46,7 +44,7 @@ function plural(count: number, word: string): string {
 export function sourceIssue(source: SignetSource): SourceIssue | null {
 	const health = source.health;
 	if (!health) return null;
-	const reindex = REINDEXABLE_KINDS.has(source.kind) ? "reindex" : "details";
+	const reindex = source.capabilities?.reindex ? "reindex" : "details";
 	if (health.status === "unknown")
 		return {
 			tone: "neutral",
@@ -319,7 +317,14 @@ export function HomeSourceRow({ source, onMutate }: { source: SignetSource; onMu
 						))}
 					</div>
 				)}
-				{source.kind === "import" && <ImportExtractionSummary extraction={source.health?.importExtraction} />}
+				{source.kind === "import" &&
+					(source.health?.importedConversations ? (
+						<span className="text-meta tabular-nums text-muted-foreground">
+							{source.health.importedConversations} imported conversations
+						</span>
+					) : (
+						<ImportExtractionSummary extraction={source.health?.importExtraction} />
+					))}
 
 				<div className="mt-2 flex items-center justify-between gap-2">
 					{error ? (
@@ -353,11 +358,13 @@ export function HomeSourceRow({ source, onMutate }: { source: SignetSource; onMu
 							</>
 						) : (
 							<>
-								<ActionButton label="Re-index" onClick={reindex} disabled={busy}>
-									<RotateCw
-										className={cn("size-[13px]", action === "reindex" && "animate-spin motion-reduce:animate-none")}
-									/>
-								</ActionButton>
+								{source.capabilities?.reindex ? (
+									<ActionButton label="Re-index" onClick={reindex} disabled={busy}>
+										<RotateCw
+											className={cn("size-[13px]", action === "reindex" && "animate-spin motion-reduce:animate-none")}
+										/>
+									</ActionButton>
+								) : null}
 								<ActionButton label="Snapshot" onClick={snapshot} disabled={busy}>
 									<Download className="size-[13px]" />
 								</ActionButton>
@@ -430,7 +437,7 @@ function useSourceActions(source: SignetSource, onMutate: () => void) {
 			setAction(null);
 			return;
 		}
-		const result = await api.addSource("obsidian", { root: picked.path, name: source.name });
+		const result = await api.moveSource(source.id, picked.path);
 		setAction(null);
 		if (!result.ok) {
 			setError(result.error ?? "Unable to update the source folder. Try again.");
@@ -444,7 +451,7 @@ function useSourceActions(source: SignetSource, onMutate: () => void) {
 		setAction("reindex");
 		setMessage(null);
 		setError(null);
-		const result = await api.reindexSource(source);
+		const result = await api.reindexSource(source.id);
 		setAction(null);
 		if (!result.ok) {
 			setError(result.error ?? "Unable to re-index the source. Try again.");
@@ -485,6 +492,11 @@ function useSourceActions(source: SignetSource, onMutate: () => void) {
 		if (!result.ok) {
 			setError(result.error ?? "Unable to remove the source. Try again.");
 			setConfirming(false);
+			return;
+		}
+		if (result.removal !== "removed") {
+			setConfirming(false);
+			setMessage("Removal is still in progress. Signet will finish cleaning up this source.");
 			return;
 		}
 		onMutate();

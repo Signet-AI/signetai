@@ -472,8 +472,9 @@ describe("listKnowledgeEntities (issue #515)", () => {
 			`);
 			db.prepare(
 				`INSERT INTO memory_artifacts
-				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, content, updated_at, is_deleted)
+				 (agent_id, source_path, source_sha256, source_kind, session_id, session_token, captured_at, ended_at, content, updated_at, is_deleted)
 				 VALUES ('default', 'sessions/dashboard.md', 'dashboard-sha', 'transcript', 'dashboard-session', 'dashboard-token',
+				         '2026-05-16T13:01:00Z',
 				         '2026-05-16T13:01:00Z', 'dashboard episodic evidence', '2026-05-16T13:01:00Z', 0)`,
 			).run();
 			db.prepare(
