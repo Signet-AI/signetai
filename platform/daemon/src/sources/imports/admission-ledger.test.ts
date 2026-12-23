@@ -65,6 +65,10 @@ test("keys are isolated by agent and workspace, while conflicts stay scoped", as
 	const a2 = new DbOwnedImportAdmissionLedger(getDbAccessor(), { agentId: "a", workspaceId: "two" });
 	const b1 = new DbOwnedImportAdmissionLedger(getDbAccessor(), { agentId: "b", workspaceId: "one" });
 	await Promise.all([a1.upsert(row), a2.upsert(row), b1.upsert(row)]);
+	const stranger = new DbOwnedImportAdmissionLedger(getDbAccessor(), { agentId: "c" });
+	expect(await stranger.find("scoped")).toBeUndefined();
+	expect(await stranger.claimed("scoped")).toBe(true);
+	expect(await stranger.claimed("unused")).toBe(false);
 	await expect(a1.upsert({ ...row, sha256: "different" })).rejects.toBeInstanceOf(ImportAdmissionConflictError);
 	expect(await a1.list()).toHaveLength(1);
 	expect(await a2.list()).toHaveLength(1);

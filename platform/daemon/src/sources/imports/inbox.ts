@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, mkdir, open, unlink } from "node:fs/promises";
+import { mkdir, open, rename, unlink } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { attemptAsync, resolveWorkspaceLayout } from "@signet/core";
 import type { DocumentImportStatus } from "./document-import-service";
 import { IMPORT_MAX_FILE_BYTES } from "./normalizer";
 
@@ -42,6 +42,7 @@ export interface ImportLedger {
 		options?: { readonly sourceId?: string },
 	): Promise<ImportRow>;
 	list?(status?: ImportStatus): Promise<ImportRow[]>;
+	claimed?(key: string): Promise<boolean>;
 }
 export interface Admission {
 	root: string;
@@ -120,13 +121,6 @@ export async function admitImport(input: Admission): Promise<ImportRow> {
 	}
 	const target = managedImportPaths(input.root, key, input.layout);
 	await mkdir(target.managed, { recursive: true });
-	const tmp = `${target.original}.tmp-${process.pid}-${Date.now()}`;
-	await Bun.write(tmp, input.bytes);
-	const written = new Uint8Array(await Bun.file(tmp).arrayBuffer());
-	if (digest(written) !== inputDigest) {
-		await unlink(tmp).catch(() => {});
-		throw new Error("original verification failed");
-	}
 	const row: ImportRow = {
 		key,
 		fileName: input.fileName,
@@ -135,17 +129,43 @@ export async function admitImport(input: Admission): Promise<ImportRow> {
 		sha256: inputDigest,
 		size: input.bytes.byteLength,
 	};
+	return withOriginalLock(target.original, async () => {
+		await publishOriginal(target.original, input.bytes, row, input.ledger);
+		return input.ledger.upsert(row);
+	});
+}
+
+const originalLocks = new Map<string, Promise<unknown>>();
+
+async function withOriginalLock<T>(path: string, run: () => Promise<T>): Promise<T> {
+	const next = (originalLocks.get(path) ?? Promise.resolve()).then(run, run);
+	originalLocks.set(path, next);
 	try {
-		await copyFile(tmp, target.original, constants.COPYFILE_EXCL);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		const existing = await readManagedOriginal(target.original);
-		if (digest(existing) !== row.sha256) throw new ImportAdmissionConflictError(key);
+		return await next;
 	} finally {
-		await unlink(tmp).catch(() => {});
+		if (originalLocks.get(path) === next) originalLocks.delete(path);
 	}
-	const committed = await input.ledger.upsert(row);
-	return committed;
+}
+
+async function publishOriginal(path: string, bytes: Uint8Array, row: ImportRow, ledger: ImportLedger): Promise<void> {
+	const existing = await attemptAsync(() => readManagedOriginal(path));
+	if (existing && digest(existing) === row.sha256) return;
+	const owned = ledger.claimed ? await ledger.claimed(row.key) : (await ledger.find(row.key)) !== undefined;
+	if (owned) throw new ImportAdmissionConflictError(row.key);
+	const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+	try {
+		const handle = await open(tmp, "wx", 0o600);
+		try {
+			await handle.writeFile(bytes);
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+		await rename(tmp, path);
+	} catch (error) {
+		await attemptAsync(() => unlink(tmp));
+		throw error;
+	}
 }
 export function managedImportRoot(root: string): string {
 	return resolve(resolveWorkspaceLayout(root).imports);
