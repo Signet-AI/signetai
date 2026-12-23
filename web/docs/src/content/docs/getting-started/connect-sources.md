@@ -127,6 +127,7 @@ The job line shows one of:
 | `queued…` | The job is waiting to start. |
 | A percentage, then a path or `scanning` | The job is running. |
 | `indexed N` | The last job finished. |
+| `paused · …` | The job stopped partway and will resume by itself. The text says why, for example `provider down` when the embedding provider is unavailable. |
 | `error` | The last job failed, or finished with items it could not fetch. |
 | `no job` | The dashboard has no job status to show. This is normal after a restart, for imported files, and in an organization. |
 
