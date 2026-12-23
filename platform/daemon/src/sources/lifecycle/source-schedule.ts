@@ -7,7 +7,10 @@ import { sourceCapabilities } from "./update";
 
 const TICK_MS = 5_000;
 const MAX_BACKOFF = 12;
-const RESYNC_INTERVAL_MS: ReadonlyMap<SignetSourceEntry["kind"], number> = new Map([["obsidian", 10_000]]);
+const RESYNC_INTERVAL_MS: ReadonlyMap<SignetSourceEntry["kind"], number> = new Map([
+	["obsidian", 10_000],
+	["notion", 5 * 60_000],
+]);
 
 export function startSourceSchedule(deps: SourceIndexDeps, tickMs = TICK_MS): () => void {
 	const tick = (): void => {

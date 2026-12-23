@@ -14,7 +14,7 @@ import { Hono } from "hono";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
 import { localPrincipal } from "../../auth/principal";
-import { closeDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { putSecret, setSecretKeyringAdapterForTests } from "../../secrets/secrets";
 import { type SourceIndexJob, SourceRuns } from "../../sources/lifecycle/source-runs";
 import { admitDueSources } from "../../sources/lifecycle/source-schedule";
@@ -216,4 +216,78 @@ test("duplicate requests share one job and schedule no retry timers (#1800)", as
 	}
 	await waitFor(() => loadSourcesConfig(dir).sources[0]?.lastIndexedAt !== undefined);
 	expect(syncs).toBe(1);
+});
+
+test("a connected Notion source resyncs on a schedule, backs off while it fails, and reports its last run (#2192)", async () => {
+	const minute = 60_000;
+	let online = true;
+	let searches = 0;
+	const page = (text: string) => ({
+		object: "page",
+		id: "11111111-1111-1111-1111-111111111111",
+		created_time: "2026-01-01T00:00:00.000Z",
+		last_edited_time: text === "edited" ? "2026-01-03T00:00:00.000Z" : "2026-01-02T00:00:00.000Z",
+		parent: { type: "workspace", workspace: true },
+		url: "https://www.notion.so/page",
+		properties: { title: { id: "title", type: "title", title: [{ plain_text: "Roadmap" }] } },
+	});
+	let text = "original";
+	const fetched = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		if (!online) return Response.json({ code: "unauthorized", message: "offline" }, { status: 401 });
+		if (String(input).endsWith("/search")) {
+			searches++;
+			return Response.json({ object: "list", results: [page(text)], has_more: false, next_cursor: null });
+		}
+		return Response.json({
+			object: "page_markdown",
+			markdown: `Page text: ${text}`,
+			truncated: false,
+			unknown_block_ids: [],
+		});
+	});
+	try {
+		const added = addNotionSource({ tokenRef: "DISCORD_BOT_TOKEN", writeIdentity }, dir);
+		if (!added.ok) throw new Error(added.error);
+		const id = added.source.id;
+		const settled = async (now: number): Promise<SourceIndexJob | undefined> => {
+			const before = runs.history("default", id);
+			admitDue(now);
+			await waitFor(() => runs.history("default", id) !== before);
+			return runs.job("default", id);
+		};
+		const content = (): unknown =>
+			getDbAccessor().withReadDb((db) =>
+				Reflect.get(
+					Object(db.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'source_notion_page'").get()),
+					"content",
+				),
+			);
+		expect(await settled(Date.now())).toMatchObject({ status: "complete", indexed: 1 });
+		expect(content()).toContain("Page text: original");
+
+		text = "edited";
+		admitDue(Date.now() + 4 * minute);
+		await Bun.sleep(20);
+		expect(searches).toBe(1);
+		const second = await settled(Date.now() + 6 * minute);
+		expect(second?.lastRunAt).toBeString();
+		expect(content()).toContain("Page text: edited");
+		const indexedAt = loadSourcesConfig(dir).sources[0]?.lastIndexedAt;
+
+		online = false;
+		expect((await settled(Date.now() + 6 * minute))?.status).toBe("error");
+		const calls = fetched.mock.calls.length;
+		admitDue(Date.now() + 9 * minute);
+		await Bun.sleep(20);
+		expect(fetched.mock.calls.length).toBe(calls);
+		const failedAgain = await settled(Date.now() + 11 * minute);
+		expect(failedAgain?.status).toBe("error");
+		expect(loadSourcesConfig(dir).sources[0]?.lastIndexedAt).toBe(indexedAt);
+
+		online = true;
+		expect((await settled(Date.now() + 61 * minute))?.status).toBe("complete");
+		expect(runs.history("default", id)?.failures).toBe(0);
+	} finally {
+		fetched.mockRestore();
+	}
 });
