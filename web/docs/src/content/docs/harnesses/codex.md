@@ -51,7 +51,7 @@ command = 'signet'
 args = ['connector', 'mcp', 'codex']
 ```
 
-4. Links `$CODEX_HOME/skills` to `<workspace>/skills`. If `$CODEX_HOME/skills` is already a directory, Signet links each workspace skill directory into it instead, skipping names that are already taken, and keeps your own entries. Links to another Signet workspace's skills are replaced.
+4. Links `$CODEX_HOME/skills` to `<workspace>/skills`. If `$CODEX_HOME/skills` is already a directory, Signet links each workspace skill directory into it instead, skipping names that are already taken, and keeps your own entries. Links to another Signet workspace's skills are removed first.
 
 In both modes, install removes links an earlier version created in `$CODEX_HOME` for other workspace directories. The MCP server is `signet connector mcp codex`, which proxies to the daemon's `/mcp` endpoint with the credential stored for Codex. The launcher may be an absolute path or a Node or Bun invocation instead of `signet`; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers). On Windows, Signet also writes a `signet-codex-hook-<hash>.cmd` wrapper under `.tmp/signet-plugin-marketplace/runtime/` and points `commandWindows` at it.
 

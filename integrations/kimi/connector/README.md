@@ -28,7 +28,7 @@ The connector writes to the first of these that applies: `KIMI_SHARE_DIR`, `KIMI
 |---|---|
 | `config.toml` | Adds `[[hooks]]` entries for `SessionStart`, `UserPromptSubmit`, and `SessionEnd`. Other sections and your own hooks are kept. |
 | `mcp.json` | Sets `mcpServers.signet` to run `signet connector mcp kimi`. If the file is not valid JSON, connect skips the entry with a warning. |
-| `skills` | A symlink to `<workspace>/skills`. If `skills` is already a directory, workspace skill directories are linked into it instead, except where the name is taken. Links to another Signet workspace's skills are replaced. No other workspace directory is linked, and connect removes links in the Kimi home to other Signet workspace directories. |
+| `skills` | A symlink to `<workspace>/skills`. If `skills` is already a directory, workspace skill directories are linked into it instead, except where the name is taken. Links to another Signet workspace's skills are removed first. No other workspace directory is linked, and connect removes links in the Kimi home to other Signet workspace directories. |
 
 ## Develop
 

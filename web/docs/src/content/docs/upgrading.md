@@ -23,7 +23,7 @@ Back up the workspace. A new version can migrate the database and move workspace
 3. If symbolic links or [path overrides](/workspace-v2/#path-overrides) place the database or other files outside the workspace, copy each one into its own new folder inside `~/agents-backup-1`, such as `external-1` and `external-2`, and write down where each came from.
 4. Start the daemon again with `signet daemon start`.
 
-On Windows, stop the daemon and copy the workspace folder, and any files outside it, into a new private folder the same way.
+The commands on this page are for macOS and Linux. On Windows, follow the same steps in File Explorer or PowerShell: stop the daemon, then copy the workspace folder, and any files outside it, into a new private folder.
 
 The copy contains your memories and secrets, so keep it private. Git sync is not a complete backup; see [Protection and restore status](/workspace-v2/#protection-and-restore-status).
 
@@ -177,7 +177,7 @@ The Docker image sets `auth.mode: team` for a new workspace. A mounted workspace
 
 ## Roll back
 
-There is no rollback command. Restore the backup you made in [Before updating](#before-updating), then install the older version. Memories saved after the backup are not in the restored workspace. If a step fails, fix it before you go on.
+There is no rollback command. On Windows, follow the same order with File Explorer or PowerShell. Restore the backup you made in [Before updating](#before-updating), then install the older version. Memories saved after the backup are not in the restored workspace. If a step fails, fix it before you go on.
 
 1. Stop the daemon, move the upgraded workspace into the backup directory, and copy the backup into its place:
 
