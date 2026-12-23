@@ -6,7 +6,7 @@ import {
 	type ScopeFingerprint,
 	type ForgetCandidatesQuery,
 } from "@signet/core-binding";
-import { resolveHome as resolveCodexHome } from "@signet/connector-codex";
+import { resolveHome as resolveCodexHome } from "@signet/connector-codex/home";
 import { auditOrgExport } from "../../auth/organization-admin";
 import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
 import { type PointerRedaction, readPointerMiddleware, responsePointerRedaction } from "../../recall/scope/pointers";
