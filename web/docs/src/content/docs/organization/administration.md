@@ -19,7 +19,7 @@ On the server, the CLI reaches its own daemon through a private local socket (Un
 | `--socket <path>` | You want a specific socket. |
 | `--no-socket` | You want TCP instead of the socket. |
 
-The socket only accepts requests from the operating-system user that runs the daemon, and it refuses proxied requests. Requests through it without a credential act as the server operator with administrator permissions. A request that carries a session or API key acts as that user, with only that user's permissions, and an invalid, expired, or revoked credential is refused with `401`; it never falls back to the operator. They still cannot read classified material outside the operator's [audience](/classifications/). Commands that act on an agent still need `--agent <id>`.
+The socket only accepts requests from the operating-system user that runs the daemon, and it refuses proxied requests. Requests through it without a credential act as the server operator with administrator permissions. A request that carries a session or API key acts as that user, with only that user's permissions, and an invalid, expired, or revoked credential is refused with `401`; it never falls back to the operator. Operator requests still cannot read classified material outside the operator's [audience](/classifications/). Commands that act on an agent still need `--agent <id>`.
 
 ### Allow a feature remotely
 
@@ -135,7 +135,7 @@ signet embed backfill --dry-run --wait --json
 
 - Queue commands preview by default. Add `--apply` to make changes.
 - `--tables capture` retries quarantined transcript captures for the selected agent. **Settings → Instance health** shows how many are quarantined.
-- Against an organization, `--max-batch` defaults to 20 rows and accepts at most 100. The command help lists both the local and organization values.
+- Against an organization, `--max-batch` defaults to 20 rows and accepts at most 100.
 - Queue changes and backfills need the `admin` role. `signet embed audit` needs `diagnostics`.
 - Pass `--agent <id>` to choose the agent. Otherwise backfill uses your default write agent.
 - `signet embed backfill --model-mismatch` and `--all` (embedding-profile migrations) run only on the server, with `--local`.
@@ -254,6 +254,7 @@ Dreaming passes carry review labels too: the author `Dreaming`, the owning team,
 | 2 | `signet doctor` found problems. |
 | 3 | Authentication failed. The message names the instance, for example ``Session expired for `acme.example`. Run `signet login`.`` |
 | 4 | Permission denied. The message names the missing requirement. |
+| 5 | No running daemon was found. Only [some commands](/cli/environment/#daemon-not-running) use this code. |
 
 After an authentication or permission failure, the CLI never retries against a local daemon.
 

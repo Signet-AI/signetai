@@ -79,7 +79,7 @@ Home has two columns, **Today** and **System**.
 
 - **Daily brief** shows today's reflection for the active agent. **Generate a new brief** asks the daemon to write one. **Write back** lets you answer a brief; **Save** stores the answer.
 - **Recently saved** lists the 20 most recent memories. **Search saved memories…** runs a search; the source filter narrows the 20 results already loaded. Select a row to read the whole memory. Home does not edit or delete memories.
-- **Needs attention** appears when something needs you: an unfinished setup, a missing inference connection, a source to re-index, a connector to sign in to, or pending ontology suggestions. Suggestions show buttons such as **Merge** / **Discard** or **Create** / **Discard**; the first applies the proposal, the second rejects it.
+- **Needs attention** appears when something needs you: an unfinished setup, a missing inference connection, a source with a sync, index, or permission problem, a connector to sign in to or repair, or pending ontology suggestions. Suggestions show buttons such as **Merge** / **Discard** or **Create** / **Discard**; the first applies the proposal, the second rejects it.
 - **Sources** lists connected sources and is where you add new ones. See [Sources on Home](#sources-on-home).
 - **Connectors** summarizes installed harness connectors and their health. **Manage connectors** opens Settings → Connectors.
 - **Agents** lists agents with their read policy (**Private**, **Shared**, or **Group**). **Edit access** changes a non-default agent's policy and group after **Review change** and **Save access change**. The default agent can't be edited here.
@@ -98,7 +98,7 @@ The footer shows how many memories are stored and how many ontology nodes are in
 
 Expand **Sources** and choose **Connect a source** to open **Add a source**. It offers **Files**, **Web page**, and **Agent transcripts** under **Import**, and **Obsidian**, **GitHub**, **Notion**, and **Discord** under **Connect**. [Connect sources and import documents](/getting-started/connect-sources/) walks through each form.
 
-Expand a source row to see its path, health, artifact and chunk counts, indexing progress, and last index time. Each row has:
+Expand a source row to see its path, health, artifact and chunk counts, last index time, and indexing progress when available. If something is wrong, the row shows one summary of the most important problem. Each row has:
 
 - **Re-index**, which queues indexing with the source's stored settings. It is shown only for sources the daemon can re-index; imported files don't have it.
 - **Snapshot**, which downloads the source's artifacts as a JSON file.

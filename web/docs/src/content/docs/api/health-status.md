@@ -31,7 +31,7 @@ bootstrap handler answers every request:
 is the DB-owner health object described under [`GET /health`](#get-health);
 while migrating, `dbOwner.migration` reports progress.
 
-After startup, two global conditions apply to every route except the paths
+After startup, three global conditions apply to every route except where
 noted:
 
 - While shutting down, every path except `/health*` returns
@@ -40,6 +40,9 @@ noted:
   and no owner process is running, every path except `/health*` and
   `/api/status` returns `503` with `code: "STALE_EPOCH"` and
   `retryable: false`. Restart the daemon.
+- While writes are blocked by [migration verification](/diagnostics/#database-integrity-checks),
+  every request other than `GET`, `HEAD`, and `OPTIONS` returns
+  `503 { "error", "repairGuidance" }`, including searches sent as `POST`.
 
 ### GET /health
 
@@ -105,12 +108,12 @@ above for earlier responses). The `status` field carries the result:
 | `phase` | `pending`, `running`, `complete`, `timed_out`, or `degraded`. |
 | `checkedAt`, `durationMs` | Last check time and duration. |
 | `integrity` | Integrity check message, or `null`. |
-| `quickCheck`, `telemetryCheck` | Check results; each is `{ ok, messages }`. |
+| `quickCheck`, `telemetryCheck` | Check results; each is `{ ok, messages }`. `quickCheck.messages` can be non-empty when `ok` is `true`: it then says how many large tables were checked in batches instead of with `quick_check`. |
 | `rebuiltIndexes` | Index names rebuilt during the check. |
 | `repairGuidance` | Operator guidance, or `null`. |
 | `ownerState`, `ownerGeneration` | The `dbOwner.state` and `dbOwner.generation` from the same snapshot, or `null` when no owner is registered. |
 | `ftsVerification` | `pending`, `complete`, or `unverifiable`. |
-| `incrementalProgress` | Incremental check progress, including `skippedObjects` and `scannedObjects`, or `null`. |
+| `incrementalProgress` | Incremental check progress, including `skippedObjects`, `scannedObjects`, and `unverifiedIndexes` (indexes that could not be checked with bounded lookups in the current sweep), or `null`. |
 
 **`eventLoop`**
 
@@ -407,10 +410,10 @@ In organization mode returns `403` with `reason: "org_policy"`.
 | `dryRun` | boolean | Default `true`. Only `false` applies changes. |
 | `ids` | string[] | Limit to these job IDs: 1–500 non-empty strings. An empty array returns `400`; omit the field to select every matching job. |
 | `tables` | string[] | `memory` and/or `capture`; default `memory`. An empty array or unknown value returns `400`. `capture` applies to `requeue` only: it returns `quarantined` transcript captures to `pending` with a fresh attempt budget. `summary` is retired and returns `410`. |
-| `olderThanMs` | number > 0 | Only rows created more than this long ago. Default 30 days for `cancel`. `prune` ignores it and uses `retentionMs`. For captures, compared with the capture's last update time. |
-| `errorPattern` | string | SQL `LIKE` pattern matched anywhere in the job error; `%` and `_` are wildcards. |
-| `retentionMs` | number > 0 | `prune` age window; default 90 days. |
-| `maxBatch` | number > 0 | Rows to touch: default 50 for `requeue`, applied to each selected table; default and maximum 1,000 in total for `cancel` and `prune`. |
+| `olderThanMs` | positive integer | Only rows created more than this long ago. Default 30 days for `cancel`. `prune` ignores it and uses `retentionMs`. For captures, compared with the capture's last update time. |
+| `errorPattern` | string | Non-empty SQL `LIKE` pattern matched anywhere in the job error; `%` and `_` are wildcards. |
+| `retentionMs` | positive integer | `prune` age window; default 90 days. |
+| `maxBatch` | integer | Rows to touch, 1–1,000. Default 50 for `requeue`, applied to each selected table; default 1,000 for `cancel` and `prune`. |
 
 **Response**
 
@@ -418,6 +421,7 @@ In organization mode returns `403` with `reason: "org_policy"`.
 {
   "action": "cancelObsoleteJobs",
   "success": true,
+  "outcome": { "status": "completed" },
   "affected": 0,
   "message": "dry-run: 1667 job(s) match cancel filter; preview shows 100",
   "preview": ["memory_jobs:abc", "memory_jobs:def"],
@@ -425,20 +429,23 @@ In organization mode returns `403` with `reason: "org_policy"`.
 }
 ```
 
-`preview` lists at most 100 rows.
+A completed dry run adds `preview` and `totalMatching`. `preview` lists at
+most 100 rows. `outcome` is described under
+[Repair](/api/operations/#repair).
 
-Optional headers: `x-signet-reason` (audit reason), `x-signet-request-id`, and
-`x-signet-actor-type` (`agent`, `daemon`, or `operator`; default `operator`).
+Optional headers are the ones listed there; `x-signet-reason` defaults to
+`queue repair`.
 
 **Errors**
 
-| Status | When |
-|---|---|
-| `400` | Invalid JSON, or missing or unknown `action`. |
-| `403` | Organization mode. |
-| `410` | `tables` includes `summary`. |
-| `429` | `memory.pipelineV2.autonomous.frozen` is set; or the actor type is `agent` and `autonomous.enabled` is `false`, the action is in cooldown, or its hourly budget is used up. |
-| `500` | Other failures. |
+| Status | `outcome` | When |
+|---|---|---|
+| `400` | `invalid` | A field is missing, unknown, the wrong type, or out of range. Malformed JSON returns `reason: "invalid_request"` without `outcome`. |
+| `403` | none | Organization mode. |
+| `403` | `refused`, `policy` | `memory.pipelineV2.autonomous.frozen` is set, or the actor type is `agent` and `autonomous.enabled` is `false`. |
+| `410` | `refused`, `retired` | `tables` includes `summary`. |
+| `429` | `refused`, `cooldown` or `budget` | The actor type is `agent` and the action is in cooldown (`repair.requeueCooldownMs`) or its hourly budget (`repair.requeueHourlyBudget`) is used up. Has `Retry-After`. |
+| `500` | `failed` | The repair itself failed. |
 
 ### GET /api/features
 

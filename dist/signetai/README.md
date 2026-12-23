@@ -8,6 +8,9 @@ npm install -g signetai
 bun add -g signetai
 ```
 
+On npm 12, allow the native package and its install script:
+`npm install -g --allow-remote=all --allow-scripts=signetai signetai`.
+
 Then run `signet setup`. See the [quickstart](https://docs.signetai.sh/quickstart/).
 
 ## How the package installs Signet

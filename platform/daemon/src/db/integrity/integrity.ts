@@ -30,6 +30,7 @@ export interface DatabaseIntegrityProgress {
 	readonly ownerExecutionMs: number;
 	readonly cancellationReason: string | null;
 	readonly degradationReason: string | null;
+	readonly unverifiedIndexes?: readonly string[];
 }
 
 export interface IntegrityCheckStatus {
@@ -133,7 +134,9 @@ let latestStatus: DatabaseIntegrityStatus = {
 type GlobalIntegrityState = "healthy" | "corrupt" | "unavailable" | "degraded";
 let globalIntegrityState: GlobalIntegrityState | null = null;
 let globalIntegrityMessage: string | null = null;
+let globalIntegrityGuidance: string | null = null;
 let incrementalIntegrityState: DatabaseIntegrityState = "unknown";
+let incrementalVerdictAt = 0;
 let incrementalIntegrityMessage: string | null = null;
 let globalQuickCheck: IntegrityCheckStatus = UNKNOWN_CHECK;
 let incrementalQuickCheck: IntegrityCheckStatus = UNKNOWN_CHECK;
@@ -147,7 +150,7 @@ function integrityVerdict(): Pick<DatabaseIntegrityStatus, "state" | "integrity"
 		state,
 		integrity: globalWins ? globalIntegrityMessage : incrementalIntegrityMessage,
 		quickCheck: globalWins ? globalQuickCheck : incrementalQuickCheck,
-		repairGuidance: state === "corrupt" ? REPAIR_GUIDANCE : null,
+		repairGuidance: state === "corrupt" ? REPAIR_GUIDANCE : globalWins ? globalIntegrityGuidance : null,
 	};
 }
 
@@ -172,6 +175,7 @@ function mergeIntegrityState(
 export function resetGlobalIntegrityLatch(): void {
 	globalIntegrityState = null;
 	globalIntegrityMessage = null;
+	globalIntegrityGuidance = null;
 	globalQuickCheck = UNKNOWN_CHECK;
 }
 
@@ -206,7 +210,7 @@ function boundedScanCoverage(scannedObjects: number): string[] {
 	if (scannedObjects === 0) return [];
 	const tables = scannedObjects === 1 ? "1 large table was" : `${scannedObjects} large tables were`;
 	return [
-		`${tables} read in bounded rowid chunks instead of quick_check; their b-tree structure and indexes were not verified`,
+		`${tables} verified in bounded rowid and index batches instead of quick_check; rows and index entries were cross-checked, but b-tree page structure was not`,
 	];
 }
 
@@ -222,15 +226,16 @@ export function updateDatabaseIntegrityStatus(
 	const degraded = progress.phase === "degraded" || progress.degradationReason !== null;
 	const ftsVerification: FtsVerificationStatus =
 		progress.skippedObjects > 0 ? "unverifiable" : progress.phase === "complete" ? "complete" : "pending";
-	const state: DatabaseIntegrityState = operationalFailure
-		? "unavailable"
-		: degraded
-			? "degraded"
+	const state: DatabaseIntegrityState =
+		operationalFailure && progress.failedObjects === 0
+			? "unavailable"
 			: failed
 				? "corrupt"
-				: progress.phase === "complete"
-					? "healthy"
-					: "unknown";
+				: degraded
+					? "degraded"
+					: progress.phase === "complete"
+						? "healthy"
+						: "unknown";
 	const phase: DatabaseIntegrityStatus["phase"] =
 		globalIntegrityState === "degraded"
 			? "degraded"
@@ -244,14 +249,15 @@ export function updateDatabaseIntegrityStatus(
 	const incrementalIntegrity =
 		errors.length > 0
 			? errors.join("; ")
-			: degraded
-				? progress.degradationReason
-				: failed
-					? "incremental integrity check failed"
+			: failed
+				? "incremental integrity check failed"
+				: degraded
+					? progress.degradationReason
 					: operationalFailure
 						? "incremental integrity check unavailable"
 						: null;
 	incrementalIntegrityState = state;
+	incrementalVerdictAt = Date.now();
 	incrementalIntegrityMessage = incrementalIntegrity;
 	incrementalQuickCheck = failed
 		? { ok: false, messages: errors.length > 0 ? errors : ["incremental integrity check failed"] }
@@ -270,15 +276,32 @@ export function updateDatabaseIntegrityStatus(
 		incrementalProgress: progress,
 	};
 }
+export function degradedIntegritySweepBefore(verifiedAt: number): DatabaseIntegrityProgress | null {
+	return incrementalIntegrityState === "degraded" && incrementalVerdictAt < verifiedAt
+		? latestStatus.incrementalProgress
+		: null;
+}
+
+export function invalidateDegradedIntegritySweep(previous: DatabaseIntegrityProgress | null): void {
+	if (previous === null || latestStatus.incrementalProgress !== previous || incrementalIntegrityState !== "degraded")
+		return;
+	incrementalIntegrityState = "unknown";
+	incrementalIntegrityMessage = null;
+	incrementalQuickCheck = UNKNOWN_CHECK;
+	latestStatus = { ...latestStatus, incrementalProgress: null };
+}
+
 export function publishDatabaseIntegrityStatus(
 	state: "healthy" | GlobalIntegrityState,
 	messages: readonly string[] = [],
 	owner?: DbOwnerClient,
+	repairGuidance: string | null = null,
 ): void {
 	const shouldReplaceLatch =
 		globalIntegrityState === null || INTEGRITY_STATE_SEVERITY[state] >= INTEGRITY_STATE_SEVERITY[globalIntegrityState];
 	if (shouldReplaceLatch) {
 		globalIntegrityState = state;
+		globalIntegrityGuidance = repairGuidance;
 		globalQuickCheck =
 			state === "healthy"
 				? { ok: true, messages: [] }

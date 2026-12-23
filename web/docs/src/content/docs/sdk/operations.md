@@ -84,13 +84,13 @@ const preview = await client.deduplicateMemories({ dryRun: true });
 | `checkFts({ repair? })` | `POST /api/repair/check-fts` | `repair: true` rebuilds; otherwise it only checks |
 | `triggerRetentionSweep()` | `POST /api/repair/retention-sweep` | none |
 | `getEmbeddingGaps()` | `GET /api/repair/embedding-gaps` | none |
-| `reembedMissing({ limit? })` | `POST /api/repair/re-embed` | see below |
+| `reembedMissing(opts?)` | `POST /api/repair/re-embed` | see below |
 | `resyncVectorIndex(opts?)` | `POST /api/repair/resync-vec` | `agentId`, `batchSize`, `maxVectorBytes`, `maxBatches`, `runBudgetMs` |
 | `cleanOrphanedEmbeddings(opts?)` | `POST /api/repair/clean-orphans` | Same as `resyncVectorIndex` |
 | `getDedupStats()` | `GET /api/repair/dedup-stats` | none |
 | `deduplicateMemories({ dryRun? })` | `POST /api/repair/deduplicate` | `dryRun` |
 | `pruneChunkGroups()` | `POST /api/repair/prune-chunk-groups` | none |
-| `pruneSingletonEntities({ minMentions? })` | `POST /api/repair/prune-singleton-entities` | see below |
+| `pruneSingletonEntities(opts?)` | `POST /api/repair/prune-singleton-entities` | see below |
 | `getEmbeddingStatus()` | `GET /api/embeddings/status` | none |
 | `getEmbeddingHealth()` | `GET /api/embeddings/health` | none |
 | `getEmbeddingProjection({ dimensions? })` | `GET /api/embeddings/projection` | `dimensions`: `2` or `3` |

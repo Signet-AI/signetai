@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createMigrationDb, hasPendingMigrations, migrationAt } from "./fixture.ts";
 
-const up = migrationAt(201);
+const up = migrationAt(202);
 
 function triggers(db: ReturnType<typeof createMigrationDb>): unknown[] {
 	return db
@@ -61,7 +61,7 @@ for (const table of authorityTables)
 			db.exec(`DROP TABLE ${table}`);
 			expect(hasPendingMigrations(db)).toBe(true);
 			const outcome = db.migrate({ now: "2026-12-20T00:00:00.000Z" });
-			expect(outcome.repairedVersions).toContain(201);
+			expect(outcome.repairedVersions).toContain(202);
 			expect(triggers(db)).toEqual(installed);
 			expect(hasPendingMigrations(db)).toBe(false);
 		} finally {
@@ -76,7 +76,7 @@ test("a dropped authority version trigger is repaired", () => {
 		const installed = triggers(db);
 		db.exec("DROP TRIGGER authority_version_users_update");
 		expect(hasPendingMigrations(db)).toBe(true);
-		expect(db.migrate({ now: "2026-12-20T00:00:00.000Z" }).repairedVersions).toEqual([201]);
+		expect(db.migrate({ now: "2026-12-20T00:00:00.000Z" }).repairedVersions).toEqual([202]);
 		expect(triggers(db)).toEqual(installed);
 	} finally {
 		db.close();
@@ -95,7 +95,7 @@ for (const [label, replacement] of [
 			db.exec("DROP TRIGGER authority_version_group_members_delete");
 			db.exec(`CREATE TRIGGER authority_version_group_members_delete ${replacement}`);
 			expect(hasPendingMigrations(db)).toBe(true);
-			expect(db.migrate({ now: "2026-12-20T00:00:00.000Z" }).repairedVersions).toEqual([201]);
+			expect(db.migrate({ now: "2026-12-20T00:00:00.000Z" }).repairedVersions).toEqual([202]);
 			expect(triggers(db)).toEqual(installed);
 			expect(hasPendingMigrations(db)).toBe(false);
 		} finally {
@@ -110,7 +110,7 @@ test("a deleted authority version row is restored with a fresh value", () => {
 		const before = db.prepare("SELECT id,version FROM authority_version").all();
 		db.exec("DELETE FROM authority_version WHERE id = 1");
 		expect(hasPendingMigrations(db)).toBe(true);
-		expect(db.migrate({ now: "2026-12-20T00:00:00.000Z" }).repairedVersions).toEqual([201]);
+		expect(db.migrate({ now: "2026-12-20T00:00:00.000Z" }).repairedVersions).toEqual([202]);
 		const after = db.prepare("SELECT id,version FROM authority_version").all();
 		expect(after).toEqual([{ id: 1, version: expect.any(Number) }]);
 		expect(after).not.toEqual(before);

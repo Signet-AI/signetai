@@ -3,7 +3,7 @@ title: "Runtime operations"
 description: "Check status, run doctor, open the dashboard, manage the daemon, route inference, repair the queue, update, and bypass hooks."
 ---
 
-These commands inspect and control a running Signet. Commands that need the daemon print "Daemon is not running" and exit `5` when it is down; see [Exit codes and automation](/cli/environment/).
+These commands inspect and control a running Signet. When the daemon is down, `route`, `repair queue`, and `bypass` exit `1`, and `repair migration-verify` exits `5`. `route pin` and `route unpin` edit `agent.yaml` and work offline. See [Exit codes and automation](/cli/environment/).
 
 Against a signed-in organization, `doctor`, `logs`, `restart`, `pause`, `resume`, and `repair queue` act on the organization instead. Organization commands are in [Organization commands](/cli/organization/).
 
@@ -192,7 +192,7 @@ Inspects and controls inference routing. `signet inference` is an alias. Every s
 
 Pins are stored under `inference.agents.<agent>.pinnedTargets` in the workspace `agent.yaml`.
 
-`route doctor` exits `1` when a target is broken, with or without `--json`. It exits `1` when it cannot reach the daemon.
+`route doctor` exits `1` when a target is unavailable or it cannot reach the daemon, with or without `--json`. Warnings alone exit `0`.
 
 ```bash
 signet route explain "fix this bun test" --agent rose --task-class hard_coding
@@ -212,8 +212,8 @@ Repairs the memory job queue. Every subcommand only previews until you pass `--a
 | Option | Applies to | Default | Meaning |
 |---|---|---|---|
 | `--apply` | all | off | Make the change. Without it, the command previews. |
-| `--ids <list>` | all | | Comma-separated job IDs. |
-| `--tables <list>` | all | `memory` for `requeue`; `memory,summary` otherwise | `memory`, or `capture` (`requeue` only) for quarantined captures. `summary` is retired ([#901](https://github.com/Signet-AI/signetai/issues/901)). |
+| `--ids <list>` | all | | Comma-separated job IDs. At most 500 locally, 100 against an organization. |
+| `--tables <list>` | all | `memory` | `memory`, or `capture` (`requeue` only) for quarantined captures. `summary` is retired and refused. The help for `cancel` and `prune` says the default is both tables, but it is `memory` ([#2561](https://github.com/Signet-AI/signetai/issues/2561)). |
 | `--older-than <duration>` | all | none for `requeue`, `30d` for `cancel`, `90d` for `prune` | Age, such as `7d`, `12h`, `30m`, or `60000ms`. |
 | `--error-pattern <pattern>` | `requeue`, `cancel` | | Match the error text. |
 | `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune`; `20` against an organization | Most rows to change. Maximum 1000 locally, 100 against an organization. |
@@ -226,7 +226,29 @@ signet repair queue requeue --older-than 1d --apply
 signet repair queue requeue --tables capture --apply
 ```
 
+The command exits `1` when the repair fails or is refused, or when it cannot reach the daemon. Against an organization, exit `0` without `--wait` means only that the job was submitted; pass `--wait` to exit `1` when the job fails. Authentication and permission errors use the [standard exit codes](/cli/environment/#exit-codes).
+
 See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
+
+## `signet repair migration-verify`
+
+After an upgrade migrates the database, the daemon keeps a rollback backup (`signet.db.bak-v<version>-<stamp>`) until a full integrity check of the migrated database passes. If eight automatic attempts cannot finish, verification is parked: `/health` reports `degraded:integrity-unverified`, the backup stays on disk, and FTS startup recovery and the next migration wait for it. This command re-runs the full check once for a parked backup.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--reason <text>` | `manual migration verification` | Reason recorded in the audit log. At most 2000 bytes. |
+| `--json` | off | Print the daemon response as JSON. |
+
+- When the check passes, the daemon records the parked-to-complete change in the audit log, deletes the backup with its cursor and verdict files, and clears the migration-verification degradation. Other checks can still keep health degraded. FTS startup recovery remains blocked if another migration backup is pending; otherwise it can run on the next daemon start.
+- When the check finds corruption, the database is marked failed, writes are blocked, and the backup is kept. Restore from a verified backup.
+- When the check cannot finish within its deadline, verification stays parked. Run the command again later.
+- The command refuses a pending verification (the daemon handles it), a failed one, or no backup at all. Only one manual verification runs at a time. If an earlier run recorded the pass but was interrupted before the backup was released, the command finishes the release.
+
+The check takes the database owner for its whole run, up to 15 minutes on a large database, so other database work waits. The command exits `0` when verification passes, `1` for a failed, incomplete, or refused verification, and `5` when the CLI cannot reach the daemon. Authentication and permission errors use the [standard exit codes](/cli/environment/#exit-codes). The command manages a local daemon. Run it on the instance host. If the CLI there targets a remote instance, it refuses; add `--local`.
+
+```bash
+signet repair migration-verify
+```
 
 ## `signet update`
 

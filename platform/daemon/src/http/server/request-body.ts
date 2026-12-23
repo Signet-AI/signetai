@@ -76,6 +76,7 @@ export interface RequestBodies {
 	readonly ApiKeyCreateBody: Wire.ApiKeyCreateBody;
 	readonly BackfillHintsBody: Wire.BackfillHintsBody;
 	readonly CheckFtsBody: Wire.CheckFtsBody;
+	readonly MigrationVerifyBody: Wire.MigrationVerifyBody;
 	readonly ReembedBody: Wire.ReembedBody;
 	readonly ReembedMigrationBody: Wire.ReembedMigrationBody;
 	readonly VectorRepairBody: Wire.VectorRepairBody;
@@ -111,7 +112,14 @@ function conforms<K extends keyof RequestBodies>(
 }
 
 export async function decodeBody<K extends keyof RequestBodies>(c: Context, name: K): Promise<RequestBodies[K]> {
-	const value = await jsonBody(c)();
+	let value: unknown;
+	try {
+		value = await jsonBody(c)();
+	} catch (error) {
+		if (error instanceof JsonBodyError && error.status === 400)
+			throw new HTTPException(400, { res: respondInvalid(c, "", error.reason) });
+		throw error;
+	}
 	const issues: z.core.$ZodIssue[] = [];
 	if (conforms(name, value, issues)) return value;
 	const issue = issues[0];

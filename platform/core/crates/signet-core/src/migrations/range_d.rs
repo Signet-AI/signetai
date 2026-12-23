@@ -31,16 +31,23 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 201,
-        name: "Authority version",
-        up: super::v201_authority_version::up,
-        artifacts: Some(super::v201_authority_version::ARTIFACTS),
+        name: "Artifact head freshness",
+        up: super::v201_artifact_head_freshness::up,
+        artifacts: Some(super::v201_artifact_head_freshness::ARTIFACTS),
         foreign_keys_off: false,
     },
     Migration {
         version: 202,
+        name: "Authority version",
+        up: super::v202_authority_version::up,
+        artifacts: Some(super::v202_authority_version::ARTIFACTS),
+        foreign_keys_off: false,
+    },
+    Migration {
+        version: 203,
         name: "Projection cursor generation",
-        up: super::v202_projection_cursor_generation::up,
-        artifacts: Some(super::v202_projection_cursor_generation::ARTIFACTS),
+        up: super::v203_projection_cursor_generation::up,
+        artifacts: Some(super::v203_projection_cursor_generation::ARTIFACTS),
         foreign_keys_off: false,
     },
 ];

@@ -169,9 +169,3 @@ itself.
 The same public/private split avoids the parent-child `EADDRINUSE` failure.
 The daemon owns the private Bun inspector, while the proxy owns the public
 endpoint and exposes the stable discovery handshake.
-
-## Related investigations
-
-- [#1607](https://github.com/Signet-AI/signetai/issues/1607): reproducible daemon profiling.
-- [#1534](https://github.com/Signet-AI/signetai/issues/1534): Bun inspector handshake and discovery failures.
-- [#1513](https://github.com/Signet-AI/signetai/issues/1513): the startup integrity wedge that motivated the current profiling work.

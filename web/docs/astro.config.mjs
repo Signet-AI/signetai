@@ -197,7 +197,6 @@ export default defineConfig({
 						},
 						{ label: "MCP server", slug: "mcp" },
 						{ label: "Daemon", slug: "daemon" },
-						{ label: "Connectors", slug: "connectors" },
 						{
 							label: "Harnesses",
 							collapsed: true,

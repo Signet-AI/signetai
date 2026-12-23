@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199, 200, 201, 202] as const;
+const addedVersions = [197, 198, 199, 200, 201, 202, 203] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -36,6 +36,11 @@ const addedColumns = new Map([
 	["transcript_capture_jobs", { column: "lifecycle_token", sql: ", lifecycle_token TEXT NOT NULL DEFAULT ''" }],
 	["embedding_index_state", { column: "projection_cursor_generation", sql: ", projection_cursor_generation INTEGER" }],
 ]);
+const artifactFreshness = {
+	current:
+		"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))",
+	reference: "OLD.content IS NOT NEW.content OR OLD.is_deleted IS NOT NEW.is_deleted",
+} as const;
 export function referenceCatalog(actual: Catalog): Catalog {
 	const data =
 		actual.data === undefined
@@ -73,6 +78,11 @@ export function referenceCatalog(actual: Catalog): Catalog {
 					!(object.type === "trigger" && object.name.startsWith("authority_version_")),
 			)
 			.map((object) => {
+				if (object.name === "memory_artifacts_head_freshness_au")
+					return {
+						...object,
+						sql: object.sql?.replace(artifactFreshness.current, artifactFreshness.reference) ?? null,
+					};
 				const added = object.type === "table" ? addedColumns.get(object.name) : undefined;
 				return added ? { ...object, sql: object.sql?.replace(added.sql, "") ?? null } : object;
 			}),

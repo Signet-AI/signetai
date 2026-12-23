@@ -1,17 +1,18 @@
 ---
 title: "Workspace v2"
-description: "Workspace ownership, import ingress, protection status, and the automatic v1 upgrade."
+description: "Workspace layout, path overrides, the files/ import inbox, the automatic v1 upgrade, and protection status."
 ---
 
 A workspace holds Signet's configuration, database, transcripts, imports,
-skills, secrets, and runtime state. Version 2 separates those paths without
-changing the workspace root.
+skills, secrets, and runtime state. Version 2 of the layout gives each of
+these its own directory. New workspaces use v2. The daemon upgrades v1
+workspaces when it starts, and the workspace root stays where it is.
 
 ## Layout and ownership
 
-The default workspace is `~/.agents`. Use `signet workspace status` to inspect
-the selected root. This is the default v2 storage layout, not a list of files
-that must all exist:
+The default workspace is `~/.agents`. Run `signet workspace status` to see
+which one is selected. These are the default v2 paths; some files exist only
+after you use the feature that writes them:
 
 ```text
 <workspace>/
@@ -29,134 +30,173 @@ that must all exist:
   .secrets/
 ```
 
-- Root configuration and identity files stay at the root during an upgrade.
-- `skills/` has separate Git ownership from the workspace repository.
-- `files/` is an import inbox, not a connected source directory.
-- `data/signet.db` is the SQLite database. `data/imports/` holds retained
-  import originals.
-- `transcripts/` holds canonical JSONL transcript files.
-- `runtime/` holds process state, logs, and locks. `cache/` holds filesystem
-  cache. Neither replaces authoritative data.
-- `.secrets/` is the default secret-storage path. Its presence does not prove
-  that credentials can be recovered.
+- `files/` is an [import inbox](#files-import-inbox), not permanent storage.
+- `data/signet.db` is the SQLite database. `data/imports/` keeps the originals
+  of imported files.
+- `transcripts/` holds session transcripts as JSONL.
+- `runtime/` holds process state, logs, and locks. `cache/` holds data Signet
+  can rebuild.
+- `skills/` can be its own Git repository, separate from the workspace's.
+- `.secrets/` is the encrypted secret store.
 
-`workspace-layout.json` selects version 1 or 2. Without that file, resolution
-uses v1. Invalid JSON or an unsupported version is an error, not a fallback.
-New workspaces are initialized with version 2.
+For who writes each file, see
+[Workspace files](/configuration/workspace-identity/#workspace-files).
+Connected sources, such as an Obsidian vault, stay where they are.
 
-The layout's `overrides` object can set `database`, `transcripts`, `runtime`,
-`cache`, `files`, `imports`, `secrets`, `skills`, and `data`. Relative overrides
-resolve against the workspace root. A `data` override also changes the default
-database and managed-import locations unless those have their own overrides.
-The workspace root itself is selected separately; see
+### Layout file
+
+`workspace-layout.json` records the layout version and any path overrides:
+
+```json
+{
+  "version": 2,
+  "overrides": {}
+}
+```
+
+Without this file, Signet uses the v1 layout. Invalid JSON or a version other
+than 1 or 2 is an error. Do not change the version by hand: that moves no
+files.
+
+`overrides` can set `database`, `transcripts`, `runtime`, `cache`, `files`,
+`imports`, `secrets`, `skills`, and `data`. Relative paths resolve against the
+workspace root. Setting `data` also moves the default database and import
+locations, unless they have their own overrides. To select a different
+workspace root, see
 [Workspace selection](/configuration/workspace-identity/#workspace-selection).
-
-Connected external sources remain at their configured locations. A layout
-upgrade does not copy them into `files/` or `data/imports/`.
 
 ## `files/` import inbox
 
-The daemon can ingest manual drops from `files/`. On first use, the manual
-inbox worker waits until the inbox has no eligible entries before enabling
-itself. Preexisting files are not silently imported. Once enabled, it polls
-for files, waits for them to settle, retains originals, and dispatches
-JSONL to transcript import or other files to document import.
+Drop a file into `files/` and the daemon imports it. A `.jsonl` file is
+imported as a transcript. Other files are imported as documents, if the
+[format is supported](/getting-started/connect-sources/#import-local-documents).
+Signet keeps the original at `data/imports/<key>/original`, then tries to
+remove the file from `files/`. Keep your own copy elsewhere.
 
-Dashboard document uploads use durable admission too, but go directly to
-managed storage rather than through `files/`. The retained original is stored
-at `data/imports/<admission-key>/original` with default paths. Admission
-records track outcomes separately from indexing.
+- The inbox turns on the first time the daemon finds nothing in it to import.
+  Files that were there before that are not imported. Move them out, wait a few
+  seconds, then move them back.
+- If you drop a file that was already imported, with the same name and content,
+  it stays in `files/` and is not imported again.
+- Each file can be up to 25 MiB.
+- Names that start with `.` or end in `.part`, `.tmp`, or `.crdownload` are
+  ignored.
+- A file that fails to import stays in `files/`, and the daemon tries it again.
+- A folder, an empty file, or a file over 25 MiB stops the files listed after
+  it from importing ([#2574](https://github.com/Signet-AI/signetai/issues/2574)). Remove it to continue.
 
-Do not use the inbox as permanent source storage. After recording a successful
-result, the worker attempts to remove the manual drop. Connected sources and
-imported documents have different lifecycles; see
+Documents you upload in the dashboard do not pass through `files/`. For all
+import and source workflows, see
 [Connect sources and import documents](/getting-started/connect-sources/).
 
 ## Upgrade a v1 workspace
 
-The daemon attempts the upgrade during startup for a complete, unambiguous
-workspace. It acquires the workspace instance lock before moving files and
-before opening the database. Another daemon holding the lock prevents the
-upgrade from running.
+You do not run a command for this. Follow [Upgrading](/upgrading/) to back up
+and update, then restart the daemon. It upgrades the workspace before it opens
+the database.
 
-With default paths, the moves are:
+Afterward, run `signet status`. If the upgrade was blocked and the daemon is
+running on v1, it prints `Workspace layout upgrade blocked; still on layout v1`
+with the reason. If the daemon did not start, see
+[The daemon refuses to start](#the-daemon-refuses-to-start).
+`GET /api/status` reports the current version as `workspaceLayout.version`.
+
+On Windows, moving `.daemon/` can block the upgrade
+([#2173](https://github.com/Signet-AI/signetai/issues/2173)). See
+[Blocking and interruption](#blocking-and-interruption).
+
+### What moves
+
+With default paths:
 
 | v1 path | v2 path |
 | --- | --- |
-| `memory/memories.db` and its `-wal`, `-shm`, and `-journal` sidecars | `data/signet.db` and matching sidecars |
-| `memory/<harness>/transcripts/transcript.jsonl` and its recognized temporary/lock files | `transcripts/<harness>/` |
-| Top-level `memory/*--summary.md`, `*--transcript.md`, `*--compaction.md`, `*--manifest.md` | `transcripts/` |
+| `memory/memories.db` and its `-wal`, `-shm`, and `-journal` files | `data/signet.db` and matching files |
 | `memory/cache/` | `cache/` |
 | `memory/imports/` | `data/imports/` |
-| Recognized database backups, transcript backfill markers, `backups/`, and retired templates in `memory/` | `data/legacy-memory/` |
+| `memory/<harness>/transcripts/transcript.jsonl` and its lock and temporary files | `transcripts/<harness>/` |
+| `memory/*--summary.md`, `*--transcript.md`, `*--compaction.md`, `*--manifest.md` | `transcripts/` |
+| Database backups (`memories.db.bak*`), `backups/`, transcript backfill markers, and retired Signet templates in `memory/` | `data/legacy-memory/` |
 | `.daemon/` | `runtime/` |
 
-Unrecognized files in `memory/` stay there. Empty legacy directories are
-removed. The upgrade does not rewrite root Git history or move root identity
-files, `agent.yaml`, `skills/`, `files/`, or `.secrets/`.
+Other files in `memory/` stay there. Empty v1 directories are removed. The
+upgrade does not touch identity files, `agent.yaml`, `skills/`, `files/`,
+`.secrets/`, or Git history.
+
+The upgrade renames files; it does not copy them or make a backup.
 
 ### Path overrides
 
-An explicit `database` override resolves to the same path in both layouts, so
-that database and its sidecars stay there. Other overrides are preserved, but
-an override does not mean every file inside its directory stays unchanged:
+Overrides are kept. A database with its own `database` override does not move.
+Two overrides still involve renames inside the directory you chose:
 
-- In a custom transcript root, `<harness>/transcripts/transcript.jsonl` moves
-  to `<harness>/transcript.jsonl`, including recognized companion files.
-- With only a custom `data` root, the database name changes from `memories.db`
-  to `signet.db` inside that root.
-
-The upgrade renames files rather than copying the database. It refuses moves
-that cross the checked filesystem boundary or would use unsafe symlink paths.
+- `transcripts`: `<harness>/transcripts/transcript.jsonl` becomes
+  `<harness>/transcript.jsonl`.
+- `data`: `memories.db` becomes `signet.db`, unless `database` is also set.
 
 ### Blocking and interruption
 
-Before moving files, Signet writes `.workspace-layout-upgrade.json` with the
-planned moves and filesystem identities. Runtime moves last. After all
-required moves, Signet records layout version 2 and removes the journal.
+An upgrade that does not finish has one of two results: the daemon starts on
+v1, or it refuses to start.
 
-There are two distinct failure outcomes:
+#### The daemon starts on v1
 
-- **Blocked, still on v1:** a planning conflict or a new upgrade whose moves
-  were successfully rolled back. The daemon can start on v1 and report the
-  reason in `signet status` and `GET /api/status` under
-  `workspaceLayout.upgrade`. Fix the cause and restart to retry.
-- **Startup refused:** an interrupted run cannot be verified, rollback leaves
-  stranded files, or the persisted layout/journal is invalid. Preserve the
-  journal and logs for recovery. Do not assume that all files are still in
-  their v1 locations.
+This happens when the daemon cannot plan the moves, or when a move fails and it
+puts everything back. `signet status` shows the reason. Common reasons:
 
-Existing destinations, nonempty new directories, filesystem boundaries,
-unsafe symlinks, unreadable paths, and rename errors can block the upgrade.
-An already-moved item in an interrupted run is accepted only when its recorded
-identity can be verified. A recreated legacy runtime directory is merged
-only after verifying the moved runtime directory; name collisions preserve
-the older destination with a `.before-<timestamp>` suffix.
+- A destination already exists, or `data/`, `transcripts/`, `cache/`, or
+  `runtime/` exists and is not empty.
+- A v1 path is on a different filesystem from the workspace.
+- A v1 path is a relative symlink, or sits inside a symlinked directory.
+- A file cannot be read or renamed.
 
-Update, restart, verification, and downgrade precautions are in
-[Upgrading](/upgrading/).
+Fix the cause and restart the daemon to try again.
+
+#### The daemon refuses to start
+
+The daemon stops with `workspace layout upgrade failed` when it cannot tell
+which files moved. This can happen after an interrupted upgrade, after a
+rollback that could not restore every file, or when `workspace-layout.json` or
+the upgrade record is invalid.
+
+The upgrade record is `.workspace-layout-upgrade.json` in the workspace root.
+It lists each planned move, so you can check which files are at the old and new
+paths. Keep it, the logs, and the workspace as they are until you know where
+every file is. Deleting the record does not repair the workspace.
+
+An upgrade that was only interrupted usually finishes on the next start. If a
+file in `runtime/` conflicts with a newer one, the older file is kept with a
+`.before-<timestamp>` suffix.
 
 ## Protection and restore status
 
-`GET /api/protection` reports separate components: root-authored files, skills,
-managed originals, SQLite, transcripts, external sources, runtime, filesystem
-cache, and secrets.
+`GET /api/protection` and the dashboard report what evidence Signet has that
+each part of the workspace can be recovered. This is not a backup, and it does
+not test one.
 
-A component can be `protected`, `missing`, `stale`, `degraded`, `unknown`,
-`external`, `unverified`, or `excluded-rebuildable`. Overall protection requires
-all components to be protected or excluded as rebuildable, plus a valid,
-unexpired restore receipt covering the applicable components and matching
-current component digests. Git sync alone cannot establish that result.
+| Component | Reported as |
+|---|---|
+| `root-authored` | `protected` when `workspace-layout.json`, `agent.yaml`, `.sigignore`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md` are all committed to the workspace's Git repository with no changes; otherwise `missing` |
+| `skills` | `protected` when `skills/` is its own Git repository with no uncommitted changes; otherwise `missing` |
+| `managed-originals`, `sqlite`, `transcripts` | `protected` when Signet finds matching backup receipt metadata in one of a few fixed directories in the workspace root, such as `backup/`; otherwise `missing`. `sqlite` and `transcripts` also need the live database or transcripts to exist. Signet does not look in `data/snapshots/` or check the backup's contents. |
+| `external-sources` | `external` when `sources.json` exists, even if it lists no sources; otherwise `protected` |
+| `runtime` | `protected` with proof that it was recreated; otherwise `unverified` |
+| `filesystem-cache` | Always `excluded-rebuildable` |
+| `secrets` | `protected` when an external keyring is reported as available; otherwise `unverified`. Signet does not test recovery. |
 
-The current restore verifier compares files and supplied observations of the
-database, daemon, sources, transcripts, recall, Dreaming, ontology, and harness.
-It always reports secret-provider continuity and independent recovery evidence
-as unverified. It does not issue a valid protection receipt. A component
-status or a successful Git operation is not an end-to-end restore test.
+Overall status is `protected` only when every component is `protected` or
+`excluded-rebuildable`, and an unexpired restore receipt covers all the
+`protected` ones and matches their current state. A receipt lasts at most 30
+days.
 
-The protection collector also has a path limitation: it looks for backup
-receipts in legacy root directories such as `backup/`, `.backup/`, and
-`snapshots/`, not a default `data/snapshots/` location. Do not infer verified
-backups from the presence of a directory or retained import originals.
+Signet does not currently write the backup receipts, the runtime proof, or the
+restore receipt, and its own `.gitignore` excludes
+`workspace-layout.json`. Expect `missing` or `unverified` for those components
+even when you have good backups ([#2575](https://github.com/Signet-AI/signetai/issues/2575)). Here, `missing` means the
+evidence is missing, not the data.
+
+To make a backup you can rely on, see
+[Backups](/configuration/workspace-identity/#backups), and test it by restoring
+it to another directory.
 
 Previous: [Upgrading](/upgrading/). Next: [Dashboard](/dashboard/).

@@ -47,11 +47,15 @@ Exceptions:
 | `SIGNET_ACP_ALLOWED_ORIGINS` | unset | Comma-separated origins allowed as an ACP `baseUrl` even when they use `http` or a private or local host | daemon |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama URL for the native-embedding fallback and the Ollama status probe. Must be a full URL | daemon |
 
-Client URL resolution in the CLI and the clients that use Signet's shared resolver:
+CLI commands normally pick the daemon URL for their requests in this order. `--url` takes precedence over the list. `--local` selects `http://127.0.0.1:$SIGNET_PORT` and cannot be combined with `--url` or `--org`. With `--non-interactive`, when no `--org`, URL, `SIGNET_DAEMON_URL`, or API key is set, the CLI uses the local daemon even if `SIGNET_HOST` is set.
 
 1. `SIGNET_DAEMON_URL`.
-2. `daemon.url` in `agent.yaml` (CLI only).
+2. `daemon.url` in the client config file that `signet login` writes (`~/.config/signet/config.yaml`, or `%APPDATA%\signet\config.yaml` on Windows), or in `agent.yaml` when that file does not exist. Skipped when `SIGNET_HOST` or `SIGNET_PORT` is set.
 3. `http://$SIGNET_HOST:$SIGNET_PORT`.
+
+Some requests go elsewhere. The check for a running daemon can use a different address (see [Daemon not running](/cli/environment/#daemon-not-running)), and so can `signet daemon logs` (see [Work with a remote daemon](/getting-started/operate/#work-with-a-remote-daemon)).
+
+When no other URL is configured, other clients that use Signet's shared resolver use `SIGNET_DAEMON_URL`, then `http://$SIGNET_HOST:$SIGNET_PORT`.
 
 These clients reject a `SIGNET_DAEMON_URL` that has a path, query, fragment, or embedded credentials. They also reject a `SIGNET_PORT` outside 1–65535. The daemon does not reject a bad port: it falls back to 3850.
 
@@ -136,6 +140,8 @@ See [Codex](/harnesses/codex/).
 | `SIGNET_DB_OWNER_START_TIMEOUT_MS` | `15000` | How long the daemon waits for the database owner process to start, in ms |
 | `SIGNET_DAEMON_RUNTIME` | `compiled` | Daemon runtime for `signet daemon start`: `compiled` or `bun-js`. Any other value is an error |
 | `SIGNET_DAEMON_JS_PATH` | unset | `daemon.js` bundle to run with `bun-js`. The `--daemon-js-path` flag overrides it |
+| `SIGNET_INSPECTOR_PUBLIC` | unset | Public Bun inspector address, such as `127.0.0.1:9229/json`, for a daemon you start with the CLI. `BUN_INSPECT` takes precedence. See [Profile the daemon](/cli/profiling/) |
+| `SIGNET_FILE_PICKER`, `SIGNET_DIRECTORY_PICKER` | platform picker | Command the daemon runs to open a file or folder picker |
 | `SIGNET_DOWNLOAD_BASE` | GitHub release URL | Base URL for native update downloads |
 | `SIGNET_SOURCE_DIR` | unset | Source checkout used by `signet desktop` commands when `--repo` is not given |
 | `SIGNET_HOOK_HEAD_IDLE_TTL_MS` | `43200000` (12 hours) | How long an unfinished transcript snapshot upload from a hook may sit idle before the daemon deletes it, in ms. Must be an integer from 1 through 604800000 (7 days), or the daemon does not start |

@@ -76,16 +76,18 @@ Check the subclasses before `SignetApiError` and `SignetNetworkError`, because `
 
 ## Exported types
 
-The root entry exports these type groups:
+The root entry exports every type in the SDK's public type modules, including the response types of the hook, analytics, knowledge, repair, cross-agent, and board methods. The main groups:
 
 - Client and transport: `SignetClientConfig`, `CredentialProvider`, `RequestControl`, `RequestOptions`, `TransportConfig`, `Query`.
 - Memory and recall: `MemoryRecord`, `MemoryListResponse`, `RememberResult`, `SdkRecallOptions`, `RecallResponse`, `RecallResult`, `ModifyResult`, `DeleteResult`, `RecoverResult`, `ForgetResponse`, `ForgetPreviewResponse`, `ForgetExecuteResponse`, `BatchModifyResponse`, `BatchModifyItemResult`, `HistoryResponse`, `HistoryEvent`, `JobStatus`, and the aggregate accounting types.
 - Documents, sessions, and status: `DocumentRecord`, `DocumentCreateResult`, `DocumentListResponse`, `DocumentChunksResponse`, `DocumentDeleteResult`, `SessionInfo`, `SessionListResponse`, `CheckpointListResponse`, `HealthResponse`, `LivenessResponse`, `StatusResponse`, `FeaturesResponse`, `GreetingResponse`.
-- Hooks: `CheckpointExtractRequest`, `CheckpointExtractResponse`, `PreCompactionRequest`, `PreCompactionResponse`.
+- Hooks: `SessionStartResponse`, `UserPromptSubmitResponse`, `SessionEndResponse`, `HookRecallResponse`, `HookRecallResult`, `CheckpointExtractRequest`, `CheckpointExtractResponse`, `PreCompactionRequest`, `PreCompactionResponse`, `CompactionCompleteResponse`.
+- Knowledge graph: `KnowledgeEntity`, `KnowledgeEntityDetail`, `KnowledgeEntityListResponse`, `PinnedEntity`, `EntityAspect`, `AspectAttribute`, `EntityDependency`, `KnowledgeStatsResponse`, `ConstellationResponse`, and related types.
+- Agents and board: `AgentPresence`, `AgentMessage`, `AgentMessageListResponse`, `AgentWakeResponse`, `BoardTopic`, `BoardThread`, `BoardPost`, and related types.
 - Secrets: `SecretListResponse`, `SecretExecJob`, `SecretExecOptions`, `SecretExecResult`, and the Bitwarden and 1Password result types.
-- Operations: plugin, skill, telemetry, timeline, pipeline, embedding, config, identity, harness, and git response types.
+- Operations: plugin, skill, analytics, telemetry, pipeline, repair, embedding, config, identity, harness, and git response types.
 
-Response types for the other hook methods and for the analytics, knowledge, repair, cross-agent, and board methods are not exported from the package entry ([#2459](https://github.com/Signet-AI/signetai/issues/2459)). To name one, derive it from the method, for example `Awaited<ReturnType<SignetClient["getUsageCounters"]>>`.
+Some methods declare their result inline instead of with a named type, for example `whoami` and `deleteBoardThread`. To name one of those, derive it from the method: `Awaited<ReturnType<SignetClient["whoami"]>>`.
 
 `@signetai/sdk/node` exports `ResolveTargetOptions`, `ResolvedTarget`, `TargetCredential`, `ConnectorEntry`, `LoginCredential`, `LoginStoreOptions`, `LoginKeyring`, `NodeTransportOptions`, `OutboxEntry`, `OutboxRequest`, `OutboxOptions`, `OutboxStatus`, `OutboxFlushResult`, `FlushOptions`, `HookBoundary`, `HookLifecycleMapping`, and `StorageOptions`.
 
@@ -101,6 +103,13 @@ Client construction:
 - `retries` accepts 0 to 2.
 - Every method takes an optional final `RequestControl` argument.
 
+Method arguments and results:
+
+- Session and memory hook methods require `harness`. It is optional in the type of `sessionEndFireAndForget`, but pass it there too: the daemon rejects the request without it. The synthesis methods take no `harness`.
+- `remember` no longer accepts `mode`.
+- `reembedMissing` takes `batchSize` instead of `limit`. `pruneSingletonEntities` takes `maxMentions` instead of `minMentions`.
+- `getPinnedEntities` is typed as an array of `PinnedEntity`.
+
 Names that are not SDK methods, and their replacements:
 
 | Not available | Use |
@@ -108,6 +117,7 @@ Names that are not SDK methods, and their replacements:
 | `getUsageAnalytics` | `getUsageCounters` |
 | `getDiagnostics` | `diagnostics(domain?)` |
 | `checkConnectorHealth`, `createConnector`, and the other connector methods | [Sources](/sources/); the connector API was retired |
+| `getTimeline`, `exportTimeline` | None; the daemon no longer serves these routes |
 | `listEntities`, `getEntity`, `listPinnedEntities` | `listKnowledgeEntities`, `getKnowledgeEntity`, `getPinnedEntities` |
 | `checkFtsConsistency` | `checkFts({ repair? })` |
 | `getConfig`, `setConfig` | `listConfig`, `writeConfig(file, content)` |

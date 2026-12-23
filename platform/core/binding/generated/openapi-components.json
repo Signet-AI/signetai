@@ -7044,6 +7044,16 @@
         },
         "status": {
           "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "unverifiedIndexes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string"
         }
       },
       "required": [
@@ -7058,7 +7068,8 @@
         "bytesChecked",
         "attemptCount",
         "schemaVersion",
-        "status"
+        "status",
+        "updatedAt"
       ],
       "title": "IntegrityCheckpoint",
       "type": "object"
@@ -7137,6 +7148,75 @@
         }
       },
       "title": "IntegrityCheckpointGetResponse",
+      "type": "object"
+    },
+    "IntegrityCheckpointResolveParkedRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "budget": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "checkpointKey": {
+          "type": "string"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "checkpointKey",
+        "actor",
+        "reason",
+        "budget"
+      ],
+      "title": "IntegrityCheckpointResolveParkedRequest",
+      "type": "object"
+    },
+    "IntegrityCheckpointResolveParkedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "auditId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checked": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checkpoint": {
+          "$ref": "#/components/schemas/IntegrityCheckpoint"
+        },
+        "messages": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "checkpoint",
+        "messages",
+        "checked"
+      ],
+      "title": "IntegrityCheckpointResolveParkedResponse",
       "type": "object"
     },
     "IntegrityCheckpointStatus": {
@@ -7327,6 +7407,13 @@
         },
         "status": {
           "$ref": "#/components/schemas/IntegrityCheckpointStatus"
+        },
+        "unverifiedIndexes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -8019,6 +8106,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "maxFullCheckWorkUnits": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "maxImportChunkRows": {
           "format": "uint",
           "minimum": 0,
@@ -8070,6 +8162,7 @@
         "maxBudgetBytes",
         "maxPageBytes",
         "maxWorkUnits",
+        "maxFullCheckWorkUnits",
         "maxDeadlineMs",
         "maxLogChunkBytes",
         "maxTelemetryPending",
@@ -8761,6 +8854,19 @@
         "errors"
       ],
       "title": "MigrationResult",
+      "type": "object"
+    },
+    "MigrationVerifyBody": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "title": "MigrationVerifyBody",
       "type": "object"
     },
     "NamedRef": {

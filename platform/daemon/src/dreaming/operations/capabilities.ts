@@ -481,8 +481,12 @@ export function searchDreamingEvidenceInDb(db: ReadDb, input: DbOwnerDreamingEvi
 	if (input.sourceRef !== undefined) {
 		const source = readEpisodicSource(db, { agentId: scopeId, from: input.sourceRef, readScope });
 		if (source === null) return { ok: false, error: "Evidence source not found" };
-		if (source.kind === "transcript" && !source.completed)
-			return { ok: false, error: "Transcript is still in progress" };
+		if (!source.completed)
+			return {
+				ok: false,
+				error:
+					source.kind === "transcript" ? "Transcript is still in progress" : "Evidence source is still in progress",
+			};
 		const fragment = projectEvidenceFragment(
 			source,
 			Math.max(0, Math.floor(input.offset ?? 0)),

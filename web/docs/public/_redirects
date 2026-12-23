@@ -19,3 +19,5 @@
 /architecture/interfaces-agents  /architecture/packages-data-flow/  301
 /architecture/platform-services/  /architecture/packages-data-flow/  301
 /architecture/platform-services  /architecture/packages-data-flow/  301
+/connectors/  /sources/  301
+/connectors  /sources/  301

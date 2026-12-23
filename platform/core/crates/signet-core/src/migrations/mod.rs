@@ -9,10 +9,11 @@ mod v197_workspace_ordering;
 mod v198_telemetry_export_keysets;
 pub mod v199_integrity_checkpoints;
 mod v200_capture_job_lifecycle;
-mod v201_authority_version;
-mod v202_projection_cursor_generation;
+mod v201_artifact_head_freshness;
+mod v202_authority_version;
+mod v203_projection_cursor_generation;
 
-pub(crate) use v201_authority_version::{
+pub(crate) use v202_authority_version::{
     TRIGGERS_SQL as AUTHORITY_TRIGGERS_SQL, missing_trigger as missing_authority_trigger,
 };
 

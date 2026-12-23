@@ -1,5 +1,11 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { open, maintenanceCall, openConnection, type Connection as CoreConnection } from "@signet/core-binding";
+import {
+	migrate,
+	open,
+	maintenanceCall,
+	openConnection,
+	type Connection as CoreConnection,
+} from "@signet/core-binding";
 import classificationOracle from "../../../../core/binding/test/fixtures/classification-write-oracle.json";
 
 class FixtureDatabase extends Database {
@@ -33,7 +39,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import {
 	backfillVecEmbeddings,
@@ -882,7 +888,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:877" },
+				{ siteToken: "db/owner/accessor.test.ts:883" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -915,7 +921,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:912");
+			}, "db/owner/accessor.test.ts:918");
 		} finally {
 			Date.now = realNow;
 		}
@@ -949,7 +955,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:944" },
+				{ siteToken: "db/owner/accessor.test.ts:950" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -1434,6 +1440,65 @@ describe("DbAccessor", () => {
 		expect(existsSync(stalePath)).toBe(true);
 		expect(existsSync(`${stalePath}.cursor.json`)).toBe(true);
 	});
+
+	test.each(["cursorless", "zero offset", "source mismatch"])(
+		"refuses a parked backup without changing the database (%s)",
+		async (shape) => {
+			const dbPath = tmpDbPath();
+			const dir = dirname(dbPath);
+			cleanupDirs.push(dir);
+			const now = new Date().toISOString();
+			migrate(dbPath, { targetVersion: 128, networkFilesystem: false, now });
+			const backupPath = `${dbPath}.bak-v128-4000`;
+			copyFileSync(dbPath, backupPath);
+			const seed = open(dbPath, { networkFilesystem: false, deferMigrations: true, now });
+			try {
+				seed
+					.connection()
+					.exec("CREATE TABLE refusal_sentinel (value TEXT); INSERT INTO refusal_sentinel VALUES ('keep')");
+			} finally {
+				seed.close();
+			}
+			writeFileSync(`${backupPath}.verdict.json`, JSON.stringify({ status: "degraded:integrity-unverified" }));
+			if (shape !== "cursorless") {
+				const source = statSync(dbPath);
+				writeFileSync(
+					`${backupPath}.cursor.json`,
+					JSON.stringify({
+						sourcePath: dbPath,
+						sourceSize: source.size,
+						sourceMtimeMs: source.mtimeMs - 1,
+						destination: backupPath,
+						offset: shape === "zero offset" ? 0 : source.size,
+					}),
+				);
+			}
+			const owner = createDbOwnerClient({ dbPath });
+			const refusal: unknown = await owner
+				.initialize(dir)
+				.then(
+					() => undefined,
+					(error: unknown) => error,
+				)
+				.finally(() => owner.close());
+			const db = openConnection(dbPath, { readonly: true, networkFilesystem: false, now });
+			try {
+				expect(db.prepare("SELECT value FROM refusal_sentinel").all()).toEqual([{ value: "keep" }]);
+				expect(db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 128 });
+			} finally {
+				db.close();
+			}
+			expect(existsSync(backupPath)).toBe(true);
+			if (!(refusal instanceof Error)) throw new Error("Expected startup refusal");
+			expect(refusal.message).toContain("test.db.bak-v128-4000 from an earlier upgrade was never verified");
+			expect(refusal.message).toContain("The database was not changed");
+			expect(refusal.message).toContain(
+				"startup cannot continue because pending migrations require a verified rollback point",
+			);
+			expect(refusal.message).toContain("Operator repair is required.");
+			expect(refusal.message).not.toMatch(/signet repair migration-verify|\b(?:restore|copy)\b/i);
+		},
+	);
 
 	test("reclaims stale migration probes before the free-space admission check", () => {
 		const dbPath = tmpDbPath();

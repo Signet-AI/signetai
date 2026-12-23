@@ -411,6 +411,7 @@ export type DbOwnerMaintenanceRequest =
 						| "integrity.checkpointGet"
 						| "integrity.checkpointAttempt"
 						| "integrity.checkpointTerminal"
+						| "integrity.checkpointResolveParked"
 						| "integrity.telemetryRepair";
 				}
 			>;

@@ -3,6 +3,7 @@ import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	MAINTENANCE_CAPS,
 	open,
 	type CoreHandle,
 	type IntegrityCheckResponse,
@@ -469,5 +470,476 @@ describe("Rust integrity operation owner", () => {
 		expect(
 			handle.connection().query("SELECT count(*) n FROM core_request_results WHERE request_id='repair-rollback'").get(),
 		).toEqual({ n: 0 });
+	});
+
+	it("admits the full-check work cap only for full checks", () => {
+		const handle = fixture();
+		const fullBudget = { ...budget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits };
+		expect(MAINTENANCE_CAPS.maxFullCheckWorkUnits).toBeGreaterThan(MAINTENANCE_CAPS.maxWorkUnits);
+		expect(
+			handle.call<IntegrityCheckResponse>("integrity.check", { principal, mode: "full", budget: fullBudget }),
+		).toMatchObject({
+			ok: true,
+			phase: "complete",
+		});
+		expect(() => handle.call("integrity.check", { principal, mode: "quick", budget: fullBudget })).toThrow("caps");
+		expect(() =>
+			handle.call("integrity.check", {
+				principal,
+				mode: "full",
+				budget: { ...fullBudget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits + 1 },
+			}),
+		).toThrow("caps");
+	});
+
+	function parkedCheckpoint(handle: CoreHandle, key = "database.migration-verify:signet.db.bak-v175-1"): string {
+		handle
+			.connection()
+			.prepare(
+				"INSERT OR REPLACE INTO db_integrity_checkpoints(checkpoint_key,status,attempt_count,schema_version,updated_at) VALUES(?,?,8,(SELECT schema_version FROM pragma_schema_version),'before')",
+			)
+			.run(key, "degraded:integrity-unverified");
+		return key;
+	}
+	function checkpointStatus(handle: CoreHandle, key: string): string | undefined {
+		return handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", { principal, checkpointKey: key })
+			.checkpoint?.status;
+	}
+	const fullBudget = () => ({ ...budget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits });
+
+	it("never resolves a parked checkpoint from a caller-supplied check result", () => {
+		const handle = fixture();
+		const key = parkedCheckpoint(handle);
+		const quick = check(handle, "quick");
+		expect(quick.ok).toBe(true);
+		for (const [requestId, forged] of [
+			["quick-result", { status: "complete", verification: quick }],
+			["forged-result", { status: "complete", verification: { ...quick, checked: 1_000_000 } }],
+			["result-only", { verification: quick, budget: fullBudget() }],
+		] as const) {
+			expect(() =>
+				mutation(handle, "integrity.checkpointResolveParked", requestId, {
+					checkpointKey: key,
+					actor: "operator",
+					reason: "forged",
+					...forged,
+				}),
+			).toThrow();
+			expect(checkpointStatus(handle, key)).toBe("degraded:integrity-unverified");
+		}
+		expect(handle.connection().query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
+	});
+
+	it("resolves a parked checkpoint only from the owner's own full check", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const key = parkedCheckpoint(handle);
+		const resolve = (requestId: string, payload: Readonly<Record<string, unknown>> = {}) =>
+			mutation<{ checkpoint: { status: string }; auditId?: string | null; messages: string[]; checked: number }>(
+				handle,
+				"integrity.checkpointResolveParked",
+				requestId,
+				{ checkpointKey: key, actor: "operator", reason: "manual re-verify", budget: fullBudget(), ...payload },
+			);
+		expect(() => resolve("wrong-key", { checkpointKey: "database.quick-check" })).toThrow("migration verification");
+		expect(() => resolve("blank-actor", { actor: " " })).toThrow("bounded actor");
+		expect(() =>
+			resolve("over-cap", { budget: { ...budget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits + 1 } }),
+		).toThrow("caps");
+		const incomplete = resolve("incomplete", { budget: { ...budget, maxWorkUnits: 1 } });
+		expect(incomplete).toMatchObject({
+			checkpoint: { status: "degraded:integrity-unverified" },
+			messages: ["Maintenance work budget exceeded"],
+		});
+		expect(incomplete.auditId ?? null).toBeNull();
+		expect(db.query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
+		const resolved = resolve("resolve");
+		expect(resolved).toMatchObject({
+			checkpoint: { status: "complete" },
+			auditId: "integrity:resolve",
+			messages: ["ok"],
+		});
+		expect(resolve("resolve")).toEqual(resolved);
+		expect(() => resolve("again")).toThrow("not parked");
+		expect(() =>
+			mutation(handle, "integrity.checkpointTerminal", "terminal-still-closed", {
+				checkpointKey: key,
+				expectedStatus: "complete",
+				status: "degraded:integrity-unverified",
+			}),
+		).toThrow("conflict");
+		expect(db.query("SELECT action,target_id FROM audit_events WHERE id='integrity:resolve'").get()).toEqual({
+			action: "database.migration_verify.resolve_parked",
+			target_id: key,
+		});
+	});
+
+	it("records failed from the owner's own check when the database has findings", () => {
+		const handle = fixture();
+		corrupt(handle);
+		const key = parkedCheckpoint(handle);
+		const resolved = mutation<{ checkpoint: { status: string }; auditId?: string | null; messages: string[] }>(
+			handle,
+			"integrity.checkpointResolveParked",
+			"corrupt",
+			{ checkpointKey: key, actor: "operator", reason: "manual re-verify", budget: fullBudget() },
+		);
+		expect(resolved.checkpoint.status).toBe("failed:integrity-unverified");
+		expect(resolved.auditId).toBe("integrity:corrupt");
+		expect(resolved.messages.join(" ")).toContain("fixture_telemetry_mismatch");
+	});
+
+	function sweepFrom(
+		handle: CoreHandle,
+		key: string,
+		cursor: string,
+		payload: Readonly<Record<string, unknown>>,
+		afterStep?: (step: IntegrityStepResponse) => void,
+	): {
+		readonly last: IntegrityStepResponse | undefined;
+		readonly failures: readonly string[];
+		readonly messages: readonly string[];
+	} {
+		handle
+			.connection()
+			.prepare(
+				"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,schema_version,updated_at) VALUES(?,?,(SELECT schema_version FROM pragma_schema_version),'before')",
+			)
+			.run(key, cursor);
+		let last: IntegrityStepResponse | undefined;
+		const failures: string[] = [];
+		const messages: string[] = [];
+		for (let i = 0; i < 400 && last?.hasMore !== false; i++) {
+			try {
+				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
+					checkpointKey: key,
+					scope,
+					limits: budget,
+					...payload,
+				});
+				messages.push(...last.messages);
+			} catch (error) {
+				failures.push(error instanceof Error ? error.message : String(error));
+				continue;
+			}
+			afterStep?.(last);
+		}
+		return { last, failures, messages };
+	}
+
+	it("detects telemetry index corruption that a 100,001-row table hides from the full check", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100001) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event-'||(i%17),printf('2026-12-%02dT%05d',1+i%28,i),'{}','fixed' FROM n",
+			);
+		corrupt(handle);
+		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
+		const { last, failures } = sweepFrom(handle, "telemetry.reviewer", String.fromCharCode(0xfffe), {
+			limits: budget,
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 1, unverifiedIndexes: [] });
+		expect(last?.messages.join(" ")).toContain("fixture_telemetry_mismatch");
+		expect(last?.messages[0]).toMatch(
+			/[1-9]\d* rows missing index entries, [1-9]\d* index entries without a matching row/,
+		);
+		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
+	}, 120_000);
+
+	it("cross-checks expression, descending, partial and collated indexes without false findings", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"CREATE TABLE zzzz_shapes(a TEXT, b INTEGER, c TEXT, d TEXT NOT NULL DEFAULT (datetime('now'))); CREATE INDEX zzzz_shapes_created ON zzzz_shapes(d DESC); CREATE INDEX zzzz_shapes_expr ON zzzz_shapes(lower(a), b DESC); CREATE INDEX zzzz_shapes_partial ON zzzz_shapes(c) WHERE c IS NOT NULL; CREATE INDEX zzzz_shapes_nocase ON zzzz_shapes(a COLLATE NOCASE); CREATE UNIQUE INDEX zzzz_shapes_unique ON zzzz_shapes(b, c); CREATE INDEX \"zzzz_shapes(paren\" ON [zzzz_shapes](coalesce(a, ')x(') ASC, b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO zzzz_shapes(a,b,c) SELECT CASE WHEN i%7=0 THEN NULL ELSE 'Name'||(i%11) END, CASE WHEN i%5=0 THEN NULL ELSE i%13 END, CASE WHEN i%3=0 THEN NULL ELSE 'c'||i END FROM n",
+			);
+		const { last, failures } = sweepFrom(handle, "shapes.clean", "zzzz", {
+			largeTableRows: 10,
+			scanChunkRows: 64,
+			limits: { ...budget, maxRows: 64 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+		expect(last?.checkpoint.scannedTables).toBe(1);
+	}, 60_000);
+
+	it("finds missing and orphaned index entries on any chunk-read table", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"CREATE TABLE zzzz_swap(a TEXT, b TEXT); CREATE INDEX zzzz_swap_a ON zzzz_swap(a); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300) INSERT INTO zzzz_swap SELECT 'a'||i, 'b'||i FROM n; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE TABLE zzzz_swap(b TEXT, a TEXT)' WHERE name='zzzz_swap'; PRAGMA writable_schema=RESET",
+			);
+		const { last, failures, messages } = sweepFrom(handle, "swap.corrupt", "zzzz", {
+			largeTableRows: 10,
+			scanChunkRows: 64,
+			limits: { ...budget, maxRows: 64 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 1 });
+		const cp = handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", {
+			principal,
+			checkpointKey: "swap.corrupt",
+		}).checkpoint;
+		expect(cp).toMatchObject({ failedTables: 1, scannedTables: 0 });
+		expect(messages[0]).toContain("300 rows missing index entries, 300 index entries without a matching row");
+		expect(messages.join(" ")).toContain("zzzz_swap_a");
+	}, 60_000);
+
+	it.each([false, true])(
+		"verifies chunked partial UNIQUE keys across pages (duplicate: %s)",
+		(duplicate) => {
+			const handle = fixture();
+			const db = handle.connection();
+			db.exec(
+				"CREATE TABLE zzzz_unique(a TEXT, active INTEGER); CREATE INDEX zzzz_unique_a ON zzzz_unique(a COLLATE NOCASE) WHERE active = 1; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<24) INSERT INTO zzzz_unique SELECT printf('z%03d', i),1 FROM n; INSERT INTO zzzz_unique VALUES (NULL,1),(NULL,1),('aa',1),('AA',0),('ab',1)",
+			);
+			if (duplicate) db.exec("UPDATE zzzz_unique SET a='AA' WHERE a='ab'");
+			db.exec(
+				"PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE UNIQUE INDEX zzzz_unique_a ON zzzz_unique(a COLLATE NOCASE) WHERE active = 1' WHERE name='zzzz_unique_a'; PRAGMA writable_schema=RESET",
+			);
+			const { last, failures, messages } = sweepFrom(handle, "unique.keys", "zzzz", {
+				largeTableRows: 4,
+				scanChunkRows: 3,
+				limits: { ...budget, maxRows: 64 },
+			});
+			expect(failures).toEqual([]);
+			expect(last).toMatchObject({
+				status: "complete",
+				hasMore: false,
+				failedTables: duplicate ? 1 : 0,
+				unverifiedIndexes: [],
+			});
+			if (duplicate)
+				expect(messages.join(" ")).toContain(
+					"0 rows missing index entries, 0 index entries without a matching row, 1 duplicate index entries",
+				);
+		},
+		60_000,
+	);
+
+	it.each([
+		["replace", "INSERT OR REPLACE INTO zzzz_live VALUES ('b',20)"],
+		["delete and reinsert", "DELETE FROM zzzz_live WHERE k='b'; INSERT INTO zzzz_live VALUES ('b',9)"],
+		["rename and reuse", "UPDATE zzzz_live SET k='zz' WHERE k='b'; INSERT INTO zzzz_live VALUES ('b',9)"],
+	])(
+		"does not report duplicate UNIQUE keys after %s between pages",
+		(_name, sql) => {
+			const handle = fixture();
+			const db = handle.connection();
+			db.exec(
+				"CREATE TABLE zzzz_live(k TEXT UNIQUE, v INTEGER); INSERT INTO zzzz_live VALUES ('a',1),('b',2),('c',3),('d',4)",
+			);
+			let wrote = false;
+			const { last, failures, messages } = sweepFrom(
+				handle,
+				"unique.live",
+				"zzzz",
+				{
+					largeTableRows: 1,
+					scanChunkRows: 2,
+				},
+				(step) => {
+					if (
+						!wrote &&
+						step.checkpoint.objectCursor.includes('"index":0') &&
+						step.checkpoint.objectCursor.includes('{"i":"2"}]')
+					) {
+						db.exec(sql);
+						wrote = true;
+					}
+				},
+			);
+			expect(wrote).toBe(true);
+			expect(db.prepare("PRAGMA integrity_check(zzzz_live)").all()).toEqual([{ integrity_check: "ok" }]);
+			expect(failures).toEqual([]);
+			expect(messages).toEqual([]);
+			expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+		},
+		60_000,
+	);
+
+	it.each([1, 8])(
+		"verifies distinct malformed UTF-8 in UNIQUE text keys (page size %s)",
+		(scanChunkRows) => {
+			const handle = fixture();
+			const db = handle.connection();
+			db.exec(
+				"CREATE TABLE zzzz_bytes(k TEXT UNIQUE); INSERT INTO zzzz_bytes VALUES (CAST(x'FE' AS TEXT)),(CAST(x'FF' AS TEXT)),('a'),('A'),(NULL),(NULL)",
+			);
+			expect(db.prepare("PRAGMA integrity_check(zzzz_bytes)").all()).toEqual([{ integrity_check: "ok" }]);
+			let indexPages = 0;
+			const { last, failures, messages } = sweepFrom(
+				handle,
+				"unique.bytes",
+				"zzzz",
+				{ largeTableRows: 1, scanChunkRows },
+				(step) => {
+					if (step.checkpoint.objectCursor.includes('"key":')) indexPages++;
+				},
+			);
+			expect(failures).toEqual([]);
+			expect(messages).toEqual([]);
+			if (scanChunkRows === 1) expect(indexPages).toBe(6);
+			expect(last).toMatchObject({
+				status: "complete",
+				failedTables: 0,
+				unverifiedIndexes: [],
+				checkpoint: { scannedTables: 1 },
+			});
+		},
+		60_000,
+	);
+
+	it.each(["ASC", "DESC"])(
+		"resumes one-row index pages across every SQLite key type (%s)",
+		(order) => {
+			const handle = fixture();
+			const db = handle.connection();
+			db.exec(`CREATE TABLE zzzz_keys(k);
+				CREATE UNIQUE INDEX zzzz_keys_i ON zzzz_keys(k ${order});
+				INSERT INTO zzzz_keys VALUES
+					(NULL), (-1e999), (-9223372036854775808), (-5e-324), (-0.0), (5e-324),
+					(9007199254740992.0), (9223372036854775807), (1.7976931348623157e308), (1e999),
+					(''), (CAST(x'610062' AS TEXT)), (CAST(x'FE' AS TEXT)), (CAST(x'FF' AS TEXT)), (x'')`);
+			db.prepare("INSERT INTO zzzz_keys VALUES (?)").run(Number.NaN);
+			expect(db.prepare("SELECT typeof(k) AS kind FROM zzzz_keys WHERE rowid=16").get()).toEqual({ kind: "null" });
+			expect(db.prepare("PRAGMA integrity_check(zzzz_keys)").all()).toEqual([{ integrity_check: "ok" }]);
+			const orderBy = db.prepare(`SELECT rowid FROM zzzz_keys ORDER BY k ${order}, rowid`).all();
+			const boundaries: number[] = [];
+			const { last, failures, messages } = sweepFrom(
+				handle,
+				"unique.key-types",
+				"zzzz",
+				{ largeTableRows: 1, scanChunkRows: 1 },
+				(step) => {
+					const match = /\{"i":"(\d+)"\}\]/.exec(step.checkpoint.objectCursor);
+					if (match) boundaries.push(Number(match[1]));
+				},
+			);
+			expect(failures.slice(0, 1)).toEqual([]);
+			expect(messages).toEqual([]);
+			expect(boundaries.map((rowid) => ({ rowid }))).toEqual(orderBy);
+			expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+		},
+		60_000,
+	);
+
+	it.each([
+		["legacy REAL", [{ r: null }, { i: "2" }]],
+		["wrong width", [{ i: "2" }]],
+	] as const)(
+		"restarts an index after a persisted %s cursor",
+		(_kind, key) => {
+			const handle = fixture();
+			const db = handle.connection();
+			const checkpointKey = "unique.restart";
+			db.exec("CREATE TABLE zzzz_restart(k UNIQUE); INSERT INTO zzzz_restart VALUES ('a'),(1e999),('b'),('c')");
+			let replaced = false;
+			let nextCursor: string | undefined;
+			const { last, failures, messages } = sweepFrom(
+				handle,
+				checkpointKey,
+				"zzzz",
+				{ largeTableRows: 1, scanChunkRows: 1 },
+				(step) => {
+					const cursor = step.checkpoint.objectCursor;
+					if (replaced) {
+						nextCursor ??= cursor;
+						return;
+					}
+					if (!cursor.includes('{"i":"2"}]')) return;
+					const changed = cursor.replace(/"key":\[.*?\],"missing"/, `"key":${JSON.stringify(key)},"missing"`);
+					expect(changed).not.toBe(cursor);
+					db.prepare("UPDATE db_integrity_checkpoints SET object_cursor=? WHERE checkpoint_key=?").run(
+						`\0${JSON.stringify([changed, []])}`,
+						checkpointKey,
+					);
+					replaced = true;
+				},
+			);
+			expect(replaced).toBe(true);
+			expect(db.prepare("PRAGMA integrity_check(zzzz_restart)").all()).toEqual([{ integrity_check: "ok" }]);
+			expect(failures.at(0)).toBeUndefined();
+			expect(nextCursor).toContain('{"i":"2"}]');
+			expect(nextCursor).not.toContain('"r":null');
+			expect(messages).toEqual([]);
+			expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+		},
+		60_000,
+	);
+
+	it("verifies UNIQUE expression and descending RTRIM keys with NULL and partial exclusions", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(
+			"CREATE TABLE zzzz_collations(a TEXT, b TEXT, active INTEGER); CREATE UNIQUE INDEX zzzz_collations_expr ON zzzz_collations(lower(a) COLLATE NOCASE DESC, b COLLATE RTRIM DESC) WHERE active = 1; INSERT INTO zzzz_collations VALUES ('A','x ',1),('a','x',0),('a','y',1),('A',NULL,1),('a',NULL,1),(NULL,'z',1),(NULL,'z ',1),('b','x',1)",
+		);
+		expect(db.prepare("PRAGMA integrity_check(zzzz_collations)").all()).toEqual([{ integrity_check: "ok" }]);
+		const { last, failures, messages } = sweepFrom(handle, "unique.collations", "zzzz", {
+			largeTableRows: 1,
+			scanChunkRows: 2,
+		});
+		expect(failures).toEqual([]);
+		expect(messages).toEqual([]);
+		expect(last).toMatchObject({
+			status: "complete",
+			failedTables: 0,
+			unverifiedIndexes: [],
+			checkpoint: { scannedTables: 1 },
+		});
+	}, 60_000);
+
+	it("finds the only missing index entry at the minimum rowid", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"CREATE TABLE zzzz_min(a INTEGER); CREATE INDEX zzzz_min_a ON zzzz_min(a) WHERE a > 0; INSERT INTO zzzz_min(rowid,a) VALUES(-9223372036854775808,0); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300) INSERT INTO zzzz_min SELECT i FROM n; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX zzzz_min_a ON zzzz_min(a) WHERE a >= 0' WHERE name='zzzz_min_a'; PRAGMA writable_schema=RESET",
+			);
+		const { last, failures, messages } = sweepFrom(handle, "min.corrupt", "zzzz", {
+			largeTableRows: 10,
+			scanChunkRows: 64,
+			limits: { ...budget, maxRows: 64 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 1, unverifiedIndexes: [] });
+		expect(messages.join(" ")).toContain("1 rows missing index entries, 0 index entries without a matching row");
+	}, 60_000);
+
+	it("advances a telemetry table too large for one slice through durable rowid chunks", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'event-'||i,'event-'||(i%17),printf('2026-12-%02d',1+i%28),'{}','fixed' FROM n",
+			);
+		const { last, failures } = sweepFrom(handle, "telemetry.large", String.fromCharCode(0xfffe), {
+			largeTableRows: 100,
+			scanChunkRows: 500,
+			limits: { ...budget, maxRows: 500, maxWorkUnits: 1_000 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0 });
+		expect(last?.checkpoint.scannedTables).toBe(1);
+	});
+
+	it("falls back to durable rowid chunks when a small table's full check exceeds the slice", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(
+				"CREATE TABLE zzzz_heavy(a TEXT,b TEXT,c TEXT,d TEXT); CREATE INDEX zzzz_heavy_a ON zzzz_heavy(a,b,c,d); CREATE INDEX zzzz_heavy_b ON zzzz_heavy(b,c,d,a); CREATE INDEX zzzz_heavy_c ON zzzz_heavy(c,d,a,b); CREATE INDEX zzzz_heavy_d ON zzzz_heavy(d,a,b,c); CREATE INDEX zzzz_heavy_e ON zzzz_heavy(a,c); CREATE INDEX zzzz_heavy_f ON zzzz_heavy(b,d); CREATE INDEX zzzz_heavy_g ON zzzz_heavy(c,a); CREATE INDEX zzzz_heavy_h ON zzzz_heavy(d,b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000) INSERT INTO zzzz_heavy SELECT 'a'||i,'b'||(i%13),'c'||(i%7),'d'||i FROM n",
+			);
+		const { last, failures } = sweepFrom(handle, "heavy.small", "zzzz", {
+			largeTableRows: 50_000,
+			scanChunkRows: 1_000,
+			limits: { ...budget, maxRows: 1_000, maxWorkUnits: 4_000 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0 });
+		expect(last?.checkpoint.scannedTables).toBe(1);
 	});
 });

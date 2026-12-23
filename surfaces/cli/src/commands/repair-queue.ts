@@ -28,10 +28,9 @@ function parseTablesOption(value: unknown, program: Command): ("memory" | "summa
 	}
 }
 
-export function registerRepairQueueCommands(program: Command, deps: RepairQueueDeps): void {
-	const queue = program
-		.command("repair")
-		.description("Operator repair commands")
+export function registerRepairQueueCommands(program: Command, deps: RepairQueueDeps): Command {
+	const repair = program.command("repair").description("Operator repair commands");
+	const queue = repair
 		.command("queue")
 		.description("Repair the memory job queue; the historical summary target is retired (issue #901)");
 
@@ -141,4 +140,5 @@ export function registerRepairQueueCommands(program: Command, deps: RepairQueueD
 				process.exitCode = 1;
 			}
 		});
+	return repair;
 }

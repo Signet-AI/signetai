@@ -3,27 +3,35 @@ title: "What Is Signet"
 description: "A local-first memory and context layer for AI agents."
 ---
 
-Signet is a local-first memory and context layer for AI agents. Its daemon stores memory and serves context to connected tools across sessions.
+Signet is a local-first memory and context layer for AI agents. It keeps memory in a workspace you control and shares it with the agent tools you connect, so a new session can use what earlier sessions recorded.
 
-The CLI and dashboard use the same daemon. A **harness** is a tool such as Claude Code, Codex, or Hermes Agent. A **connector** installs Signet's integration into that harness. An **agent** is the Signet identity that owns memory, not the harness running it.
+## The parts
+
+- The **daemon** is a background process that stores memory and answers searches. The CLI, the dashboard, and connected tools all use it.
+- A **workspace** is the directory that holds your configuration, transcripts, and SQLite database. The default is `~/.agents`.
+- A **harness** is a tool that runs agents, such as Claude Code, Codex, or Hermes Agent.
+- A **connector** installs Signet's integration into a harness. What it captures and adds depends on the harness.
+- An **agent** is the Signet identity that owns memory, not the harness running it.
 
 ## Evidence, search, and knowledge
 
-A workspace holds configuration, transcripts, files, and a SQLite database. Its default location is `~/.agents`.
+Signet keeps what was recorded separate from what it derives:
 
-Signet separates the records it retains from what it derives:
+- **Evidence** is the memories you save, session transcripts, and content from connected sources.
+- **Search indexes** make evidence and knowledge findable. Keyword search works without any provider. Search by meaning needs an embedding provider.
+- **Knowledge** is the entities, claims, and relationships that **Dreaming** derives from evidence. Dreaming is background work that uses a model you configure.
 
-- **Evidence** includes memories you save, transcripts, and source artifacts.
-- **Search indexes** include full-text indexes and embeddings. Keyword search works without an embedding provider.
-- **Dreaming** uses a configured model to read evidence and maintain structured knowledge, including entities, claims, and relationships.
+Saving a memory makes it searchable. It does not turn the memory into knowledge right away. Dreaming reads new evidence in later passes, and only when it is enabled and has a working model connection.
 
-Saving a memory does not mean a model has already turned it into structured knowledge. Dreaming runs in the background and requires an available inference route and enabled memory controls. It is the automatic semantic-write path, not a separate extraction pass on every new memory.
+## How agents get memory
+
+Signet can add a limited amount of context by itself, for example when a session starts. The agent can also search when it needs more. Which of these a harness supports depends on its connector.
 
 ## Local storage, optional providers
 
-Local storage does not mean every operation stays on your machine. You choose the inference and embedding providers. Hosted providers receive the text sent to them for processing; local providers run that work on your own machine or server.
+In a personal setup, the daemon and database run on your machine. You choose the model and embedding providers. A hosted provider receives the text sent to it for processing. A provider that runs on your machine keeps that text there.
 
-You can save and search memories without connecting an inference provider. Connecting one enables model-backed work such as Dreaming; an embedding provider adds semantic search.
+Your harness is separate: context that Signet adds to a session goes to the model that harness uses.
 
 ## Continue
 

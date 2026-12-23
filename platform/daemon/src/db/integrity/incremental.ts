@@ -5,6 +5,7 @@ import type {
 	IntegrityCheckpointGetResponse,
 	IntegrityCheckpointAttemptResponse,
 	IntegrityCheckpointTerminalResponse,
+	IntegrityCheckpointResolveParkedResponse,
 	IntegrityStepResponse,
 } from "@signet/core-binding";
 import { MAINTENANCE_CAPS } from "@signet/core-binding";
@@ -28,7 +29,11 @@ export const integrityBudget = (deadlineMs: number, maxRows = MAINTENANCE_CAPS.m
 	deadlineMs: Math.min(MAINTENANCE_CAPS.maxDeadlineMs, deadlineMs),
 });
 
-export const fullIntegrityBudget = (deadlineMs: number) => ({ ...integrityBudget(1), deadlineMs });
+export const fullIntegrityBudget = (deadlineMs: number) => ({
+	...integrityBudget(1),
+	maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits,
+	deadlineMs,
+});
 
 export type IncrementalIntegrityPhase = "running" | "complete" | "cancelled" | "timed_out" | "unavailable" | "degraded";
 export function nextIncrementalIntegrityRetryDelay(phase: IncrementalIntegrityPhase, previousDelayMs: number): number {
@@ -44,6 +49,7 @@ export interface IncrementalIntegrityProgress extends DatabaseIntegrityProgress 
 	readonly scannedObjects: number;
 	readonly remainingObjects: number;
 	readonly lastObject: string | null;
+	readonly unverifiedIndexes: readonly string[];
 }
 export interface IncrementalIntegrityResult extends IncrementalIntegrityProgress {
 	readonly errors: readonly string[];
@@ -74,8 +80,10 @@ function checkpointKey(value = "database.quick-check"): string {
 	return value;
 }
 function objectFromCursor(
-	cursor: string,
+	encoded: string,
 ): { readonly name: string; readonly type: "table" | "index" | "view" | "trigger" } | null {
+	const separator = encoded.indexOf("\u001f");
+	const cursor = separator === -1 ? encoded : encoded.slice(0, separator);
 	if (cursor === "\uffff:telemetry_integrity") return { name: "telemetry_events", type: "table" };
 	const at = cursor.lastIndexOf(":");
 	const type = cursor.slice(at + 1);
@@ -138,6 +146,7 @@ export async function runIncrementalDatabaseIntegrityCheck(
 			scannedObjects: cp?.scannedTables ?? 0,
 			remainingObjects: remaining,
 			lastObject: object === null ? null : `${object.type}:${object.name}`,
+			unverifiedIndexes: cp?.unverifiedIndexes ?? [],
 			databasePagesObserved: cp?.pagesChecked ?? 0,
 			databaseBytesObserved: cp?.bytesChecked ?? 0,
 			elapsedMs: Date.now() - started,
@@ -203,9 +212,13 @@ export async function runIncrementalDatabaseIntegrityCheck(
 			if (result.phase === "timed_out" || result.phase === "cancelled" || result.phase === "unavailable")
 				phase = result.phase;
 			if (result.status === "complete") phase = "complete";
-			else if (result.status !== "running") {
+			else if (result.status !== "running" && !result.hasMore) {
 				phase = "degraded";
-				reason = result.status;
+				const indexes = cp.unverifiedIndexes;
+				reason =
+					indexes.length > 0
+						? `${result.status}: indexes not verifiable with bounded probes: ${indexes.join(", ")}`
+						: result.status;
 			}
 			await emit();
 			if (!result.hasMore || phase !== "running") break;
@@ -227,6 +240,7 @@ export async function runIncrementalDatabaseIntegrityCheck(
 export interface MigrationVerifyCheckpoint {
 	readonly attemptCount: number;
 	readonly status: IntegrityCheckpointStatus;
+	readonly updatedAt?: string;
 }
 export async function readMigrationVerifyCheckpoint(
 	owner: DbOwnerClient,
@@ -234,7 +248,9 @@ export async function readMigrationVerifyCheckpoint(
 	deadlineMs = 5_000,
 ): Promise<MigrationVerifyCheckpoint> {
 	const cp = await getCheckpoint(owner, checkpointKey(key), { deadlineMs });
-	return { attemptCount: cp?.attemptCount ?? 0, status: cp?.status ?? "running" };
+	return cp === undefined
+		? { attemptCount: 0, status: "running" }
+		: { attemptCount: cp.attemptCount, status: cp.status, updatedAt: cp.updatedAt };
 }
 export async function incrementMigrationVerifyAttempt(
 	owner: DbOwnerClient,
@@ -283,5 +299,46 @@ export async function markMigrationVerifyTerminal(
 		"integrity.checkpointTerminal",
 		"maintenance",
 		{ deadlineMs },
+	);
+}
+export const PARKED_RESOLUTION_COMMIT_MS = 5_000;
+
+export async function resolveParkedMigrationVerify(
+	owner: DbOwnerClient,
+	key: string,
+	request: {
+		readonly requestId: string;
+		readonly actor: string;
+		readonly reason: string;
+		readonly deadlineMs: number;
+		readonly signal?: AbortSignal;
+	},
+): Promise<IntegrityCheckpointResolveParkedResponse> {
+	return await runOwnerJob<IntegrityCheckpointResolveParkedResponse>(
+		owner,
+		maintenanceOwnerRequest({
+			op: "integrity.checkpointResolveParked",
+			payload: {
+				requestId: request.requestId,
+				now: new Date().toISOString(),
+				principal: INTEGRITY_PRINCIPAL,
+				checkpointKey: checkpointKey(key),
+				actor: request.actor,
+				reason: request.reason,
+				budget: {
+					...fullIntegrityBudget(Math.max(1_000, request.deadlineMs - PARKED_RESOLUTION_COMMIT_MS)),
+					maxRows: MAINTENANCE_CAPS.maxBudgetRows,
+				},
+			},
+		}),
+		"integrity.checkpointResolveParked",
+		"maintenance",
+		{
+			deadlineMs: request.deadlineMs,
+			estimatedWorkUnits: 64,
+			admission: "reject",
+			signal: request.signal,
+			waitForOwnerCompletionOnDeadline: true,
+		},
 	);
 }

@@ -174,6 +174,10 @@ pub const OPERATIONS: &[Operation] = &[
         mutating: true,
     },
     Operation {
+        name: "integrity.checkpointResolveParked",
+        mutating: true,
+    },
+    Operation {
         name: "integrity.telemetryRepair",
         mutating: true,
     },
@@ -446,6 +450,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     | "integrity.checkpointGet"
                     | "integrity.checkpointAttempt"
                     | "integrity.checkpointTerminal"
+                    | "integrity.checkpointResolveParked"
                     | "integrity.telemetryRepair"
                     | "recovery.startupStep"
                     | "telemetry.cliEnqueue"

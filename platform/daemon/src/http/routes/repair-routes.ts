@@ -1,11 +1,13 @@
 import { spawnHidden } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
+import { ParkedMigrationReverifyRefused, reverifyParkedMigration } from "../../db/integrity/migration-verify";
 import { getDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { getDreamingWorkerAgentIds } from "../../dreaming/passes/worker";
 import { type AuthConfig, requirePermission } from "../../auth";
 import type { ReadDb, WriteDb } from "../../db/owner/accessor";
 import { type DbAccessor, getDbAccessor } from "../../db/owner/accessor.js";
+import { isDbOwnerUnavailable } from "../../db/owner/client";
 import { fetchEmbedding } from "../../inference/embeddings/fetch.js";
 import { loadMemoryConfig } from "../../config/memory-config.js";
 import { clusterEntities } from "../../ontology/graph/community-detection.js";
@@ -578,6 +580,45 @@ export function registerRepairRoutes(
 		"daemon-restart": ["signet", ["daemon", "restart"]],
 		update: ["signet", ["update", "install"]],
 	};
+
+	app.post("/api/repair/migration-verify", async (c) => {
+		const body = await decodeBody(c, "MigrationVerifyBody");
+		const context = resolveRepairContext(c);
+		const reason = body.reason ?? context.reason;
+		if (Buffer.byteLength(reason) > 2000) return respondInvalid(c, "reason", "Must be at most 2000 UTF-8 bytes");
+		try {
+			const result = await reverifyParkedMigration({ actor: context.actor, reason });
+			if (result.status === "pass") return respondRepair(c, { ...result, outcome: { status: "completed" } });
+			const detail = result.messages.join("; ");
+			if (result.status === "failed")
+				return respondRepair(
+					c,
+					{ ...result, outcome: { status: "failed", code: "integrity_failed", reason: detail } },
+					422,
+				);
+			return respondRepair(c, { ...result, outcome: { status: "unavailable", reason: detail, retryAfterMs: 1000 } });
+		} catch (error) {
+			if (
+				isDbOwnerUnavailable(error) ||
+				(error instanceof ParkedMigrationReverifyRefused && error.reason === "unavailable")
+			)
+				return respondRepair(c, {
+					error: error.message,
+					reason: "unavailable",
+					outcome: { status: "unavailable", reason: error.message, retryAfterMs: 1000 },
+				});
+			if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
+			return respondRepair(
+				c,
+				{
+					error: error.message,
+					reason: error.reason,
+					outcome: { status: "refused", kind: "conflict", reason: error.message },
+				},
+				error.reason === "no_backup" ? 404 : undefined,
+			);
+		}
+	});
 
 	app.get("/api/repair/integrity-check", async (c) => json(c, await integrityCheck(accessor())));
 
