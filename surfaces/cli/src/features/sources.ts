@@ -12,7 +12,6 @@ import {
 	addNotionSource,
 	addObsidianSource,
 	loadSourcesConfig,
-	removeSource,
 } from "@signet/core";
 import chalk from "chalk";
 
@@ -427,42 +426,24 @@ export async function listSources(deps: SourcesDeps): Promise<void> {
 }
 
 export async function removeConfiguredSource(sourceId: string, deps: SourcesDeps): Promise<void> {
-	if (deps.removeSourceFromDaemon) {
-		const daemonResult = await deps.removeSourceFromDaemon(sourceId);
-		if (daemonResult.ok === true) {
-			const { source, purged, removal } = daemonResult.data;
-			if (removal === "removed") console.log(chalk.green(`✓ Removed source: ${source.name}`));
-			else
-				console.log(chalk.yellow(`! Removal of ${source.name} is still in progress; the daemon will finish cleanup.`));
-			console.log(chalk.dim(`  ${source.root}`));
-			console.log(chalk.dim(`  Purged ${purged} Signet-owned source rows from the daemon database.`));
-			console.log(chalk.dim("  Source files were not modified."));
-			return;
-		}
-		if (daemonResult.reason !== "offline") {
-			console.error(
-				chalk.red(`✗ ${daemonResult.error ?? `Daemon removal failed (${daemonResult.status ?? daemonResult.reason})`}`),
-			);
-			process.exitCode = 1;
-			return;
-		}
-		console.warn(chalk.yellow("! Signet daemon is not reachable. Falling back to local config-only removal."));
-	}
-
-	const result = removeSource(sourceId, deps.agentsDir);
-	if (result.ok === false) {
-		console.error(chalk.red(`✗ ${result.error}`));
+	const result = await deps.removeSourceFromDaemon?.(sourceId);
+	if (result?.ok !== true) {
 		process.exitCode = 1;
+		if (result && result.reason !== "offline") {
+			console.error(chalk.red(`✗ ${result.error ?? `Daemon removal failed (${result.status ?? result.reason})`}`));
+			return;
+		}
+		console.error(chalk.red("✗ The Signet daemon is not reachable, so the source was not removed."));
+		console.error(chalk.dim("  Its settings and indexed data are unchanged."));
+		console.error(chalk.dim("  Start the daemon with `signet daemon start`, then run this command again."));
 		return;
 	}
-
-	console.log(chalk.green(`✓ Removed source config: ${result.source.name}`));
-	console.log(chalk.dim(`  ${result.source.root}`));
+	const { source, purged, removal } = result.data;
+	if (removal === "removed") console.log(chalk.green(`✓ Removed source: ${source.name}`));
+	else console.log(chalk.yellow(`! Removal of ${source.name} is still in progress; the daemon will finish cleanup.`));
+	console.log(chalk.dim(`  ${source.root}`));
+	console.log(chalk.dim(`  Purged ${purged} Signet-owned source rows from the daemon database.`));
 	console.log(chalk.dim("  Source files were not modified."));
-	console.log(
-		chalk.dim("  Indexed source rows/chunks/graph artifacts were not purged because the daemon API was unavailable."),
-	);
-	console.log(chalk.dim("  Start the daemon and run this command again if a database purge is still required."));
 }
 
 export async function exportConfiguredSourceSnapshot(

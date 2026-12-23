@@ -51,22 +51,22 @@ describe("sources CLI features", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("removes a configured source by id from the selected agents directory when daemon purge is unavailable", async () => {
+	it("refuses to remove a source while the daemon is unreachable and keeps its settings (#2553)", async () => {
 		const added = addObsidianSource({ root: vault, name: "CLI Vault" }, dir);
 		expect(added.ok).toBe(true);
 		if (added.ok === false) throw new Error(added.error);
+		const before = loadSourcesConfig(dir);
 
 		await removeConfiguredSource(added.source.id, {
 			agentsDir: dir,
 			removeSourceFromDaemon: async () => ({ ok: false, reason: "offline" }),
 		});
 
-		expect(loadSourcesConfig(dir).sources).toHaveLength(0);
-		expect(logs.join("\n")).toContain("Removed source config: CLI Vault");
-		expect(logs.join("\n")).toContain("Source files were not modified");
-		expect(logs.join("\n")).toContain("not purged because the daemon API was unavailable");
-		expect(warnings.join("\n")).toContain("Falling back to local config-only removal");
-		expect(process.exitCode).not.toBe(1);
+		expect(loadSourcesConfig(dir)).toEqual(before);
+		expect(errors.join("\n")).toContain("the source was not removed");
+		expect(errors.join("\n")).toContain("signet daemon start");
+		expect(logs).toHaveLength(0);
+		expect(process.exitCode).toBe(1);
 	});
 
 	it("uses daemon-first source removal when the daemon purge succeeds", async () => {
@@ -183,8 +183,11 @@ describe("sources CLI features", () => {
 		expect(process.exitCode).toBe(1);
 	});
 
-	it("sets a non-zero exit code when removing an unknown source", async () => {
-		await removeConfiguredSource("obsidian:missing", { agentsDir: dir });
+	it("reports the daemon error when removing an unknown source", async () => {
+		await removeConfiguredSource("obsidian:missing", {
+			agentsDir: dir,
+			removeSourceFromDaemon: async () => ({ ok: false, reason: "http", status: 404, error: "Source not found" }),
+		});
 
 		expect(errors.join("\n")).toContain("Source not found");
 		expect(process.exitCode).toBe(1);
@@ -238,7 +241,7 @@ describe("sources CLI features", () => {
 				agentsDir: dir,
 				importSourceSnapshotToDaemon: async (sourceId, snapshot, options) => ({
 					ok: true,
-					imported: sourceId === "discord:source" && options.includeLocalDiscord && !!snapshot ? 3 : 0,
+					imported: sourceId === "discord:source" && options.includeLocalDiscord && snapshot ? 3 : 0,
 					skippedLocalDiscordArtifacts: 0,
 				}),
 			},
