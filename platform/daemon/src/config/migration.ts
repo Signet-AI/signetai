@@ -352,7 +352,8 @@ function moveHookBudget(doc: Document.Parsed, mutations: string[]): void {
 	if (!isMap(guardrails) || !isMap(hooks)) return;
 	const budget = guardrails.get("contextBudgetChars");
 	const submit = hooks.get("userPromptSubmit", true);
-	if (typeof budget !== "number" || (isMap(submit) && submit.has("maxInjectChars"))) return;
+	const ownLimit = isMap(submit) ? (submit.get("maxInjectChars") ?? null) : null;
+	if (typeof budget !== "number" || ownLimit !== null) return;
 	const limit = Math.max(200, Math.min(100_000, budget));
 	if (isMap(submit)) submit.set("maxInjectChars", limit);
 	else hooks.set("userPromptSubmit", doc.createNode({ maxInjectChars: limit }));
