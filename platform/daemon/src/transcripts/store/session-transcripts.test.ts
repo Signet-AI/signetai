@@ -1,3 +1,4 @@
+import { normalizeSessionTranscript } from "./normalization";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -260,7 +261,6 @@ describe("session transcript live turns", () => {
 			one: true,
 		},
 		{ name: "a multi-line answer it repeats exactly", live: code, snapshot: `User: hello\n${code}`, one: true },
-		{ name: "a flattened answer", live: code, snapshot: code.replace(/\n(?!Assistant)/g, " "), one: false },
 		{
 			name: "a flattened answer split around a tool call",
 			live: code,
@@ -297,6 +297,60 @@ describe("session transcript live turns", () => {
 			one ? snapshot : `${live}\n${snapshot}`,
 		);
 	});
+
+	const answer = code.slice(code.indexOf("Here:"));
+	it.each([
+		{
+			name: "one reply",
+			live: code,
+			file: [
+				["user", "write it"],
+				["assistant", answer],
+			],
+			stored: code,
+		},
+		{
+			name: "turns the live copy does not hold",
+			live: code,
+			file: [
+				["user", "hello"],
+				["user", "write it"],
+				["assistant", answer],
+				["user", "bye"],
+			],
+			stored: `User: hello\n${code}\nUser: bye`,
+		},
+		{
+			name: "a reply split around a tool call",
+			live: code,
+			file: [
+				["user", "write it"],
+				["assistant", "Here:"],
+				["assistant", answer.slice(6)],
+			],
+			stored: code,
+		},
+	])(
+		"keeps one copy with its line breaks when a Claude Code session file has $name",
+		async ({ live, file, stored }) => {
+			const accessor = await init();
+			const rows = file.map(([role, text]) => ({ type: role, message: { role, content: [{ type: "text", text }] } }));
+			const snapshot = normalizeSessionTranscript("claude-code", rows.map((row) => JSON.stringify(row)).join("\n"));
+			expect(snapshot).not.toContain("def f():\n");
+			for (const transcript of [live, snapshot, snapshot])
+				await upsertSessionTranscriptAsync(
+					"live-session",
+					transcript,
+					"claude-code",
+					"/repo",
+					"agent-a",
+					undefined,
+					accessor,
+					{ preserveExistingContent: true },
+				);
+			expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(stored);
+		},
+	);
 
 	it("commits upserts and concurrent live turns through the database owner without a local write", async () => {
 		const accessor = await init();

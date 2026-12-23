@@ -64,7 +64,7 @@ import {
 	transcriptPrefix,
 	transcriptTextToTurns,
 } from "./jsonl";
-import { normalizeSessionTranscript } from "./normalization";
+import { normalizeSessionTranscript, withoutLineBreaks } from "./normalization";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
 interface EvidenceTurn {
@@ -1768,27 +1768,42 @@ function readExactTranscriptContent(db: WriteDb, sessionKey: string, agentId: st
 	return row?.content;
 }
 
+const TURN_LABELS = { user: "User: ", assistant: "Assistant: ", unknown: "" } as const;
+
 function mergeTranscriptContent(existing: string, incoming: string): string {
 	if (existing.length === 0) return incoming;
 	if (incoming.length === 0 || existing === incoming || existing.includes(incoming)) return existing;
-	const covered = incoming.includes(existing) || [false, true].some((join) => containsTurns(incoming, existing, join));
-	return covered ? incoming : `${existing}\n${incoming}`;
+	if (incoming.includes(existing)) return incoming;
+	return (
+		withRetainedTurns(incoming, existing, false) ??
+		withRetainedTurns(incoming, existing, true) ??
+		`${existing}\n${incoming}`
+	);
 }
 function comparableTurns(transcript: string, joinSpeaker: boolean): readonly string[] {
 	const turns: string[] = [];
 	let speaker = "";
 	for (const { role, content } of transcriptTextToTurns(transcript)) {
 		const text = content.trim();
-		turns.push(joinSpeaker && role === speaker ? `${turns.pop()}\n${text}` : `${role}: ${text}`);
+		turns.push(joinSpeaker && role === speaker ? `${turns.pop()}\n${text}` : `${TURN_LABELS[role]}${text}`);
 		speaker = role;
 	}
 	return turns;
 }
-function containsTurns(transcript: string, retained: string, joinSpeaker: boolean): boolean {
-	const expected = comparableTurns(retained, joinSpeaker);
+function withRetainedTurns(incoming: string, existing: string, joinSpeaker: boolean): string | undefined {
+	const retained = comparableTurns(existing, joinSpeaker);
 	let found = 0;
-	for (const turn of comparableTurns(transcript, joinSpeaker)) if (turn === expected[found]) found++;
-	return expected.length > 0 && found === expected.length;
+	let restored = false;
+	const turns = comparableTurns(incoming, joinSpeaker).map((turn) => {
+		const kept = retained[found];
+		if (kept === undefined || withoutLineBreaks(kept) !== withoutLineBreaks(turn)) return turn;
+		found++;
+		if (kept === turn || kept === withoutLineBreaks(kept)) return turn;
+		restored = true;
+		return kept;
+	});
+	if (retained.length === 0 || found < retained.length) return undefined;
+	return restored ? turns.join("\n") : incoming;
 }
 export function markSessionTranscriptCompletedInTx(
 	db: WriteDb,
