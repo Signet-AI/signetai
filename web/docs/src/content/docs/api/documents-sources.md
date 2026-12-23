@@ -583,7 +583,7 @@ A successful move includes `previous`, the removal response for the old
 source. Check `previous.removal`, because cleanup can still be pending. If the
 request fails after the removal started, the old source is not restored.
 
-`404` means the source no longer exists. `409` can also mean that it was
+`404` means the source was not found for the requested agent. `409` can also mean that it was
 removed and added again during the request, or that another operation on it is
 in progress.
 

@@ -20,7 +20,7 @@ Back up the workspace. A new version can migrate the database and move workspace
 
    If `~/agents-backup-1` already exists, the command stops; choose another name. Do not update until the copy finishes without an error.
 
-3. If symbolic links or [path overrides](/workspace-v2/#path-overrides) place the database or other files outside the workspace, copy those into `~/agents-backup-1` too.
+3. If symbolic links or [path overrides](/workspace-v2/#path-overrides) place the database or other files outside the workspace, copy each one into its own new folder inside `~/agents-backup-1`, such as `external-1` and `external-2`, and write down where each came from.
 4. Start the daemon again with `signet daemon start`.
 
 The copy contains your memories and secrets, so keep it private. Git sync is not a complete backup; see [Protection and restore status](/workspace-v2/#protection-and-restore-status).
@@ -186,7 +186,7 @@ There is no rollback command. Restore the backup you made in [Before updating](#
    ```
 
 2. If you backed up files outside the workspace, move the current ones aside, then copy the backups to the original paths.
-3. If automatic installation was on, open the restored `agent.yaml` and set `auto_install: false` under `updates`. Otherwise the newer version can come back.
+3. If automatic installation was on, open the restored `agent.yaml` and set `auto_install` (or `autoInstall`, if the file uses that name) to `false` under `updates`. Otherwise the newer version can come back.
 4. [Install the older version](/getting-started/install/#install-a-specific-version) with the method you used before.
 5. Run `signet daemon start`, then [verify it](#verify-the-running-daemon).
 
