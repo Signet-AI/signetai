@@ -84,7 +84,7 @@ signet doctor
 Doctor checks the workspace, the daemon, and the installation, and suggests a fix
 for each problem.
 
-Commands that need the daemon, such as `signet recall`, print "Daemon is not
+Many commands that need the daemon, such as `signet recall`, print "Daemon is not
 running" and exit `5` when it is stopped. Run `signet daemon start`, then try again.
 `signet sources imports` exits `1` with "import request failed" instead
 (BUGREF-F-1).
@@ -106,8 +106,8 @@ Start and stop a remote daemon on its own host. From another machine,
 If you reach the daemon through a loopback address, such as an SSH tunnel, and are
 not signed in, the CLI treats it as local. `signet daemon stop` can then report
 "Daemon stopped" while that daemon keeps running (BUGREF-F-3), and
-`signet daemon logs` tries port 3850 on your own machine, whatever port the URL
-names (BUGREF-F-4).
+`signet daemon logs` can show logs from your own machine instead of that daemon's
+(BUGREF-F-4).
 
 For a signed-in organization, `restart` and `logs` act on the organization instead.
 See [Organization administration](/organization/administration/).

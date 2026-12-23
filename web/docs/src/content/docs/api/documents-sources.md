@@ -579,13 +579,13 @@ checks leaves the source unchanged. The daemon then starts removing the old
 source, as `DELETE /api/sources/:sourceId` does, and adds the new folder. It
 keeps the old `name` and `excludeGlobs` unless the request sets them.
 
-The response includes `previous`, the removal response for the old source.
-Check `previous.removal`, because cleanup can still be pending. If adding the
-new folder fails after the removal started, the old source is not restored.
+A successful move includes `previous`, the removal response for the old
+source. Check `previous.removal`, because cleanup can still be pending. If the
+request fails after the removal started, the old source is not restored.
 
-If the source is removed while the request waits, the route returns `404`. If
-its `generation` changes, for example because it was removed and added again,
-it returns `409`. Nothing is written in either case.
+`404` means the source no longer exists. `409` can also mean that it was
+removed and added again during the request, or that another operation on it is
+in progress.
 
 **Response**: `202`, the [add-source response](#add-source-response) without
 `indexed`. `import` sources cannot be changed (`400`).

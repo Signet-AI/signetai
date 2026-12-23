@@ -9,20 +9,21 @@ Run these commands on the machine that runs the daemon. For Docker, follow [Back
 
 Back up the workspace. A new version can migrate the database and move workspace files, and neither change is undone by installing an older version.
 
-1. Run `signet workspace status` and note the `Active` path. The steps on this page use `~/.agents`; if your path is different, replace it everywhere.
-2. Stop the daemon and copy the workspace to a new directory:
+1. Run `signet workspace status` and note the `Active` path. If it is a symbolic link, use the directory it points to. The commands on this page use `~/.agents`; replace it if your path is different.
+2. Stop the daemon and copy the workspace into a new private directory (macOS and Linux):
 
    ```bash
    signet daemon stop &&
      mkdir -m 700 ~/agents-backup-1 &&
-     cp -a ~/.agents/. ~/agents-backup-1/
+     cp -a ~/.agents/. ~/agents-backup-1/workspace
    ```
 
    If `~/agents-backup-1` already exists, the command stops; choose another name. Do not update until the copy finishes without an error.
 
-3. Start the daemon again with `signet daemon start`.
+3. If symbolic links or [path overrides](/workspace-v2/#path-overrides) place the database or other files outside the workspace, copy those into `~/agents-backup-1` too.
+4. Start the daemon again with `signet daemon start`.
 
-The copy contains your memories and secrets, so keep it private. If symbolic links or [path overrides](/workspace-v2/#path-overrides) place the database or other files outside the workspace, copy those separately while the daemon is stopped. Git sync is not a complete backup; see [Protection and restore status](/workspace-v2/#protection-and-restore-status).
+The copy contains your memories and secrets, so keep it private. Git sync is not a complete backup; see [Protection and restore status](/workspace-v2/#protection-and-restore-status).
 
 ## Check and install
 
@@ -44,14 +45,14 @@ Read the result of `signet update check --force` before you install. If every re
 
 1. Installs the new version the same way Signet was installed. For npm, pnpm, Bun, or Yarn it runs that package manager's global install; for npm 12, see [Update with npm 12](#update-with-npm-12). For a native install it downloads the release and checks each file's size and SHA-256 against the release manifest. If both kinds are present, it updates the native one.
 2. Runs the installed binary to confirm its version.
-3. Tries to update built-in skills and to re-register hooks for Claude Code, Codex, OpenCode, OpenClaw, Oh My Pi, and Pi when it finds them. It does not report a harness that fails. This includes harnesses you disconnected, if their config files are still there ([#2482](https://github.com/Signet-AI/signetai/issues/2482)).
+3. Tries to update built-in skills and to re-register hooks for Claude Code, Codex, OpenCode, OpenClaw, Oh My Pi, and Pi when it finds them. This includes harnesses you disconnected, if their config files are still there ([#2482](https://github.com/Signet-AI/signetai/issues/2482)). The update can succeed even if this step fails.
 4. Tries to update the source checkout at `<workspace>/signetai`, if you have one. It only fast-forwards the default branch, and skips a checkout that is on another branch or has local commits. If it stashes local changes, it prints how to restore them.
 
 If a native install is active and a package-manager copy is also present, it prints how to remove the copy.
 
 ### Update with npm 12
 
-With npm 12's default settings, the install that `signet update install` runs skips the Signet binary, so the update fails (BUGREF-C-1). Install the new version yourself with the [npm 12 command](/getting-started/install/#install-a-specific-version), then run `signet daemon restart`.
+If Signet was installed with npm and you use npm 12, `signet update install` fails with npm's default settings, because npm skips the Signet binary (BUGREF-C-1). Install the new version yourself with the [npm 12 command](/getting-started/install/#install-a-specific-version), then run `signet daemon restart`.
 
 ### If the update fails
 
@@ -174,30 +175,18 @@ The Docker image sets `auth.mode: team` for a new workspace. A mounted workspace
 
 ## Roll back
 
-There is no rollback command. Install the older version, and restore the backup you made before the update. The restored workspace does not have memories saved since that backup; they stay in the copy you move aside.
+There is no rollback command. Restore the backup you made in [Before updating](#before-updating), then install the older version. Memories saved after the backup are not in the restored workspace. If a step fails, fix it before you go on.
 
-Use the workspace and backup paths from [Before updating](#before-updating). If a step fails, fix it before you go on.
-
-1. Stop the daemon, move the current workspace aside, and restore the backup. If `~/agents-after-update-1` already exists, choose another name:
+1. Stop the daemon, move the upgraded workspace into the backup directory, and copy the backup into its place:
 
    ```bash
    signet daemon stop &&
-     test ! -e ~/agents-after-update-1 &&
-     mv ~/.agents ~/agents-after-update-1 &&
-     mkdir -m 700 ~/.agents &&
-     cp -a ~/agents-backup-1/. ~/.agents/
+     mv ~/.agents ~/agents-backup-1/after-update &&
+     cp -a ~/agents-backup-1/workspace/. ~/.agents
    ```
 
-2. If you backed up files outside the workspace, restore them to their original paths.
-3. Turn off automatic installation in the restored workspace, so the newer version does not come back:
-
-   ```bash
-   signet update disable
-   signet update status
-   ```
-
-   Go on only when the status shows `Auto-install: disabled`.
-
+2. If you backed up files outside the workspace, move the current ones aside, then copy the backups to the original paths.
+3. If automatic installation was on, open the restored `agent.yaml` and set `auto_install: false` under `updates`. Otherwise the newer version can come back.
 4. [Install the older version](/getting-started/install/#install-a-specific-version) with the method you used before.
 5. Run `signet daemon start`, then [verify it](#verify-the-running-daemon).
 

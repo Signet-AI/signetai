@@ -130,7 +130,7 @@ Retry it if it must be delivered.
 |---|---|
 | `{ "error": "server initializing" }` | `team` or `hybrid` mode and the auth secret is not loaded yet. |
 | `{ "error": "shutting down" }` | The daemon is stopping. Health routes still answer. |
-| `{ "error", "repairGuidance" }` | Writes are blocked because [migration verification](/diagnostics/#database-integrity-checks) found corruption, or because startup is waiting for an earlier verification. Routine background verification does not block writes. Applies to every method except `GET`, `HEAD`, and `OPTIONS`. |
+| `{ "error", "repairGuidance" }` | Writes are blocked because [migration verification](/diagnostics/#database-integrity-checks) found corruption, or because the daemon could not confirm the state of that verification at startup. Routine background verification does not block writes. Applies to every method except `GET`, `HEAD`, and `OPTIONS`. |
 | `reason: "organization_requires_team_mode"` | The workspace is an organization but the daemon is not in `team` mode. Health routes still answer. |
 | `{ "error", "code", "retryable" }` with `Retry-After: 1` | The database owner is unavailable, for example busy, starting, or over its queue limit. `code` names the condition. Retry when `retryable` is `true`. |
 
