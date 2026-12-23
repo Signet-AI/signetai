@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CURRENT_CONFIG_VERSION } from "@signet/core";
+import { DEFAULT_HOOKS_CONFIG, loadHooksConfig } from "../http/hooks/config";
 import { loadMemoryConfig } from "./memory-config";
 import { migrateAgentConfig } from "./migration";
 
@@ -64,7 +65,7 @@ inference:
 			expect(after).toContain("executor: anthropic");
 			expect(after).toContain("# leading comment");
 			expect(after).toContain("# claude target");
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -121,7 +122,7 @@ inference:
 			expect(after).toContain("executor: command");
 			expect(after).not.toContain("provider: claude-code");
 			expect(after).toMatch(/agent: claude\b/);
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -208,7 +209,7 @@ embedding:
 			expect(after).not.toContain("baseUrl:");
 			expect(after).not.toContain("endpoint:");
 			expect(after).toContain("# preserve operator context");
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -381,6 +382,24 @@ describe("migrateAgentConfig document runner", () => {
 			);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("moves a prompt budget that hooks used to fall back to", async () => {
+		const guardrails = "memory:\n  pipelineV2:\n    guardrails:\n      contextBudgetChars: 2500\n";
+		for (const [hooks, expected] of [
+			["hooks:\n  sessionStart:\n    recallLimit: 5\n", 2500],
+			["hooks:\n  userPromptSubmit:\n    recallLimit: 5\n", 2500],
+			["hooks:\n  userPromptSubmit:\n    maxInjectChars: 900\n", 900],
+			["", DEFAULT_HOOKS_CONFIG.userPromptSubmit.maxInjectChars],
+		] as const) {
+			const { dir, after } = await migrate(`configVersion: 9\n${guardrails}${hooks}`);
+			try {
+				expect(loadHooksConfig(dir).userPromptSubmit.maxInjectChars, hooks).toBe(expected);
+				expect(after.includes("contextBudgetChars"), hooks).toBe(expected !== 2500);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
 		}
 	});
 

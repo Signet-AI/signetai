@@ -7,7 +7,7 @@ cfg="$root/agent.yaml"
 if [ ! -f "$cfg" ]; then
 	mkdir -p "$root"
 	cat > "$cfg" <<'YAML'
-configVersion: 9
+configVersion: 10
 auth:
   mode: team
 YAML
