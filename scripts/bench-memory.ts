@@ -867,7 +867,7 @@ function readBenchWorkspace(agentsDir: string): BenchWorkspace | null {
 function workspaceEmbedding(workspace: BenchWorkspace | null): { provider: string; endpoint?: string } {
 	if (!workspace) return { provider: BENCH_EMBEDDING_PROVIDER };
 	const provider = workspace.embedding?.provider ?? BENCH_EMBEDDING_PROVIDER;
-	const endpoint = workspace.embedding?.base_url ?? workspace.embedding?.endpoint;
+	const endpoint = (workspace.embedding?.base_url ?? workspace.embedding?.endpoint)?.trim();
 	return endpoint ? { provider, endpoint: printableUrl(endpoint) } : { provider };
 }
 
