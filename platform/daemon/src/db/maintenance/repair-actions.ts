@@ -2125,7 +2125,7 @@ export async function deduplicateMemories(
 		}
 		return {
 			action,
-			outcome: COMPLETED,
+			outcome: semanticOutcome(semantic),
 			affected: 0,
 			clusters: hashClusters.length + semanticClusterCount,
 			message: `dry run: ${parts.join(", ")}`,
@@ -2210,7 +2210,7 @@ export async function deduplicateMemories(
 
 	return {
 		action,
-		outcome: COMPLETED,
+		outcome: semanticOutcome(semantic),
 		affected: totalRemoved,
 		clusters: totalClusters,
 		message: msg,
@@ -2237,12 +2237,23 @@ interface SemanticCluster {
 interface SemanticSearch {
 	readonly clusters: readonly SemanticCluster[];
 	readonly examined: number;
+	readonly skipped: readonly string[];
 	readonly stoppedEarly: boolean;
 	readonly cursor: SemanticDedupCursorKey | null;
 }
 
 function semanticStopNote(search: SemanticSearch): string {
-	return search.stoppedEarly ? ` (semantic search stopped early after ${search.examined} candidate(s))` : "";
+	const stopped = search.stoppedEarly ? ` (semantic search stopped early after ${search.examined} candidate(s))` : "";
+	const skipped = search.skipped.length
+		? ` (semantic search skipped ${search.skipped.length} starting row(s) that timed out: ${search.skipped.join(", ")})`
+		: "";
+	return `${stopped}${skipped}`;
+}
+
+function semanticOutcome(search: SemanticSearch | undefined): OperationOutcome {
+	return search?.skipped.length
+		? { status: "partial", reason: `${search.skipped.length} starting row(s) timed out and were not compared` }
+		: COMPLETED;
 }
 
 function semanticDetails(search: SemanticSearch | undefined): Pick<RepairResult, "details"> {
@@ -2251,6 +2262,7 @@ function semanticDetails(search: SemanticSearch | undefined): Pick<RepairResult,
 		details: {
 			semanticExamined: search.examined,
 			semanticStoppedEarly: search.stoppedEarly,
+			semanticSkipped: search.skipped.length,
 			cursor: search.cursor,
 		},
 	};
@@ -2334,6 +2346,7 @@ async function findSemanticDuplicates(
 		signal,
 		deadlineMs: Math.min(SEMANTIC_QUERY_DEADLINE_MS, Math.max(1_000, deadlineAt - Date.now())),
 	});
+	const skipped: string[] = [];
 	let examined = 0;
 	let stoppedEarly = false;
 	let position = after;
@@ -2351,12 +2364,21 @@ async function findSemanticDuplicates(
 		stoppedEarly = candidates.length > SEMANTIC_CANDIDATE_CAP;
 		for (const candidate of candidates.slice(0, SEMANTIC_CANDIDATE_CAP)) {
 			if (!seen.has(candidate.id)) {
-				if (clusters.length >= maxClusters || (examined > 0 && Date.now() >= deadlineAt)) {
+				if (clusters.length >= maxClusters || (examined + skipped.length > 0 && Date.now() >= deadlineAt)) {
 					stoppedEarly = true;
 					break;
 				}
-				const neighbors = await findSemanticNeighbors(owner, table, agentId, candidate, threshold, queryOptions());
-				examined++;
+				let neighbors: readonly SemanticMember[] = [];
+				try {
+					neighbors = await findSemanticNeighbors(owner, table, agentId, candidate, threshold, {
+						signal,
+						deadlineMs: SEMANTIC_QUERY_DEADLINE_MS,
+					});
+					examined++;
+				} catch (error) {
+					if (!(error instanceof DbOwnerDeadlineError)) throw error;
+					skipped.push(candidate.id);
+				}
 
 				if (neighbors.length > 0) {
 					seen.add(candidate.id);
@@ -2371,7 +2393,7 @@ async function findSemanticDuplicates(
 		stoppedEarly = true;
 	}
 
-	return { clusters, examined, stoppedEarly, cursor: stoppedEarly ? position : null };
+	return { clusters, examined, skipped, stoppedEarly, cursor: stoppedEarly ? position : null };
 }
 export function combineRepairResults(action: string, results: readonly RepairResult[]): RepairResult {
 	return {
