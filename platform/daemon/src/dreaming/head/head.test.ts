@@ -130,6 +130,14 @@ describe("memory head owner runtime", () => {
 		const dbPath = join(root, "memory", "memories.db");
 		const jobs = await observeHeadRequests();
 		await settleOwnerMaintenance(dbPath);
+		const inspect = () =>
+			requestMemoryHead({
+				action: "inspect",
+				agentId: "default",
+				content,
+				readScope: localAllReadScope({ kind: "own", agentId: "default" }),
+			});
+		expect(await inspect()).toMatchObject({ generated: true, status: "current" });
 		const epoch = client.health().coreEpoch;
 		if (epoch === undefined) throw new Error("Fixture owner epoch required");
 		const writer = openConnection(dbPath, {
@@ -139,20 +147,13 @@ describe("memory head owner runtime", () => {
 			now: new Date().toISOString(),
 		});
 		const version = writer.query("PRAGMA data_version").get();
+		writer.exec("CREATE TABLE head_contention_fixture (id INTEGER)");
 		writer.exec("BEGIN IMMEDIATE");
 		let reading: Promise<unknown> | undefined;
 		let finalVersion: unknown;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			reading = Promise.all([
-				readCuratedMemoryHead("default"),
-				requestMemoryHead({
-					action: "inspect",
-					agentId: "default",
-					content,
-					readScope: localAllReadScope({ kind: "own", agentId: "default" }),
-				}),
-			]);
+			reading = Promise.all([readCuratedMemoryHead("default"), inspect()]);
 			const result = await Promise.race([
 				reading,
 				new Promise((_, reject) => {
@@ -164,6 +165,7 @@ describe("memory head owner runtime", () => {
 				{ generated: true, status: "current" },
 			]);
 			expect(jobs.map((job) => ({ action: job.operation, lane: job.lane }))).toEqual([
+				{ action: "memory-head.inspect", lane: "read" },
 				{ action: "memory-head.read", lane: "read" },
 				{ action: "memory-head.inspect", lane: "read" },
 			]);

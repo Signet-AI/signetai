@@ -169,8 +169,10 @@ export function runDbOwnerWorker(): void {
 	let coreConnection: Connection;
 	let coreHandle: CoreHandle;
 	const scopedHeads = new ScopedHeadCache((key) => {
-		db.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
-		db.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
+		withReadTransaction(() => {
+			coreConnection.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
+			coreConnection.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
+		});
 	});
 	let headDataVersion: unknown;
 	const headClassificationScopes = new Map<string, string>();
@@ -464,13 +466,14 @@ export function runDbOwnerWorker(): void {
 	}
 
 	function withReadTransaction<Result>(read: () => Result): Result {
-		db.exec("BEGIN");
+		if (coreConnection.inTransaction) return read();
+		coreConnection.exec("BEGIN");
 		try {
 			const result = read();
-			db.exec("COMMIT");
+			coreConnection.exec("COMMIT");
 			return result;
 		} catch (error) {
-			attempt(() => db.exec("ROLLBACK"));
+			attempt(() => coreConnection.exec("ROLLBACK"));
 			throw error;
 		}
 	}
