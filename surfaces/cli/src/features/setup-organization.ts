@@ -69,7 +69,7 @@ export async function setupOrganizationHost(
 			deps,
 		);
 	}
-	if (!(await deps.startDaemon(basePath, undefined, undefined, { origin })))
+	if (!(await deps.startDaemon(basePath, undefined, { origin })))
 		throw new SignetError(
 			"Organization workspace created, but daemon startup failed; fix startup and rerun --host",
 			"daemon_start_failed",

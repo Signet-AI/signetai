@@ -43,7 +43,7 @@ import {
 	parseSimpleYaml,
 	preflightWorkspace,
 	resolveDaemonRuntime,
-	resolveLaunchdExecutable,
+	findLaunchdExecutable,
 	resolveSignetDaemonUrl,
 	WORKSPACE_ENV_KEYS,
 	type DaemonRuntime,
@@ -1517,6 +1517,7 @@ export function getDaemonStatus(
 
 export interface DaemonStartArgsInput {
 	readonly daemonPath: string;
+	readonly command: readonly string[];
 	readonly runtime?: DaemonRuntime;
 	readonly agentsDir: string;
 	readonly port: number;
@@ -1620,7 +1621,7 @@ export function buildSystemdDaemonStartArgs(input: SystemdDaemonStartArgsInput):
 		"--property=StandardOutput=null",
 		`--property=StandardError=append:${input.startupLogPath}`,
 		...Object.entries(environment).map(([key, value]) => `--setenv=${key}=${value}`),
-		...resolveDaemonLaunchCommand(input.daemonPath, sourceEnvironment, runtime),
+		...input.command,
 	];
 }
 
@@ -1792,25 +1793,18 @@ export function resolveDaemonRuntimeCommand(
 	runtime?: DaemonRuntime,
 ): string {
 	const selectedRuntime = runtime ?? resolveDaemonRuntime(undefined, env);
-	if (selectedRuntime === "bun-js") {
-		if (isBunExecutablePath(execPath)) return execPath;
-		const found = findExecutableOnPath("bun", pathValue);
-		if (found) return found;
-		if (process.platform === "darwin") return resolveLaunchdExecutable("bun", { environment: env, pathValue });
-		throw new Error("bun executable not found on PATH. Reinstall bun or run signet with bun-js.");
-	}
-
-	if (env.SIGNET_DIR) {
+	if (selectedRuntime !== "bun-js" && env.SIGNET_DIR) {
 		const nodeName = process.platform === "win32" ? "node.exe" : "node";
 		const bundledNode = join(env.SIGNET_DIR, "runtime", "node", "bin", nodeName);
 		if (existsSync(bundledNode)) return bundledNode;
 	}
 
 	if (isBunExecutablePath(execPath)) return execPath;
-	const found = findExecutableOnPath("bun", pathValue);
+	const found =
+		findExecutableOnPath("bun", pathValue) ??
+		(process.platform === "darwin" ? findLaunchdExecutable("bun", { environment: env, pathValue }) : null);
 	if (found) return found;
-	if (process.platform === "darwin") return resolveLaunchdExecutable("bun", { environment: env, pathValue });
-	throw new Error("bun executable not found on PATH. Reinstall bun or run signet with bun.");
+	throw new Error("bun executable not found on PATH. Install Bun, or start the compiled daemon runtime.");
 }
 
 function isJavaScriptDaemonPath(path: string): boolean {
@@ -1822,7 +1816,7 @@ export function resolveDaemonLaunchCommand(
 	daemonPath: string,
 	env: NodeJS.ProcessEnv = process.env,
 	runtime?: DaemonRuntime,
-): string[] {
+): [string, ...string[]] {
 	const selectedRuntime = runtime ?? resolveDaemonRuntime(undefined, env);
 	if (!isJavaScriptDaemonPath(daemonPath)) {
 		if (selectedRuntime === "bun-js") {
@@ -1997,7 +1991,7 @@ export function buildLaunchdDaemonPlist(input: LaunchdDaemonPlistInput): string 
 	});
 	return buildLaunchdPlist({
 		label,
-		programArguments: resolveDaemonLaunchCommand(input.daemonPath, sourceEnvironment, runtime),
+		programArguments: input.command,
 		environment,
 		workingDirectory: process.cwd(),
 		standardOutPath: "/dev/null",
@@ -2090,8 +2084,7 @@ export async function waitForDaemonLiveness(
 
 export async function startDaemon(
 	agentsDir: string = AGENTS_DIR,
-	preferredRuntime?: DaemonRuntime,
-	preferredDaemonPath?: string,
+	preferredSpec?: DaemonLaunchSpec,
 	target?: { readonly origin: string },
 ): Promise<boolean> {
 	if (target) await assertHostPortAvailable(target.origin, resolveDaemonNetwork(agentsDir, process.env).bind);
@@ -2103,21 +2096,16 @@ export async function startDaemon(
 		return false;
 	}
 
-	const runtimeRequested = preferredRuntime !== undefined || Boolean(process.env[DAEMON_RUNTIME_ENV]?.trim());
 	const daemonProcess = await hasDaemonProcess(agentsDir);
 	if (target && daemonProcess) throw new Error("This workspace already owns a daemon; stop it before setup --host");
 	let spec: DaemonLaunchSpec;
 	try {
-		spec = resolveDaemonLaunchSpec(process.env, {
-			runtime: preferredRuntime,
-			daemonPath: preferredDaemonPath,
-			origin: target?.origin,
-		});
+		spec = preferredSpec ?? resolveDaemonLaunchSpec(process.env, { origin: target?.origin });
 		const existing = (): Promise<DaemonHealthState> =>
 			probeOwnedDaemon(resolveDaemonProbeUrls(agentsDir), { agentsDir });
 		const daemonRunning = !target && (await existing()).kind !== "down";
 		if (daemonRunning || daemonProcess) {
-			if (!runtimeRequested) return await waitForLocalDaemonReady(existing);
+			if (!spec.runtimeRequested) return await waitForLocalDaemonReady(existing);
 			if (daemonRunning && !(await waitForLocalDaemonReady(existing))) return false;
 			const current = await getDaemonStatus();
 			if (current.running && current.runtime === spec.runtime) return true;
@@ -2130,7 +2118,7 @@ export async function startDaemon(
 		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
 		return false;
 	}
-	const { runtime, daemonPath, port } = spec;
+	const { runtime, daemonPath, command, port } = spec;
 
 	if (runtime === "bun-js") console.log(chalk.dim(`  Daemon JavaScript bundle: ${daemonPath}`));
 
@@ -2179,6 +2167,7 @@ export async function startDaemon(
 	if (process.platform === "linux") {
 		const systemdArgs = buildSystemdDaemonStartArgs({
 			daemonPath,
+			command,
 			agentsDir,
 			runtime,
 			port,
@@ -2237,6 +2226,7 @@ export async function startDaemon(
 		}
 		const plistPath = await writeLaunchdDaemonPlist({
 			daemonPath,
+			command,
 			agentsDir,
 			runtime,
 			port,
@@ -2282,8 +2272,8 @@ export async function startDaemon(
 	}
 
 	if (!startedByServiceManager) {
-		const [command, ...args] = resolveDaemonLaunchCommand(daemonPath, process.env, runtime);
-		const proc = spawn(command, args, {
+		const [executable, ...args] = command;
+		const proc = spawn(executable, args, {
 			detached: true,
 			stdio: ["ignore", "ignore", stderrTarget],
 			env: daemonEnv,

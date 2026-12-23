@@ -13,7 +13,13 @@ describe("daemon launch spec", () => {
 		writeFileSync(daemonPath, "");
 		try {
 			const spec = resolveDaemonLaunchSpec({ SIGNET_PORT: "4123" }, { runtime: "compiled", daemonPath });
-			expect(spec).toEqual({ runtime: "compiled", daemonPath, port: 4123 });
+			expect(spec).toEqual({
+				runtime: "compiled",
+				runtimeRequested: true,
+				daemonPath,
+				command: [daemonPath],
+				port: 4123,
+			});
 			expect(resolveDaemonLaunchSpec({}, { runtime: "compiled", daemonPath }).port).toBe(3850);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -38,6 +44,7 @@ describe("daemon launch spec", () => {
 		];
 		const input = {
 			daemonPath: "/opt/signet/signet-daemon",
+			command: ["/opt/signet/signet-daemon"],
 			runtime: "compiled" as const,
 			agentsDir: "/sandbox/.agents",
 			port: 4123,
@@ -74,6 +81,7 @@ describe("daemon launch spec", () => {
 		const agentsDir = join(home, ".agents");
 		const input = {
 			daemonPath: "/opt/signet/signet-daemon",
+			command: ["/opt/signet/signet-daemon"],
 			runtime: "compiled" as const,
 			agentsDir,
 			port: 4123,

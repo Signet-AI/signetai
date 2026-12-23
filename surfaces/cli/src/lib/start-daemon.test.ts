@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 const RUNTIME = join(import.meta.dir, "runtime.ts");
+const LAUNCH_SPEC = join(import.meta.dir, "daemon-launch-spec.ts");
 
 const FAKE_DAEMON = `
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -136,11 +137,13 @@ async function start(
 	target: Fixture,
 	options: { readonly runtime?: "compiled"; readonly env?: Record<string, string> } = {},
 ): Promise<{ readonly started: boolean; readonly servingAtReturn: boolean; readonly stderr: string }> {
-	const args = [target.workspace, options.runtime, target.daemonPath].map((arg) => JSON.stringify(arg) ?? "undefined");
+	const request = { runtime: options.runtime, daemonPath: target.daemonPath };
 	const script = `
 		const { existsSync } = await import("node:fs");
 		const { startDaemon } = await import(${JSON.stringify(RUNTIME)});
-		const started = await startDaemon(${args.join(", ")});
+		const { resolveDaemonLaunchSpec } = await import(${JSON.stringify(LAUNCH_SPEC)});
+		const spec = resolveDaemonLaunchSpec(process.env, ${JSON.stringify(request)});
+		const started = await startDaemon(${JSON.stringify(target.workspace)}, spec);
 		const servingAtReturn = existsSync(${JSON.stringify(join(target.workspace, "serving"))});
 		console.log("RESULT " + JSON.stringify({ started, servingAtReturn }));
 		process.exit(0);
