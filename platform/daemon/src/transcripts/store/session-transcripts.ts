@@ -1780,30 +1780,32 @@ function mergeTranscriptContent(existing: string, incoming: string): string {
 		`${existing}\n${incoming}`
 	);
 }
-function comparableTurns(transcript: string, joinSpeaker: boolean): readonly string[] {
-	const turns: string[] = [];
-	let speaker = "";
+function comparableTurns(
+	transcript: string,
+	joinSpeaker: boolean,
+): readonly { readonly role: string; readonly text: string; readonly source: string }[] {
+	const turns: { role: string; text: string; source: string }[] = [];
 	for (const { role, content } of transcriptTextToTurns(transcript)) {
 		const text = content.trim();
-		turns.push(joinSpeaker && role === speaker ? `${turns.pop()}\n${text}` : `${TURN_LABELS[role]}${text}`);
-		speaker = role;
+		const source = `${TURN_LABELS[role]}${content}`;
+		const last = turns.at(-1);
+		if (joinSpeaker && last?.role === role) {
+			last.text += `\n${text}`;
+			last.source += `\n${source}`;
+		} else turns.push({ role, text, source });
 	}
 	return turns;
 }
 function withRetainedTurns(incoming: string, existing: string, joinSpeaker: boolean): string | undefined {
 	const retained = comparableTurns(existing, joinSpeaker);
 	let found = 0;
-	let restored = false;
 	const turns = comparableTurns(incoming, joinSpeaker).map((turn) => {
 		const kept = retained[found];
-		if (kept === undefined || withoutLineBreaks(kept) !== withoutLineBreaks(turn)) return turn;
+		if (kept?.role !== turn.role || withoutLineBreaks(kept.text) !== withoutLineBreaks(turn.text)) return turn.source;
 		found++;
-		if (kept === turn || kept === withoutLineBreaks(kept)) return turn;
-		restored = true;
-		return kept;
+		return kept.text !== turn.text && kept.text.includes("\n") ? kept.source : turn.source;
 	});
-	if (retained.length === 0 || found < retained.length) return undefined;
-	return restored ? turns.join("\n") : incoming;
+	return retained.length > 0 && found === retained.length ? turns.join("\n") : undefined;
 }
 export function markSessionTranscriptCompletedInTx(
 	db: WriteDb,

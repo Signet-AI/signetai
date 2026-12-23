@@ -330,6 +330,20 @@ describe("session transcript live turns", () => {
 			],
 			stored: code,
 		},
+		{
+			name: "a split reply between prompts sent one after the other",
+			live: `User: one\nUser: two\n${code}`,
+			file: [
+				["user", "one"],
+				["user", "two"],
+				["user", "write it"],
+				["assistant", "Here:"],
+				["assistant", answer.slice(6)],
+				["user", "three"],
+				["user", "four"],
+			],
+			stored: `User: one\nUser: two\n${code}\nUser: three\nUser: four`,
+		},
 	])(
 		"keeps one copy with its line breaks when a Claude Code session file has $name",
 		async ({ live, file, stored }) => {

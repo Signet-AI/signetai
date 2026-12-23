@@ -605,6 +605,7 @@ sys.exit(78)
             ([user,assistant([{"type":"text","text":"Checking."},{"type":"image","text":"x"},"odd"]),assistant("Done")],"Done","Checking.\nDone"),
             ([user,assistant("Will check whether it is blue."),{"role":"tool","content":"blue"}],"blue","Will check whether it is blue.\nblue"),
             ([user,assistant("blue"),assistant("Checking.")],"blue","blue\nChecking.\nblue"),
+            ([user,assistant("Checking."),assistant([{"type":"text","text":"First part"},{"type":"text","text":"Second part"}])],"First part\nSecond part","Checking.\nFirst part\nSecond part"),
             ([],"Done","Done"),
         ):
             with self.subTest(expected=expected): self.assertEqual(transport.turn_reply_text(messages,final),expected)
