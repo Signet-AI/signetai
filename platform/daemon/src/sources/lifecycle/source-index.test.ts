@@ -6,7 +6,7 @@ import { addObsidianSource, loadSourcesConfig, type SignetSourceEntry } from "@s
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { startNativeMemoryBridge } from "../providers/native-memory/provider";
-import type { SourceIndexDeps } from "./source-index";
+import { admitSourceIndex, type SourceIndexDeps } from "./source-index";
 import { removeConfiguredSource } from "./source-removal";
 import { type SourceIndexJob, SourceRuns } from "./source-runs";
 import { admitDueSources } from "./source-schedule";
@@ -47,8 +47,8 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function addVault(excludeGlobs: readonly string[] = []): SignetSourceEntry {
-	const added = addObsidianSource({ root: vault, name: "Vault", excludeGlobs }, dir);
+function addVault(excludeGlobs: readonly string[] = [], root = vault): SignetSourceEntry {
+	const added = addObsidianSource({ root, name: "Vault", excludeGlobs }, dir);
 	if (!added.ok) throw new Error(added.error);
 	return added.source;
 }
@@ -66,6 +66,17 @@ async function poll(source: SignetSourceEntry): Promise<SourceIndexJob | undefin
 		await Bun.sleep(10);
 	}
 	throw new Error("Timed out waiting for the scheduled run");
+}
+
+async function reindex(source: SignetSourceEntry): Promise<SourceIndexJob | undefined> {
+	const before = runs.history("default", source.id);
+	const current = loadSourcesConfig(dir).sources.find((entry) => entry.id === source.id);
+	if (current) admitSourceIndex(current, deps);
+	for (let attempt = 0; attempt < 5_000; attempt++) {
+		if (runs.history("default", source.id) !== before) return runs.job("default", source.id);
+		await Bun.sleep(10);
+	}
+	throw new Error("Timed out waiting for the requested run");
 }
 
 function contents(source: SignetSourceEntry): readonly (readonly [string, number, string])[] {
@@ -442,4 +453,105 @@ test("a note that disappears and comes back unchanged is indexed again by the ne
 	await poll(source);
 	expect(contents(source)).toEqual(before);
 	expect(derived(source, "Beta")).toEqual({ search: 1, chunks: 1, entities: 1 });
+});
+
+function shared(): { readonly owner: string | null; readonly live: boolean; readonly text: string } | undefined {
+	return getDbAccessor().withReadDb((db) => {
+		const row = Object(
+			db
+				.prepare("SELECT source_id, is_deleted, content FROM memory_artifacts WHERE source_path = ?")
+				.get(join(vault, "nested", "Shared.md")),
+		);
+		return "content" in row
+			? { owner: row.source_id, live: row.is_deleted === 0, text: String(row.content).trim() }
+			: undefined;
+	});
+}
+
+function chunksOf(source: SignetSourceEntry): number {
+	return getDbAccessor().withReadDb((db) =>
+		Number(
+			Reflect.get(
+				Object(
+					db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE source_id LIKE ?").get(`${source.id}:%Shared.md#%`),
+				),
+				"n",
+			),
+		),
+	);
+}
+
+const SHARED = `# nested/Shared\n\n${LONG}`;
+
+async function overlappingVaults(): Promise<{
+	readonly parent: SignetSourceEntry;
+	readonly nested: SignetSourceEntry;
+}> {
+	deps = { ...deps, startBridge: embedded };
+	mkdirSync(join(vault, "nested"));
+	note("Top", LONG);
+	note("nested/Shared", LONG);
+	note("nested/Other", LONG);
+	const parent = addVault();
+	const nested = addVault([], join(vault, "nested"));
+	await reindex(parent);
+	await reindex(nested);
+	expect(shared()).toEqual({ owner: parent.id, live: true, text: SHARED });
+	return { parent, nested };
+}
+
+test("a note excluded from the parent vault stays indexed for the nested vault that covers it", async () => {
+	const { parent, nested } = await overlappingVaults();
+	addVault(["nested/**"]);
+	await reindex(parent);
+	expect(shared()).toEqual({ owner: parent.id, live: true, text: SHARED });
+	expect([chunksOf(parent), chunksOf(nested)]).toEqual([0, 1]);
+	await reindex(nested);
+	expect(shared()).toEqual({ owner: nested.id, live: true, text: SHARED });
+	await reindex(parent);
+	expect(shared()).toEqual({ owner: nested.id, live: true, text: SHARED });
+	addVault(["Shared.md"], join(vault, "nested"));
+	await reindex(nested);
+	expect(shared()).toEqual({ owner: nested.id, live: false, text: "" });
+	expect([chunksOf(parent), chunksOf(nested)]).toEqual([0, 0]);
+});
+
+test("two vaults that both cover a note do not take it from each other", async () => {
+	const { parent, nested } = await overlappingVaults();
+	const written = (): readonly unknown[] =>
+		getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT source_path, source_id, updated_at FROM memory_artifacts ORDER BY source_path").all(),
+		);
+	const before = written();
+	for (const source of [nested, parent, nested]) await reindex(source);
+	expect(written()).toEqual(before);
+	expect(shared()?.owner).toBe(parent.id);
+});
+
+test("removing the parent vault leaves the nested vault's notes indexed after its next scan", async () => {
+	const { parent, nested } = await overlappingVaults();
+	expect(await removeConfiguredSource({ source: parent, agentId: "default", agentsDir: dir, runs })).toMatchObject({
+		status: "removed",
+	});
+	await reindex(nested);
+	expect(shared()).toEqual({ owner: nested.id, live: true, text: SHARED });
+	expect([chunksOf(parent), chunksOf(nested)]).toEqual([0, 1]);
+	expect(contents(parent)).toEqual([]);
+});
+
+test("only the nested vault decides that its missing notes are gone", async () => {
+	const { parent, nested } = await overlappingVaults();
+	renameSync(join(vault, "nested"), join(dir, "away"));
+	mkdirSync(join(vault, "nested"));
+	await reindex(parent);
+	expect(await reindex(nested)).toMatchObject({ status: "paused" });
+	expect(shared()).toEqual({ owner: parent.id, live: true, text: SHARED });
+	rmSync(join(vault, "nested"), { recursive: true, force: true });
+	renameSync(join(dir, "away"), join(vault, "nested"));
+	rmSync(join(vault, "nested", "Shared.md"));
+	await reindex(parent);
+	expect(shared()?.live).toBe(true);
+	await reindex(nested);
+	expect(shared()).toEqual({ owner: parent.id, live: false, text: "" });
+	expect([chunksOf(parent), chunksOf(nested)]).toEqual([0, 0]);
 });

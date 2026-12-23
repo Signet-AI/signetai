@@ -43,7 +43,7 @@ export async function purgeSourceItems(input: SourceItemPurgeInput): Promise<Sou
 		const batch = input.sourcePaths.slice(start, start + ITEM_BATCH);
 		for (const sourcePath of batch) {
 			if (!input.fence()) return { structure, tombstoned };
-			structure += await purgeItemStructure(input, sourcePath);
+			structure += await purgeSourceItemStructure(input, sourcePath);
 		}
 		if (!input.fence()) return { structure, tombstoned };
 		await dbOwnerTransaction(
@@ -69,7 +69,7 @@ export async function purgeSelectedSourceItems(scope: SourceItemScope, selection
 	}
 }
 
-async function purgeItemStructure(scope: SourceItemScope, sourcePath: string): Promise<number> {
+export async function purgeSourceItemStructure(scope: SourceItemScope, sourcePath: string): Promise<number> {
 	const { sourceId, agentId, vaultRoot } = scope;
 	if (vaultRoot === undefined) {
 		const purged = await purgeSourceArtifactStructureAsync({ agentId, sourceId, sourcePath });
