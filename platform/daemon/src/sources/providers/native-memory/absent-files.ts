@@ -47,13 +47,14 @@ export async function* absentArtifactPaths(
 	}
 }
 
-export async function withoutFilesOfOtherVaults<File extends { readonly path: string }>(
+export async function pathsHeldByOtherVaults(
 	source: NativeMemorySource,
 	agentId: string,
-	files: readonly File[],
+	files: readonly { readonly path: string }[],
 	signal: AbortSignal,
-): Promise<readonly File[]> {
-	if (source.harness !== "obsidian" || source.sourceId === undefined || files.length === 0) return files;
+): Promise<ReadonlySet<string>> {
+	const held = new Set<string>();
+	if (source.harness !== "obsidian" || source.sourceId === undefined || files.length === 0) return held;
 	const paths = files.map((file) => file.path.replace(/\\/g, "/"));
 	const rows = await dbOwnerQuery<
 		readonly { readonly path: string; readonly sourceId: string; readonly vaultRoot: string }[]
@@ -62,12 +63,11 @@ export async function withoutFilesOfOtherVaults<File extends { readonly path: st
 		lane: "read",
 		signal,
 	});
-	const held = new Set<string>();
 	const purge = { agentId, at: new Date().toISOString(), fence: () => !signal.aborted };
 	for (const { path, sourceId, vaultRoot } of rows)
 		if (source.overlapping?.some((other) => other.id === sourceId)) held.add(path);
 		else await purgeSourceItems({ ...purge, sourceId, vaultRoot, sourcePaths: [path] });
-	return files.filter((_, index) => !held.has(paths[index] ?? ""));
+	return held;
 }
 
 export async function isBlankOrGone(path: string, mayBeGone: boolean): Promise<boolean> {

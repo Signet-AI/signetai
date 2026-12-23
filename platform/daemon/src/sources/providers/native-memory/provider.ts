@@ -31,7 +31,7 @@ import {
 	readNativeSourceSyncState,
 	clearNativeSourceSyncCheckpoint,
 } from "./sync-state";
-import { absentArtifactPaths, isBlankOrGone, nestedRoots, withoutFilesOfOtherVaults } from "./absent-files";
+import { absentArtifactPaths, isBlankOrGone, nestedRoots, pathsHeldByOtherVaults } from "./absent-files";
 import { isWithin } from "./directory";
 import type { EmbeddingConfig } from "../../../config/memory-config";
 import { hashNormalizedBody } from "../../lifecycle/artifact-body";
@@ -1382,6 +1382,7 @@ export function startNativeMemoryBridge(
 			let scanComplete = true;
 			let scannedFromRoot = true;
 			let refused = 0;
+			let waiting = false;
 			let sourcePaused = false;
 			if (rootExists) {
 				const fileDelayMs = sourceFileDelayMs(source, options);
@@ -1453,18 +1454,22 @@ export function startNativeMemoryBridge(
 						await yielder();
 						await sleep(fileDelayMs);
 					}
-					const files = await withoutFilesOfOtherVaults(source, agentId, page.files, signal);
-					for (const [fileIndex, file] of files.entries()) {
+					const held = await pathsHeldByOtherVaults(source, agentId, page.files, signal);
+					for (const [fileIndex, file] of page.files.entries()) {
 						if (cancelRequested) throw new Error("native source sync cancelled");
 						if (resumePath && file.path.replace(/\\/g, "/") <= resumePath.replace(/\\/g, "/")) continue;
 						if (scanned >= maxFilesPerScan) break;
 						scanned++;
+						if (held.has(file.path.replace(/\\/g, "/"))) {
+							waiting = true;
+							continue;
+						}
 						let embeddingStatus: string | undefined;
 						const retryCheckpoint: NativeSourceSyncCheckpoint = {
 							cursor,
 							frontier: [
 								...page.frontier,
-								...files
+								...page.files
 									.slice(fileIndex)
 									.map((next) => next.path)
 									.reverse(),
@@ -1487,12 +1492,12 @@ export function startNativeMemoryBridge(
 								cursor: file.path.replace(/\\/g, "/"),
 								frontier: [
 									...page.frontier,
-									...files
+									...page.files
 										.slice(fileIndex + 1)
 										.map((next) => next.path)
 										.reverse(),
 								],
-								complete: page.complete && fileIndex === files.length - 1,
+								complete: page.complete && fileIndex === page.files.length - 1,
 							},
 							syncCheckpointOnProviderFailure: retryCheckpoint,
 							onEmbeddingStatus: (status) => {
@@ -1552,7 +1557,7 @@ export function startNativeMemoryBridge(
 					cursor = page.nextCursor;
 					frontier = page.frontier;
 					pageComplete = page.complete;
-					if (dbAvailable && scanned === pageScannedBefore) {
+					if (dbAvailable && (held.size > 0 || scanned === pageScannedBefore)) {
 						await writeNativeSourceSyncCheckpoint(
 							agentId,
 							key,
@@ -1597,6 +1602,7 @@ export function startNativeMemoryBridge(
 				await clearNativeSourceSyncCheckpoint({ agentId, source, signal });
 			}
 			let unfinished = sourcePaused ? undefined : unfinishedReason(rootExists, scanComplete, refused);
+			if (waiting) unfinished ??= "another vault still holds some of these notes; they are indexed after its next scan";
 			const complete = scanComplete && scannedFromRoot && refused === 0;
 			if (dbAvailable && (source.harness === "obsidian" ? rootExists : complete || !rootExists))
 				for await (const path of absentArtifactPaths(source, agentId, current, signal)) {
