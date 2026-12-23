@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { printableUrl } from "../memorybench/src/utils/url";
 
 const repoRoot = resolve(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const canaryFile = join(repoRoot, "memorybench/config/autoresearch/longmemeval-canary-12.txt");
@@ -256,7 +257,10 @@ function status(): void {
 
 function shellLine(env: Record<string, string>, command: string[]): string {
 	const envText = Object.entries(env)
-		.map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+		.map(([key, value]) => {
+			if (key.endsWith("_API_KEY")) return `${key}="<api key>"`;
+			return `${key}=${JSON.stringify(value.includes("://") ? printableUrl(value) : value)}`;
+		})
 		.join(" ");
 	return `${envText} ${command.map((part) => JSON.stringify(part)).join(" ")}`;
 }

@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
+import { printableUrl } from "../memorybench/src/utils/url";
 
 const repoRoot = resolve(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const openRouterBaseUrl = "https://openrouter.ai/api/v1";
@@ -161,6 +162,10 @@ async function findFreePort(): Promise<number> {
 	});
 }
 
+function printableArgs(args: readonly string[]): string {
+	return args.map((arg) => (arg.includes("://") ? printableUrl(arg) : arg)).join(" ");
+}
+
 function run(command: string, args: string[], env?: NodeJS.ProcessEnv, cwd = repoRoot): Promise<void> {
 	return new Promise((resolveRun, reject) => {
 		const child = spawn(command, args, {
@@ -173,7 +178,7 @@ function run(command: string, args: string[], env?: NodeJS.ProcessEnv, cwd = rep
 			if (code === 0) {
 				resolveRun();
 			} else {
-				reject(new Error(`${command} ${args.join(" ")} failed with ${signal ?? code}`));
+				reject(new Error(`${command} ${printableArgs(args)} failed with ${signal ?? code}`));
 			}
 		});
 	});
@@ -726,7 +731,8 @@ async function fetchOpenRouterKeyStatus(baseUrl: string, apiKey: string): Promis
 		headers: { authorization: `Bearer ${apiKey}` },
 		signal: AbortSignal.timeout(OPENROUTER_SNAPSHOT_TIMEOUT_MS),
 	});
-	if (!response.ok) throw new Error(`GET ${baseUrl}/key failed with ${response.status} ${response.statusText}`);
+	if (!response.ok)
+		throw new Error(`GET ${printableUrl(`${baseUrl}/key`)} failed with ${response.status} ${response.statusText}`);
 	const body = (await response.json()) as { data?: unknown };
 	if (typeof body.data !== "object" || body.data === null) {
 		throw new Error("OpenRouter key status response had no data object");
@@ -751,7 +757,8 @@ async function fetchOpenRouterEndpoints(
 		headers: { authorization: `Bearer ${apiKey}` },
 		signal: AbortSignal.timeout(OPENROUTER_SNAPSHOT_TIMEOUT_MS),
 	});
-	if (!response.ok) throw new Error(`GET ${baseUrl}/models/${modelId}/endpoints failed with ${response.status}`);
+	if (!response.ok)
+		throw new Error(`GET ${printableUrl(`${baseUrl}/models/${modelId}/endpoints`)} failed with ${response.status}`);
 	const body = (await response.json()) as { data?: { endpoints?: unknown } };
 	const endpoints = body.data?.endpoints;
 	if (!Array.isArray(endpoints)) throw new Error(`OpenRouter endpoints response for ${modelId} had no endpoint list`);
@@ -859,7 +866,9 @@ function workspaceEmbedding(workspace: BenchWorkspace | null): { provider: strin
 	if (!workspace) return { provider: BENCH_EMBEDDING_PROVIDER };
 	const provider = workspace.embedding?.provider ?? BENCH_EMBEDDING_PROVIDER;
 	const endpoint = workspace.embedding?.base_url ?? workspace.embedding?.endpoint;
-	return ["native", "local", "none"].includes(provider) || !endpoint ? { provider } : { provider, endpoint };
+	return ["native", "local", "none"].includes(provider) || !endpoint
+		? { provider }
+		: { provider, endpoint: printableUrl(endpoint) };
 }
 
 function isLocalEmbedding({ provider, endpoint }: { provider: string; endpoint?: string }): boolean {
@@ -913,7 +922,7 @@ async function main(): Promise<void> {
 	const apiKey = resolveBenchApiKey(process.env, model.providerFamily);
 	if (!apiKey && !isLocalEndpoint(model.endpoint) && !benchUsesSubscription(model.providerFamily)) {
 		throw new Error(
-			`The benchmark daemon needs an API key for ${model.endpoint || model.providerFamily}; set ${BENCH_CREDENTIAL_ENV} or ${benchApiKeyEnv(model.providerFamily)} in memorybench/.env`,
+			`The benchmark daemon needs an API key for ${model.endpoint ? printableUrl(model.endpoint) : model.providerFamily}; set ${BENCH_CREDENTIAL_ENV} or ${benchApiKeyEnv(model.providerFamily)} in memorybench/.env`,
 		);
 	}
 	if (!parsed.dryRun) {
@@ -960,7 +969,7 @@ async function main(): Promise<void> {
 		const dreaming: PlannedModel = {
 			model: model.model,
 			provider: model.providerFamily,
-			endpoint: model.providerFamily === "openai-compatible" ? model.endpoint : null,
+			endpoint: model.providerFamily === "openai-compatible" ? printableUrl(model.endpoint) : null,
 		};
 		if (parsed.localOnly) {
 			const otherTargets = Object.entries(existing?.inference.targets ?? {}).filter(([name]) => name !== "background");
@@ -972,7 +981,7 @@ async function main(): Promise<void> {
 						{
 							model: other.executor ?? "unknown executor",
 							provider: other.executor ?? "unknown",
-							endpoint: other.executor === "openai-compatible" ? (other.endpoint ?? null) : null,
+							endpoint: other.executor === "openai-compatible" && other.endpoint ? printableUrl(other.endpoint) : null,
 						},
 					]),
 				),
@@ -1004,7 +1013,7 @@ async function main(): Promise<void> {
 		if (parsed.ingestOpenRouter && !useOpenRouterIngest) {
 			console.log("--ingest-openrouter only applies to bench:ingest; leaving current command model config unchanged.");
 		}
-		console.log(`Workspace setup: bun ${setupArgs.join(" ")}`);
+		console.log(`Workspace setup: bun ${printableArgs(setupArgs)}`);
 		console.log(`MemoryBench command: bun src/index.ts ${memorybenchArgs.join(" ")}`);
 		if (parsed.dryRun) return;
 
