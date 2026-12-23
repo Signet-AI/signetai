@@ -26,6 +26,20 @@ Why: Signet offers one portable memory interface across harnesses without becomi
 
 Owner: `platform/daemon/src/sources/providers/native-memory/provider.ts`.
 
+## One admission runs every configured source
+
+Startup, scheduled, and requested runs of a configured source all start through `SourceRuns`. It joins a request with the same settings to the live run, replaces a run whose settings changed, and gives removal and snapshot import a hold that cancels the live run and blocks new ones. Code that writes source artifacts outside an admitted run can write rows after a removal has reported success.
+
+The admission is in-process only. After a restart, startup admission and the deletion tombstones reconstruct what is still owed.
+
+Owner: `platform/daemon/src/sources/lifecycle/source-runs.ts`, `source-removal.ts`.
+
+## Only a complete scan proves an item is gone
+
+A source item is removed only when a scan that started at the root read everything and did not see it. An unmounted vault often looks like an empty folder, and a resumed scan sees only the remaining files, so both keep every row. Removed items keep a tombstone with no text or metadata; health warns only when text or chunks remain.
+
+Owner: `platform/daemon/src/sources/lifecycle/item-purge.ts`.
+
 ## Claim premises must resolve to real evidence
 
 A claim premise is accepted only when it names a canonical episodic source kind (`memory`, `artifact`, `transcript`, or `summary`) and the row exists for the same agent. A supplied quote must occur in the immutable source content. A missing source or mismatched quote is a conflict; a source owned by another agent or outside the authorized project or session is forbidden. Session-scoped calls fail closed when the source's session cannot be proven.
