@@ -79,9 +79,9 @@ and indexes a text version of it.
 - 25 MiB per file, before and after conversion to text.
 - 100 MiB per import.
 
-Too many files, more than 100 MiB of files, or any `.jsonl` file rejects the whole
-import. Import `.jsonl` exports through
-[**Agent transcripts**](#import-agent-transcripts) instead. Any other empty,
+Too many files or any `.jsonl` file rejects the whole import. Import `.jsonl`
+exports through [**Agent transcripts**](#import-agent-transcripts) instead. Going
+over 100 MiB can reject the whole import or fail only some files. Any other empty,
 unsupported, oversized, or unreadable file fails on its own and the others
 continue. Status codes and response fields are in the
 [file import API](/api/documents-sources/#file-imports).

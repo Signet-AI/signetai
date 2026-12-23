@@ -47,13 +47,13 @@ Exceptions:
 | `SIGNET_ACP_ALLOWED_ORIGINS` | unset | Comma-separated origins allowed as an ACP `baseUrl` even when they use `http` or a private or local host | daemon |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama URL for the native-embedding fallback and the Ollama status probe. Must be a full URL | daemon |
 
-CLI commands pick the daemon URL for their requests in this order. `--url` overrides all of them. `--local` uses `http://127.0.0.1:$SIGNET_PORT` instead.
+CLI commands normally pick the daemon URL for their requests in this order. `--url` takes precedence over the list. `--local` selects `http://127.0.0.1:$SIGNET_PORT` and cannot be combined with `--url` or `--org`.
 
 1. `SIGNET_DAEMON_URL`.
 2. `daemon.url` in the client config file that `signet login` writes (`~/.config/signet/config.yaml`, or `%APPDATA%\signet\config.yaml` on Windows), or in `agent.yaml` when that file does not exist. Skipped when `SIGNET_HOST` or `SIGNET_PORT` is set.
 3. `http://$SIGNET_HOST:$SIGNET_PORT`.
 
-Some commands first check that a daemon is running, and that check can use a different address. See [Daemon not running](/cli/environment/#daemon-not-running).
+Some requests go elsewhere. The check for a running daemon can use a different address (see [Daemon not running](/cli/environment/#daemon-not-running)), and so can `signet daemon logs` (see [Work with a remote daemon](/getting-started/operate/#work-with-a-remote-daemon)).
 
 When no other URL is configured, other clients that use Signet's shared resolver use `SIGNET_DAEMON_URL`, then `http://$SIGNET_HOST:$SIGNET_PORT`.
 

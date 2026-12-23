@@ -102,7 +102,7 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 | --- | --- |
 | `repairGuidance` names `signet repair migration-verify` | Run that command. |
 | `incrementalProgress.unverifiedIndexes` lists indexes | The sweep could not verify those indexes. To check them, run `GET /api/repair/integrity-check` at a quiet time; it blocks other requests while it runs. |
-| Neither | Migration verification or the sweep has not finished. Wait for it. If it does not change after a few hours, read the daemon log. |
+| Neither | Migration verification or the sweep is still running, or it stopped before it finished. Check `phase`, `incrementalProgress`, and the daemon log to find out which. |
 
 ## Work piles up or jobs die
 

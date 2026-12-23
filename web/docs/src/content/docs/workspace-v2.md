@@ -101,9 +101,9 @@ with the reason. If the daemon did not start, see
 [The daemon refuses to start](#the-daemon-refuses-to-start).
 `GET /api/status` reports the current version as `workspaceLayout.version`.
 
-On Windows, the upgrade can fail while moving `.daemon/`. The workspace then
-stays on v1, which keeps working
-([#2173](https://github.com/Signet-AI/signetai/issues/2173)).
+On Windows, moving `.daemon/` can block the upgrade
+([#2173](https://github.com/Signet-AI/signetai/issues/2173)). See
+[Blocking and interruption](#blocking-and-interruption).
 
 ### What moves
 
@@ -178,7 +178,7 @@ not test one.
 |---|---|
 | `root-authored` | `protected` when `workspace-layout.json`, `agent.yaml`, `.sigignore`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md` are all committed to the workspace's Git repository with no changes; otherwise `missing` |
 | `skills` | `protected` when `skills/` is its own Git repository with no uncommitted changes; otherwise `missing` |
-| `managed-originals`, `sqlite`, `transcripts` | `protected` when Signet finds a backup receipt in one of a few fixed directories in the workspace root, such as `backup/`; otherwise `missing`. It does not look in `data/snapshots/` or check the backup's contents. |
+| `managed-originals`, `sqlite`, `transcripts` | `protected` when Signet finds matching backup receipt metadata in one of a few fixed directories in the workspace root, such as `backup/`; otherwise `missing`. `sqlite` and `transcripts` also need the live database or transcripts to exist. Signet does not look in `data/snapshots/` or check the backup's contents. |
 | `external-sources` | `external` when `sources.json` exists, even if it lists no sources; otherwise `protected` |
 | `runtime` | `protected` with proof that it was recreated; otherwise `unverified` |
 | `filesystem-cache` | Always `excluded-rebuildable` |

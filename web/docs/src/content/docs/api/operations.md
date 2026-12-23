@@ -621,10 +621,13 @@ batches.
 
 With `fullSweep: true`, `details` normally has the `operationId`, `status`,
 and `remaining`. While `details.status` is `running`, repeat the request with
-that `operationId` to process the next batch. An unknown `operationId` returns
-`400`. One that belongs to another agent, embedding model, or embedding
-profile returns `409` and marks that operation `failed`. A `failed` operation
-cannot be resumed: it returns `500` with `code: "repair_failed"`.
+that `operationId` to process the next batch. Other requests ignore
+`operationId`.
+
+Once a full sweep passes the repair gate, an unknown `operationId` returns
+`400`. One that belongs to another agent, embedding model, or embedding profile
+returns `409` and marks that operation `failed`. A `failed` operation cannot be
+resumed; start a new sweep without an `operationId`.
 
 | Result | HTTP | `outcome` |
 |---|---|---|
