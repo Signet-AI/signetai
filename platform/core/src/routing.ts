@@ -1027,11 +1027,38 @@ export function validateRoutingReferences(config: RoutingConfig): readonly Routi
 	return issues;
 }
 
+const ROUTING_CONTAINERS = [
+	"accounts",
+	"targets",
+	"providers",
+	"policies",
+	"taskClasses",
+	"task_classes",
+	"workloads",
+] as const;
+
+function misshapenContainers(raw: Record<string, unknown>, keys: readonly string[]): RoutingValidationIssue[] {
+	return keys
+		.filter((key) => raw[key] !== undefined && raw[key] !== null && !isRecord(raw[key]))
+		.map((field) => ({ severity: "error", field, ref: "not a mapping", message: `${field} must be a mapping.` }));
+}
+
+function invalidRouting(issues: readonly RoutingValidationIssue[]): RouterResult<never> {
+	const errors = issues.filter((issue) => issue.severity === "error");
+	const summary = errors.map((issue) => `${issue.field}="${issue.ref}"`).join("; ");
+	return err("invalid-config", `Routing config has ${errors.length} invalid entr(ies): ${summary}`, {
+		issues: errors,
+		warnings: issues.filter((issue) => issue.severity === "warning"),
+	});
+}
+
 export function parseRoutingConfig(raw: unknown): RouterResult<RoutingConfig> {
 	const base = emptyRoutingConfig();
 	if (!isRecord(raw)) {
 		return ok(base);
 	}
+	const misshapen = misshapenContainers(raw, ["inference"]);
+	if (misshapen.length > 0) return invalidRouting(misshapen);
 	const embeddedInference = isRecord(raw.inference) ? raw.inference : null;
 	const standaloneInference = embeddedInference ? null : hasStandaloneRoutingShape(raw) ? raw : null;
 	const routingRaw = embeddedInference ?? standaloneInference;
@@ -1040,7 +1067,10 @@ export function parseRoutingConfig(raw: unknown): RouterResult<RoutingConfig> {
 	}
 
 	const accounts: Record<string, RoutingAccountConfig> = { ...base.accounts };
-	const invalidTargetIssues: RoutingValidationIssue[] = [];
+	const invalidTargetIssues = misshapenContainers(
+		routingRaw,
+		embeddedInference ? [...ROUTING_CONTAINERS, "agents"] : ROUTING_CONTAINERS,
+	);
 	if (isRecord(routingRaw.accounts)) {
 		for (const [accountId, accountRaw] of Object.entries(routingRaw.accounts)) {
 			const parsed = parseAccountConfig(accountRaw);
@@ -1148,16 +1178,7 @@ export function parseRoutingConfig(raw: unknown): RouterResult<RoutingConfig> {
 	};
 
 	const issues = [...invalidTargetIssues, ...validateRoutingReferences(config)];
-	const errors = issues.filter((issue) => issue.severity === "error");
-	if (errors.length > 0) {
-		const summary = errors.map((issue) => `${issue.field}="${issue.ref}"`).join("; ");
-		return err("invalid-config", `Routing config has ${errors.length} invalid entr(ies): ${summary}`, {
-			issues: errors,
-			warnings: issues.filter((issue) => issue.severity === "warning"),
-		});
-	}
-
-	return ok(config);
+	return issues.some((issue) => issue.severity === "error") ? invalidRouting(issues) : ok(config);
 }
 
 function workloadBindingForOperation(
