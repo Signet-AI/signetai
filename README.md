@@ -94,7 +94,7 @@ Read more: [Sources](https://docs.signetai.sh/sources/) · [Data portability](ht
 
 ## Harnesses
 
-A harness is the app or environment your agent runs in. Signet connects through each harness's own hooks, plugins, or extensions. Where a harness has lifecycle hooks, Signet supplies memory in the background, captures transcripts, and sends hook events as you work, so you don't start over when you switch agents. Gemini CLI connects through MCP only, so the agent reaches memory only when it calls a Signet tool. Kimi Code's session and prompt hooks currently fail ([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
+A harness is the app or environment your agent runs in. Signet connects through each harness's own hooks, plugins, or extensions. Where a harness has lifecycle hooks, Signet supplies memory in the background, captures transcripts, and sends hook events as you work, so you don't start over when you switch agents. Gemini CLI connects through MCP only, so the agent reaches memory only when it calls a Signet tool.
 
 |Harness|Integration|
 |---|---|
