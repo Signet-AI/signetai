@@ -86,11 +86,12 @@ bun run test:hermetic platform/daemon/
 Do not run bare `bun test` from the repository root. It skips that isolation,
 and the untracked `references/` checkout contains third-party test suites.
 
-The runner executes every file in one Bun process, so a module evaluated by one
-test file is shared by every later file. React DOM and Radix decide whether a
-DOM exists when they are first imported, and Radix keeps a no-op layout effect
-for the rest of the run if it was first imported without one: its dialogs and
-popovers then never open. The hermetic runner and the dashboard `bunfig.toml`
+The runner executes every file in one Bun process and gives each file fresh
+modules, so a test cannot rely on what an earlier file imported or registered.
+It also points model downloads at an unreachable host. React DOM and Radix
+decide whether a DOM exists when they are first imported, and Radix keeps a
+no-op layout effect for the rest of the file if it was imported without one:
+its dialogs and popovers then never open. The hermetic runner and the dashboard `bunfig.toml`
 preload `surfaces/dashboard/src/test/browser-modules.ts`, which imports both
 under a temporary happy-dom window before any test file runs. Add any other
 dashboard dependency that checks for `document` at import time to that preload.
