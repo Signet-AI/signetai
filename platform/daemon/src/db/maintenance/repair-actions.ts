@@ -1857,6 +1857,14 @@ export interface DedupStats {
 	readonly totalActive: number;
 }
 
+const DEDUP_AGENT = "COALESCE(NULLIF(m.agent_id, ''), 'default') = ?";
+const DEDUP_IDENTITY = `json_object('agentId', COALESCE(NULLIF(m.agent_id, ''), 'default'), 'project', COALESCE(m.project, ''), 'scope', COALESCE(m.scope, '__NULL__'), 'visibility', COALESCE(m.visibility, 'global'), 'compartmentId', m.compartment_id)`;
+const DEDUP_MEMBER = `m.is_deleted = 0 AND ${DEDUP_AGENT} AND ${DEDUP_IDENTITY} = ?`;
+const DEDUP_UNPROTECTED = "m.pinned = 0 AND m.manual_override = 0";
+const DEDUP_COLUMNS = `m.id, m.content, ${DEDUP_IDENTITY} AS identity, m.tags, m.importance,
+	m.access_count, m.update_count, m.updated_at, m.pinned, m.manual_override`;
+const SEMANTIC_CANDIDATE_CAP = 100;
+
 export async function getDedupStats(accessor: DbAccessor, agentId: string): Promise<DedupStats> {
 	return await accessor.withReadDbAsync(
 		async (db) => {
@@ -1864,12 +1872,12 @@ export async function getDedupStats(accessor: DbAccessor, agentId: string): Prom
 				.prepare(
 					`SELECT COUNT(*) AS clusters, COALESCE(SUM(excess), 0) AS excess_total
 				 FROM (
-					SELECT content_hash, COUNT(*) - 1 AS excess
-					FROM memories
-					WHERE is_deleted = 0 AND pinned = 0 AND manual_override = 0
-					  AND content_hash IS NOT NULL
-					  AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
-					GROUP BY content_hash, COALESCE(scope, '__NULL__'), project, visibility, compartment_id
+					SELECT COUNT(*) - 1 AS excess
+					FROM memories m
+					WHERE m.is_deleted = 0 AND ${DEDUP_UNPROTECTED}
+					  AND m.content_hash IS NOT NULL
+					  AND ${DEDUP_AGENT}
+					GROUP BY m.content_hash, ${DEDUP_IDENTITY}
 					HAVING COUNT(*) > 1
 				 )`,
 				)
@@ -1894,11 +1902,7 @@ export async function getDedupStats(accessor: DbAccessor, agentId: string): Prom
 interface DedupCandidate {
 	readonly id: string;
 	readonly content: string;
-	readonly content_hash: string;
-	readonly agent_id: string | null;
-	readonly project: string | null;
-	readonly visibility: string | null;
-	readonly compartment_id: number | null;
+	readonly identity: string;
 	readonly tags: string | null;
 	readonly importance: number;
 	readonly access_count: number;
@@ -1945,25 +1949,6 @@ function processCluster(
 	candidates: readonly DedupCandidate[],
 	ctx: RepairContext,
 ): { keeperId: string; removed: number } | null {
-	const partitions = new Map<string, DedupCandidate[]>();
-	for (const candidate of candidates) {
-		const key = JSON.stringify([candidate.agent_id, candidate.project, candidate.visibility, candidate.compartment_id]);
-		const partition = partitions.get(key) ?? [];
-		partition.push(candidate);
-		partitions.set(key, partition);
-	}
-	if (partitions.size > 1) {
-		let keeperId: string | undefined;
-		let removed = 0;
-		for (const partition of partitions.values()) {
-			const result = processCluster(db, partition, ctx);
-			if (result) {
-				keeperId ??= result.keeperId;
-				removed += result.removed;
-			}
-		}
-		return keeperId === undefined ? null : { keeperId, removed };
-	}
 	if (candidates.some((c) => c.pinned || c.manual_override)) {
 		return null;
 	}
@@ -2000,6 +1985,7 @@ function processCluster(
 		metadata: JSON.stringify({
 			mergedFrom: losers.map((l) => l.id),
 			mergedTags,
+			identity: keeper.identity,
 		}),
 		createdAt: now,
 		actorType: ctx.actorType,
@@ -2019,7 +2005,7 @@ function processCluster(
 			newContent: null,
 			changedBy: ctx.actor,
 			reason: "dedup: duplicate",
-			metadata: JSON.stringify({ duplicateOf: keeper.id }),
+			metadata: JSON.stringify({ duplicateOf: keeper.id, identity: keeper.identity }),
 			createdAt: now,
 			actorType: ctx.actorType,
 			requestId: ctx.requestId,
@@ -2063,40 +2049,31 @@ export async function deduplicateMemories(
 		async (db) => {
 			return db
 				.prepare(
-					`SELECT content_hash, COALESCE(scope, '__NULL__') AS scope_key, agent_id, project, visibility, compartment_id, COUNT(*) AS cnt
-				 FROM memories
-				 WHERE is_deleted = 0 AND pinned = 0 AND manual_override = 0
-				   AND content_hash IS NOT NULL
-				   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
-				 GROUP BY content_hash, scope_key, agent_id, project, visibility, compartment_id
+					`SELECT m.content_hash, ${DEDUP_IDENTITY} AS identity, COUNT(*) AS cnt
+				 FROM memories m
+				 WHERE m.is_deleted = 0 AND ${DEDUP_UNPROTECTED}
+				   AND m.content_hash IS NOT NULL
+				   AND ${DEDUP_AGENT}
+				 GROUP BY m.content_hash, identity
 				 HAVING COUNT(*) > 1
 				 ORDER BY cnt DESC
 				 LIMIT ?`,
 				)
-				.all<{
-					content_hash: string;
-					scope_key: string;
-					agent_id: string | null;
-					project: string | null;
-					visibility: string | null;
-					compartment_id: number | null;
-					cnt: number;
-				}>(options.agentId, batchSize);
+				.all<{ content_hash: string; identity: string; cnt: number }>(options.agentId, batchSize);
 		},
 		{ siteToken: "db:repair.exact-duplicate-candidates.read" },
 	);
 
 	if (dryRun) {
 		const totalExcess = hashClusters.reduce((sum, c) => sum + c.cnt - 1, 0);
-		let semanticClusterCount = 0;
-		if (semanticEnabled) {
-			const semanticClusters = await findSemanticDuplicates(accessor, options.agentId, semanticThreshold, batchSize);
-			semanticClusterCount = semanticClusters.length;
-		}
+		const semantic = semanticEnabled
+			? await findSemanticDuplicates(accessor, options.agentId, semanticThreshold, batchSize)
+			: undefined;
+		const semanticClusterCount = semantic?.clusters.length ?? 0;
 		limiter.record(action);
 		const parts = [`${hashClusters.length} exact cluster(s), ${totalExcess} excess duplicate(s)`];
-		if (semanticEnabled) {
-			parts.push(`${semanticClusterCount} semantic cluster(s)`);
+		if (semantic) {
+			parts.push(`${semanticClusterCount} semantic cluster(s)${semanticStopNote(semantic)}`);
 		}
 		return {
 			action,
@@ -2104,6 +2081,7 @@ export async function deduplicateMemories(
 			affected: 0,
 			clusters: hashClusters.length + semanticClusterCount,
 			message: `dry run: ${parts.join(", ")}`,
+			...semanticDetails(semantic),
 		};
 	}
 
@@ -2113,26 +2091,12 @@ export async function deduplicateMemories(
 		const removed = await withRepairWriteTx(
 			accessor,
 			(db) => {
-				const scopeFilter = cluster.scope_key === "__NULL__" ? "AND scope IS NULL" : "AND scope = ?";
-				const scopeArgs = cluster.scope_key === "__NULL__" ? [] : [cluster.scope_key];
 				const candidates = db
 					.prepare(
-						`SELECT id, content, content_hash, agent_id, project, visibility, compartment_id, tags, importance,
-							access_count, update_count, updated_at, pinned, manual_override
-					 FROM memories
-					 WHERE content_hash = ? AND is_deleted = 0
-					   AND pinned = 0 AND manual_override = 0
-					   ${scopeFilter} AND agent_id IS ? AND project IS ? AND visibility IS ? AND compartment_id IS ?
-					 ORDER BY importance DESC`,
+						`SELECT ${DEDUP_COLUMNS} FROM memories m
+					 WHERE m.content_hash = ? AND ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED}`,
 					)
-					.all<DedupCandidate>(
-						cluster.content_hash,
-						...scopeArgs,
-						cluster.agent_id,
-						cluster.project,
-						cluster.visibility,
-						cluster.compartment_id,
-					);
+					.all<DedupCandidate>(cluster.content_hash, options.agentId, cluster.identity);
 
 				const result = processCluster(db, candidates, ctx);
 				return result?.removed ?? 0;
@@ -2145,28 +2109,21 @@ export async function deduplicateMemories(
 			totalClusters++;
 		}
 	}
+	let semantic: SemanticSearch | undefined;
 	if (semanticEnabled && totalClusters < batchSize) {
-		const semanticClusters = await findSemanticDuplicates(
-			accessor,
-			options.agentId,
-			semanticThreshold,
-			batchSize - totalClusters,
-		);
+		semantic = await findSemanticDuplicates(accessor, options.agentId, semanticThreshold, batchSize - totalClusters);
 
-		for (const cluster of semanticClusters) {
+		for (const cluster of semantic.clusters) {
 			const removed = await withRepairWriteTx(
 				accessor,
 				(db) => {
-					const ids = cluster.map((c) => c.id);
-					const placeholders = ids.map(() => "?").join(", ");
+					const placeholders = cluster.ids.map(() => "?").join(", ");
 					const candidates = db
 						.prepare(
-							`SELECT id, content, content_hash, agent_id, project, visibility, compartment_id, tags, importance,
-								access_count, update_count, updated_at, pinned, manual_override
-						 FROM memories
-						 WHERE id IN (${placeholders}) AND is_deleted = 0`,
+							`SELECT ${DEDUP_COLUMNS} FROM memories m
+						 WHERE m.id IN (${placeholders}) AND ${DEDUP_MEMBER}`,
 						)
-						.all<DedupCandidate>(...ids);
+						.all<DedupCandidate>(...cluster.ids, options.agentId, cluster.identity);
 
 					const result = processCluster(db, candidates, ctx);
 					return result?.removed ?? 0;
@@ -2182,7 +2139,8 @@ export async function deduplicateMemories(
 	}
 
 	limiter.record(action);
-	const msg = `deduplicated ${totalRemoved} memory/memories across ${totalClusters} cluster(s)`;
+	const stopNote = semantic ? semanticStopNote(semantic) : "";
+	const msg = `deduplicated ${totalRemoved} memory/memories across ${totalClusters} cluster(s)${stopNote}`;
 
 	logger.info("pipeline", "repair: deduplication complete", {
 		affected: totalRemoved,
@@ -2198,12 +2156,29 @@ export async function deduplicateMemories(
 		affected: totalRemoved,
 		clusters: totalClusters,
 		message: msg,
+		...semanticDetails(semantic),
 	};
 }
 
 interface SemanticCandidate {
 	readonly id: string;
 	readonly embeddingId: string;
+	readonly identity: string;
+}
+
+interface SemanticSearch {
+	readonly clusters: readonly { readonly identity: string; readonly ids: readonly string[] }[];
+	readonly examined: number;
+	readonly stoppedEarly: boolean;
+}
+
+function semanticStopNote(search: SemanticSearch): string {
+	return search.stoppedEarly ? ` (semantic search stopped early after ${search.examined} candidate(s))` : "";
+}
+
+function semanticDetails(search: SemanticSearch | undefined): Pick<RepairResult, "details"> {
+	if (!search) return {};
+	return { details: { semanticExamined: search.examined, semanticStoppedEarly: search.stoppedEarly } };
 }
 
 async function findSemanticDuplicates(
@@ -2211,73 +2186,73 @@ async function findSemanticDuplicates(
 	agentId: string,
 	threshold: number,
 	maxClusters: number,
-): Promise<Array<Array<{ id: string }>>> {
-	const clusters: Array<Array<{ id: string }>> = [];
+): Promise<SemanticSearch> {
+	const clusters: { identity: string; ids: string[] }[] = [];
 	const seen = new Set<string>();
+	let examined = 0;
+	let stoppedEarly = false;
 
 	const candidates = await accessor.withReadDbAsync(
 		async (db) => {
 			return db
 				.prepare(
-					`SELECT m.id, e.id AS embedding_id
+					`SELECT m.id, e.id AS embeddingId, ${DEDUP_IDENTITY} AS identity
 				 FROM memories m
 				 JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
-				 WHERE m.is_deleted = 0 AND m.pinned = 0 AND m.manual_override = 0
-				   AND COALESCE(NULLIF(m.agent_id, ''), 'default') = ?
-				 ORDER BY m.created_at ASC
-				 LIMIT 500`,
+				 WHERE m.is_deleted = 0 AND ${DEDUP_UNPROTECTED}
+				   AND ${DEDUP_AGENT}
+				 ORDER BY m.created_at DESC
+				 LIMIT ?`,
 				)
-				.all(agentId) as Array<{ id: string; embedding_id: string }>;
+				.all<SemanticCandidate>(agentId, SEMANTIC_CANDIDATE_CAP + 1);
 		},
 		{ siteToken: "db:repair.semantic-duplicates.candidates.read" },
 	);
 
 	for (const candidate of candidates) {
 		if (seen.has(candidate.id)) continue;
-		if (clusters.length >= maxClusters) break;
+		if (clusters.length >= maxClusters || examined >= SEMANTIC_CANDIDATE_CAP) {
+			stoppedEarly = true;
+			break;
+		}
+		examined++;
 
 		const neighbors = await accessor.withReadDbAsync(
 			async (db) => {
 				const vecTable = activeVectorProjectionTable(db);
-				const vecRow = db.prepare(`SELECT embedding FROM ${vecTable} WHERE id = ?`).get(candidate.embedding_id) as
-					| { embedding: ArrayBuffer }
+				const vecRow = db.prepare(`SELECT embedding FROM ${vecTable} WHERE id = ?`).get(candidate.embeddingId) as
+					| { embedding: Uint8Array }
 					| undefined;
 
 				if (!vecRow) return [];
 
-				const queryVec = new Float32Array(vecRow.embedding);
 				const rows = db
 					.prepare(
 						`SELECT e.source_id, v.distance
 					 FROM ${vecTable} v
 					 JOIN embeddings e ON v.id = e.id
-					 JOIN memories m ON e.source_id = m.id
 					 WHERE v.embedding MATCH ? AND k = 6
-					   AND m.is_deleted = 0 AND m.pinned = 0 AND m.manual_override = 0
+					   AND v.id IN (
+						SELECT e.id FROM memories m
+						JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
+						WHERE ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED}
+					   )
 					 ORDER BY v.distance`,
 					)
-					.all(queryVec) as Array<{ source_id: string; distance: number }>;
-				return rows
-					.filter((r) => r.source_id !== candidate.id)
-					.filter((r) => {
-						const similarity = 1 - r.distance;
-						return similarity >= threshold;
-					})
-					.map((r) => ({ id: r.source_id }));
+					.all(vecRow.embedding, agentId, candidate.identity) as Array<{ source_id: string; distance: number }>;
+				return rows.filter((r) => r.source_id !== candidate.id && 1 - r.distance >= threshold).map((r) => r.source_id);
 			},
 			{ siteToken: "db:repair.semantic-duplicates.neighbors.read" },
 		);
 
 		if (neighbors.length > 0) {
-			const cluster = [{ id: candidate.id }, ...neighbors];
-			for (const member of cluster) {
-				seen.add(member.id);
-			}
-			clusters.push(cluster);
+			const ids = [candidate.id, ...neighbors];
+			for (const id of ids) seen.add(id);
+			clusters.push({ identity: candidate.identity, ids });
 		}
 	}
 
-	return clusters;
+	return { clusters, examined, stoppedEarly };
 }
 export function combineRepairResults(action: string, results: readonly RepairResult[]): RepairResult {
 	return {
