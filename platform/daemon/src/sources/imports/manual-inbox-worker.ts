@@ -1,7 +1,7 @@
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rmdir, unlink } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { attemptAsync } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { type ImportOutcome, readManagedOriginal } from "./inbox";
@@ -56,27 +56,21 @@ const hash = (bytes: Uint8Array, name: string) =>
 const temporary = (name: string) =>
 	name.startsWith(".") || name.endsWith(".part") || name.endsWith(".tmp") || name.endsWith(".crdownload");
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const errorCode = (error: unknown): unknown => (error instanceof Error && "code" in error ? error.code : undefined);
 const ASIDE = ".signet-removing-";
 
 async function putBack(held: string, inbox: string, name: string): Promise<void> {
-	const moved = await lstat(held);
-	const extension = extname(name);
-	const stem = name.slice(0, name.length - extension.length).slice(0, 50);
-	for (let copy = 1; copy <= 100; copy++) {
-		const target = join(inbox, copy === 1 ? name : `${stem} (${copy})${extension}`);
-		try {
-			await link(held, target);
-			return unlink(held);
-		} catch (error) {
-			const taken = await attemptAsync(() => lstat(target));
-			if (taken && taken.dev === moved.dev && taken.ino === moved.ino) return unlink(held);
-			if (taken) continue;
-			if (errorCode(error) === "EEXIST") continue;
-			return rename(held, target);
+	const target = join(inbox, name);
+	try {
+		await link(held, target);
+	} catch {
+		const [moved, taken] = await Promise.all([lstat(held), attemptAsync(() => lstat(target))]);
+		if (taken?.dev !== moved.dev || taken.ino !== moved.ino) {
+			const extension = extname(name);
+			const suffix = Buffer.byteLength(extension) > 20 ? "" : extension;
+			return rename(held, join(inbox, `restored-${randomUUID()}${suffix}`));
 		}
 	}
-	throw new Error(`no free name to restore ${name}`);
+	await unlink(held);
 }
 
 async function restoreAside(inbox: string): Promise<void> {

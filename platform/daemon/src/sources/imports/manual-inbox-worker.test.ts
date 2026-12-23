@@ -318,6 +318,36 @@ describe("manual inbox removal", () => {
 		expect(await readdir(run.inbox)).toEqual([]);
 	});
 
+	test.each([
+		["every numbered name is taken", "note.md", Array.from({ length: 99 }, (_, i) => `note (${i + 2}).md`)],
+		["the name is as long as the filesystem allows", `a.${"x".repeat(253)}`, []],
+	])("puts a file back when its name is taken and %s", async (_case, name, others) => {
+		const r = await root();
+		const a = admission();
+		a.enabled = true;
+		const inbox = join(r, "files");
+		const aside = join(inbox, ".signet-removing-left");
+		await mkdir(aside, { recursive: true });
+		await writeFile(join(aside, name), "held");
+		for (const refused of [name, ...others]) await writeFile(join(inbox, refused), "");
+		const imported: string[] = [];
+		const worker = startManualInboxWorker({
+			root: r,
+			admission: a,
+			pollMs: 10,
+			settleMs: 0,
+			maxFiles: 200,
+			dispatchDocument: async (row) => {
+				imported.push(new TextDecoder().decode(row.bytes));
+				return { outcome: "imported", sourceId: `source:${row.key}` };
+			},
+		});
+		for (let i = 0; i < 100 && !imported.includes("held"); i++) await new Promise((x) => setTimeout(x, 20));
+		await worker.stop();
+		expect(imported).toEqual(["held"]);
+		expect((await readdir(inbox)).toSorted()).toEqual([name, ...others].toSorted());
+	});
+
 	test("puts back a file left aside by a stopped worker", async () => {
 		const r = await root();
 		const a = admission();
