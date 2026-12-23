@@ -176,6 +176,17 @@ describe("deduplication scope", () => {
 		expect(live()).toEqual(["own-1", "own-2"]);
 	});
 
+	it("stays on the daemon's own agent when the request names none", async () => {
+		seed("default-1", { ...OWN, agent: "default" });
+		seed("default-2", { ...OWN, agent: "default" }, { embedding: vector(0.01) });
+		seed("own-1", OWN);
+		seed("own-2", OWN, { embedding: vector(0.01) });
+
+		await dedupe({ agentId: undefined });
+
+		expect(live()).toEqual(["default-2", "own-1", "own-2"]);
+	});
+
 	it("records the affected identity in the audit history", async () => {
 		seed("own-1", OWN);
 		seed("own-2", OWN, { embedding: vector(0.01) });
