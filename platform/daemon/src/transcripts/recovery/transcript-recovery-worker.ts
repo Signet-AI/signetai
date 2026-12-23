@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import { DbOwnerLineBuffer } from "../../db/owner/line-buffer";
 import { handleRecoveryStoreRequest, isRecoveryStoreRequest, RECOVERY_STORE_FRAME_BYTES } from "./store-transport";
-import { isBackgroundRunDirectory, recordsBackgroundPrompt } from "../../inference/router/background-run";
+import { backgroundRunDirectories, claudeProjectFolder } from "../../inference/router/background-run";
 import { logger } from "../../runtime/logging/logger";
 import { hasNativeRuntimeAssets } from "../../runtime/update/native-runtime-assets";
 import { deriveSessionEndFallbackId } from "./session-end";
@@ -119,7 +119,7 @@ function supervisorLaunch(options: TranscriptRecoveryWorkerOptions): {
 	};
 }
 
-function defaultRoots(): TranscriptRecoveryRoots {
+export function defaultRoots(): TranscriptRecoveryRoots {
 	const home = homedir();
 	return {
 		claudeCode: join(home, ".claude", "projects"),
@@ -185,65 +185,56 @@ function nonEmptyString(...values: unknown[]): string | null {
 	return null;
 }
 
-interface TranscriptIdentity {
-	sessionKey: string | null;
-	project: string | null;
-}
-
-function belongsToUserSession(candidate: RecoveryCandidate, line: string, identity: TranscriptIdentity): boolean {
-	if (recordsBackgroundPrompt(line)) return false;
-	const parsed = record(attempt(() => JSON.parse(line)));
-	if (!parsed) return true;
-	const payload = record(parsed.payload);
-	const sessionKey =
-		candidate.harness === "codex"
-			? nonEmptyString(payload?.session_id, payload?.id, parsed.session_id, parsed.sessionId)
-			: nonEmptyString(parsed.sessionId, parsed.session_id, payload?.session_id, payload?.id);
-	if (!sessionKey) return true;
-	identity.sessionKey ??= sessionKey;
-	if (identity.project !== null) return true;
-	if (candidate.harness === "claude-code" && parsed.isSidechain === true) return false;
-	identity.project = nonEmptyString(payload?.cwd, parsed.cwd);
-	return identity.project === null || !isBackgroundRunDirectory(identity.project);
-}
-
 const RECOVERY_METADATA_MAX_BYTES = 256 * 1024;
+
+function readMetadata(
+	candidate: RecoveryCandidate,
+	raw: string,
+	background: readonly string[],
+): TranscriptMetadata | null {
+	let sessionKey: string | null = null;
+	let project: string | null = null;
+	for (const line of raw.split(/\r?\n/, 100)) {
+		const parsed = record(attempt(() => JSON.parse(line)));
+		if (!parsed) continue;
+		const payload = record(parsed.payload);
+		sessionKey ??=
+			candidate.harness === "codex"
+				? nonEmptyString(payload?.session_id, payload?.id, parsed.session_id, parsed.sessionId)
+				: nonEmptyString(parsed.sessionId, parsed.session_id, payload?.session_id, payload?.id);
+		if (!sessionKey) continue;
+		if (candidate.harness === "claude-code" && parsed.isSidechain === true) return null;
+		project = nonEmptyString(payload?.cwd, parsed.cwd);
+		if (project) break;
+	}
+	const ownRun = project
+		? background.includes(project)
+		: candidate.harness === "claude-code" &&
+			background.map(claudeProjectFolder).includes(basename(dirname(candidate.path)));
+	if (ownRun) return null;
+	sessionKey ??=
+		basename(candidate.path, ".jsonl").match(
+			candidate.harness === "codex" ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i : /^(.+)$/,
+		)?.[1] ?? null;
+	return sessionKey ? { sessionKey, project, capturedAt: new Date(candidate.mtimeMs).toISOString() } : null;
+}
 
 async function readMetadataFromSource(
 	candidate: RecoveryCandidate,
+	background: readonly string[],
 	signal?: AbortSignal,
 ): Promise<TranscriptMetadata | null> {
 	throwIfAborted(signal);
 	if (candidate.size <= 0) return null;
-	const identity: TranscriptIdentity = { sessionKey: null, project: null };
 	const handle = await open(candidate.path, "r");
 	try {
 		const buffer = Buffer.alloc(Math.min(candidate.size, RECOVERY_METADATA_MAX_BYTES));
-		const decoder = new TextDecoder();
-		let partial: string[] = [];
-		for (let offset = 0; offset < candidate.size; ) {
-			const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
-			throwIfAborted(signal);
-			if (bytesRead === 0) break;
-			offset += bytesRead;
-			partial.push(decoder.decode(buffer.subarray(0, bytesRead), { stream: true }));
-			if (!partial.at(-1)?.includes("\n")) continue;
-			const lines = partial.join("").split("\n");
-			partial = [lines.pop() ?? ""];
-			if (!lines.every((line) => belongsToUserSession(candidate, line, identity))) return null;
-			if (identity.project !== null) break;
-		}
-		if (!belongsToUserSession(candidate, partial.join(""), identity)) return null;
+		const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+		throwIfAborted(signal);
+		return readMetadata(candidate, buffer.subarray(0, bytesRead).toString("utf8"), background);
 	} finally {
 		await handle.close().catch(() => undefined);
 	}
-	const sessionKey =
-		identity.sessionKey ??
-		basename(candidate.path, ".jsonl").match(
-			candidate.harness === "codex" ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i : /^(.+)$/,
-		)?.[1];
-	if (!sessionKey) return null;
-	return { sessionKey, project: identity.project, capturedAt: new Date(candidate.mtimeMs).toISOString() };
 }
 
 function sourceMetadataFingerprint(candidate: RecoveryCandidate): string {
@@ -516,6 +507,7 @@ export async function runTranscriptRecoveryScanWithStore(
 		new Map(discoveredCandidates.map((candidate) => [`${candidate.harness}\0${candidate.path}`, candidate])).values(),
 	);
 	candidates.sort((a, b) => a.path.localeCompare(b.path));
+	const background = await backgroundRunDirectories();
 	const frontiers = await store.loadFrontiers();
 	const recoveryFingerprints = await store.loadFingerprints(candidates);
 	const resumableCandidates = candidates.filter((candidate) => {
@@ -549,7 +541,7 @@ export async function runTranscriptRecoveryScanWithStore(
 
 		let metadata: TranscriptMetadata | null;
 		try {
-			metadata = await readMetadataFromSource(candidate, options.signal);
+			metadata = await readMetadataFromSource(candidate, background, options.signal);
 		} catch (error) {
 			throwIfAborted(options.signal);
 			logger.debug("transcripts", "Transcript recovery metadata read failed", {

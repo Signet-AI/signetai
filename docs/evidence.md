@@ -142,9 +142,11 @@ Owner: `platform/daemon/src/transcripts/capture/owner.ts` (recovery, quarantine,
 
 ## Background agent runs are not evidence
 
-Harnesses write a session file for the agent runs the daemon starts itself, in the same directories transcript recovery reads. Those files look like any SDK-started session, so the producer marks its own runs: every ACPX prompt opens with a marker line, and recovery refuses a file whose recorded prompt carries it. Files from before the marker are recognized by the final component of their recorded `cwd`, because the rest of that path depends on the workspace layout. Do not filter on `entrypoint` or `originator`: a user's own SDK sessions share those values.
+Harnesses write a session file for the agent runs the daemon starts itself, in the same directories transcript recovery reads. The only proof that a session is one of those runs is the exact directory the daemon creates for them: `acpx-background` in the current runtime directory, or in the older `.daemon` directory of the same workspace. Recovery refuses a file only when its recorded `cwd` is one of those paths, or, for a Claude Code file that records no `cwd`, when its project folder is Claude's encoding of one. The operator purge uses the same paths, so it cannot match a run of another or moved workspace.
 
-Owner: `platform/daemon/src/inference/router/background-run.ts` (marker and directory), `platform/daemon/src/transcripts/recovery/transcript-recovery-worker.ts` (refusal), `platform/daemon/src/transcripts/recovery/background-run-repair.ts` (operator purge of files captured earlier).
+Do not match on the last part of a path, on prompt text, or on `entrypoint` and `originator`: a person's own sessions can share all of them, and the purge is permanent. Keep every session that is in doubt. A target with its own `cwd`, or with `hooks: inherit` or `hooks: enabled`, is the operator's choice and its runs are kept.
+
+Owner: `platform/daemon/src/inference/router/background-run.ts` (the paths), `platform/daemon/src/transcripts/recovery/transcript-recovery-worker.ts` (refusal), `platform/daemon/src/transcripts/recovery/background-run-repair.ts` (operator purge).
 
 ## Live turns commit in capture order; a stuck turn leaves a gap
 

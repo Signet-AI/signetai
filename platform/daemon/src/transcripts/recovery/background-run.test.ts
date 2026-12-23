@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
 import { dirname, join } from "node:path";
+import { workspaceLayoutFilePath } from "@signet/core";
 import { Hono } from "hono";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { parseAuthConfig } from "../../auth";
@@ -10,6 +11,9 @@ import { registerRepairRoutes } from "../../http/routes/repair-routes";
 import { enqueueTranscriptCaptureJob, runTranscriptCaptureOnce } from "../capture/worker";
 import { deriveSessionEndFallbackId } from "./session-end";
 import { runTranscriptRecoveryScan } from "./transcript-recovery-worker";
+
+const realOs = { ...os };
+mock.module("node:os", () => ({ ...realOs, homedir: () => home }));
 
 let workspace = "";
 let home = "";
@@ -72,10 +76,14 @@ async function capture(agentId: string, sessionKey: string, path: string, projec
 		endedAt: at,
 	});
 	while (await runTranscriptCaptureOnce(getDbAccessor(), workspace));
+	await recordRecovered(agentId, path);
+}
+
+async function recordRecovered(agentId: string, path: string): Promise<void> {
 	await getDbAccessor().withWriteTxAsync((db) => {
 		db.prepare(
 			"INSERT INTO transcript_recovery_files (agent_id, source_path, harness, size_bytes, mtime_ms, content_sha256, session_id, last_scanned_at) VALUES (?, ?, 'claude-code', 1, 1, 'x', 'x', ?)",
-		).run(agentId, path, at);
+		).run(agentId, path, "2026-12-01T00:00:00.000Z");
 	});
 }
 
@@ -88,8 +96,8 @@ async function stored(): Promise<readonly string[]> {
 
 beforeEach(async () => {
 	previousSignetPath = process.env.SIGNET_PATH;
-	workspace = realpathSync(mkdtempSync(join(tmpdir(), "signet-background-")));
-	home = realpathSync(mkdtempSync(join(tmpdir(), "signet-background-home-")));
+	workspace = realpathSync(mkdtempSync(join(realOs.tmpdir(), "signet-background-")));
+	home = realpathSync(mkdtempSync(join(realOs.tmpdir(), "signet-background-home-")));
 	process.env.SIGNET_PATH = workspace;
 	await initTestDbAccessor(join(workspace, "memory", "memories.db"));
 });
@@ -102,42 +110,62 @@ afterEach(async () => {
 	rmSync(home, { recursive: true, force: true });
 });
 
+afterAll(() => {
+	mock.module("node:os", () => realOs);
+});
+
 describe("background agent sessions", () => {
-	it("recovers only sessions the daemon did not start", async () => {
-		const mark = "<signet-background-run/>\n";
-		claude("internal-v1", "/home/u/.agents/.daemon/acpx-background", "Summarize the evidence");
-		claude("internal-v2", "/srv/other/runtime/acpx-background", "You write the daily brief");
-		claude("internal-custom", "/var/lib/state/acpx-background", "Consolidate");
-		claude("internal-large", "/srv/other/runtime/acpx-background", "x".repeat(600 * 1024));
-		claude("internal-marked", "/home/u/project", `${mark}Summarize the evidence`);
-		codex("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "/srv/other/runtime/acpx-background", "Consolidate");
-		codex("aaaaaaaa-bbbb-4ccc-8ddd-000000000002", "/home/u/project", `${mark}Consolidate`);
+	const mark = "<signet-background-run/>\n";
+	const elsewhere = [
+		"C:\\work\\acpx-background",
+		"/home/u/work/acpx-background",
+		"/srv/other/runtime/acpx-background",
+		"/home/u/notes-runtime-acpx-background",
+	];
 
-		claude("user-sdk", "/home/u/project", "Build my report");
-		claude("user-large", "/home/u/project", "y".repeat(600 * 1024));
-		claude("user-lookalike", "/home/u/notes-acpx-background", "Why is this folder here?");
-		claude("user-quoting", "/home/u/project", `What does "${mark}" mean?`);
-		codex("aaaaaaaa-bbbb-4ccc-8ddd-000000000003", "/home/u/project", "Fix the test");
+	it("recovers every session outside the directories this workspace runs agents in", async () => {
+		const linked = join(home, "linked-workspace");
+		symlinkSync(workspace, linked);
+		process.env.SIGNET_PATH = linked;
+		mkdirSync(join(workspace, ".daemon"));
+		writeFileSync(workspaceLayoutFilePath(workspace), JSON.stringify({ version: 2 }));
+		mkdirSync(join(workspace, "runtime"), { recursive: true });
+		const current = join(workspace, "runtime", "acpx-background");
+		claude("own-current", current, "Summarize the evidence");
+		claude("own-given", join(linked, "runtime", "acpx-background"), "Summarize the evidence");
+		claude("own-legacy", join(workspace, ".daemon", "acpx-background"), "Summarize the evidence");
+		claude("own-large", current, "x".repeat(600 * 1024));
+		codex("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", current, "Consolidate");
 
-		expect(await scan()).toEqual([
-			"aaaaaaaa-bbbb-4ccc-8ddd-000000000003",
-			"user-large",
-			"user-lookalike",
-			"user-quoting",
-			"user-sdk",
-		]);
+		const people = elsewhere.map((cwd, index) => {
+			claude(`person-${index}`, cwd, "Why is this folder here?");
+			claude(`person-large-${index}`, cwd, "y".repeat(600 * 1024));
+			return [`person-${index}`, `person-large-${index}`];
+		});
+		claude("person-nested", join(current, "notes"), "Look at this");
+		claude("person-quoting", "/home/u/project", `${mark}what is this line?`);
+		codex("aaaaaaaa-bbbb-4ccc-8ddd-000000000002", "/home/u/work/acpx-background", "Fix the test");
+
+		expect(await scan()).toEqual(
+			[...people.flat(), "person-nested", "person-quoting", "aaaaaaaa-bbbb-4ccc-8ddd-000000000002"].sort(),
+		);
 	});
 
-	it("purges captured background sessions of one agent, and only when asked to apply", async () => {
-		const background = "/srv/other/runtime/acpx-background";
-		const lookalike = "/home/u/notes-acpx-background";
-		await capture("agent-a", "named", claude("named", background, "private evidence"), background);
-		await capture("agent-a", "unnamed", claude("unnamed", background, "private evidence"), null);
-		await capture("agent-a", "lookalike", claude("lookalike", lookalike, "mine"), lookalike);
-		await capture("agent-a", "lookalike-unnamed", claude("lookalike-unnamed", lookalike, "mine"), null);
-		await capture("agent-b", "sibling", claude("sibling", background, "other agent"), background);
+	it("purges only sessions one agent captured from this workspace's own runs", async () => {
+		const own = join(workspace, ".daemon", "acpx-background");
+		await capture("agent-a", "named", claude("named", own, "private evidence"), own);
+		await capture("agent-a", "unnamed", claude("unnamed", own, "private evidence"), null);
+		await capture("agent-b", "named", claude("named", own, "other agent"), own);
+		await capture("agent-b", "bg-shared", claude("bg-shared", own, "other agent"), null);
+		await capture("agent-a", "bg-shared", claude("bg-shared", "/home/u/project", "mine"), null);
+		await capture("agent-a", "victim", claude("victim", "/home/u/project", "mine"), null);
+		await capture("agent-b", "bg-victim", claude("bg-victim", own, "other agent"), null);
+		await recordRecovered("agent-a", claude("bg-victim", own, "purged earlier"));
+		for (const [index, cwd] of elsewhere.entries()) {
+			await capture("agent-a", `person-${index}`, claude(`person-${index}`, cwd, "mine"), cwd);
+			await capture("agent-a", `person-unnamed-${index}`, claude(`person-unnamed-${index}`, cwd, "mine"), null);
+		}
 		const before = await stored();
-		expect(before).toHaveLength(5);
 
 		const app = new Hono();
 		registerRepairRoutes(app, { authConfig: parseAuthConfig(undefined, workspace), getDbAccessor });
@@ -152,12 +180,13 @@ describe("background agent sessions", () => {
 		};
 
 		expect(await repair({})).toMatchObject({ affected: 0, totalMatching: 2, preview: ["named", "unnamed"] });
+		expect(await repair({ batchSize: 1 })).toMatchObject({ totalMatching: 2, preview: ["named"] });
 		expect(await stored()).toEqual(before);
 		expect(await repair({ dryRun: false, batchSize: 1 })).toMatchObject({
 			affected: 1,
 			outcome: { status: "partial" },
 		});
 		expect(await repair({ dryRun: false })).toMatchObject({ affected: 1, success: true });
-		expect(await stored()).toEqual(["agent-a/lookalike", "agent-a/lookalike-unnamed", "agent-b/sibling"]);
+		expect(await stored()).toEqual(before.filter((row) => row !== "agent-a/named" && row !== "agent-a/unnamed"));
 	});
 });

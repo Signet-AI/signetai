@@ -1,10 +1,5 @@
 import type { ReadDb, WriteDb } from "../owner/accessor";
 import { dbOwnerQuery, ownerStatement } from "../owner/runtime";
-import {
-	BACKGROUND_RUN_DIRECTORY,
-	isBackgroundClaudeTranscript,
-	isBackgroundRunDirectory,
-} from "../../inference/router/background-run";
 import { enqueueHintsJob } from "../../workers/prospective-index.js";
 
 const UNLINKED = `FROM memories
@@ -135,30 +130,36 @@ export function semanticIdentityNeighborsSql(table: string): string {
 			 ORDER BY v.distance`;
 }
 
-export async function backgroundRunSessions(agentId: string): Promise<readonly string[]> {
+export async function backgroundRunSessions(
+	agentId: string,
+	directories: readonly string[],
+	claudePrefixes: readonly string[],
+	limit: number,
+): Promise<{ readonly sessions: readonly string[]; readonly total: number }> {
 	const rows = await dbOwnerQuery(
 		ownerStatement(
-			`WITH background AS MATERIALIZED (
-				SELECT source_path FROM transcript_recovery_files
-				 WHERE agent_id = ?1 AND harness = 'claude-code' AND source_path LIKE '%-' || ?2 || '%'
+			`WITH background AS (
+				SELECT session_key FROM session_transcripts
+				 WHERE +agent_id = ?1 AND project IN (SELECT value FROM json_each(?2))
+				UNION
+				SELECT t.session_key
+				  FROM json_each(?3) p
+				 CROSS JOIN transcript_recovery_files f
+				 CROSS JOIN session_transcripts t
+				 WHERE f.agent_id = ?1 AND f.harness = 'claude-code'
+				   AND f.source_path > p.value AND f.source_path < p.value || char(1114111)
+				   AND t.agent_id = ?1 AND t.harness = 'claude-code' AND t.project IS NULL
+				   AND t.session_key = substr(f.source_path, length(p.value) + 1, length(f.source_path) - length(p.value) - 6)
 			 )
-			 SELECT t.session_key, t.project, b.source_path
-			   FROM session_transcripts t
-			   LEFT JOIN background b ON t.project IS NULL AND instr(b.source_path, t.session_key || '.jsonl') > 0
-			  WHERE t.agent_id = ?1 AND (t.project LIKE '%' || ?2 || '%' OR b.source_path IS NOT NULL)
-			  ORDER BY t.session_key`,
-			[agentId, BACKGROUND_RUN_DIRECTORY],
+			 SELECT session_key, COUNT(*) OVER () AS total FROM background ORDER BY session_key LIMIT ?4`,
+			[agentId, JSON.stringify(directories), JSON.stringify(claudePrefixes), limit],
 			"all",
 		),
 		{ operation: "repair.background-sessions.read", lane: "read" },
 	);
-	return (Array.isArray(rows) ? rows : []).flatMap((row: unknown) =>
-		isRecord(row) &&
-		typeof row.session_key === "string" &&
-		(typeof row.project === "string"
-			? isBackgroundRunDirectory(row.project)
-			: typeof row.source_path === "string" && isBackgroundClaudeTranscript(row.source_path))
-			? [row.session_key]
-			: [],
-	);
+	const found = (Array.isArray(rows) ? rows : []).filter(isRecord);
+	return {
+		sessions: found.flatMap(({ session_key }) => (typeof session_key === "string" ? [session_key] : [])),
+		total: Number(found[0]?.total ?? 0),
+	};
 }
