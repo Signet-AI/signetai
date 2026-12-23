@@ -92,9 +92,8 @@ async function executeSourceIndexJob(input: SourceIndexInput, run: SourceRun): P
 	try {
 		const provider = getSourceProvider(input.source.kind);
 		if (!provider) throw new Error(`Unsupported source provider: ${input.source.kind}`);
-		const indexed = await indexSource(provider, input, run);
-		if (run.signal.aborted) return outcome(cancelled(run.job()));
-		if (indexed.result.status === "complete") {
+		const history = (input.deps.runs ?? sourceRuns).history(input.agentId, input.source.id);
+		if (!history || history.failures > 0)
 			await purgeSelectedSourceItems(
 				{
 					sourceId: input.source.id,
@@ -105,9 +104,9 @@ async function executeSourceIndexJob(input: SourceIndexInput, run: SourceRun): P
 				},
 				sourceItems.retained(),
 			);
-			if (run.signal.aborted) return outcome(cancelled(run.job()));
-			markSourceIndexed(input.source.id, undefined, input.deps.agentsDir);
-		}
+		const indexed = await indexSource(provider, input, run);
+		if (run.signal.aborted) return outcome(cancelled(run.job()));
+		if (indexed.result.status === "complete") markSourceIndexed(input.source.id, undefined, input.deps.agentsDir);
 		return outcome(indexed);
 	} catch (error) {
 		return outcome(run.signal.aborted ? cancelled(run.job()) : failed(run.job(), error));

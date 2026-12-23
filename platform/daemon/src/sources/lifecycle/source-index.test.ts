@@ -61,7 +61,7 @@ let polls = 0;
 async function poll(source: SignetSourceEntry): Promise<SourceIndexJob | undefined> {
 	const before = runs.history("default", source.id);
 	admitDueSources(deps, Date.now() + ++polls * HOUR_MS);
-	for (let attempt = 0; attempt < 500; attempt++) {
+	for (let attempt = 0; attempt < 5_000; attempt++) {
 		if (runs.history("default", source.id) !== before) return runs.job("default", source.id);
 		await Bun.sleep(10);
 	}
@@ -257,7 +257,7 @@ test("a cancelled run removes nothing", async () => {
 	expect(contents(source)).toEqual(before);
 });
 
-test("a finished run clears text left on rows that were removed by an older version", async () => {
+test("the first run after a restart clears text left on rows that were removed by an older version", async () => {
 	const source = addVault();
 	note("Kept");
 	note("Old");
@@ -266,6 +266,8 @@ test("a finished run clears text left on rows that were removed by an older vers
 	getDbAccessor().withWriteTx((db) => {
 		db.prepare("UPDATE memory_artifacts SET is_deleted = 1 WHERE source_path = ?").run(join(vault, "Old.md"));
 	});
+	runs = new SourceRuns();
+	deps = { ...deps, runs };
 	await poll(source);
 	expect(contents(source)).toEqual([
 		["Kept.md", 0, "# Kept\n\nBody of Kept."],
@@ -302,3 +304,22 @@ test("removing a vault mid-scan forgets its scan position, so adding it again in
 	await poll(again);
 	expect(contents(again).map(([path]) => path)).toEqual(["A.md", "B.md", "C.md"]);
 });
+
+test("a vault whose removed notes exceed one database reply is still reconciled", async () => {
+	const source = addVault();
+	note("Kept");
+	await poll(source);
+	const folder = Array.from({ length: 15 }, (_, depth) => `${depth}`.padEnd(200, "x")).join("/");
+	getDbAccessor().withWriteTx((db) => {
+		const insert = db.prepare(
+			`INSERT INTO memory_artifacts (agent_id, source_path, source_sha256, source_kind, source_id, session_id, session_token,
+			 harness, captured_at, content, updated_at)
+			 VALUES ('default', ?, 'hash', 'source_obsidian_markdown', ?, 's', 't', 'obsidian', '2026-01-01', 'text', '2026-01-01')`,
+		);
+		for (let index = 0; index < 450; index++) insert.run(join(vault, folder, `${index}.md`), source.id);
+	});
+	expect(await poll(source)).toMatchObject({ status: "complete" });
+	const rows = contents(source);
+	expect(rows.filter(([, deleted]) => deleted === 0)).toEqual([["Kept.md", 0, "# Kept\n\nBody of Kept."]]);
+	expect(rows.filter(([, deleted, text]) => deleted === 1 && text === "")).toHaveLength(450);
+}, 60_000);

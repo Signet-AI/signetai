@@ -19,7 +19,6 @@ import {
 	dbOwnerSourceNativeMemoryIndex,
 	ownerStatement,
 } from "../../../db/owner/runtime";
-import type { DbOwnerStatement } from "../../../db/owner/protocol";
 import { EPISODIC_CAPTURED_AT_FLOOR, timestampMillis } from "../../../dreaming/evidence/episodic-sources";
 import { hasDbAccessor } from "../../../db/owner/accessor";
 import { logger } from "../../../runtime/logging/logger";
@@ -33,6 +32,7 @@ import {
 	readNativeSourceSyncState,
 	clearNativeSourceSyncCheckpoint,
 } from "./sync-state";
+import { absentArtifactPaths } from "./absent-files";
 import type { EmbeddingConfig } from "../../../config/memory-config";
 import { hashNormalizedBody } from "../../lifecycle/artifact-body";
 import { purgeSourceItems } from "../../lifecycle/item-purge";
@@ -844,50 +844,6 @@ async function resolveNativeSourceFailures(agentId: string, sourceKey: string, s
 	);
 }
 
-export function activeNativeArtifactPathsStatement(source: NativeMemorySource, agentId: string): DbOwnerStatement {
-	const rootPrefix = `${normalizedRoot(source.root)}/`;
-	const kinds = source.files.map((file) => file.kind);
-	const scope = `agent_id = ? AND harness = ? AND source_kind IN (${kinds.map(() => "?").join(", ")})`;
-	return ownerStatement(
-		`SELECT source_path FROM memory_artifacts
-		 WHERE ${scope} AND source_id = ? AND is_deleted = 0
-		 UNION ALL
-		 SELECT source_path FROM memory_artifacts
-		 WHERE ${scope} AND source_id IS NULL AND source_path >= ? AND source_path < ? AND is_deleted = 0`,
-		[
-			agentId,
-			source.harness,
-			...kinds,
-			source.sourceId ?? "",
-			agentId,
-			source.harness,
-			...kinds,
-			rootPrefix,
-			prefixUpperBound(rootPrefix),
-		],
-		"all",
-	);
-}
-
-async function activeNativeArtifactPaths(
-	source: NativeMemorySource,
-	agentId: string,
-	signal?: AbortSignal,
-): Promise<string[]> {
-	try {
-		const rows = await dbOwnerQuery<readonly { readonly source_path: string }[]>(
-			activeNativeArtifactPathsStatement(source, agentId),
-			{ operation: "sources.active-artifact-paths", lane: "read", signal },
-		);
-		return rows.map((row) => row.source_path);
-	} catch (error) {
-		throw new Error(
-			`Owner read failed while listing native memory artifacts for ${source.harness}: ${error instanceof Error ? error.message : String(error)}`,
-			{ cause: error },
-		);
-	}
-}
-
 export async function indexNativeMemoryFile(
 	source: NativeMemorySource,
 	filePath: string,
@@ -1642,11 +1598,9 @@ export function startNativeMemoryBridge(
 			}
 			if (rootExists ? scanComplete && scannedFromRoot && !unreadable : source.harness !== "obsidian") {
 				const currentPaths = new Set([...current].map((file) => file.replace(/\\/g, "/")));
-				const removed = (await activeNativeArtifactPaths(source, agentId, signal)).filter(
-					(file) => !currentPaths.has(file.replace(/\\/g, "/")),
-				);
-				if (removed.length > 0 && (source.harness !== "obsidian" || (await vaultMounted(source.root))))
-					for (const file of removed) await removeNativeMemoryFile(source, file, agentId, signal);
+				if (source.harness !== "obsidian" || (await vaultMounted(source.root)))
+					for await (const file of absentArtifactPaths(source, agentId, currentPaths, signal))
+						await removeNativeMemoryFile(source, file, agentId, signal);
 			}
 		}
 		lastSyncResult = {

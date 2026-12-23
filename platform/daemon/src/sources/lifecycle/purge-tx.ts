@@ -262,7 +262,7 @@ export const sourceItems = {
 		params: [path, ...kinds],
 	}),
 	retained: (): SourceItemSelection => ({
-		where: `is_deleted = 1 AND (content <> '' OR memory_sentence IS NOT NULL OR COALESCE(source_meta_json, '{}') <> '{}')`,
+		where: `+is_deleted = 1 AND (content <> '' OR memory_sentence IS NOT NULL OR COALESCE(source_meta_json, '{}') <> '{}')`,
 		params: [],
 	}),
 };
@@ -272,7 +272,7 @@ export function sourceItemPathsStatement(
 	selection: SourceItemSelection,
 ) {
 	return {
-		sql: `SELECT source_path FROM memory_artifacts WHERE agent_id = ? AND source_id = ? AND ${selection.where} ORDER BY rowid LIMIT 500`,
+		sql: `SELECT source_path FROM memory_artifacts WHERE agent_id = ? AND source_id = ? AND ${selection.where} ORDER BY rowid LIMIT 200`,
 		params: [input.agentId, input.sourceId, ...selection.params],
 		result: "all",
 		readonly: true,
