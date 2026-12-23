@@ -575,6 +575,7 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 			}
 		}
 
+		const spec = running ? deps.resolveDaemonLaunchSpec({}) : undefined;
 		const next = setPipelinePaused(basePath, paused);
 		if (!running) {
 			const summary = summarizePipelineToggle(paused, readPipelineMode(next), false);
@@ -593,7 +594,7 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 		const released = paused ? await releaseOllamaModels(basePath) : [];
 		await deps.sleep(500);
 
-		const started = await deps.startDaemon(basePath);
+		const started = await deps.startDaemon(basePath, spec);
 		if (!started) {
 			spinner.fail("Config updated, but daemon failed to restart");
 			return;

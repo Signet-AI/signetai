@@ -44,6 +44,7 @@ import {
 	preflightWorkspace,
 	resolveDaemonRuntime,
 	findLaunchdExecutable,
+	isExecutableFile,
 	resolveSignetDaemonUrl,
 	WORKSPACE_ENV_KEYS,
 	type DaemonRuntime,
@@ -472,9 +473,9 @@ export function resolveDaemonPathForRuntime(
 	}
 	if (preferredDaemonPath) {
 		if (isJavaScriptDaemonPath(preferredDaemonPath)) return null;
-		return existsSync(preferredDaemonPath) ? preferredDaemonPath : null;
+		return isExecutableFile(preferredDaemonPath) ? preferredDaemonPath : null;
 	}
-	return resolveDaemonPaths(env).find((path) => !isJavaScriptDaemonPath(path) && existsSync(path)) ?? null;
+	return resolveDaemonPaths(env).find((path) => !isJavaScriptDaemonPath(path) && isExecutableFile(path)) ?? null;
 }
 
 function daemonPaths(): string[] {
@@ -1775,7 +1776,7 @@ function findExecutableOnPath(name: string, pathValue: string | undefined = proc
 		if (!dir) continue;
 		for (const candidateName of names) {
 			const candidate = join(dir, candidateName);
-			if (existsSync(candidate)) return candidate;
+			if (isExecutableFile(candidate)) return candidate;
 		}
 	}
 	return null;
@@ -1796,7 +1797,7 @@ export function resolveDaemonRuntimeCommand(
 	if (selectedRuntime !== "bun-js" && env.SIGNET_DIR) {
 		const nodeName = process.platform === "win32" ? "node.exe" : "node";
 		const bundledNode = join(env.SIGNET_DIR, "runtime", "node", "bin", nodeName);
-		if (existsSync(bundledNode)) return bundledNode;
+		if (isExecutableFile(bundledNode)) return bundledNode;
 	}
 
 	if (isBunExecutablePath(execPath)) return execPath;
@@ -1975,6 +1976,7 @@ export function buildLaunchdDaemonPlist(input: LaunchdDaemonPlistInput): string 
 		environment: sourceEnvironment,
 		values: {
 			...forwardedDaemonEnvironment(sourceEnvironment),
+			...(sourceEnvironment.SIGNET_DIR ? { SIGNET_DIR: sourceEnvironment.SIGNET_DIR } : {}),
 			SIGNET_PORT: String(input.port),
 			SIGNET_HOST: input.host,
 			SIGNET_BIND: input.bind,

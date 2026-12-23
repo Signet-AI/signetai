@@ -160,7 +160,7 @@ describe("resolveDaemonRuntimeCommand", () => {
 		const nodeName = process.platform === "win32" ? "node.exe" : "node";
 		const nodePath = join(root, "runtime", "node", "bin", nodeName);
 		mkdirSync(join(root, "runtime", "node", "bin"), { recursive: true });
-		writeFileSync(nodePath, "");
+		writeFileSync(nodePath, "", { mode: 0o755 });
 
 		expect(resolveDaemonRuntimeCommand({ SIGNET_DIR: root }, join("/usr/bin", nodeName), "")).toBe(nodePath);
 
@@ -173,7 +173,7 @@ describe("resolveDaemonRuntimeCommand", () => {
 		const bunPath = join(root, "bin", bunName);
 		try {
 			mkdirSync(join(root, "bin"), { recursive: true });
-			writeFileSync(bunPath, "");
+			writeFileSync(bunPath, "", { mode: 0o755 });
 			expect(
 				resolveDaemonRuntimeCommand(
 					{},

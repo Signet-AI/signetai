@@ -267,6 +267,7 @@ export {
 	buildLaunchdEnvironment,
 	buildLaunchdPlist,
 	findLaunchdExecutable,
+	isExecutableFile,
 	resolveLaunchdExecutable,
 } from "./launchd";
 export type { LaunchdEnvironmentInput, LaunchdPlistInput } from "./launchd";

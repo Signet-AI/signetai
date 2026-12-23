@@ -1,7 +1,7 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { dirname, join, resolve } from "node:path";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { open, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
 import { Command } from "commander";
@@ -12,6 +12,7 @@ import {
 	doRestart,
 	doStart,
 	doStop,
+	doPause,
 	launchDashboard,
 	migrateSchema,
 	requestPipelinePauseApi,
@@ -257,6 +258,52 @@ describe("daemon launch command is resolved before stopping", () => {
 			errors.mockRestore();
 			rmSync(bundle, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("pipeline pause without a live pause endpoint", () => {
+	const run = async (overrides: Partial<Parameters<typeof doRestart>[1]>) => {
+		const agentsDir = mkdtempSync(join(tmpdir(), "signet-pause-fallback-"));
+		const file = join(agentsDir, "agent.yaml");
+		writeFileSync(file, "configVersion: 10\n");
+		const calls: unknown[] = [];
+		const fetched = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 404 }));
+		const deps = makeDeps({
+			agentsDir,
+			isDaemonRunning: async () => true,
+			stopDaemon: async () => {
+				calls.push("stop");
+				return true;
+			},
+			startDaemon: async (...args) => {
+				calls.push(args);
+				return true;
+			},
+			...overrides,
+		});
+		try {
+			await doPause({}, deps);
+			return { agentsDir, calls, config: readFileSync(file, "utf8") };
+		} finally {
+			fetched.mockRestore();
+			rmSync(agentsDir, { recursive: true, force: true });
+		}
+	};
+
+	it("starts with the launch spec resolved before the stop", async () => {
+		const spec = makeDeps().resolveDaemonLaunchSpec({ daemonPath: "/opt/signet/signet-daemon" });
+		const { agentsDir, calls } = await run({ resolveDaemonLaunchSpec: () => spec });
+		expect(calls).toEqual(["stop", [agentsDir, spec]]);
+	});
+
+	it("changes nothing when the replacement cannot be launched", async () => {
+		const { calls, config } = await run({
+			resolveDaemonLaunchSpec: () => {
+				throw new Error("Daemon not found");
+			},
+		});
+		expect(calls).toEqual([]);
+		expect(config).toBe("configVersion: 10\n");
 	});
 });
 
