@@ -63,7 +63,6 @@ const PRELUDE = [
 	"    context = p.prefetch(message, session_id='sess-1')",
 	"    waited = time.monotonic() - started",
 	"    p.sync_turn(message, reply, session_id='sess-1')",
-	"    p.queue_prefetch(message, session_id='sess-1')",
 	"    return context, waited",
 ];
 
@@ -379,5 +378,27 @@ describe("Hermes prompt recall timing", () => {
 		]) as Array<[string, string]>;
 
 		expect(out).toEqual([["sess-1", "answer one"]]);
+	});
+
+	it("ends a session with its turns in order, including the ones before an in-place compression", () => {
+		const out = py([
+			"ended = []",
+			"FakeClient.session_end = lambda self, key, transcript, **kw: ended.append([key, transcript])",
+			"turn('first question', 'first answer')",
+			"p.on_session_end([])",
+			"p.on_session_switch('sess-1', parent_session_id='sess-1', reason='compression')",
+			"turn('second question', 'second answer')",
+			"p.on_session_end([])",
+			"p.on_session_switch('sess-2', reset=True)",
+			"p.sync_turn('third question', 'third answer', session_id='sess-2')",
+			"p.on_session_end([])",
+			"print(json.dumps(ended))",
+		]);
+		const first = "user: first question\n\nassistant: first answer";
+		expect(out).toEqual([
+			["sess-1", first],
+			["sess-1", `${first}\n\nuser: second question\n\nassistant: second answer`],
+			["sess-2", "user: third question\n\nassistant: third answer"],
+		]);
 	});
 });

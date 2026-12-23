@@ -700,7 +700,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify(buildSessionEndBody(body, options.harness)),
 				nativeHookEvent:
-					pickString(body.hook_event_name, body.hookEventName, body.reason) || nativeSessionEndEvent(options.harness),
+					pickString(body.hook_event_name, body.hookEventName) ||
+					nativeSessionEndEvent(options.harness, pickString(body.reason)),
 				timeout: 60_000,
 			});
 			if (!data) {
