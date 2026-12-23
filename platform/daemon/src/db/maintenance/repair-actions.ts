@@ -2901,28 +2901,35 @@ export interface DeadMemoryOpts {
 	readonly maxAccessDays?: number;
 	readonly limit?: number;
 }
+
+const DEAD_MEMORY_PREDICATE = `is_deleted = 0
+	   AND pinned = 0
+	   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
+	   AND importance <= 0.8
+	   AND (
+	     confidence < ?
+	     OR (last_accessed IS NULL AND julianday('now') - julianday(created_at) > ?)
+	     OR (last_accessed IS NOT NULL AND julianday('now') - julianday(last_accessed) > ?)
+	   )`;
+
+function deadMemoryParams(agentId: string, opts: DeadMemoryOpts): readonly [string, number, number, number] {
+	const maxDays = opts.maxAccessDays ?? DEAD_MEMORY_DEFAULT_ACCESS_DAYS;
+	return [agentId, opts.maxConfidence ?? DEAD_MEMORY_DEFAULT_CONFIDENCE, maxDays, maxDays];
+}
+
 export function findDeadMemories(db: ReadDb, agentId: string, opts: DeadMemoryOpts = {}): DeadMemory[] {
 	const maxConf = opts.maxConfidence ?? DEAD_MEMORY_DEFAULT_CONFIDENCE;
-	const maxDays = opts.maxAccessDays ?? DEAD_MEMORY_DEFAULT_ACCESS_DAYS;
 	const limit = opts.limit ?? 200;
 
 	const rows = db
 		.prepare(
 			`SELECT id, content, confidence, last_accessed, importance
 			 FROM memories
-			 WHERE is_deleted = 0
-			   AND pinned = 0
-			   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
-			   AND importance <= 0.8
-			   AND (
-			     confidence < ?
-			     OR (last_accessed IS NULL AND julianday('now') - julianday(created_at) > ?)
-			     OR (last_accessed IS NOT NULL AND julianday('now') - julianday(last_accessed) > ?)
-			   )
+			 WHERE ${DEAD_MEMORY_PREDICATE}
 			 ORDER BY confidence ASC, last_accessed ASC NULLS FIRST
 			 LIMIT ?`,
 		)
-		.all(agentId, maxConf, maxDays, maxDays, limit) as Array<{
+		.all(...deadMemoryParams(agentId, opts), limit) as Array<{
 		id: string;
 		content: string;
 		confidence: number;
@@ -2946,6 +2953,8 @@ export async function forgetDeadMemories(
 	accessor: DbAccessor,
 	agentId: string,
 	ids: readonly string[],
+	ctx: RepairContext,
+	opts: DeadMemoryOpts = {},
 ): Promise<number> {
 	if (ids.length === 0) return 0;
 	const now = new Date().toISOString();
@@ -2953,23 +2962,19 @@ export async function forgetDeadMemories(
 		accessor,
 		(db) => {
 			const stmt = db.prepare(
-				"UPDATE memories SET is_deleted = 1, deleted_at = ? WHERE id = ? AND is_deleted = 0 AND pinned = 0 AND COALESCE(NULLIF(agent_id, ''), 'default') = ?",
+				`UPDATE memories SET is_deleted = 1, deleted_at = ? WHERE id = ? AND ${DEAD_MEMORY_PREDICATE} RETURNING id`,
 			);
+			const params = deadMemoryParams(agentId, opts);
 			let total = 0;
 			for (const id of ids) {
-				total += countChanges(stmt.run(now, id, agentId));
+				if (stmt.get(now, id, ...params)) total++;
 			}
 			writeRepairAudit(
 				db,
 				"forget-dead-memories",
-				{
-					actor: "api",
-					reason: "dead-memory hygiene",
-					actorType: "daemon",
-					requestId: undefined,
-				},
+				ctx,
 				total,
-				`soft-deleted ${total} dead memories`,
+				`soft-deleted ${total} dead memories for agent ${agentId}`,
 			);
 			return total;
 		},
