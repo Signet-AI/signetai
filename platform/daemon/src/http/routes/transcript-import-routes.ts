@@ -26,7 +26,7 @@ import { jsonBody } from "../server/request-body";
 import { respondInvalid } from "../server/outcome";
 import { InvalidUploadError } from "../../transcripts/import/staged-upload-owner";
 import { resolveScopedAgent } from "../server/request-scope";
-import { beginSourceMutation, SOURCE_OPERATION_IN_PROGRESS_ERROR } from "../../sources/lifecycle/deletion-lock";
+import { leaseSourceMutation } from "../../sources/lifecycle/source-removal";
 import {
 	appendTranscriptChunk,
 	beginTranscriptUpload,
@@ -466,8 +466,8 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 			});
 			const duplicate = identity.duplicate;
 			const sourceId = file.state === "ready" ? file.source_id : (replay?.id ?? identity.sourceId);
-			const releaseSourceMutation = beginSourceMutation(sourceId);
-			if (releaseSourceMutation === undefined) return c.json({ error: SOURCE_OPERATION_IN_PROGRESS_ERROR }, 409);
+			const releaseSourceMutation = leaseSourceMutation(sourceId, resolveDefaultBasePath());
+			if (typeof releaseSourceMutation !== "function") return c.json(releaseSourceMutation, 409);
 			try {
 				await bindTranscriptSource(upload, sourceId, duplicate?.id);
 				const added = addImportedSource(

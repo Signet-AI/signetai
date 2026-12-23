@@ -124,6 +124,9 @@ export function registerSourceChangeRoutes(app: Hono, deps: SourceChangeRouteDep
 	): Promise<Response> => {
 		const destination = validateSourceMove(source, decoded, deps.agentsDir);
 		if (!destination.ok) return c.json({ error: destination.error }, destination.status);
+		const available = await deps.lease(c, source.id);
+		if (typeof available !== "function") return available;
+		available();
 		const stale = unchanged(c, source, identity);
 		if (stale) return stale;
 		const previous = await deps.remove(c);

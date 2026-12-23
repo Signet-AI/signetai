@@ -14,6 +14,7 @@ import { removeSourceLifecycleState } from "../../telemetry/search/source-lifecy
 import { purgeNativeMemorySourceArtifacts } from "../providers/native-memory/provider";
 import {
 	beginSourceDeletion,
+	beginSourceMutation,
 	isSourceDeletionInFlight,
 	SOURCE_DELETION_IN_PROGRESS_ERROR,
 	SOURCE_OPERATION_IN_PROGRESS_ERROR,
@@ -24,6 +25,7 @@ import { sourceRunAgent } from "./source-index";
 import { failureOf, type SourceRunHold, type SourceRuns, sourceRuns } from "./source-runs";
 
 export const SOURCE_RUN_DRAIN_MS = 10_000;
+const SOURCE_REMOVAL_PENDING_ERROR = "This source is still being removed; retry the removal";
 
 export interface SourceRemovalInput {
 	readonly source: SignetSourceEntry;
@@ -108,6 +110,16 @@ async function purgeRemovedSource(input: SourceRemovalInput, progress: { purged:
 	else if (provider) progress.purged += await provider.purge(source, agentId);
 	const removed = removeSourceIfGeneration(source.id, source.generation, agentsDir);
 	if (!removed.ok) throw new Error(removed.error);
+}
+
+export function leaseSourceMutation(sourceId: string, agentsDir: string): (() => void) | { readonly error: string } {
+	const release = beginSourceMutation(sourceId);
+	if (release === undefined) return { error: SOURCE_OPERATION_IN_PROGRESS_ERROR };
+	const configured = loadSourcesConfig(agentsDir).sources.find((entry) => entry.id === sourceId);
+	if (!configured || !isSourceGenerationTombstoned(configured, loadTombstonedSourceGenerations(agentsDir)))
+		return release;
+	release();
+	return { error: SOURCE_REMOVAL_PENDING_ERROR };
 }
 
 export async function cleanupSourceDeletionTombstones(
