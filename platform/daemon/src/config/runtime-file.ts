@@ -1,11 +1,11 @@
 import { open, lstat } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
-import { resolveAgentConfigFile } from "@signet/core";
+import { join } from "node:path";
+import { atomicFileWrite, withFileLock } from "@signet/core/private-state";
+import { AGENT_CONFIG_FILE, resolveAgentConfigFile } from "@signet/core";
 import { parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
-import { loadMemoryConfigFromText } from "./memory-config";
-import { reloadRuntimeConfig } from "./runtime-config-store";
+import { applyRuntimeConfig } from "./apply";
+import { MemoryConfigValidationError, parseCandidateConfig, type RuntimeConfigSnapshot } from "./memory-config";
 import { constants } from "node:fs";
 const MAX_CONFIG_BYTES = 1_048_576;
 export async function readRuntimeConfigFile(agentsDir: string, refuseSymlinks = false) {
@@ -30,15 +30,39 @@ export async function readRuntimeConfigFile(agentsDir: string, refuseSymlinks = 
 	}
 }
 
-export async function publishRuntimeConfigFile(file: string, text: string): Promise<void> {
+export function requireValidConfig(agentsDir: string, text: string): RuntimeConfigSnapshot {
+	try {
+		return parseCandidateConfig(agentsDir, text);
+	} catch (error) {
+		if (!(error instanceof MemoryConfigValidationError)) throw error;
+		throw new IdentityError(400, "invalid_config", error.detail);
+	}
+}
+
+export async function writeWorkspaceFile(file: string, text: string): Promise<void> {
 	if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) throw new IdentityError(413, "config_too_large");
 	const info = await lstat(file).catch((error: unknown) => {
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
 		throw error;
 	});
 	if (info?.isSymbolicLink()) throw new IdentityError(409, "config_symlink");
-	await atomicPrivateWrite(file, text);
-	reloadRuntimeConfig(dirname(file));
+	await atomicFileWrite(file, text);
+}
+
+export interface PublishOptions {
+	readonly followSymlink?: boolean;
+	readonly callerSwitchesMode?: boolean;
+}
+
+export async function publishRuntimeConfig(
+	agentsDir: string,
+	text: string,
+	options: PublishOptions = {},
+): Promise<{ readonly refreshed: Promise<readonly string[]> }> {
+	const candidate = requireValidConfig(agentsDir, text);
+	await (options.followSymlink ? atomicFileWrite : writeWorkspaceFile)(join(agentsDir, AGENT_CONFIG_FILE), text);
+	const applied = applyRuntimeConfig(agentsDir, candidate, options.callerSwitchesMode);
+	return { refreshed: applied?.refreshed ?? Promise.resolve([]) };
 }
 
 export type AuthSetting = "mode" | "trustedProxies";
@@ -70,8 +94,7 @@ export async function updateAuthSetting(
 		if (value === undefined) document.deleteIn(path);
 		else document.setIn(path, value);
 		const next = document.toString();
-		loadMemoryConfigFromText(agentsDir, next, current.file);
-		await publishRuntimeConfigFile(current.file, next);
+		await publishRuntimeConfig(agentsDir, next, { callerSwitchesMode: key === "mode" });
 		return { changed: true, previous };
 	});
 }

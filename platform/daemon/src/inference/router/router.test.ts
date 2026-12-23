@@ -7,7 +7,6 @@ import { registerOAuthProviderForTests, resetOAuthStateForTests, storeOAuthCrede
 import {
 	PiAgentSessionTimeoutError,
 	getOrCreateInferenceRouter,
-	isInferenceRouterConfigPath,
 	promptPiAgentSession,
 	resetInferenceRouterForTests,
 } from "./router";
@@ -18,6 +17,8 @@ import {
 	withLlmConcurrency,
 } from "./provider";
 import { invalidateSecretsCache } from "../../secrets/secrets";
+import { applyRuntimeConfig } from "../../config/apply";
+import { openRuntimeConfig } from "../../config/runtime-config-store";
 
 const originalFetch = globalThis.fetch;
 const originalOpenRouterApiKey = process.env.OPENROUTER_API_KEY;
@@ -178,6 +179,7 @@ describe("InferenceRouter config caching", () => {
 				return Promise.resolve(new Response(JSON.stringify({ data: [] }), { status: 200 }));
 			}) as unknown as typeof fetch;
 
+			openRuntimeConfig(dir);
 			const router = getOrCreateInferenceRouter(dir);
 			expect((await router.status()).ok).toBe(true);
 			expect(probeCount).toBe(1);
@@ -187,16 +189,14 @@ describe("InferenceRouter config caching", () => {
 			writeFileSync(nestedAgentConfig, "inference:\n  enabled: false\n");
 			writeFileSync(unrelatedRootConfig, "memory:\n  pipelineV2:\n    enabled: false\n");
 			for (const path of [nestedAgentConfig, unrelatedRootConfig]) {
-				expect(isInferenceRouterConfigPath(dir, path)).toBe(false);
-				if (isInferenceRouterConfigPath(dir, path)) router.invalidateConfig();
+				expect(applyRuntimeConfig(dir)?.health.valid, path).toBe(true);
 				expect((await router.status()).ok).toBe(true);
 			}
 			expect(probeCount).toBe(1);
 
 			const routerConfig = join(dir, "agent.yaml");
 			writeFileSync(routerConfig, readFileSync(routerConfig, "utf-8").replace("local-model", "reloaded-model"));
-			expect(isInferenceRouterConfigPath(dir, routerConfig)).toBe(true);
-			if (isInferenceRouterConfigPath(dir, routerConfig)) router.invalidateConfig();
+			expect(applyRuntimeConfig(dir)?.health.valid).toBe(true);
 			expect((await router.status()).ok).toBe(true);
 			expect(probeCount).toBe(2);
 		} finally {

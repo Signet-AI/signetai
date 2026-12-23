@@ -9,7 +9,6 @@ import {
 	resolveWorkspaceLayout,
 } from "@signet/core";
 import { loadGitConfig } from "../http/routes/git-config";
-import { isInferenceRouterConfigPath } from "../inference/router/router";
 import { loadMemoryConfig, readRuntimeConfig } from "./memory-config";
 import { readRuntimeConfigFile } from "./runtime-file";
 
@@ -62,9 +61,4 @@ describe("agent.yaml is the only workspace config file (#2363)", () => {
 			});
 		}
 	}
-
-	it("the inference router watches only agent.yaml", () => {
-		expect(isInferenceRouterConfigPath("/ws", "/ws/agent.yaml")).toBe(true);
-		expect(isInferenceRouterConfigPath("/ws", "/ws/AGENT.yaml")).toBe(false);
-	});
 });

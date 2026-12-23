@@ -1,7 +1,6 @@
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { PiAgentRetryPolicy, PiAgentTool } from "../providers/pi-agent-protocol";
 import { createHash, randomUUID } from "node:crypto";
-import { isAbsolute, join, normalize, resolve } from "node:path";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type {
 	AcpxModelSelection,
@@ -23,7 +22,6 @@ import {
 	isLocalInferenceEndpoint,
 	parseRoutingConfig,
 	parseRoutingTargetRef,
-	AGENT_CONFIG_FILE,
 	resolveAcpxModelSelection,
 	resolveRoutingDecision,
 	routingTelemetryAttribution,
@@ -292,14 +290,6 @@ interface ObservedRuntimeOverride {
 
 function normalizePromptPreview(prompt: string): string {
 	return prompt.slice(0, 8000);
-}
-
-function resolveForComparison(path: string): string {
-	return normalize(isAbsolute(path) ? path : resolve(path));
-}
-export function isInferenceRouterConfigPath(agentsDir: string, path: string): boolean {
-	const changedPath = resolveForComparison(path);
-	return resolveForComparison(join(agentsDir, AGENT_CONFIG_FILE)) === changedPath;
 }
 
 function defaultAgentIdForConfig(config: RoutingConfig): string {

@@ -1,5 +1,5 @@
 import { logger } from "../runtime/logging/logger";
-import { parseWorkspaceConfig, type RuntimeConfigSnapshot } from "./memory-config";
+import { parseWorkspaceConfig, routingProblem, type RuntimeConfigSnapshot } from "./memory-config";
 
 export interface RuntimeConfigHealth {
 	readonly valid: boolean;
@@ -16,15 +16,26 @@ let owned: OwnedRuntimeConfig | undefined;
 
 export function openRuntimeConfig(workspace: string): RuntimeConfigSnapshot {
 	const snapshot = parseWorkspaceConfig(workspace);
-	owned = { workspace, snapshot, health: { valid: true, error: null } };
+	const error = routingProblem(snapshot);
+	if (error !== null) logger.error("config", "Started with an invalid inference configuration", new Error(error));
+	owned = { workspace, snapshot, health: { valid: error === null, error } };
 	return snapshot;
 }
 
-export function reloadRuntimeConfig(workspace: string): RuntimeConfigHealth | null {
+function readValidConfig(workspace: string): RuntimeConfigSnapshot {
+	const next = parseWorkspaceConfig(workspace);
+	const problem = routingProblem(next);
+	if (problem !== null) throw new Error(problem);
+	return next;
+}
+
+export function reloadRuntimeConfig(workspace: string, candidate?: RuntimeConfigSnapshot): RuntimeConfigHealth | null {
 	const current = owned;
 	if (current?.workspace !== workspace) return null;
 	try {
-		owned = { workspace, snapshot: parseWorkspaceConfig(workspace), health: { valid: true, error: null } };
+		const next = candidate ?? readValidConfig(workspace);
+		const snapshot = next.source === current.snapshot.source ? current.snapshot : next;
+		owned = { workspace, snapshot, health: { valid: true, error: null } };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		logger.error("config", "Rejected runtime config change; keeping the last valid configuration", new Error(message));

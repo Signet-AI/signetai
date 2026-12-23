@@ -27,7 +27,13 @@ import {
 	type OperatorSettings,
 } from "./settings-contract";
 import { pipelineTransition, setPipelineTransition } from "../../http/routes/state";
-import { publishRuntimeConfigFile, readRuntimeConfigFile } from "../../config/runtime-file";
+import { refreshOutcome } from "../../config/apply";
+import {
+	publishRuntimeConfig,
+	readRuntimeConfigFile,
+	requireValidConfig,
+	writeWorkspaceFile,
+} from "../../config/runtime-file";
 import { hasSecret } from "../../secrets/secrets";
 import { normalizeTrustedProxies } from "../../auth/request-network";
 
@@ -229,24 +235,23 @@ export async function writeOperatorSettings(
 			root.auth = { ...record(root.auth), trustedProxies: input.value };
 		} else root.organizationSetup = { ...record(root.organizationSetup), complete: true };
 		const next = projection(root, nextInstructions, requireOrganizationAgent(p));
-		const file = input.section === "instructions" ? join(workspace, "AGENTS.md") : previous.file;
-		const text = input.section === "instructions" ? nextInstructions : formatYaml(root);
+		const instructionsFile = input.section === "instructions" ? join(workspace, "AGENTS.md") : null;
+		const text = formatYaml(root);
+		if (instructionsFile === null) requireValidConfig(workspace, text);
 		await organizationWrite([
 			auditStatement(p, "operator.settings_update_started", "operator", "settings", { section: input.section }),
 		]);
 		await recheck(p);
 		try {
-			await publishRuntimeConfigFile(file, text);
+			if (instructionsFile !== null) await writeWorkspaceFile(instructionsFile, nextInstructions);
+			else await refreshOutcome((await publishRuntimeConfig(workspace, text)).refreshed);
 			await organizationWrite([
 				auditStatement(p, "operator.settings_updated", "operator", "settings", { section: input.section }),
 			]);
 		} catch (error) {
-			if (input.section === "instructions" && beforeInstructions === null) await unlink(file);
-			else
-				await publishRuntimeConfigFile(
-					file,
-					input.section === "instructions" ? (beforeInstructions ?? "") : previous.text,
-				);
+			if (instructionsFile === null) await publishRuntimeConfig(workspace, previous.text);
+			else if (beforeInstructions === null) await unlink(instructionsFile);
+			else await writeWorkspaceFile(instructionsFile, beforeInstructions);
 			await organizationWrite([
 				auditStatement(
 					p,
