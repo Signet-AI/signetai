@@ -606,18 +606,24 @@ describe("CodexConnector.install — native plugin bundle", () => {
 				`printf '%s\\n' "$*" >> '${logPath}'`,
 				'case "$1 $2" in',
 				'  "plugin marketplace") exit 0 ;;',
-				'  "plugin add") echo "Installed plugin root: /fake/signet" ;;',
+				`  "plugin add") echo '[plugins."signet@signet-local"]' >> "$CODEX_HOME/config.toml" ;;`,
 				"esac",
 			].join("\n"),
 			"utf-8",
 		);
 		chmodSync(fakeCodex, 0o755);
 
-		await nativePluginCommandConnector(fakeCodex).install(tempHome);
+		const connector = nativePluginCommandConnector(fakeCodex);
+		await connector.install(tempHome);
+		await connector.uninstall(tempHome);
 
 		const calls = readFileSync(logPath, "utf-8").trim().split("\n");
 		expect(calls[0]).toStartWith("plugin marketplace add ");
-		expect(calls[1]).toBe("plugin add signet@signet-local");
+		expect(calls.slice(1)).toEqual([
+			"plugin add signet@signet-local",
+			"plugin remove signet@signet-local",
+			"plugin marketplace remove signet-local",
+		]);
 	});
 
 	test("invokes Windows Codex command shims through cmd.exe", async () => {
@@ -632,7 +638,7 @@ describe("CodexConnector.install — native plugin bundle", () => {
 					`set "LOG=${logPath}"`,
 					'>> "%LOG%" echo %*',
 					'if /I "%1 %2 %3"=="plugin marketplace add" exit /b 0',
-					'if /I "%1 %2"=="plugin add" echo Installed plugin root: C:\\fake\\signet',
+					'if /I "%~1 %~2"=="plugin add" >> "%CODEX_HOME%\\config.toml" echo [plugins."signet@signet-local"]',
 					"exit /b 0",
 					"",
 				].join("\r\n"),
