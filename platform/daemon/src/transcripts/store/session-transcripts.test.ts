@@ -273,6 +273,12 @@ describe("session transcript live turns", () => {
 			snapshot: code.replace("    return", "  return"),
 			one: false,
 		},
+		{
+			name: "the same words in other prompts",
+			live: "User: alpha\nbeta gamma",
+			snapshot: "User: alpha beta\nUser: gamma\nAssistant: tail",
+			one: false,
+		},
 		{ name: "another prompt", live: split, snapshot: "User: later\nAssistant: done", one: false },
 		{
 			name: "part of a joined reply",
