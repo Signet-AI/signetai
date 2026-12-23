@@ -65,6 +65,14 @@ function resolveRepairContext(c: Context): RepairContext {
 	return { reason, actor, actorType, requestId };
 }
 
+function deadMemoryThresholds(c: Context): { maxConfidence: number; maxAccessDays: number } | null {
+	const maxConfidence = Number(c.req.query("maxConfidence") ?? "0.1");
+	const maxAccessDays = Number(c.req.query("maxAccessDays") ?? "90");
+	if (!Number.isFinite(maxConfidence) || !Number.isFinite(maxAccessDays)) return null;
+	if (maxConfidence < 0 || maxConfidence > 1 || maxAccessDays < 0) return null;
+	return { maxConfidence, maxAccessDays };
+}
+
 interface AgentBody {
 	readonly agentId?: string | null;
 	readonly agent_id?: string | null;
@@ -538,26 +546,16 @@ export function registerRepairRoutes(
 	});
 
 	app.get("/api/repair/dead-memories", (c) => {
-		const maxConfidence = Number(c.req.query("maxConfidence") ?? "0.1");
-		const maxAccessDays = Number(c.req.query("maxAccessDays") ?? "90");
+		const thresholds = deadMemoryThresholds(c);
 		const limit = Number(c.req.query("limit") ?? "200");
-		if (
-			!Number.isFinite(maxConfidence) ||
-			!Number.isFinite(maxAccessDays) ||
-			!Number.isInteger(limit) ||
-			maxConfidence < 0 ||
-			maxConfidence > 1 ||
-			maxAccessDays < 0 ||
-			limit < 1 ||
-			limit > 500
-		) {
+		if (!thresholds || !Number.isInteger(limit) || limit < 1 || limit > 500) {
 			return c.json({ error: "maxConfidence must be 0–1, maxAccessDays non-negative, limit 1–500" }, 400);
 		}
 		const scoped = scopedAgent(c, {});
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		const dead: ReturnType<typeof findDeadMemories> = accessor().withReadDb(
-			(db: ReadDb) => findDeadMemories(db, scoped.agentId, { maxConfidence, maxAccessDays, limit }),
+			(db: ReadDb) => findDeadMemories(db, scoped.agentId, { ...thresholds, limit }),
 			"db:repair.dead-memories.read",
 		);
 		return c.json({ count: dead.length, memories: dead });
@@ -568,7 +566,9 @@ export function registerRepairRoutes(
 		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
 		const ids = [...new Set(body.ids)];
-		const forgotten = await forgetDeadMemories(accessor(), scoped.agentId, ids);
+		const thresholds = deadMemoryThresholds(c);
+		if (!thresholds) return c.json({ error: "maxConfidence must be 0–1, maxAccessDays non-negative" }, 400);
+		const forgotten = await forgetDeadMemories(accessor(), scoped.agentId, ids, resolveRepairContext(c), thresholds);
 		return json(c, { forgotten, requested: ids.length, skipped: ids.length - forgotten });
 	});
 

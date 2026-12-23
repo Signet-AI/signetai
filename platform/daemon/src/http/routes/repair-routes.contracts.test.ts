@@ -185,6 +185,66 @@ describe("destructive repair target", () => {
 		expect(await response.json()).toMatchObject({ exactClusters: 0, exactExcess: 0, totalActive: 1 });
 	});
 
+	it("rechecks eligibility at apply time and counts one row per forgotten memory", async () => {
+		seedMemory("dead", "agent-a", "stale");
+		seedMemory("important", "agent-a", "became important");
+		seedMemory("trusted", "agent-a", "became trusted");
+		db.prepare("UPDATE memories SET importance = 1 WHERE id = 'important'").run();
+		db.prepare("UPDATE memories SET confidence = 1 WHERE id = 'trusted'").run();
+
+		const response = await post("/api/repair/dead-memories/forget", {
+			agentId: "agent-a",
+			ids: ["dead", "important", "trusted"],
+		});
+
+		expect(await response.json()).toEqual({ forgotten: 1, requested: 3, skipped: 2 });
+		expect(liveMemoryIds()).toEqual(["important", "trusted"]);
+	});
+
+	it("applies the thresholds the preview was run with", async () => {
+		seedMemory("doubtful", "agent-a", "half trusted");
+		db.prepare("UPDATE memories SET confidence = 0.3 WHERE id = 'doubtful'").run();
+		const body = { agentId: "agent-a", ids: ["doubtful"] };
+
+		expect(await (await post("/api/repair/dead-memories/forget", body)).json()).toMatchObject({ forgotten: 0 });
+		expect(await (await post("/api/repair/dead-memories/forget?maxConfidence=0.5", body)).json()).toMatchObject({
+			forgotten: 1,
+		});
+		expect((await post("/api/repair/dead-memories/forget?maxConfidence=2", body)).status).toBe(400);
+	});
+
+	it("audits the caller, reason, request and target agent of a forget", async () => {
+		seedMemory("dead", "agent-a", "stale");
+
+		await makeApp().request("/api/repair/dead-memories/forget", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"x-signet-actor": "reviewer",
+				"x-signet-actor-type": "agent",
+				"x-signet-reason": "weekly cleanup",
+				"x-signet-request-id": "request-1",
+			},
+			body: JSON.stringify({ agentId: "agent-a", ids: ["dead"] }),
+		});
+
+		const audit = db
+			.prepare(
+				"SELECT changed_by, actor_type, reason, request_id, metadata FROM memory_history WHERE memory_id = 'system'",
+			)
+			.get() as { metadata: string };
+		expect(audit).toMatchObject({
+			changed_by: "reviewer",
+			actor_type: "agent",
+			reason: "weekly cleanup",
+			request_id: "request-1",
+		});
+		expect(JSON.parse(audit.metadata)).toMatchObject({
+			affected: 1,
+			message: "soft-deleted 1 dead memories for agent agent-a",
+		});
+	});
+
 	it("forgets dead memories with a settled count, only for the agent, never pinned", async () => {
 		seedMemory("dead-a", "agent-a", "stale a");
 		seedMemory("dead-a-pinned", "agent-a", "pinned a", { pinned: 1 });
