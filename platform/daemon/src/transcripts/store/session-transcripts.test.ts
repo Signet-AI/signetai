@@ -249,16 +249,36 @@ describe("session transcript live turns", () => {
 		});
 	});
 
-	it("replaces live turns with a snapshot that contains them in order, and keeps them when it does not", async () => {
+	const split = "User: first line\nAssistant: Let me check.\nAssistant: done";
+	it.each([
+		{
+			name: "a reply after text it does not hold",
+			live: "User: first\nline\nAssistant: done",
+			snapshot: split,
+			one: true,
+		},
+		{
+			name: "a reply split around a tool call",
+			live: "User: first line\nAssistant: Let me check.\ndone",
+			snapshot: split,
+			one: true,
+		},
+		{
+			name: "a joined reply after split turns",
+			live: split,
+			snapshot: "User: first line\nAssistant: Let me check. done",
+			one: true,
+		},
+		{ name: "another prompt", live: split, snapshot: "User: later\nAssistant: done", one: false },
+		{
+			name: "part of a joined reply",
+			live: "User: first line\nAssistant: Let me check.\nall done",
+			snapshot: split,
+			one: false,
+		},
+	])("keeps one copy only when the snapshot holds the live turns: $name", async ({ live, snapshot, one }) => {
 		const accessor = await init();
-		const live = "User: first\nline\nAssistant: done";
-		const snapshot = "User: first line\nAssistant: Let me check.\nAssistant: done";
-		const reordered = "User: later\nAssistant: done";
-		for (const [transcript, content] of [
-			[live, live],
-			[snapshot, snapshot],
-			[reordered, `${snapshot}\n${reordered}`],
-		] as const) {
+		for (const transcript of [live, snapshot])
 			await upsertSessionTranscriptAsync(
 				"live-session",
 				transcript,
@@ -267,12 +287,11 @@ describe("session transcript live turns", () => {
 				"agent-a",
 				undefined,
 				accessor,
-				{
-					preserveExistingContent: true,
-				},
+				{ preserveExistingContent: true },
 			);
-			expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(content);
-		}
+		expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(
+			one ? snapshot : `${live}\n${snapshot}`,
+		);
 	});
 
 	it("commits upserts and concurrent live turns through the database owner without a local write", async () => {

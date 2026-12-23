@@ -1771,14 +1771,23 @@ function readExactTranscriptContent(db: WriteDb, sessionKey: string, agentId: st
 function mergeTranscriptContent(existing: string, incoming: string): string {
 	if (existing.length === 0) return incoming;
 	if (incoming.length === 0 || existing === incoming || existing.includes(incoming)) return existing;
-	return incoming.includes(existing) || containsTurns(incoming, existing) ? incoming : `${existing}\n${incoming}`;
+	const covered = incoming.includes(existing) || [false, true].some((join) => containsTurns(incoming, existing, join));
+	return covered ? incoming : `${existing}\n${incoming}`;
 }
-function containsTurns(transcript: string, retained: string): boolean {
-	const turns = (text: string): string[] =>
-		transcriptTextToTurns(text).map(({ role, content }) => `${role}: ${content.replace(/\s+/g, " ").trim()}`);
-	const expected = turns(retained);
+function comparableTurns(transcript: string, joinSpeaker: boolean): readonly string[] {
+	const turns: string[] = [];
+	let speaker = "";
+	for (const { role, content } of transcriptTextToTurns(transcript)) {
+		const text = content.replace(/\s+/g, " ").trim();
+		turns.push(joinSpeaker && role === speaker ? `${turns.pop()} ${text}` : `${role}: ${text}`);
+		speaker = role;
+	}
+	return turns;
+}
+function containsTurns(transcript: string, retained: string, joinSpeaker: boolean): boolean {
+	const expected = comparableTurns(retained, joinSpeaker);
 	let found = 0;
-	for (const turn of turns(transcript)) if (turn === expected[found]) found++;
+	for (const turn of comparableTurns(transcript, joinSpeaker)) if (turn === expected[found]) found++;
 	return expected.length > 0 && found === expected.length;
 }
 export function markSessionTranscriptCompletedInTx(
