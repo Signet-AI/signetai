@@ -1231,6 +1231,13 @@ function prefixUpperBound(prefix: string): string {
 	return `${prefix}\uffff`;
 }
 
+function unfinishedReason(rootExists: boolean, scanComplete: boolean, refused: number): string | undefined {
+	if (!rootExists) return "the vault folder could not be read";
+	if (!scanComplete) return "this scan reached its file limit; the next scan continues";
+	if (refused > 0) return `${refused} ${refused === 1 ? "item" : "items"} could not be read; nothing was removed`;
+	return undefined;
+}
+
 async function vaultMounted(root: string): Promise<boolean> {
 	return ((await attemptAsync(() => readdir(root))) ?? []).length > 0;
 }
@@ -1375,7 +1382,7 @@ export function startNativeMemoryBridge(
 			const maxFilesPerScan = options.maxFilesPerScan ?? NATIVE_MEMORY_MAX_FILES_PER_SCAN;
 			let scanComplete = true;
 			let scannedFromRoot = true;
-			let unreadable = false;
+			let refused = 0;
 			let sourcePaused = false;
 			if (rootExists) {
 				const fileDelayMs = sourceFileDelayMs(source, options);
@@ -1393,7 +1400,7 @@ export function startNativeMemoryBridge(
 						frontier,
 						pageSize: Math.min(100, maxFilesPerScan - scanned),
 					});
-					unreadable ||= page.unreadable > 0;
+					refused += page.unreadable + page.rejected.length;
 					for (const path of page.permissionDeniedPaths) {
 						recordNativeMemoryPermissionDenied(source, path, agentId);
 					}
@@ -1596,7 +1603,19 @@ export function startNativeMemoryBridge(
 			} else if (sourceNeedsProvider(source, options) && rootExists && scanComplete) {
 				await clearNativeSourceSyncCheckpoint({ agentId, source, signal });
 			}
-			if (rootExists ? scanComplete && scannedFromRoot && !unreadable : source.harness !== "obsidian") {
+			const unfinished = sourcePaused ? undefined : unfinishedReason(rootExists, scanComplete, refused);
+			if (source.harness === "obsidian" && unfinished !== undefined)
+				pausedSources.push({
+					sourceKey: durableKey,
+					sourceId: source.sourceId,
+					status: "paused",
+					scanned,
+					indexed: changedCount,
+					rejected: rejectedCount,
+					resumeFrontier: scanComplete ? null : resumeCheckpointPath,
+					pauseReason: unfinished,
+				});
+			if (rootExists ? scanComplete && scannedFromRoot && refused === 0 : source.harness !== "obsidian") {
 				const currentPaths = new Set([...current].map((file) => file.replace(/\\/g, "/")));
 				if (source.harness !== "obsidian" || (await vaultMounted(source.root)))
 					for await (const file of absentArtifactPaths(source, agentId, currentPaths, signal))

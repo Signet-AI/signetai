@@ -323,3 +323,66 @@ test("a vault whose removed notes exceed one database reply is still reconciled"
 	expect(rows.filter(([, deleted]) => deleted === 0)).toEqual([["Kept.md", 0, "# Kept\n\nBody of Kept."]]);
 	expect(rows.filter(([, deleted, text]) => deleted === 1 && text === "")).toHaveLength(450);
 }, 60_000);
+
+function limitedTo(maxFilesPerScan: number): SourceIndexDeps["startBridge"] {
+	return (sources, options) =>
+		startNativeMemoryBridge(sources, {
+			...options,
+			embeddingConfig: undefined,
+			sourceFileDelayMs: 0,
+			maxFilesPerScan,
+		});
+}
+
+const lastIndexedAt = (): string | undefined => loadSourcesConfig(dir).sources[0]?.lastIndexedAt;
+
+test("a scan that stops at its file limit settles as partial, and later scans finish the vault", async () => {
+	const source = addVault();
+	for (const name of ["A", "B", "C"]) note(name);
+	deps = { ...deps, startBridge: limitedTo(2) };
+	expect(await poll(source)).toMatchObject({
+		status: "paused",
+		partial: true,
+		pauseReason: "this scan reached its file limit; the next scan continues",
+		indexed: 2,
+	});
+	expect(lastIndexedAt()).toBeUndefined();
+	expect(await poll(source)).toMatchObject({ status: "complete", indexed: 1 });
+	expect(lastIndexedAt()).toBeString();
+	expect(contents(source).map(([path]) => path)).toEqual(["A.md", "B.md", "C.md"]);
+});
+
+const refusals: Readonly<Record<string, () => () => void>> = {
+	unreadable: () => {
+		chmodSync(join(vault, "B.md"), 0o000);
+		return () => chmodSync(join(vault, "B.md"), 0o644);
+	},
+	oversized: () => {
+		note("B", "x".repeat(5 * 1024 * 1024));
+		return () => note("B");
+	},
+};
+
+test.each(Object.keys(refusals))("a scan with an %s note settles as partial and removes nothing", async (kind) => {
+	const source = addVault();
+	for (const name of ["A", "B", "C"]) note(name);
+	await poll(source);
+	const before = contents(source);
+	const indexedAt = lastIndexedAt();
+	rmSync(join(vault, "C.md"));
+	const restore = refusals[kind]?.();
+	expect(await poll(source)).toMatchObject({
+		status: "paused",
+		partial: true,
+		pauseReason: "1 item could not be read; nothing was removed",
+	});
+	expect(lastIndexedAt()).toBe(indexedAt);
+	expect(contents(source)).toEqual(before);
+	restore?.();
+	expect(await poll(source)).toMatchObject({ status: "complete" });
+	expect(contents(source).map(([path, deleted]) => [path, deleted])).toEqual([
+		["A.md", 0],
+		["B.md", 0],
+		["C.md", 1],
+	]);
+});

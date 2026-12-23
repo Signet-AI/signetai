@@ -197,10 +197,11 @@ async function scanVault(
 				result: { status: "complete", indexed },
 				telemetry: { discovered: run.job().scanned ?? indexed, accepted: indexed, outcome: "success" },
 			};
+		const pauseReason = paused.pauseReason ?? "provider_unavailable";
 		return {
 			result: {
 				status: "paused",
-				pauseReason: paused.pauseReason ?? "provider_unavailable",
+				pauseReason,
 				resumeFrontier: paused.resumeFrontier,
 				scanned: paused.scanned,
 				indexed: paused.indexed,
@@ -209,7 +210,7 @@ async function scanVault(
 				discovered: paused.scanned,
 				accepted: paused.indexed,
 				outcome: "partial",
-				failureClass: "network",
+				failureClass: pauseReason === "provider_unavailable" ? "network" : "filesystem",
 				searchable: paused.indexed > 0,
 				updateFreshness: false,
 			},

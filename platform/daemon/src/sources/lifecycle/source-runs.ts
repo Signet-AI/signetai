@@ -243,6 +243,7 @@ function settle(slot: SourceSlot, run: AdmittedRun, result: SourceRunResult): bo
 
 function repeats(job: SourceIndexJob, result: SourceRunResult): boolean {
 	if (job.status !== result.status) return false;
+	if (result.status === "paused" && job.pauseReason !== result.pauseReason) return false;
 	return result.status === "error" ? job.error === result.error : "indexed" in result && result.indexed === 0;
 }
 
