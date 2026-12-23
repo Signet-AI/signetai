@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
 	chmodSync,
+	existsSync,
 	lstatSync,
 	mkdirSync,
 	readFileSync,
@@ -18,7 +19,7 @@ import { attempt } from "@signet/core/attempt";
 import { configDirectory } from "@signet/core/private-state";
 import { isJsonObject } from "./config";
 import { atomicWriteText, followLink } from "./files";
-import { capture, inTransaction } from "./transaction";
+import { capture, removeFile } from "./transaction";
 import { denied } from "./workspace-links";
 
 type FileEntry = {
@@ -249,19 +250,25 @@ export class InstallLedger {
 		const restored: string[] = [];
 		const kept: string[] = [];
 		const stuck: Entry[] = [];
+		const used = new Set<string>();
 		for (const entry of [...this.entries].reverse()) {
 			const saved = this.interrupted(entry);
 			if (saved !== null) kept.push(saved);
 			const outcome = this.undo(entry);
 			if (outcome === "removed") removed.push(entry.path);
 			if (outcome === "restored" || outcome === "cleaned") restored.push(entry.path);
+			if (outcome === "restored" && entry.kind === "file" && entry.prior !== null) used.add(entry.prior);
 			if (outcome === "cleaned" || outcome === "kept" || outcome === "stuck") kept.push(entry.path);
 			if (outcome === "stuck") stuck.unshift(entry);
 		}
 		this.entries = stuck;
 		if (stuck.length === 0) this.owner = null;
 		this.persist();
-		if (kept.length === 0 && !inTransaction()) rmSync(this.backups, { recursive: true, force: true });
+		for (const hash of used) {
+			const backup = join(this.backups, hash);
+			if (kept.includes(backup) || stuck.some((entry) => entry.kind === "file" && entry.prior === hash)) continue;
+			if (existsSync(backup)) removeFile(backup);
+		}
 		return { removed, restored, kept };
 	}
 

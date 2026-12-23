@@ -58,7 +58,7 @@ describe("InstallLedger", () => {
 		expect(existsSync(plugin)).toBe(false);
 		expect(result.restored).toEqual([config]);
 		expect(result.removed).toEqual([plugin]);
-		expect(readdirSync(store())).toEqual(["ledger.json"]);
+		expect(readdirSync(join(store(), "backups"))).toEqual([]);
 		expect(open().uninstall()).toEqual({ removed: [], restored: [], kept: [] });
 	});
 
@@ -123,6 +123,19 @@ describe("InstallLedger", () => {
 		expect(readFileSync(moved, "utf-8")).toBe("mine\n");
 	});
 
+	it("keeps a backup another entry still needs", () => {
+		const [first, second] = [join(home, "a.json"), join(home, "b.json")];
+		for (const path of [first, second]) writeFileSync(path, "same");
+		const clean = (path: string, text: string): string | null => (path === first ? null : text);
+		const ledger = new InstallLedger(InstallLedger.id("demo", home), clean).enter(workspace);
+		for (const path of [first, second]) ledger.write(path, "signet");
+		writeFileSync(first, "unreadable");
+		expect(ledger.uninstall()).toEqual({ removed: [], restored: [second], kept: [first] });
+		writeFileSync(first, "signet");
+		expect(open().uninstall().restored).toEqual([first]);
+		expect(readFileSync(first, "utf-8")).toBe("same");
+	});
+
 	it("does not take over a skill link the user made", () => {
 		const target = join(home, "skills");
 		mkdirSync(target);
@@ -155,6 +168,9 @@ describe("InstallLedger", () => {
 			expect(child.signalCode).toBe("SIGKILL");
 			if (reconnect) open().write(config, "connected again");
 			const result = open().uninstall();
+			open().uninstall();
+			open().write(join(home, "other.js"), "signet");
+			open().uninstall();
 			expect(existsSync(config) ? readFileSync(config, "utf-8") : null).toBe(original);
 			expect(result.kept.map((path) => readFileSync(path, "utf-8"))).toEqual(reconnect ? [] : ["half written"]);
 			expect(result[original === null ? "removed" : "restored"]).toEqual([config]);
