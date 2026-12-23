@@ -15,6 +15,6 @@ export async function exclusive<T>(
 	wait: AbortSignal = AbortSignal.timeout(WAIT_MS),
 ): Promise<T> {
 	if (held.getStore()?.has(install)) return run();
-	const lock = join(configDirectory(), "connector-locks", `${install}.lock`);
+	const lock = join(configDirectory(), "connector-locks", `install-${install}.lock`);
 	return withFileLock(lock, () => holding(install, run), wait);
 }

@@ -49,9 +49,14 @@ proof("GET /api/harnesses/:id/health", async (host) => {
 	expect(value.available).toBe(true);
 });
 proof("POST /api/harnesses/regenerate", async (host) => {
-	const input = join(host.daemon.home, ".agents");
-	await mkdir(input, { recursive: true });
-	await writeFile(join(input, "AGENTS.md"), "Host fixture instructions.\n");
+	const opencode = join(host.daemon.env.XDG_CONFIG_HOME ?? join(host.daemon.home, ".config"), "opencode");
+	const instructions = join(host.daemon.workspace, "AGENTS.md");
+	const settings = join(host.daemon.workspace, "agent.yaml");
+	const original = await readFile(settings, "utf8");
+	await writeFile(instructions, "Host fixture instructions.\n");
+	await writeFile(settings, original.replace("identity:\n    mode: off", "identity:\n    mode: managed"));
+	await mkdir(join(opencode, "plugins"), { recursive: true });
+	await writeFile(join(opencode, "plugins/signet.mjs"), "process.env.SIGNET_DAEMON_URL;\n");
 	await mkdir(join(host.daemon.home, ".config/signet"), { recursive: true });
 	await writeFile(
 		join(host.daemon.home, ".config/signet/connectors.json"),
@@ -60,10 +65,10 @@ proof("POST /api/harnesses/regenerate", async (host) => {
 	);
 	const value = ok(await host.local("/api/harnesses/regenerate", "POST", {}), "harness regeneration");
 	expect(value.success).toBe(true);
-	expect(await readFile(join(host.daemon.home, ".config/opencode/AGENTS.md"), "utf8")).toContain(
-		"Host fixture instructions.",
-	);
-	await rm(join(host.daemon.home, ".config/opencode/AGENTS.md"));
+	expect(await readFile(join(opencode, "AGENTS.md"), "utf8")).toContain("Host fixture instructions.");
+	await writeFile(settings, original);
+	await rm(instructions);
+	await rm(opencode, { recursive: true });
 });
 for (const action of ["repair", "reinitialize"])
 	proof(`POST /api/harnesses/:id/${action}`, async (host) => {
