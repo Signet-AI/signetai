@@ -154,10 +154,8 @@ function getSkillsSourceDir() {
 	return join(getTemplatesDir(), "skills");
 }
 
-function listConnectedHarnesses(basePath: string): Promise<readonly string[]> {
-	return connectedHarnesses(loadConfiguredHarnesses(basePath), (harness) =>
-		createHarnessConnector(harness, { version: VERSION }),
-	);
+function listConnectedHarnesses(): Promise<readonly string[]> {
+	return connectedHarnesses(SUPPORTED_HARNESSES, (harness) => createHarnessConnector(harness, { version: VERSION }));
 }
 
 async function listDetectedHarnesses(): Promise<readonly string[]> {

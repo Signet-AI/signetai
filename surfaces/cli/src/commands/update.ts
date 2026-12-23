@@ -12,7 +12,7 @@ interface UpdateDeps {
 	readonly configureHarnessHooks: (harness: string, basePath: string) => Promise<void>;
 	readonly fetchFromDaemon: <T>(path: string, opts?: RequestInit & { timeout?: number }) => Promise<T | null>;
 	readonly getTemplatesDir: () => string;
-	readonly connectedHarnesses: (basePath: string) => Promise<readonly string[]>;
+	readonly connectedHarnesses: () => Promise<readonly string[]>;
 	readonly reconcileDaemon?: () => Promise<boolean>;
 	readonly getSkillsSourceDir: () => string;
 	readonly syncBuiltinSkills: (
@@ -188,7 +188,7 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 					console.log(chalk.green(`  ✓ ${totalSynced} skills synced`));
 				}
 
-				for (const harness of await deps.connectedHarnesses(deps.AGENTS_DIR)) {
+				for (const harness of await deps.connectedHarnesses()) {
 					try {
 						await deps.configureHarnessHooks(harness, deps.AGENTS_DIR);
 						console.log(chalk.green(`  ✓ hooks re-registered for ${harness}`));
