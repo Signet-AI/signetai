@@ -29,7 +29,7 @@ older Codex installs.
   older Codex versions, and links the workspace `skills/` directory into
   `CODEX_HOME`. If `CODEX_HOME/skills` is already a directory, it links each
   workspace skill directory whose name is not taken. Links to another Signet
-  workspace's skills are replaced. No other workspace directory is linked
+  workspace's skills are removed first. No other workspace directory is linked
 - Indexes Codex native memory files as Signet source artifacts without editing
   Codex-generated `MEMORY.md` or `memory_summary.md`
 - Configurable timeout grace periods (5 s for SessionStart, 2 s for UserPromptSubmit)
