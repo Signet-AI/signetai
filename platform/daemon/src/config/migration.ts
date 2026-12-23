@@ -1,4 +1,5 @@
-import { readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { type FileHandle, open, readFile, stat } from "node:fs/promises";
 import { attemptAsync, CURRENT_CONFIG_VERSION, resolveAgentConfigFile } from "@signet/core";
 import { atomicFileWrite } from "@signet/core/private-state";
 import { type Document, isMap, isPair, isScalar, isSeq, parseDocument } from "yaml";
@@ -404,12 +405,30 @@ function duplicateKeys(node: unknown, path: readonly string[], found: string[]):
 	}
 }
 
+async function createExclusive(path: string, mode: number): Promise<FileHandle | null> {
+	try {
+		return await open(path, "wx", mode);
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "EEXIST") return null;
+		throw error;
+	}
+}
+
 async function backUpConfig(path: string, version: number, text: string, mode: number): Promise<void> {
 	for (let copy = 0; ; copy += 1) {
 		const backup = `${path}.v${version}${copy === 0 ? "" : `.${copy}`}.bak`;
-		const existing = await attemptAsync(() => stat(backup));
-		if (existing === undefined) return await atomicFileWrite(backup, text, mode);
-		if ((await readFile(backup, "utf-8")) === text) return;
+		const handle = await createExclusive(backup, mode);
+		if (handle !== null) {
+			try {
+				await handle.writeFile(text, "utf-8");
+				await handle.sync();
+			} finally {
+				await handle.close();
+			}
+			return;
+		}
+		const flag = constants.O_RDONLY | constants.O_NOFOLLOW;
+		if ((await attemptAsync(() => readFile(backup, { encoding: "utf-8", flag }))) === text) return;
 	}
 }
 

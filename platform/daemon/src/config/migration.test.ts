@@ -1,5 +1,17 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	readlinkSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CURRENT_CONFIG_VERSION } from "@signet/core";
@@ -366,6 +378,40 @@ describe("migrateAgentConfig document runner", () => {
 			expect(readFileSync(`${file}.v1.bak`, "utf-8")).toBe("earlier backup\n");
 			expect(readFileSync(`${file}.v1.1.bak`, "utf-8")).toBe("configVersion: 1\nagent:\n  name: test\n");
 			expect(readFileSync(`${file}.migration.tmp`, "utf-8")).toBe("not ours\n");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it.skipIf(process.platform === "win32")("treats a link at the backup name as taken", async () => {
+		const text = "configVersion: 1\nagent:\n  name: test\n";
+		for (const target of ["missing.bak", "agent.yaml"]) {
+			const dir = setupDir();
+			const file = join(dir, "agent.yaml");
+			try {
+				symlinkSync(target, `${file}.v1.bak`);
+				writeFileSync(file, text);
+				await migrateAgentConfig(dir);
+				expect(readlinkSync(`${file}.v1.bak`)).toBe(target);
+				expect(existsSync(join(dir, "missing.bak"))).toBe(false);
+				expect(readFileSync(`${file}.v1.1.bak`, "utf-8")).toBe(text);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}
+	});
+
+	it("leaves a partial backup from a stopped run and writes the next one", async () => {
+		const dir = setupDir();
+		const file = join(dir, "agent.yaml");
+		const text = "configVersion: 1\nagent:\n  name: test\n";
+		try {
+			writeFileSync(`${file}.v1.bak`, text.slice(0, 10));
+			writeFileSync(file, text);
+			await migrateAgentConfig(dir);
+			expect(readFileSync(`${file}.v1.bak`, "utf-8")).toBe(text.slice(0, 10));
+			expect(readFileSync(`${file}.v1.1.bak`, "utf-8")).toBe(text);
+			expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
