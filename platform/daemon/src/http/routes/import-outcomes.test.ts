@@ -114,19 +114,33 @@ test.skipIf(process.platform === "win32")(
 				for (const entry of entries) form.append(typeof entry === "string" ? "paths" : "files", entry);
 
 				const response = await post(form, key);
-				const body: { readonly files: readonly Entry[] } = await response.json();
-				const outcomes = Object.fromEntries(body.files.map((file) => [file.fileName, file.outcome]));
+				const body: {
+					readonly imported: number;
+					readonly duplicates: number;
+					readonly failed: number;
+					readonly files: readonly Entry[];
+				} = await response.json();
 				const badName = typeof bad === "string" ? `${kind}-${tag}.md` : bad.name;
+				const ordered = [
+					...entries.filter((entry) => typeof entry !== "string"),
+					...entries.filter((entry) => typeof entry === "string"),
+				].map((entry) => (typeof entry === "string" ? `${kind}-${tag}.md` : entry.name));
+				const badOutcome = kind === "duplicate" ? "already_imported" : "rejected";
 
-				expect({ kind, position, count: body.files.length, outcomes }).toEqual({
+				expect({
 					kind,
 					position,
-					count: 3,
-					outcomes: {
-						[`a-${tag}.md`]: "imported",
-						[`b-${tag}.md`]: "imported",
-						[badName]: kind === "duplicate" ? "already_imported" : "rejected",
-					},
+					imported: body.imported,
+					duplicates: body.duplicates,
+					failed: body.failed,
+					files: body.files.map((file) => [file.fileName, file.outcome]),
+				}).toEqual({
+					kind,
+					position,
+					imported: 2,
+					duplicates: kind === "duplicate" ? 1 : 0,
+					failed: kind === "duplicate" ? 0 : 1,
+					files: ordered.map((name) => [name, name === badName ? badOutcome : "imported"]),
 				});
 				expect(response.status).toBe(kind === "duplicate" ? 201 : 207);
 			}
@@ -154,6 +168,20 @@ test("a conflict after an imported file still reports both files", async () => {
 			{ fileName: "b.md", status: "failed" },
 		],
 	});
+}, 20_000);
+
+test("a failed path keeps its place among the paths", async () => {
+	const paths = [join(dir, "first.md"), join(dir, "missing.md"), join(dir, "last.md")];
+	writeFileSync(join(dir, "first.md"), "first");
+	writeFileSync(join(dir, "last.md"), "last");
+	const form = new FormData();
+	for (const path of paths) form.append("paths", path);
+	form.append("files", note("upload.md", "upload"));
+
+	const response = await post(form);
+	const body: { readonly files: readonly Entry[] } = await response.json();
+
+	expect(body.files.map((file) => file.fileName)).toEqual(["upload.md", "first.md", "missing.md", "last.md"]);
 }, 20_000);
 
 test("a single conflicting file keeps its 409", async () => {

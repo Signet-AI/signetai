@@ -103,20 +103,20 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 			duplicateModeValue === "replace" || duplicateModeValue === "reimport" ? duplicateModeValue : "skip";
 		const single = uploadedEntries.length + pathEntries.length === 1;
 		const statuses: DocumentImportStatus[] = [];
-		const pathFiles: File[] = [];
+		const pathResults: (File | DocumentImportStatus)[] = [];
 		const uploadedBytes = uploadedEntries.reduce((total, file) => total + file.size, 0);
 		let pathBytes = 0;
 		for (const path of pathEntries) {
 			const unresolved = unresolvedPaths.get(path);
 			if (unresolved !== undefined) {
-				statuses.push({ fileName: basename(path), status: "failed", error: unresolved });
+				pathResults.push({ fileName: basename(path), status: "failed", error: unresolved });
 				continue;
 			}
 			try {
 				const fileStat = await stat(path);
 				if (!fileStat.isFile()) throw new Error("path is not a file");
 				if (fileStat.size > IMPORT_MAX_FILE_BYTES) {
-					statuses.push({
+					pathResults.push({
 						fileName: basename(path),
 						status: "failed",
 						error: `File exceeds the ${IMPORT_MAX_FILE_BYTES} byte limit`,
@@ -126,23 +126,27 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 				pathBytes += fileStat.size;
 				if (uploadedBytes + pathBytes > IMPORT_MAX_BATCH_BYTES)
 					return c.json({ error: `Import batch exceeds the ${IMPORT_MAX_BATCH_BYTES} byte limit` }, 413);
-				pathFiles.push(new File([new Uint8Array(await readFile(path))], basename(path)));
+				pathResults.push(new File([new Uint8Array(await readFile(path))], basename(path)));
 			} catch (error) {
-				statuses.push({
+				pathResults.push({
 					fileName: basename(path),
 					status: "failed",
 					error: error instanceof Error ? error.message : "Could not read file",
 				});
 			}
 		}
-		const entries = [...uploadedEntries, ...pathFiles];
-		const totalBytes = entries.reduce((total, file) => total + file.size, 0);
+		const entries = [...uploadedEntries, ...pathResults];
+		const totalBytes = entries.reduce((total, entry) => total + (entry instanceof File ? entry.size : 0), 0);
 		if (totalBytes > IMPORT_MAX_BATCH_BYTES)
 			return c.json({ error: `Import batch exceeds the ${IMPORT_MAX_BATCH_BYTES} byte limit` }, 413);
 
 		let imported = 0;
 		let normalizedBatchBytes = 0;
 		for (const file of entries) {
+			if (!(file instanceof File)) {
+				statuses.push(file);
+				continue;
+			}
 			if (file.size > IMPORT_MAX_FILE_BYTES) {
 				statuses.push({
 					fileName: file.name,
@@ -220,7 +224,8 @@ export function registerImportRoutes(app: Hono, deps: ImportRouteDeps): void {
 		}
 
 		const failed = statuses.filter((status) => status.status === "failed").length;
-		return c.json({ imported, failed, files: statuses.map(importEntry) }, failed > 0 ? 207 : 201);
+		const duplicates = statuses.filter((status) => status.status === "duplicate").length;
+		return c.json({ imported, duplicates, failed, files: statuses.map(importEntry) }, failed > 0 ? 207 : 201);
 	});
 }
 
