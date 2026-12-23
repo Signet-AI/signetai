@@ -42,11 +42,21 @@ const STOP = "/api/hooks/stop";
 function notRecorded(): ReturnType<typeof parseResponseBody> {
 	return parseResponseBody(Response.json({ recorded: false }));
 }
-function turnReply(body: unknown): Record<string, unknown> | undefined {
-	if (typeof body !== "object" || body === null || captureBoundary(body) !== "turn") return undefined;
-	const turn: Record<string, unknown> = { ...body };
-	const { harness, sessionKey = turn.sessionId, agentId, cwd, lastAssistantMessage, runtimePath } = turn;
-	return sessionKey ? { harness, sessionKey, agentId, cwd, lastAssistantMessage, runtimePath } : undefined;
+function sessionEndDelivery(
+	path: string,
+	body: unknown,
+	remote: boolean,
+	lifecycle: HookLifecycleMapping | undefined,
+): { readonly path: string; readonly body: unknown } | undefined {
+	if (path !== SESSION_END || typeof body !== "object" || body === null) return { path, body };
+	const event: Record<string, unknown> = { ...body };
+	const boundary = nativeHookBoundary(lifecycle, String(event.reason));
+	if (boundary) event.boundary ??= boundary;
+	const ends = captureBoundary(event) === "final" || (remote ? hasTranscript(event) : lifecycle?.sessionExit === null);
+	if (ends) return { path, body: event };
+	const { harness, sessionKey = event.sessionId, agentId, cwd, lastAssistantMessage, runtimePath } = event;
+	if (!sessionKey || !lastAssistantMessage) return undefined;
+	return { path: STOP, body: { harness, sessionKey, agentId, cwd, lastAssistantMessage, runtimePath } };
 }
 export interface NodeTransportOptions
 	extends StorageOptions,
@@ -168,6 +178,15 @@ export class NodeTransport extends SignetTransport {
 			path.startsWith("/api/hooks/") &&
 			!path.startsWith("/api/hooks/session-end/uploads");
 
+		const route = (): boolean => {
+			const delivery = sessionEndDelivery(path, opts.body, remote, this.options.hookLifecycle);
+			if (delivery) {
+				path = delivery.path;
+				opts = { ...opts, body: delivery.body };
+			}
+			return delivery !== undefined;
+		};
+		if (!route()) return notRecorded();
 		const inline =
 			typeof opts.body === "object" && opts.body !== null ? Reflect.get(opts.body, "transcript") : undefined;
 		const oversizedInline = typeof inline === "string" && Buffer.byteLength(inline, "utf8") > 4 * 1024 * 1024;
@@ -214,13 +233,12 @@ export class NodeTransport extends SignetTransport {
 				);
 			}
 			if (hasTranscriptPath(original) && !hasTranscript(opts.body))
-				await this.reportTranscriptFailure(path, original, new Error("Transcript file is gone; hook sent without it"));
-			const reply = path === SESSION_END && !hasTranscript(opts.body) ? turnReply(opts.body) : undefined;
-			if (reply && !reply.lastAssistantMessage) return notRecorded();
-			if (reply) {
-				path = STOP;
-				opts = { ...opts, body: reply };
-			}
+				await this.reportTranscriptFailure(
+					path,
+					original,
+					new Error("Transcript file is gone or empty; hook sent without it"),
+				);
+			if (!route()) return notRecorded();
 		}
 		let used: string | null = null;
 		let acquired = false;
@@ -326,18 +344,10 @@ export class NodeTransport extends SignetTransport {
 			deadline: Date.now() + scope.timeoutMs,
 		};
 		try {
-			let body =
+			const body =
 				method.toUpperCase() === "POST" && path === "/api/hooks/user-prompt-submit"
 					? await captureHookTranscript(path, request.body, request.signal)
 					: this.hookBody(method, path, request);
-			const reply = path === SESSION_END && !this.target.remote ? turnReply(body) : undefined;
-			if (reply) {
-				const recorded: T = await (reply.lastAssistantMessage
-					? this.request<T>("POST", STOP, { body: reply, signal: opts.signal, timeoutMs: opts.timeoutMs })
-					: notRecorded());
-				if (this.options.hookLifecycle?.sessionExit) return recorded;
-				body = { ...Object(body), lastAssistantMessage: undefined };
-			}
 			const scopedRequest = { ...request, body };
 			let result: T;
 			if (delivery) {
