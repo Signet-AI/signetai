@@ -69,7 +69,7 @@ export async function purgeSelectedSourceItems(scope: SourceItemScope, selection
 	}
 }
 
-export async function purgeSourceItemStructure(scope: SourceItemScope, sourcePath: string): Promise<number> {
+async function purgeSourceItemStructure(scope: SourceItemScope, sourcePath: string): Promise<number> {
 	const { sourceId, agentId, vaultRoot } = scope;
 	if (vaultRoot === undefined) {
 		const purged = await purgeSourceArtifactStructureAsync({ agentId, sourceId, sourcePath });

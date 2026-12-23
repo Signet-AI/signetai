@@ -18,10 +18,11 @@ import {
 	resolveEmbeddingBridgeOptions,
 	startNativeMemoryBridge,
 } from "../providers/native-memory/provider";
-import { isInside } from "../providers/native-memory/absent-files";
+import { isWithin } from "../providers/native-memory/directory";
 import { purgeSelectedSourceItems } from "./item-purge";
 import { getSourceProvider, type SourceProviderAdapter } from "./provider-registry";
 import { sourceItems } from "./purge-tx";
+import { isSourceGenerationTombstoned, loadTombstonedSourceGenerations } from "./source-removal";
 import {
 	failureOf,
 	type SourceIndexJob,
@@ -229,16 +230,17 @@ function overlappingVaults(
 	source: SignetSourceEntry,
 	agentId: string,
 	agentsDir: string,
-): readonly NativeMemorySource[] {
-	return loadSourcesConfig(agentsDir)
-		.sources.filter(
-			(other) =>
-				other.enabled &&
-				other.kind === source.kind &&
-				sourceRunAgent(other) === agentId &&
-				(isInside(other.root, source.root) || isInside(source.root, other.root)),
-		)
-		.flatMap((other) => getSourceProvider(other.kind)?.toNativeSource?.(other) ?? []);
+): readonly SignetSourceEntry[] {
+	const removing = loadTombstonedSourceGenerations(agentsDir);
+	return loadSourcesConfig(agentsDir).sources.filter(
+		(other) =>
+			other.id !== source.id &&
+			other.enabled &&
+			other.kind === source.kind &&
+			sourceRunAgent(other) === agentId &&
+			!isSourceGenerationTombstoned(other, removing) &&
+			(isWithin(other.root, source.root) || isWithin(source.root, other.root)),
+	);
 }
 
 function cancelled(job: SourceIndexJob): SourceIndexed {

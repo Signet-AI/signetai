@@ -31,7 +31,8 @@ import {
 	readNativeSourceSyncState,
 	clearNativeSourceSyncCheckpoint,
 } from "./sync-state";
-import { absentArtifactPaths, reconcileVault } from "./absent-files";
+import { absentArtifactPaths, isGoneOrBlank, nestedRoots, withoutFilesOfOtherVaults } from "./absent-files";
+import { isWithin } from "./directory";
 import type { EmbeddingConfig } from "../../../config/memory-config";
 import { hashNormalizedBody } from "../../lifecycle/artifact-body";
 import { purgeSourceItems } from "../../lifecycle/item-purge";
@@ -62,7 +63,7 @@ export interface NativeMemorySource {
 	readonly root: string;
 	readonly sourceRoot?: string;
 	readonly sourceId?: string;
-	readonly overlapping?: readonly NativeMemorySource[];
+	readonly overlapping?: readonly { readonly id: string; readonly root: string }[];
 	readonly files: readonly NativeMemoryFilePattern[];
 }
 
@@ -379,6 +380,7 @@ export function obsidianNativeMemorySource(
 }
 
 function matchesPattern(source: NativeMemorySource, filePath: string): NativeMemoryFilePattern | null {
+	if (nestedRoots(source).some((nested) => isWithin(filePath, nested))) return null;
 	const normalized = filePath.replace(/\\/g, "/");
 	const root = source.root.replace(/\\/g, "/").replace(/\/$/, "");
 	const rel = normalized.startsWith(`${root}/`) ? normalized.slice(root.length + 1) : normalized;
@@ -678,6 +680,7 @@ function workerSource(source: NativeMemorySource): NativeSourceWorkerSource {
 		sourceRoot: source.sourceRoot,
 		harness: source.harness,
 		sourceId: source.sourceId,
+		excludedRoots: nestedRoots(source),
 		files: source.files.map((pattern) => ({
 			glob: pattern.glob,
 			kind: pattern.kind,
@@ -1037,9 +1040,6 @@ export async function indexNativeMemoryFile(
 				content,
 				sourceMtimeMs: mtimeMs,
 				sourceId,
-				sharedWith: source.overlapping
-					?.filter((other) => coversFile(other, filePath))
-					.flatMap((other) => other.sourceId ?? []),
 				sourceRoot: obsidian || source.harness === "codex" || hermes ? normalizedRoot(provenanceRoot) : null,
 				sourceExternalId: externalId,
 				sourceParentPath: externalId ? dirname(externalId).replace(/^\.$/, "") : null,
@@ -1241,10 +1241,6 @@ function unfinishedReason(rootExists: boolean, scanComplete: boolean, refused: n
 	return undefined;
 }
 
-function coversFile(source: NativeMemorySource, filePath: string): boolean {
-	return safeRelativePath(source.root, filePath) !== null && matchesPattern(source, filePath) !== null;
-}
-
 function sourceNeedsProvider(source: NativeMemorySource, options: NativeMemoryBridgeOptions): boolean {
 	return (
 		source.harness === "obsidian" &&
@@ -1424,16 +1420,13 @@ export function startNativeMemoryBridge(
 						break;
 					}
 					const pageScannedBefore = scanned;
+					for (const { path } of [...page.files, ...page.rejected]) current.add(path.replace(/\\/g, "/"));
 					for (const rejection of page.rejected) {
 						if (cancelRequested) throw new Error("native source sync cancelled");
-						if (resumePath && rejection.path.replace(/\\/g, "/") <= resumePath.replace(/\\/g, "/")) {
-							current.add(rejection.path);
-							continue;
-						}
+						if (resumePath && rejection.path.replace(/\\/g, "/") <= resumePath.replace(/\\/g, "/")) continue;
 						if (scanned >= maxFilesPerScan) break;
 						scanned++;
 						rejectedCount++;
-						current.add(rejection.path);
 						if (dbAvailable) {
 							await persistNativeSourceRejection(
 								agentId,
@@ -1460,12 +1453,10 @@ export function startNativeMemoryBridge(
 						await yielder();
 						await sleep(fileDelayMs);
 					}
-					for (const [fileIndex, file] of page.files.entries()) {
+					const files = await withoutFilesOfOtherVaults(source, agentId, page.files, signal);
+					for (const [fileIndex, file] of files.entries()) {
 						if (cancelRequested) throw new Error("native source sync cancelled");
-						if (resumePath && file.path.replace(/\\/g, "/") <= resumePath.replace(/\\/g, "/")) {
-							current.add(file.path);
-							continue;
-						}
+						if (resumePath && file.path.replace(/\\/g, "/") <= resumePath.replace(/\\/g, "/")) continue;
 						if (scanned >= maxFilesPerScan) break;
 						scanned++;
 						let embeddingStatus: string | undefined;
@@ -1473,7 +1464,7 @@ export function startNativeMemoryBridge(
 							cursor,
 							frontier: [
 								...page.frontier,
-								...page.files
+								...files
 									.slice(fileIndex)
 									.map((next) => next.path)
 									.reverse(),
@@ -1496,12 +1487,12 @@ export function startNativeMemoryBridge(
 								cursor: file.path.replace(/\\/g, "/"),
 								frontier: [
 									...page.frontier,
-									...page.files
+									...files
 										.slice(fileIndex + 1)
 										.map((next) => next.path)
 										.reverse(),
 								],
-								complete: page.complete && fileIndex === page.files.length - 1,
+								complete: page.complete && fileIndex === files.length - 1,
 							},
 							syncCheckpointOnProviderFailure: retryCheckpoint,
 							onEmbeddingStatus: (status) => {
@@ -1521,7 +1512,6 @@ export function startNativeMemoryBridge(
 							count++;
 							changedCount++;
 						}
-						current.add(file.path);
 						options.onFileIndexed?.({
 							source,
 							filePath: file.path,
@@ -1607,14 +1597,17 @@ export function startNativeMemoryBridge(
 				await clearNativeSourceSyncCheckpoint({ agentId, source, signal });
 			}
 			let unfinished = sourcePaused ? undefined : unfinishedReason(rootExists, scanComplete, refused);
-			if (rootExists ? scanComplete && scannedFromRoot && refused === 0 : source.harness !== "obsidian") {
-				const currentPaths = new Set([...current].map((file) => file.replace(/\\/g, "/")));
-				if (source.harness === "obsidian")
-					unfinished = await reconcileVault({ source, agentId, present: currentPaths, covers: coversFile, signal });
-				else
-					for await (const { path } of absentArtifactPaths(source, agentId, currentPaths, signal))
-						await removeNativeMemoryFile(source, path, agentId, signal);
-			}
+			const complete = scanComplete && scannedFromRoot && refused === 0;
+			if (dbAvailable && (source.harness === "obsidian" ? rootExists : complete || !rootExists))
+				for await (const path of absentArtifactPaths(source, agentId, current, signal)) {
+					const covered = safeRelativePath(source.root, path) !== null && matchesPattern(source, path) !== null;
+					if (source.harness === "obsidian" && covered) {
+						if (!complete) continue;
+						if (current.size === 0) unfinished = "the vault folder has no notes; nothing was removed";
+						if (current.size === 0 || !(await isGoneOrBlank(path))) continue;
+					}
+					await removeNativeMemoryFile(source, path, agentId, signal);
+				}
 			if (source.harness === "obsidian" && unfinished !== undefined)
 				pausedSources.push({
 					sourceKey: durableKey,

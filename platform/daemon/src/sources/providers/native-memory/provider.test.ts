@@ -830,12 +830,19 @@ describe("native memory sources", () => {
 						ownerStatement(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params, "all"),
 						{ operation: "test.active-artifact-paths.plan", lane: "read" },
 					);
-					reads.push(...plan.map((row) => row.detail));
+					reads.push(
+						...plan
+							.map((row) => row.detail)
+							.filter((detail) => detail.startsWith("SEARCH") || detail.startsWith("SCAN")),
+					);
+					expect(plan.some((row) => row.detail.includes("TEMP B-TREE"))).toBe(false);
 				}
 				expect(paths).toEqual([file]);
 				expect(reads.length).toBeGreaterThan(0);
 				for (const detail of reads) {
-					expect(detail).toContain("USING COVERING INDEX idx_memory_artifacts_native_paths");
+					expect(detail).toMatch(
+						/USING (COVERING INDEX idx_memory_artifacts_native_paths|INDEX idx_entity_dependencies_source_origin)/,
+					);
 					expect(detail).toContain("source_id=? AND source_path>? AND source_path<?");
 				}
 			}

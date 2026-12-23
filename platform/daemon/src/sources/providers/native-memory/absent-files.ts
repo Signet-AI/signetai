@@ -1,34 +1,26 @@
 import { lstat, readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { dbOwnerQuery } from "../../../db/owner/runtime";
-import { purgeSourceItemStructure, purgeSourceItems } from "../../lifecycle/item-purge";
-import { ARTIFACT_PATH_PAGE, type ArtifactPathRange, artifactPathsStatement } from "../../lifecycle/purge-tx";
-import { sourceIdForObsidianRoot } from "../obsidian/graph";
+import { purgeSourceItems } from "../../lifecycle/item-purge";
+import {
+	ARTIFACT_PATH_PAGE,
+	type ArtifactPathRange,
+	artifactPathsStatement,
+	otherVaultArtifactsStatement,
+} from "../../lifecycle/purge-tx";
+import { folderPrefix, isWithin } from "./directory";
 import type { NativeMemorySource } from "./provider";
 
 const LAST_CHARACTER = "\u{10ffff}";
 
-interface AbsentArtifact {
-	readonly path: string;
-	readonly sourceId: string | null;
-}
-
-function folder(root: string): string {
-	return `${resolve(root).replace(/\\/g, "/").replace(/\/$/, "")}/`;
-}
-
-export function isInside(path: string, root: string): boolean {
-	const prefix = folder(root);
-	return folder(path).startsWith(prefix) && folder(path) !== prefix;
+export function nestedRoots(source: NativeMemorySource): readonly string[] {
+	return (source.overlapping ?? []).map((other) => other.root).filter((root) => isWithin(root, source.root));
 }
 
 export function artifactPathRanges(source: NativeMemorySource): readonly ArtifactPathRange[] {
-	const root = folder(source.root);
-	const within = { after: root, before: `${root}${LAST_CHARACTER}` };
+	const root = folderPrefix(source.root);
 	return source.files.flatMap(({ kind }) => [
 		...(source.sourceId === undefined ? [] : [{ kind, sourceId: source.sourceId, after: "", before: LAST_CHARACTER }]),
-		{ kind, sourceId: null, ...within },
-		...(source.overlapping ?? []).flatMap(({ sourceId }) => (sourceId ? [{ kind, sourceId, ...within }] : [])),
+		{ kind, sourceId: null, after: root, before: `${root}${LAST_CHARACTER}` },
 	]);
 }
 
@@ -37,7 +29,8 @@ export async function* absentArtifactPaths(
 	agentId: string,
 	present: ReadonlySet<string>,
 	signal?: AbortSignal,
-): AsyncGenerator<AbsentArtifact> {
+): AsyncGenerator<string> {
+	const nested = nestedRoots(source);
 	for (const range of artifactPathRanges(source)) {
 		let after: string | undefined = range.after;
 		while (after !== undefined) {
@@ -45,58 +38,39 @@ export async function* absentArtifactPaths(
 				artifactPathsStatement({ ...range, agentId, harness: source.harness, after }),
 				{ operation: "sources.artifact-paths", lane: "read", signal },
 			);
-			for (const { source_path: path } of rows)
-				if (!present.has(path.replace(/\\/g, "/"))) yield { path, sourceId: range.sourceId };
+			for (const { source_path: path } of rows) {
+				const othersLegacyRow = range.sourceId === null && nested.some((root) => isWithin(path, root));
+				if (!othersLegacyRow && !present.has(path.replace(/\\/g, "/"))) yield path;
+			}
 			after = rows.length < ARTIFACT_PATH_PAGE ? undefined : rows.at(-1)?.source_path;
 		}
 	}
 }
 
-interface VaultReconciliation {
-	readonly source: NativeMemorySource;
-	readonly agentId: string;
-	readonly present: ReadonlySet<string>;
-	readonly covers: (source: NativeMemorySource, filePath: string) => boolean;
-	readonly signal: AbortSignal;
-}
-
-export async function reconcileVault(input: VaultReconciliation): Promise<string | undefined> {
-	const { source, agentId, present, covers, signal } = input;
-	const others = source.overlapping ?? [];
-	const scope = (vault: NativeMemorySource) => ({
-		sourceId: vault.sourceId ?? sourceIdForObsidianRoot(vault.root),
-		agentId,
-		at: new Date().toISOString(),
-		fence: () => !signal.aborted,
-		vaultRoot: vault.root,
+export async function withoutFilesOfOtherVaults<File extends { readonly path: string }>(
+	source: NativeMemorySource,
+	agentId: string,
+	files: readonly File[],
+	signal: AbortSignal,
+): Promise<readonly File[]> {
+	if (source.harness !== "obsidian" || source.sourceId === undefined || files.length === 0) return files;
+	const paths = files.map((file) => file.path.replace(/\\/g, "/"));
+	const rows = await dbOwnerQuery<
+		readonly { readonly path: string; readonly sourceId: string; readonly vaultRoot: string }[]
+	>(otherVaultArtifactsStatement(agentId, source.sourceId, paths), {
+		operation: "sources.other-vault-artifacts",
+		lane: "read",
+		signal,
 	});
-	let kept: string | undefined;
-	for await (const { path, sourceId } of absentArtifactPaths(source, agentId, present, signal)) {
-		const owner = others.find((other) => other.sourceId === sourceId) ?? source;
-		const heirs = others.filter((other) => covers(other, path));
-		if (!covers(source, path)) {
-			if (owner !== source) continue;
-			if (heirs.length > 0) {
-				await purgeSourceItemStructure(scope(source), path);
-				continue;
-			}
-		} else {
-			if (present.size === 0) kept = "the vault folder has no notes; nothing was removed";
-			if (
-				present.size === 0 ||
-				heirs.some((other) => isInside(other.root, source.root)) ||
-				!(await isGoneOrBlank(path))
-			)
-				continue;
-		}
-		for (const vault of [source, ...others])
-			if (vault !== owner && isInside(path, vault.root)) await purgeSourceItemStructure(scope(vault), path);
-		await purgeSourceItems({ ...scope(owner), sourcePaths: [path] });
-	}
-	return kept;
+	const held = new Set<string>();
+	const purge = { agentId, at: new Date().toISOString(), fence: () => !signal.aborted };
+	for (const { path, sourceId, vaultRoot } of rows)
+		if (source.overlapping?.some((other) => other.id === sourceId)) held.add(path);
+		else await purgeSourceItems({ ...purge, sourceId, vaultRoot, sourcePaths: [path] });
+	return files.filter((_, index) => !held.has(paths[index] ?? ""));
 }
 
-async function isGoneOrBlank(path: string): Promise<boolean> {
+export async function isGoneOrBlank(path: string): Promise<boolean> {
 	try {
 		return (await lstat(path)).isFile() && (await readFile(path, "utf8")).trim() === "";
 	} catch (error) {
