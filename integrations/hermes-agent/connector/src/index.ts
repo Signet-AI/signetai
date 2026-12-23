@@ -876,7 +876,7 @@ function removeContainedDirectory(
 				);
 			}
 			assertEntryIdentityNoFollow(parentFd, expected, targetName, targetIdentity.dev, targetIdentity.ino);
-			if (removeDirectoryContentsNoFollow(targetFd, expectedTarget))
+			if (removeDirectoryContentsNoFollow(targetFd, expectedTarget, OWNED_PLUGIN_ENTRIES))
 				removeEntryNoFollow(parentFd, expected, targetName, targetIdentity.dev, targetIdentity.ino, true);
 			return true;
 		} finally {
