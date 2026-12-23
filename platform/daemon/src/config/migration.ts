@@ -1,5 +1,6 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { CURRENT_CONFIG_VERSION, resolveAgentConfigFile } from "@signet/core";
+import { readFile, stat } from "node:fs/promises";
+import { attemptAsync, CURRENT_CONFIG_VERSION, resolveAgentConfigFile } from "@signet/core";
+import { atomicFileWrite } from "@signet/core/private-state";
 import { type Document, isMap, isPair, isScalar, isSeq, parseDocument } from "yaml";
 import { logger } from "../runtime/logging/logger";
 
@@ -388,10 +389,19 @@ function duplicateKeys(node: unknown, path: readonly string[], found: string[]):
 	}
 }
 
-export function migrateAgentConfig(workspace: string): void {
+async function backUpConfig(path: string, version: number, text: string, mode: number): Promise<void> {
+	for (let copy = 0; ; copy += 1) {
+		const backup = `${path}.v${version}${copy === 0 ? "" : `.${copy}`}.bak`;
+		const existing = await attemptAsync(() => stat(backup));
+		if (existing === undefined) return await atomicFileWrite(backup, text, mode);
+		if ((await readFile(backup, "utf-8")) === text) return;
+	}
+}
+
+export async function migrateAgentConfig(workspace: string): Promise<void> {
 	const path = resolveAgentConfigFile(workspace);
 	if (path === null) return;
-	const text = readFileSync(path, "utf-8");
+	const text = await readFile(path, "utf-8");
 	const doc = parseDocument(text, { uniqueKeys: false });
 	if (doc.errors.length > 0) throw new Error(`${path}: ${doc.errors[0]?.message ?? "invalid YAML"}`);
 	if (doc.contents !== null && !isMap(doc.contents)) throw new Error(`${path}: configuration must be a mapping`);
@@ -408,14 +418,9 @@ export function migrateAgentConfig(workspace: string): void {
 		if (version < step) apply(doc, mutations, path);
 	}
 	stampCurrentVersion(doc);
-	const tmp = `${path}.migration.tmp`;
-	for (const [file, content] of [
-		[`${path}.v${version}.bak`, text],
-		[tmp, doc.toString()],
-	]) {
-		writeFileSync(file, content, "utf-8");
-	}
-	renameSync(tmp, path);
+	const migrated = doc.toString({ lineWidth: 0 });
+	await backUpConfig(path, version, text, (await stat(path)).mode & 0o777);
+	await atomicFileWrite(path, text.includes("\r\n") ? migrated.replace(/\r?\n/g, "\r\n") : migrated);
 	logger.info("config-migration", "Migrated agent.yaml", {
 		file: path,
 		from: version,
