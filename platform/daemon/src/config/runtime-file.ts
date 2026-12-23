@@ -4,8 +4,8 @@ import { atomicFileWrite, atomicPrivateWrite, withFileLock } from "@signet/core/
 import { AGENT_CONFIG_FILE, resolveAgentConfigFile } from "@signet/core";
 import { parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
-import { applyRuntimeConfig } from "./apply";
-import { MemoryConfigValidationError, parseCandidateConfig, type RuntimeConfigSnapshot } from "./memory-config";
+import { MemoryConfigValidationError, parseCandidateConfig, type ResolvedMemoryConfig } from "./memory-config";
+import { reloadRuntimeConfig } from "./runtime-config-store";
 import { constants } from "node:fs";
 const MAX_CONFIG_BYTES = 1_048_576;
 export async function readRuntimeConfigFile(agentsDir: string, refuseSymlinks = false) {
@@ -30,7 +30,7 @@ export async function readRuntimeConfigFile(agentsDir: string, refuseSymlinks = 
 	}
 }
 
-export function requireValidConfig(agentsDir: string, text: string): RuntimeConfigSnapshot {
+export function requireValidConfig(agentsDir: string, text: string): ResolvedMemoryConfig {
 	try {
 		return parseCandidateConfig(agentsDir, text);
 	} catch (error) {
@@ -49,20 +49,14 @@ export async function writeWorkspaceFile(file: string, text: string): Promise<vo
 	await atomicPrivateWrite(file, text);
 }
 
-export interface PublishOptions {
-	readonly followSymlink?: boolean;
-	readonly callerSwitchesMode?: boolean;
+export async function publishRuntimeConfig(agentsDir: string, text: string, followSymlink = false): Promise<void> {
+	requireValidConfig(agentsDir, text);
+	await (followSymlink ? atomicFileWrite : writeWorkspaceFile)(join(agentsDir, AGENT_CONFIG_FILE), text);
+	reloadRuntimeConfig(agentsDir);
 }
 
-export async function publishRuntimeConfig(
-	agentsDir: string,
-	text: string,
-	options: PublishOptions = {},
-): Promise<{ readonly refreshed: Promise<readonly string[]> }> {
-	const candidate = requireValidConfig(agentsDir, text);
-	await (options.followSymlink ? atomicFileWrite : writeWorkspaceFile)(join(agentsDir, AGENT_CONFIG_FILE), text);
-	const applied = applyRuntimeConfig(agentsDir, candidate, options.callerSwitchesMode);
-	return { refreshed: applied?.refreshed ?? Promise.resolve([]) };
+export function withConfigLock<T>(agentsDir: string, run: () => Promise<T>): Promise<T> {
+	return withFileLock(join(agentsDir, ".pipeline-config.lock"), run);
 }
 
 export type AuthSetting = "mode" | "trustedProxies";
@@ -84,7 +78,7 @@ export async function updateAuthSetting(
 	key: AuthSetting,
 	value: unknown,
 ): Promise<{ readonly changed: boolean; readonly previous: unknown }> {
-	return withFileLock(join(agentsDir, ".pipeline-config.lock"), async () => {
+	return withConfigLock(agentsDir, async () => {
 		const current = await readRuntimeConfigFile(agentsDir, true);
 		const document = parseDocument(current.text);
 		if (document.errors.length) throw new IdentityError(400, "invalid_config");
@@ -94,7 +88,7 @@ export async function updateAuthSetting(
 		if (value === undefined) document.deleteIn(path);
 		else document.setIn(path, value);
 		const next = document.toString();
-		await publishRuntimeConfig(agentsDir, next, { callerSwitchesMode: key === "mode" });
+		await publishRuntimeConfig(agentsDir, next);
 		return { changed: true, previous };
 	});
 }

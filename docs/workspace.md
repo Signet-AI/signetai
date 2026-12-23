@@ -28,6 +28,8 @@ Each migration runs under its own savepoint and records its `schema_migrations` 
 
 Owner: `platform/core/crates/signet-core/src/migrations/runner.rs`.
 
-## One function publishes a configuration change
+## The agent.yaml on disk decides
 
-`applyRuntimeConfig` in `platform/daemon/src/config/apply.ts` is the only code that swaps the `agent.yaml` snapshot and refreshes the router, auth, and telemetry. The file watcher and every publisher in `config/runtime-file.ts` call it, and unchanged bytes refresh nothing. It returns the refresh as a promise instead of waiting for it, because an auth mode change can tear down remote access, which takes the config file lock and publishes again. A caller that holds that lock, or that runs inside the mode transition, must not await the promise. Conversion switches the mode itself after it writes `auth.mode`, so that one publish skips the auth refresh.
+A publisher writes `agent.yaml`, then calls `reloadRuntimeConfig` in `platform/daemon/src/config/runtime-config-store.ts`, which reads the file again. It never publishes the text it holds, because a slow save can finish after a newer one. The inference router rebuilds when the snapshot object changes, so nobody notifies it.
+
+The file watcher in `daemon.ts` applies auth and telemetry after every accepted change, even with identical bytes, so a later edit retries a failed one. Publishers do not apply them: an auth mode change can close the listener that carries the request.

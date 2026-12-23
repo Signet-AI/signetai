@@ -453,7 +453,6 @@ export interface RuntimeConfig {
 }
 
 export interface RuntimeConfigSnapshot {
-	readonly source: string | null;
 	readonly runtime: RuntimeConfig;
 	readonly memory: ResolvedMemoryConfig;
 }
@@ -462,12 +461,12 @@ export function readRuntimeConfig(agentsDir: string): RuntimeConfig {
 	const owned = ownedRuntimeConfig(agentsDir);
 	if (owned) return owned.runtime;
 	const { path, source } = readConfigSource(agentsDir);
-	return parseRuntimeConfig(agentsDir, path, source ?? "");
+	return parseRuntimeConfig(agentsDir, path, source);
 }
 
-function parseSnapshot(agentsDir: string, path: string | undefined, source: string | null): RuntimeConfigSnapshot {
-	const runtime = parseRuntimeConfig(agentsDir, path, source ?? "");
-	return { source, runtime, memory: resolveMemoryConfig(agentsDir, runtime) };
+function parseSnapshot(agentsDir: string, path: string | undefined, source: string): RuntimeConfigSnapshot {
+	const runtime = parseRuntimeConfig(agentsDir, path, source);
+	return { runtime, memory: resolveMemoryConfig(agentsDir, runtime) };
 }
 
 export function parseWorkspaceConfig(agentsDir: string): RuntimeConfigSnapshot {
@@ -480,12 +479,12 @@ export function routingProblem(config: RuntimeConfigSnapshot): string | null {
 	return "error" in routing ? routing.error.message : null;
 }
 
-export function parseCandidateConfig(agentsDir: string, source: string): RuntimeConfigSnapshot {
+export function parseCandidateConfig(agentsDir: string, source: string): ResolvedMemoryConfig {
 	const path = join(agentsDir, AGENT_CONFIG_FILE);
 	const candidate = parseSnapshot(agentsDir, path, source);
 	const problem = routingProblem(candidate);
 	if (problem !== null) throw new MemoryConfigValidationError(path, problem);
-	return candidate;
+	return candidate.memory;
 }
 
 function configError(agentsDir: string, path: string | undefined, error: unknown): MemoryConfigValidationError {
@@ -495,10 +494,10 @@ function configError(agentsDir: string, path: string | undefined, error: unknown
 	);
 }
 
-function readConfigSource(agentsDir: string): { readonly path: string | undefined; readonly source: string | null } {
+function readConfigSource(agentsDir: string): { readonly path: string | undefined; readonly source: string } {
 	const path = resolveAgentConfigFile(agentsDir) ?? undefined;
 	try {
-		return { path, source: path ? readFileSync(path, "utf8") : null };
+		return { path, source: path ? readFileSync(path, "utf8") : "" };
 	} catch (error) {
 		throw configError(agentsDir, path, error);
 	}
