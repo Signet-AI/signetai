@@ -1,5 +1,7 @@
-import { type DaemonHealthState, probeDaemonHealth } from "@signet/core";
+import { attempt, type DaemonHealthState, type LiveDaemonHealthState, probeDaemonHealth } from "@signet/core";
+import { realpathSync } from "node:fs";
 import { createServer } from "node:net";
+import { normalizeWorkspacePath } from "./workspace.js";
 
 export function resolveHostOrigin(portFlag: string | undefined, env: NodeJS.ProcessEnv, defaultPort: number): string {
 	let raw = portFlag ?? env.SIGNET_PORT;
@@ -33,13 +35,45 @@ export async function assertHostPortAvailable(
 	});
 }
 
+export interface DaemonOwner {
+	readonly agentsDir: string;
+	readonly pid?: number;
+}
+
+function canonicalWorkspace(path: string): string {
+	const normalized = normalizeWorkspacePath(path);
+	return attempt(() => realpathSync(normalized)) ?? normalized;
+}
+
+function isOwnedBy(state: LiveDaemonHealthState, owner: DaemonOwner): boolean {
+	if (owner.pid !== undefined && state.pid !== owner.pid) return false;
+	if (state.agentsDir === null) return state.kind !== "ready";
+	return canonicalWorkspace(state.agentsDir) === canonicalWorkspace(owner.agentsDir);
+}
+
+export async function probeOwnedDaemon(origins: readonly string[], owner: DaemonOwner): Promise<DaemonHealthState> {
+	const probes = await Promise.all(
+		origins.map(async (origin) => {
+			const state = await probeDaemonHealth(origin, { timeoutMs: 1200 });
+			return state.kind === "down" ? [] : [{ origin, state }];
+		}),
+	);
+	const live = probes.flat();
+	const owned = live.filter(({ state }) => isOwnedBy(state, owner));
+	const best = owned.find(({ state }) => state.kind === "ready") ?? owned[0];
+	if (best) return best.state;
+	const foreign = live[0];
+	if (!foreign) return { kind: "down" };
+	const serving = foreign.state.agentsDir === null ? "another process" : `workspace ${foreign.state.agentsDir}`;
+	const expected = owner.pid === undefined ? "" : "the launched daemon PID and ";
+	throw new Error(
+		`${foreign.origin} answers for ${serving} (pid ${foreign.state.pid ?? "unknown"}), not ${expected}workspace ${owner.agentsDir}. Stop that process or choose a free port.`,
+	);
+}
+
 export async function probeHostDaemon(origin: string, pid: number, agentsDir: string): Promise<DaemonHealthState> {
-	const state = await probeDaemonHealth(origin, { timeoutMs: 1200 });
+	const state = await probeOwnedDaemon([origin], { agentsDir, pid });
 	if (state.kind === "down") return state;
-	if (state.pid !== pid || state.agentsDir !== agentsDir)
-		throw new Error(
-			`Port ${new URL(origin).port || "80"} readiness does not match the launched daemon PID and workspace; choose --port <port>`,
-		);
 	return state.kind === "ready" && state.body.db !== true ? { ...state, kind: "starting" } : state;
 }
 

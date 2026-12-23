@@ -15,7 +15,7 @@ import {
 	type SpawnSyncReturns,
 } from "@signet/core";
 import { randomUUID } from "node:crypto";
-import { assertHostPortAvailable, probeHostDaemon } from "./host-target.js";
+import { assertHostPortAvailable, probeHostDaemon, probeOwnedDaemon } from "./host-target.js";
 import {
 	appendFileSync,
 	closeSync,
@@ -751,15 +751,7 @@ async function findPendingDaemon(
 }
 
 export async function waitForLocalDaemonReady(
-	probe: () => Promise<DaemonHealthState> = async () => {
-		const states = await Promise.all(
-			resolveDaemonProbeUrls().map((url) => probeDaemonHealth(url, { timeoutMs: 1200 })),
-		);
-		return (
-			states.find((state) => state.kind === "ready") ??
-			states.find((state) => state.kind !== "down") ?? { kind: "down" }
-		);
-	},
+	probe: () => Promise<DaemonHealthState>,
 	report: (line: string) => void = (line) => console.log(chalk.dim(`  ${line}`)),
 ): Promise<boolean> {
 	const result = await waitForDaemonReadiness({
@@ -2103,6 +2095,9 @@ export async function startDaemon(
 		return false;
 	}
 
+	const runtimeRequested = preferredRuntime !== undefined || Boolean(process.env[DAEMON_RUNTIME_ENV]?.trim());
+	const daemonProcess = await hasDaemonProcess(agentsDir);
+	if (target && daemonProcess) throw new Error("This workspace already owns a daemon; stop it before setup --host");
 	let spec: DaemonLaunchSpec;
 	try {
 		spec = resolveDaemonLaunchSpec(process.env, {
@@ -2110,25 +2105,24 @@ export async function startDaemon(
 			daemonPath: preferredDaemonPath,
 			origin: target?.origin,
 		});
+		const existing = (): Promise<DaemonHealthState> =>
+			probeOwnedDaemon(resolveDaemonProbeUrls(agentsDir), { agentsDir });
+		const daemonRunning = !target && (await existing()).kind !== "down";
+		if (daemonRunning || daemonProcess) {
+			if (!runtimeRequested) return await waitForLocalDaemonReady(existing);
+			if (daemonRunning && !(await waitForLocalDaemonReady(existing))) return false;
+			const current = await getDaemonStatus();
+			if (current.running && current.runtime === spec.runtime) return true;
+			if (!(await stopDaemon(agentsDir))) {
+				console.error(chalk.red("The existing daemon could not be stopped before changing runtimes."));
+				return false;
+			}
+		}
 	} catch (error) {
 		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
 		return false;
 	}
 	const { runtime, daemonPath, port } = spec;
-	const runtimeRequested = preferredRuntime !== undefined || Boolean(process.env[DAEMON_RUNTIME_ENV]?.trim());
-	const daemonRunning = target ? false : await isDaemonRunning();
-	const daemonProcess = await hasDaemonProcess(agentsDir);
-	if (target && daemonProcess) throw new Error("This workspace already owns a daemon; stop it before setup --host");
-	if (daemonRunning || daemonProcess) {
-		if (!runtimeRequested) return await waitForLocalDaemonReady();
-		if (daemonRunning && !(await waitForLocalDaemonReady())) return false;
-		const current = await getDaemonStatus();
-		if (current.running && current.runtime === runtime) return true;
-		if (!(await stopDaemon(agentsDir))) {
-			console.error(chalk.red("The existing daemon could not be stopped before changing runtimes."));
-			return false;
-		}
-	}
 
 	if (runtime === "bun-js") console.log(chalk.dim(`  Daemon JavaScript bundle: ${daemonPath}`));
 
@@ -2337,19 +2331,31 @@ export async function startDaemon(
 			? record.pid
 			: null;
 	};
-	const hostState = async (): Promise<DaemonHealthState> => {
+	const launchedUrls = resolveDaemonProbeUrls(agentsDir, {
+		SIGNET_DAEMON_URL: resolveSignetDaemonUrl({
+			env: { SIGNET_HOST: process.env.SIGNET_HOST, SIGNET_PORT: String(port) },
+		}),
+	});
+	const launchedState = async (): Promise<DaemonHealthState> => {
 		const pid = ownedPid();
-		return target && pid !== null ? await probeHostDaemon(target.origin, pid, agentsDir) : { kind: "down" };
+		if (pid === null) return { kind: "down" };
+		if (target) return await probeHostDaemon(target.origin, pid, agentsDir);
+		return await probeOwnedDaemon(launchedUrls, { agentsDir, pid });
 	};
-	const probe = target ? async (): Promise<boolean> => (await hostState()).kind !== "down" : isDaemonRunning;
+	const launchedIsLive = async (): Promise<boolean> => (await launchedState()).kind !== "down";
 	let ready: boolean;
 	try {
-		ready = await waitForDaemonLiveness(deadline, () => procExited, sleep, Date.now, lifecycleProbe, probe);
-		if (ready) ready = await waitForLocalDaemonReady(target ? hostState : undefined);
+		ready = await waitForDaemonLiveness(deadline, () => procExited, sleep, Date.now, lifecycleProbe, launchedIsLive);
+		if (ready) ready = await waitForLocalDaemonReady(launchedState);
 	} catch (error) {
-		const pid = ownedPid();
-		if (target && pid !== null) await stopManagedDaemonProcess(pid);
-		throw error;
+		if (target) {
+			const pid = ownedPid();
+			if (pid !== null) await stopManagedDaemonProcess(pid);
+			throw error;
+		}
+		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+		await stopDaemon(agentsDir);
+		return false;
 	}
 	if (ready) return true;
 	if (target) {
