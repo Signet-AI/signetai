@@ -228,11 +228,11 @@ export class OpenCodeConnector extends BaseConnector {
 	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
 		const pluginEntry = this.getPluginConfigEntry(this.getOpenCodePath());
 		const plugin = this.getPluginFilePath(this.getOpenCodePath());
-		const installed = !existsSync(plugin) || this.isInstalled();
+		const foreign = !this.openLedger().exists && existsSync(plugin) && !this.isInstalled();
 		const clean = (text: string, original?: string): string | null => {
 			if (!parseConfig(text)) return null;
 			const before = parseConfig(original ?? "")?.plugin;
-			const mine = original === undefined || !installed || (Array.isArray(before) && before.includes(pluginEntry));
+			const mine = original === undefined || foreign || (Array.isArray(before) && before.includes(pluginEntry));
 			const plugins = withoutPlugins(text, "plugin", (specifier) => specifier === pluginEntry && !mine);
 			const mcp = withoutKey(plugins, original ?? "", "mcp", "signet", isSignetMcpServer);
 			return withoutKey(mcp, original ?? "", "agent", OPENCODE_PIPELINE_AGENT, (agent) =>
