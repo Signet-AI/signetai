@@ -1,4 +1,4 @@
-import { lstat } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { dbOwnerQuery } from "../../../db/owner/runtime";
 import { purgeSourceItemStructure, purgeSourceItems } from "../../lifecycle/item-purge";
@@ -82,7 +82,11 @@ export async function reconcileVault(input: VaultReconciliation): Promise<string
 			}
 		} else {
 			if (present.size === 0) kept = "the vault folder has no notes; nothing was removed";
-			if (present.size === 0 || heirs.some((other) => isInside(other.root, source.root)) || !(await isGone(path)))
+			if (
+				present.size === 0 ||
+				heirs.some((other) => isInside(other.root, source.root)) ||
+				!(await isGoneOrBlank(path))
+			)
 				continue;
 		}
 		for (const vault of [source, ...others])
@@ -92,9 +96,10 @@ export async function reconcileVault(input: VaultReconciliation): Promise<string
 	return kept;
 }
 
-function isGone(path: string): Promise<boolean> {
-	return lstat(path).then(
-		() => false,
-		(error: unknown) => error instanceof Error && Reflect.get(error, "code") === "ENOENT",
-	);
+async function isGoneOrBlank(path: string): Promise<boolean> {
+	try {
+		return (await lstat(path)).isFile() && (await readFile(path, "utf8")).trim() === "";
+	} catch (error) {
+		return error instanceof Error && Reflect.get(error, "code") === "ENOENT";
+	}
 }

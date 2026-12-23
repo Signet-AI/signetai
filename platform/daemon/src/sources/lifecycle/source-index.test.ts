@@ -429,14 +429,30 @@ test.each(Object.keys(emptied))("a vault folder with %s keeps every note until t
 
 test("a note that is still on disk is never removed, even when the scan did not return it", async () => {
 	const source = addVault();
-	for (const name of ["Alpha", "Blank", "Linked"]) note(name);
+	for (const name of ["Alpha", "Linked"]) note(name);
 	await poll(source);
 	const before = contents(source);
-	writeFileSync(join(vault, "Blank.md"), "");
 	renameSync(join(vault, "Linked.md"), join(dir, "Linked.md"));
 	symlinkSync(join(dir, "Linked.md"), join(vault, "Linked.md"));
 	await poll(source);
 	expect(contents(source)).toEqual(before);
+});
+
+test.each(["", " \n\n"])("a note emptied to %j loses its old text until it has text again", async (blank) => {
+	deps = { ...deps, startBridge: embedded };
+	const source = addVault();
+	for (const name of ["Alpha", "Beta"]) note(name, LONG);
+	await poll(source);
+	const before = contents(source);
+	writeFileSync(join(vault, "Beta.md"), blank);
+	await poll(source);
+	expect(contents(source)).toContainEqual(["Beta.md", 1, ""]);
+	expect(derived(source, "Beta")).toEqual({ search: 0, chunks: 0, entities: 0 });
+	expect(derived(source, "Alpha")).toEqual({ search: 1, chunks: 1, entities: 1 });
+	note("Beta", LONG);
+	await poll(source);
+	expect(contents(source)).toEqual(before);
+	expect(derived(source, "Beta")).toEqual({ search: 1, chunks: 1, entities: 1 });
 });
 
 test("a note that disappears and comes back unchanged is indexed again by the next scan", async () => {
