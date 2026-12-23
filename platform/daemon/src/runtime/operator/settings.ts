@@ -27,7 +27,6 @@ import {
 	type OperatorSettings,
 } from "./settings-contract";
 import { pipelineTransition, setPipelineTransition } from "../../http/routes/state";
-import { refreshOutcome } from "../../config/apply";
 import {
 	publishRuntimeConfig,
 	readRuntimeConfigFile,
@@ -244,7 +243,7 @@ export async function writeOperatorSettings(
 		await recheck(p);
 		try {
 			if (instructionsFile !== null) await writeWorkspaceFile(instructionsFile, nextInstructions);
-			else await refreshOutcome((await publishRuntimeConfig(workspace, text)).refreshed);
+			else await publishRuntimeConfig(workspace, text);
 			await organizationWrite([
 				auditStatement(p, "operator.settings_updated", "operator", "settings", { section: input.section }),
 			]);

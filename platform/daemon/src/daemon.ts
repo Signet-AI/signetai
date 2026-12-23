@@ -12,7 +12,6 @@ import { stopPiAgentWorkers } from "./inference/providers/pi-agent-client";
 
 import "./http/server/bun-socket-polyfill";
 import { createHash, randomUUID } from "node:crypto";
-import { AsyncResource } from "node:async_hooks";
 import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { opendir, readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -49,8 +48,7 @@ import { bindWithRetry } from "./http/server/bind-with-retry";
 import { internalSelfHost, planDaemonListen, recordDaemonListen } from "./http/server/listen-plan";
 import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
 import { migrateAgentConfig } from "./config/migration";
-import { applyRuntimeConfig, registerTelemetryRefresh } from "./config/apply";
-import { openRuntimeConfig } from "./config/runtime-config-store";
+import { openRuntimeConfig, reloadRuntimeConfig } from "./config/runtime-config-store";
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
 import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
 import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
@@ -1402,29 +1400,6 @@ function applyAuthorityFromDisk(): void {
 	);
 }
 
-async function applyTelemetryConfig(): Promise<void> {
-	const config = loadMemoryConfig(AGENTS_DIR);
-	if (config.pipelineV2.telemetryEnabled && !telemetryDisabledByEnv()) {
-		startTelemetry(config);
-		return;
-	}
-	telemetryRef = undefined;
-	setTelemetryRef(undefined);
-	if (heartbeatTimer) clearInterval(heartbeatTimer);
-	heartbeatTimer = undefined;
-	setHeartbeatTimer(undefined);
-	await stopActiveTelemetry();
-	logger.info("telemetry", "Telemetry disabled from configuration");
-}
-
-registerTelemetryRefresh(
-	AsyncResource.bind(() => {
-		const applied = telemetryTransition.then(applyTelemetryConfig);
-		telemetryTransition = applied.catch(() => {});
-		return applied;
-	}),
-);
-
 function startFileWatcher() {
 	watcher = watch(
 		[
@@ -1448,8 +1423,34 @@ function startFileWatcher() {
 		logger.info("watcher", "File changed", { path });
 		const base = basename(path);
 		const isRuntimeConfig = base === AGENT_CONFIG_FILE;
-		if (isRuntimeConfig && !applyRuntimeConfig(AGENTS_DIR)?.health.valid) return;
+		if (isRuntimeConfig && !reloadRuntimeConfig(AGENTS_DIR)?.valid) return;
 		scheduleAutoCommit(path);
+
+		if (isRuntimeConfig) {
+			applyAuthorityFromDisk();
+			telemetryTransition = telemetryTransition
+				.then(async () => {
+					const config = loadMemoryConfig(AGENTS_DIR);
+					if (config.pipelineV2.telemetryEnabled && !telemetryDisabledByEnv()) {
+						startTelemetry(config);
+						return;
+					}
+					telemetryRef = undefined;
+					setTelemetryRef(undefined);
+					if (heartbeatTimer) clearInterval(heartbeatTimer);
+					heartbeatTimer = undefined;
+					setHeartbeatTimer(undefined);
+					await stopActiveTelemetry();
+					logger.info("telemetry", "Telemetry disabled from configuration");
+				})
+				.catch((error: unknown) => {
+					logger.error(
+						"telemetry",
+						"Failed to apply telemetry configuration",
+						error instanceof Error ? error : new Error(String(error)),
+					);
+				});
+		}
 
 		const SYNC_TRIGGER_FILES = [AGENT_CONFIG_FILE, "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "MEMORY.md"];
 		const normalizedForSync = path.replace(/\\/g, "/");

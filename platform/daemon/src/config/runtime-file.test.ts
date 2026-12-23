@@ -4,20 +4,18 @@ import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadMemoryConfig } from "./memory-config";
-import { applyRuntimeConfig, registerTelemetryRefresh } from "./apply";
 import { livePauseState } from "./active-config";
-import { openRuntimeConfig, runtimeConfigHealth } from "./runtime-config-store";
+import { openRuntimeConfig, reloadRuntimeConfig, runtimeConfigHealth } from "./runtime-config-store";
 import { publishRuntimeConfig } from "./runtime-file";
 
 const dirs: string[] = [];
 
 afterEach(() => {
-	registerTelemetryRefresh(async () => {});
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 function workspace(config?: string): string {
-	const dir = mkdtempSync(join(tmpdir(), "signet-apply-config-"));
+	const dir = mkdtempSync(join(tmpdir(), "signet-runtime-file-"));
 	dirs.push(dir);
 	if (config !== undefined) writeFileSync(join(dir, "agent.yaml"), config);
 	return dir;
@@ -31,29 +29,21 @@ function graph(dir: string): boolean {
 	return loadMemoryConfig(dir).pipelineV2.graph.enabled;
 }
 
-describe("applyRuntimeConfig", () => {
-	it("refreshes dependents once for the same bytes", async () => {
-		const dir = workspace(GRAPH_OFF);
+describe("publishing agent.yaml", () => {
+	it("keeps the newer file when an earlier save finishes late", async () => {
+		const dir = workspace(GRAPH_ON);
+		const file = join(dir, "agent.yaml");
 		openRuntimeConfig(dir);
-		let refreshes = 0;
-		registerTelemetryRefresh(async () => {
-			refreshes += 1;
+		let finished = false;
+		const saveA = publishRuntimeConfig(dir, GRAPH_OFF).then(() => {
+			finished = true;
 		});
-		writeFileSync(join(dir, "agent.yaml"), GRAPH_ON);
-		await applyRuntimeConfig(dir)?.refreshed;
-		await applyRuntimeConfig(dir)?.refreshed;
-		expect(refreshes).toBe(1);
+		while (readFileSync(file, "utf8") !== GRAPH_OFF) await new Promise((resolve) => setImmediate(resolve));
+		expect(finished).toBe(false);
+		writeFileSync(file, GRAPH_ON);
+		reloadRuntimeConfig(dir);
+		await saveA;
 		expect(graph(dir)).toBe(true);
-	});
-
-	it("reports a dependent that could not apply the change", async () => {
-		const dir = workspace(GRAPH_OFF);
-		openRuntimeConfig(dir);
-		registerTelemetryRefresh(async () => {
-			throw new Error("telemetry store is busy");
-		});
-		writeFileSync(join(dir, "agent.yaml"), GRAPH_ON);
-		expect(await applyRuntimeConfig(dir)?.refreshed).toEqual(["telemetry store is busy"]);
 	});
 
 	it("keeps the last good config and its pause state while agent.yaml is missing", async () => {
@@ -62,33 +52,33 @@ describe("applyRuntimeConfig", () => {
 		const dir = workspace(paused);
 		openRuntimeConfig(dir);
 		rmSync(join(dir, file));
-		expect(applyRuntimeConfig(dir)?.health).toEqual({ valid: false, error: "agent.yaml is missing" });
+		expect(reloadRuntimeConfig(dir)).toEqual({ valid: false, error: "agent.yaml is missing" });
 		expect(runtimeConfigHealth()?.valid).toBe(false);
 		expect(graph(dir)).toBe(false);
 		expect(await livePauseState(dir, join(dir, file))).toBe(true);
 		writeFileSync(join(dir, file), paused);
-		expect(applyRuntimeConfig(dir)?.health).toEqual({ valid: true, error: null });
+		expect(reloadRuntimeConfig(dir)).toEqual({ valid: true, error: null });
 	});
 
 	it.skipIf(process.getuid?.() === 0)("keeps the last good config while agent.yaml is unreadable", () => {
 		const dir = workspace(GRAPH_OFF);
 		openRuntimeConfig(dir);
 		chmodSync(join(dir, "agent.yaml"), 0o000);
-		expect(applyRuntimeConfig(dir)?.health.valid).toBe(false);
+		expect(reloadRuntimeConfig(dir)?.valid).toBe(false);
 		expect(graph(dir)).toBe(false);
 	});
 
 	it("starts with defaults when there is no agent.yaml and stays valid", () => {
 		const dir = workspace();
 		expect(openRuntimeConfig(dir).memory.pipelineV2.graph.enabled).toBe(true);
-		expect(applyRuntimeConfig(dir)?.health).toEqual({ valid: true, error: null });
+		expect(reloadRuntimeConfig(dir)).toEqual({ valid: true, error: null });
 	});
 
 	it("rejects a malformed routing section and keeps the last good config", () => {
 		const dir = workspace(GRAPH_OFF);
 		openRuntimeConfig(dir);
 		writeFileSync(join(dir, "agent.yaml"), BAD_ROUTING);
-		const health = applyRuntimeConfig(dir)?.health;
+		const health = reloadRuntimeConfig(dir);
 		expect(health?.valid).toBe(false);
 		expect(health?.error).toContain("targets.a");
 		expect(graph(dir)).toBe(false);
@@ -181,6 +171,45 @@ describe("POST /api/config", () => {
 			replies: ["first", "second"],
 		});
 	});
+
+	it("checks the pause state under the lock that pause and resume hold", () => {
+		const dir = workspace(GRAPH_OFF);
+		const module = (path: string) => JSON.stringify(join(import.meta.dir, path));
+		const paused = `${GRAPH_OFF}    paused: true\n`;
+		const script = `
+			import { Hono } from "hono";
+			import { writeFileSync } from "node:fs";
+			import { join } from "node:path";
+			const { withFileLock } = await import("@signet/core/private-state");
+			const { openRuntimeConfig, reloadRuntimeConfig } = await import(${module("runtime-config-store.ts")});
+			const { registerMiscRoutes } = await import(${module("../http/routes/misc-routes.ts")});
+			const workspace = process.env.SIGNET_PATH;
+			openRuntimeConfig(workspace);
+			const app = new Hono();
+			registerMiscRoutes(app);
+			let save;
+			await withFileLock(join(workspace, ".pipeline-config.lock"), async () => {
+				save = app.request("/api/config", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ file: "agent.yaml", content: ${JSON.stringify(GRAPH_ON)} }),
+				});
+				await Bun.sleep(500);
+				writeFileSync(join(workspace, "agent.yaml"), ${JSON.stringify(paused)});
+				reloadRuntimeConfig(workspace);
+			});
+			console.log((await save).status);
+			process.exit(0);
+		`;
+		const output = execFileSync(process.execPath, ["--eval", script], {
+			cwd: import.meta.dir,
+			encoding: "utf8",
+			env: { ...process.env, SIGNET_PATH: dir },
+			timeout: 20_000,
+		});
+		expect(output.trim().split("\n").at(-1)).toBe("409");
+		expect(readFileSync(join(dir, "agent.yaml"), "utf8")).toBe(paused);
+	}, 30_000);
 
 	it.skipIf(process.platform === "win32")("keeps the file mode and follows a linked agent.yaml", () => {
 		const target = join(workspace(GRAPH_OFF), "agent.yaml");

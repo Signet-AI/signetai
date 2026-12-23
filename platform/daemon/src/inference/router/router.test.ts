@@ -17,8 +17,7 @@ import {
 	withLlmConcurrency,
 } from "./provider";
 import { invalidateSecretsCache } from "../../secrets/secrets";
-import { applyRuntimeConfig } from "../../config/apply";
-import { openRuntimeConfig } from "../../config/runtime-config-store";
+import { openRuntimeConfig, reloadRuntimeConfig } from "../../config/runtime-config-store";
 
 const originalFetch = globalThis.fetch;
 const originalOpenRouterApiKey = process.env.OPENROUTER_API_KEY;
@@ -189,14 +188,14 @@ describe("InferenceRouter config caching", () => {
 			writeFileSync(nestedAgentConfig, "inference:\n  enabled: false\n");
 			writeFileSync(unrelatedRootConfig, "memory:\n  pipelineV2:\n    enabled: false\n");
 			for (const path of [nestedAgentConfig, unrelatedRootConfig]) {
-				expect(applyRuntimeConfig(dir)?.health.valid, path).toBe(true);
+				expect(reloadRuntimeConfig(dir)?.valid, path).toBe(true);
 				expect((await router.status()).ok).toBe(true);
 			}
 			expect(probeCount).toBe(1);
 
 			const routerConfig = join(dir, "agent.yaml");
 			writeFileSync(routerConfig, readFileSync(routerConfig, "utf-8").replace("local-model", "reloaded-model"));
-			expect(applyRuntimeConfig(dir)?.health.valid).toBe(true);
+			expect(reloadRuntimeConfig(dir)?.valid).toBe(true);
 			expect((await router.status()).ok).toBe(true);
 			expect(probeCount).toBe(2);
 		} finally {

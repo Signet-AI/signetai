@@ -1,7 +1,10 @@
-import { publishRuntimeConfig, readRuntimeConfigFile, requireValidConfig } from "../config/runtime-file";
-import { join } from "node:path";
+import {
+	publishRuntimeConfig,
+	readRuntimeConfigFile,
+	requireValidConfig,
+	withConfigLock,
+} from "../config/runtime-file";
 import { parseDocument } from "yaml";
-import { withFileLock } from "@signet/core/private-state";
 import { auditStatement, IdentityError, organizationWrite } from "../auth/organization-store";
 import type { Principal } from "../auth/principal";
 import {
@@ -17,19 +20,19 @@ export async function changePipelinePause(p: Principal, paused: boolean) {
 	if (!p.permissions.has("admin")) throw new IdentityError(403, "permission", "Requires the admin role");
 	if (p.boundAgentId !== null) throw new IdentityError(403, "agent_not_permitted");
 	if (p.allowedProjects !== null) throw new IdentityError(403, "project_not_permitted");
-	return withFileLock(join(AGENTS_DIR, ".pipeline-config.lock"), async () => {
+	return withConfigLock(AGENTS_DIR, async () => {
 		if (pipelineTransition)
 			throw new IdentityError(409, "pipeline_transition", "Pipeline transition already in progress");
 		setPipelineTransition(true);
 		try {
 			const previous = await readRuntimeConfigFile(AGENTS_DIR, true);
-			const before = requireValidConfig(AGENTS_DIR, previous.text).memory;
+			const before = requireValidConfig(AGENTS_DIR, previous.text);
 			const document = parseDocument(previous.text);
 			if (document.errors.length) throw new IdentityError(400, "invalid_config");
 			document.setIn(["memory", "pipelineV2", "paused"], paused);
 			const changed = before.pipelineV2.paused !== paused;
 			const nextText = document.toString();
-			const next = requireValidConfig(AGENTS_DIR, nextText).memory;
+			const next = requireValidConfig(AGENTS_DIR, nextText);
 			const restart = restartPipelineRuntimeRef;
 			if (changed && !restart) throw new IdentityError(503, "pipeline_unavailable", "Pipeline runtime not initialized");
 			await organizationWrite([

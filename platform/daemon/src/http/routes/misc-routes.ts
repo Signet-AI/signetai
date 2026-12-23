@@ -16,8 +16,7 @@ import { DB_OWNER_READ_DEADLINE_MS, dbOwnerAgentRemove, dbOwnerQuery } from "../
 
 import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/logger.js";
 import { livePauseState } from "../../config/active-config.js";
-import { refreshOutcome } from "../../config/apply.js";
-import { publishRuntimeConfig, requireValidConfig } from "../../config/runtime-file.js";
+import { publishRuntimeConfig, requireValidConfig, withConfigLock } from "../../config/runtime-file.js";
 import { jsonBody } from "../server/request-body";
 import { openBoundedSse } from "../server/sse-stream.js";
 import {
@@ -202,9 +201,15 @@ export function registerMiscRoutes(app: Hono): void {
 						error: `${guardDecision.reason ?? "forbidden"} - guarded config files require admin permission`,
 					});
 				}
-				const { paused } = requireValidConfig(AGENTS_DIR, content).memory.pipelineV2;
-				const live = await livePauseState(AGENTS_DIR, filePath);
-				if (live !== null && paused !== live) {
+				const { paused } = requireValidConfig(AGENTS_DIR, content).pipelineV2;
+				const saved = await withConfigLock(AGENTS_DIR, async () => {
+					const live = await livePauseState(AGENTS_DIR, filePath);
+					if (live !== null && paused !== live) return false;
+					if (live === null) await atomicFileWrite(filePath, content);
+					else await publishRuntimeConfig(AGENTS_DIR, content, true);
+					return true;
+				});
+				if (!saved) {
 					return c.json(
 						{
 							error:
@@ -213,15 +218,9 @@ export function registerMiscRoutes(app: Hono): void {
 						409,
 					);
 				}
-				if (live !== null) {
-					const { refreshed } = await publishRuntimeConfig(AGENTS_DIR, content, { followSymlink: true });
-					const warnings = await refreshOutcome(refreshed);
-					logger.info("api", "Config file updated", { file });
-					return c.json({ success: true, ...(warnings.length > 0 ? { warnings } : {}) });
-				}
+			} else {
+				await atomicFileWrite(filePath, content);
 			}
-
-			await atomicFileWrite(filePath, content);
 			logger.info("api", "Config file updated", { file });
 			return c.json({ success: true });
 		} catch (e) {

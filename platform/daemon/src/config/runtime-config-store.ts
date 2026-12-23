@@ -25,18 +25,17 @@ export function openRuntimeConfig(workspace: string): RuntimeConfigSnapshot {
 
 function readValidConfig(workspace: string, current: RuntimeConfigSnapshot): RuntimeConfigSnapshot {
 	const next = parseWorkspaceConfig(workspace);
-	if (next.source === null && current.source !== null) throw new Error(`${AGENT_CONFIG_FILE} is missing`);
+	if (!next.runtime.path && current.runtime.path) throw new Error(`${AGENT_CONFIG_FILE} is missing`);
 	const problem = routingProblem(next);
 	if (problem !== null) throw new Error(problem);
 	return next;
 }
 
-export function reloadRuntimeConfig(workspace: string, candidate?: RuntimeConfigSnapshot): RuntimeConfigHealth | null {
+export function reloadRuntimeConfig(workspace: string): RuntimeConfigHealth | null {
 	const current = owned;
 	if (current?.workspace !== workspace) return null;
 	try {
-		const next = candidate ?? readValidConfig(workspace, current.snapshot);
-		const snapshot = next.source === current.snapshot.source ? current.snapshot : next;
+		const snapshot = readValidConfig(workspace, current.snapshot);
 		owned = { workspace, snapshot, health: { valid: true, error: null } };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);

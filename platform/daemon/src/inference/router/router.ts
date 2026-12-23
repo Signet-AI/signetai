@@ -29,7 +29,8 @@ import {
 } from "@signet/core";
 import { isOAuthProvider, resolveOAuthCredential } from "../providers/oauth";
 import { type ResolvedInferenceCredential, createRoutingProvider } from "./provider-factory";
-import { readRuntimeConfig } from "../../config/memory-config";
+import { readRuntimeConfig, type RuntimeConfigSnapshot } from "../../config/memory-config";
+import { ownedRuntimeConfig } from "../../config/runtime-config-store";
 import { logger } from "../../runtime/logging/logger";
 import { createDreamingAcpxMcpConfig } from "../../dreaming/tools/acpx-mcp";
 import { bindDreamingPassTools } from "../../dreaming/tools/pass-tools";
@@ -384,6 +385,7 @@ export class InferenceRouter {
 	private configLoad: Promise<RouterResult<LoadedRoutingConfig>> | null = null;
 	private configLoadForced = false;
 	private configGeneration = 0;
+	private configSnapshot: RuntimeConfigSnapshot | undefined;
 	private snapshotCache: SnapshotCacheEntry | null = null;
 	private readonly snapshotFlights = new Map<string, Promise<RoutingRuntimeSnapshot>>();
 	private runtimeCacheGeneration = 0;
@@ -516,6 +518,14 @@ export class InferenceRouter {
 	}
 
 	private async loadConfig(forceReload = false): Promise<RouterResult<LoadedRoutingConfig>> {
+		const snapshot = ownedRuntimeConfig(this.agentsDir);
+		if (snapshot !== this.configSnapshot) {
+			this.configSnapshot = snapshot;
+			this.configGeneration += 1;
+			this.configCache = null;
+			this.configLoad = null;
+			this.configLoadForced = false;
+		}
 		if (forceReload && this.configLoad && this.configLoadForced) return this.configLoad;
 		if (forceReload) this.invalidateConfig();
 		if (this.configCache) return this.configCache;
