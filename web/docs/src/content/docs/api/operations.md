@@ -1155,7 +1155,9 @@ single record can be up to 16 MiB minus 64 KiB. An open export can delay WAL
 checkpoints until it is closed or expires. Expired tokens fail with code
 `SNAPSHOT_EXPIRED` and tokens from before an owner restart with
 `RESTART_REQUIRED` (both `503`; open a new export); unknown or foreign tokens
-return `400 INVALID_REQUEST`.
+return `400 INVALID_REQUEST`. If the caller's read authority changes while an
+export is open, `409 AUTHORITY_CHANGED` means the caller must discard the
+partial export and start a new one.
 
 Agent-scoped exports contain only memories of the requested visibility,
 project, and session; entities and relations are exported only in a

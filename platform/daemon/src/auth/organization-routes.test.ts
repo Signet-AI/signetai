@@ -2987,6 +2987,37 @@ describe("organization HTTP flows", () => {
 		);
 	});
 
+	test("returns a JSON 401 when a session is revoked after read admission", async () => {
+		await claim();
+		const { registerGlobalMiddleware } = await import("../http/server/middleware");
+		const { registerOntologyRoutes } = await import("../http/routes/ontology-routes");
+		const { reloadAuthState } = await import("../http/routes/state");
+		writeFileSync(join(dir, "agent.yaml"), "auth:\n  mode: team\n");
+		reloadAuthState(dir);
+		const probe = new Hono();
+		registerGlobalMiddleware(probe);
+		const path = "/api/ontology/proposals";
+		probe.use(path, async (c, next) => {
+			if (c.req.header("x-test-revoke") === "1") {
+				expect(c.get("principal")?.credential.kind).toBe("session");
+				expect((await call("/api/auth/logout", "POST", {})).status).toBe(200);
+			}
+			await next();
+		});
+		registerOntologyRoutes(probe);
+		try {
+			const headers = { authorization: `Bearer ${admin}` };
+			expect((await probe.request(path, { headers })).status).toBe(200);
+			const denied = await probe.request(path, { headers: { ...headers, "x-test-revoke": "1" } });
+			expect(denied.status).toBe(401);
+			expect(denied.headers.get("content-type")).toContain("application/json");
+			expect(await denied.json()).toEqual({ error: "unauthorized", reason: "unauthorized" });
+		} finally {
+			(await import("./organization-mode-guard")).setOrganizationRequiresTeam(false);
+			reloadAuthState(join(dir, "local-restore"));
+		}
+	});
+
 	test("R6 POST recalls audit the published resolved agent and result count", async () => {
 		await claim();
 		const { registerGlobalMiddleware } = await import("../http/server/middleware");

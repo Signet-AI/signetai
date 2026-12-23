@@ -2,27 +2,31 @@ import { attempt } from "@signet/core";
 import type { WriteDestination } from "@signet/core-binding";
 import type { LogSubject } from "../runtime/logging/subject";
 import { getDbAccessor } from "../db/owner/accessor";
+import { DbOwnerError } from "../db/owner/errors";
 import { getDbOwnerForAccessor } from "../db/owner/runtime";
 import { IdentityError } from "./organization-store";
 import { isolationPrincipal, type Principal } from "./principal";
 
-const statuses: Readonly<Record<string, 400 | 401 | 403 | 404>> = {
-	agent_required: 400,
-	principal_required: 401,
-	unauthorized: 401,
-	not_found: 404,
-};
-const reasons = new Set([
-	"agent_required",
-	"principal_required",
-	"unauthorized",
-	"permission",
-	"not_found",
-	"agent_binding_conflict",
-	"agent_not_permitted",
-	"org_policy",
-	"project_not_permitted",
+const statuses = new Map<string, IdentityError["status"]>([
+	["agent_required", 400],
+	["invalid_cursor", 400],
+	["principal_required", 401],
+	["unauthorized", 401],
+	["permission", 403],
+	["not_owner", 403],
+	["agent_binding_conflict", 403],
+	["agent_not_permitted", 403],
+	["org_policy", 403],
+	["project_not_permitted", 403],
+	["not_found", 404],
+	["AUTHORITY_CHANGED", 409],
 ]);
+
+export function classifyCoreIsolationError(error: unknown): IdentityError | undefined {
+	if (!(error instanceof DbOwnerError) || typeof error.code !== "string") return undefined;
+	const status = statuses.get(error.code);
+	return status === undefined ? undefined : new IdentityError(status, error.code);
+}
 
 export async function admitWriteDestination(
 	principal: Principal,
@@ -76,8 +80,6 @@ export async function admitWriteDestination(
 			},
 		).result;
 	} catch (error) {
-		const reason = typeof error === "object" && error !== null ? Reflect.get(error, "code") : undefined;
-		if (typeof reason === "string" && reasons.has(reason)) throw new IdentityError(statuses[reason] ?? 403, reason);
-		throw error;
+		throw classifyCoreIsolationError(error) ?? error;
 	}
 }
