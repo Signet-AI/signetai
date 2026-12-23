@@ -148,7 +148,7 @@ Headless defaults differ from dashboard onboarding. Set these explicitly in scri
 | Inference | Detected | See [Inference provider](#inference-provider). |
 | Dreaming | On | Waits for a working inference route. To turn it off, use a [setup plan](#setup-plans) with `"dreamingEnabled": false`. |
 | Network mode | `localhost` | |
-| Git | On | Creates a repository and commits the setup. `--skip-git` prevents both. |
+| Git | On | Creates a repository and commits the setup. `--skip-git` prevents both, except in a directory that is already a Git repository, where setup still commits ([#2582](https://github.com/Signet-AI/signetai/issues/2582)). |
 
 In a directory that already has a `.gitignore`, setup replaces that file with Signet's template ([#2386](https://github.com/Signet-AI/signetai/issues/2386)). Back it up first.
 
