@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { markSourceIndexed, type SignetSourceEntry, withWritePrincipal } from "@signet/core";
+import { loadSourcesConfig, markSourceIndexed, type SignetSourceEntry, withWritePrincipal } from "@signet/core";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
@@ -18,6 +18,7 @@ import {
 	resolveEmbeddingBridgeOptions,
 	startNativeMemoryBridge,
 } from "../providers/native-memory/provider";
+import { isInside } from "../providers/native-memory/absent-files";
 import { purgeSelectedSourceItems } from "./item-purge";
 import { getSourceProvider, type SourceProviderAdapter } from "./provider-registry";
 import { sourceItems } from "./purge-tx";
@@ -173,22 +174,26 @@ async function scanVault(
 	await stat(native.root).catch((error: unknown) => {
 		throw new Error(`Vault folder is not available: ${native.root}`, { cause: error });
 	});
-	const bridge = (deps.startBridge ?? startNativeMemoryBridge)([{ ...native, writeIdentity: source.writeIdentity }], {
-		agentId,
-		pollIntervalMs: 0,
-		yieldEveryFiles: 1,
-		sourceGraphEnabled: true,
-		workerOwnedIndexing: background,
-		...resolveEmbeddingBridgeOptions(memoryCfg.embedding, fetchEmbedding),
-		onFileIndexed: (event) =>
-			run.progress({
-				scanned: event.scanned,
-				total: event.total,
-				indexed: event.changed,
-				currentPath: event.filePath,
-				statusMessage: event.status,
-			}),
-	});
+	const overlapping = overlappingVaults(source, agentId, deps.agentsDir);
+	const bridge = (deps.startBridge ?? startNativeMemoryBridge)(
+		[{ ...native, writeIdentity: source.writeIdentity, overlapping }],
+		{
+			agentId,
+			pollIntervalMs: 0,
+			yieldEveryFiles: 1,
+			sourceGraphEnabled: true,
+			workerOwnedIndexing: background,
+			...resolveEmbeddingBridgeOptions(memoryCfg.embedding, fetchEmbedding),
+			onFileIndexed: (event) =>
+				run.progress({
+					scanned: event.scanned,
+					total: event.total,
+					indexed: event.changed,
+					currentPath: event.filePath,
+					statusMessage: event.status,
+				}),
+		},
+	);
 	try {
 		const indexed = await bridge.syncExisting({ signal: run.signal });
 		const paused = bridge.getLastSyncResult().pausedSources.find((entry) => entry.sourceId === source.id);
@@ -218,6 +223,22 @@ async function scanVault(
 	} finally {
 		await bridge.close();
 	}
+}
+
+function overlappingVaults(
+	source: SignetSourceEntry,
+	agentId: string,
+	agentsDir: string,
+): readonly NativeMemorySource[] {
+	return loadSourcesConfig(agentsDir)
+		.sources.filter(
+			(other) =>
+				other.enabled &&
+				other.kind === source.kind &&
+				sourceRunAgent(other) === agentId &&
+				(isInside(other.root, source.root) || isInside(source.root, other.root)),
+		)
+		.flatMap((other) => getSourceProvider(other.kind)?.toNativeSource?.(other) ?? []);
 }
 
 function cancelled(job: SourceIndexJob): SourceIndexed {

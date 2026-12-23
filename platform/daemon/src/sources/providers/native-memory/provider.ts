@@ -62,6 +62,7 @@ export interface NativeMemorySource {
 	readonly root: string;
 	readonly sourceRoot?: string;
 	readonly sourceId?: string;
+	readonly overlapping?: readonly NativeMemorySource[];
 	readonly files: readonly NativeMemoryFilePattern[];
 }
 
@@ -1036,6 +1037,9 @@ export async function indexNativeMemoryFile(
 				content,
 				sourceMtimeMs: mtimeMs,
 				sourceId,
+				sharedWith: source.overlapping
+					?.filter((other) => coversFile(other, filePath))
+					.flatMap((other) => other.sourceId ?? []),
 				sourceRoot: obsidian || source.harness === "codex" || hermes ? normalizedRoot(provenanceRoot) : null,
 				sourceExternalId: externalId,
 				sourceParentPath: externalId ? dirname(externalId).replace(/^\.$/, "") : null,
@@ -1608,8 +1612,8 @@ export function startNativeMemoryBridge(
 				if (source.harness === "obsidian")
 					unfinished = await reconcileVault({ source, agentId, present: currentPaths, covers: coversFile, signal });
 				else
-					for await (const file of absentArtifactPaths(source, agentId, currentPaths, signal))
-						await removeNativeMemoryFile(source, file, agentId, signal);
+					for await (const { path } of absentArtifactPaths(source, agentId, currentPaths, signal))
+						await removeNativeMemoryFile(source, path, agentId, signal);
 			}
 			if (source.harness === "obsidian" && unfinished !== undefined)
 				pausedSources.push({
