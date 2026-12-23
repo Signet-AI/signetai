@@ -1,72 +1,111 @@
 ---
 title: "Quickstart"
-description: "Install Signet, connect an agent, and see it remember something."
+description: "Install Signet, save a memory, and see Claude Code use it."
 ---
 
-Save a memory, find it again, and connect Claude Code to Signet. This tutorial uses npm and a new local workspace. You need Node.js, npm, and Claude Code installed. For native installers or another harness, see [Install](/getting-started/install/) and [Connect a harness](/harnesses/).
+Install Signet with npm, save a memory, and see it in a Claude Code session. You need Node.js, npm, and Claude Code, and a machine without an existing Signet workspace. For other installers or agents, see [Install](/getting-started/install/) and [Connect a harness](/harnesses/).
 
 ## 1. Install the CLI
 
+Check your npm version with `npm --version`. On npm 11 or earlier:
+
 ```bash
 npm install -g signetai
+```
+
+On npm 12, the default settings skip the Signet binary and its install script, so allow both for this install (BUGREF-C-1):
+
+```bash
+npm install -g --allow-remote=all --allow-scripts=signetai signetai
+```
+
+Then check the command:
+
+```bash
 signet --version
 ```
 
-The package launches the native Signet binary for your platform.
+It prints a version number. If it prints `Signet native binary is missing`, run the npm 12 command.
 
-## 2. Open setup
+## 2. Run setup
 
-Run this in an interactive terminal:
+In an interactive terminal:
 
 ```bash
 signet setup
 ```
 
-With no workspace override, setup creates `~/.agents`, starts the local daemon, and prints the onboarding URL. If the terminal asks about usage data, accept the default no. The default onboarding URL is `http://127.0.0.1:3850/#setup`. If onboarding does not open, paste the printed URL into your browser.
+Setup creates a workspace in `~/.agents` and starts the local daemon. It then asks `Send anonymous usage data?`; press Enter for no. Last, it prints a line like this and opens the page:
+
+```text
+Continue setup: http://127.0.0.1:3850/#setup/personal
+```
+
+If nothing opens, paste the URL into your browser.
 
 ## 3. Finish onboarding
 
-For this first run, use keyword search without a model connection:
+These choices use keyword search and need no model or API key.
 
-1. Continue through **Welcome** and **How it works**.
-2. In **Identity**, name your agent. Leave **Keep identity in my existing tools** selected.
-3. In **Harnesses**, select **Claude Code** and choose **Connect agents**.
-4. In **Connection**, choose **Set up later**.
-5. Continue past **Sources** without adding anything.
-6. In **Search**, keep **Keyword search only** and save the settings.
-7. In **First memory**, enter `Use Bun for this project`. Choose **Remember this**, then **Recall it**, then **Continue**.
-8. If **Usage data** appears, make your choice. At **Summary**, select **Open Signet**.
+1. **Welcome**: choose **Get started**.
+2. **How it works**: choose **Continue**.
+3. **Identity**: enter an agent name. Leave **Identity preset** on **Keep identity in my existing tools**, then choose **Save identity**.
+4. **Harnesses**: select **Claude Code**, then choose **Connect agents**.
+5. **Connection**: choose **Set up later**.
+6. **Sources**: choose **Continue**.
+7. **Search**: leave **Keyword search only** selected, then choose **Save search settings**.
+8. **First memory**: enter `Use Bun for this project`. Choose **Remember this**, then **Recall it**, then **Continue**.
+9. **Summary**: choose **Open Signet**.
 
-You have saved and found a memory without an inference or embedding provider. To enable Dreaming later, connect and test a model under **Settings → Inference**. See [Set up Signet](/getting-started/setup/) for the other choices.
+If a **Usage data** step appears before the summary, answer it to continue.
 
 ## 4. Check from the terminal
 
 ```bash
 signet status
+```
+
+Look for `Daemon running` and `Memories: 1`. Status also warns `Memory is paused until you connect a provider`. That refers to [Dreaming](/pipeline/), the background work that needs a model. Saving and searching still work.
+
+Now search for the memory:
+
+```bash
 signet recall "Bun"
 ```
 
-Check that status reports the daemon running and that recall includes `Use Bun for this project`. Use the word `Bun` because this workspace uses keyword search, not semantic search.
+The result includes your memory:
 
-You can also save memories from the CLI:
+```text
+Found 1 memory (keyword).
 
-```bash
-signet remember "Use TypeScript for new scripts" --tags project,tooling
-signet recall "TypeScript"
+Primary matches:
+- [100%] id: 608dd533-…; Use Bun for this project (fact, keyword, 2026-12-23, agent: default)
 ```
 
-The save result may say `(no embedding)` while embeddings are disabled.
+Keyword search matches words, not meaning. `signet recall "package manager"` does not find this memory.
 
 ## 5. Start a Claude Code session
 
-Start a new Claude Code session after connecting it, and ask it to search Signet for the project's package manager. Claude Code can answer with the `signet_recall` MCP tool, which searches the same memory as `signet recall`.
+Start a new Claude Code session, because the hooks load at session start. Ask:
 
-Signet also injects memory on its own. At session start it adds its capability instructions and any working memory that is ready; with the identity choice in this tutorial, Claude Code keeps its own identity. On each prompt it runs recall only after matching a known person or project, or an active alias. Dreaming normally builds that knowledge, so a new keyword-only workspace gets little automatic prompt context at first.
+```text
+What does Signet remember about this project?
+```
 
-If setup or recall fails, run `signet doctor` and follow [Diagnostics](/diagnostics/).
+The answer should mention Bun. Signet adds saved memories to the session's context when it starts, so Claude Code may answer without searching.
+
+To make it search, ask:
+
+```text
+Search Signet for "Bun".
+```
+
+Claude Code can use Signet's MCP tools, which search the same memory as `signet recall`. Approve the tool call if Claude Code asks.
+
+If the memory does not appear, run `signet doctor` and see [Claude Code troubleshooting](/harnesses/claude-code/#troubleshooting).
 
 ## Next steps
 
-- [Your first session](/getting-started/first-session/): save, tag, and recall memories from the CLI.
-- [Set up Signet](/getting-started/setup/): model connections and headless setup.
-- [Memory and recall](/memory/): search behavior and memory controls.
+- [Your first session](/getting-started/first-session/): tag, filter, and pin memories.
+- [Set up Signet](/getting-started/setup/): connect a model and choose other search providers.
+- [Memory and recall](/memory/): how Signet stores and finds memory.

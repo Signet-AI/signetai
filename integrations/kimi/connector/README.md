@@ -14,7 +14,7 @@ Full guide: [Kimi harness docs](https://docs.signetai.sh/harnesses/kimi/).
 signet connect kimi
 ```
 
-`signet connector install kimi` does the same thing, and `signet setup` installs the connector when you select Kimi. Remove it with `signet disconnect kimi`. Disconnect deletes any `skills` entry in the Kimi home, and fails when that entry is a real directory ([#2485](https://github.com/Signet-AI/signetai/issues/2485)).
+`signet connector install kimi` does the same thing, and `signet setup` installs the connector when you select Kimi. Remove it with `signet disconnect kimi`. Disconnect removes the hooks, the MCP entry, and the skill links that point into a Signet workspace. A real `skills` directory and your own files and links stay.
 
 The package also ships a standalone installer: `npx -y @signetai/connector-kimi [install|status|uninstall]`. With `--url` or `--api-key-stdin`, it runs `signet connect kimi`, so a remote install still needs the Signet CLI.
 
@@ -28,7 +28,7 @@ The connector writes to the first of these that applies: `KIMI_SHARE_DIR`, `KIMI
 |---|---|
 | `config.toml` | Adds `[[hooks]]` entries for `SessionStart`, `UserPromptSubmit`, and `SessionEnd`. Other sections and your own hooks are kept. |
 | `mcp.json` | Sets `mcpServers.signet` to run `signet connector mcp kimi`. If the file is not valid JSON, connect skips the entry with a warning. |
-| `skills` | A symlink to the workspace skills. |
+| `skills` | A symlink to `<workspace>/skills`. If `skills` is already a directory, each workspace skill is linked into it instead. No other workspace directory is linked, and install removes links that earlier versions made. |
 
 ## Develop
 

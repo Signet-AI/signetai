@@ -26,7 +26,9 @@ older Codex installs.
   `UserPromptSubmit`, `PreToolUse`, and `Stop` when native plugin hooks are not
   available
 - Falls back to direct `hooks.json` and `[mcp_servers.signet]` patching for
-  older Codex versions
+  older Codex versions, and links the workspace `skills/` directory into
+  `CODEX_HOME`, or each skill when `CODEX_HOME/skills` already exists. No other
+  workspace directory is linked
 - Indexes Codex native memory files as Signet source artifacts without editing
   Codex-generated `MEMORY.md` or `memory_summary.md`
 - Configurable timeout grace periods (5 s for SessionStart, 2 s for UserPromptSubmit)
@@ -69,8 +71,12 @@ finds no existing or installed launcher, the hooks and MCP entry it writes run
 
 ## Uninstallation
 
-The connector package exposes programmatic cleanup that removes plugin,
-compatibility hook, and MCP registrations. Codex native memories and Signet
+```bash
+signet disconnect codex
+```
+
+This removes the plugin, compatibility hooks, MCP registration, and the skill
+links that point into a Signet workspace. Codex native memories and Signet
 daemon memories are preserved.
 
 ## Package

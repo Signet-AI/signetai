@@ -133,8 +133,8 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook stop` | Record the reply that ends a turn. |
 | `signet hook session-end` | Close the session and queue its transcript for Dreaming. |
 | `signet hook pre-compaction` | Return summary instructions before the harness compacts the session. |
-| `signet hook compaction-complete` | Save the summary after compaction. |
-| `signet hook synthesis` | Render the memory projection. It does not publish `MEMORY.md` ([#2349](https://github.com/Signet-AI/signetai/issues/2349)). |
+| `signet hook compaction-complete` | Save the summary after compaction. If the daemon refuses it, prints `Summary not saved` and the reason. |
+| `signet hook synthesis` | Print the rendered `MEMORY.md` projection. It does not write `MEMORY.md` or start Dreaming; for that, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
 | `signet hook remember`, `signet hook recall` | Translate old harness memory commands. They read a JSON payload from stdin. |
 
 Most subcommands require `-H, --harness <harness>`, for example `claude-code`, `opencode`, or `openclaw`. The CLI uses that harness's stored target and key; hooks never take a key on the command line.
@@ -225,7 +225,7 @@ Local secret commands use the daemon when it runs, and the encrypted store direc
 
 ## `signet skill`
 
-Manages agent [skills](/skills/). Skills are installed in `$SIGNET_WORKSPACE/skills/` and linked into each harness.
+Manages agent [skills](/skills/). Skills are installed in `$SIGNET_WORKSPACE/skills/`. Some connectors also link them into the harness; see the [harness pages](/harnesses/).
 
 | Command | What it does |
 |---|---|
@@ -289,14 +289,18 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 |---|---|
 | `signet sources list [--json]` | List sources. |
 | `signet sources add obsidian <path>` | Index an Obsidian vault. |
-| `signet sources add github --repo <owner/repo>` | Index GitHub issues, pull requests, discussions, and docs. `--repo` is required. |
+| `signet sources add github --repo <owner/repo> --resource-type <type>` | Index GitHub issues, pull requests, discussions, and docs. Both options are required. |
 | `signet sources add notion --token-ref <secret>` | Index Notion pages shared with an integration. `--token-ref` is required. |
 | `signet sources add discord` | Index Discord servers, or the local Discord Desktop cache. |
-| `signet sources remove <sourceId>` | Disconnect a source and delete its data. `disconnect` is an alias. |
+| `signet sources remove <sourceId>` | Disconnect a source and delete its data. `disconnect` is an alias. Run it while the daemon is up; see [Removing a source](/sources/#removing-a-source). |
 | `signet sources snapshot export <sourceId> [--out <path>]` | Export a source's data as JSON. |
 | `signet sources snapshot import <sourceId> <file>` | Import a snapshot into an existing source. |
 | `signet sources import <files...>` | Import transcript files. See [Data and portability](/cli/data-portability/#import-exported-transcripts). |
 | `signet sources imports ...` | Check and control transcript imports. Same page. |
+
+`add github`, `add notion`, and `add discord` go through the daemon, which queues an index job. If the daemon can't be reached, they save the settings only; start the daemon and run the same command again to index the source. `add obsidian` writes the settings itself, and a running daemon picks the vault up on its next scan.
+
+Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again: `add` sends a default for each filter list, state, and on/off option you leave out, and that replaces the stored value.
 
 `add obsidian` options: `--name <name>`, and `--exclude <glob>` (repeatable; dot-folders and Obsidian internals are already skipped).
 
@@ -306,7 +310,7 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 |---|---|---|
 | `--repo <owner/repo>` | | Required. Repository, or `owner/*`. Repeatable. |
 | `--token-ref <secret>` | | Secret that holds a GitHub token. |
-| `--resource-type <type>` | | `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
+| `--resource-type <type>` | | Required today: without it the command fails (BUGREF-A-6). `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
 | `--state <state>` | `all` | `open`, `closed`, or `all`. |
 | `--label <label>` | | Only these labels. Repeatable. |
 | `--doc-path <path>` | | Markdown paths or globs. Repeatable. |

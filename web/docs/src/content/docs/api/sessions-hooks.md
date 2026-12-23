@@ -140,8 +140,8 @@ block's shape. `hooks.sessionStart.maxInjectTokens` is applied before this
 step, so the final `inject` can exceed it
 ([#2348](https://github.com/Signet-AI/signetai/issues/2348)).
 
-**Errors:** `400` missing `harness`, or `claimOnly` without a runtime path;
-`403` scope or session-binding violation; `409` session claimed by the other
+**Errors:** `400` missing `harness`, or `claimOnly` without a runtime path or
+`sessionKey`; `403` scope or session-binding violation; `409` session claimed by the other
 runtime path; `503` (see [Common rules](#common-rules)); `500` hook failure.
 
 ### POST /api/hooks/user-prompt-submit
@@ -836,6 +836,7 @@ After a session key's transcript was deleted and the key reused, summaries
 must be dated after the deletion and at or after the new generation opened;
 old or undated summaries for such a key are not saved and the response is
 `200 { "success": false, "saved": false, "outcome": { "status": "skipped", "reason": "..." } }`.
+Such a call does not advance the recall context epoch.
 
 A successful call also clears the session-start dedupe entry for the project
 it resolves to.
@@ -848,7 +849,8 @@ it resolves to.
 
 `memoryId` is `null` when the session is classified as noise and no summary is
 saved. `dedupeDegraded` is `true` when the recall epoch could not be advanced;
-the summary may still have been saved. **Errors:** `400`, `403`, `500`.
+the summary may still have been saved. A bypassed session returns
+`{ "success": true, "bypassed": true }` and saves nothing. **Errors:** `400`, `403`, `500`.
 
 ### POST /api/hooks/session-checkpoint-extract
 

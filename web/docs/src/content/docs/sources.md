@@ -41,12 +41,14 @@ A recall hit from a chunk looks like this:
 ## GitHub
 
 ```bash
-signet sources add github --repo Signet-AI/signetai --name "Signet GitHub"
+signet sources add github --repo Signet-AI/signetai --name "Signet GitHub" --resource-type issues --resource-type pulls --resource-type docs
 signet sources add github --repo Signet-AI/signetai --token-ref GITHUB_TOKEN --resource-type issues --resource-type discussions
 signet sources add github --repo 'Signet-AI/*' --resource-type docs --doc-path "docs/**/*.md" --max-items 50
 ```
 
-Without `--token-ref`, a GitHub source indexes what the REST API serves without a token: issues, pull requests, and selected Markdown docs, with comments. Discussions use the GraphQL API and need a token. Other flags: `--state` filters issues and pull requests by state, `--label` filters by label, and `--no-include-comments` skips comments.
+Pass at least one `--resource-type` (`issues`, `pulls`, `discussions`, or `docs`). Without one, the command fails with `GitHub resourceTypes must include at least one resource type` (BUGREF-A-6).
+
+Without `--token-ref`, a GitHub source can index what the REST API serves without a token: issues, pull requests, and selected Markdown docs, with comments. Discussions use the GraphQL API and need a token. Other flags: `--state` filters issues and pull requests by state, `--label` filters by label, and `--no-include-comments` skips comments.
 
 `--max-items` caps items per repository. Doc paths must be Markdown files or Markdown globs, so a GitHub source never becomes arbitrary code indexing. When some fetches fail, Signet records failure artifacts and the index job reports failure instead of claiming the data is complete.
 
@@ -60,7 +62,7 @@ signet sources add notion --token-ref NOTION_TOKEN --max-pages 2000
 
 Create an internal integration in Notion, store its token as a Signet secret, and share the pages you want indexed with the integration. Signet indexes what the integration can read, up to `--max-pages` pages per sync (default 500, maximum 10,000), most recently edited first. Database entries are indexed with their properties above the page body. Raw `ntn_` or `secret_` tokens are rejected in source settings.
 
-On each sync:
+Notion sources have no sync schedule; see [Updates](#updates). On each sync:
 
 - An unchanged page is skipped. Signet treats Notion edit times as minute-precise, so it refetches a page edited in the same minute as the last fetch, and refetches when the rendered title or properties changed without an edit (formulas, rollups, person names).
 - Pages that stop appearing are removed after a complete listing. Signet looks up a missing page before removing it, up to 200 lookups per sync, so a page edited mid-listing isn't dropped; it is removed when Notion reports it gone (`404` or trashed). When `--max-pages` cuts the listing short, pages well outside that window are removed without a lookup, and pages near its edge are removed if the lookup shows they still fall outside it. Unconfirmed removals are kept and reported. A removed page keeps a tombstone row for provenance; its text and search entry are deleted.
@@ -142,19 +144,30 @@ A snapshot exports a source's artifacts with their provenance so you can back up
 
 ## Updates
 
-Connected sources update in place. When files change, Signet re-reads them and refreshes its artifacts, graph rows, and chunks.
+When Signet looks for changes depends on the source:
 
-- New and removed source settings are picked up automatically.
-- One scan runs per source at a time; extra requests during a scan collapse into one rescan afterwards.
+- **Obsidian vaults and harness memory files** are scanned about every 10 seconds while the daemon runs, starting about 30 seconds after startup. The scan also picks up vaults you add with the CLI.
+- **GitHub, Notion, web, and Discord sources** sync when you add them, change their settings, or re-index them. They have no schedule ([#2192](https://github.com/Signet-AI/signetai/issues/2192)).
+- **Discord gateway tail** receives events until the daemon stops. It does not reconnect when the daemon starts again; re-index the source to resume it (BUGREF-A-3).
+
+Re-index a source from its row on the dashboard or with [`POST /api/sources/:sourceId/reindex`](/api/documents-sources/#post-apisourcessourceidreindex). To change its settings, use [`PATCH /api/sources/:sourceId`](/api/documents-sources/#patch-apisourcessourceid). A request made while an index job is queued or running returns that job and does not start another; re-index again after it finishes.
+
+What a sync does:
+
 - Unchanged files are not reprocessed.
-- When a file changes, claims that cite it stay. A claim whose quoted text is no longer in the file is flagged for Dreaming to keep, replace, or archive. A deleted file flags its claims the same way.
-- A deleted file keeps a tombstone row for provenance; its text, search entry, and chunks are removed. A rename is a delete plus an add.
+- When a file changes, claims that cite it stay. A claim whose quoted text is no longer in the file is flagged for Dreaming to keep, replace, or archive.
+- When a GitHub item, Notion page, or harness memory file is removed, Signet deletes its text and search entry and keeps a tombstone row for provenance.
+- A file deleted from an Obsidian vault is not removed from Signet. Its text, search entry, and chunks stay, and recall can still return it (BUGREF-A-4). A renamed file is indexed under its new path and the old entry stays too. To clear deleted files, remove the source and add it again.
 
 ## Health
 
-`GET /api/sources/:sourceId/health`, and the source row on the dashboard, report artifact and chunk counts, the latest artifact and checkpoint times, failures, partial and stale checkpoints, leftover rows from earlier purges, and orphan chunks. Import sources also report how many imported conversations they own. The status is `healthy`, `degraded`, `empty`, `unhealthy` (permission denied), or `unknown` when a count or check could not be read; with `unknown`, the counts are placeholders and `error` says what failed.
+`GET /api/sources/:sourceId/health`, and the source row on the dashboard, report artifact and chunk counts, the latest artifact and checkpoint times, failures, partial and stale checkpoints, tombstones of removed items, and orphan chunks. Import sources also report how many imported conversations they own. The status is one of:
 
-A source is `degraded` when it has recorded fetch failures, partial or stale checkpoints, purge leftovers, or orphan chunks. It is `empty` only when every count was read and found nothing; a count that fails or times out makes the status `unknown`, never `empty`.
+- `healthy`: content was found and nothing below applies.
+- `degraded`: there are recorded fetch failures, partial or stale checkpoints, tombstones, or orphan chunks. One removed item is enough: its tombstone keeps the source `degraded` until you remove the source (BUGREF-A-2).
+- `unhealthy`: the operating system denied access to the folder.
+- `empty`: every count was read and found nothing.
+- `unknown`: a check failed, or a count could not be read and no other count found content. The counts are placeholders and `error` says what failed.
 
 On macOS, a folder blocked by privacy settings is reported as a permission problem with the exact path and a Full Disk Access instruction, and Signet backs off that path until access is granted.
 
@@ -171,18 +184,26 @@ signet sources remove obsidian:...
 The daemon answers with a `removal` field:
 
 - `removed` (`200`): removal finished.
-- `cleanup_pending` (`200`, also `cleanupPending: true`) or `pending` (`202`, also `pending: true`): part of the cleanup is still running or will be retried. The source stays marked for deletion until it finishes.
-- `409`: the source is being indexed or removed already. Try again later.
+- `cleanup_pending` (`200`, also `cleanupPending: true`): the settings are gone, and the daemon finishes cleanup in the background or at its next start.
+- `pending` (`202`, also `pending: true`): a cleanup step failed. The source is hidden and stays marked for deletion. Run `remove` again or restart the daemon to retry.
 
-The CLI and the dashboard both say when a removal is still in progress. When the daemon answers with an error, the CLI reports it and leaves the source settings alone.
+A `409` means another change to the source, such as an update, a snapshot import, or a removal, is in progress. Try again later.
 
-Start the daemon before you remove a source. Only when the daemon can't be reached at all does the CLI remove the settings itself, and it leaves the indexed rows in the database. Running `remove` again later can't purge them, because the daemon no longer knows the source. For a connector source, add it again with the same settings (its ID comes from them), then remove it with the daemon running.
+The CLI and the dashboard both say when a removal is still in progress. When the daemon answers with an error or doesn't answer in time, the CLI reports it, exits `1`, and leaves the source settings alone.
+
+An Obsidian vault removed during a scan can keep being indexed ([#2298](https://github.com/Signet-AI/signetai/issues/2298)).
+
+Start the daemon before you remove a source. Only when the daemon can't be reached at all does the CLI remove the settings itself, and it leaves the indexed rows in the database. The CLI then suggests running `remove` again with the daemon up, but that fails with `Source not found` because the settings are gone (BUGREF-A-5). For a connected source, add it again with the same settings (its ID comes from them), then remove it with the daemon running.
 
 ## Permissions
 
-With authentication on, adding an Obsidian vault or a desktop-cache Discord source and using the folder and file pickers need `admin`. Adding other connectors, exporting snapshots, and removing sources need `connectors`. File imports need `documents`; importing by filesystem path also needs an admin loopback connection. Transcript imports need `modify` for the target agent.
+With authentication on, adding an Obsidian vault or a desktop-cache Discord source and using the folder and file pickers need `admin`. Adding other sources, changing, re-indexing, or removing a source, and exporting or importing snapshots need `connectors`. Moving a vault to another folder or changing a Discord cache path also needs `admin`. File imports need `documents`; importing by filesystem path also needs an admin loopback connection. Transcript imports need `modify` for the target agent.
 
 In an organization, Sources retain the agent and author admitted when they are
 connected. Older Sources without that identity require an administrator to sync
 or delete them. An administrator can reconnect the same Source to adopt an
 identity without creating a duplicate connection.
+
+## Retired connectors API
+
+The filesystem document connectors were retired. Every `/api/connectors` route returns `410 Gone` with `code: "CONNECTORS_RETIRED"`, and the SDK no longer has the matching methods. To index a folder of Markdown files, add it as an [Obsidian source](#obsidian); it doesn't have to be an Obsidian vault. To connect a harness on another machine, see [Remote harness connectors](/remote-connectors/).

@@ -1,70 +1,70 @@
 ---
 title: "Your first session"
-description: "Save and recall memories from the CLI and inspect the local daemon."
+description: "Save, tag, recall, and pin memories from the CLI, then see them in an agent session."
 ---
 
-Save a preference, retrieve it, and inspect your installation. Complete
-[setup](/getting-started/setup/) before starting this tutorial.
+Save two memories from the terminal, find them again, and see them in an agent session. Before you start, complete [setup](/getting-started/setup/) and [connect a harness](/harnesses/).
 
-## 1. Check your installation
+## 1. Check that Signet is running
 
 ```bash
 signet status
-signet dashboard
 ```
 
-For a configured local workspace, `signet dashboard` starts the daemon if it
-is not running and opens the dashboard in your browser. If you configured a
-remote daemon, the command opens that target instead of starting a local one.
-
-If status reports a problem, resolve it with
-[Operate your installation](/getting-started/operate/) before continuing.
+Look for `Daemon running`. If it says `Daemon stopped`, run `signet daemon start`. For other problems, see [Operate your installation](/getting-started/operate/).
 
 ## 2. Save a preference
 
 ```bash
-signet remember "Use Bun for this project" --tags first-session
+signet remember "Keep pull requests small" --tags first-session
 ```
 
-Wait for the save result. The CLI reports a memory ID, or an existing memory
-when the write is deduplicated. It can also report that no embedding was
-created; saving a memory and embedding it are separate outcomes.
+The CLI prints the new memory's ID and tags:
 
-## 3. Retrieve the preference
+```text
+✔ Saved memory: 114a3b6d-… (no embedding)
+  Tags: first-session
+```
+
+`(no embedding)` means search by meaning cannot find this memory yet. The memory is saved, and keyword search can find it. With a working embedding provider, the line ends in `(embedded)`.
+
+## 3. Find it again
 
 ```bash
-signet recall "Use Bun for this project" --tags first-session --limit 5
+signet recall "pull requests" --tags first-session
 ```
 
-Look for the preference in the returned results. The tag filter keeps this
-search focused on the memory you just saved. See
-[Memory and search commands](/cli/memory-search/) for other filters.
+The result lists the memory with its score, ID, type, and date. `--tags` limits the search to memories with that tag.
 
-## 4. Save a pinned rule
+If you see `No memories found`, use words from the memory itself. Without embeddings, `"code review size"` does not match it.
+
+## 4. Pin a rule
 
 ```bash
 signet remember "Never commit credentials" --critical --tags first-session
-signet recall "Never commit credentials" --pinned --tags first-session --limit 5
 ```
 
-`--critical` marks the saved memory as pinned. `--pinned` restricts recall to
-pinned memories.
-
-## 5. Inspect the daemon
+The output includes `Marked as critical`. `--critical` pins the memory. To search only pinned memories, add `--pinned`:
 
 ```bash
-signet daemon status
-signet daemon logs -n 100
+signet recall "credentials" --pinned
 ```
 
-Use the status and logs to investigate a failed save or recall. Lifecycle and
-troubleshooting steps belong in [Operate your installation](/getting-started/operate/).
+## 5. See them in a session
+
+Start a new session in your connected harness and ask:
+
+```text
+What does Signet remember about how I work?
+```
+
+If the harness runs a session-start hook, Signet adds a limited set of saved memories to the agent's context. Memories saved for the current project come first, and pinned memories rank high. If the agent does not mention yours, ask it to search Signet for "pull requests". See your [harness page](/harnesses/) for what it supports.
 
 ## Next steps
 
-- [Secrets](/secrets/): store credentials outside prompts.
-- [Skills](/skills/): manage instruction packages.
-- [Connect sources and import documents](/getting-started/connect-sources/): add outside evidence.
-- [Memory and recall](/memory/): understand the memory lifecycle.
+- [Memory and recall](/memory/): correct, forget, and recover memories.
+- [Memory and search commands](/cli/memory-search/): every `remember` and `recall` option.
+- [Connect sources and import documents](/getting-started/connect-sources/): add your notes and files.
+- [Secrets](/secrets/): store credentials outside prompts and memory.
 
 Previous: [Connect a harness](/harnesses/). Next: [Operate your installation](/getting-started/operate/).

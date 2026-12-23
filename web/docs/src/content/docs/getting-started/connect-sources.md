@@ -1,10 +1,13 @@
 ---
 title: "Connect sources and import documents"
-description: "Use the Signet Dashboard to connect read-only sources or import local files."
+description: "Use the Signet Dashboard to connect read-only sources, import files and transcripts, and manage them afterward."
 ---
 
-Connect an external corpus when it should stay in its original system. Import
-a document when you want Signet to retain an original and index its content.
+Connect a source when the content should stay in its original system. Import a
+file when you want Signet to keep a copy of the original and index it.
+
+This page covers the dashboard. For what each source kind indexes and the CLI
+commands, see [Sources](/sources/).
 
 ## Open the source controls
 
@@ -13,7 +16,7 @@ signet dashboard
 ```
 
 On **Home**, expand **Sources**, then choose **Connect a source**. The
-**Add a source** dialog groups **Files**, **Web page**, and **Agent transcripts**
+**Add a source** dialog lists **Files**, **Web page**, and **Agent transcripts**
 under **Import**, and **Obsidian**, **GitHub**, **Notion**, and **Discord** under
 **Connect**.
 
@@ -22,121 +25,159 @@ under **Import**, and **Obsidian**, **GitHub**, **Notion**, and **Discord** unde
 
 ## Connect an external source
 
-1. Select a connector in **Add a source**.
-2. Fill in its required fields. **Name** is optional.
-3. Choose **Connect & index**.
-4. Expand the source's row on Home to inspect its index job and diagnostics.
-
-The forms accept:
-
-- **Obsidian**: an absolute **Vault path** on the daemon's machine. You can
-  type the path or try **Browse folders**.
-- **GitHub**: a **Repository** in `owner/repo` or `owner/*` form, and an
-  optional **Token secret**.
-- **Notion**: a **Token secret** for an internal integration. Share the pages
-  you want indexed with that integration.
-- **Discord**: a 17–20 digit **Guild ID** and a required **Token secret**.
-
-Enter secret names, not raw tokens. Store the credential first, for example:
+The GitHub, Notion, and Discord forms take the name of a stored secret, not the
+token itself. Store the token first, for example:
 
 ```bash
 signet secret put GITHUB_TOKEN
 ```
 
-The form submits only the target, optional name, and applicable secret
-reference. It does not expose connector filters or item limits. See
-[Sources](/sources/) and [Documents and sources API](/api/documents-sources/)
-for configuration beyond these forms.
+1. Select a connector in **Add a source**.
+2. Fill in its fields. **Name** is optional.
+   - **Obsidian**: the absolute **Vault path** on the daemon's machine. Type it
+     or use **Browse folders**.
+   - **GitHub**: a **Repository** as `owner/repo` or `owner/*`, and an optional
+     **Token secret**.
+   - **Notion**: the **Token secret** for an internal integration. Share the
+     pages you want indexed with that integration.
+   - **Discord**: a 17–20 digit **Guild ID** and the **Token secret** for a bot.
+3. Choose **Connect & index**. The dialog closes and Signet queues an index job.
+4. Expand the source's row on Home to [follow the job](#check-a-source).
 
-A successful connection queues indexing; it does not mean indexing has
-finished. The source row can show `queued…`, a running percentage and path,
-`indexed N`, or `error`. Check diagnostics as well as job progress.
+The forms have no filters, sync modes, or item limits. Set those with
+[`signet sources add`](/sources/) or the
+[sources API](/api/documents-sources/#sources).
+
+## Add a web page
+
+Select **Web page**, enter a public HTTP or HTTPS address under **Public URL**, and
+choose **Add & index**. Signet queues an index job for that page.
 
 ## Import local documents
 
-1. Open **Connect a source** and select **Files**.
-2. Choose **Choose one or more files** for a browser upload, or
-   **Choose from desktop** for local filesystem paths.
-3. Select a policy under **If a content hash already exists**.
-4. Choose **Import & index**.
-5. Read the per-file results. Use **Retry failed imports** when available.
+1. Select **Files** in **Add a source**.
+2. Choose **Choose one or more files** to upload from your browser, or
+   **Choose from desktop** to pick files on the daemon's machine. With a remote
+   daemon, upload from your browser.
+3. Pick an option under **If a content hash already exists**.
+4. Choose **Import & index**. The dialog stays open and shows a result for each
+   file.
+5. If any failed, fix the cause and choose **Retry failed imports**.
 
-Browser uploads send bytes to `POST /api/sources/import`. Filesystem-path
-imports require an admin-authorized loopback connection; the paths refer to
-the daemon's machine. For a remote daemon, use browser uploads.
+The browser chooser accepts `.txt`, `.md`, `.markdown`, `.json`, `.html`, `.htm`,
+`.csv`, `.doc`, `.docx`, `.docm`, `.odt`, `.rtf`, `.pdf`, `.ppt`, `.pptx`, `.ppsx`,
+`.odp`, `.epub`, `.xls`, `.xlsx`, `.xlsm`, and `.ods`.
 
-The browser file chooser lists `.txt`, `.md`, `.markdown`, `.json`, `.html`,
-`.htm`, `.csv`, `.doc`, `.docx`, `.docm`, `.odt`, `.rtf`, `.pdf`, `.ppt`, `.pptx`,
-`.ppsx`, `.odp`, `.epub`, `.xls`, `.xlsx`, `.xlsm`, and `.ods`. The document
-import API also accepts `.text`. Office, PDF, and e-book conversion can fail;
-read the per-file error rather than assuming every selected file was indexed.
+Signet keeps the original file in the workspace, normally under `data/imports/`,
+and indexes a text version of it.
 
 ### Limits and failures
 
-- At most 25 files per request.
-- At most 25 MiB per file.
-- At most 100 MiB of file bytes per batch. Normalized representations also
-  have size limits.
+- 25 files per import.
+- 25 MiB per file, before and after conversion to text.
+- 100 MiB per import.
 
-Too many files or an oversized batch rejects the request with HTTP `413`.
-Empty, unsupported, malformed, or individually oversized files can fail
-separately. A mixed result returns HTTP `207` with per-file outcomes.
-
-Signet retains admitted original bytes under the workspace's managed import
-storage, normally `data/imports/`. It indexes normalized representations in
-the database. Admission is not proof of successful conversion or indexing.
+Too many files, or more than 100 MiB of files, rejects the whole import. An empty,
+unsupported, oversized, or unreadable file fails on its own and the others
+continue. Status codes and response fields are in the
+[file import API](/api/documents-sources/#file-imports).
 
 ### Duplicate handling
 
-The document importer compares normalized content hashes within the owning
-agent's imported sources:
+Signet compares the converted text, not the file name, with the target agent's
+earlier imports:
 
-- **Skip duplicate** (`skip`, the default): when the matching import has been
-  indexed before and its stored outcome is available, reuse that source record
-  and report the file as a duplicate without indexing it again. Check that
-  source's index status if an earlier import did not finish cleanly.
-- **Replace and re-index** (`replace`): index a new source, then mark the
-  matching old import unsupported and remove its configuration.
-- **Import as a new source** (`reimport`): create a separate imported source.
+- **Skip duplicate** (the default) keeps the existing source and reports the file
+  as a duplicate. If the earlier import never finished, Signet indexes it again.
+- **Replace and re-index** indexes the file as a new source, then removes the old
+  one from your sources.
+- **Import as a new source** keeps both.
 
-There is an earlier admission check: identical bytes with the same filename
-reuse the admission record. If that record is already imported or duplicate,
-the request returns it before applying the selected duplicate policy. Changing
-the menu alone therefore does not force a second import of that exact upload.
+In an organization, the same file imported under a different classification is not
+a duplicate.
 
-## Add a web page or transcript export
+## Import agent transcripts
 
-- Select **Web page**, enter a public HTTP or HTTPS URL, and choose
-  **Add & index**. The connection queues a source index job.
-- Select **Agent transcripts**, choose Signet export JSONL files, select the
-  **Target agent**, and choose **Import & index**. The dialog creates a job,
-  uploads the files, and requests that the job start. A job ID is not a
-  completed import.
+Use this for Signet transcript exports in JSONL format. To create one, see
+[Export transcripts](/cli/data-portability/#export-transcripts).
 
-JSONL transcript files use `/api/sources/imports`, not the document-upload
-route. The document limits and duplicate behavior above describe **Files**,
-not the transcript job API.
+1. Select **Agent transcripts** in **Add a source**.
+2. Choose **Choose JSONL transcript files** and pick up to 25 files.
+3. Select the **Target agent** that will own the conversations. When the daemon
+   runs in `local` auth mode, only its own agent works; any other agent in the list
+   fails with `agent scope denied` (BUGREF-F-6).
+4. Choose **Import & index**. The dialog uploads the files, starts the job, and
+   shows its ID.
 
-## Inspect, refresh, and remove
+Once the job has started, you can close the dialog. Follow the job under
+**Settings → Data & files → File imports**. To pause, resume, retry, or cancel it,
+use [`signet sources imports`](/sources/#transcript-imports).
 
-Expand a source row to see its root, artifact/chunk/indexed counts, last index
-time, and job progress. Home polls sources every 30 seconds and refreshes
-after successful source actions.
+`signet import` is a different command. It restores a
+[portable bundle](/cli/data-portability/#export-and-import-a-portable-bundle).
 
-- **Re-index** resubmits an Obsidian, web, GitHub, Notion, or Discord source.
-  Imported documents are not supported by this dashboard action.
-- **Snapshot** downloads a JSON source snapshot. It is not a full workspace
-  backup.
-- **Remove** asks for confirmation and requests source removal. The daemon
-  can report pending deletion or cleanup, so a request is not always a
-  completed purge.
+## Import into an organization
 
-For endpoint-level diagnostics, use `GET /api/sources` and
-`GET /api/sources/:sourceId/health`. See the
-[API reference](/api/documents-sources/) for authentication and response details.
+When you are signed in to an organization, **Files** and **Agent transcripts**
+also ask for an **Import agent** and an **Import classification**. Choose both
+before importing; **No classification** is a valid choice. **Choose from desktop**
+is not available.
 
-If a native picker is unavailable, upload through the browser or type the
-vault path. If the daemon is unreachable, follow
-[Operate your installation](/getting-started/operate/).
+You can open the same dialog from **Settings → Data & files** with
+**Import files or transcripts**.
+
+## Check a source
+
+Expand a source row on Home to see its path, its artifact, chunk, and indexed
+counts, its last index time, and its index job. Home refreshes every 30 seconds
+while it is visible.
+
+The job line shows one of:
+
+| Text | Meaning |
+|---|---|
+| `queued…` | The job is waiting to start. |
+| A percentage and a path | The job is running. |
+| `indexed N` | The last job finished. |
+| `error` | The last job failed, or finished with items it could not fetch. |
+| `no job` | The daemon has no job to show. This is normal after a restart, for imported files, and in an organization. |
+
+`no job` also appears when an Obsidian job paused because the embedding provider is
+unavailable (BUGREF-F-5).
+
+A row with a problem is labeled **Degraded**, **Unhealthy**, **Empty**, or
+**Couldn't check**, with the number of failures if there are any. A healthy row has
+no label. Problems you can act on also appear under **Needs attention** on Home,
+with **Re-index** or **Details**. [Health](/sources/#health) explains each status.
+
+## Re-index, move, or remove a source
+
+Signet picks up changes in a connected Obsidian vault on its own. Use **Re-index**
+to refresh a GitHub, Notion, Discord, or web source added from the dashboard.
+
+- **Re-index** queues a new index job with the source's saved settings. Imported
+  files and transcripts don't have this button.
+- **Choose vault folder** moves an Obsidian source to another folder. Signet
+  removes the old folder's index and indexes the new one, keeping the name and
+  excluded paths. It refuses a folder that another source already indexes.
+- **Snapshot** downloads the source's indexed artifacts as JSON. It is not a
+  workspace backup.
+- **Remove** asks you to confirm with **Remove source**, then deletes what Signet
+  indexed from the source. Your original vault, repository, or pages are not
+  changed. Removing an imported file also deletes the copy Signet kept.
+
+If the row says "Removal is still in progress", the daemon still has cleanup to
+finish. If an action reports that another operation is in progress or that the
+source changed, wait for the row to refresh and try again. See
+[Removing a source](/sources/#removing-a-source).
+
+## If something fails
+
+- **The folder or file picker doesn't open**: type the vault path, or upload files
+  from the browser.
+- **You don't have permission**: see what each action needs in
+  [Permissions](/sources/#permissions).
+- **The daemon is unreachable**: follow
+  [Operate your installation](/getting-started/operate/).
 
 Previous: [Set up Signet](/getting-started/setup/). Next: [Connect a harness](/harnesses/).

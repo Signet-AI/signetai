@@ -54,7 +54,7 @@ Most organization commands print the daemon's JSON response, indented. With `--j
 | Exit code | Meaning |
 |---:|---|
 | `0` | The request succeeded. |
-| `1` | Validation, network, or server error. |
+| `1` | Validation, network, or server error, including an instance that cannot be reached. |
 | `3` | Not signed in, or the session expired (HTTP 401). Run `signet login`. |
 | `4` | Permission denied (HTTP 403). |
 

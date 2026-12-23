@@ -15,14 +15,29 @@ signet desktop install
 ## Requirements
 
 - Bun 1.4.2 or newer.
-- A Rust toolchain from [rustup](https://rustup.rs). The build compiles the Rust core addon.
+- A Rust toolchain from [rustup](https://rustup.rs), with `cargo` on `PATH`. The build compiles the Rust core addon with the version pinned in `platform/core/rust-toolchain.toml`.
 
 Before it syncs source or installs dependencies, `build` and `install` check the Bun version:
 
 - In an interactive terminal, an older Bun prompts you to run `bun upgrade --stable`. Declining stops the command. The version is checked again after the upgrade.
 - If you installed Bun with a package manager, decline and upgrade with that package manager.
-- In a non-interactive terminal, upgrade Bun yourself and retry.
+- In a non-interactive terminal, an older Bun stops the command. Upgrade Bun yourself and retry.
 - `--skip-build` does not build, so it does not check Bun.
+
+## When a build fails
+
+A failed `build` or `install` exits `1` and ends with `Signet desktop build failed` or `Signet desktop install failed`, followed by the step that failed. If the Rust core addon is the cause, look higher up for a line that starts with `build-core-binding:`. It names the command, the directory it ran in, and a fix.
+
+| Message | What to do |
+|---|---|
+| `Could not check Bun (<path> --version failed: ...)` | The message shows which `bun` ran and why it failed, or says `no bun executable found on PATH`. Install or repair Bun 1.4.2 or newer. |
+| `Signet desktop requires Bun 1.4.2 or newer; found ...` | Upgrade Bun. |
+| `build-core-binding: could not find "cargo" on PATH` | Install the Rust version the message names with `rustup toolchain install <version>`, and put `~/.cargo/bin` on `PATH`. |
+| `build-core-binding:` with a `cargo build` command that `exited with status ...` | Read the compiler output above it. The message repeats the Rust install steps, but the cause can be a compile error. |
+| `build-core-binding:` with a `tsc` command that `exited with status ...` | Run `bun install` at the repository root. |
+| `Could not update Signet source checkout before desktop build: ...` | Fix the Git problem it names, or build your own clone with `--repo`. |
+
+If your changes were stashed before the failure, the message also gives the command that restores them.
 
 ## Source checkout
 

@@ -32,7 +32,7 @@ const attributes = await client.getAspectAttributes("entity-id", "aspect-id", {
 | `getTraversalStatus()` | `GET /api/knowledge/traversal/status` | none |
 | `getConstellation()` | `GET /api/knowledge/constellation` | none |
 
-`listKnowledgeEntities` returns `{ items, limit, offset }`; its `query` option is sent as `q`. `getPinnedEntities` returns an array of `{ id, name, pinnedAt }`. `pinEntity`, `unpinEntity`, and `getEntityHealth` send `agent_id` and `min_comparisons` (default 3).
+`listKnowledgeEntities` returns `{ items, limit, offset }`; its `query` option is sent as `q`. `getPinnedEntities` returns an array of `{ id, name, pinnedAt }`. `minComparisons` defaults to 3. `getEntityHealth` resolves to an array of health records, but the SDK types it as `{ entities }` (BUGREF-A-1).
 
 ## Cross-agent coordination
 

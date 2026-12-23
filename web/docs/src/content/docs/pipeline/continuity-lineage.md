@@ -26,7 +26,7 @@ Checkpoint digests and recent remembers are credential-redacted before storage.
 
 ### Buffering and pruning
 
-`queueCheckpointWrite` buffers writes and flushes them after 2500 ms. When several writes for the same session land in one window:
+`queueCheckpointWrite` buffers writes and flushes them after 2500 ms. When several writes for the same session, agent, and author land in one window:
 
 - queries and remembers are concatenated, keeping the latest 20 queries and 10 remembers, without deduplication;
 - prompt counts are summed;
