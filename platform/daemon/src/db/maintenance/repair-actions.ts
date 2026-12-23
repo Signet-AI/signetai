@@ -38,7 +38,6 @@ import {
 	getDbOwnerMaintenance,
 	isDbOwnerMaintenanceClosing,
 	type DbOwnerMaintenance,
-	type DbOwnerMaintenanceOptions,
 	ownerQueryAll,
 	ownerQueryOne,
 	withRegisteredDbOwnerMaintenance,
@@ -2053,7 +2052,6 @@ export async function deduplicateMemories(
 		readonly semanticEnabled?: boolean;
 		readonly semanticBudgetMs?: number;
 		readonly cursor?: SemanticDedupCursorKey;
-		readonly signal?: AbortSignal;
 	},
 ): Promise<DedupResult> {
 	const action = "deduplicateMemories";
@@ -2078,7 +2076,6 @@ export async function deduplicateMemories(
 					maxClusters,
 					options.semanticBudgetMs ?? SEMANTIC_BUDGET_MS,
 					options.cursor ?? SEMANTIC_START,
-					options.signal,
 				)
 			: undefined;
 	const gate = checkRepairGate(cfg, ctx, limiter, action, cfg.repair.dedupCooldownMs, cfg.repair.dedupHourlyBudget);
@@ -2158,8 +2155,16 @@ export async function deduplicateMemories(
 		}
 	}
 	let semantic: SemanticSearch | undefined;
-	if (semanticEnabled) {
-		semantic = await search(Math.max(0, batchSize - totalClusters));
+	if (semanticEnabled && hashClusters.length > 0) {
+		semantic = {
+			clusters: [],
+			examined: 0,
+			timedOut: null,
+			stoppedEarly: true,
+			cursor: options.cursor ?? SEMANTIC_START,
+		};
+	} else if (semanticEnabled) {
+		semantic = await search(batchSize);
 
 		for (const cluster of semantic?.clusters ?? []) {
 			const removed = await withRepairWriteTx(
@@ -2237,22 +2242,19 @@ interface SemanticCluster {
 interface SemanticSearch {
 	readonly clusters: readonly SemanticCluster[];
 	readonly examined: number;
-	readonly skipped: readonly string[];
+	readonly timedOut: string | null;
 	readonly stoppedEarly: boolean;
 	readonly cursor: SemanticDedupCursorKey | null;
 }
 
 function semanticStopNote(search: SemanticSearch): string {
-	const stopped = search.stoppedEarly ? ` (semantic search stopped early after ${search.examined} candidate(s))` : "";
-	const skipped = search.skipped.length
-		? ` (semantic search skipped ${search.skipped.length} starting row(s) that timed out: ${search.skipped.join(", ")})`
-		: "";
-	return `${stopped}${skipped}`;
+	const timedOut = search.timedOut ? `; comparing ${search.timedOut} timed out` : "";
+	return search.stoppedEarly ? ` (semantic search stopped early after ${search.examined} candidate(s)${timedOut})` : "";
 }
 
 function semanticOutcome(search: SemanticSearch | undefined): OperationOutcome {
-	return search?.skipped.length
-		? { status: "partial", reason: `${search.skipped.length} starting row(s) timed out and were not compared` }
+	return search?.timedOut
+		? { status: "partial", reason: `memory ${search.timedOut} timed out and was not compared` }
 		: COMPLETED;
 }
 
@@ -2262,7 +2264,6 @@ function semanticDetails(search: SemanticSearch | undefined): Pick<RepairResult,
 		details: {
 			semanticExamined: search.examined,
 			semanticStoppedEarly: search.stoppedEarly,
-			semanticSkipped: search.skipped.length,
 			cursor: search.cursor,
 		},
 	};
@@ -2297,8 +2298,8 @@ async function findSemanticNeighbors(
 	agentId: string,
 	seed: SemanticCandidate,
 	threshold: number,
-	options: DbOwnerMaintenanceOptions,
 ): Promise<readonly SemanticMember[]> {
+	const options = { deadlineMs: SEMANTIC_QUERY_DEADLINE_MS };
 	const qualifying = (hits: readonly SemanticHit[]): readonly SemanticMember[] =>
 		hits
 			.flatMap(({ id, embeddingId, content, distance }) =>
@@ -2317,7 +2318,7 @@ async function findSemanticNeighbors(
 	const near = qualifying(window);
 	const farthest = window.at(-1);
 	const crowded = window.length === SEMANTIC_WINDOW && farthest !== undefined && 1 - farthest.distance >= threshold;
-	if (near.length > 0 || !crowded) return near;
+	if (near.length === SEMANTIC_NEIGHBORS || !crowded) return near;
 
 	return qualifying(
 		await ownerQueryAll<SemanticHit>(
@@ -2337,17 +2338,12 @@ async function findSemanticDuplicates(
 	maxClusters: number,
 	budgetMs: number,
 	after: SemanticDedupCursorKey,
-	signal: AbortSignal | undefined,
 ): Promise<SemanticSearch> {
 	const clusters: SemanticCluster[] = [];
 	const seen = new Set<string>();
 	const deadlineAt = Date.now() + budgetMs;
-	const queryOptions = (): DbOwnerMaintenanceOptions => ({
-		signal,
-		deadlineMs: Math.min(SEMANTIC_QUERY_DEADLINE_MS, Math.max(1_000, deadlineAt - Date.now())),
-	});
-	const skipped: string[] = [];
 	let examined = 0;
+	let timedOut: string | null = null;
 	let stoppedEarly = false;
 	let position = after;
 
@@ -2358,42 +2354,34 @@ async function findSemanticDuplicates(
 			"repair.semantic-duplicates.candidates",
 			semanticCandidatesSql(table),
 			[agentId, after.createdAt, after.createdAt, after.id, SEMANTIC_CANDIDATE_CAP + 1],
-			queryOptions(),
+			{ deadlineMs: SEMANTIC_QUERY_DEADLINE_MS },
 		);
 
 		stoppedEarly = candidates.length > SEMANTIC_CANDIDATE_CAP;
 		for (const candidate of candidates.slice(0, SEMANTIC_CANDIDATE_CAP)) {
-			if (!seen.has(candidate.id)) {
-				if (clusters.length >= maxClusters || (examined + skipped.length > 0 && Date.now() >= deadlineAt)) {
-					stoppedEarly = true;
-					break;
-				}
-				let neighbors: readonly SemanticMember[] = [];
-				try {
-					neighbors = await findSemanticNeighbors(owner, table, agentId, candidate, threshold, {
-						signal,
-						deadlineMs: SEMANTIC_QUERY_DEADLINE_MS,
-					});
-					examined++;
-				} catch (error) {
-					if (!(error instanceof DbOwnerDeadlineError)) throw error;
-					skipped.push(candidate.id);
-				}
-
-				if (neighbors.length > 0) {
-					seen.add(candidate.id);
-					for (const neighbor of neighbors) seen.add(neighbor.id);
-					clusters.push({ identity: candidate.identity, members: [candidate, ...neighbors] });
-				}
+			const fresh = !seen.has(candidate.id);
+			if (fresh && (clusters.length >= maxClusters || (examined > 0 && Date.now() >= deadlineAt))) {
+				stoppedEarly = true;
+				break;
 			}
 			position = { createdAt: candidate.createdAt, id: candidate.id };
+			if (!fresh) continue;
+			timedOut = candidate.id;
+			const neighbors = await findSemanticNeighbors(owner, table, agentId, candidate, threshold);
+			timedOut = null;
+			examined++;
+
+			if (neighbors.length > 0) {
+				for (const neighbor of neighbors) seen.add(neighbor.id);
+				clusters.push({ identity: candidate.identity, members: [candidate, ...neighbors] });
+			}
 		}
 	} catch (error) {
 		if (!(error instanceof DbOwnerDeadlineError)) throw error;
 		stoppedEarly = true;
 	}
 
-	return { clusters, examined, skipped, stoppedEarly, cursor: stoppedEarly ? position : null };
+	return { clusters, examined, timedOut, stoppedEarly, cursor: stoppedEarly ? position : null };
 }
 export function combineRepairResults(action: string, results: readonly RepairResult[]): RepairResult {
 	return {
