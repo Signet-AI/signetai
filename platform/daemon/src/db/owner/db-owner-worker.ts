@@ -217,8 +217,8 @@ export function runDbOwnerWorker(): void {
 			authorityEpoch = BigInt(epoch);
 			const dirty = db.prepare("SELECT cache_key FROM temp.signet_head_dirty").all<{ cache_key: string }>();
 			for (const row of dirty) scopedHeads.invalidate(row.cache_key);
-			if (dirty.length > 0) db.exec("DELETE FROM temp.signet_head_dirty");
-			else flushFtsAdmissionWrites(db);
+			if (dirty.length > 0) withReadTransaction(() => coreConnection.exec("DELETE FROM temp.signet_head_dirty"));
+			if (activeJob?.id === event.jobId && activeJob.lane !== "read") flushFtsAdmissionWrites(db);
 		}
 		let frames: Iterable<string>;
 		try {
@@ -349,7 +349,7 @@ export function runDbOwnerWorker(): void {
 		if (now - lastMaintenanceAt >= MAINTENANCE_STARVATION_MS) return 0;
 		return Math.max(0, FOREGROUND_GRACE_MS - (now - lastForegroundAt));
 	}
-	let activeJobId: string | null = null;
+	let activeJob: DbOwnerJob | null = null;
 	let writeBlocked = false;
 	let draining = false;
 
@@ -1629,15 +1629,16 @@ export function runDbOwnerWorker(): void {
 				) {
 					scopedHeads.set(key, fence, { generated: true, status: result.status, content: result.content });
 					try {
-						if (scopedHeads.get(key, fence) !== undefined) {
-							db.prepare("INSERT INTO temp.signet_head_scopes(cache_key,agent_id,compartments_json) VALUES(?,?,?)").run(
-								key,
-								request.agentId,
-								scope.compartments === "all" ? null : JSON.stringify(scope.compartments),
-							);
-							db.prepare(
-								"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id) VALUES(?,?,'head',?)",
-							).run(key, request.agentId, request.agentId);
+						withReadTransaction(() => {
+							if (scopedHeads.get(key, fence) === undefined) return;
+							coreConnection
+								.prepare("INSERT INTO temp.signet_head_scopes(cache_key,agent_id,compartments_json) VALUES(?,?,?)")
+								.run(key, request.agentId, scope.compartments === "all" ? null : JSON.stringify(scope.compartments));
+							coreConnection
+								.prepare(
+									"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id) VALUES(?,?,'head',?)",
+								)
+								.run(key, request.agentId, request.agentId);
 							for (const reference of dependencies) {
 								const dependency: unknown = JSON.parse(reference);
 								if (
@@ -1647,11 +1648,13 @@ export function runDbOwnerWorker(): void {
 									!(dependency[2] === null || typeof dependency[2] === "number")
 								)
 									throw new Error("Invalid scoped head dependency");
-								db.prepare(
-									"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id,compartment_id) VALUES(?,?,?,?,?)",
-								).run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
+								coreConnection
+									.prepare(
+										"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id,compartment_id) VALUES(?,?,?,?,?)",
+									)
+									.run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
 							}
-						}
+						});
 					} catch (error) {
 						scopedHeads.invalidate(key);
 						throw error;
@@ -2065,7 +2068,7 @@ export function runDbOwnerWorker(): void {
 				return;
 			}
 			if (job.workloadClass === "maintenance") lastMaintenanceAt = Date.now();
-			activeJobId = job.id;
+			activeJob = job;
 			send({ type: "started", jobId: job.id, workloadClass: job.workloadClass });
 			const startedAt = Date.now();
 			const context: JobExecutionContext = { jobId: job.id, deadlineAt: job.deadlineAt, committed: false };
@@ -2102,7 +2105,7 @@ export function runDbOwnerWorker(): void {
 				}
 			} finally {
 				if (job.workloadClass !== "maintenance") lastForegroundAt = Date.now();
-				activeJobId = null;
+				activeJob = null;
 				if (job.lane !== "read") scheduleFtsRepair();
 				setImmediate(() => void next());
 			}
@@ -2116,7 +2119,8 @@ export function runDbOwnerWorker(): void {
 			return;
 		}
 		if (command.type === "cancel") {
-			if (!shouldRecordDbOwnerCancellation(command.jobId, activeJobId, foregroundQueue, maintenanceQueue)) return;
+			if (!shouldRecordDbOwnerCancellation(command.jobId, activeJob?.id ?? null, foregroundQueue, maintenanceQueue))
+				return;
 			cancelled.add(command.jobId);
 			return;
 		}
@@ -2202,7 +2206,7 @@ export function runDbOwnerWorker(): void {
 		closeAndExit(0);
 	});
 
-	void activeJobId;
+	void activeJob;
 }
 
 const entrypoint = process.argv[1] ?? "";
