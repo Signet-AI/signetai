@@ -110,7 +110,8 @@ async function connectorOf(id: string): Promise<BaseConnector> {
 }
 
 function signetTraces(): string[] {
-	const text = (content: string): boolean => /(?:hook|connector) (?:session-start|mcp)|"connector",\s*"mcp"/.test(content);
+	const text = (content: string): boolean =>
+		/(?:hook|connector) (?:session-start|mcp)|"connector",\s*"mcp"/.test(content);
 	return Object.entries(snapshot(home)).flatMap(([path, content]) => (text(content) ? [path] : []));
 }
 
@@ -153,8 +154,7 @@ describe("every connector connects through the ledger and disconnects exactly", 
 		}
 		await connectHarness(connector, workspace);
 		await disconnectHarness(connector, workspace);
-		for (const path of edited)
-			expect(JSON.parse(readFileSync(join(home, path), "utf-8"))).toHaveProperty("mine", path);
+		for (const path of edited) expect(JSON.parse(readFileSync(join(home, path), "utf-8"))).toHaveProperty("mine", path);
 		expect(signetTraces()).toEqual([]);
 	});
 
@@ -364,7 +364,9 @@ describe("connection record", () => {
 		await runHarnessInstallWorker({ id: "kimi", workspace });
 		await new ConnectorRegistry().set("kimi", { url: "http://127.0.0.1:9", keyFile, keyId: "key-1" });
 		await runHarnessInstallWorker({ id: "kimi", workspace, action: "disconnect" });
-		expect(await new PendingRevokes({}).read()).toEqual([{ harness: "kimi", url: "http://127.0.0.1:9", keyId: "key-1" }]);
+		expect(await new PendingRevokes({}).read()).toEqual([
+			{ harness: "kimi", url: "http://127.0.0.1:9", keyId: "key-1" },
+		]);
 		expect(existsSync(keyFile)).toBe(false);
 		expect(await new ConnectorRegistry().read()).toEqual({});
 	});

@@ -136,9 +136,7 @@ export abstract class BaseConnector {
 		return holding(this.installId(), run);
 	}
 	transact<T>(basePath: string, run: () => Promise<T>): Promise<T> {
-		return this.exclusive(() =>
-			transaction([...this.getInstallPaths(), join(expandHome(basePath), "AGENTS.md")], run),
-		);
+		return this.exclusive(() => transaction([...this.getInstallPaths(), join(expandHome(basePath), "AGENTS.md")], run));
 	}
 	protected linkWorkspaceSkills(ledger: InstallLedger, basePath: string, home: string): readonly string[] {
 		removeSkillLinks(home, (path) => ledger.release(path));

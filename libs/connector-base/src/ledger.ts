@@ -286,9 +286,7 @@ export class InstallLedger {
 	private record(next: Entry): void {
 		const known = this.find(next.path);
 		if (JSON.stringify(known) === JSON.stringify(next)) return;
-		this.entries = known
-			? this.entries.map((entry) => (entry === known ? next : entry))
-			: [...this.entries, next];
+		this.entries = known ? this.entries.map((entry) => (entry === known ? next : entry)) : [...this.entries, next];
 		this.persist();
 	}
 

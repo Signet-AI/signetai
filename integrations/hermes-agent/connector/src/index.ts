@@ -18,12 +18,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-	BaseConnector,
-	type InstallResult,
-	type UninstallResult,
-	resolveInstallApiKey,
-} from "@signet/connector-base";
+import { BaseConnector, type InstallResult, type UninstallResult, resolveInstallApiKey } from "@signet/connector-base";
 import { hermesUserHome, resolveHome } from "./home";
 import { execFileSyncHidden, expandHome } from "@signet/core";
 import { NodeTransport, resolveTarget } from "@signet/sdk/node";

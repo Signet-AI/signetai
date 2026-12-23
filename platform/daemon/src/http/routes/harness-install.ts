@@ -38,7 +38,11 @@ function harnessInstallWorkerPath(): string {
 	return existsSync(built) ? built : join(directory, "../../harness/install/harness-install-worker.ts");
 }
 
-function runInstallWorker(request: HarnessInstallWorkerRequest, label: string, signal: AbortSignal): Promise<InstallResult> {
+function runInstallWorker(
+	request: HarnessInstallWorkerRequest,
+	label: string,
+	signal: AbortSignal,
+): Promise<InstallResult> {
 	return new Promise<InstallResult>((resolve, reject) => {
 		const options = {
 			env: { ...process.env, SIGNET_PATH: AGENTS_DIR },
@@ -59,7 +63,9 @@ function runInstallWorker(request: HarnessInstallWorkerRequest, label: string, s
 				.finally(settle);
 		};
 		const fail = (message: string) => {
-			const prefix = signal.aborted ? `${label} ${signal.reason?.name === "TimeoutError" ? "timed out" : "cancelled"}. ` : "";
+			const prefix = signal.aborted
+				? `${label} ${signal.reason?.name === "TimeoutError" ? "timed out" : "cancelled"}. `
+				: "";
 			finish(() => reject(new Error(`${prefix}${message}`)));
 		};
 		const cancel = () => {
