@@ -297,8 +297,9 @@ function runCanary(args: string[]): void {
 	const commonEnv = {
 		OPENAI_API_KEY: process.env.OPENAI_API_KEY || "dummy",
 		SIGNET_BENCH_RUN_ID: runId,
-		SIGNET_BENCH_EMBEDDING_PROVIDER: "ollama",
-		SIGNET_BENCH_EMBEDDING_MODEL: "nomic-embed-text",
+		SIGNET_BENCH_DREAMING_PROVIDER_FAMILY: "openai-compatible",
+		SIGNET_BENCH_DREAMING_MODEL: ingestModel,
+		SIGNET_BENCH_DREAMING_ENDPOINT: ingestBaseUrl,
 	};
 	const ingestEnv = {
 		...commonEnv,
@@ -315,31 +316,28 @@ function runCanary(args: string[]): void {
 		SIGNET_BENCH_JUDGE: judgeModel,
 	};
 
-	const ingest = [
-		"bun",
-		"run",
-		"bench:ingest",
-		"--",
+	const wrapper = (command: string[]): string[] => [
+		process.execPath,
+		"scripts/bench-memory.ts",
+		...command,
+		"--profile",
+		"rules",
+		"--local-only",
 		"--no-build",
 		"--workspace",
 		workspace,
-		"--question-ids-file",
-		canaryFile,
-		"--concurrency-ingest",
-		ingestConcurrency,
 	];
+	const ingest = [...wrapper(["ingest"]), "--question-ids-file", canaryFile, "--concurrency-ingest", ingestConcurrency];
 	const evaluate = [
-		"bun",
-		"run",
-		"bench:evaluate",
-		"--",
-		"--no-build",
-		"--workspace",
-		workspace,
+		...wrapper(["--resume", "run", "--from-phase", "search"]),
 		"--concurrency-answer",
 		answerConcurrency,
 		"--concurrency-evaluate",
 		evaluateConcurrency,
+	];
+	const phases = [
+		...(skipIngest ? [] : [{ command: ingest, env: ingestEnv }]),
+		...(ingestOnly ? [] : [{ command: evaluate, env: evalEnv }]),
 	];
 
 	console.log(`Run id: ${runId}`);
@@ -350,8 +348,10 @@ function runCanary(args: string[]): void {
 			"Note: ingest and answer phases use the same base URL. If you need to swap vLLM for llama.cpp, run ingestion first, then rerun with --skip-ingest after switching servers.",
 		);
 	}
-	if (!skipIngest) console.log(`\n${shellLine(ingestEnv, ingest)}`);
-	if (!ingestOnly) console.log(`\n${shellLine(evalEnv, evaluate)}`);
+	for (const { command, env } of phases) {
+		console.log(`\n${shellLine(env, command)}`);
+		runCommand([...command, "--dry-run"], env);
+	}
 
 	if (!execute) {
 		console.log(
@@ -360,12 +360,11 @@ function runCanary(args: string[]): void {
 		return;
 	}
 
-	if (!skipIngest) runCommand(ingest, ingestEnv);
+	for (const { command, env } of phases) runCommand(command, env);
 	if (ingestOnly) {
 		console.log(`Ingest complete for ${runId}. Switch to the answer/judge server, then run with --skip-ingest.`);
 		return;
 	}
-	runCommand(evaluate, evalEnv);
 	record(runId, "canary12 local autoresearch");
 	triage(runId, true);
 }
