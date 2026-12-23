@@ -422,3 +422,30 @@ function tableHasColumn(
 		return false;
 	}
 }
+
+export function sourceSyncStateStatements(input: {
+	readonly agentId?: string;
+	readonly harness: string;
+	readonly root: string;
+	readonly syncKey: string;
+}) {
+	const agent = input.agentId ?? null;
+	const scanKey = `:${input.harness}:${input.root}`;
+	return [
+		{
+			sql: "DELETE FROM source_sync_checkpoints WHERE (? IS NULL OR agent_id = ?) AND source_key = agent_id || ?",
+			params: [agent, agent, scanKey],
+			result: "run",
+		},
+		{
+			sql: "DELETE FROM source_sync_failures WHERE (? IS NULL OR agent_id = ?) AND source_key = agent_id || ?",
+			params: [agent, agent, scanKey],
+			result: "run",
+		},
+		{
+			sql: "DELETE FROM native_source_sync_state WHERE (? IS NULL OR agent_id = ?) AND source_key = ?",
+			params: [agent, agent, input.syncKey],
+			result: "run",
+		},
+	] as const;
+}
