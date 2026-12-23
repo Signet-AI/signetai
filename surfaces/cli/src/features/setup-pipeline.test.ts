@@ -190,6 +190,11 @@ describe("buildSetupInference", () => {
 		["a policy", { policies: { mine: { mode: "automatic", defaultTargets: ["background/default"] } } }],
 		["a task class", { taskClasses: { review: { preferredTargets: ["background/default"] } } }],
 		["a workload that uses its policy", { workloads: { interactive: { policy: "background" } } }],
+		["a workload without a target or policy", { workloads: { interactive: {} } }],
+		[
+			"a workload that uses its task class",
+			{ workloads: { interactive: { target: "aggregation/default", taskClass: "memory_extraction" } } },
+		],
 	] as const) {
 		it(`keeps the generated target while ${name} points to it`, () => {
 			const generated = buildSetupInference("ollama", "qwen3:4b");
@@ -207,6 +212,8 @@ describe("buildSetupInference", () => {
 			if ("error" in parsed) throw new Error(parsed.error.message);
 			expect(Object.keys(parsed.value.targets).sort()).toEqual(["aggregation", "background"]);
 			expect(validateRoutingReferences(parsed.value)).toEqual([]);
+			expect(parsed.value.defaultPolicy).toBe("background");
+			expect(parsed.value.taskClasses).toHaveProperty("memory_extraction");
 			expect(parsed.value.workloads).not.toHaveProperty("memoryExtraction");
 		});
 	}

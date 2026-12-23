@@ -197,23 +197,31 @@ export function applySetupInferenceRoute(
 	const workload = route.workloads?.memoryExtraction;
 	if (!isGeneratedSetupWorkload(workload, generated.workloadTarget)) return;
 	if (route.workloads) Reflect.deleteProperty(route.workloads, "memoryExtraction");
-	const usesPolicy = (ref: string): boolean => ref === generated.policy;
-	const usesTarget = (ref: string): boolean => ref.startsWith(`${generated.target}/`);
-	if (route.policies && !someRef([route.workloads, route.agents], usesPolicy)) {
-		Reflect.deleteProperty(route.policies, generated.policy);
-	}
-	if (route.targets && !someRef([route.workloads, route.agents, route.policies, route.taskClasses], usesTarget)) {
-		Reflect.deleteProperty(route.targets, generated.target);
-	}
-	if (route.taskClasses && isGeneratedSetupTaskClass(route.taskClasses.memory_extraction)) {
-		Reflect.deleteProperty(route.taskClasses, "memory_extraction");
+	const { [generated.policy]: _generated, ...policies } = route.policies ?? {};
+	const inUse =
+		Object.keys(route.agents ?? {}).length > 0 ||
+		Object.values(route.workloads ?? {}).some(usesDefaultPolicy) ||
+		someRef(
+			[route.workloads, policies, route.taskClasses],
+			(ref) => ref === generated.policy || ref === "memory_extraction" || ref.startsWith(`${generated.target}/`),
+		);
+	if (!inUse) {
+		if (route.policies) Reflect.deleteProperty(route.policies, generated.policy);
+		if (route.targets) Reflect.deleteProperty(route.targets, generated.target);
+		if (route.taskClasses && isGeneratedSetupTaskClass(route.taskClasses.memory_extraction)) {
+			Reflect.deleteProperty(route.taskClasses, "memory_extraction");
+		}
+		Reflect.deleteProperty(route, "defaultPolicy");
 	}
 	if (route.targets && Object.keys(route.targets).length === 0) Reflect.deleteProperty(route, "targets");
 	if (route.policies && Object.keys(route.policies).length === 0) Reflect.deleteProperty(route, "policies");
 	if (route.taskClasses && Object.keys(route.taskClasses).length === 0) Reflect.deleteProperty(route, "taskClasses");
 	if (route.workloads && Object.keys(route.workloads).length === 0) Reflect.deleteProperty(route, "workloads");
-	Reflect.deleteProperty(route, "defaultPolicy");
 	if (Object.keys(route).length === 0) Reflect.deleteProperty(config, "inference");
+}
+
+function usesDefaultPolicy(workload: unknown): boolean {
+	return typeof workload !== "object" || workload === null || !("target" in workload || "policy" in workload);
 }
 
 function someRef(value: unknown, matches: (ref: string) => boolean): boolean {
