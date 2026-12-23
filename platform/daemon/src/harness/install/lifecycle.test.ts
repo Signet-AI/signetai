@@ -46,8 +46,6 @@ const USER_FILES: Readonly<Record<string, string>> = {
 	".hermes/config.yaml": "model: test\n",
 };
 
-const SIGNET_STATE = [".config/signet", ".config/signet/connector-locks", ".config/signet/connector-installs"];
-
 function snapshot(dir: string): Record<string, string> {
 	const out: Record<string, string> = {};
 	const walk = (path: string): void => {
@@ -55,8 +53,9 @@ function snapshot(dir: string): Record<string, string> {
 		const rel = path.slice(dir.length) || "/";
 		if (stat.isSymbolicLink()) out[rel] = `link:${readlinkSync(path)}`;
 		else if (stat.isDirectory()) {
-			if (!SIGNET_STATE.some((state) => path === join(home, state))) out[rel] = "dir";
-			for (const name of readdirSync(path)) if (!name.endsWith(".lock.tickets")) walk(join(path, name));
+			if (path.startsWith(join(home, ".config", "signet", "connector-"))) return;
+			if (path !== join(home, ".config", "signet")) out[rel] = "dir";
+			for (const name of readdirSync(path)) walk(join(path, name));
 		} else out[rel] = readFileSync(path, "utf-8");
 	};
 	walk(dir);
@@ -94,12 +93,31 @@ afterEach(() => {
 
 const harnesses = Object.keys(HARNESS_INSTALLERS);
 const LOOKALIKES: Readonly<Record<string, string>> = {
-	"home/.config/opencode/plugins/signet.mjs": "export default {};\n",
+	"home/.config/opencode/memory.mjs": "export const mine = 1;\n",
+	"home/.config/opencode/plugins/signet.mjs": "export default { url: process.env.SIGNET_DAEMON_URL };\n",
+	"home/.config/opencode/plugins/.signet-api-key": "my own note\n",
+	"home/.config/opencode/AGENTS.md": "# mine\n",
+	"home/.claude/CLAUDE.md": "# mine\n",
+	"home/.forge/AGENTS.md": "# mine\n",
+	"home/.gemini/GEMINI.md": "# mine\n",
+	"home/.codex/hooks.json": '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine"}]}]}}\n',
+	"home/.codex/.tmp/signet-plugin-marketplace/.agents/plugins/marketplace.json": '{"name":"mine"}\n',
+	"home/.codex/.tmp/signet-plugin-marketplace/runtime/mine.cmd": "echo mine\n",
+	"home/.kimi/mcp.json": '{"mcpServers":{"signet":{"command":"ring-tool"}}}\n',
+	"home/.openclaw/extensions/mine/index.js": "export default 1;\n",
+	"home/.hermes/.env": "MINE=1\n",
+	"home/.hermes/plugins/signet/notes.txt": "mine\n",
 	"workspace/hooks/agent-memory/HOOK.md": "# mine\n",
 	"workspace/hooks/agent-memory/handler.js": "export default 1;\n",
-	"home/.codex/.tmp/signet-plugin-marketplace/.agents/plugins/marketplace.json": '{"name":"mine"}\n',
-	"home/.gemini/GEMINI.md": "# mine\n",
+	"workspace/hooks/agent-memory/package.json": '{"name": "agent-memory","private":true}\n',
 };
+
+function writeLookalikes(): void {
+	for (const [path, content] of Object.entries(LOOKALIKES)) {
+		mkdirSync(join(root, path, ".."), { recursive: true });
+		writeFileSync(join(root, path), content);
+	}
+}
 
 async function connectorOf(id: string): Promise<BaseConnector> {
 	const connector = await createHarnessConnector(id, {
@@ -115,59 +133,147 @@ function signetTraces(): string[] {
 	return Object.entries(snapshot(home)).flatMap(([path, content]) => (text(content) ? [path] : []));
 }
 
-describe("every connector connects through the ledger and disconnects exactly", () => {
-	const exact = harnesses.filter((id) => id !== "hermes-agent");
-	test.each(exact)("%s leaves the harness home byte-identical after connect and disconnect", async (id) => {
-		for (const path of Object.keys(USER_FILES))
-			if (path.endsWith("json"))
-				writeFileSync(join(home, path), JSON.stringify(JSON.parse(readFileSync(join(home, path), "utf-8")), null, 7));
-		const before = snapshot(home);
+function ledgerFile(connector: BaseConnector): string {
+	return join(home, ".config", "signet", "connector-installs", connector.installId(), "ledger.json");
+}
+
+const EDITED = Object.keys(USER_FILES).filter((path) => path.endsWith("json"));
+
+interface History {
+	readonly name: string;
+	readonly run: (connector: BaseConnector) => Promise<void>;
+}
+
+const HISTORIES: readonly History[] = [
+	{
+		name: "connect, disconnect",
+		run: async (connector) => {
+			await connectHarness(connector, workspace);
+			expect(connector.isConnected()).toBe(true);
+			await disconnectHarness(connector, workspace);
+		},
+	},
+	{
+		name: "connect twice, disconnect",
+		run: async (connector) => {
+			await connectHarness(connector, workspace);
+			await connectHarness(connector, workspace);
+			await disconnectHarness(connector, workspace);
+		},
+	},
+	{
+		name: "disconnect twice",
+		run: async (connector) => {
+			await connectHarness(connector, workspace);
+			await disconnectHarness(connector, workspace);
+			expect(await disconnectHarness(connector, workspace)).toEqual({ filesRemoved: [], configsPatched: [], kept: [] });
+		},
+	},
+	{
+		name: "failed connect",
+		run: async (connector) => {
+			const attempt = connectHarness(connector, workspace, undefined, async () => {
+				throw new Error("injected failure");
+			});
+			await expect(attempt).rejects.toThrow("injected failure");
+			expect(existsSync(ledgerFile(connector))).toBe(false);
+		},
+	},
+	{
+		name: "disconnect without ever connecting",
+		run: async (connector) => {
+			await disconnectHarness(connector, workspace);
+		},
+	},
+];
+
+describe("the person's files survive every connector", () => {
+	const table = harnesses.flatMap((id) => HISTORIES.map(({ name, run }) => [id, name, run] as const));
+	test.each(table)("%s: %s leaves every file byte-identical", async (id, _name, run) => {
+		writeLookalikes();
+		const before = snapshot(root);
 		const connector = await connectorOf(id);
-		await connectHarness(connector, workspace);
-		await connectHarness(connector, workspace);
-		expect(connector.isInstalled()).toBe(true);
-		await disconnectHarness(connector, workspace);
-		expect(snapshot(home)).toEqual(before);
+		await run(connector);
+		expect(snapshot(root)).toEqual(before);
+		expect(connector.isConnected()).toBe(false);
 	});
 
-	test.each(harnesses)("%s undoes a failed first connect without touching the user's files", async (id) => {
-		for (const [path, content] of Object.entries(LOOKALIKES)) {
+	test.each(harnesses)("%s: edits after connect survive two disconnects", async (id) => {
+		writeLookalikes();
+		const before = snapshot(root);
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		for (const path of EDITED) {
+			const config: unknown = JSON.parse(readFileSync(join(home, path), "utf-8"));
+			writeFileSync(join(home, path), JSON.stringify(Object.assign({ mine: path }, config)));
+		}
+		await disconnectHarness(connector, workspace);
+		expect(signetTraces()).toEqual([]);
+		const once = snapshot(root);
+		for (const path of EDITED) expect(JSON.parse(once[`/home/${path}`] ?? "")).toHaveProperty("mine", path);
+		for (const path of Object.keys(LOOKALIKES)) expect(once[`/${path}`]).toBe(before[`/${path}`]);
+		await disconnectHarness(connector, workspace);
+		expect(snapshot(root)).toEqual(once);
+	});
+
+	test.each(harnesses)("%s: an install from before the ledger is removed and nothing else is", async (id) => {
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		rmSync(join(home, ".config", "signet", "connector-installs"), { recursive: true });
+		const mine: Readonly<Record<string, string>> = {
+			"home/.config/opencode/memory.mjs": "export const mine = 1;\n",
+			"home/.codex/.tmp/signet-plugin-marketplace/mine.txt": "mine\n",
+			"home/.hermes/plugins/signet/notes.txt": "mine\n",
+			"workspace/hooks/agent-memory/mine.js": "export default 1;\n",
+		};
+		for (const [path, content] of Object.entries(mine)) {
 			mkdirSync(join(root, path, ".."), { recursive: true });
 			writeFileSync(join(root, path), content);
 		}
-		const before = snapshot(root);
+		await connectHarness(connector, workspace);
+		await disconnectHarness(connector, workspace);
+		expect(connector.isInstalled()).toBe(false);
+		expect(signetTraces()).toEqual([]);
+		const after = snapshot(root);
+		for (const [path, content] of Object.entries(mine)) expect(after[`/${path}`]).toBe(content);
+	});
+
+	test.each(harnesses)("%s: a failed connect puts an install from before the ledger back", async (id) => {
 		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		rmSync(join(home, ".config", "signet", "connector-installs"), { recursive: true });
+		const before = snapshot(root);
 		const attempt = connectHarness(connector, workspace, undefined, async () => {
 			throw new Error("injected failure");
 		});
 		await expect(attempt).rejects.toThrow("injected failure");
 		expect(snapshot(root)).toEqual(before);
+		expect(connector.isConnected()).toBe(true);
+	});
+});
+
+describe("disconnect names a workspace", () => {
+	test("the dashboard worker refuses another workspace's install and changes nothing", async () => {
+		await runHarnessInstallWorker({ id: "kimi", workspace });
+		const before = snapshot(root);
+		const other = join(root, "elsewhere");
+		await expect(runHarnessInstallWorker({ id: "kimi", workspace: other, action: "disconnect" })).rejects.toThrow(
+			workspace,
+		);
+		expect(snapshot(root)).toEqual(before);
+		expect(await new ConnectorRegistry().read()).toHaveProperty("kimi");
 	});
 
-	test.each(harnesses)("%s keeps edits made after connect and still removes every Signet entry", async (id) => {
-		const connector = await connectorOf(id);
-		await connectHarness(connector, workspace);
-		const edited = Object.keys(USER_FILES).filter((path) => path.endsWith("json"));
-		for (const path of edited) {
-			const config: unknown = JSON.parse(readFileSync(join(home, path), "utf-8"));
-			writeFileSync(join(home, path), JSON.stringify(Object.assign({ mine: path }, config)));
-		}
-		await connectHarness(connector, workspace);
-		await disconnectHarness(connector, workspace);
-		for (const path of edited) expect(JSON.parse(readFileSync(join(home, path), "utf-8"))).toHaveProperty("mine", path);
-		expect(signetTraces()).toEqual([]);
+	test("the dashboard worker reports files it left in place", async () => {
+		await runHarnessInstallWorker({ id: "gemini", workspace });
+		const target = join(home, ".gemini", "GEMINI.md");
+		writeFileSync(target, `${readFileSync(target, "utf-8")}my own note\n`);
+		const result = await runHarnessInstallWorker({ id: "gemini", workspace, action: "disconnect" });
+		expect(result.kept).toEqual([target]);
 	});
+});
 
-	test.each(harnesses)("%s disconnects an install made before the ledger existed", async (id) => {
-		const connector = await connectorOf(id);
-		await connectHarness(connector, workspace);
-		rmSync(join(home, ".config", "signet", "connector-installs"), { recursive: true });
-		await connectHarness(connector, workspace);
-		await disconnectHarness(connector, workspace);
-		expect(connector.isInstalled()).toBe(false);
-		expect(signetTraces()).toEqual([]);
-	});
-
+describe("identity projection", () => {
 	test.each(["gemini", "forge", "opencode"])(
 		"%s identity projection redacts credentials and never replaces a user file",
 		async (id) => {
@@ -196,12 +302,12 @@ describe("connection state", () => {
 		if (!gemini) throw new Error("missing gemini");
 		await connectHarness(gemini, workspace);
 		await recordConnection(connectorRegistryKey("gemini"), { env: process.env }, { url: "http://127.0.0.1:9" });
-		expect(await connectedHarnesses(["gemini"], create, { env: process.env })).toEqual(["gemini"]);
+		expect(await connectedHarnesses(harnesses, create, { env: process.env })).toEqual(["gemini"]);
 
 		await disconnectHarness(gemini, workspace);
 		await forgetConnection(connectorRegistryKey("gemini"), { env: process.env });
 
-		expect(await connectedHarnesses(["gemini"], create, { env: process.env })).toEqual([]);
+		expect(await connectedHarnesses(harnesses, create, { env: process.env })).toEqual([]);
 	});
 
 	test("a harness installed by hand counts as connected once and is recorded", async () => {
@@ -209,10 +315,20 @@ describe("connection state", () => {
 		const kimi = await create("kimi");
 		if (!kimi) throw new Error("missing kimi");
 		await kimi.install(workspace);
-		expect(await connectedHarnesses(["kimi", "gemini"], create, { env: process.env })).toEqual(["kimi"]);
+		expect(await connectedHarnesses(harnesses, create, { env: process.env })).toEqual(["kimi"]);
 		expect(JSON.parse(readFileSync(join(home, ".config", "signet", "connectors.json"), "utf-8"))).toHaveProperty(
 			"kimi",
 		);
+	});
+
+	test("a Hermes plugin copied in by hand counts as connected", async () => {
+		const hermes = await connectorOf("hermes-agent");
+		await connectHarness(hermes, workspace);
+		rmSync(join(home, ".config", "signet"), { recursive: true });
+		rmSync(join(home, ".hermes", "plugins", "signet", "signet.install.json"));
+		expect(await connectedHarnesses(harnesses, (id) => createHarnessConnector(id), { env: process.env })).toEqual([
+			"hermes-agent",
+		]);
 	});
 
 	test("a skipped required step fails connect and leaves nothing behind", async () => {
@@ -225,7 +341,7 @@ describe("connection state", () => {
 	});
 });
 
-describe("legacy signature cleanup defers to the ledger", () => {
+describe("the ledger decides alone", () => {
 	test("a generated GEMINI.md the user extended survives disconnect", async () => {
 		const gemini = await createHarnessConnector("gemini");
 		if (!gemini) throw new Error("missing gemini");
@@ -233,9 +349,11 @@ describe("legacy signature cleanup defers to the ledger", () => {
 		const target = join(home, ".gemini", "GEMINI.md");
 		writeFileSync(target, `${readFileSync(target, "utf-8")}\nmy own note\n`);
 		const result = await disconnectHarness(gemini, workspace);
-		expect(readFileSync(target, "utf-8")).toContain("my own note");
-		expect(result.filesRemoved).not.toContain(target);
-		expect(result.kept).toContain(target);
+		expect(result.kept).toEqual([target]);
+		const edited = readFileSync(target, "utf-8");
+		expect(edited).toContain("my own note");
+		await disconnectHarness(gemini, workspace);
+		expect(readFileSync(target, "utf-8")).toBe(edited);
 	});
 
 	test("pre-existing files Signet overwrote are restored and stay after disconnect", async () => {
@@ -373,6 +491,6 @@ describe("connection record", () => {
 
 	test("a recorded harness whose integration is gone is not connected", async () => {
 		await recordConnection("kimi", { env: process.env }, { url: "http://127.0.0.1:9" });
-		expect(await connectedHarnesses([], (id) => createHarnessConnector(id), { env: process.env })).toEqual([]);
+		expect(await connectedHarnesses(harnesses, (id) => createHarnessConnector(id), { env: process.env })).toEqual([]);
 	});
 });
