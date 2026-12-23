@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildHermeticEnvironment } from "../../../scripts/run-hermetic-tests";
+import { CURRENT_CONFIG_VERSION } from "../../../platform/core/src/workspace";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { record, request, until } from "./http";
 
@@ -138,14 +139,9 @@ export class OrgDaemon {
 			await mkdir(daemon.home, { recursive: true });
 			await mkdir(join(daemon.workspace, "data"), { recursive: true });
 			await writeFile(join(daemon.workspace, "workspace-layout.json"), JSON.stringify({ version: 2 }));
-			const migration = await readFile(join(repo, "platform/daemon/src/config/migration.ts"), "utf8");
-			const version = Math.max(
-				...Array.from(migration.matchAll(/stampConfigVersion\(doc, (\d+)\)/g), (match) => Number(match[1])),
-			);
-			assert(version, "Cannot locate current configVersion in config-migration.ts");
 			await writeFile(
 				join(daemon.workspace, "agent.yaml"),
-				`version: 1\nconfigVersion: ${version}\nembedding:\n  provider: none\nharnesses: []\ncapabilities:\n  identity:\n    mode: off\nhooks:\n  userPromptSubmit:\n    minScore: 0.01\nauth:\n  mode: team\nsearch:\n  rehearsal_enabled: false\n  temporal_prior_enabled: false\nmemory:\n  dreaming:\n    enabled: false\n  pipelineV2:\n    enabled: false\n    reranker:\n      enabled: false\n`,
+				`version: 1\nconfigVersion: ${CURRENT_CONFIG_VERSION}\nembedding:\n  provider: none\nharnesses: []\ncapabilities:\n  identity:\n    mode: off\nhooks:\n  userPromptSubmit:\n    minScore: 0.01\nauth:\n  mode: team\nsearch:\n  rehearsal_enabled: false\n  temporal_prior_enabled: false\nmemory:\n  dreaming:\n    enabled: false\n  pipelineV2:\n    enabled: false\n    reranker:\n      enabled: false\n`,
 			);
 			const modulePath = join(repo, "platform/daemon/src/db/owner/accessor.ts");
 			const initializer = Bun.spawn(
