@@ -215,7 +215,7 @@ See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use ea
 
 ## `signet repair background-sessions`
 
-Earlier versions could capture Signet's own background agent runs (Dreaming, daily briefs, and other [ACPX](/configuration/inference-routing/#acpx-targets) work) as if they were your sessions. Signet no longer captures these runs. This command finds the ones already stored for one agent, by the background working directory they ran in, and removes them with the memories derived only from them.
+Earlier versions could capture Signet's own background agent runs (Dreaming, daily briefs, and other [ACPX](/configuration/inference-routing/#acpx-targets) work) as if they were your sessions. Signet no longer captures these runs. This command finds the ones already stored for one agent and removes them with the memories derived only from them. A session matches only when it ran in the exact `acpx-background` directory this workspace uses for its own runs, now or in the older `.daemon` layout.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -223,7 +223,7 @@ Earlier versions could capture Signet's own background agent runs (Dreaming, dai
 | `--apply` | off | Purge. Without it the command only counts what it would remove. |
 | `--json` | off | Print the daemon response as JSON, including the session keys in a preview. |
 
-Each run purges up to 50 sessions for up to a minute and says how many remain; repeat it until none do. It exits `1` while sessions remain, or when the repair is refused. Background runs that used a custom `cwd` before the upgrade cannot be told apart from your own sessions, so the command leaves them alone. Delete those with [`DELETE /api/sessions/:key/transcript`](/api/sessions-hooks/#delete-apisessionskeytranscript).
+Each run purges up to 50 sessions for up to a minute and says how many remain; repeat it until none do. It exits `1` while sessions remain, or when the repair is refused. The command leaves every other session alone, including background runs of another or moved workspace and runs of a target with its own `cwd` or with `hooks` set to `inherit` or `enabled`. Before this version, a target with no `hooks` setting also ran outside that directory. Delete those with [`DELETE /api/sessions/:key/transcript`](/api/sessions-hooks/#delete-apisessionskeytranscript).
 
 ```bash
 signet repair background-sessions

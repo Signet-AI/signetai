@@ -13,11 +13,9 @@ import {
 	type PipelineProviderChoice,
 	type ProviderRateLimitConfig,
 	resolveAcpxModelSelection,
-	resolveDefaultBasePath,
 	resolveLaunchdExecutable,
-	resolveWorkspaceLayout,
 } from "@signet/core";
-import { BACKGROUND_RUN_DIRECTORY, markBackgroundPrompt } from "./background-run";
+import { backgroundRunDirectory } from "./background-run";
 import { MAX_LLM_CONCURRENCY } from "./llm-concurrency-limits";
 import { logger } from "../../runtime/logging/logger";
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
@@ -824,9 +822,13 @@ function mergeSterileOpenCodeConfig(raw: string | undefined, model: string | und
 	});
 }
 
+function isIsolatedAcpxRun(hooks: AcpxHooksMode | undefined): boolean {
+	return hooks === undefined || hooks === "disabled";
+}
+
 function acpxEnv(config: AcpxProviderConfig, runId?: string): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...process.env };
-	if (config.hooks === "disabled") {
+	if (isIsolatedAcpxRun(config.hooks)) {
 		env.SIGNET_NO_HOOKS = "1";
 		env.SIGNET_ENABLED = "false";
 	} else if (config.hooks === "enabled") {
@@ -841,14 +843,10 @@ function acpxEnv(config: AcpxProviderConfig, runId?: string): NodeJS.ProcessEnv 
 	return env;
 }
 
-function getRuntimeDir(): string {
-	return resolveWorkspaceLayout(resolveDefaultBasePath()).runtime;
-}
-
 function resolveAcpxCwd(cwd: string | undefined, hooks: AcpxHooksMode | undefined): string | undefined {
 	if (cwd) return isAbsolute(cwd) ? cwd : resolvePath(cwd);
-	if (hooks !== "disabled") return undefined;
-	const isolatedCwd = join(getRuntimeDir(), BACKGROUND_RUN_DIRECTORY);
+	if (!isIsolatedAcpxRun(hooks)) return undefined;
+	const isolatedCwd = backgroundRunDirectory();
 	mkdirSync(isolatedCwd, { recursive: true });
 	return isolatedCwd;
 }
@@ -1636,7 +1634,7 @@ function runAcpxAttempt(
 					resolve({ text, usage: parsed ? parsed.tokens : acpxQuietUsage(stderr) });
 				}, "none"),
 		);
-		if (!terminationError) endStdin(child, markBackgroundPrompt(prompt));
+		if (!terminationError) endStdin(child, prompt);
 	});
 }
 

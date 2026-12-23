@@ -1,6 +1,15 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { spawn as nodeSpawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LlmGenerateResult, LlmUsage } from "@signet/core";
@@ -15,6 +24,7 @@ import {
 	waitForAcpxCleanup,
 	withLlmConcurrency,
 } from "./provider";
+import { backgroundRunDirectories } from "./background-run";
 import { logger } from "../../runtime/logging/logger";
 
 function streamFromString(value: string): ReadableStream<Uint8Array> {
@@ -123,7 +133,7 @@ printf '  acpx answer  \\n'
 			expect(args).toContain("codex");
 			const agentIndex = args.indexOf("codex");
 			expect(args.slice(agentIndex)).toEqual(["codex", "-s", "background", "exec", "--file", "-"]);
-			expect(readFileSync(promptPath, "utf-8")).toBe("<signet-background-run/>\nhello acpx");
+			expect(readFileSync(promptPath, "utf-8")).toBe("hello acpx");
 			expect(readFileSync(hooksPath, "utf-8")).toBe("1|false");
 			expect(readFileSync(cwdPath, "utf-8")).toBe(realpathSync(join(root, ".daemon", "acpx-background")));
 			await expect(
@@ -139,6 +149,42 @@ printf '  acpx answer  \\n'
 		} finally {
 			if (previousSignetPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 			else process.env.SIGNET_PATH = previousSignetPath;
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it.each([
+		{ hooks: undefined, isolated: true, tools: false },
+		{ hooks: "disabled", isolated: true, tools: true },
+		{ hooks: "inherit", isolated: false, tools: false },
+		{ hooks: "enabled", isolated: false, tools: false },
+	] as const)("isolates a run with hooks $hooks: $isolated", async ({ hooks, isolated, tools }) => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "signet-acpx-isolation-")));
+		const bin = join(root, "fake-acpx.sh");
+		writeFileSync(
+			bin,
+			`#!/usr/bin/env bash
+cat > /dev/null
+printf '%s|%s|%s' "$PWD" "\${SIGNET_NO_HOOKS:-}" "$*"
+`,
+		);
+		chmodSync(bin, 0o755);
+		const previous = { path: process.env.SIGNET_PATH, hooks: process.env.SIGNET_NO_HOOKS };
+		process.env.SIGNET_PATH = root;
+		Reflect.deleteProperty(process.env, "SIGNET_NO_HOOKS");
+		try {
+			const answer = await createAcpxProvider({ agent: "claude", bin, hooks }).generate("hello", { timeoutMs: 5000 });
+			const [cwd, noHooks, args = ""] = answer.split("|");
+			const directory = join(root, ".daemon", "acpx-background");
+			expect({ cwd, noHooks }).toEqual(
+				isolated ? { cwd: directory, noHooks: "1" } : { cwd: realpathSync(process.cwd()), noHooks: "" },
+			);
+			expect(args.includes("--allowed-tools")).toBe(tools);
+			expect((await backgroundRunDirectories()).includes(cwd ?? "")).toBe(isolated);
+		} finally {
+			if (previous.path === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
+			else process.env.SIGNET_PATH = previous.path;
+			if (previous.hooks !== undefined) process.env.SIGNET_NO_HOOKS = previous.hooks;
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
@@ -346,7 +392,7 @@ printf '\\n'
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(tail -n +2)
+prompt=$(cat)
 if [[ "$prompt" == "first" ]]; then
   count=0
   [[ -f ${JSON.stringify(firstCountPath)} ]] && count=$(cat ${JSON.stringify(firstCountPath)})
@@ -394,7 +440,7 @@ fi
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(tail -n +2)
+prompt=$(cat)
 if [[ "$prompt" == "holder" ]]; then
   touch ${JSON.stringify(holderSeenPath)}
   sleep 0.12
@@ -839,7 +885,7 @@ printf 'ok\\n'
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(tail -n +2)
+prompt=$(cat)
 if [[ "$prompt" == "next" ]]; then
 printf 'next\\n'
 exit 0
@@ -900,7 +946,7 @@ printf 'first\\n'
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(tail -n +2)
+prompt=$(cat)
 if [[ "$prompt" == "next" ]]; then
 touch ${JSON.stringify(nextRanPath)}
 printf 'next\\n'
@@ -961,7 +1007,7 @@ printf 'ok\\n'
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(tail -n +2)
+prompt=$(cat)
 printf '%s\\n' "$prompt" >> ${JSON.stringify(startsPath)}
 if [[ "$prompt" == "first" ]]; then sleep 0.3; fi
 printf '%s\\n' "$prompt"
@@ -1000,7 +1046,7 @@ printf '%s\\n' "$prompt"
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(tail -n +2)
+prompt=$(cat)
 if [[ "$prompt" == "first" ]]; then
   mkdir -p ${JSON.stringify(escapedProc)}
   printf 'codex-acp\\0' > ${JSON.stringify(join(escapedProc, "cmdline"))}
@@ -1076,7 +1122,7 @@ printf '%s\\n' "$prompt"
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(tail -n +2)
+prompt=$(cat)
 if [[ "$prompt" != "first" ]]; then
 touch ${JSON.stringify(spawnedPath)}
 printf 'unexpected\\n'
@@ -1786,7 +1832,7 @@ child.unref();
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(tail -n +2)
+prompt=$(cat)
 if [[ "$prompt" == "barrier-settle" ]]; then
   printf 'ready\\n'
   exit 0
@@ -1899,7 +1945,7 @@ touch ${JSON.stringify(holderReadyPath)}
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(tail -n +2)
+prompt=$(cat)
 if [[ "$prompt" == "barrier-settle" ]]; then
   printf 'ready\\n'
   exit 0
