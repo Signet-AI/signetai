@@ -24,7 +24,8 @@ import {
 	resolveEmbeddingBridgeOptions,
 	startNativeMemoryBridge,
 } from "./provider";
-import { artifactPathRanges, artifactPathsStatement } from "./absent-files";
+import { artifactPathsStatement } from "../../lifecycle/purge-tx";
+import { artifactPathRanges } from "./absent-files";
 
 describe("native memory sources", () => {
 	let dir = "";
@@ -819,7 +820,7 @@ describe("native memory sources", () => {
 				const paths: string[] = [];
 				const reads: string[] = [];
 				for (const range of artifactPathRanges(source)) {
-					const statement = artifactPathsStatement(source, "agent-plan", range);
+					const statement = artifactPathsStatement({ ...range, agentId: "agent-plan", harness: source.harness });
 					const rows = await dbOwnerQuery<readonly { readonly source_path: string }[]>(statement, {
 						operation: "test.active-artifact-paths.rows",
 						lane: "read",

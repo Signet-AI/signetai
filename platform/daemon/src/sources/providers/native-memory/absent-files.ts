@@ -1,20 +1,12 @@
 import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { DbOwnerStatement } from "../../../db/owner/protocol";
-import { dbOwnerQuery, ownerStatement } from "../../../db/owner/runtime";
+import { dbOwnerQuery } from "../../../db/owner/runtime";
 import { purgeSourceItemStructure, purgeSourceItems } from "../../lifecycle/item-purge";
+import { ARTIFACT_PATH_PAGE, type ArtifactPathRange, artifactPathsStatement } from "../../lifecycle/purge-tx";
 import { sourceIdForObsidianRoot } from "../obsidian/graph";
 import type { NativeMemorySource } from "./provider";
 
-const PATH_PAGE = 200;
 const LAST_CHARACTER = "\u{10ffff}";
-
-interface ArtifactPathRange {
-	readonly kind: string;
-	readonly sourceId: string | null;
-	readonly after: string;
-	readonly before: string;
-}
 
 interface AbsentArtifact {
 	readonly path: string;
@@ -40,21 +32,6 @@ export function artifactPathRanges(source: NativeMemorySource): readonly Artifac
 	]);
 }
 
-export function artifactPathsStatement(
-	source: Pick<NativeMemorySource, "harness">,
-	agentId: string,
-	range: ArtifactPathRange,
-): DbOwnerStatement {
-	return ownerStatement(
-		`SELECT source_path FROM memory_artifacts
-		 WHERE agent_id = ? AND harness = ? AND source_kind = ? AND source_id IS ? AND source_path > ? AND source_path < ?
-		   AND is_deleted = 0
-		 ORDER BY source_path LIMIT ${PATH_PAGE}`,
-		[agentId, source.harness, range.kind, range.sourceId, range.after, range.before],
-		"all",
-	);
-}
-
 export async function* absentArtifactPaths(
 	source: NativeMemorySource,
 	agentId: string,
@@ -65,12 +42,12 @@ export async function* absentArtifactPaths(
 		let after: string | undefined = range.after;
 		while (after !== undefined) {
 			const rows: readonly { readonly source_path: string }[] = await dbOwnerQuery(
-				artifactPathsStatement(source, agentId, { ...range, after }),
+				artifactPathsStatement({ ...range, agentId, harness: source.harness, after }),
 				{ operation: "sources.artifact-paths", lane: "read", signal },
 			);
 			for (const { source_path: path } of rows)
 				if (!present.has(path.replace(/\\/g, "/"))) yield { path, sourceId: range.sourceId };
-			after = rows.length < PATH_PAGE ? undefined : rows.at(-1)?.source_path;
+			after = rows.length < ARTIFACT_PATH_PAGE ? undefined : rows.at(-1)?.source_path;
 		}
 	}
 }
