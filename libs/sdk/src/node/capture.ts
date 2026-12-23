@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 import type { RequestOptions } from "../transport.js";
 import { open, type FileHandle } from "node:fs/promises";
 import { SignetError } from "../errors.js";
+import { finalSessionReason, type HookBoundary } from "../hook-lifecycle.js";
 import { snapshotState } from "./snapshot-state.js";
+
+const UPLOADS = "/api/hooks/session-end/uploads";
 
 async function fileFingerprint(handle: FileHandle): Promise<string> {
 	const info = await handle.stat({ bigint: true });
@@ -15,7 +18,10 @@ interface CaptureSource {
 	read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }>;
 	close(): Promise<void>;
 }
-async function captureSource(path: string | undefined, transcript: string): Promise<CaptureSource> {
+function isMissing(error: unknown): boolean {
+	return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}
+async function captureSource(path: string | undefined, transcript: string): Promise<CaptureSource | null> {
 	if (!path) {
 		const bytes = Buffer.from(transcript, "utf8");
 		const identity = `inline:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -28,7 +34,11 @@ async function captureSource(path: string | undefined, transcript: string): Prom
 			close: async () => {},
 		};
 	}
-	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK).catch((error: unknown) => {
+		if (isMissing(error)) return null;
+		throw error;
+	});
+	if (!handle) return transcript ? captureSource(undefined, transcript) : null;
 	try {
 		const info = await handle.stat();
 		if (!info.isFile()) throw new Error("Transcript capture requires a regular file");
@@ -53,7 +63,7 @@ export interface UploadState {
 	readonly baseOffset?: number;
 	readonly baseSha256?: string;
 	readonly sourceSha256?: string;
-	readonly boundary?: "turn" | "final";
+	readonly boundary?: HookBoundary;
 }
 function snapshotCheckpoint(
 	value: object,
@@ -116,7 +126,7 @@ export function parseUploadState(value: unknown): UploadState {
 }
 interface RemoteCapture {
 	readonly state?: UploadState;
-	readonly boundary?: "turn" | "final";
+	readonly boundary?: HookBoundary;
 	readonly origin?: string;
 	readonly snapshotDirectory?: string;
 	readonly onPrepared?: (accept: (value: unknown) => Promise<void>) => void;
@@ -148,6 +158,37 @@ function progress(value: unknown, total: number): { uploadId: string; receivedBy
 function withoutTranscript(body: object): Record<string, unknown> {
 	return Object.fromEntries(Object.entries(body).filter(([key]) => key !== "transcriptPath" && key !== "transcript"));
 }
+function captureBoundary(body: object, declared?: HookBoundary): HookBoundary {
+	const boundary =
+		declared ??
+		("boundary" in body ? body.boundary : "reason" in body && body.reason === "turn_snapshot" ? "turn" : "final");
+	if (boundary !== "turn" && boundary !== "final") throw new TypeError("Invalid transcript boundary");
+	return boundary;
+}
+function isExpiredUpload(error: unknown): boolean {
+	return (
+		typeof error === "object" && error !== null && "status" in error && (error.status === 404 || error.status === 410)
+	);
+}
+async function receivedUpload(remote: RemoteCapture | undefined, signal?: AbortSignal): Promise<string | null> {
+	const state = remote?.state;
+	if (!state?.uploadId || state.receivedBytes < state.totalBytes) return null;
+	try {
+		await remote?.request("GET", `${UPLOADS}/${state.uploadId}`, { signal });
+		return state.uploadId;
+	} catch (error) {
+		if (isExpiredUpload(error)) return null;
+		throw error;
+	}
+}
+async function withoutSource(body: object, remote: RemoteCapture | undefined, signal?: AbortSignal): Promise<object> {
+	const payload = withoutTranscript(body);
+	const uploadId = await receivedUpload(remote, signal);
+	if (uploadId) return { ...payload, transcriptUpload: { uploadId } };
+	return captureBoundary(body, remote?.boundary) === "final"
+		? { ...payload, reason: finalSessionReason(payload.reason) }
+		: payload;
+}
 export async function captureRemoteSessionEnd(
 	body: unknown,
 	signal?: AbortSignal,
@@ -168,6 +209,7 @@ export async function captureRemoteSessionEnd(
 	if (!path && inline.length === 0) return body;
 	signal?.throwIfAborted();
 	const source = await captureSource(path, inline);
+	if (!source) return oversizeOnly ? withoutTranscript(body) : withoutSource(body, remote, signal);
 	try {
 		const uploader = oversizeOnly && source.size <= 4 * 1024 * 1024 && !remote?.state ? undefined : remote;
 		const beforeFingerprint = await source.fingerprint();
@@ -192,10 +234,7 @@ export async function captureRemoteSessionEnd(
 			if (state && (state.fingerprint !== fingerprint || state.totalBytes + (state.baseOffset ?? 0) !== source.size))
 				throw new SignetError("Transcript changed since upload admission", "transcript_source_changed");
 			const snapshot = await snapshotState(uploader.snapshotDirectory, uploader.origin, body);
-			const boundary =
-				uploader.boundary ??
-				("boundary" in body ? body.boundary : "reason" in body && body.reason === "turn_snapshot" ? "turn" : "final");
-			if (boundary !== "turn" && boundary !== "final") throw new TypeError("Invalid transcript boundary");
+			const boundary = captureBoundary(body, uploader.boundary);
 			const rehash = async (previous?: UploadState): Promise<UploadState> => {
 				const baseOffset = previous
 					? (previous.baseOffset ?? 0)
@@ -243,9 +282,8 @@ export async function captureRemoteSessionEnd(
 			const sessionKey = "sessionKey" in body ? body.sessionKey : "sessionId" in body ? body.sessionId : undefined;
 			if (typeof sessionKey !== "string" || !("harness" in body) || typeof body.harness !== "string")
 				throw new TypeError("Staged session-end requires harness and session identity");
-			const base = "/api/hooks/session-end/uploads";
 			const declare = (saved: UploadState) =>
-				uploader.request("POST", base, {
+				uploader.request("POST", UPLOADS, {
 					body: {
 						sessionKey,
 						...("agentId" in body ? { agentId: body.agentId } : {}),
@@ -263,15 +301,9 @@ export async function captureRemoteSessionEnd(
 				declaration =
 					state.uploadId === null
 						? await declare(state)
-						: await uploader.request("GET", `${base}/${state.uploadId}`, { signal });
+						: await uploader.request("GET", `${UPLOADS}/${state.uploadId}`, { signal });
 			} catch (error) {
-				if (
-					state.uploadId !== null &&
-					typeof error === "object" &&
-					error !== null &&
-					"status" in error &&
-					(error.status === 404 || error.status === 410)
-				) {
+				if (state.uploadId !== null && isExpiredUpload(error)) {
 					await uploader.checkpoint({ ...state, uploadId: null, receivedBytes: 0 });
 					state = await rehash(state);
 					declaration = await declare(state);
@@ -297,7 +329,7 @@ export async function captureRemoteSessionEnd(
 				}
 				if ((await source.fingerprint()) !== fingerprint)
 					throw new SignetError("Transcript changed during upload", "transcript_source_changed");
-				const reply = await uploader.request("PATCH", `${base}/${state.uploadId}`, {
+				const reply = await uploader.request("PATCH", `${UPLOADS}/${state.uploadId}`, {
 					rawBody: block,
 					headers: {
 						"upload-offset": String(state.receivedBytes),

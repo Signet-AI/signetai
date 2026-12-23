@@ -579,6 +579,22 @@ sys.exit(78)
                 self.assertEqual(upload["declaration"]["baseOffset"],0)
                 self.assertEqual(upload["declaration"]["boundary"],"final")
 
+    def test_missing_transcript_file_still_closes_the_session_once(self):
+        self.authorized=True
+        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
+        harness = "hermes-agent"
+        for boundary,reason,expected in (("final","other","session_shutdown"),("final","clear","clear"),("turn",None,None)):
+            with self.subTest(boundary=boundary,reason=reason):
+                before=len(self.received)
+                client.request("POST","/api/hooks/session-end",{"harness":harness,"agentId":"agent-a","sessionKey":"gone","boundary":boundary,"transcriptPath":str(Path(self.home)/"never-written"),**({"reason":reason} if reason else {})})
+                sent=[item[2] for item in self.received[before:]]
+                self.assertEqual([body["sessionKey"] for body in sent],["gone"])
+                self.assertEqual(sent[0].get("reason"),expected)
+                self.assertFalse({"transcript","transcriptPath","transcriptUpload"} & sent[0].keys())
+                self.assertEqual(client.outbox.status()["pending"],0)
+        with self.assertRaises(ValueError):
+            client.request("POST","/api/hooks/session-end",{"harness":harness,"agentId":"agent-a","sessionKey":"unreadable","transcriptPath":self.home})
+
     def test_remote_hook_paths_are_captured_on_the_caller(self):
         self.authorized = True
         path = Path(self.home) / "transcript.txt"

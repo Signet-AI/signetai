@@ -24,7 +24,7 @@ import {
 	type OutboxFlushResult,
 } from "./outbox.js";
 import type { ResolvedTarget } from "./target.js";
-import { captureHookTranscript, hasTranscriptPath } from "./hook-transcript.js";
+import { captureHookTranscript, hasTranscript, hasTranscriptPath } from "./hook-transcript.js";
 import { nativeHookBoundary, type HookLifecycleMapping } from "../hook-lifecycle.js";
 import type { StorageOptions } from "@signet/core/private-state";
 
@@ -152,6 +152,7 @@ export class NodeTransport extends SignetTransport {
 			typeof opts.body === "object" && opts.body !== null ? Reflect.get(opts.body, "transcript") : undefined;
 		const oversizedInline = typeof inline === "string" && Buffer.byteLength(inline, "utf8") > 4 * 1024 * 1024;
 		if (hook && (remote || oversizedInline)) {
+			const original = opts.body;
 			try {
 				opts = {
 					...opts,
@@ -192,6 +193,8 @@ export class NodeTransport extends SignetTransport {
 					"transcript_capture_failed",
 				);
 			}
+			if (hasTranscriptPath(original) && !hasTranscript(opts.body))
+				await this.reportTranscriptFailure(path, original, new Error("Transcript file is gone; hook sent without it"));
 		}
 		let used: string | null = null;
 		let acquired = false;
