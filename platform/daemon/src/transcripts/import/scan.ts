@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { attempt } from "@signet/core";
-import { isExportSummary, signetExportV1Adapter, TRANSCRIPT_IMPORT_LIMITS } from "./adapter";
+import { signetExportV1Adapter, TRANSCRIPT_IMPORT_LIMITS } from "./adapter";
 import type { SignetExportRecord } from "./adapter";
 
 export type InventoryStatus = "pending" | "rejected";
@@ -44,7 +43,6 @@ export async function scanTranscriptBatch(
 		const oversized = length > TRANSCRIPT_IMPORT_LIMITS.maxRecordBytes;
 		const raw = oversized ? null : Buffer.concat(parts);
 		if (raw !== null && /^\s*$/.test(raw.toString("utf8"))) return;
-		if (raw !== null && attempt(() => isExportSummary(JSON.parse(raw.toString("utf8")))) === true) return;
 		ordinal++;
 		const base = { ordinal, lineNumber, byteOffset: start, byteLength: length + (newline ? 1 : 0), rawHash };
 		try {

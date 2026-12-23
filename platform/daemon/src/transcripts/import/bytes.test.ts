@@ -4,6 +4,7 @@ import { closeDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import { constants, mkdtempSync } from "node:fs";
 import { openContainedTranscriptFile, resolveManagedTranscriptPath } from "./safe-fs";
 import { addImportedSource, loadSourcesConfig } from "@signet/core";
+import { logger } from "../../runtime/logging/logger";
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { rm, mkdir, writeFile, access, symlink } from "node:fs/promises";
@@ -581,39 +582,9 @@ test("export preserves array messages, filters scope and streams records larger 
 	expect((await http().request("/api/sources/imports/export/transcripts?agentId=b")).status).toBe(403);
 }, 20_000);
 
-test("every exported conversation re-imports and the rest are counted as skipped", async () => {
-	for (const [key, content] of [
-		["plain", "hello without roles"],
-		["roles", "User: hi\nAssistant: there"],
-		["blank", ""],
-	])
-		await dbOwnerTransaction(
-			[
-				{
-					sql: "INSERT INTO session_transcripts (session_key,agent_id,content,harness,created_at) VALUES (?,'a',?,'h','2026-01-01')",
-					params: [key ?? "", content ?? ""],
-					result: "run",
-				},
-			],
-			options,
-		);
-	const app = new Hono();
-	registerTranscriptImportRoutes(app);
-	const narrowed = await (
-		await app.request("/api/sources/imports/export/transcripts?agentId=a&messagesOnly=true")
-	).text();
-	expect(narrowed.trim().split("\n").at(-1)).toBe('{"kind":"summary","skipped":2}');
-
-	const exported = Buffer.from(
-		await (await app.request("/api/sources/imports/export/transcripts?agentId=a")).arrayBuffer(),
-	);
-	const lines = exported.toString("utf8").trim().split("\n");
-	expect(lines).toHaveLength(3);
-	expect(lines.at(-1)).toBe('{"kind":"summary","skipped":1}');
-	expect(exported.toString("utf8")).toContain('"messages":[{"role":"unknown","content":"hello without roles"}]');
-
-	await beginTranscriptUpload(scope, exported.length);
-	await appendTranscriptChunk(scope, 0, exported, checksum(exported));
+async function importUploaded(upload: Buffer): Promise<unknown> {
+	await beginTranscriptUpload(scope, upload.length);
+	await appendTranscriptChunk(scope, 0, upload, checksum(upload));
 	await sealTranscriptUpload(scope);
 	await dbOwnerTransaction(
 		[
@@ -638,10 +609,77 @@ test("every exported conversation re-imports and the rest are counted as skipped
 			if (JSON.stringify(state).includes("completed")) break;
 			await new Promise((resolve) => setTimeout(resolve, 20));
 		}
-		expect(state).toEqual({ state: "completed", total: 2, imported: 2, rejected: 0, pending: 0 });
+		return state;
 	} finally {
 		await worker.stop();
 	}
+}
+
+test("a transcript with an extra summary kind survives a round trip", async () => {
+	await dbOwnerTransaction(
+		[
+			{
+				sql: "INSERT INTO session_transcripts (session_key,agent_id,content,harness,created_at) VALUES ('kept','a','User: keep me','h','2026-01-01')",
+				result: "run",
+			},
+		],
+		options,
+	);
+	const app = new Hono();
+	registerTranscriptImportRoutes(app);
+	const line = await (await app.request("/api/sources/imports/export/transcripts?agentId=a")).text();
+
+	const state = await importUploaded(Buffer.from(`${JSON.stringify({ ...JSON.parse(line), kind: "summary" })}\n`));
+
+	expect(state).toEqual({ state: "completed", total: 1, imported: 1, rejected: 0, pending: 0 });
+}, 20_000);
+
+test("the export holds importable transcripts only and logs what it left out", async () => {
+	for (const [key, content] of [
+		["plain", "hello without roles"],
+		["roles", "User: hi\nAssistant: there"],
+		["blank", ""],
+	])
+		await dbOwnerTransaction(
+			[
+				{
+					sql: "INSERT INTO session_transcripts (session_key,agent_id,content,harness,created_at) VALUES (?,'a',?,'h','2026-01-01')",
+					params: [key ?? "", content ?? ""],
+					result: "run",
+				},
+			],
+			options,
+		);
+	const app = new Hono();
+	registerTranscriptImportRoutes(app);
+	const logged: unknown[] = [];
+	const capture = (entry: { readonly message: string; readonly data?: unknown }): void => {
+		if (entry.message === "Export left out conversations with no message text") logged.push(entry.data);
+	};
+	logger.on("log", capture);
+	const narrowed = await (
+		await app.request("/api/sources/imports/export/transcripts?agentId=a&messagesOnly=true&json=true")
+	).json();
+	expect(narrowed).toMatchObject([{ session_key: "roles" }]);
+	expect(narrowed).toHaveLength(1);
+	expect(logged).toEqual([{ skipped: 2 }]);
+
+	const exported = Buffer.from(
+		await (await app.request("/api/sources/imports/export/transcripts?agentId=a")).arrayBuffer(),
+	);
+	const lines = exported.toString("utf8").trim().split("\n");
+	logger.off("log", capture);
+	expect(lines).toHaveLength(2);
+	expect(logged).toEqual([{ skipped: 2 }, { skipped: 1 }]);
+	expect(exported.toString("utf8")).toContain('"messages":[{"role":"unknown","content":"hello without roles"}]');
+
+	expect(await importUploaded(exported)).toEqual({
+		state: "completed",
+		total: 2,
+		imported: 2,
+		rejected: 0,
+		pending: 0,
+	});
 }, 20_000);
 
 test("upload offsets remain exact beyond 4 GiB without allocating a giant fixture", async () => {
