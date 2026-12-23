@@ -269,10 +269,12 @@ const OWN_ENTRIES: Readonly<Record<string, string>> = {
 	".openclaw/openclaw.json": JSON.stringify({ plugins: { slots: { memory: "mine" } } }),
 	".codex/config.toml":
 		'[mcp_servers.signet]\ncommand = "/opt/personal-signet-helper"\n\n# mine\n[profiles.x]\nmodel = "o3"\n',
+	".hermes/config.yaml": "model: test\nmemory:\n  provider: other\n",
 	".hermes/.env": "MINE=1\n\n\nSIGNET_DAEMON_URL=http://mine.invalid\nSIGNET_TOKEN=***",
 };
 const EDITS: Readonly<Record<string, (text: string) => string>> = {
 	".codex/config.toml": (text) => `edited = true\n${text}`,
+	".hermes/config.yaml": (text) => `edited: true\n${text}`,
 	".hermes/.env": (text) => `EDITED=1\n${text}`,
 	".config/opencode/plugins/signet.mjs": (text) => text,
 };
@@ -356,6 +358,35 @@ describe("a config Signet cannot read", () => {
 			expect(snapshot(root)).toEqual(before);
 		},
 	);
+
+	test.each(Object.entries(UNREADABLE))("%s: a repair that also edits gets the own entries back", async (id, bad) => {
+		writeOwnEntries();
+		const original = parsed(bad[0]);
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		const path = join(home, bad[0]);
+		const text = readFileSync(path, "utf-8");
+		writeFileSync(path, bad[1] + text);
+		await expect(disconnectHarness(connector, workspace)).rejects.toThrow(path);
+		writeFileSync(path, EDITS[bad[0]]?.(text) ?? JSON.stringify({ edited: true, ...JSON.parse(text) }));
+		await disconnectHarness(connector, workspace);
+		const after = parsed(bad[0]);
+		if (Array.isArray(original)) expect(after).toEqual(expect.arrayContaining(original));
+		else expect(after).toMatchObject(Object(original));
+	});
+
+	test("opencode: a retried disconnect still unregisters Signet's plugin", async () => {
+		writeLookalikes();
+		const connector = await connectorOf("opencode");
+		await connectHarness(connector, workspace);
+		const path = join(home, ".config", "opencode", "opencode.json");
+		const text = readFileSync(path, "utf-8");
+		writeFileSync(path, "{ not json");
+		await expect(disconnectHarness(connector, workspace)).rejects.toThrow(path);
+		writeFileSync(path, JSON.stringify({ edited: true, ...JSON.parse(text) }));
+		await disconnectHarness(connector, workspace);
+		expect(readFileSync(path, "utf-8")).not.toContain("signet");
+	});
 
 	test.each(Object.entries(UNREADABLE))(
 		"%s: an install from before the ledger waits for the repair",
