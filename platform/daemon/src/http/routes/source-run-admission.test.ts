@@ -158,7 +158,7 @@ test("a fatal gateway close ends the job and is not retried on a schedule", asyn
 	expect(sockets).toHaveLength(1);
 });
 
-test("a restart indexes sources whose settings were saved while the daemon was down", async () => {
+test("a restart starts connected sources that were never indexed or changed since their last sync", async () => {
 	const fetched = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}, { status: 401 }));
 	try {
 		const github = addGitHubSource({ repos: ["owner/repo"], writeIdentity }, dir);

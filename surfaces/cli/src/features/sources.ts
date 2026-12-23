@@ -303,7 +303,7 @@ export async function addDiscordSourceFromCli(options: AddDiscordSourceOptions, 
 	}
 	console.log();
 	console.log(chalk.dim("The daemon indexes Discord through the shared Sources job pipeline."));
-	console.log(chalk.dim("Start the daemon with `signet daemon start` to index it."));
+	console.log(chalk.dim("Run `signet daemon restart` if the daemon is already running."));
 }
 
 export async function addGitHubSourceFromCli(options: AddGitHubSourceOptions, deps: SourcesDeps): Promise<void> {
@@ -351,7 +351,7 @@ export async function addGitHubSourceFromCli(options: AddGitHubSourceOptions, de
 	}
 	console.log();
 	console.log(chalk.dim("The daemon indexes GitHub through the shared Sources job pipeline."));
-	console.log(chalk.dim("Start the daemon with `signet daemon start` to index it."));
+	console.log(chalk.dim("Run `signet daemon restart` if the daemon is already running."));
 }
 
 export async function addNotionSourceFromCli(options: AddNotionSourceOptions, deps: SourcesDeps): Promise<void> {
@@ -380,7 +380,7 @@ export async function addNotionSourceFromCli(options: AddNotionSourceOptions, de
 	console.log(chalk.dim(`  tokenRef: ${options.tokenRef.trim()}`));
 	console.log();
 	console.log(chalk.dim("The daemon indexes every Notion page shared with the integration."));
-	console.log(chalk.dim("Start the daemon with `signet daemon start` to index it."));
+	console.log(chalk.dim("Run `signet daemon restart` if the daemon is already running."));
 }
 
 export async function listSources(deps: SourcesDeps): Promise<void> {
