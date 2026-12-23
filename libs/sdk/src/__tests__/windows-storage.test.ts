@@ -5,7 +5,7 @@ import { mkdtemp, writeFile, chmod, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-async function windowsFixture(fixture: string): Promise<unknown[]> {
+async function windowsFixture(fixture: string, extra: Record<string, string> = {}): Promise<unknown[]> {
 	const home = await mkdtemp(join(tmpdir(), "sdk-win-acl-"));
 	try {
 		const helper = join(home, "powershell.exe");
@@ -15,8 +15,9 @@ async function windowsFixture(fixture: string): Promise<unknown[]> {
 		await writeFile(
 			helper,
 			`#!/usr/bin/env python3
-import os,sys,json
-with open(os.environ["ACL_LEDGER"],"a") as f:f.write(json.dumps({"action":"spawn"})+"\\n")
+import os,sys,json,time
+with open(os.environ["ACL_LEDGER"],"a") as f:f.write(json.dumps({"action":"spawn","modules":os.environ.get("PSModulePath")})+"\\n")
+time.sleep(float(os.environ.get("ACL_START_DELAY","0")))
 if "Get-Process" in sys.argv[-1]:
  print("1")
  sys.exit(0)
@@ -35,6 +36,7 @@ for line in sys.stdin:
 		const child = Bun.spawn([process.execPath, "test", fixture], {
 			env: {
 				...process.env,
+				...extra,
 				HOME: home,
 				APPDATA: home,
 				KEY_FILE: key,
@@ -60,6 +62,15 @@ test.skipIf(process.platform === "win32")(
 	async () => {
 		await windowsFixture(fileURLToPath(new URL("../../test-support/windows-warm.fixture.mjs", import.meta.url)));
 	},
+);
+test.skipIf(process.platform === "win32")(
+	"a cold ACL helper started from PowerShell 7 gets time to start and its own modules",
+	async () => {
+		const directory = fileURLToPath(new URL("../../test-support/windows-directory.fixture.mjs", import.meta.url));
+		const calls = await windowsFixture(directory, { ACL_START_DELAY: "1.3", PSModulePath: "powershell-7-modules" });
+		expect(calls[0]).toEqual({ action: "spawn", modules: null });
+	},
+	20_000,
 );
 test.skipIf(process.platform === "win32")("directory mutations cannot bless a changed Windows ACL", async () => {
 	await windowsFixture(fileURLToPath(new URL("../../test-support/windows-directory.fixture.mjs", import.meta.url)));
