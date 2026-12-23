@@ -55,7 +55,7 @@ test("POST /api/harnesses/regenerate projects the configured workspace into conn
 		fixture,
 		`
 import { strict as assert } from "node:assert";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { Hono } from ${JSON.stringify(require.resolve("hono"))};
 import { registerConnectorRoutes } from ${JSON.stringify(join(import.meta.dir, "connectors-routes.ts"))};
 const app = new Hono();
@@ -68,6 +68,10 @@ const projected = readFileSync(${JSON.stringify(join(home, ".config", "opencode"
 assert.ok(projected.includes("custom workspace instructions"));
 assert.ok(projected.includes(${JSON.stringify(join(workspace, "AGENTS.md"))}));
 assert.equal(existsSync(${JSON.stringify(join(home, ".gemini", "GEMINI.md"))}), false);
+rmSync(${JSON.stringify(join(workspace, "AGENTS.md"))});
+const missing = await app.request("/api/harnesses/regenerate", { method: "POST" });
+assert.equal(missing.status, 404);
+assert.equal((await missing.json()).success, false);
 console.log("regenerate route contract passed");
 const {logger} = await import(${JSON.stringify(join(import.meta.dir, "../../runtime/logging/logger.ts"))}); logger.shutdown();
 `,
@@ -76,6 +80,8 @@ const {logger} = await import(${JSON.stringify(join(import.meta.dir, "../../runt
 		mkdirSync(workspace, { recursive: true });
 		mkdirSync(join(home, ".gemini"), { recursive: true });
 		mkdirSync(join(home, ".config", "signet"), { recursive: true });
+		mkdirSync(join(home, ".config", "opencode", "plugins"), { recursive: true });
+		writeFileSync(join(home, ".config", "opencode", "plugins", "signet.mjs"), "process.env.SIGNET_DAEMON_URL;\n");
 		writeFileSync(join(workspace, "agent.yaml"), "name: Example\nidentity:\n  mode: managed\n");
 		writeFileSync(join(workspace, "AGENTS.md"), "# custom workspace instructions\n");
 		writeFileSync(

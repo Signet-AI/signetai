@@ -1,9 +1,15 @@
 import { credentialOptions } from "../lib/organization-target.js";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { PendingRevokes, type PendingRevoke } from "../lib/connector-revocations.js";
 import { atomicPrivateWrite, configDirectory, identifier, withFileLock } from "@signet/core/private-state";
-import { connectHarness, connectorRegistryKey, disconnectHarness } from "@signet/connector-base";
+import {
+	type PendingRevoke,
+	PendingRevokes,
+	connectHarness,
+	connectorRegistryKey,
+	disconnectHarness,
+	forgetConnection,
+} from "@signet/connector-base";
 import {
 	SUPPORTED_HARNESSES,
 	createHarnessConnector,
@@ -285,13 +291,11 @@ async function disconnect(raw: string, options: ConnectorInstallOptions, deps: C
 			throw new Error("The requested outbox target differs from the connected target");
 		outbox = new DurableOutbox(target.url, { env: deps.env, harness: registryKey });
 	}
-	const pending = entry?.keyId ? { harness: registryKey, url: entry.url, keyId: entry.keyId } : undefined;
-	if (pending) await new PendingRevokes(deps).add(pending);
-	await disconnectHarness(installer, expandHome(options.path ?? deps.agentsDir));
-	if (outbox) await outbox.purge();
-	if (entry?.keyFile) await rm(entry.keyFile, { force: true });
-	await registry.remove(registryKey);
-	if ((await registry.read())[registryKey]) throw new Error("Connector registry removal could not be verified");
+	let pending: PendingRevoke | undefined;
+	await disconnectHarness(installer, expandHome(options.path ?? deps.agentsDir), async () => {
+		if (outbox) await outbox.purge();
+		pending = await forgetConnection(registryKey, deps);
+	});
 	const revocation = await finishRevocation(pending, deps, options.json);
 	console.log(
 		JSON.stringify({

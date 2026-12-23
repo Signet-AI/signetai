@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connectHarness, disconnectHarness, recordConnection } from "@signet/connector-base";
 
 const { projectHarnessIdentities } = await import("./projection");
+const { createHarnessConnector } = await import("../install/registry");
 
 const saved = { ...process.env };
 let root = "";
@@ -12,13 +14,12 @@ let home = "";
 let workspace = "";
 const notGenerated = async (): Promise<boolean> => false;
 
-function connect(...harnesses: readonly string[]): void {
-	mkdirSync(join(home, ".config", "signet"), { recursive: true });
-	writeFileSync(
-		join(home, ".config", "signet", "connectors.json"),
-		JSON.stringify(Object.fromEntries(harnesses.map((id) => [id, { url: "http://127.0.0.1:9" }]))),
-		{ mode: 0o600 },
-	);
+async function connect(...harnesses: readonly string[]): Promise<void> {
+	for (const id of harnesses) {
+		const connector = await createHarnessConnector(id);
+		if (!connector) throw new Error(`missing ${id}`);
+		await connectHarness(connector, workspace, undefined, () => recordConnection(id));
+	}
 }
 
 beforeEach(() => {
@@ -29,6 +30,7 @@ beforeEach(() => {
 	writeFileSync(join(workspace, "agent.yaml"), "name: test\nidentity:\n  mode: managed\n");
 	writeFileSync(join(workspace, "AGENTS.md"), "# custom workspace instructions\n");
 	writeFileSync(join(workspace, "MEMORY.md"), "token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n");
+	for (const name of ["SOUL.md", "IDENTITY.md", "USER.md"]) writeFileSync(join(workspace, name), `# ${name}\n`);
 	process.env.HOME = home;
 	process.env.XDG_CONFIG_HOME = join(home, ".config");
 	for (const key of ["FORGE_CONFIG", "SIGNET_PATH"]) delete process.env[key];
@@ -42,8 +44,7 @@ afterEach(() => {
 
 describe("projectHarnessIdentities", () => {
 	test("keeps Gemini and Forge identity files current from the configured workspace", async () => {
-		connect("gemini", "forge");
-		await projectHarnessIdentities(workspace, notGenerated);
+		await connect("gemini", "forge");
 		writeFileSync(join(workspace, "AGENTS.md"), "# edited instructions\n");
 
 		const report = await projectHarnessIdentities(workspace, notGenerated);
@@ -58,15 +59,50 @@ describe("projectHarnessIdentities", () => {
 	});
 
 	test("writes only connected harnesses and never replaces a user file", async () => {
-		connect("opencode");
 		mkdirSync(join(home, ".gemini"), { recursive: true });
 		mkdirSync(join(home, ".config", "opencode"), { recursive: true });
 		writeFileSync(join(home, ".config", "opencode", "AGENTS.md"), "# mine\n");
+		await connect("opencode");
+		await recordConnection("gemini");
 
 		const report = await projectHarnessIdentities(workspace, notGenerated);
 
 		expect(existsSync(join(home, ".gemini", "GEMINI.md"))).toBe(false);
 		expect(readFileSync(join(home, ".config", "opencode", "AGENTS.md"), "utf-8")).toBe("# mine\n");
 		expect(report.userOwned).toEqual([join(home, ".config", "opencode", "AGENTS.md")]);
+	});
+
+	test("a refreshed identity file is still Signet's to remove on disconnect", async () => {
+		await connect("gemini");
+		writeFileSync(join(workspace, "AGENTS.md"), "# edited instructions\n");
+		await projectHarnessIdentities(workspace, notGenerated);
+		const gemini = await createHarnessConnector("gemini");
+		if (!gemini) throw new Error("missing gemini");
+		const result = await disconnectHarness(gemini, workspace);
+		expect(result.kept).toEqual([]);
+		expect(existsSync(join(home, ".gemini", "GEMINI.md"))).toBe(false);
+	});
+
+	test("one failing target or memory check does not stop the others", async () => {
+		await connect("gemini", "forge");
+		rmSync(join(home, ".gemini", "GEMINI.md"));
+		mkdirSync(join(home, ".gemini", "GEMINI.md"));
+		writeFileSync(join(workspace, "AGENTS.md"), "# edited instructions\n");
+		const report = await projectHarnessIdentities(workspace, async () => {
+			throw new Error("owner deadline");
+		});
+		expect(report.failed).toEqual([join(home, ".gemini", "GEMINI.md")]);
+		expect(report.written).toEqual([join(home, ".forge", "AGENTS.md")]);
+		expect(readFileSync(join(home, ".forge", "AGENTS.md"), "utf-8")).not.toContain("## MEMORY");
+	});
+
+	test("another workspace's install is left alone", async () => {
+		await connect("gemini");
+		const before = readFileSync(join(home, ".gemini", "GEMINI.md"), "utf-8");
+		const other = join(root, "other-workspace");
+		mkdirSync(other);
+		writeFileSync(join(other, "AGENTS.md"), "# other instructions\n");
+		expect((await projectHarnessIdentities(other, notGenerated)).written).toEqual([]);
+		expect(readFileSync(join(home, ".gemini", "GEMINI.md"), "utf-8")).toBe(before);
 	});
 });

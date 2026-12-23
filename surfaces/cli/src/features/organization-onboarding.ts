@@ -5,6 +5,7 @@ import { connectorFor, installConnector, supportedHarnesses } from "../commands/
 
 export interface OrganizationOnboardingUi {
 	readonly agentsDir: string;
+	readonly version?: string;
 	readonly interactive: boolean;
 	readonly print: (value: string) => void;
 	readonly confirm: (question: string) => Promise<boolean>;
@@ -50,7 +51,8 @@ export async function onboardOrganizationHarnesses(context: LoginOnboardingConte
 			continue;
 		}
 		try {
-			await installConnector(harness, { url: context.target.url }, { ...context.options, agentsDir: ui.agentsDir });
+			const deps = { ...context.options, agentsDir: ui.agentsDir, version: ui.version };
+			await installConnector(harness, { url: context.target.url }, deps);
 			results.push({ harness, state: "connected", previousTarget });
 		} catch (error) {
 			reportCommandError(error, context.json);

@@ -4,12 +4,13 @@ import type {
 	ConnectorHealthStatus,
 	ConnectorRecoveryCapabilities,
 } from "@signet/connector-base";
+import type { OpenClawConnectorOptions } from "@signet/connector-openclaw";
 import { existsSync } from "node:fs";
 
 export interface HarnessOptions {
 	readonly profile?: string;
 	readonly version?: string;
-	readonly openclaw?: { readonly runtimePath?: "plugin" | "legacy"; readonly configureWorkspace?: boolean };
+	readonly openclaw?: Pick<OpenClawConnectorOptions, "runtimePath" | "configureWorkspace" | "signal">;
 }
 export type HarnessConnectorLoader = (options?: HarnessOptions) => Promise<BaseConnector>;
 export type HarnessAction = "connect" | "disconnect" | "repair" | "reinitialize";

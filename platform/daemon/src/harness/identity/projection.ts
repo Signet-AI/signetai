@@ -1,21 +1,16 @@
-import { mkdir, readFile, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import {
-	IDENTITY_FILES,
-	type IdentitySources,
-	identityWritable,
-	isSignetGeneratedFile,
-	readConnectedHarnesses,
-	renderIdentity,
-} from "@signet/connector-base";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { IdentityName, IdentitySources } from "@signet/connector-base";
 import { identityModeManagesFiles, loadIdentityMode } from "@signet/core";
-import { writeFileIfChangedAsync } from "../../sources/providers/filesystem/file-sync";
+import { logger } from "../../runtime/logging/logger";
 import { createHarnessConnector } from "../install/registry";
 
 export interface IdentityProjectionReport {
+	readonly source: "read" | "missing" | "unmanaged";
 	readonly written: readonly string[];
 	readonly removed: readonly string[];
 	readonly userOwned: readonly string[];
+	readonly failed: readonly string[];
 }
 
 async function readText(path: string): Promise<string | null> {
@@ -29,16 +24,21 @@ async function readText(path: string): Promise<string | null> {
 
 async function readSources(
 	workspace: string,
+	names: readonly IdentityName[],
 	generatedMemory: (content: string) => Promise<boolean>,
 ): Promise<IdentitySources | null> {
 	const agents = await readText(join(workspace, "AGENTS.md"));
 	if (agents === null) return null;
 	const files = [];
-	for (const name of IDENTITY_FILES) {
-		const content = await readText(join(workspace, name));
-		if (content === null) continue;
-		if (name === "MEMORY.md" && (await generatedMemory(content.trim()))) continue;
-		files.push({ name, content });
+	for (const name of names) {
+		try {
+			const content = await readText(join(workspace, name));
+			if (content === null) continue;
+			if (name === "MEMORY.md" && (await generatedMemory(content.trim()))) continue;
+			files.push({ name, content });
+		} catch (error) {
+			logger.warn("harness", `Left ${name} out of harness identity files`, { error: String(error) });
+		}
 	}
 	return { agents, files };
 }
@@ -47,31 +47,28 @@ export async function projectHarnessIdentities(
 	workspace: string,
 	generatedMemory: (content: string) => Promise<boolean>,
 ): Promise<IdentityProjectionReport> {
+	const { IDENTITY_FILES, readConnectedHarnesses, refreshIdentity } = await import("@signet/connector-base");
 	const managed = identityModeManagesFiles(loadIdentityMode(workspace));
-	const sources = managed ? await readSources(workspace, generatedMemory) : null;
+	const sources = managed ? await readSources(workspace, IDENTITY_FILES, generatedMemory) : null;
 	const written: string[] = [];
 	const removed: string[] = [];
 	const userOwned: string[] = [];
+	const failed: string[] = [];
+	const report = { source: managed ? "read" : "unmanaged", written, removed, userOwned, failed } as const;
+	if (managed && sources === null) return { ...report, source: "missing" };
 	for (const harness of await readConnectedHarnesses()) {
 		const connector = await createHarnessConnector(harness);
 		const target = connector?.identityTarget();
 		if (!connector || !target) continue;
-		const existing = await readText(target);
-		if (!managed) {
-			if (existing !== null && isSignetGeneratedFile(existing)) {
-				await unlink(target);
-				removed.push(target);
-			}
-			continue;
+		try {
+			const outcome = await refreshIdentity(connector, workspace, sources);
+			if (outcome === "written") written.push(target);
+			if (outcome === "removed") removed.push(target);
+			if (outcome === "user-owned") userOwned.push(target);
+		} catch (error) {
+			logger.error("harness", `Failed to refresh ${target}`, error instanceof Error ? error : new Error(String(error)));
+			failed.push(target);
 		}
-		if (sources === null) continue;
-		if (!identityWritable(existing)) {
-			userOwned.push(target);
-			continue;
-		}
-		await mkdir(dirname(target), { recursive: true });
-		if (await writeFileIfChangedAsync(target, renderIdentity(workspace, sources, connector.identityFooter())))
-			written.push(target);
 	}
-	return { written, removed, userOwned };
+	return report;
 }
