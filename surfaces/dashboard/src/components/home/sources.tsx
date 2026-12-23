@@ -88,12 +88,12 @@ export function sourceIssue(source: SignetSource): SourceIssue | null {
 			actionable: true,
 		};
 	const orphans = health.purge?.orphanChunks ?? 0;
-	const deleted = health.purge?.deletedArtifacts ?? 0;
-	if (orphans + deleted > 0)
+	const retained = health.purge?.retainedArtifacts ?? 0;
+	if (orphans + retained > 0)
 		return {
 			tone: "warn",
 			title: "Index still holds data from deleted items",
-			detail: [orphans ? plural(orphans, "orphaned chunk") : "", deleted ? plural(deleted, "deleted item") : ""]
+			detail: [orphans ? plural(orphans, "orphaned chunk") : "", retained ? plural(retained, "deleted item") : ""]
 				.filter(Boolean)
 				.join(" and ")
 				.concat("."),

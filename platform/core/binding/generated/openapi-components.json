@@ -12576,6 +12576,14 @@
             "string",
             "null"
           ]
+        },
+        "retainedArtifacts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "title": "SourceArtifactHealth",

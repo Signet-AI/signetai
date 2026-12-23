@@ -1844,6 +1844,7 @@ pub struct SourcePathRow {
 pub struct SourceArtifactHealth {
     pub latest_artifact_at: Option<String>,
     pub deleted_artifacts: Option<u64>,
+    pub retained_artifacts: Option<u64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

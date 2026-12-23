@@ -964,6 +964,7 @@ interface SourceHealth {
 	};
 	readonly purge: {
 		readonly deletedArtifacts: number;
+		readonly retainedArtifacts: number;
 		readonly orphanChunks: number;
 	};
 	readonly semantic: {
@@ -1047,7 +1048,7 @@ async function sourceHealth(
 			evidence: [countedSourceStats(stats), ...(conversations ? [conversations] : [])],
 			failures: artifactSummary.failures.total,
 			checkpoints: discordSummary.checkpoints,
-			deletedArtifacts: artifactSummary.deletedArtifacts,
+			retainedArtifacts: artifactSummary.retainedArtifacts,
 			orphanChunks,
 		});
 		return {
@@ -1061,6 +1062,7 @@ async function sourceHealth(
 			checkpoints: discordSummary.checkpoints,
 			purge: {
 				deletedArtifacts: artifactSummary.deletedArtifacts,
+				retainedArtifacts: artifactSummary.retainedArtifacts,
 				orphanChunks,
 			},
 			semantic,
@@ -1078,7 +1080,7 @@ async function sourceHealth(
 			chunkCoverage: stats.artifacts > 0 ? Math.min(1, stats.chunks / stats.artifacts) : stats.chunks > 0 ? 1 : 0,
 			failures: { total: 0, recoverable: 0 },
 			checkpoints: { total: 0, partial: 0, stale: 0 },
-			purge: { deletedArtifacts: 0, orphanChunks: stats.artifacts === 0 ? stats.chunks : 0 },
+			purge: { deletedArtifacts: 0, retainedArtifacts: 0, orphanChunks: stats.artifacts === 0 ? stats.chunks : 0 },
 			semantic: {
 				entities: 0,
 				aspects: 0,
@@ -1203,6 +1205,7 @@ async function artifactHealthSummary(
 ): Promise<{
 	readonly latestArtifactAt: string | null;
 	readonly deletedArtifacts: number;
+	readonly retainedArtifacts: number;
 	readonly failures: {
 		readonly total: number;
 		readonly recoverable: number;
@@ -1219,6 +1222,7 @@ async function artifactHealthSummary(
 	return {
 		latestArtifactAt: stringOrNull(row.result.latestArtifactAt),
 		deletedArtifacts: row.result.deletedArtifacts ?? 0,
+		retainedArtifacts: row.result.retainedArtifacts ?? 0,
 		failures,
 	};
 }

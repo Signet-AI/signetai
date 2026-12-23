@@ -619,7 +619,7 @@ export interface SourceHealth {
 	latestArtifactAt?: string | null;
 	failures?: { total: number; recoverable: number };
 	checkpoints?: { total: number; partial: number; stale: number };
-	purge?: { deletedArtifacts: number; orphanChunks: number };
+	purge?: { deletedArtifacts: number; retainedArtifacts?: number; orphanChunks: number };
 	semantic?: {
 		entities: number;
 		aspects: number;
