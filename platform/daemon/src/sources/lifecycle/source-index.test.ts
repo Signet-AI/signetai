@@ -545,7 +545,8 @@ async function indexAsBefore(sources: readonly SignetSourceEntry[]): Promise<voi
 }
 
 async function scanTwice(order: readonly SignetSourceEntry[]): Promise<void> {
-	for (const source of [...order, ...order]) expect((await reindex(source))?.status).toBe("complete");
+	for (const source of order) expect(["complete", "paused"]).toContain((await reindex(source))?.status);
+	for (const source of order) expect((await reindex(source))?.status).toBe("complete");
 }
 
 const orders = [
@@ -626,6 +627,29 @@ test("an outer vault with an unreadable note still lets go of a nested vault", a
 	await reindex(nested);
 	expect(holders("nested/Note")).toEqual(only("nested"));
 	expect(holders("Locked")).toEqual(only("outer"));
+});
+
+test("a nested vault waiting for the outer one reports a pause and keeps to its file limit", async () => {
+	const outer = vaultAt("");
+	const names = ["nested/A", "nested/B", "nested/C"];
+	notes("Top", ...names);
+	await reindex(outer);
+	const nested = vaultAt("nested");
+	const indexedAt = () => loadSourcesConfig(dir).sources.find(({ id }) => id === nested.id)?.lastIndexedAt;
+	deps = { ...deps, startBridge: limitedTo(2) };
+	expect(await reindex(nested)).toMatchObject({ status: "paused", scanned: 2, indexed: 0 });
+	deps = { ...deps, startBridge: embedded };
+	for (let scan = 0; scan < 2; scan++)
+		expect(await reindex(nested)).toMatchObject({
+			status: "paused",
+			indexed: 0,
+			pauseReason: "another vault still holds some of these notes; they are indexed after its next scan",
+		});
+	expect(indexedAt()).toBeUndefined();
+	await reindex(outer);
+	expect((await reindex(nested))?.status).toBe("complete");
+	for (const name of names) expect(holders(name)).toEqual(only("nested"));
+	expect(indexedAt()).toBeDefined();
 });
 
 test("an outer vault does not enter a nested vault", async () => {
