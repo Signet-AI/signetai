@@ -2,8 +2,6 @@ import { type Stats, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { SignetSourceEntry } from "@signet/core";
-import { getDbAccessor } from "../../../db/owner/accessor";
-import { countChanges } from "../../../db/owner/helpers";
 import { indexExternalMemoryArtifact } from "../../lifecycle/memory-lineage";
 import {
 	classifyNativeMemoryReadFailure,
@@ -11,7 +9,9 @@ import {
 	nativeMemoryReadBackoffActive,
 	recordNativeMemoryPermissionDenied,
 } from "../native-memory/provider";
-import { indexSourceArtifactStructureAsync, purgeSourceArtifactStructureAsync } from "../../lifecycle/artifact-graph";
+import { indexSourceArtifactStructureAsync } from "../../lifecycle/artifact-graph";
+import { purgeSelectedSourceItems } from "../../lifecycle/item-purge";
+import { sourceItems } from "../../lifecycle/purge-tx";
 import type { SourceProviderSyncResult } from "../../lifecycle/provider-registry";
 
 const DISCORD_PROVIDER_KIND = "discord";
@@ -63,6 +63,7 @@ interface CacheStats {
 	filesVisited: number;
 	filesScanned: number;
 	filesSkipped: number;
+	filesUnreadable: number;
 	cacheFilesFastSkipped: number;
 	bytesScanned: number;
 	jsonObjects: number;
@@ -201,7 +202,16 @@ export async function syncDiscordDesktopCacheSource(
 		await writeArtifact(options.source, options.agentId, artifact);
 		indexed++;
 	}
-	if (!cancelled) await purgeStaleDesktopCacheArtifacts(options.source.id, options.agentId, syncStartedAt);
+	if (!cancelled && candidates.length > 0 && stats.filesUnreadable === 0)
+		await purgeSelectedSourceItems(
+			{
+				sourceId: options.source.id,
+				agentId: options.agentId,
+				at: syncStartedAt,
+				fence: options.shouldContinue,
+			},
+			sourceItems.notUpdatedSince(syncStartedAt),
+		);
 
 	return { indexed, scanned: stats.filesScanned, total: candidates.length, failures: [] };
 }
@@ -217,13 +227,17 @@ function discoverCandidates(
 	const visit = (path: string): void => {
 		let stat: Stats;
 		try {
-			if (nativeMemoryReadBackoffActive({ harness: DISCORD_HARNESS }, path, agentId)) return;
+			if (nativeMemoryReadBackoffActive({ harness: DISCORD_HARNESS }, path, agentId)) {
+				stats.filesUnreadable++;
+				return;
+			}
 			stat = fileSystem.lstatSync(path);
 		} catch (err) {
 			if (classifyNativeMemoryReadFailure(err) === "permission-denied") {
 				recordNativeMemoryPermissionDenied({ harness: DISCORD_HARNESS }, path, agentId);
 			}
 			stats.filesSkipped++;
+			stats.filesUnreadable++;
 			return;
 		}
 		if (stat.isDirectory()) {
@@ -237,7 +251,7 @@ function discoverCandidates(
 			return;
 		}
 		const source = isRouteFilteredCachePath(root, path) ? "cache" : "context";
-		if (source === "cache" && !fullScan && !cacheFileHasRouteHint(path, fileSystem, agentId)) {
+		if (source === "cache" && !fullScan && !cacheFileHasRouteHint(path, stats, fileSystem, agentId)) {
 			stats.filesSkipped++;
 			stats.cacheFilesFastSkipped++;
 			return;
@@ -260,7 +274,10 @@ function readDirectoryEntries(
 	fileSystem: DiscordDesktopCacheFileSystem,
 	agentId: string,
 ): readonly string[] {
-	if (nativeMemoryReadBackoffActive({ harness: DISCORD_HARNESS }, path, agentId)) return [];
+	if (nativeMemoryReadBackoffActive({ harness: DISCORD_HARNESS }, path, agentId)) {
+		stats.filesUnreadable++;
+		return [];
+	}
 	try {
 		const entries = fileSystem.readdirSync(path);
 		clearNativeMemoryPermissionDenied({ harness: DISCORD_HARNESS }, path, agentId);
@@ -270,6 +287,7 @@ function readDirectoryEntries(
 			recordNativeMemoryPermissionDenied({ harness: DISCORD_HARNESS }, path, agentId);
 		}
 		stats.filesSkipped++;
+		stats.filesUnreadable++;
 		return [];
 	}
 }
@@ -280,7 +298,10 @@ function readCandidateFile(
 	fileSystem: DiscordDesktopCacheFileSystem,
 	agentId: string,
 ): Buffer | null {
-	if (nativeMemoryReadBackoffActive({ harness: DISCORD_HARNESS }, candidate.absPath, agentId)) return null;
+	if (nativeMemoryReadBackoffActive({ harness: DISCORD_HARNESS }, candidate.absPath, agentId)) {
+		stats.filesUnreadable++;
+		return null;
+	}
 	try {
 		const data = fileSystem.readFileSync(candidate.absPath);
 		clearNativeMemoryPermissionDenied({ harness: DISCORD_HARNESS }, candidate.absPath, agentId);
@@ -290,6 +311,7 @@ function readCandidateFile(
 			recordNativeMemoryPermissionDenied({ harness: DISCORD_HARNESS }, candidate.absPath, agentId);
 		}
 		stats.filesSkipped++;
+		stats.filesUnreadable++;
 		return null;
 	}
 }
@@ -474,46 +496,6 @@ async function writeArtifact(source: SignetSourceEntry, agentId: string, artifac
 function sourceArtifactDisplayName(artifact: CacheArtifact): string | undefined {
 	const name = artifact.meta.name ?? artifact.meta.username ?? artifact.meta.filename ?? artifact.meta.title;
 	return typeof name === "string" && name.trim().length > 0 ? name.trim() : undefined;
-}
-
-async function purgeStaleDesktopCacheArtifacts(
-	sourceId: string,
-	agentId: string,
-	syncStartedAt: string,
-): Promise<number> {
-	const rows = await getDbAccessor().withReadDbAsync(
-		(db: import("../../../db/owner/accessor").ReadDb) =>
-			db
-				.prepare(
-					`SELECT source_path FROM memory_artifacts
-					 WHERE agent_id = ?
-					   AND source_id = ?
-					   AND updated_at < ?`,
-				)
-				.all(agentId, sourceId, syncStartedAt) as Array<{ source_path: string }>,
-		{
-			siteToken: "sources/providers/discord/desktop-cache-source.ts:484",
-			operation: "discord-desktop-cache.purge-stale.read",
-		},
-	);
-	for (const row of rows) await purgeSourceArtifactStructureAsync({ agentId, sourceId, sourcePath: row.source_path });
-	return await getDbAccessor().withWriteTxAsync(
-		(db: import("../../../db/owner/accessor").WriteDb) =>
-			countChanges(
-				db
-					.prepare(
-						`DELETE FROM memory_artifacts
-						 WHERE agent_id = ?
-						   AND source_id = ?
-						   AND updated_at < ?`,
-					)
-					.run(agentId, sourceId, syncStartedAt),
-			),
-		{
-			siteToken: "sources/providers/discord/desktop-cache-source.ts:500",
-			operation: "discord-desktop-cache.purge-stale.delete",
-		},
-	);
 }
 
 function importStatsArtifact(
@@ -1088,8 +1070,16 @@ function extractGzipPayloads(data: Buffer): readonly Buffer[] {
 	return out;
 }
 
-function cacheFileHasRouteHint(path: string, fileSystem: DiscordDesktopCacheFileSystem, agentId: string): boolean {
-	if (nativeMemoryReadBackoffActive({ harness: DISCORD_HARNESS }, path, agentId)) return false;
+function cacheFileHasRouteHint(
+	path: string,
+	stats: CacheStats,
+	fileSystem: DiscordDesktopCacheFileSystem,
+	agentId: string,
+): boolean {
+	if (nativeMemoryReadBackoffActive({ harness: DISCORD_HARNESS }, path, agentId)) {
+		stats.filesUnreadable++;
+		return false;
+	}
 	try {
 		const data = fileSystem.readFileSync(path).subarray(0, CACHE_SNIFF_BYTES).toString("utf8");
 		clearNativeMemoryPermissionDenied({ harness: DISCORD_HARNESS }, path, agentId);
@@ -1099,6 +1089,7 @@ function cacheFileHasRouteHint(path: string, fileSystem: DiscordDesktopCacheFile
 		if (classifyNativeMemoryReadFailure(err) === "permission-denied") {
 			recordNativeMemoryPermissionDenied({ harness: DISCORD_HARNESS }, path, agentId);
 		}
+		stats.filesUnreadable++;
 		return false;
 	}
 }
@@ -1164,6 +1155,7 @@ function emptyStats(): CacheStats {
 		filesVisited: 0,
 		filesScanned: 0,
 		filesSkipped: 0,
+		filesUnreadable: 0,
 		cacheFilesFastSkipped: 0,
 		bytesScanned: 0,
 		jsonObjects: 0,

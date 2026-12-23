@@ -1,20 +1,27 @@
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
-import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../../db/owner/runtime";
+import { dbOwnerQuery, dbOwnerSourceGraphFilePurge, dbOwnerTransaction, ownerStatement } from "../../db/owner/runtime";
 import { managedImportPaths } from "../imports/inbox";
+import { purgeObsidianSourceFileEmbeddingsViaOwner } from "../providers/obsidian/embeddings";
 import { purgeSourceArtifactStructureAsync } from "./artifact-graph";
 import {
 	deleteImportAdmissionStatements,
 	sourceImportAdmissionsStatement,
+	type SourceItemSelection,
+	sourceItemPathsStatement,
 	sourceItemTombstoneStatement,
 } from "./purge-tx";
 
-export interface SourceItemPurgeInput {
+export interface SourceItemScope {
 	readonly sourceId: string;
 	readonly agentId: string;
-	readonly sourcePaths: readonly string[];
 	readonly at: string;
 	readonly fence: () => boolean;
+	readonly vaultRoot?: string;
+}
+
+export interface SourceItemPurgeInput extends SourceItemScope {
+	readonly sourcePaths: readonly string[];
 }
 
 export interface SourceItemPurgeResult {
@@ -36,12 +43,7 @@ export async function purgeSourceItems(input: SourceItemPurgeInput): Promise<Sou
 		const batch = input.sourcePaths.slice(start, start + ITEM_BATCH);
 		for (const sourcePath of batch) {
 			if (!input.fence()) return { structure, tombstoned };
-			const purged = await purgeSourceArtifactStructureAsync({
-				agentId: input.agentId,
-				sourceId: input.sourceId,
-				sourcePath,
-			});
-			structure += purged.entities + purged.aspects + purged.attributes + purged.dependencies;
+			structure += await purgeItemStructure(input, sourcePath);
 		}
 		if (!input.fence()) return { structure, tombstoned };
 		await dbOwnerTransaction(
@@ -54,6 +56,34 @@ export async function purgeSourceItems(input: SourceItemPurgeInput): Promise<Sou
 		tombstoned += batch.length;
 	}
 	return { structure, tombstoned };
+}
+
+export async function purgeSelectedSourceItems(scope: SourceItemScope, selection: SourceItemSelection): Promise<void> {
+	while (scope.fence()) {
+		const rows = await dbOwnerQuery<readonly { readonly source_path: string }[]>(
+			sourceItemPathsStatement(scope, selection),
+			{ operation: "sources.items.select", lane: "read" },
+		);
+		if (rows.length === 0) return;
+		await purgeSourceItems({ ...scope, sourcePaths: rows.map((row) => row.source_path) });
+	}
+}
+
+async function purgeItemStructure(scope: SourceItemScope, sourcePath: string): Promise<number> {
+	const { sourceId, agentId, vaultRoot } = scope;
+	if (vaultRoot === undefined) {
+		const purged = await purgeSourceArtifactStructureAsync({ agentId, sourceId, sourcePath });
+		return purged.entities + purged.aspects + purged.attributes + purged.dependencies;
+	}
+	const file = { agentId, sourceId, root: vaultRoot, filePath: sourcePath };
+	const chunks = await purgeObsidianSourceFileEmbeddingsViaOwner(file);
+	await dbOwnerSourceGraphFilePurge(file, {
+		operation: "sources.graph.owner.file-purge",
+		lane: "write",
+		workloadClass: "maintenance",
+		estimatedWorkUnits: 6,
+	});
+	return chunks;
 }
 
 export async function purgeImportOriginals(

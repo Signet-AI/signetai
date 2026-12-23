@@ -1006,37 +1006,6 @@ describe("native memory sources", () => {
 		expect(targetDocument()).toEqual({ n: 1 });
 	});
 
-	it("can defer stale source cleanup during bridge sync", async () => {
-		const root = join(dir, "vault");
-		const file = join(root, "permanent", "Old.md");
-		mkdirSync(join(root, "permanent"), { recursive: true });
-		writeFileSync(file, "# Old\n\nThis source file will be removed after initial indexing.\n");
-		const source = obsidianNativeMemorySource(root, "Cleanup Vault", "obsidian:cleanup-test");
-
-		const handle = startNativeMemoryBridge([source], {
-			agentId: "agent-native",
-			pollIntervalMs: 0,
-			sourceCleanupEnabled: false,
-		});
-		try {
-			expect(await handle.syncExisting()).toBe(1);
-			rmSync(file);
-			expect(await handle.syncExisting()).toBe(0);
-
-			const row = getDbAccessor().withReadDb(
-				(db) =>
-					db
-						.prepare(
-							"SELECT is_deleted FROM memory_artifacts WHERE agent_id = ? AND source_path = ? AND harness = 'obsidian'",
-						)
-						.get("agent-native", file) as { is_deleted: number | null },
-			);
-			expect(row.is_deleted ?? 0).toBe(0);
-		} finally {
-			await handle.close();
-		}
-	});
-
 	it("soft-deletes known native memories when their source root is removed", async () => {
 		const root = join(dir, ".codex");
 		const file = join(root, "memories", "memory_summary.md");

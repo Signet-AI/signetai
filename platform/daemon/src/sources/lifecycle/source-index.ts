@@ -18,7 +18,9 @@ import {
 	resolveEmbeddingBridgeOptions,
 	startNativeMemoryBridge,
 } from "../providers/native-memory/provider";
+import { purgeSelectedSourceItems } from "./item-purge";
 import { getSourceProvider, type SourceProviderAdapter } from "./provider-registry";
+import { sourceItems } from "./purge-tx";
 import {
 	type SourceIndexJob,
 	type SourceRun,
@@ -91,7 +93,20 @@ async function executeSourceIndexJob(input: SourceIndexInput, run: SourceRun): P
 		if (!provider) throw new Error(`Unsupported source provider: ${input.source.kind}`);
 		const indexed = await indexSource(provider, input, run);
 		if (run.signal.aborted) return outcome(cancelled(run.job()));
-		if (indexed.result.status === "complete") markSourceIndexed(input.source.id, undefined, input.deps.agentsDir);
+		if (indexed.result.status === "complete") {
+			await purgeSelectedSourceItems(
+				{
+					sourceId: input.source.id,
+					agentId: input.agentId,
+					at: new Date().toISOString(),
+					fence: () => !run.signal.aborted,
+					vaultRoot: input.source.kind === "obsidian" ? input.source.root : undefined,
+				},
+				sourceItems.retained(),
+			);
+			if (run.signal.aborted) return outcome(cancelled(run.job()));
+			markSourceIndexed(input.source.id, undefined, input.deps.agentsDir);
+		}
 		return outcome(indexed);
 	} catch (error) {
 		return outcome(run.signal.aborted ? cancelled(run.job()) : failed(run.job(), error));
@@ -162,7 +177,6 @@ async function scanVault(
 		agentId,
 		pollIntervalMs: 0,
 		yieldEveryFiles: 1,
-		sourceCleanupEnabled: false,
 		sourceGraphEnabled: true,
 		workerOwnedIndexing: background,
 		...resolveEmbeddingBridgeOptions(memoryCfg.embedding, fetchEmbedding),

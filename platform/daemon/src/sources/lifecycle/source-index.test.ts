@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addObsidianSource, loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
@@ -11,6 +11,7 @@ import { type SourceIndexJob, SourceRuns } from "./source-runs";
 import { admitDueSources } from "./source-schedule";
 
 const HOUR_MS = 60 * 60 * 1_000;
+const LONG = "This paragraph is long enough for the chunker to produce one source chunk embedding for the note.";
 
 let dir = "";
 let vault = "";
@@ -103,4 +104,170 @@ test("a missing vault folder fails the run without marking it indexed or touchin
 	expect(await poll(source)).toMatchObject({ status: "error", error: `Vault folder is not available: ${vault}` });
 	expect(loadSourcesConfig(dir).sources[0]?.lastIndexedAt).toBe(indexedAt);
 	expect(contents(source)).toEqual(before);
+});
+
+const embedded: SourceIndexDeps["startBridge"] = (sources, options) =>
+	startNativeMemoryBridge(sources, {
+		...options,
+		workerOwnedIndexing: false,
+		sourceFileDelayMs: 0,
+		embeddingConfig: { provider: "native", model: "test", dimensions: 3, base_url: "", profile: "test" },
+		fetchEmbedding: async () => [1, 2, 3],
+	});
+
+function derived(source: SignetSourceEntry, name: string): Readonly<Record<string, number>> {
+	const path = join(vault, `${name}.md`);
+	return getDbAccessor().withReadDb((db) => {
+		const count = (sql: string, ...params: readonly string[]): number =>
+			Number(Reflect.get(Object(db.prepare(sql).get(...params)), "n"));
+		return {
+			search: count(
+				"SELECT COUNT(*) AS n FROM memory_artifacts_fts WHERE memory_artifacts_fts MATCH ?",
+				`content:"${name}"`,
+			),
+			chunks: count("SELECT COUNT(*) AS n FROM embeddings WHERE source_id LIKE ?", `${source.id}:${name}.md#%`),
+			entities: count("SELECT COUNT(*) AS n FROM entities WHERE source_id = ? AND source_path = ?", source.id, path),
+		};
+	});
+}
+
+test("deleted, renamed, and newly excluded notes lose their text, search entry, chunks, and structure (#2552)", async () => {
+	deps = { ...deps, startBridge: embedded };
+	const source = addVault();
+	for (const name of ["Kept", "Gone", "Before", "Private"]) note(name, LONG);
+	await poll(source);
+	for (const name of ["Kept", "Gone", "Before", "Private"])
+		expect(derived(source, name)).toEqual({ search: 1, chunks: 1, entities: 1 });
+
+	rmSync(join(vault, "Gone.md"));
+	renameSync(join(vault, "Before.md"), join(vault, "After.md"));
+	addVault(["Private.md"]);
+	expect(await poll(source)).toMatchObject({ status: "complete" });
+	expect(contents(source)).toEqual([
+		["After.md", 0, `# Before\n\n${LONG}`],
+		["Before.md", 1, ""],
+		["Gone.md", 1, ""],
+		["Kept.md", 0, `# Kept\n\n${LONG}`],
+		["Private.md", 1, ""],
+	]);
+	expect(derived(source, "Kept")).toEqual({ search: 1, chunks: 1, entities: 1 });
+	expect(derived(source, "Gone")).toEqual({ search: 0, chunks: 0, entities: 0 });
+	expect(derived(source, "Private")).toEqual({ search: 0, chunks: 0, entities: 0 });
+	expect(derived(source, "Before")).toEqual({ search: 1, chunks: 0, entities: 0 });
+
+	note("Gone", "Back again.");
+	await poll(source);
+	expect(contents(source)).toContainEqual(["Gone.md", 0, "# Gone\n\nBack again."]);
+});
+
+const incompleteScans: Readonly<Record<string, () => (() => void) | undefined>> = {
+	"the vault is an empty mount point": () => {
+		rmSync(vault, { recursive: true, force: true });
+		mkdirSync(vault);
+		return undefined;
+	},
+	"the scan stops at its file budget": () => {
+		rmSync(join(vault, "C.md"));
+		deps = {
+			...deps,
+			startBridge: (sources, options) =>
+				startNativeMemoryBridge(sources, {
+					...options,
+					embeddingConfig: undefined,
+					sourceFileDelayMs: 0,
+					maxFilesPerScan: 1,
+				}),
+		};
+		return undefined;
+	},
+	"a folder cannot be read": () => {
+		rmSync(join(vault, "C.md"));
+		chmodSync(join(vault, "nested"), 0o000);
+		return () => chmodSync(join(vault, "nested"), 0o755);
+	},
+	"a note cannot be read": () => {
+		rmSync(join(vault, "C.md"));
+		chmodSync(join(vault, "B.md"), 0o000);
+		return () => chmodSync(join(vault, "B.md"), 0o644);
+	},
+};
+
+test.each(Object.keys(incompleteScans))("nothing is removed when %s", async (reason) => {
+	const source = addVault();
+	mkdirSync(join(vault, "nested"));
+	for (const name of ["A", "B", "C", "nested/D"]) note(name);
+	await poll(source);
+	const before = contents(source);
+	expect(before).toHaveLength(4);
+	const restore = incompleteScans[reason]?.();
+	try {
+		await poll(source);
+		expect(contents(source)).toEqual(before);
+	} finally {
+		restore?.();
+	}
+});
+
+test("a resumed scan removes nothing and the next full scan does", async () => {
+	const source = addVault();
+	for (const name of ["A", "B", "C"]) note(name);
+	await poll(source);
+	const before = contents(source);
+	const { startBridge } = deps;
+	deps = {
+		...deps,
+		startBridge: (sources, options) =>
+			startNativeMemoryBridge(sources, {
+				...options,
+				embeddingConfig: undefined,
+				sourceFileDelayMs: 0,
+				maxFilesPerScan: 1,
+			}),
+	};
+	await poll(source);
+	rmSync(join(vault, "C.md"));
+	deps = { ...deps, startBridge };
+	await poll(source);
+	expect(contents(source)).toEqual(before);
+	await poll(source);
+	expect(contents(source).map(([path, deleted]) => [path, deleted])).toEqual([
+		["A.md", 0],
+		["B.md", 0],
+		["C.md", 1],
+	]);
+});
+
+test("a cancelled run removes nothing", async () => {
+	const source = addVault();
+	for (const name of ["A", "B", "C"]) note(name);
+	await poll(source);
+	const before = contents(source);
+	rmSync(join(vault, "A.md"));
+	deps = {
+		...deps,
+		startBridge: (sources, options) =>
+			startNativeMemoryBridge(sources, { ...options, embeddingConfig: undefined, sourceFileDelayMs: 100 }),
+	};
+	admitDueSources(deps, Date.now() + ++polls * HOUR_MS);
+	await Bun.sleep(100);
+	const hold = runs.hold("default", source.id);
+	expect(await hold.drained(5_000)).toBe(true);
+	hold.release();
+	expect(contents(source)).toEqual(before);
+});
+
+test("a finished run clears text left on rows that were removed by an older version", async () => {
+	const source = addVault();
+	note("Kept");
+	note("Old");
+	await poll(source);
+	rmSync(join(vault, "Old.md"));
+	getDbAccessor().withWriteTx((db) => {
+		db.prepare("UPDATE memory_artifacts SET is_deleted = 1 WHERE source_path = ?").run(join(vault, "Old.md"));
+	});
+	await poll(source);
+	expect(contents(source)).toEqual([
+		["Kept.md", 0, "# Kept\n\nBody of Kept."],
+		["Old.md", 1, ""],
+	]);
 });
