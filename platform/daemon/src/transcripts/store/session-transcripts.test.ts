@@ -249,30 +249,34 @@ describe("session transcript live turns", () => {
 		});
 	});
 
-	const split = "User: first line\nAssistant: Let me check.\nAssistant: done";
+	const split = "User: first\nAssistant: Let me check.\nAssistant: done";
+	const code = "User: write it\nAssistant: Here:\n```python\ndef f():\n    return 1\n```";
 	it.each([
-		{
-			name: "a reply after text it does not hold",
-			live: "User: first\nline\nAssistant: done",
-			snapshot: split,
-			one: true,
-		},
+		{ name: "a reply after text it does not hold", live: "User: first\nAssistant: done", snapshot: split, one: true },
 		{
 			name: "a reply split around a tool call",
-			live: "User: first line\nAssistant: Let me check.\ndone",
+			live: "User: first\nAssistant: Let me check.\ndone",
 			snapshot: split,
 			one: true,
 		},
+		{ name: "a multi-line answer it repeats exactly", live: code, snapshot: `User: hello\n${code}`, one: true },
+		{ name: "a flattened answer", live: code, snapshot: code.replace(/\n(?!Assistant)/g, " "), one: false },
 		{
-			name: "a joined reply after split turns",
-			live: split,
-			snapshot: "User: first line\nAssistant: Let me check. done",
-			one: true,
+			name: "a flattened answer split around a tool call",
+			live: code,
+			snapshot: "User: write it\nAssistant: Here:\nAssistant: ```python def f(): return 1 ```",
+			one: false,
+		},
+		{
+			name: "an answer indented differently",
+			live: code,
+			snapshot: code.replace("    return", "  return"),
+			one: false,
 		},
 		{ name: "another prompt", live: split, snapshot: "User: later\nAssistant: done", one: false },
 		{
 			name: "part of a joined reply",
-			live: "User: first line\nAssistant: Let me check.\nall done",
+			live: "User: first\nAssistant: Let me check.\nall done",
 			snapshot: split,
 			one: false,
 		},
