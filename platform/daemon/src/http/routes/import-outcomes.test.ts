@@ -131,6 +131,27 @@ test("every multipart entry gets exactly one outcome at any batch position", asy
 	}
 }, 120_000);
 
+test("a conflict after an imported file still reports both files", async () => {
+	const first = new FormData();
+	first.append("files", note("b.md", "first"));
+	expect((await post(first, "k1")).status).toBe(201);
+	const second = new FormData();
+	second.append("files", note("a.md", "new"));
+	second.append("files", note("b.md", "second"));
+
+	const response = await post(second, "k1");
+
+	expect(response.status).toBe(207);
+	expect(await response.json()).toMatchObject({
+		imported: 1,
+		failed: 1,
+		files: [
+			{ fileName: "a.md", status: "imported" },
+			{ fileName: "b.md", status: "failed" },
+		],
+	});
+}, 20_000);
+
 test("a single conflicting file keeps its 409", async () => {
 	const first = new FormData();
 	first.append("files", note("note.md", "first"));
