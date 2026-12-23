@@ -327,7 +327,24 @@ describe("deduplication scope", () => {
 		expect(reads).toBe(0);
 	});
 
-	it("reports no exact duplicates for rows the unique identity keeps apart", async () => {
+	it("advances every agent by one bounded batch on each maintenance cycle", async () => {
+		for (const agent of ["agent-a", "agent-b"]) {
+			for (const content of ["first", "second"]) {
+				seed(`${agent}-${content}-1`, { ...OWN, agent }, { content });
+				seed(`${agent}-${content}-2`, { ...OWN, agent }, { content });
+			}
+		}
+		const repair = { ...DEFAULT_PIPELINE_V2.repair, dedupBatchSize: 1, dedupCooldownMs: 0 };
+		const worker = startMaintenanceWorker(accessor, { ...DEFAULT_PIPELINE_V2, repair }, createProviderTracker(), null);
+		worker.stop();
+
+		await worker.tick();
+		expect(live()).toHaveLength(6);
+		await worker.tick();
+		expect(live()).toHaveLength(4);
+	});
+
+	it("reports no exact duplicates for rows in different identities", async () => {
 		seed("own", OWN, { content: "same text" });
 		for (const [dimension, identity] of FOREIGN) seed(dimension, identity, { content: "same text" });
 
