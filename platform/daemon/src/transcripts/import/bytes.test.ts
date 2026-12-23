@@ -581,6 +581,69 @@ test("export preserves array messages, filters scope and streams records larger 
 	expect((await http().request("/api/sources/imports/export/transcripts?agentId=b")).status).toBe(403);
 }, 20_000);
 
+test("every exported conversation re-imports and the rest are counted as skipped", async () => {
+	for (const [key, content] of [
+		["plain", "hello without roles"],
+		["roles", "User: hi\nAssistant: there"],
+		["blank", ""],
+	])
+		await dbOwnerTransaction(
+			[
+				{
+					sql: "INSERT INTO session_transcripts (session_key,agent_id,content,harness,created_at) VALUES (?,'a',?,'h','2026-01-01')",
+					params: [key ?? "", content ?? ""],
+					result: "run",
+				},
+			],
+			options,
+		);
+	const app = new Hono();
+	registerTranscriptImportRoutes(app);
+	const narrowed = await (
+		await app.request("/api/sources/imports/export/transcripts?agentId=a&messagesOnly=true")
+	).text();
+	expect(narrowed.trim().split("\n").at(-1)).toBe('{"kind":"summary","skipped":2}');
+
+	const exported = Buffer.from(
+		await (await app.request("/api/sources/imports/export/transcripts?agentId=a")).arrayBuffer(),
+	);
+	const lines = exported.toString("utf8").trim().split("\n");
+	expect(lines).toHaveLength(3);
+	expect(lines.at(-1)).toBe('{"kind":"summary","skipped":1}');
+	expect(exported.toString("utf8")).toContain('"messages":[{"role":"unknown","content":"hello without roles"}]');
+
+	await beginTranscriptUpload(scope, exported.length);
+	await appendTranscriptChunk(scope, 0, exported, checksum(exported));
+	await sealTranscriptUpload(scope);
+	await dbOwnerTransaction(
+		[
+			{ sql: "UPDATE source_import_files SET state = 'ready', source_id = 's' WHERE id = 'file'", result: "run" },
+			{ sql: "UPDATE source_import_jobs SET state = 'queued' WHERE id = 'job'", result: "run" },
+		],
+		options,
+	);
+	const worker = startTranscriptImportWorker({ store: createOwnerTranscriptImportStore(), agentId: "a", pollMs: 10 });
+	try {
+		let state: unknown;
+		const deadline = Date.now() + 10_000;
+		while (Date.now() < deadline) {
+			state = await dbOwnerQuery(
+				{
+					sql: "SELECT state,total,imported,rejected,pending FROM source_import_jobs WHERE id = 'job'",
+					result: "get",
+					readonly: true,
+				},
+				options,
+			);
+			if (JSON.stringify(state).includes("completed")) break;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		expect(state).toEqual({ state: "completed", total: 2, imported: 2, rejected: 0, pending: 0 });
+	} finally {
+		await worker.stop();
+	}
+}, 20_000);
+
 test("upload offsets remain exact beyond 4 GiB without allocating a giant fixture", async () => {
 	const offset = 5 * 1024 ** 3,
 		length = 12 * 1024 ** 3;
