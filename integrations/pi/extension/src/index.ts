@@ -42,7 +42,6 @@ import {
 	type PiSessionBeforeCompactEvent,
 	type PiSessionCompactEvent,
 	type PiToolResultEvent,
-	type PreCompactionResult,
 	READ_TIMEOUT,
 	RUNTIME_PATH,
 	WRITE_TIMEOUT,
@@ -385,7 +384,7 @@ function registerCompactionHandlers(pi: PiExtensionApi, deps: LifecycleDeps): vo
 		}
 		await ensureSessionContext(deps, ctx);
 		const session = currentSessionRef(ctx);
-		await deps.client.post<PreCompactionResult>(
+		await deps.client.post(
 			"/api/hooks/pre-compaction",
 			{
 				harness: HARNESS,

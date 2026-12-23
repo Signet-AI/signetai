@@ -205,7 +205,6 @@ export async function refreshSessionStart(deps: LifecycleDeps, ctx: BaseExtensio
 	const firstTurnContext = [stableSystemPrompt, dynamicContext]
 		.filter((value): value is string => typeof value === "string" && value.length > 0)
 		.join("\n");
-	deps.state.setSessionContext(stableSystemPrompt ?? dynamicContext ?? "");
 	deps.state.setPendingSessionContext(session.sessionId, firstTurnContext);
 	emitLifecycleObservation({ stage: "session-start", sessionId: session.sessionId });
 }

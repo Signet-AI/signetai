@@ -32,11 +32,6 @@ interface SessionStartResult {
 	readonly contextVersion?: number;
 }
 
-interface PreCompactionResult {
-	readonly guidelines?: string;
-	readonly summaryPrompt?: string;
-}
-
 interface HookNotificationResult {
 	readonly inject?: string;
 	readonly dynamicContext?: string;
@@ -425,9 +420,9 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 				return;
 			}
 		},
-		"experimental.session.compacting": async (input, output): Promise<void> => {
+		"experimental.session.compacting": async (input): Promise<void> => {
 			try {
-				const result = await client.post<PreCompactionResult>(
+				await client.post(
 					"/api/hooks/pre-compaction",
 					{
 						harness: HARNESS,
@@ -437,11 +432,6 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 					},
 					READ_TIMEOUT,
 				);
-				if (result?.guidelines) {
-					output.context.push(result.guidelines);
-				} else if (sessionContext) {
-					output.context.push(sessionContext);
-				}
 			} catch {}
 		},
 		event: async ({

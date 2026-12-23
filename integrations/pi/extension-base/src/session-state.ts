@@ -37,8 +37,6 @@ export interface BaseSessionState {
 	setActiveSession(sessionId: string | undefined, sessionFile: string | undefined): void;
 	getActiveSessionId(): string | undefined;
 	getActiveSessionFile(): string | undefined;
-	setSessionContext(context: string): void;
-	getSessionContext(): string;
 	markSessionEnded(sessionId: string | undefined): void;
 	clearSessionEnded(sessionId: string | undefined): void;
 	sessionAlreadyEnded(sessionId: string | undefined): boolean;
@@ -74,7 +72,6 @@ export class BaseSessionStateStore implements BaseSessionState {
 
 	private activeSessionId: string | undefined;
 	private activeSessionFile: string | undefined;
-	private sessionContext = "";
 
 	setActiveSession(sessionId: string | undefined, sessionFile: string | undefined): void {
 		this.activeSessionId = sessionId;
@@ -87,14 +84,6 @@ export class BaseSessionStateStore implements BaseSessionState {
 
 	getActiveSessionFile(): string | undefined {
 		return this.activeSessionFile;
-	}
-
-	setSessionContext(context: string): void {
-		this.sessionContext = context;
-	}
-
-	getSessionContext(): string {
-		return this.sessionContext;
 	}
 
 	markSessionEnded(sessionId: string | undefined): void {

@@ -19,10 +19,6 @@ export const HIDDEN_SESSION_CONTEXT_CUSTOM_TYPE = "signet-pi-session-context";
 export const HIDDEN_CLOCK_CUSTOM_TYPE = "signet-pi-clock-context";
 export const HIDDEN_CONTEXT_CUSTOM_TYPE = "signet-pi-context";
 
-export interface PreCompactionResult {
-	readonly guidelines?: string;
-	readonly summaryPrompt?: string;
-}
 export type PiAgentMessage = BaseAgentMessage;
 export type PiSessionEntry = BaseSessionEntry;
 export type PiSessionHeader = BaseSessionHeader;

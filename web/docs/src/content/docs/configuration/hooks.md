@@ -70,7 +70,7 @@ Recall runs only when the prompt contains the name or an alias of an entity the 
 
 ## preCompaction
 
-`hooks.preCompaction` controls the instructions returned by [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction). Context profiles do not override it.
+`hooks.preCompaction` controls the instructions returned by [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction). Signet's integrations do not add these instructions to a harness's compaction, so the settings matter only to callers that use the response themselves. Context profiles do not override them.
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|

@@ -138,11 +138,6 @@ export interface SessionStartResult {
 	contextVersion?: number;
 }
 
-export interface PreCompactionResult {
-	summaryPrompt: string;
-	guidelines: string;
-}
-
 export interface UserPromptSubmitResult {
 	inject: string;
 	dynamicContext?: string;
@@ -415,8 +410,8 @@ export async function onPreCompaction(
 		messageCount?: number;
 		sessionKey?: string;
 	} = {},
-): Promise<PreCompactionResult | null> {
-	return daemonFetch(options.daemonUrl || DEFAULT_DAEMON_URL, "/api/hooks/pre-compaction", {
+): Promise<void> {
+	await daemonFetch(options.daemonUrl || DEFAULT_DAEMON_URL, "/api/hooks/pre-compaction", {
 		method: "POST",
 		body: {
 			harness,
@@ -1739,8 +1734,8 @@ const signetPlugin = {
 				return false;
 			};
 
-			const handleBeforeCompaction = async (event: Record<string, unknown>, ctx: unknown): Promise<unknown> => {
-				if (!cfg.enabled || !daemonReachable) return undefined;
+			const handleBeforeCompaction = async (event: Record<string, unknown>, ctx: unknown): Promise<void> => {
+				if (!cfg.enabled || !daemonReachable) return;
 				const resolved = resolveCtx(event, ctx);
 				const messageCount =
 					typeof event.messageCount === "number"
@@ -1758,24 +1753,13 @@ const signetPlugin = {
 					agentId: resolved.agentId,
 					sessionKey: resolved.sessionKey,
 				});
-				if (dedupeCompaction(beforeCompactions, dedupeKey)) {
-					return undefined;
-				}
+				if (dedupeCompaction(beforeCompactions, dedupeKey)) return;
 
-				const result = await onPreCompaction("openclaw", {
+				await onPreCompaction("openclaw", {
 					...opts,
 					sessionKey: resolved.sessionKey,
 					messageCount,
 				});
-				const parts = [result?.summaryPrompt, result?.guidelines].filter(
-					(value) => typeof value === "string" && value.length > 0,
-				);
-				if (parts.length === 0) {
-					return undefined;
-				}
-				return {
-					prependContext: parts.join("\n\n"),
-				};
 			};
 
 			const handleAfterCompaction = async (event: Record<string, unknown>, ctx: unknown): Promise<void> => {

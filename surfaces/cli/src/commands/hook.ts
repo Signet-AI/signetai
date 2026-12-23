@@ -757,7 +757,7 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 
 	hookCmd
 		.command("pre-compaction")
-		.description("Get summary instructions before session compaction")
+		.description("Record a checkpoint before session compaction")
 		.requiredOption("-H, --harness <harness>", "Harness name")
 		.option("--project <project>", "Project path")
 		.option("--agent-id <id>", "Agent ID")
@@ -769,23 +769,18 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			const sessionContext = pickString(input?.session_context, input?.sessionContext);
 			const transcriptPath = pickString(input?.transcript_path, input?.transcriptPath);
 			const agentId = pickString(options.agentId, pickHookAgentId(input, options.harness));
-			const data = await fetchHookData<{ summaryPrompt?: string; guidelines?: string; error?: string }>(
-				deps,
-				"pre-compaction",
-				"/api/hooks/pre-compaction",
-				{
-					method: "POST",
-					body: JSON.stringify({
-						harness: options.harness,
-						messageCount: options.messageCount,
-						sessionKey,
-						sessionContext,
-						transcriptPath,
-						...(agentId ? { agentId } : {}),
-						runtimePath: LEGACY_RUNTIME_PATH,
-					}),
-				},
-			);
+			const data = await fetchHookData<{ error?: string }>(deps, "pre-compaction", "/api/hooks/pre-compaction", {
+				method: "POST",
+				body: JSON.stringify({
+					harness: options.harness,
+					messageCount: options.messageCount,
+					sessionKey,
+					sessionContext,
+					transcriptPath,
+					...(agentId ? { agentId } : {}),
+					runtimePath: LEGACY_RUNTIME_PATH,
+				}),
+			});
 			if (!data) return;
 			if (data?.error) {
 				console.error(chalk.red(`Error: ${data.error}`));
@@ -793,8 +788,6 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			}
 			if (options.json) {
 				console.log(JSON.stringify(data, null, 2));
-			} else if (data?.summaryPrompt) {
-				console.log(data.summaryPrompt);
 			}
 		});
 
