@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
+import { withConfigLock } from "../config/runtime-file";
 import { closeDbAccessor } from "../db/owner/accessor";
 import { registerOrganizationRoutes } from "../http/routes/organization-routes";
 import { parseAuthConfig } from "./config";
@@ -141,6 +142,22 @@ describe("constrained operator settings", () => {
 		expect(JSON.stringify(audit)).not.toContain("Use reproducible examples.");
 		await restartTestDbAccessor(dir);
 		expect(await (await call("/api/org/operator/settings")).json()).toEqual(result);
+	});
+	test("a settings save waits for another config save and keeps what it wrote", async () => {
+		const file = join(dir, "agent.yaml");
+		const before = "auth:\n  mode: team\nembedding:\n  provider: none\n";
+		writeFileSync(file, before);
+		await claim();
+		const { saving } = await withConfigLock(dir, async () => {
+			const saving = call("/api/org/operator/settings", "PATCH", { section: "complete", value: true });
+			await Bun.sleep(300);
+			writeFileSync(file, `${before}search:\n  alpha: 0.42\n`);
+			return { saving };
+		});
+		expect((await saving).status).toBe(200);
+		const saved = readFileSync(file, "utf8");
+		expect(saved).toContain("alpha: 0.42");
+		expect(saved).toContain("complete: true");
 	});
 	test("members, compliance and agent keys cannot read or change instance settings", async () => {
 		writeFileSync(join(dir, "agent.yaml"), "embedding:\n  provider: none\n");

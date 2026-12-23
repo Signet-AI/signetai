@@ -31,6 +31,7 @@ import {
 	publishRuntimeConfig,
 	readRuntimeConfigFile,
 	requireValidConfig,
+	withConfigLock,
 	writeWorkspaceFile,
 } from "../../config/runtime-file";
 import { hasSecret } from "../../secrets/secrets";
@@ -136,9 +137,9 @@ export async function getOperatorSettings(p: Principal, workspace: string): Prom
 }
 export async function setOperatorSettings(p: Principal, workspace: string, raw: unknown): Promise<OperatorSettings> {
 	await authorizeOperator(p);
-	return writeOperatorSettings(p, workspace, raw, authorizeOperator);
+	return withConfigLock(workspace, () => writeOperatorSettings(p, workspace, raw, authorizeOperator));
 }
-export async function writeOperatorSettings(
+async function writeOperatorSettings(
 	p: Principal,
 	workspace: string,
 	raw: unknown,
