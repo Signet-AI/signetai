@@ -1,4 +1,9 @@
-export type RepairCursorKind = "relink-entities" | "backfill-hints" | "re-embed-migration" | "prune-generic-entities";
+export type RepairCursorKind =
+	| "relink-entities"
+	| "backfill-hints"
+	| "re-embed-migration"
+	| "prune-generic-entities"
+	| "deduplicate-semantic";
 
 export const ALL_AGENTS_SCOPE = "*";
 
@@ -8,7 +13,13 @@ export interface GenericEntityCursorKey {
 	readonly scanGeneration: number;
 }
 
+export interface SemanticDedupCursorKey {
+	readonly createdAt: string;
+	readonly id: string;
+}
+
 interface CursorKeys {
+	readonly "deduplicate-semantic": SemanticDedupCursorKey;
 	readonly "relink-entities": string;
 	readonly "backfill-hints": string;
 	readonly "re-embed-migration": string;
@@ -28,6 +39,14 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 function validKey<K extends RepairCursorKind>(kind: K, key: unknown): key is CursorKeys[K] {
+	if (kind === "deduplicate-semantic")
+		return (
+			isRecord(key) &&
+			typeof key.createdAt === "string" &&
+			key.createdAt.length > 0 &&
+			typeof key.id === "string" &&
+			key.id.length > 0
+		);
 	if (kind !== "prune-generic-entities") return typeof key === "string" && key.length > 0;
 	return (
 		isRecord(key) &&

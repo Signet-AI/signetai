@@ -257,6 +257,38 @@ describe("deduplication scope", () => {
 		});
 	});
 
+	it("continues from the cursor until it reaches an old duplicate pair", async () => {
+		seed("old-1", OWN, { embedding: vector(0, 600) });
+		seed("old-2", OWN, { embedding: vector(0.01, 600) });
+		for (let i = 0; i < 148; i++) seed(`own-${i}`, OWN, { embedding: vector(0, i * 2) });
+
+		const first = await dedupe();
+		expect(first).toMatchObject({ affected: 0, details: { semanticStoppedEarly: true } });
+		const cursor = Reflect.get(Reflect.get(Object(first), "details"), "cursor");
+		expect(typeof cursor).toBe("string");
+
+		expect(await dedupe({ cursor })).toMatchObject({
+			affected: 1,
+			details: { semanticStoppedEarly: false, cursor: null },
+		});
+		expect(live().filter((id) => id.startsWith("old"))).toHaveLength(1);
+		const foreign = await request("/api/repair/deduplicate", { agentId: "agent-b", semanticEnabled: true, cursor });
+		expect(foreign.status).toBe(400);
+	});
+
+	it("says rows remain when exact groups fill the batch, and hands back a usable cursor", async () => {
+		seed("own-1", OWN, { content: "same text", embedding: vector(0, 10) });
+		seed("own-2", OWN, { content: "same text", embedding: vector(0, 20) });
+		seed("near-1", OWN);
+		seed("near-2", OWN, { embedding: vector(0.01) });
+
+		const first = await dedupe({ batchSize: 1 });
+		expect(first).toMatchObject({ affected: 1, details: { semanticExamined: 0, semanticStoppedEarly: true } });
+		const cursor = Reflect.get(Reflect.get(Object(first), "details"), "cursor");
+
+		expect(await dedupe({ cursor })).toMatchObject({ affected: 1, details: { semanticStoppedEarly: false } });
+	});
+
 	it("stops at its time limit and says so, on dry runs too", async () => {
 		for (let i = 0; i < 5; i++) seed(`own-${i}`, OWN, { embedding: vector(0, i * 2) });
 

@@ -369,17 +369,38 @@ export function registerRepairRoutes(
 			const refused = await refuseOutsideToken(c, agentId);
 			if (refused) return refused;
 		}
+		if (body.cursor && (body.semanticEnabled !== true || agents.length !== 1))
+			return respondInvalid(c, "cursor", "needs semanticEnabled and one agent");
+		const decoded = readCursor(c, "deduplicate-semantic", agents[0] ?? "", body.cursor);
+		if (decoded instanceof Response) return decoded;
 		const ctx = resolveRepairContext(c);
-		return forAgents(c, "deduplicateMemories", agents, (agentId) =>
-			deduplicateMemories(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
+		const cursors: Record<string, string> = {};
+		const run = async (agentId: string): Promise<RepairResult> => {
+			const result = await deduplicateMemories(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
 				agentId,
 				batchSize: body.batchSize ?? undefined,
 				dryRun: body.dryRun ?? undefined,
 				semanticThreshold: body.semanticThreshold ?? undefined,
 				semanticEnabled: body.semanticEnabled ?? undefined,
+				cursor: decoded.key,
 				signal: c.req.raw.signal,
-			}),
-		);
+			});
+			const next: unknown = result.details?.cursor;
+			if (typeof next !== "object" || next === null || !("createdAt" in next) || !("id" in next)) return result;
+			const cursor = encodeRepairCursor("deduplicate-semantic", agentId, {
+				createdAt: String(next.createdAt),
+				id: String(next.id),
+			});
+			cursors[agentId] = cursor;
+			return { ...result, details: { ...result.details, cursor } };
+		};
+		if (agents.length === 1 && agents[0] !== undefined) return respondRepair(c, await run(agents[0]));
+		const results: RepairResult[] = [];
+		for (const agentId of agents) results.push(await run(agentId));
+		const combined = combineRepairResults("deduplicateMemories", results);
+		if (body.semanticEnabled !== true) return respondRepair(c, combined);
+		const semanticStoppedEarly = Object.keys(cursors).length > 0;
+		return respondRepair(c, { ...combined, details: { ...combined.details, semanticStoppedEarly, cursors } });
 	});
 
 	app.post("/api/repair/backfill-skipped", (c) =>

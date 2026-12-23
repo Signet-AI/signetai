@@ -5377,6 +5377,13 @@
             "null"
           ]
         },
+        "cursor": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dryRun": {
           "type": [
             "boolean",
