@@ -36,7 +36,7 @@ export type DocumentImportStatus =
 			readonly sourceId: string;
 			readonly extraction?: ImportExtractionOutcome;
 	  }
-	| { readonly fileName: string; readonly status: "failed"; readonly error: string };
+	| { readonly fileName: string; readonly status: "failed"; readonly error: string; readonly retryable?: true };
 
 export interface DocumentImportInput {
 	readonly author: WriteAuthor;
@@ -134,7 +134,10 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 		agentsDir,
 	);
 	if (added.ok === false)
-		return { status: { fileName: input.fileName, status: "failed", error: added.error }, persistedBytes };
+		return {
+			status: { fileName: input.fileName, status: "failed", error: added.error, retryable: true },
+			persistedBytes,
+		};
 	if (added.source.id !== sourceId)
 		await importClassification({
 			op: "import-document",
@@ -282,7 +285,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 			sourceId: added.source.id,
 			error: failure,
 		});
-		return { status: { fileName: input.fileName, status: "failed", error: failure }, persistedBytes };
+		return { status: { fileName: input.fileName, status: "failed", error: failure, retryable: true }, persistedBytes };
 	}
 }
 
