@@ -1,7 +1,7 @@
 import type { ProviderName } from "../../types/provider"
 import type { BenchmarkConfig, BenchmarkName } from "../../types/benchmark"
 import type { ConcurrencyConfig } from "../../types/concurrency"
-import type { SamplingConfig, SampleType } from "../../types/checkpoint"
+import type { SampleType } from "../../types/checkpoint"
 import { orchestrator, CheckpointManager } from "../../orchestrator"
 import { getAvailableProviders } from "../../providers"
 import { getAvailableBenchmarks } from "../../benchmarks"
@@ -12,6 +12,7 @@ import {
   isBenchmarkConfigFlag,
   parseCommaSeparated,
   readIdListFile,
+  samplingFromArgs,
 } from "../args"
 
 interface IngestArgs {
@@ -191,27 +192,13 @@ export async function ingestCommand(args: string[]): Promise<void> {
     }
   }
 
-  let sampling: SamplingConfig | undefined
-  if (parsed.sample) {
-    sampling = {
-      mode: "sample",
-      sampleType: parsed.sampleType || "consecutive",
-      perCategory: parsed.sample,
-    }
-  } else if (parsed.limit) {
-    sampling = {
-      mode: "limit",
-      limit: parsed.limit,
-    }
-  }
-
   await orchestrator.ingest({
     provider: parsed.provider as ProviderName,
     benchmark: parsed.benchmark as BenchmarkName,
     runId: parsed.runId,
     questionIds: parsed.questionIds,
     questionTypes: parsed.questionTypes,
-    sampling,
+    sampling: samplingFromArgs(parsed),
     concurrency: parsed.concurrency,
     benchmarkConfig: parsed.benchmarkConfig,
     force: parsed.force,

@@ -1,6 +1,6 @@
 import type { ProviderName } from "../../types/provider"
 import type { BenchmarkConfig, BenchmarkName } from "../../types/benchmark"
-import type { PhaseId, SamplingConfig, SampleType } from "../../types/checkpoint"
+import type { PhaseId, SampleType } from "../../types/checkpoint"
 import type { ConcurrencyConfig } from "../../types/concurrency"
 import { PHASE_ORDER, getPhasesFromPhase } from "../../types/checkpoint"
 import { orchestrator, CheckpointManager } from "../../orchestrator"
@@ -14,6 +14,7 @@ import {
   isBenchmarkConfigFlag,
   parseCommaSeparated,
   readIdListFile,
+  samplingFromArgs,
 } from "../args"
 
 const DEFAULT_JUDGE_MODEL = "gpt-4o"
@@ -234,20 +235,6 @@ export async function runCommand(args: string[]): Promise<void> {
 
   const phases = parsed.fromPhase ? getPhasesFromPhase(parsed.fromPhase) : undefined
 
-  let sampling: SamplingConfig | undefined
-  if (parsed.sample) {
-    sampling = {
-      mode: "sample",
-      sampleType: parsed.sampleType || "consecutive",
-      perCategory: parsed.sample,
-    }
-  } else if (parsed.limit) {
-    sampling = {
-      mode: "limit",
-      limit: parsed.limit,
-    }
-  }
-
   await orchestrator.run({
     provider: parsed.provider as ProviderName,
     benchmark: parsed.benchmark as BenchmarkName,
@@ -256,7 +243,7 @@ export async function runCommand(args: string[]): Promise<void> {
     answeringModel: parsed.answeringModel,
     questionIds: parsed.questionIds,
     questionTypes: parsed.questionTypes,
-    sampling,
+    sampling: samplingFromArgs(parsed),
     concurrency: parsed.concurrency,
     benchmarkConfig: parsed.benchmarkConfig,
     force: parsed.force,

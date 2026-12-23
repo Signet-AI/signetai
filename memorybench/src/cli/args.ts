@@ -1,5 +1,22 @@
 import { readFileSync } from "node:fs"
 import type { BenchmarkConfig } from "../types/benchmark"
+import type { SamplingConfig, SampleType } from "../types/checkpoint"
+
+export function samplingFromArgs(args: {
+  sample?: number
+  sampleType?: SampleType
+  limit?: number
+}): SamplingConfig | undefined {
+  if (args.sample) {
+    return {
+      mode: "sample",
+      sampleType: args.sampleType || "consecutive",
+      perCategory: args.sample,
+    }
+  }
+  if (args.limit) return { mode: "limit", limit: args.limit }
+  return undefined
+}
 
 export function parseCommaSeparated(value: string | undefined): string[] {
   if (!value) return []
