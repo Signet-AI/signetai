@@ -19,7 +19,16 @@ import { normalizeAndHashContent } from "../../recall/text/content-normalization
 import type { IntegrityCheckStatus } from "../integrity/integrity";
 import type { DbAccessor, ReadDb, SyncDbCallSiteToken, WriteDb } from "../owner/accessor";
 import { toFtsSchemaQueryDb } from "../owner/accessor";
-import { isDbOwnerMaintenanceClosing, type DbOwnerMaintenance, withRegisteredDbOwnerMaintenance } from "./maintenance";
+import {
+	getDbOwnerMaintenance,
+	isDbOwnerMaintenanceClosing,
+	type DbOwnerMaintenance,
+	type DbOwnerMaintenanceOptions,
+	ownerQueryAll,
+	ownerQueryOne,
+	withRegisteredDbOwnerMaintenance,
+} from "./maintenance";
+import { DbOwnerDeadlineError } from "../owner/client";
 import {
 	countChanges,
 	evidenceCompartmentInTx,
@@ -1864,6 +1873,10 @@ const DEDUP_UNPROTECTED = "m.pinned = 0 AND m.manual_override = 0";
 const DEDUP_COLUMNS = `m.id, m.content, ${DEDUP_IDENTITY} AS identity, m.tags, m.importance,
 	m.access_count, m.update_count, m.updated_at, m.pinned, m.manual_override`;
 const SEMANTIC_CANDIDATE_CAP = 100;
+const SEMANTIC_BUDGET_MS = 10_000;
+const SEMANTIC_QUERY_DEADLINE_MS = 5_000;
+const SEMANTIC_WINDOW = 64;
+const SEMANTIC_NEIGHBORS = 5;
 
 export async function getDedupStats(accessor: DbAccessor, agentId: string): Promise<DedupStats> {
 	return await accessor.withReadDbAsync(
@@ -2026,9 +2039,34 @@ export async function deduplicateMemories(
 		readonly semanticThreshold?: number;
 		readonly dryRun?: boolean;
 		readonly semanticEnabled?: boolean;
+		readonly semanticBudgetMs?: number;
+		readonly signal?: AbortSignal;
 	},
 ): Promise<DedupResult> {
 	const action = "deduplicateMemories";
+	const semanticEnabled = options.semanticEnabled ?? false;
+	const maintenance = semanticEnabled ? getDbOwnerMaintenance() : null;
+	if (semanticEnabled && !maintenance) {
+		const reason = "DB owner maintenance is unavailable";
+		return {
+			action,
+			outcome: { status: "unavailable", reason, retryAfterMs: 1000 },
+			affected: 0,
+			clusters: 0,
+			message: reason,
+		};
+	}
+	const search = async (maxClusters: number): Promise<SemanticSearch | undefined> =>
+		maintenance
+			? await findSemanticDuplicates(
+					maintenance.owner,
+					options.agentId,
+					options.semanticThreshold ?? cfg.repair.dedupSemanticThreshold,
+					maxClusters,
+					options.semanticBudgetMs ?? SEMANTIC_BUDGET_MS,
+					options.signal,
+				)
+			: undefined;
 	const gate = checkRepairGate(cfg, ctx, limiter, action, cfg.repair.dedupCooldownMs, cfg.repair.dedupHourlyBudget);
 
 	if (!gate.allowed) {
@@ -2042,9 +2080,7 @@ export async function deduplicateMemories(
 	}
 
 	const batchSize = options.batchSize ?? cfg.repair.dedupBatchSize;
-	const semanticThreshold = options.semanticThreshold ?? cfg.repair.dedupSemanticThreshold;
 	const dryRun = options.dryRun ?? false;
-	const semanticEnabled = options.semanticEnabled ?? false;
 	const hashClusters = await accessor.withReadDbAsync(
 		async (db) => {
 			return db
@@ -2066,9 +2102,7 @@ export async function deduplicateMemories(
 
 	if (dryRun) {
 		const totalExcess = hashClusters.reduce((sum, c) => sum + c.cnt - 1, 0);
-		const semantic = semanticEnabled
-			? await findSemanticDuplicates(accessor, options.agentId, semanticThreshold, batchSize)
-			: undefined;
+		const semantic = await search(batchSize);
 		const semanticClusterCount = semantic?.clusters.length ?? 0;
 		limiter.record(action);
 		const parts = [`${hashClusters.length} exact cluster(s), ${totalExcess} excess duplicate(s)`];
@@ -2111,9 +2145,9 @@ export async function deduplicateMemories(
 	}
 	let semantic: SemanticSearch | undefined;
 	if (semanticEnabled && totalClusters < batchSize) {
-		semantic = await findSemanticDuplicates(accessor, options.agentId, semanticThreshold, batchSize - totalClusters);
+		semantic = await search(batchSize - totalClusters);
 
-		for (const cluster of semantic.clusters) {
+		for (const cluster of semantic?.clusters ?? []) {
 			const removed = await withRepairWriteTx(
 				accessor,
 				(db) => {
@@ -2200,76 +2234,144 @@ function semanticDetails(search: SemanticSearch | undefined): Pick<RepairResult,
 	return { details: { semanticExamined: search.examined, semanticStoppedEarly: search.stoppedEarly } };
 }
 
+async function semanticVectorTable(owner: DbOwnerClient): Promise<string> {
+	const present = await ownerQueryOne<{ readonly name: string }>(
+		owner,
+		"repair.semantic-duplicates.schema",
+		"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'embedding_index_state'",
+	);
+	const state = present
+		? await ownerQueryOne<{ readonly active_profile_json?: unknown }>(
+				owner,
+				"repair.semantic-duplicates.projection",
+				"SELECT active_profile_json FROM embedding_index_state WHERE id = 1",
+			)
+		: undefined;
+	return activeVectorProjectionTable({ prepare: () => ({ get: () => state }) });
+}
+
+interface SemanticHit {
+	readonly id: string | null;
+	readonly embeddingId: string | null;
+	readonly content: string | null;
+	readonly distance: number;
+}
+
+async function findSemanticNeighbors(
+	owner: DbOwnerClient,
+	table: string,
+	agentId: string,
+	seed: SemanticCandidate,
+	threshold: number,
+	options: DbOwnerMaintenanceOptions,
+): Promise<readonly SemanticMember[]> {
+	const vector = `(SELECT embedding FROM ${table} WHERE id = ?)`;
+	const qualifying = (hits: readonly SemanticHit[]): readonly SemanticMember[] =>
+		hits
+			.flatMap(({ id, embeddingId, content, distance }) =>
+				id !== null && embeddingId !== null && content !== null && id !== seed.id && 1 - distance >= threshold
+					? [{ id, embeddingId, content }]
+					: [],
+			)
+			.slice(0, SEMANTIC_NEIGHBORS);
+	const window = await ownerQueryAll<SemanticHit>(
+		owner,
+		"repair.semantic-duplicates.window",
+		`WITH hits AS MATERIALIZED (
+			SELECT id, distance FROM ${table} WHERE embedding MATCH ${vector} AND k = ?
+		 )
+		 SELECT m.id, e.id AS embeddingId, hits.distance,
+			CASE WHEN ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED} THEN m.content END AS content
+		 FROM hits
+		 LEFT JOIN embeddings e ON e.id = hits.id AND e.source_type = 'memory'
+		 LEFT JOIN memories m ON m.id = e.source_id
+		 ORDER BY hits.distance`,
+		[seed.embeddingId, SEMANTIC_WINDOW, agentId, seed.identity],
+		options,
+	);
+	const near = qualifying(window);
+	const farthest = window.at(-1);
+	const crowded = window.length === SEMANTIC_WINDOW && farthest !== undefined && 1 - farthest.distance >= threshold;
+	if (near.length > 0 || !crowded) return near;
+
+	return qualifying(
+		await ownerQueryAll<SemanticHit>(
+			owner,
+			"repair.semantic-duplicates.identity-neighbors",
+			`SELECT m.id, e.id AS embeddingId, m.content, v.distance
+			 FROM ${table} v
+			 JOIN embeddings e ON e.id = v.id
+			 JOIN memories m ON m.id = e.source_id
+			 WHERE v.embedding MATCH ${vector} AND k = ?
+			   AND v.id IN (
+				SELECT e.id FROM memories m
+				JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
+				WHERE ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED}
+			   )
+			 ORDER BY v.distance`,
+			[seed.embeddingId, SEMANTIC_NEIGHBORS + 1, agentId, seed.identity],
+			options,
+		),
+	);
+}
+
 async function findSemanticDuplicates(
-	accessor: DbAccessor,
+	owner: DbOwnerClient,
 	agentId: string,
 	threshold: number,
 	maxClusters: number,
+	budgetMs: number,
+	signal: AbortSignal | undefined,
 ): Promise<SemanticSearch> {
 	const clusters: SemanticCluster[] = [];
 	const seen = new Set<string>();
+	const deadlineAt = Date.now() + budgetMs;
+	const queryOptions = (): DbOwnerMaintenanceOptions => ({
+		signal,
+		deadlineMs: Math.min(SEMANTIC_QUERY_DEADLINE_MS, Math.max(1_000, deadlineAt - Date.now())),
+	});
 	let examined = 0;
 	let stoppedEarly = false;
 
-	const candidates = await accessor.withReadDbAsync(
-		async (db) => {
-			return db
-				.prepare(
-					`SELECT m.id, m.content, e.id AS embeddingId, ${DEDUP_IDENTITY} AS identity
-				 FROM memories m
-				 JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
-				 WHERE m.is_deleted = 0 AND ${DEDUP_UNPROTECTED}
-				   AND ${DEDUP_AGENT}
-				 ORDER BY m.created_at DESC
-				 LIMIT ?`,
-				)
-				.all<SemanticCandidate>(agentId, SEMANTIC_CANDIDATE_CAP + 1);
-		},
-		{ siteToken: "db:repair.semantic-duplicates.candidates.read" },
-	);
-
-	for (const candidate of candidates) {
-		if (seen.has(candidate.id)) continue;
-		if (clusters.length >= maxClusters || examined >= SEMANTIC_CANDIDATE_CAP) {
-			stoppedEarly = true;
-			break;
-		}
-		examined++;
-
-		const neighbors = await accessor.withReadDbAsync(
-			async (db) => {
-				const vecTable = activeVectorProjectionTable(db);
-				const vecRow = db.prepare(`SELECT embedding FROM ${vecTable} WHERE id = ?`).get(candidate.embeddingId) as
-					| { embedding: Uint8Array }
-					| undefined;
-
-				if (!vecRow) return [];
-
-				const rows = db
-					.prepare(
-						`SELECT e.source_id AS id, e.id AS embeddingId, m.content, v.distance
-					 FROM ${vecTable} v
-					 JOIN embeddings e ON v.id = e.id
-					 JOIN memories m ON m.id = e.source_id
-					 WHERE v.embedding MATCH ? AND k = 6
-					   AND v.id IN (
-						SELECT e.id FROM memories m
-						JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
-						WHERE ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED}
-					   )
-					 ORDER BY v.distance`,
-					)
-					.all(vecRow.embedding, agentId, candidate.identity) as Array<SemanticMember & { distance: number }>;
-				return rows.filter((r) => r.id !== candidate.id && 1 - r.distance >= threshold);
-			},
-			{ siteToken: "db:repair.semantic-duplicates.neighbors.read" },
+	try {
+		const table = await semanticVectorTable(owner);
+		const candidates = await ownerQueryAll<SemanticCandidate>(
+			owner,
+			"repair.semantic-duplicates.candidates",
+			`SELECT m.id, m.content, e.id AS embeddingId, ${DEDUP_IDENTITY} AS identity
+			 FROM memories m
+			 JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
+			 JOIN ${table} v ON v.id = e.id
+			 WHERE m.is_deleted = 0 AND ${DEDUP_UNPROTECTED}
+			   AND ${DEDUP_AGENT}
+			 ORDER BY m.created_at DESC
+			 LIMIT ?`,
+			[agentId, SEMANTIC_CANDIDATE_CAP + 1],
+			queryOptions(),
 		);
 
-		if (neighbors.length > 0) {
-			seen.add(candidate.id);
-			for (const neighbor of neighbors) seen.add(neighbor.id);
-			clusters.push({ identity: candidate.identity, members: [candidate, ...neighbors] });
+		for (const candidate of candidates) {
+			if (seen.has(candidate.id)) continue;
+			if (
+				clusters.length >= maxClusters ||
+				examined >= SEMANTIC_CANDIDATE_CAP ||
+				(examined > 0 && Date.now() >= deadlineAt)
+			) {
+				stoppedEarly = true;
+				break;
+			}
+			const neighbors = await findSemanticNeighbors(owner, table, agentId, candidate, threshold, queryOptions());
+			examined++;
+
+			if (neighbors.length > 0) {
+				seen.add(candidate.id);
+				for (const neighbor of neighbors) seen.add(neighbor.id);
+				clusters.push({ identity: candidate.identity, members: [candidate, ...neighbors] });
+			}
 		}
+	} catch (error) {
+		if (!(error instanceof DbOwnerDeadlineError)) throw error;
+		stoppedEarly = true;
 	}
 
 	return { clusters, examined, stoppedEarly };
