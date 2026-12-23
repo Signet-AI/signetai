@@ -27,6 +27,7 @@ export type DaemonFetchResult<T> =
 			readonly status?: number;
 			readonly error?: string;
 			readonly body?: unknown;
+			readonly refused?: boolean;
 	  };
 
 export type DaemonStreamResult =
@@ -57,6 +58,10 @@ function isTimeoutError(err: unknown): boolean {
 	if (name === "AbortError" || name === "TimeoutError") return true;
 	const code = typeof err === "object" && err !== null ? Reflect.get(err, "code") : undefined;
 	return code === "ABORT_ERR";
+}
+function isConnectionRefused(err: unknown): boolean {
+	const code = typeof err === "object" && err !== null ? Reflect.get(err, "code") : undefined;
+	return code === "ConnectionRefused" || code === "ECONNREFUSED";
 }
 async function readHttpErrorBody(res: Response): Promise<{ readonly error?: string; readonly body?: unknown }> {
 	const text = await res.text().catch(() => "");
@@ -208,7 +213,7 @@ export function createDaemonClient(
 			if (isTimeoutError(err)) {
 				return { ok: false, reason: "timeout" };
 			}
-			return { ok: false, reason: "offline" };
+			return { ok: false, reason: "offline", refused: isConnectionRefused(err) };
 		}
 	};
 
