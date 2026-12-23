@@ -367,6 +367,10 @@ function absoluteConfigPath(raw: unknown, key: string): string {
 	return expanded;
 }
 
+function documentChunkWindow(size: number, overlap: number): { chunkSize: number; chunkOverlap: number } {
+	return { chunkSize: size, chunkOverlap: overlap < size ? overlap : Math.floor(size / 2) };
+}
+
 function clampPositive(raw: unknown, min: number, max: number, fallback: number): number {
 	if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
 	return Math.max(min, Math.min(max, raw));
@@ -927,12 +931,9 @@ export function loadPipelineConfig(yaml: Record<string, unknown>): ResolvedPipel
 				300000,
 				d.documents.workerIntervalMs,
 			),
-			chunkSize: clampPositive(documentsRaw?.chunkSize ?? raw.documentChunkSize, 200, 50000, d.documents.chunkSize),
-			chunkOverlap: clampPositive(
-				documentsRaw?.chunkOverlap ?? raw.documentChunkOverlap,
-				0,
-				10000,
-				d.documents.chunkOverlap,
+			...documentChunkWindow(
+				clampPositive(documentsRaw?.chunkSize ?? raw.documentChunkSize, 200, 50000, d.documents.chunkSize),
+				clampPositive(documentsRaw?.chunkOverlap ?? raw.documentChunkOverlap, 0, 10000, d.documents.chunkOverlap),
 			),
 			maxContentBytes: clampPositive(
 				documentsRaw?.maxContentBytes ?? raw.documentMaxContentBytes,

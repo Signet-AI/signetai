@@ -106,17 +106,10 @@ function chunkText(text: string, chunkSize: number, overlap: number): readonly s
 	if (text.length <= chunkSize) return [text];
 
 	const chunks: string[] = [];
-	let start = 0;
-
-	while (start < text.length) {
-		const end = Math.min(start + chunkSize, text.length);
-		chunks.push(text.slice(start, end));
-		const next = end - overlap;
-		if (next <= start) break;
-		start = next;
+	for (let start = 0; ; start += chunkSize - overlap) {
+		chunks.push(text.slice(start, start + chunkSize));
+		if (start + chunkSize >= text.length) return chunks;
 	}
-
-	return chunks;
 }
 
 function leaseDocumentJob(db: WriteDb, maxAttempts: number): DocumentJobRow | null {
