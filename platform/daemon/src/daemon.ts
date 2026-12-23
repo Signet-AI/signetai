@@ -14,7 +14,7 @@ import "./http/server/bun-socket-polyfill";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { opendir, readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import {
@@ -1421,8 +1421,7 @@ function startFileWatcher() {
 
 	const handleFileChange = (path: string) => {
 		logger.info("watcher", "File changed", { path });
-		const base = basename(path);
-		const isRuntimeConfig = base === AGENT_CONFIG_FILE;
+		const isRuntimeConfig = resolve(path) === resolve(AGENTS_DIR, AGENT_CONFIG_FILE);
 		if (isRuntimeConfig && !reloadRuntimeConfig(AGENTS_DIR)?.valid) return;
 		scheduleAutoCommit(path);
 
