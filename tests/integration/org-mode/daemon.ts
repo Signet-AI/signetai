@@ -52,7 +52,7 @@ export function watchGroup(pgid: number, runner: number, started: string): Child
 		[
 			"sh",
 			"-c",
-			's=$2; owned() { kill -0 -- "-$0" 2>/dev/null || return 1; now=$(echo $(ps -o lstart= -p "$0" 2>/dev/null)); [ -z "$now" ] || [ "$now" = "$s" ]; }; while kill -0 "$1" 2>/dev/null; do owned || exit 0; sleep 1; done; owned && kill -s TERM -- "-$0" 2>/dev/null; i=0; while owned; do [ "$i" -ge 10 ] && kill -s KILL -- "-$0"; i=$((i + 1)); sleep 1; done',
+			's=$2; owned() { kill -0 "-$0" 2>/dev/null || return 1; now=$(echo $(ps -o lstart= -p "$0" 2>/dev/null)); [ -z "$now" ] || [ "$now" = "$s" ]; }; while kill -0 "$1" 2>/dev/null; do owned || exit 0; sleep 1; done; owned && kill -TERM "-$0" 2>/dev/null; i=0; while owned; do [ "$i" -ge 10 ] && kill -KILL "-$0"; i=$((i + 1)); sleep 1; done',
 			String(pgid),
 			String(runner),
 			started,
