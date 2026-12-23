@@ -1,6 +1,9 @@
+import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { DbOwnerStatement } from "../../../db/owner/protocol";
 import { dbOwnerQuery, ownerStatement } from "../../../db/owner/runtime";
+import { purgeSourceItems } from "../../lifecycle/item-purge";
+import { sourceIdForObsidianRoot } from "../obsidian/graph";
 import type { NativeMemorySource } from "./provider";
 
 const PATH_PAGE = 200;
@@ -53,4 +56,39 @@ export async function* absentArtifactPaths(
 			after = rows.length < PATH_PAGE ? undefined : rows.at(-1)?.source_path;
 		}
 	}
+}
+
+interface VaultReconciliation {
+	readonly source: NativeMemorySource;
+	readonly agentId: string;
+	readonly present: ReadonlySet<string>;
+	readonly covers: (source: NativeMemorySource, filePath: string) => boolean;
+	readonly signal: AbortSignal;
+}
+
+export async function reconcileVault(input: VaultReconciliation): Promise<string | undefined> {
+	const { source, agentId, present, covers, signal } = input;
+	let kept: string | undefined;
+	for await (const file of absentArtifactPaths(source, agentId, present, signal)) {
+		if (covers(source, file)) {
+			if (present.size === 0) kept = "the vault folder has no notes; nothing was removed";
+			if (present.size === 0 || !(await isGone(file))) continue;
+		}
+		await purgeSourceItems({
+			sourceId: source.sourceId ?? sourceIdForObsidianRoot(source.root),
+			agentId,
+			sourcePaths: [file],
+			at: new Date().toISOString(),
+			fence: () => !signal.aborted,
+			vaultRoot: source.root,
+		});
+	}
+	return kept;
+}
+
+function isGone(path: string): Promise<boolean> {
+	return lstat(path).then(
+		() => false,
+		(error: unknown) => error instanceof Error && Reflect.get(error, "code") === "ENOENT",
+	);
 }

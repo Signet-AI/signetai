@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addObsidianSource, loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
@@ -385,4 +385,61 @@ test.each(Object.keys(refusals))("a scan with an %s note settles as partial and 
 		["B.md", 0],
 		["C.md", 1],
 	]);
+});
+
+const emptied: Readonly<Record<string, () => void>> = {
+	"nothing at all": () => {},
+	"only its settings folder": () => mkdirSync(join(vault, ".obsidian")),
+	"only files that are not notes": () => writeFileSync(join(vault, "photo.png"), "png"),
+};
+
+test.each(Object.keys(emptied))("a vault folder with %s keeps every note until the vault is back", async (left) => {
+	deps = { ...deps, startBridge: embedded };
+	const source = addVault();
+	for (const name of ["Alpha", "Beta"]) note(name, LONG);
+	await poll(source);
+	const before = contents(source);
+	const indexedAt = lastIndexedAt();
+	renameSync(vault, `${vault}-away`);
+	mkdirSync(vault);
+	emptied[left]?.();
+	expect(await poll(source)).toMatchObject({
+		status: "paused",
+		pauseReason: "the vault folder has no notes; nothing was removed",
+	});
+	expect(contents(source)).toEqual(before);
+	expect(derived(source, "Alpha")).toEqual({ search: 1, chunks: 1, entities: 1 });
+	expect(lastIndexedAt()).toBe(indexedAt);
+	rmSync(vault, { recursive: true, force: true });
+	renameSync(`${vault}-away`, vault);
+	expect((await poll(source))?.status).toBe("complete");
+	expect(contents(source)).toEqual(before);
+});
+
+test("a note that is still on disk is never removed, even when the scan did not return it", async () => {
+	const source = addVault();
+	for (const name of ["Alpha", "Blank", "Linked"]) note(name);
+	await poll(source);
+	const before = contents(source);
+	writeFileSync(join(vault, "Blank.md"), "");
+	renameSync(join(vault, "Linked.md"), join(dir, "Linked.md"));
+	symlinkSync(join(dir, "Linked.md"), join(vault, "Linked.md"));
+	await poll(source);
+	expect(contents(source)).toEqual(before);
+});
+
+test("a note that disappears and comes back unchanged is indexed again by the next scan", async () => {
+	deps = { ...deps, startBridge: embedded };
+	const source = addVault();
+	for (const name of ["Alpha", "Beta"]) note(name, LONG);
+	await poll(source);
+	const before = contents(source);
+	renameSync(join(vault, "Beta.md"), join(dir, "Beta.md"));
+	await poll(source);
+	expect(contents(source)).toContainEqual(["Beta.md", 1, ""]);
+	expect(derived(source, "Beta")).toEqual({ search: 0, chunks: 0, entities: 0 });
+	renameSync(join(dir, "Beta.md"), join(vault, "Beta.md"));
+	await poll(source);
+	expect(contents(source)).toEqual(before);
+	expect(derived(source, "Beta")).toEqual({ search: 1, chunks: 1, entities: 1 });
 });

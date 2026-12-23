@@ -1,11 +1,10 @@
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import { resolveHome as resolveClaudeHome } from "@signet/connector-claude-code/home";
 import { resolveHome as resolveCodexHome } from "@signet/connector-codex/home";
 import { resolveHome as resolveHermesHome } from "@signet/connector-hermes-agent/home";
 
 import { basename, dirname, join, relative, resolve } from "node:path";
 import {
-	attemptAsync,
 	DEFAULT_OBSIDIAN_EXCLUDE_GLOBS,
 	LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE,
 	SOURCE_CHUNK_SOURCE_TYPE,
@@ -32,7 +31,7 @@ import {
 	readNativeSourceSyncState,
 	clearNativeSourceSyncCheckpoint,
 } from "./sync-state";
-import { absentArtifactPaths } from "./absent-files";
+import { absentArtifactPaths, reconcileVault } from "./absent-files";
 import type { EmbeddingConfig } from "../../../config/memory-config";
 import { hashNormalizedBody } from "../../lifecycle/artifact-body";
 import { purgeSourceItems } from "../../lifecycle/item-purge";
@@ -1238,8 +1237,8 @@ function unfinishedReason(rootExists: boolean, scanComplete: boolean, refused: n
 	return undefined;
 }
 
-async function vaultMounted(root: string): Promise<boolean> {
-	return ((await attemptAsync(() => readdir(root))) ?? []).length > 0;
+function coversFile(source: NativeMemorySource, filePath: string): boolean {
+	return safeRelativePath(source.root, filePath) !== null && matchesPattern(source, filePath) !== null;
 }
 
 function sourceNeedsProvider(source: NativeMemorySource, options: NativeMemoryBridgeOptions): boolean {
@@ -1603,7 +1602,15 @@ export function startNativeMemoryBridge(
 			} else if (sourceNeedsProvider(source, options) && rootExists && scanComplete) {
 				await clearNativeSourceSyncCheckpoint({ agentId, source, signal });
 			}
-			const unfinished = sourcePaused ? undefined : unfinishedReason(rootExists, scanComplete, refused);
+			let unfinished = sourcePaused ? undefined : unfinishedReason(rootExists, scanComplete, refused);
+			if (rootExists ? scanComplete && scannedFromRoot && refused === 0 : source.harness !== "obsidian") {
+				const currentPaths = new Set([...current].map((file) => file.replace(/\\/g, "/")));
+				if (source.harness === "obsidian")
+					unfinished = await reconcileVault({ source, agentId, present: currentPaths, covers: coversFile, signal });
+				else
+					for await (const file of absentArtifactPaths(source, agentId, currentPaths, signal))
+						await removeNativeMemoryFile(source, file, agentId, signal);
+			}
 			if (source.harness === "obsidian" && unfinished !== undefined)
 				pausedSources.push({
 					sourceKey: durableKey,
@@ -1615,12 +1622,6 @@ export function startNativeMemoryBridge(
 					resumeFrontier: scanComplete ? null : resumeCheckpointPath,
 					pauseReason: unfinished,
 				});
-			if (rootExists ? scanComplete && scannedFromRoot && refused === 0 : source.harness !== "obsidian") {
-				const currentPaths = new Set([...current].map((file) => file.replace(/\\/g, "/")));
-				if (source.harness !== "obsidian" || (await vaultMounted(source.root)))
-					for await (const file of absentArtifactPaths(source, agentId, currentPaths, signal))
-						await removeNativeMemoryFile(source, file, agentId, signal);
-			}
 		}
 		lastSyncResult = {
 			status: pausedSources.length > 0 ? "paused" : totalRejected > 0 ? "degraded" : "complete",
