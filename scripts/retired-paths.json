@@ -1,5 +1,10 @@
 [
 	{
+		"path": "platform/daemon/src/sources/lifecycle/index-progress.ts",
+		"reason": "Every configured-source run is admitted and settled by sources/lifecycle/source-runs.ts; do not restore a separate job registry.",
+		"retiredIn": "2026-12-23"
+	},
+	{
 		"path": "surfaces/cli/templates/scripts/generate-harness-configs.py",
 		"reason": "Harness identity files are projected by platform/daemon/src/harness/identity/projection.ts for connected harnesses only; do not restore a script that writes every harness unconditionally.",
 		"retiredIn": "2026-12-20"
