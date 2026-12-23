@@ -34,7 +34,11 @@ afterEach(() => {
 function makeProgram(
 	offlineRequest: (path: string, opts?: RequestInit) => Promise<unknown>,
 	reconcileDaemon?: () => Promise<boolean>,
-	daemonResult: Extract<DaemonFetchResult<never>, { ok: false }> = { ok: false, reason: "offline" },
+	daemonResult: Extract<DaemonFetchResult<never>, { ok: false }> = {
+		ok: false,
+		reason: "offline",
+		refused: true,
+	},
 ) {
 	const calls: Array<{ path: string; opts?: RequestInit }> = [];
 	const program = new Command();
@@ -126,7 +130,8 @@ describe("daemon-off update command fallback regressions", () => {
 	] as const)("%s fails with the daemon's reason and never writes around it", async (_name, args) => {
 		for (const [result, reason] of [
 			[{ ok: false, reason: "http", status: 503, error: "agent.yaml is busy" }, "agent.yaml is busy"],
-			[{ ok: false, reason: "timeout" }, "did not answer in time"],
+			[{ ok: false, reason: "timeout" }, "did not answer"],
+			[{ ok: false, reason: "offline", refused: false }, "did not answer"],
 		] as const) {
 			const { calls, program } = makeProgram(async () => ({ success: true }), undefined, result);
 			await expect(invoke(program, [...args])).rejects.toThrow(reason);

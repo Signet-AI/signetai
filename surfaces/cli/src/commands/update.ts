@@ -33,7 +33,7 @@ interface UpdateDeps {
 const UPDATE_INSTALL_TIMEOUT_MS = 15 * 60_000;
 const SAVE_SETTINGS_TIMEOUT_MS = 20_000;
 
-const NO_ANSWER = "the daemon did not answer in time; run `signet update status` to see the current settings";
+const NO_ANSWER = "the daemon did not answer; run `signet update status` to see the current settings";
 
 type UpdateChannel = "stable" | "nightly";
 
@@ -73,11 +73,12 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 		}
 		const result = await deps.fetchDaemonResult<Saved>(path, opts);
 		if (result.ok && result.data.success) return result.data;
-		if (!result.ok && result.reason === "offline" && deps.offline) {
+		if (!result.ok && result.refused && deps.offline) {
 			const saved = await deps.offline.request<Saved>(path, opts);
 			if (saved?.success) return saved;
 		}
-		const reason = result.ok ? undefined : (result.error ?? (result.reason === "timeout" ? NO_ANSWER : undefined));
+		const unanswered = !result.ok && !result.refused && (result.reason === "timeout" || result.reason === "offline");
+		const reason = result.ok ? undefined : (result.error ?? (unanswered ? NO_ANSWER : undefined));
 		throw new Error(`Failed to ${action}${reason ? `: ${reason}` : ""}`);
 	};
 
