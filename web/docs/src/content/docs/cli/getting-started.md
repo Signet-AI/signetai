@@ -76,7 +76,7 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 | `--file <path>` | Apply a setup plan from a JSON file. |
 | `--json <plan>` | Apply an inline JSON setup plan. |
 | `--schema` | Print the JSON Schema for setup plans and exit. |
-| `--dry-run` | Print the resolved plan as JSON on stdout without applying it or writing anything. |
+| `--dry-run` | Print the resolved plan as JSON on stdout without applying it or writing anything. Status text goes to stderr. With flags instead of a plan, it exits `1` if the workspace already has a Signet installation. |
 
 A plan is for a fresh setup. It does not carry credentials for an interactive provider sign-in. Reconfigure an existing workspace in the dashboard or with `--non-interactive`. The retired `extractionConnect` plan field is rejected.
 

@@ -171,7 +171,7 @@ without turning it into saved memories. Source kinds are `obsidian`,
 | `POST /api/sources/discord` | `connectors`; also `admin` when `syncMode` is `desktop-cache` or `desktopCachePath` is set. |
 | `POST /api/sources/github`, `notion`, `web` | `connectors` |
 | `GET /api/sources/:sourceId/snapshot`, `POST /api/sources/:sourceId/snapshot/import` | `connectors` |
-| `DELETE /api/sources/:sourceId`, `PATCH /api/sources/:sourceId`, `POST /api/sources/:sourceId/reindex` | `connectors`; a `PATCH` that sets an Obsidian `root` or a Discord `desktopCachePath` also needs `admin` and runs only on the instance host. |
+| `DELETE /api/sources/:sourceId`, `PATCH /api/sources/:sourceId`, `POST /api/sources/:sourceId/reindex` | `connectors`; a `PATCH` that sets an Obsidian `root` or a Discord `desktopCachePath` also needs `admin`. In a claimed organization, that `PATCH` runs only on the instance host unless the `sources.filesystem` [remote feature](/api/organization/#remote-features) is allowed. |
 | `POST /api/sources/import` | `documents`; the `paths` field also requires `admin`. |
 | `/api/sources/imports` and everything below it | `modify` |
 
@@ -313,20 +313,26 @@ Return one source, its stats, and its health diagnostics.
 }
 ```
 
+When a diagnostic query fails, the status is `unknown`. Otherwise the first
+matching row applies:
+
 | `health.status` | When |
 |-----------------|------|
 | `unhealthy` | `permission.status` is `denied`. |
-| `degraded` | Source failures, partial or stale Discord checkpoints, deleted artifacts, or orphan chunks. |
+| `degraded` | Source failures, partial or stale Discord checkpoints, tombstones of removed items (`purge.deletedArtifacts`), or orphan chunks. Tombstones stay until the source is removed, so one removed item keeps the source `degraded` (BUGREF-A-2). |
+| `healthy` | An evidence count found artifacts, chunks, or imported conversations. |
+| `unknown` | An evidence count could not be read and no other count found anything. |
 | `empty` | Every evidence count was read and found nothing: no artifacts, no chunks, and for `import` sources no imported conversations. |
-| `healthy` | None of the above. |
-| `unknown` | A count or diagnostic could not be read; `error` explains why and the counts are placeholders. `stats.error` is set when the artifact and chunk counts failed. |
+
+With `unknown`, `error` explains why and the counts are placeholders.
+`stats.error` is set when the artifact and chunk counts failed.
 
 - `checkpoints` and `latestCheckpointAt` are populated only for Discord. A
   checkpoint is stale when it is more than 60 seconds older than the source's
   `lastIndexedAt`.
 - `failures` counts recorded fetch failures for every kind, including Discord.
-- `importedConversations` is present for `import` sources and counts the
-  live conversations the source owns, up to 10,000.
+- `importedConversations` is present for `import` sources when the count could
+  be read. It counts the live conversations the source owns, up to 10,000.
 - `permission` applies to Obsidian and Discord sources. On macOS, a path
   blocked by privacy protection gives `{ "status": "denied", "issues": [{
   "path": "...", "guidance": "..." }] }`; the guidance names Full Disk Access
@@ -554,35 +560,44 @@ same source return `409`.
 ### PATCH /api/sources/:sourceId
 
 Change a source's settings. The body takes the same fields as the kind's add
-route (for example `name`, `channelFilter`, `resourceTypes`, `maxPages`).
-Omitted fields keep their stored values; the merged settings are validated
-before anything is saved. Unknown fields and wrong types return `400`.
+route (for example `name`, `channelFilter`, `resourceTypes`, `maxPages`), but
+not the aliases `path`, `guildId`, `channels`, and `repo`. Omitted fields keep
+their stored values; the merged settings are validated before anything is
+saved. Unknown fields and wrong types return `400`.
 
-Changing a field the source ID is derived from (guild IDs, sync mode, repos,
-`tokenRef` for Notion, or the URL) returns `409`; add a new source instead.
+Changing a field the source ID is derived from returns `409`; add a new source
+instead. Those fields are the Discord guild IDs, the cache path of a
+`desktop-cache` source, the GitHub repos, the Notion `tokenRef`, and the web
+URL. A Discord source can switch between `rest` and `gateway-tail`, but not to
+or from `desktop-cache`.
+
 For an Obsidian source, a new `root` moves the source. The new folder is
 checked first: it must resolve to an existing directory (`400` otherwise),
 and no other source may already index it (`409`). Only then is the old source
 removed through `DELETE /api/sources/:sourceId` and the new folder added with
 the old name and excludes. The response then includes `previous`, the removal
-response for the old source. A rejected move leaves the source unchanged.
+response for the old source. A move that fails these checks leaves the source
+unchanged.
 
 The source is read again after the request body arrives and once more while
 the change holds the source's lock. If the source was removed in the
-meantime the route returns `404`; if it was removed and added again (a new
-generation) it returns `409`. Nothing is written in either case.
+meantime the route returns `404`; if its `generation` changed, for example
+because it was removed and added again, it returns `409`. Nothing is written in
+either case.
 
-**Response**: `202`, see [Add-source response](#add-source-response).
-`import` sources cannot be changed (`400`).
+**Response**: `202`, the [add-source response](#add-source-response) without
+`indexed`. `import` sources cannot be changed (`400`).
 
 ### POST /api/sources/:sourceId/reindex
 
 Queue indexing with the source's stored settings. Takes no body.
 
-**Response**: `202`, see [Add-source response](#add-source-response).
-Returns `409` for kinds that cannot be re-indexed (`capabilities.reindex` is
-`false`, which today means `import`). Like `PATCH`, it returns `404` or `409`
-without writing when the source was removed or replaced while it waited.
+**Response**: `202`, the [add-source response](#add-source-response) without
+`indexed`. When a job is already queued or running, `job` is that job and no
+second run is queued. Returns `409` for kinds that cannot be re-indexed
+(`capabilities.reindex` is `false`, which today means `import`). Like `PATCH`,
+it returns `404` or `409` without writing when the source was removed or
+replaced while it waited.
 
 ### GET /api/sources/:sourceId/snapshot
 

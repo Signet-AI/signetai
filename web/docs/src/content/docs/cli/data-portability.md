@@ -208,4 +208,4 @@ signet embed backfill --model-mismatch --dry-run
 | `--json` | off | Print JSON. |
 | `--wait` | off | Organization targets: wait for the job. |
 
-Both commands need the daemon. Against a signed-in organization they run as tracked jobs, and `--all` and `--model-mismatch` are refused; run those on the host with `--local`. See [Daemon commands](/cli/operations/#daemon-commands) if the daemon is not running.
+Both commands need the daemon and exit `5` when it is not running. Against a signed-in organization they run as tracked jobs, and `--all` and `--model-mismatch` are refused; run those on the host with `--local`. See [Daemon commands](/cli/operations/#daemon-commands) if the daemon is not running.

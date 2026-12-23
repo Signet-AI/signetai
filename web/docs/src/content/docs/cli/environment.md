@@ -14,6 +14,7 @@ This page covers how `signet` reports success and failure to scripts. Environmen
 | `2` | Command-specific: see the table below. |
 | `3` | Authentication required or expired (`401`); `--json` includes the reason. |
 | `4` | Permission denied (`403`); `--json` includes the reason. |
+| `5` | The daemon is not running or cannot be reached. Only [some commands](#daemon-not-running) use it; `--json` includes the reason `daemon_unavailable`. |
 
 Commands with their own exit codes:
 
@@ -31,7 +32,25 @@ Commands with their own exit codes:
 
 `signet hook` exits 0 on daemon failures so a harness keeps running without Signet. `signet hook session-start` prints the identity files from disk when the daemon is offline or times out.
 
-Commands that need the daemon, such as `signet remember`, `signet recall`, `signet api-key`, and the `knowledge` and `ontology` commands, print "Daemon is not running" and exit `5` when the daemon is down, so a script can tell "start the daemon and retry" from other failures. `signet hook` keeps exiting `0` (see above).
+### Daemon not running
+
+These commands exit `5` when the daemon is down, so a script can start the daemon and retry:
+
+- `signet remember`, `signet recall`, and `signet search`
+- `signet memory list` and `signet memory show`
+- `signet embed audit` and `signet embed backfill`
+- `signet knowledge`, every subcommand
+- `signet ontology`, every subcommand except `config`
+- `signet api-key create`, `list`, and `revoke`
+- `signet repair migration-verify`
+
+All of them print "Daemon is not running" to stderr, except `repair migration-verify`, which prints "Could not reach Signet daemon". A request that times out exits `1`.
+
+Other commands that need the daemon exit `1` when it is down, including `signet session`, `signet dream`, `signet route`, `signet repair queue`, `signet bypass`, and `signet export transcripts`.
+
+Against a signed-in organization, `signet api-key` and `signet embed` exit `1` when the instance cannot be reached.
+
+Every command in the list except `repair migration-verify` checks for a daemon before it sends a request. That check ignores `--url`, `--local`, and the address saved by `signet login`, so a command can exit `5` even though its target is reachable (BUGREF-B2-1). Set `SIGNET_DAEMON_URL` to the target's address to avoid this.
 
 ## Automation notes
 

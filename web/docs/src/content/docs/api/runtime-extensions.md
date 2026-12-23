@@ -30,8 +30,8 @@ with `reason: "host_operation_local_only"`. See
 
 The filesystem document connector routes were retired. Every `/api/connectors`
 route returns `410` with `code: "CONNECTORS_RETIRED"` and a `replacement` that
-names `POST /api/sources/obsidian`. Use the [Sources API](/api/documents-sources/) to
-index folders. See [Connectors](/connectors/).
+names `POST /api/sources/obsidian`. Use the
+[Sources API](/api/documents-sources/) to index folders.
 
 ## Agents
 

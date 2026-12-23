@@ -116,7 +116,7 @@ Normal usage events never include:
 - Raw session keys. Session events carry a hash of the session key.
 - Credentials as event properties.
 
-Crash reports (`error.occurred`) are different. They contain the error type, the error message truncated to 400 characters, the first eight nonempty lines of the stack (the first line is usually the error heading), and uptime. Control characters in the message are replaced with spaces. The message and stack lines can contain whatever text the error had. Resource and runtime-pressure data is sent as coarse buckets, not raw values.
+Crash reports (`error.occurred`) are different. They contain the error type, the error message truncated to 400 characters, the first eight nonempty lines of the stack (the first line is usually the error heading), and uptime. Control characters in the message are replaced with spaces, and `/home/<user>` and `/Users/<user>` in the message and stack become `~`. The rest of the text is sent as the error had it. Resource and runtime-pressure data is sent as coarse buckets, not raw values.
 
 ## Events
 

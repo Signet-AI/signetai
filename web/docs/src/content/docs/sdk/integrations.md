@@ -1,6 +1,6 @@
 ---
 title: "SDK integrations"
-description: "React hooks, Vercel AI SDK and OpenAI tool adapters, lifecycle hook methods, and document connectors."
+description: "React hooks, Vercel AI SDK and OpenAI tool adapters, and lifecycle hook methods."
 ---
 
 ## React
@@ -85,28 +85,26 @@ These methods call the `/api/hooks/*` routes that harness connectors use. Reques
 
 | Method | Route | SDK parameters |
 |---|---|---|
-| `sessionStart(opts)` | `POST /api/hooks/session-start` | `sessionKey` (required), `harness`, `project`, `runtimePath` |
-| `userPromptSubmit(opts)` | `POST /api/hooks/user-prompt-submit` | `sessionKey` (required), `prompt` (required), `project` |
-| `sessionEnd(opts)` | `POST /api/hooks/session-end` | `sessionKey` (required), `harness` (required), `project`, `transcript`, `transcriptPath`, `sessionId`, `agentId`, `capturedAt`, `reason` |
-| `sessionEndFireAndForget(opts)` | `POST /api/hooks/session-end` | Same fields, all optional. Returns nothing and discards errors. |
-| `hookRemember(opts)` | `POST /api/hooks/remember` | `content` (required), `type`, `importance`, `tags`, `who`, `sessionKey`, `runtimePath` |
-| `hookRecall(opts)` | `POST /api/hooks/recall` | `query` (required), `keywordQuery`, `limit`, `project`, `type`, `tags`, `who`, `since`, `until`, `time`, `expand`, `sessionKey`, `agentId`, `includeRecalled`, `runtimePath` |
+| `sessionStart(opts)` | `POST /api/hooks/session-start` | `sessionKey` and `harness` (required), `project`, `runtimePath` |
+| `userPromptSubmit(opts)` | `POST /api/hooks/user-prompt-submit` | `sessionKey`, `harness`, and `prompt` (required), `project` |
+| `sessionEnd(opts)` | `POST /api/hooks/session-end` | `sessionKey` and `harness` (required), `project`, `transcript`, `transcriptPath`, `sessionId`, `agentId`, `capturedAt`, `reason` |
+| `sessionEndFireAndForget(opts)` | `POST /api/hooks/session-end` | Same fields plus `summary`, `cwd`, and `runtimePath`, all optional in the type. Returns nothing and discards errors. |
+| `hookRemember(opts)` | `POST /api/hooks/remember` | `content` and `harness` (required), `type`, `importance`, `tags`, `who`, `sessionKey`, `runtimePath` |
+| `hookRecall(opts)` | `POST /api/hooks/recall` | `query` and `harness` (required), `keywordQuery`, `limit`, `project`, `type`, `tags`, `who`, `since`, `until`, `time`, `expand`, `sessionKey`, `agentId`, `includeRecalled`, `runtimePath` |
 | `checkpointExtract(opts)` | `POST /api/hooks/session-checkpoint-extract` | `harness` and `sessionKey` (required), `agentId`, `project`, `transcript`, `transcriptPath`, `transcriptUpload`, `runtimePath` |
-| `preCompaction(opts)` | `POST /api/hooks/pre-compaction` | `sessionKey` (required), `harness`, `agentId`, `project`, `sessionContext`, `messageCount`, `transcript`, `transcriptPath`, `transcriptUpload`, `runtimePath`, `context` |
-| `compactionComplete(opts)` | `POST /api/hooks/compaction-complete` | `sessionKey` (required), `summary` (required), `project` |
+| `preCompaction(opts)` | `POST /api/hooks/pre-compaction` | `sessionKey` and `harness` (required), `agentId`, `project`, `sessionContext`, `messageCount`, `transcript`, `transcriptPath`, `transcriptUpload`, `runtimePath`, `context` |
+| `compactionComplete(opts)` | `POST /api/hooks/compaction-complete` | `sessionKey`, `harness`, and `summary` (required), `project` |
 | `getSynthesisConfig()` | `GET /api/hooks/synthesis/config` | none |
-| `requestSynthesis({ project?, force? })` | `POST /api/hooks/synthesis` | `project`, `force` |
+| `requestSynthesis(opts?)` | `POST /api/hooks/synthesis` | `project`, `force`; neither changes the result |
 
 `rememberHook` and `recallHook` are aliases of `hookRemember` and `hookRecall`.
 
-The daemon requires `harness` on every hook route above except the synthesis routes, and every SDK hook method requires it in its type. `userPromptSubmit` sends its `prompt` option as `userMessage`. The daemon ignores the `context` field of `preCompaction`; send `sessionContext` instead.
+The daemon requires `harness` on every hook route above except the synthesis routes, and every SDK hook method except `sessionEndFireAndForget` requires it in its type. `userPromptSubmit` sends its `prompt` option as `userMessage`. The daemon ignores the `context` field of `preCompaction`; send `sessionContext` instead.
+
+`compactionComplete` can resolve without saving. When the daemon refuses the summary, the result has `success: false`, `saved: false`, and an `outcome` with the reason.
 
 `sessionEnd` takes no `summary` field. `checkpointExtract` and `preCompaction` accept `transcriptUpload: { uploadId }` in place of inline transcript text. The `transcriptCaptureJobId` they return identifies a queued transcript capture, not a finished one.
 
 With a `NodeTransport`, `sessionEnd`, `checkpointExtract`, and `preCompaction` go through the durable outbox, and large transcripts are uploaded in chunks. See [Durable hook delivery](/sdk/core-client/#durable-hook-delivery).
 
-`requestSynthesis` asks the daemon to run MEMORY.md synthesis and returns `{ message, triggered }`. It does not accept generated MEMORY.md content.
-
-## Connectors
-
-The connector methods (`listConnectors`, `createConnector`, `syncConnector`, and the rest) were removed with the retired `/api/connectors` routes, which now return HTTP 410. Index folders and services with [Sources](/sources/) instead.
+`requestSynthesis` returns the rendered `MEMORY.md` projection. It does not write `MEMORY.md` or start Dreaming; to request a Dreaming pass, call [`POST /api/dream/trigger`](/api/knowledge-ontology/#post-apidreamtrigger). It resolves to `{ harness, model, prompt, fileCount, indexBlock }`, with the Markdown in `prompt`, but the SDK types the result as `{ message, triggered }`. `getSynthesisConfig` resolves to `{ timeout, maxTokens, idleGapMinutes }`, which also differs from its type (BUGREF-A-1).

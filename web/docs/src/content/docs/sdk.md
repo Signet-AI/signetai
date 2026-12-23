@@ -35,7 +35,7 @@ The package is ESM only. Optional peer dependencies: `react` 18 or later for the
 
 - [SDK quickstart](/sdk/getting-started/): construct a client and make the first memory calls.
 - [Core client](/sdk/core-client/): client options, request control, retries, Node target resolution, credentials, durable delivery, and the memory, document, session, secret, and token methods.
-- [SDK integrations](/sdk/integrations/): React, Vercel AI SDK, OpenAI tools, lifecycle hooks, and document connectors.
+- [SDK integrations](/sdk/integrations/): React, Vercel AI SDK, OpenAI tools, and lifecycle hooks.
 - [Operations SDK](/sdk/operations/): plugins, skills, analytics, telemetry, diagnostics, repair, embeddings, configuration, harnesses, and git sync.
 - [Knowledge and agents](/sdk/knowledge-agents/): knowledge graph, cross-agent presence and messages, and the board.
 - [Helpers, types, and migration](/sdk/types-migration/): helper methods, errors, exported types, and upgrade notes.

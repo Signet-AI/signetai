@@ -7,7 +7,7 @@ These commands browse and maintain the knowledge graph, run Dreaming, and compil
 
 Most commands accept `--agent <name>` for the agent scope (default `default`) and `--json` for JSON output.
 
-When the daemon is down, `knowledge` and `ontology` commands print "Daemon is not running" and exit `5`. When the daemon answers with an error, `ontology` commands exit `1`.
+When the daemon is down, `knowledge` and `ontology` commands print "Daemon is not running" and exit `5`; `dream` and `context compile` exit `1`. When the daemon answers with an error, `ontology` commands exit `1`. See [Exit codes](/cli/environment/#daemon-not-running).
 
 ## `signet knowledge`
 
@@ -52,13 +52,13 @@ Inspects and changes the operational ontology. Changes are audited.
 | `signet ontology object <id-or-name> [--name]` | One object, by ID or, with `--name`, by name. |
 | `signet ontology links <object-id> [--direction <d>]` | Links for an object. `--direction` is `incoming`, `outgoing`, or `both`. |
 | `signet ontology claims <entity> <aspect> <group>` | Claim slots under a group. |
-| `signet ontology claim versions <entity> <aspect> <group> <claim>` | Versions of a claim. |
-| `signet ontology claim show <entity> <aspect> <group> <claim> --version <n>` | One claim version. |
-| `signet ontology claim-evidence <entity> <aspect> <group> <claim>` | Evidence for applied claim values. |
+| `signet ontology claim versions <entity> <aspect> <group> <claim>` | Versions of a claim. Accepts `--kind`. |
+| `signet ontology claim show <entity> <aspect> <group> <claim> --version <n>` | One claim version. Accepts `--kind`. |
+| `signet ontology claim-evidence <entity> <aspect> <group> <claim>` | Evidence for applied claim values. Accepts `--kind`, `--status`, `--limit`, `--offset`. |
 | `signet ontology explain-claim <entity> <aspect> <group> <claim>` | How a claim was derived. See the options below. |
 | `signet ontology link-evidence <id>` | Evidence for an applied link. |
-| `signet ontology conflicts` | Pending proposals that would set different values for the same claim. |
-| `signet ontology contradictions` | Recorded contradictions between claim values. `--status` defaults to `active`. |
+| `signet ontology conflicts` | Pending proposals that would set different values for the same claim. `--limit` caps the proposals scanned. |
+| `signet ontology contradictions` | Recorded contradictions between claim values. `--status` is `active` (default), `resolved`, or `all`. |
 | `signet ontology entity alias list <entity-id> [--status <s>]` | Aliases: `active`, `archived`, or `all`. |
 
 `explain-claim` options: `--kind`, `--version-limit <n>`, `--premise-limit <n>`, `--reverse-limit <n>`, `--max-depth <n>` (0 to 3), and `--session-key <key>`, which fails if the trace leaves that session.
@@ -97,7 +97,7 @@ Shared options:
 | `--reason <text>` | | Reason recorded in the audit trail. |
 | `--evidence-file <path>` | | JSON evidence, one object or an array. |
 
-`stream apply` accepts `--dry-run`, `--propose`, `--agent`, and `--json`.
+`stream apply` accepts `--dry-run`, `--propose`, `--actor`, `--agent`, and `--json`.
 
 Aliases have their own commands:
 
@@ -117,10 +117,14 @@ Proposals are changes waiting for review.
 | `signet ontology evidence <id>` | Show a proposal's evidence. |
 | `signet ontology apply <id>` | Apply a pending proposal. |
 | `signet ontology reject <id> [--reason <text>]` | Reject it. |
-| `signet ontology propose --operation <op> --payload-file <path>` | Create a proposal from a JSON object. Also accepts `--confidence`, `--rationale`, `--risk`, and `--source-kind`, `--source-id`, `--source-path`, `--source-root` for evidence. |
-| `signet ontology import-proposals --file <path>` | Import proposals from a JSON array, `{ "proposals": [...] }`, or `extract` output. |
-| `signet ontology entity merge-plan <target> <source...>` | Preview a merge. `--propose` saves it as a proposal; `--force` allows pinned or mixed-type sources. |
-| `signet ontology repair --duplicates` | Find entities with the same canonical name. `--write-proposals` saves merge proposals. `--orphans` is reserved and does nothing yet. |
+| `signet ontology propose --operation <op> --payload-file <path>` | Create a proposal from a JSON object. Also accepts `--confidence`, `--rationale`, `--risk`, and the evidence options below. |
+| `signet ontology import-proposals --file <path>` | Import proposals from a JSON array, `{ "proposals": [...] }`, or `extract` output. The `--source-*` options set default evidence. |
+| `signet ontology entity merge-plan <target> <source...>` | Preview a merge. `--propose` saves it as a proposal; `--force` allows pinned or mixed-type sources. Also accepts `--rationale` and `--evidence-file`. |
+| `signet ontology repair --duplicates` | Find entities with the same canonical name. `--limit` caps the results. `--write-proposals` saves merge proposals and cannot be combined with `--dry-run`. `--orphans` is reserved and does nothing yet. |
+
+Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--source-kind`, `--source-id`, `--source-path`, and `--source-root`.
+
+`apply` and `reject` record `--actor <name>` (default `operator`) in the audit trail. `import-proposals`, `merge-plan`, and `repair` record `--created-by <name>`, which defaults to `operator`, `ontology-merge-plan`, and `ontology-repair`.
 
 ### Extract and consolidate
 
@@ -129,7 +133,7 @@ Proposals are changes waiting for review.
 | `signet ontology extract --from <source>` | Find candidate changes in `transcript:<id>`, `artifact:<path>`, or `source:<path>`. |
 | `signet ontology consolidate` | Combine pending proposals into fewer, higher-confidence ones. `--proposals` picks the status to read (default `pending`). |
 
-Both only preview unless you pass `--write-proposals`. `extract --write-assertions` also saves the assertions it finds. `--use-provider` uses the configured extraction model; set `--provider-timeout-ms` and `--provider-max-tokens` to bound it. `--limit` caps the results.
+Both only preview (`--dry-run`, the default) unless you pass `--write-proposals`. `extract --write-assertions` also saves the assertions it finds. `--use-provider` uses the configured extraction model; set `--provider-timeout-ms` and `--provider-max-tokens` to bound it. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` sets the audit name (default `ontology-extract` or `ontology-consolidate`).
 
 ### Assertions
 
@@ -145,7 +149,19 @@ Assertions record who said or believed what, with a source.
 | `signet ontology assertion supersede <id> --content <text>` | Replace it with a newer assertion. `--content` is required. |
 | `signet ontology assertion import --file <path>` | Import from a JSON array or `{ "assertions": [...] }`. |
 
-`--predicate` is one of `claims`, `believes`, `observed`, `decided`, `prefers`, `denies`, `questions`. `--observer` must equal `--agent` for now.
+`--predicate` is one of `claims`, `believes`, `observed`, `decided`, `prefers`, `denies`, `questions`. Other options:
+
+| Option | Commands | Meaning |
+|---|---|---|
+| `--speaker <name>` | `create`, `supersede` | Who said it. |
+| `--asserted-at <iso>` | `create`, `supersede` | When it was said. |
+| `--confidence <n>` | `create`, `supersede` | Confidence in the assertion. |
+| `--predicate <predicate>` | `supersede` | New predicate. |
+| `--claim-attribute-id <id>` | `create` | Applied claim value this assertion supports. |
+| `--evidence-file`, `--source-kind`, `--source-id`, `--source-path`, `--source-root` | `create`, `supersede` | Evidence, as for [proposals](#proposals). |
+| `--observer <name>` | `assertions`, `show`, `create` | Must equal `--agent` for now. |
+| `--created-by <name>` | `create`, `supersede`, `import` | Name recorded in the audit trail. Default `operator`. |
+| `--actor <name>` | `archive` | Name recorded in the audit trail. Default `operator`. |
 
 ### Pipeline and config
 
