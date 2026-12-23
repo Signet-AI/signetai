@@ -48,6 +48,7 @@ function admission(): ManualInboxAdmission & { rows: Map<string, ManualInboxRow>
 		async record(row) {
 			this.rows.set(row.key, row);
 		},
+		async reject() {},
 		async recordPublication(row) {
 			const prior = this.rows.get(row.key);
 			if (prior) this.rows.set(row.key, { ...prior, sourceId: row.sourceId });
@@ -80,7 +81,7 @@ describe("manual inbox worker", () => {
 				dispatched.push(row.fileName);
 				if (!row.bytes) throw new Error("expected retained bytes");
 				expect(new TextDecoder().decode(row.bytes)).toBe("hello");
-				return { status: "imported", sourceId: "import:note" };
+				return { outcome: "imported", sourceId: "import:note" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 20));
@@ -131,7 +132,7 @@ describe("manual inbox worker", () => {
 			settleMs: 0,
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:one" };
+				return { outcome: "imported", sourceId: "source:one" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 20));
@@ -157,7 +158,7 @@ describe("manual inbox worker", () => {
 			settleMs: 0,
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:durable" };
+				return { outcome: "imported", sourceId: "source:durable" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 20));
@@ -176,7 +177,7 @@ describe("manual inbox worker", () => {
 			settleMs: 0,
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:durable" };
+				return { outcome: "imported", sourceId: "source:durable" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 50));
@@ -201,7 +202,7 @@ describe("manual inbox worker", () => {
 			},
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:two" };
+				return { outcome: "imported", sourceId: "source:two" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 20));
@@ -222,7 +223,7 @@ describe("manual inbox worker", () => {
 			},
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:two" };
+				return { outcome: "imported", sourceId: "source:two" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 40));

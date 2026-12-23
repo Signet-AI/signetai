@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, lstat, mkdir, open, readdir, stat, unlink } from "node:fs/promises";
+import { copyFile, mkdir, open, unlink } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
+import type { DocumentImportStatus } from "./document-import-service";
+import { IMPORT_MAX_FILE_BYTES } from "./normalizer";
 
 export type ImportStatus =
 	| "pending"
@@ -41,13 +43,6 @@ export interface ImportLedger {
 	): Promise<ImportRow>;
 	list?(status?: ImportStatus): Promise<ImportRow[]>;
 }
-export interface InboxOptions {
-	root: string;
-	layout?: ReturnType<typeof resolveWorkspaceLayout>;
-	ledger: ImportLedger;
-	maxFiles?: number;
-	maxFileBytes?: number;
-}
 export interface Admission {
 	root: string;
 	layout?: ReturnType<typeof resolveWorkspaceLayout>;
@@ -81,12 +76,20 @@ export interface DurableImportAdmission {
 	}): Promise<void>;
 }
 
-const DEFAULT_MAX = 25 * 1024 * 1024;
+export type ImportOutcome =
+	| { readonly outcome: "imported" | "already_imported"; readonly sourceId: string }
+	| { readonly outcome: "rejected" | "retry"; readonly error: string };
+
+export function documentOutcome(status: DocumentImportStatus): ImportOutcome {
+	if (status.status === "failed") return { outcome: status.retryable ? "retry" : "rejected", error: status.error };
+	return { outcome: status.status === "duplicate" ? "already_imported" : "imported", sourceId: status.sourceId };
+}
+
 const keyFor = (bytes: Uint8Array, name: string, supplied?: string) =>
 	supplied ?? createHash("sha256").update(bytes).update("\0").update(name).digest("hex");
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-async function readManagedOriginal(path: string): Promise<Uint8Array> {
+export async function readManagedOriginal(path: string): Promise<Uint8Array> {
 	const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
 	try {
 		const info = await handle.stat();
@@ -104,7 +107,7 @@ export function managedImportPaths(root: string, key: string, layout = resolveWo
 export async function admitImport(input: Admission): Promise<ImportRow> {
 	if (!input.fileName.trim() || input.fileName !== basename(input.fileName))
 		throw new Error("file name must be a leaf name");
-	const max = input.maxFileBytes ?? DEFAULT_MAX;
+	const max = input.maxFileBytes ?? IMPORT_MAX_FILE_BYTES;
 	if (input.bytes.byteLength === 0) throw new Error("file is empty");
 	if (input.bytes.byteLength > max) throw new Error(`file exceeds ${max} bytes`);
 	const key = keyFor(input.bytes, input.fileName, input.idempotencyKey);
@@ -144,74 +147,6 @@ export async function admitImport(input: Admission): Promise<ImportRow> {
 	const committed = await input.ledger.upsert(row);
 	return committed;
 }
-export async function scanInbox(input: InboxOptions): Promise<ImportRow[]> {
-	const layout = input.layout ?? resolveWorkspaceLayout(input.root);
-	const inbox = resolve(layout.files);
-	await mkdir(inbox, { recursive: true });
-	const entries = await readdir(inbox, { withFileTypes: true });
-	const out: ImportRow[] = [];
-	const candidates = entries.filter(
-		(entry) => !entry.name.startsWith(".") && !entry.name.endsWith(".tmp") && !entry.name.endsWith(".part"),
-	);
-	for (const entry of candidates.slice(0, input.maxFiles ?? 25)) {
-		const source = join(inbox, entry.name);
-		let info: Awaited<ReturnType<typeof lstat>>;
-		try {
-			info = await lstat(source);
-		} catch {
-			continue;
-		}
-		if (!info.isFile() || info.isSymbolicLink()) {
-			out.push(
-				await input.ledger.upsert({
-					key: `quarantine:${entry.name}`,
-					fileName: entry.name,
-					status: "quarantined",
-					originalPath: source,
-					sha256: "",
-					size: 0,
-					error: "not a regular file",
-				}),
-			);
-			continue;
-		}
-		if (info.size > (input.maxFileBytes ?? DEFAULT_MAX)) {
-			out.push(
-				await input.ledger.upsert({
-					key: `quarantine:${entry.name}`,
-					fileName: entry.name,
-					status: "quarantined",
-					originalPath: source,
-					sha256: "",
-					size: info.size,
-					error: "file exceeds size limit",
-				}),
-			);
-			continue;
-		}
-		const bytes = new Uint8Array(await Bun.file(source).arrayBuffer());
-		const after = await stat(source);
-		if (after.size !== info.size || after.mtimeMs !== info.mtimeMs) {
-			out.push(
-				await input.ledger.upsert({
-					key: `quarantine:${entry.name}`,
-					fileName: entry.name,
-					status: "quarantined",
-					originalPath: source,
-					sha256: "",
-					size: after.size,
-					error: "file changed during admission",
-				}),
-			);
-			continue;
-		}
-		const row = await admitImport({ root: input.root, layout, fileName: entry.name, bytes, ledger: input.ledger });
-		await unlink(source).catch(() => {});
-		out.push(row);
-	}
-	return out;
-}
-
 export function managedImportRoot(root: string): string {
 	return resolve(resolveWorkspaceLayout(root).imports);
 }

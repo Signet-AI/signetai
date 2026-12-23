@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { admitImport, ImportAdmissionConflictError, scanInbox, type ImportLedger, type ImportRow } from "./inbox";
+import { admitImport, ImportAdmissionConflictError, type ImportLedger, type ImportRow } from "./inbox";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -75,26 +75,5 @@ describe("durable import inbox admission", () => {
 		const winner = await first;
 		await expect(second).rejects.toBeInstanceOf(ImportAdmissionConflictError);
 		expect(new Uint8Array(await Bun.file(winner.originalPath).arrayBuffer())).toEqual(firstBytes);
-	});
-
-	test("bounded scan ignores temp files and rejects symlinks", async () => {
-		const root = await fixture();
-		const inbox = join(root, "files");
-		await Bun.write(join(inbox, ".part"), "x");
-		await writeFile(join(inbox, "ok.txt"), "ok");
-		await symlink("/etc/passwd", join(inbox, "escape.txt"));
-		const result = await scanInbox({ root, ledger: ledger(), maxFiles: 10 });
-		expect(result.map((x) => x.status).sort()).toEqual(["pending", "quarantined"].sort());
-		expect(result.find((x) => x.status === "pending")?.fileName).toBe("ok.txt");
-	});
-
-	test("temp entries do not consume the bounded scan budget", async () => {
-		const root = await fixture();
-		const inbox = join(root, "files");
-		await Bun.write(join(inbox, ".hidden"), "x");
-		await Bun.write(join(inbox, "valid.txt"), "ok");
-		const result = await scanInbox({ root, ledger: ledger(), maxFiles: 1 });
-		expect(result).toHaveLength(1);
-		expect(result[0]?.fileName).toBe("valid.txt");
 	});
 });
