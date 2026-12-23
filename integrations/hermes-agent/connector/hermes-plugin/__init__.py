@@ -1746,35 +1746,17 @@ class SignetMemoryProvider(MemoryProvider):
             logger.warning("Signet session-end failed: %s", e)
 
     def on_pre_compress(self, messages: List[Dict[str, Any]]) -> str:
-        """Called before context compression. Calls the pre-compaction hook
-        to get summary guidance, then returns instructions for the compressor."""
-        if not self._client:
-            return ""
-
-        try:
-            result = self._client.pre_compaction(
-                self._session_key,
-                session_context=self._last_user_message,
-                message_count=len(messages),
-            )
-            if result:
-                prompt = result.get("summaryPrompt", "")
-                guidelines = result.get("guidelines", "")
-                parts = []
-                if prompt:
-                    parts.append(prompt)
-                if guidelines:
-                    parts.append(guidelines)
-                if parts:
-                    return "\n\n".join(parts)
-        except Exception as e:
-            logger.debug("Signet pre-compaction failed: %s", e)
-
-        return (
-            "Preserve any explicitly remembered facts, user preferences, "
-            "project decisions, and technical context that Signet's memory "
-            "system would benefit from retaining."
-        )
+        """Records a checkpoint before context compression."""
+        if self._client:
+            try:
+                self._client.pre_compaction(
+                    self._session_key,
+                    session_context=self._last_user_message,
+                    message_count=len(messages),
+                )
+            except Exception as e:
+                logger.debug("Signet pre-compaction failed: %s", e)
+        return ""
 
     def on_delegation(self, task: str, result: str, *,
                       child_session_id: str = "", **kwargs) -> None:

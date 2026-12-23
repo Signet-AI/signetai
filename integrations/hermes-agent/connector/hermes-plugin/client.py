@@ -361,7 +361,7 @@ class SignetClient:
         session_context: str = "",
         message_count: int = 0,
     ) -> Optional[Dict[str, Any]]:
-        """Call pre-compaction hook. Returns summary prompt and guidelines."""
+        """Call pre-compaction hook to record a checkpoint."""
         body: Dict[str, Any] = {
             "harness": self._harness,
             "sessionKey": session_key,

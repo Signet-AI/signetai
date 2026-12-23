@@ -104,7 +104,7 @@ test.each(Object.keys(hosts))(
 		await turn(2);
 		if (contract.assistantTurns === "turn-end")
 			await until(async () => String((await stored()).content).includes("Harbor 2"), "live reply", 20_000);
-		await host.compact("The user asked about two harbors.");
+		expect(await host.compact("The user asked about two harbors.")).toBeUndefined();
 		await turn(3);
 		await host.exit();
 
