@@ -16,6 +16,7 @@ import { DB_OWNER_READ_DEADLINE_MS, dbOwnerAgentRemove, dbOwnerQuery } from "../
 import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/logger.js";
 import { loadPipelineConfig } from "../../config/memory-config.js";
 import { livePauseState } from "../../config/active-config.js";
+import { reloadRuntimeConfig } from "../../config/runtime-config-store.js";
 import { jsonBody } from "../server/request-body";
 import { openBoundedSse } from "../server/sse-stream.js";
 import {
@@ -219,6 +220,7 @@ export function registerMiscRoutes(app: Hono): void {
 			}
 
 			writeFileSync(filePath, content, "utf-8");
+			if (isGuardedConfig) reloadRuntimeConfig(AGENTS_DIR);
 			logger.info("api", "Config file updated", { file });
 			return c.json({ success: true });
 		} catch (e) {
