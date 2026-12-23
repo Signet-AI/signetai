@@ -523,6 +523,10 @@ export type DbOwnerRequest =
 	  }
 	| { readonly kind: "vector_repair"; readonly input: DbOwnerVectorRepairInput }
 	| { readonly kind: "source_snapshot_import"; readonly input: DbOwnerSourceSnapshotImport }
+	| {
+			readonly kind: "document_admission";
+			readonly input: import("../../sources/imports/document-admission").DocumentAdmissionInput;
+	  }
 	| { readonly kind: "source_graph_index"; readonly input: DbOwnerSourceGraphIndex }
 	| { readonly kind: "source_graph_file_purge"; readonly input: DbOwnerSourceGraphFilePurge }
 	| { readonly kind: "source_graph_purge"; readonly input: DbOwnerSourceGraphPurge }

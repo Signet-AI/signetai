@@ -193,31 +193,6 @@ function completeDocument(db: WriteDb, docId: string, chunkCount: number, memory
 	).run(chunkCount, memoryCount, now, now, docId);
 }
 
-export async function enqueueDocumentIngestJob(accessor: DbAccessor, documentId: string): Promise<string | null> {
-	return writeTx(accessor, (db) => {
-		const existing = db
-			.prepare(
-				`SELECT 1 FROM memory_jobs
-				 WHERE document_id = ? AND job_type = 'document_ingest'
-				   AND status IN ('pending', 'leased')
-				 LIMIT 1`,
-			)
-			.get(documentId);
-		if (existing) return null;
-
-		const id = crypto.randomUUID();
-		const now = new Date().toISOString();
-		db.prepare(
-			`INSERT INTO memory_jobs
-			 (id, memory_id, document_id, job_type, status,
-			  attempts, max_attempts, created_at, updated_at)
-			 VALUES (?, NULL, ?, 'document_ingest', 'pending', 0, ?, ?, ?)`,
-		).run(id, documentId, 3, now, now);
-
-		return id;
-	});
-}
-
 async function processDocument(
 	deps: DocumentWorkerDeps,
 	job: DocumentJobRow,

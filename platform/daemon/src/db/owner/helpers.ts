@@ -5,7 +5,8 @@ import {
 	syncEmbeddingCompartment,
 } from "@signet/core-binding";
 import { createRequire } from "node:module";
-import type { WriteAuthor } from "../../auth/audit-owner";
+import { auditAuthoredWriteInTx, type WriteAuthor } from "../../auth/audit-owner";
+import type { DocumentAdmissionInput, DocumentAdmissionResult } from "../../sources/imports/document-admission";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import {
 	attempt,
@@ -397,4 +398,62 @@ export function writeCommunityProjectionInTx(
 	).run(input.id, input.agentId, input.name, input.cohesion, input.memberIds.length, compartment);
 	recordEvidenceCitationsInTx(db, { agentId: input.agentId, derivedKind: "community", derivedId: input.id, evidence });
 	return true;
+}
+
+export function admitDocumentInTx(db: WriteDb, input: DocumentAdmissionInput): DocumentAdmissionResult {
+	const { source, agentId, project, author } = input;
+	const now = new Date().toISOString();
+	if (source.url !== null) {
+		const access = readScopeSql("d", input.scope, { visibility: null, memory: null, session: null, source: "id" });
+		const existing = prepareTypedStatement<{ id: string; status: string }>(
+			db,
+			`SELECT id, status FROM documents d
+			 WHERE source_url = ? AND status NOT IN ('failed', 'deleted') AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ? AND ?${access.sql} ORDER BY d.id LIMIT 1`,
+		).get(source.url, agentId, project, input.compartment.id, input.compartment.exists ? 1 : 0, ...access.args);
+		if (existing) {
+			const jobId = existing.status === "done" ? undefined : ensureDocumentJobInTx(db, existing.id, now);
+			return { deduplicated: true, id: existing.id, status: existing.status, jobId };
+		}
+	}
+	db.prepare(
+		`INSERT INTO documents
+		 (id, source_url, source_type, content_type, title,
+		  raw_content, status, connector_id, chunk_count,
+		  memory_count, metadata_json, agent_id, project, created_at, updated_at, author_user_id, compartment_id)
+		 VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`,
+	).run(
+		input.id,
+		source.url,
+		source.sourceType,
+		input.contentType,
+		input.title,
+		source.content,
+		input.connectorId,
+		input.metadataJson,
+		agentId,
+		project,
+		now,
+		now,
+		author.userId,
+		compartmentForWrite(db, input.writeScope),
+	);
+	auditAuthoredWriteInTx(db, author, "document.created", "document", input.id, agentId);
+	return { deduplicated: false, id: input.id, status: "queued", jobId: ensureDocumentJobInTx(db, input.id, now) };
+}
+
+function ensureDocumentJobInTx(db: WriteDb, documentId: string, now: string): string | undefined {
+	const live = db
+		.prepare(
+			"SELECT 1 FROM memory_jobs WHERE document_id = ? AND job_type = 'document_ingest' AND status IN ('pending', 'leased') LIMIT 1",
+		)
+		.get(documentId);
+	if (live) return undefined;
+	const id = crypto.randomUUID();
+	db.prepare(
+		`INSERT INTO memory_jobs
+		 (id, memory_id, document_id, job_type, status,
+		  attempts, max_attempts, created_at, updated_at)
+		 VALUES (?, NULL, ?, 'document_ingest', 'pending', 0, ?, ?, ?)`,
+	).run(id, documentId, 3, now, now);
+	return id;
 }

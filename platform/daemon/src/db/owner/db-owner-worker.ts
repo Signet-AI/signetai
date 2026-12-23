@@ -1697,6 +1697,18 @@ export function runDbOwnerWorker(): void {
 				job.request.vectorShardSwap,
 			);
 		if (job.request.kind === "source_snapshot_import") return executeSourceSnapshotImport(job.request, context);
+		if (job.request.kind === "document_admission") {
+			const { admitDocumentInTx } = await import("./helpers");
+			db.exec("BEGIN IMMEDIATE");
+			try {
+				const result = admitDocumentInTx(db, job.request.input);
+				commit(context);
+				return result;
+			} catch (error) {
+				db.exec("ROLLBACK");
+				throw error;
+			}
+		}
 		if (job.request.kind === "vector_repair") return executeVectorRepair(job.request, context);
 		if (job.request.kind === "session_transcript_lifecycle") {
 			const { updateTranscriptLifecycleInTx } = await import("../../transcripts/store/session-transcripts");

@@ -15,7 +15,6 @@ import { configureLlmConcurrency, getLlmConcurrencyStatus } from "../inference/r
 import { DEFAULT_RETENTION, type RetentionConfig, type RetentionHandle, startRetentionWorker } from "./retention";
 import { type SynthesisWorkerHandle, startSynthesisWorker } from "./synthesis/worker";
 
-export { enqueueDocumentIngestJob } from "./document";
 export {
 	startRetentionWorker,
 	DEFAULT_RETENTION,
