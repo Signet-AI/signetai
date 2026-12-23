@@ -291,9 +291,9 @@ describe("deduplication scope", () => {
 	});
 
 	it.each([
-		["mid-run", "own-60"],
-		["on the first row", "own-119"],
-	])("gets past a starting row whose search always times out %s", async (_position, slow) => {
+		["mid-run", "own-60", 2],
+		["on the first row", "own-119", 3],
+	])("stops at a starting row whose search times out %s, then resumes past it", async (_position, slow, expected) => {
 		for (let i = 0; i < 120; i++) seed(`own-${i}`, OWN, { embedding: vector(0, i * 2) });
 		await closeRegisteredDbOwnerMaintenance();
 		const timesOut: DbOwnerClient = {
@@ -307,22 +307,54 @@ describe("deduplication scope", () => {
 		};
 		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "signet.db"), owner: timesOut }));
 
-		const skipped: unknown[] = [];
+		const partial: unknown[] = [];
+		let compared = 0;
 		let cursor: unknown;
 		let calls = 0;
 		do {
 			const result = Object(await dedupe({ cursor }));
 			const details = Object(Reflect.get(result, "details"));
-			if (Reflect.get(details, "semanticSkipped") === 1) {
-				skipped.push({ outcome: Reflect.get(result, "outcome"), message: Reflect.get(result, "message") });
+			compared += Number(Reflect.get(details, "semanticExamined"));
+			if (Reflect.get(Object(Reflect.get(result, "outcome")), "status") === "partial") {
+				partial.push(Reflect.get(result, "message"));
 			}
 			cursor = Reflect.get(details, "cursor") ?? undefined;
 			calls++;
-		} while (cursor !== undefined && calls < 4);
+		} while (cursor !== undefined && calls < 5);
 
 		expect(cursor).toBeUndefined();
-		expect(calls).toBe(2);
-		expect(skipped).toMatchObject([{ outcome: { status: "partial" }, message: expect.stringContaining(slow) }]);
+		expect(calls).toBe(expected);
+		expect(compared).toBe(119);
+		expect(partial).toEqual([expect.stringContaining(slow)]);
+	});
+
+	it("reports merged exact duplicates even when the similarity search cannot run", async () => {
+		seed("own-1", OWN, { content: "same text" });
+		seed("own-2", OWN, { content: "same text" });
+		await closeRegisteredDbOwnerMaintenance();
+		const failing: DbOwnerClient = {
+			...owner,
+			submit<Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions) {
+				if (options.operation?.startsWith("repair.semantic-duplicates")) throw new Error("owner failed");
+				return owner.submit<Result>(request, options);
+			},
+		};
+		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "signet.db"), owner: failing }));
+
+		expect(await dedupe()).toMatchObject({ affected: 1, details: { semanticStoppedEarly: true } });
+		expect(live()).toHaveLength(1);
+	});
+
+	it("finds every neighbor in its identity when strangers crowd the nearest rows", async () => {
+		const other = { ...OWN, agent: "agent-b" };
+		seed("own-near", OWN, { embedding: vector(0.0001) });
+		for (let i = 0; i < 70; i++) seed(`other-${i}`, other, { embedding: vector(0.001 + i * 0.00001) });
+		for (let i = 0; i < 4; i++) seed(`own-far-${i}`, OWN, { embedding: vector(0.01 + i * 0.0001) });
+		seed("own-start", OWN, { embedding: vector(0) });
+
+		expect(await dedupe()).toMatchObject({ affected: 5, clusters: 1 });
+		expect(live().filter((id) => id.startsWith("own"))).toHaveLength(1);
+		expect(live().filter((id) => id.startsWith("other"))).toHaveLength(70);
 	});
 
 	it("stops at its time limit and says so, on dry runs too", async () => {

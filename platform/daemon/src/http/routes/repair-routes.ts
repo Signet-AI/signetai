@@ -350,7 +350,6 @@ export function registerRepairRoutes(
 				semanticThreshold: body.semanticThreshold ?? undefined,
 				semanticEnabled: body.semanticEnabled ?? undefined,
 				cursor: decoded.key,
-				signal: c.req.raw.signal,
 			});
 			const next: unknown = result.details?.cursor;
 			if (typeof next !== "object" || next === null || !("createdAt" in next) || !("id" in next)) return result;
