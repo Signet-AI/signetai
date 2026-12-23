@@ -1201,6 +1201,16 @@ function withoutNativePlugin(content: string): string {
 	return splitToml(rest, NATIVE_PLUGIN_HEADER.slice(1, -1)).rest;
 }
 
+function hasSignetConfig(content: string): boolean {
+	const config = attempt(() => parseToml(content));
+	return (
+		config === undefined ||
+		(isJsonObject(config.plugins) && CODEX_PLUGIN_CONFIG_NAME in config.plugins) ||
+		(isJsonObject(config.marketplaces) && CODEX_PLUGIN_MARKETPLACE_NAME in config.marketplaces) ||
+		(isJsonObject(config.mcp_servers) && isSignetMcpServer(config.mcp_servers.signet))
+	);
+}
+
 function rewrite(path: string, change: (content: string) => string, fs: Fs): boolean {
 	if (!existsSync(path)) return false;
 	const content = readFileSync(path, "utf-8");
@@ -1452,10 +1462,12 @@ export class CodexConnector extends BaseConnector {
 		}
 	}
 
-	private cleanConfig(content: string, original: string): string {
+	private cleanConfig(content: string, original: string): string | null {
+		if (attempt(() => parseToml(content)) === undefined) return null;
 		const hooksPath = this.getHooksJsonPath();
 		const keys = staleHookTrustKeys(content, hooksPath, readHooksFile(hooksPath));
-		return restoreMcpBlock(withoutNativePlugin(withoutHookTrust(content, keys)), original);
+		const cleaned = restoreMcpBlock(withoutNativePlugin(withoutHookTrust(content, keys)), original);
+		return hasSignetConfig(cleaned) ? null : cleaned;
 	}
 
 	protected configCleaners(): Readonly<Record<string, CleanConfig>> {

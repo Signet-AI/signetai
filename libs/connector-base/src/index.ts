@@ -161,7 +161,7 @@ export abstract class BaseConnector {
 			return [path];
 		});
 		if (unreadable.length > 0)
-			throw new Error(`Cannot remove Signet entries from ${unreadable.join(", ")}: could not parse JSON`);
+			throw new Error(`Cannot remove Signet entries from ${unreadable.join(", ")}: could not parse`);
 		return cleaned;
 	}
 	exclusive<T>(run: () => Promise<T>, wait?: AbortSignal): Promise<T> {
