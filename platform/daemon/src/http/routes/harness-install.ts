@@ -126,7 +126,7 @@ export function registerHarnessInstallRoutes(app: Hono): void {
 			if (installing) return c.json({ error: "Another agent installation is running." }, 409);
 			try {
 				const result = await installHarness(id, c.req.raw.signal, action);
-				return c.json({ success: true, id, action, message: result.message });
+				return c.json({ success: true, id, action, message: result.message, kept: result.kept ?? [] });
 			} catch (error) {
 				return c.json({ error: error instanceof Error ? error.message : "Installation failed" }, 500);
 			}

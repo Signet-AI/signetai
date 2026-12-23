@@ -292,7 +292,7 @@ async function disconnect(raw: string, options: ConnectorInstallOptions, deps: C
 		outbox = new DurableOutbox(target.url, { env: deps.env, harness: registryKey });
 	}
 	let pending: PendingRevoke | undefined;
-	await disconnectHarness(installer, expandHome(options.path ?? deps.agentsDir), async () => {
+	const { kept = [] } = await disconnectHarness(installer, expandHome(options.path ?? deps.agentsDir), async () => {
 		if (outbox) await outbox.purge();
 		pending = await forgetConnection(registryKey, deps);
 	});
@@ -301,6 +301,7 @@ async function disconnect(raw: string, options: ConnectorInstallOptions, deps: C
 		JSON.stringify({
 			harness,
 			disconnected: true,
+			kept,
 			revocation,
 			outbox: options.purgeOutbox ? "purged" : "retained",
 			message: options.purgeOutbox
