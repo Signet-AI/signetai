@@ -9,7 +9,8 @@ import { parseAuthConfig } from "../../auth";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
 import { registerRepairRoutes } from "../../http/routes/repair-routes";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
-import { createDbOwnerClient, type DbOwnerClient } from "../owner/client";
+import { createDbOwnerClient, type DbOwnerClient, DbOwnerDeadlineError } from "../owner/client";
+import type { DbOwnerRequest, DbOwnerSubmitOptions } from "../owner/protocol";
 import { closeRegisteredDbOwnerMaintenance, createDbOwnerMaintenance, registerDbOwnerMaintenance } from "./maintenance";
 import { createRateLimiter, deduplicateMemories } from "./repair-actions";
 import { startMaintenanceWorker } from "../../workers/maintenance";
@@ -287,6 +288,41 @@ describe("deduplication scope", () => {
 		const cursor = Reflect.get(Reflect.get(Object(first), "details"), "cursor");
 
 		expect(await dedupe({ cursor })).toMatchObject({ affected: 1, details: { semanticStoppedEarly: false } });
+	});
+
+	it.each([
+		["mid-run", "own-60"],
+		["on the first row", "own-119"],
+	])("gets past a starting row whose search always times out %s", async (_position, slow) => {
+		for (let i = 0; i < 120; i++) seed(`own-${i}`, OWN, { embedding: vector(0, i * 2) });
+		await closeRegisteredDbOwnerMaintenance();
+		const timesOut: DbOwnerClient = {
+			...owner,
+			submit<Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions) {
+				const handle = owner.submit<Result>(request, options);
+				if (request.kind !== "query" || request.statement.params?.[0] !== `e-${slow}`) return handle;
+				handle.result.catch(() => {});
+				return { ...handle, result: Promise.reject(new DbOwnerDeadlineError(handle.job.id)) };
+			},
+		};
+		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "signet.db"), owner: timesOut }));
+
+		const skipped: unknown[] = [];
+		let cursor: unknown;
+		let calls = 0;
+		do {
+			const result = Object(await dedupe({ cursor }));
+			const details = Object(Reflect.get(result, "details"));
+			if (Reflect.get(details, "semanticSkipped") === 1) {
+				skipped.push({ outcome: Reflect.get(result, "outcome"), message: Reflect.get(result, "message") });
+			}
+			cursor = Reflect.get(details, "cursor") ?? undefined;
+			calls++;
+		} while (cursor !== undefined && calls < 4);
+
+		expect(cursor).toBeUndefined();
+		expect(calls).toBe(2);
+		expect(skipped).toMatchObject([{ outcome: { status: "partial" }, message: expect.stringContaining(slow) }]);
 	});
 
 	it("stops at its time limit and says so, on dry runs too", async () => {
