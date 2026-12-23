@@ -396,6 +396,7 @@ ${extraTarget}`,
 
 	test.each([
 		["embedding:\n  provider: none\n"],
+		['embedding:\n  provider: native\n  base_url: "   "\n'],
 		["embedding:\n  provider: ollama\n  base_url: http://127.0.0.1:11434\n"],
 	])(
 		"--local-only accepts %j",
