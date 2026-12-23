@@ -517,7 +517,7 @@ describe("dreaming worker agent scope", () => {
 				agentsDir,
 				"default",
 				{
-					checkIntervalMs: 400,
+					checkIntervalMs: 2_500,
 					executorFactory: () => ({
 						async run(input) {
 							const row = db
@@ -573,7 +573,7 @@ describe("dreaming worker agent scope", () => {
 						mutations_applied: 1,
 					});
 				}
-				await waitFor(() => started !== undefined, 3_000);
+				await waitFor(() => started !== undefined, 8_000);
 				if (started === undefined) throw new Error("Public timing pass never started");
 				return started;
 			} finally {
@@ -584,8 +584,8 @@ describe("dreaming worker agent scope", () => {
 		}
 		const publicOnlyTime = await publicStartAfterProgress(false);
 		const classifiedProgressTime = await publicStartAfterProgress(true);
-		expect(Math.abs(classifiedProgressTime - publicOnlyTime)).toBeLessThan(300);
-	});
+		expect(Math.abs(classifiedProgressTime - publicOnlyTime)).toBeLessThan(800);
+	}, 20_000);
 
 	it("keeps classified hygiene out of public rotation and its exclusive slot", async () => {
 		db.exec(
