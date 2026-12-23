@@ -63,6 +63,7 @@ import { registerKnowledgeCommands } from "./commands/knowledge.js";
 import { registerMemoryCommands } from "./commands/memory.js";
 import { registerOntologyCommands } from "./commands/ontology.js";
 import { registerPortableCommands } from "./commands/portable.js";
+import { registerRepairBackgroundSessionsCommand } from "./commands/repair-background-sessions.js";
 import { registerRepairMigrationVerifyCommand } from "./commands/repair-migration-verify.js";
 import { registerRepairQueueCommands } from "./commands/repair-queue.js";
 import { registerRouteCommands } from "./commands/route.js";
@@ -776,6 +777,7 @@ registerRepairMigrationVerifyCommand(repair, fetchDaemonResult, async (request) 
 	const { verifyParkedMigrationOffline } = await import("./lib/offline-migration-verify.js");
 	return await verifyParkedMigrationOffline(AGENTS_DIR, request);
 });
+registerRepairBackgroundSessionsCommand(repair, secretApiCall);
 
 registerSecretCommands(program, {
 	requireDaemon: async () => {},

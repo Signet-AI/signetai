@@ -140,6 +140,12 @@ A capture row's `transcript` and `raw_transcript` are the only durable copy of a
 
 Owner: `platform/daemon/src/transcripts/capture/owner.ts` (recovery, quarantine, cleanup), `platform/daemon/src/transcripts/capture/worker.ts` (lease and release), `platform/daemon/src/workers/retention.ts`.
 
+## Background agent runs are not evidence
+
+Harnesses write a session file for the agent runs the daemon starts itself, in the same directories transcript recovery reads. Those files look like any SDK-started session, so the producer marks its own runs: every ACPX prompt opens with a marker line, and recovery refuses a file whose recorded prompt carries it. Files from before the marker are recognized by the final component of their recorded `cwd`, because the rest of that path depends on the workspace layout. Do not filter on `entrypoint` or `originator`: a user's own SDK sessions share those values.
+
+Owner: `platform/daemon/src/inference/router/background-run.ts` (marker and directory), `platform/daemon/src/transcripts/recovery/transcript-recovery-worker.ts` (refusal), `platform/daemon/src/transcripts/recovery/background-run-repair.ts` (operator purge of files captured earlier).
+
 ## Live turns commit in capture order; a stuck turn leaves a gap
 
 Every live turn is recorded as a `live-turns:` capture row (`record-turn`) before its JSONL append. A prompt row is queued and committed by the worker; a Stop records its row as `processing`, appends, and commits in the same request. A crash between the append and the commit transaction leaves the row `processing`, so boot recovery retries it. Once the append has returned, a failed commit never abandons the row: it becomes `pending` (`defer-turn`), the worker finishes it, and the hook answers `202` with `captured: "pending"`. Only a failure before the append abandons it (`abandon-turn`), so the harness retry stays the only replay.

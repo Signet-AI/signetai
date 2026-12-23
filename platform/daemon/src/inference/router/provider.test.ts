@@ -123,7 +123,7 @@ printf '  acpx answer  \\n'
 			expect(args).toContain("codex");
 			const agentIndex = args.indexOf("codex");
 			expect(args.slice(agentIndex)).toEqual(["codex", "-s", "background", "exec", "--file", "-"]);
-			expect(readFileSync(promptPath, "utf-8")).toBe("hello acpx");
+			expect(readFileSync(promptPath, "utf-8")).toBe("<signet-background-run/>\nhello acpx");
 			expect(readFileSync(hooksPath, "utf-8")).toBe("1|false");
 			expect(readFileSync(cwdPath, "utf-8")).toBe(realpathSync(join(root, ".daemon", "acpx-background")));
 			await expect(
@@ -346,7 +346,7 @@ printf '\\n'
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(cat)
+prompt=$(tail -n +2)
 if [[ "$prompt" == "first" ]]; then
   count=0
   [[ -f ${JSON.stringify(firstCountPath)} ]] && count=$(cat ${JSON.stringify(firstCountPath)})
@@ -394,7 +394,7 @@ fi
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(cat)
+prompt=$(tail -n +2)
 if [[ "$prompt" == "holder" ]]; then
   touch ${JSON.stringify(holderSeenPath)}
   sleep 0.12
@@ -839,7 +839,7 @@ printf 'ok\\n'
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(cat)
+prompt=$(tail -n +2)
 if [[ "$prompt" == "next" ]]; then
 printf 'next\\n'
 exit 0
@@ -900,7 +900,7 @@ printf 'first\\n'
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(cat)
+prompt=$(tail -n +2)
 if [[ "$prompt" == "next" ]]; then
 touch ${JSON.stringify(nextRanPath)}
 printf 'next\\n'
@@ -961,7 +961,7 @@ printf 'ok\\n'
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(cat)
+prompt=$(tail -n +2)
 printf '%s\\n' "$prompt" >> ${JSON.stringify(startsPath)}
 if [[ "$prompt" == "first" ]]; then sleep 0.3; fi
 printf '%s\\n' "$prompt"
@@ -1000,7 +1000,7 @@ printf '%s\\n' "$prompt"
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(cat)
+prompt=$(tail -n +2)
 if [[ "$prompt" == "first" ]]; then
   mkdir -p ${JSON.stringify(escapedProc)}
   printf 'codex-acp\\0' > ${JSON.stringify(join(escapedProc, "cmdline"))}
@@ -1076,7 +1076,7 @@ printf '%s\\n' "$prompt"
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(cat)
+prompt=$(tail -n +2)
 if [[ "$prompt" != "first" ]]; then
 touch ${JSON.stringify(spawnedPath)}
 printf 'unexpected\\n'
@@ -1786,7 +1786,7 @@ child.unref();
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(cat)
+prompt=$(tail -n +2)
 if [[ "$prompt" == "barrier-settle" ]]; then
   printf 'ready\\n'
   exit 0
@@ -1899,7 +1899,7 @@ touch ${JSON.stringify(holderReadyPath)}
 		writeFileSync(
 			bin,
 			`#!/usr/bin/env bash
-prompt=$(cat)
+prompt=$(tail -n +2)
 if [[ "$prompt" == "barrier-settle" ]]; then
   printf 'ready\\n'
   exit 0

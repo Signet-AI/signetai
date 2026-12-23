@@ -55,6 +55,7 @@ import { json, respondInvalid, respondRepair } from "../server/outcome";
 import { resolveScopedAgent } from "../server/request-scope";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { which } from "../../runtime/service/which.js";
+import { purgeBackgroundSessions } from "../../transcripts/recovery/background-run-repair";
 import { AGENTS_DIR, authConfig, repairLimiter } from "./state.js";
 import { resolveOperationalActor } from "./utils";
 
@@ -535,6 +536,22 @@ export function registerRepairRoutes(
 					? `${batch.remaining} memories still need linking — call again with cursor`
 					: "all memories visited",
 		});
+	});
+
+	app.post("/api/repair/background-sessions", async (c) => {
+		const body = await decodeBody(c, "KeysetRepairBody");
+		if (body.cursor) return respondInvalid(c, "cursor", "background-sessions does not page; repeat the request");
+		const scoped = scopedAgent(c, body);
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		return respondRepair(
+			c,
+			await purgeBackgroundSessions(
+				resolveMemoryConfig(AGENTS_DIR).pipelineV2,
+				resolveRepairContext(c),
+				repairLimiter,
+				{ agentId: scoped.agentId, batchSize: body.batchSize ?? 50, dryRun: body.dryRun !== false },
+			),
+		);
 	});
 
 	app.post("/api/repair/backfill-hints", async (c) => {

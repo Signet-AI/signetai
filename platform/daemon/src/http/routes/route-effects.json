@@ -425,6 +425,7 @@
 		"GET /api/troubleshoot/commands": "records",
 		"POST /api/repair/backfill-hints": "records",
 		"POST /api/repair/backfill-skipped": "records",
+		"POST /api/repair/background-sessions": "records",
 		"POST /api/repair/check-fts": "records",
 		"POST /api/repair/clean-orphans": "records",
 		"POST /api/repair/cluster-entities": "records",
