@@ -596,22 +596,6 @@
     },
     {
       "path": "db/maintenance/repair-actions.ts",
-      "line": 2218,
-      "api": "withReadDbAsync",
-      "source": "const candidates = await accessor.withReadDbAsync(",
-      "category": "hot-path",
-      "siteToken": "db:repair.semantic-duplicates.candidates.read"
-    },
-    {
-      "path": "db/maintenance/repair-actions.ts",
-      "line": 2239,
-      "api": "withReadDbAsync",
-      "source": "const neighbors = await accessor.withReadDbAsync(",
-      "category": "hot-path",
-      "siteToken": "db:repair.semantic-duplicates.neighbors.read"
-    },
-    {
-      "path": "db/maintenance/repair-actions.ts",
       "line": 2307,
       "api": "withReadDbAsync",
       "source": "const total = await accessor.withReadDbAsync(",
