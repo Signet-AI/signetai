@@ -437,6 +437,7 @@ describe("migrateAgentConfig document runner", () => {
 			["hooks:\n  sessionStart:\n    recallLimit: 5\n", 2500],
 			["hooks:\n  userPromptSubmit:\n    recallLimit: 5\n", 2500],
 			["hooks:\n  userPromptSubmit:\n    maxInjectChars: 900\n", 900],
+			["hooks:\n  userPromptSubmit:\n    maxInjectChars: null\n", 2500],
 			["", DEFAULT_HOOKS_CONFIG.userPromptSubmit.maxInjectChars],
 		] as const) {
 			const { dir, after } = await migrate(`configVersion: 9\n${guardrails}${hooks}`);
