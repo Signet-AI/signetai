@@ -518,6 +518,11 @@ function useSourceActions(source: SignetSource, onMutate: () => void) {
 	};
 }
 
+function pauseReason(job: SourceIndexJob): string {
+	if (job.pauseReason === "provider_unavailable") return "provider down";
+	return job.pauseReason?.replaceAll("_", " ") ?? "reason unknown";
+}
+
 function PipeStrip({
 	job,
 	health,
@@ -534,6 +539,8 @@ function PipeStrip({
 	let fill: string = healthFill;
 	let pct = 0;
 	let text = "no job";
+	let title: string | undefined;
+	const progress = job?.total ? Math.min(100, Math.round(((job.scanned ?? 0) / job.total) * 100)) : 0;
 
 	if (job) {
 		if (job.status === "complete") {
@@ -545,9 +552,15 @@ function PipeStrip({
 			pct = 0;
 			text = "queued…";
 		} else if (job.status === "running") {
-			pct = job.total && job.total > 0 ? Math.round(((job.scanned ?? 0) / job.total) * 100) : 0;
+			pct = progress;
 			text = `${pct}% · ${job.currentPath || "scanning"}`;
-		} else if (job.status === "error") {
+		} else if (job.status === "paused") {
+			dot = "amber";
+			fill = "queued";
+			pct = progress;
+			text = `paused · ${pauseReason(job)}`;
+			if (job.pauseReason === "provider_unavailable") title = "Paused until the embedding provider is available";
+		} else {
 			dot = "red";
 			fill = "error";
 			pct = 100;
@@ -596,7 +609,7 @@ function PipeStrip({
 					"shrink-0 truncate text-muted-foreground",
 					compact ? "max-w-[38%] text-meta" : "max-w-[45%] text-meta",
 				)}
-				title={text}
+				title={title ?? text}
 			>
 				{text}
 			</span>
