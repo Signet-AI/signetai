@@ -51,6 +51,7 @@ export function registerConnectorRoutes(app: Hono): void {
 			success: true,
 			message: "Configs regenerated successfully",
 			output: [...report.written, ...report.removed].join("\n"),
+			omitted: report.omitted,
 		});
 	});
 }

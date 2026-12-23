@@ -92,6 +92,7 @@ describe("projectHarnessIdentities", () => {
 			throw new Error("owner deadline");
 		});
 		expect(report.failed).toEqual([join(home, ".gemini", "GEMINI.md")]);
+		expect(report.omitted).toEqual(["MEMORY.md"]);
 		expect(report.written).toEqual([join(home, ".forge", "AGENTS.md")]);
 		expect(readFileSync(join(home, ".forge", "AGENTS.md"), "utf-8")).not.toContain("## MEMORY");
 	});
