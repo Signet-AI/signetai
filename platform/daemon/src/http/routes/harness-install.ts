@@ -18,7 +18,8 @@ import { AGENTS_DIR, CURRENT_VERSION, authConfig } from "./state";
 let installing = false;
 let cancelInstall: (() => void) | undefined;
 let installationClosed: Promise<void> = Promise.resolve();
-const INSTALLATION_TIMEOUT_MS = 30_000;
+const INSTALLATION_TIMEOUT_MS = 150_000;
+const CANCEL_GRACE_MS = 5_000;
 
 type RecoveryAction = Exclude<HarnessAction, "connect" | "disconnect">;
 
@@ -37,6 +38,47 @@ function harnessInstallWorkerPath(): string {
 	return existsSync(built) ? built : join(directory, "../../harness/install/harness-install-worker.ts");
 }
 
+function runInstallWorker(request: HarnessInstallWorkerRequest, label: string, signal: AbortSignal): Promise<InstallResult> {
+	return new Promise<InstallResult>((resolve, reject) => {
+		const options = {
+			env: { ...process.env, SIGNET_PATH: AGENTS_DIR },
+			type: "module",
+			workerData: request,
+		} as const;
+		const worker = new Worker(harnessInstallWorkerPath(), options);
+		let grace: ReturnType<typeof setTimeout> | undefined;
+		let settled = false;
+		const finish = (settle: () => void) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(grace);
+			signal.removeEventListener("abort", cancel);
+			void worker
+				.terminate()
+				.catch(() => 0)
+				.finally(settle);
+		};
+		const fail = (message: string) => {
+			const prefix = signal.aborted ? `${label} ${signal.reason?.name === "TimeoutError" ? "timed out" : "cancelled"}. ` : "";
+			finish(() => reject(new Error(`${prefix}${message}`)));
+		};
+		const cancel = () => {
+			worker.postMessage("cancel");
+			grace = setTimeout(
+				() => fail("Some integration files may have been written; retry to reconcile them."),
+				CANCEL_GRACE_MS,
+			);
+		};
+		worker.on("message", (event: HarnessInstallWorkerEvent) => {
+			if (event.type === "complete") finish(() => resolve(event.result));
+			else fail(event.message);
+		});
+		worker.once("error", (error: Error) => fail(error.message));
+		worker.once("exit", (code: number) => fail(`${label} worker exited with code ${code}.`));
+		signal.addEventListener("abort", cancel, { once: true });
+	});
+}
+
 export async function stopHarnessInstall(): Promise<void> {
 	cancelInstall?.();
 	await installationClosed;
@@ -46,7 +88,8 @@ export async function installHarness(
 	signal: AbortSignal,
 	action: HarnessAction = "connect",
 ): Promise<InstallResult> {
-	if (getHarnessLoader(id) === null)
+	const loader = getHarnessLoader(id);
+	if (loader === null)
 		throw new Error("This agent is configured through signet setup --non-interactive --harness instead.");
 	if (installing) throw new Error("An agent installation is already running. Try again when it finishes.");
 	installing = true;
@@ -54,83 +97,13 @@ export async function installHarness(
 	installationClosed = new Promise<void>((resolve) => {
 		closed = resolve;
 	});
+	const stop = new AbortController();
+	cancelInstall = () => stop.abort();
+	const cancelled = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(INSTALLATION_TIMEOUT_MS)]);
 	try {
-		return await new Promise<InstallResult>((resolve, reject) => {
-			if (signal.aborted) {
-				reject(new Error(`${actionLabel(action)} cancelled`));
-				return;
-			}
-			const workerOptions = {
-				env: { ...process.env, SIGNET_PATH: AGENTS_DIR },
-				type: "module",
-				workerData: {
-					id,
-					workspace: AGENTS_DIR,
-					action,
-					version: CURRENT_VERSION,
-				} satisfies HarnessInstallWorkerRequest,
-			} as const;
-			const worker = new Worker(harnessInstallWorkerPath(), workerOptions);
-			let stopped = "";
-			let settled = false;
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const finish = (result?: InstallResult, error?: Error) => {
-				if (settled) return;
-				settled = true;
-				if (timer) clearTimeout(timer);
-				signal.removeEventListener("abort", abort);
-				void worker
-					.terminate()
-					.catch(() => 0)
-					.finally(() =>
-						error
-							? reject(error)
-							: resolve(result ?? { success: true, message: `${actionLabel(action)} completed.`, filesWritten: [] }),
-					);
-			};
-			const stop = (reason: string) => {
-				if (stopped) return;
-				stopped = reason;
-				finish(undefined, new Error(reason));
-			};
-			const abort = () =>
-				stop(
-					`${actionLabel(action)} cancelled. Some integration files may have been written; retry to reconcile them.`,
-				);
-			timer = setTimeout(
-				() => stop(`${actionLabel(action)} timed out. Retry to reconcile partially written integration files.`),
-				INSTALLATION_TIMEOUT_MS,
-			);
-			cancelInstall = abort;
-			signal.addEventListener("abort", abort, { once: true });
-			worker.on("message", (event: HarnessInstallWorkerEvent) => {
-				if (event.type === "complete") finish(event.result);
-				else if (event.type === "error")
-					finish(
-						undefined,
-						new Error(event.message || `${actionLabel(action)} failed. Run signet doctor for details.`),
-					);
-			});
-			worker.once("error", (error: Error) => {
-				finish(
-					undefined,
-					new Error(stopped || error.message || `${actionLabel(action)} failed. Run signet doctor for details.`),
-				);
-			});
-			worker.once("exit", (code: number) => {
-				if (settled) return;
-				finish(
-					undefined,
-					new Error(
-						stopped ||
-							(code === 0
-								? `${actionLabel(action)} failed. Run signet doctor for details.`
-								: `${actionLabel(action)} worker exited with code ${code}.`),
-					),
-				);
-			});
-			if (signal.aborted) abort();
-		});
+		const connector = await loader();
+		const request = { id, workspace: AGENTS_DIR, action, version: CURRENT_VERSION, lockHeld: true };
+		return await connector.exclusive(() => runInstallWorker(request, actionLabel(action), cancelled), cancelled);
 	} finally {
 		installing = false;
 		cancelInstall = undefined;

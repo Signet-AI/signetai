@@ -42,6 +42,10 @@ export function registerConnectorRoutes(app: Hono): void {
 
 	app.post("/api/harnesses/regenerate", async (c) => {
 		const report = await projectHarnessIdentities(AGENTS_DIR, inspectGeneratedMemory);
+		if (report.source === "missing")
+			return c.json({ success: false, error: `No AGENTS.md in ${AGENTS_DIR} to regenerate from` }, 404);
+		if (report.failed.length > 0)
+			return c.json({ success: false, error: `Could not regenerate ${report.failed.join(", ")}` }, 500);
 		logger.info("harness", "Harness configs regenerated");
 		return c.json({
 			success: true,

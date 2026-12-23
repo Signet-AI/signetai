@@ -1,6 +1,7 @@
 import "../../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+	existsSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
@@ -13,6 +14,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	type BaseConnector,
+	PendingRevokes,
 	connectHarness,
 	connectedHarnesses,
 	connectorRegistryKey,
@@ -20,8 +23,10 @@ import {
 	forgetConnection,
 	recordConnection,
 } from "@signet/connector-base";
+import { ConnectorRegistry } from "@signet/sdk/node";
 
 const { HARNESS_INSTALLERS, createHarnessConnector } = await import("./registry");
+const { runHarnessInstallWorker } = await import("./harness-install-worker");
 
 const saved = { ...process.env };
 let root = "";
@@ -41,6 +46,8 @@ const USER_FILES: Readonly<Record<string, string>> = {
 	".hermes/config.yaml": "model: test\n",
 };
 
+const SIGNET_STATE = [".config/signet", ".config/signet/connector-locks", ".config/signet/connector-installs"];
+
 function snapshot(dir: string): Record<string, string> {
 	const out: Record<string, string> = {};
 	const walk = (path: string): void => {
@@ -48,8 +55,8 @@ function snapshot(dir: string): Record<string, string> {
 		const rel = path.slice(dir.length) || "/";
 		if (stat.isSymbolicLink()) out[rel] = `link:${readlinkSync(path)}`;
 		else if (stat.isDirectory()) {
-			out[rel] = "dir";
-			for (const name of readdirSync(path)) walk(join(path, name));
+			if (!SIGNET_STATE.some((state) => path === join(home, state))) out[rel] = "dir";
+			for (const name of readdirSync(path)) if (!name.endsWith(".lock.tickets")) walk(join(path, name));
 		} else out[rel] = readFileSync(path, "utf-8");
 	};
 	walk(dir);
@@ -85,19 +92,80 @@ afterEach(() => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-const harnesses = Object.keys(HARNESS_INSTALLERS).filter((id) => id !== "hermes-agent");
+const harnesses = Object.keys(HARNESS_INSTALLERS);
+const LOOKALIKES: Readonly<Record<string, string>> = {
+	"home/.config/opencode/plugins/signet.mjs": "export default {};\n",
+	"workspace/hooks/agent-memory/HOOK.md": "# mine\n",
+	"workspace/hooks/agent-memory/handler.js": "export default 1;\n",
+	"home/.codex/.tmp/signet-plugin-marketplace/.agents/plugins/marketplace.json": '{"name":"mine"}\n',
+	"home/.gemini/GEMINI.md": "# mine\n",
+};
+
+async function connectorOf(id: string): Promise<BaseConnector> {
+	const connector = await createHarnessConnector(id, {
+		openclaw: { runtimePath: "legacy", configureWorkspace: false },
+	});
+	if (!connector) throw new Error(`missing ${id}`);
+	return connector;
+}
+
+function signetTraces(): string[] {
+	const text = (content: string): boolean => /(?:hook|connector) (?:session-start|mcp)|"connector",\s*"mcp"/.test(content);
+	return Object.entries(snapshot(home)).flatMap(([path, content]) => (text(content) ? [path] : []));
+}
 
 describe("every connector connects through the ledger and disconnects exactly", () => {
-	test.each(harnesses)("%s leaves the harness home byte-identical after connect and disconnect", async (id) => {
+	const exact = harnesses.filter((id) => id !== "hermes-agent");
+	test.each(exact)("%s leaves the harness home byte-identical after connect and disconnect", async (id) => {
+		for (const path of Object.keys(USER_FILES))
+			if (path.endsWith("json"))
+				writeFileSync(join(home, path), JSON.stringify(JSON.parse(readFileSync(join(home, path), "utf-8")), null, 7));
 		const before = snapshot(home);
-		const connector = await createHarnessConnector(id, {
-			openclaw: { runtimePath: "legacy", configureWorkspace: false },
-		});
-		if (!connector) throw new Error(`missing ${id}`);
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
 		await connectHarness(connector, workspace);
 		expect(connector.isInstalled()).toBe(true);
 		await disconnectHarness(connector, workspace);
 		expect(snapshot(home)).toEqual(before);
+	});
+
+	test.each(harnesses)("%s undoes a failed first connect without touching the user's files", async (id) => {
+		for (const [path, content] of Object.entries(LOOKALIKES)) {
+			mkdirSync(join(root, path, ".."), { recursive: true });
+			writeFileSync(join(root, path), content);
+		}
+		const before = snapshot(root);
+		const connector = await connectorOf(id);
+		const attempt = connectHarness(connector, workspace, undefined, async () => {
+			throw new Error("injected failure");
+		});
+		await expect(attempt).rejects.toThrow("injected failure");
+		expect(snapshot(root)).toEqual(before);
+	});
+
+	test.each(harnesses)("%s keeps edits made after connect and still removes every Signet entry", async (id) => {
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		const edited = Object.keys(USER_FILES).filter((path) => path.endsWith("json"));
+		for (const path of edited) {
+			const config: unknown = JSON.parse(readFileSync(join(home, path), "utf-8"));
+			writeFileSync(join(home, path), JSON.stringify(Object.assign({ mine: path }, config)));
+		}
+		await connectHarness(connector, workspace);
+		await disconnectHarness(connector, workspace);
+		for (const path of edited)
+			expect(JSON.parse(readFileSync(join(home, path), "utf-8"))).toHaveProperty("mine", path);
+		expect(signetTraces()).toEqual([]);
+	});
+
+	test.each(harnesses)("%s disconnects an install made before the ledger existed", async (id) => {
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		rmSync(join(home, ".config", "signet", "connector-installs"), { recursive: true });
+		await connectHarness(connector, workspace);
+		await disconnectHarness(connector, workspace);
+		expect(connector.isInstalled()).toBe(false);
+		expect(signetTraces()).toEqual([]);
 	});
 
 	test.each(["gemini", "forge", "opencode"])(
@@ -244,40 +312,65 @@ describe("switching workspaces", () => {
 	});
 });
 
-describe("install pointer", () => {
-	test("an install in another harness home is not the previous install", async () => {
-		const other = join(root, "workspace-b");
-		mkdirSync(join(other, "skills"), { recursive: true });
-		for (const name of ["agent.yaml", "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"])
-			writeFileSync(join(other, name), readFileSync(join(workspace, name)));
-		const first = join(home, "xdg-one");
-		const second = join(home, "xdg-two");
-		process.env.XDG_CONFIG_HOME = first;
+describe("harness homes", () => {
+	test("one workspace connected in two harness homes disconnects one at a time", async () => {
+		const before = snapshot(home);
+		const [first, second] = [join(home, "xdg-one"), join(home, "xdg-two")];
 		const opencode = await createHarnessConnector("opencode");
 		if (!opencode) throw new Error("missing opencode");
-		await connectHarness(opencode, workspace);
-		const firstPlugin = readFileSync(join(first, "opencode", "plugins", "signet.mjs"), "utf-8");
-		process.env.XDG_CONFIG_HOME = second;
 		const plugin = join(second, "opencode", "plugins", "signet.mjs");
 		mkdirSync(join(plugin, ".."), { recursive: true });
 		writeFileSync(plugin, "export default {};\n");
-		await connectHarness(opencode, other);
-		await disconnectHarness(opencode, other);
+		process.env.XDG_CONFIG_HOME = first;
+		await connectHarness(opencode, workspace);
+		const installed = snapshot(first);
+		process.env.XDG_CONFIG_HOME = second;
+		await connectHarness(opencode, workspace);
+		await disconnectHarness(opencode, workspace);
 		expect(readFileSync(plugin, "utf-8")).toBe("export default {};\n");
-		expect(readFileSync(join(first, "opencode", "plugins", "signet.mjs"), "utf-8")).toBe(firstPlugin);
+		expect(snapshot(first)).toEqual(installed);
+		process.env.XDG_CONFIG_HOME = first;
+		await disconnectHarness(opencode, workspace);
+		rmSync(second, { recursive: true });
+		expect(snapshot(home)).toEqual(before);
 	});
 
-	test("an unreadable pointer is replaced and reported, not fatal", async () => {
+	test("an unreadable ledger stops with the file to move away, and moving it recovers", async () => {
 		const opencode = await createHarnessConnector("opencode");
 		if (!opencode) throw new Error("missing opencode");
 		await connectHarness(opencode, workspace);
-		const dir = join(home, ".config", "signet", "connector-installs");
-		const files = readdirSync(dir).filter((name) => name.startsWith("opencode"));
-		expect(files.length).toBe(1);
-		for (const name of files) writeFileSync(join(dir, name), "{broken");
-		const first = await connectHarness(opencode, workspace);
-		expect(first.warnings?.some((warning) => warning.includes("previous install"))).toBe(true);
-		const second = await connectHarness(opencode, workspace);
-		expect(second.warnings?.some((warning) => warning.includes("previous install"))).toBe(false);
+		const file = join(home, ".config", "signet", "connector-installs", opencode.installId(), "ledger.json");
+		writeFileSync(file, "{broken");
+		await expect(connectHarness(opencode, workspace)).rejects.toThrow(file);
+		await expect(disconnectHarness(opencode, workspace)).rejects.toThrow(file);
+		rmSync(file);
+		await disconnectHarness(opencode, workspace);
+		expect(opencode.isInstalled()).toBe(false);
+	});
+});
+
+describe("connection record", () => {
+	test("a connect that cannot be recorded is undone", async () => {
+		mkdirSync(join(home, ".config", "signet"), { recursive: true, mode: 0o700 });
+		writeFileSync(join(home, ".config", "signet", "connectors.json"), "{broken", { mode: 0o600 });
+		const before = snapshot(home);
+		await expect(runHarnessInstallWorker({ id: "kimi", workspace })).rejects.toThrow();
+		expect(snapshot(home)).toEqual(before);
+	});
+
+	test("a dashboard disconnect queues the issued key for revocation", async () => {
+		const keyFile = join(home, "issued.key");
+		writeFileSync(keyFile, "secret", { mode: 0o600 });
+		await runHarnessInstallWorker({ id: "kimi", workspace });
+		await new ConnectorRegistry().set("kimi", { url: "http://127.0.0.1:9", keyFile, keyId: "key-1" });
+		await runHarnessInstallWorker({ id: "kimi", workspace, action: "disconnect" });
+		expect(await new PendingRevokes({}).read()).toEqual([{ harness: "kimi", url: "http://127.0.0.1:9", keyId: "key-1" }]);
+		expect(existsSync(keyFile)).toBe(false);
+		expect(await new ConnectorRegistry().read()).toEqual({});
+	});
+
+	test("a recorded harness whose integration is gone is not connected", async () => {
+		await recordConnection("kimi", { env: process.env }, { url: "http://127.0.0.1:9" });
+		expect(await connectedHarnesses([], (id) => createHarnessConnector(id), { env: process.env })).toEqual([]);
 	});
 });
