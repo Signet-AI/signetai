@@ -606,18 +606,28 @@ sys.exit(78)
         ):
             with self.subTest(expected=expected): self.assertEqual(transport.turn_reply_text(messages,final),expected)
 
-    def test_missing_transcript_turn_records_its_reply_and_never_ends_the_session(self):
+    def test_turn_end_records_its_reply_and_never_ends_the_session(self):
         self.authorized=True
-        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
-        turn={"harness":"hermes","agentId":"agent-a","sessionKey":"gone","boundary":"turn","transcriptPath":str(Path(self.home)/"never-written")}
-        before=len(self.received)
-        self.assertEqual(client.request("POST","/api/hooks/session-end",turn),{"recorded":False})
-        client.request("POST","/api/hooks/session-end",{**turn,"lastAssistantMessage":"Done."})
-        client.request("POST","/api/hooks/session-end",{**turn,"boundary":"final"})
-        sent=self.received[before:]
-        self.assertEqual([item[0] for item in sent],["/api/hooks/stop","/api/hooks/session-end"])
-        self.assertEqual(sent[0][2],{"harness":"hermes","agentId":"agent-a","sessionKey":"gone","lastAssistantMessage":"Done."})
-        self.assertEqual(client.outbox.status()["pending"],0)
+        missing=str(Path(self.home)/"never-written")
+        empty=str(Path(self.home)/"empty")
+        Path(empty).touch()
+        turn={"harness":"hermes","agentId":"agent-a","sessionKey":"gone"}
+        lifecycle={"events":{"idle":"turn","on_session_end":"final"}}
+        for remote in (False,True):
+            client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture" if remote else None,env=self.env),env=self.env,hook_lifecycle=lifecycle)
+            for replay in (False,True):
+                for shape in ({"boundary":"turn"},{"reason":"idle"},{"boundary":"turn","transcript":""},{"boundary":"turn","transcript":" "},{"boundary":"turn","transcriptPath":missing} if remote else {"boundary":"turn","transcript":"User: hi"},{"boundary":"turn","transcriptPath":empty} if remote else {"boundary":"turn","transcript":"User: again"}):
+                    with self.subTest(remote=remote,replay=replay,shape=shape):
+                        before=len(self.received)
+                        for extra in ({},{"lastAssistantMessage":"Done."}):
+                            if replay:
+                                client.outbox.enqueue("POST","/api/hooks/session-end",{**turn,**shape,**extra})
+                                self.assertEqual(client.flush(force=True)["pending"],0)
+                            else: client.request("POST","/api/hooks/session-end",{**turn,**shape,**extra})
+                        client.request("POST","/api/hooks/session-end",{**turn,"boundary":"final"})
+                        sent=self.received[before:]
+                        self.assertEqual([item[0] for item in sent],["/api/hooks/stop","/api/hooks/session-end"])
+                        self.assertEqual(sent[0][2],{**turn,"lastAssistantMessage":"Done."})
 
     def test_remote_hook_paths_are_captured_on_the_caller(self):
         self.authorized = True

@@ -209,7 +209,10 @@ export async function captureRemoteSessionEnd(
 	if (!path && inline.length === 0) return body;
 	signal?.throwIfAborted();
 	const source = await captureSource(path, inline);
-	if (!source) return oversizeOnly ? withoutTranscript(body) : withoutSource(body, remote, signal);
+	if (!source || (source.size === 0 && !remote?.state)) {
+		await source?.close();
+		return oversizeOnly ? withoutTranscript(body) : withoutSource(body, remote, signal);
+	}
 	try {
 		const uploader = oversizeOnly && source.size <= 4 * 1024 * 1024 && !remote?.state ? undefined : remote;
 		const beforeFingerprint = await source.fingerprint();

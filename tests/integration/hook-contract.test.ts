@@ -1,6 +1,8 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { NodeTransport, resolveTarget } from "../../libs/sdk/src/node";
 import { hookLifecycleMappings } from "../../surfaces/cli/src/lib/hook-lifecycle";
 import { contracts } from "../support/hook-contract/contracts";
@@ -125,7 +127,8 @@ test.each(Object.keys(hosts))(
 
 		if (hookLifecycleMappings[harness]?.sessionExit)
 			await until(async () => Boolean((await stored()).completedAt), "closed session", 30_000);
-		else await until(async () => String((await stored()).content).includes("Harbor 3"), "last reply", 20_000);
+		else if (contract.liveReply)
+			await until(async () => String((await stored()).content).includes("Harbor 3"), "last reply", 20_000);
 		const turns = String((await stored()).content)
 			.replaceAll(`${BEFORE_TOOL}\nAssistant: `, `${BEFORE_TOOL} `)
 			.split(/\n(?=User:|Assistant:)/)
@@ -136,37 +139,94 @@ test.each(Object.keys(hosts))(
 	180_000,
 );
 
-test("a turn whose transcript file is gone leaves a remote session open for its real exit", async () => {
-	calls = [];
-	const sessionKey = "contract-missing-file";
-	const target = await resolveTarget({
-		flagUrl: proxy.url.origin,
-		flagKey: "fixture-key",
-		env: { HOME: daemon.root },
-		keyring: { get: async () => ({ state: "unavailable" }), set: async () => ({ state: "unavailable" }) },
-	});
-	const transport = new NodeTransport(target, {
-		env: { HOME: daemon.root },
-		hookLifecycle: hookLifecycleMappings["claude-code"],
-	});
-	const body = { harness: "claude-code", sessionKey, runtimePath: "plugin" };
-	const transcriptPath = join(daemon.root, "never-written.jsonl");
-	const end = (nativeHookEvent: string, extra: object = {}): Promise<unknown> =>
-		transport.request("POST", "/api/hooks/session-end", {
-			body: { ...body, transcriptPath, ...extra },
-			nativeHookEvent,
+describe("a turn end leaves the session open for its real exit", () => {
+	const connect = async (remote: boolean, harness?: string): Promise<NodeTransport> => {
+		const env = { HOME: await mkdtemp(join(daemon.root, "turn-end-")) };
+		const target = await resolveTarget({
+			flagUrl: proxy.url.origin,
+			...(remote ? { flagKey: "fixture-key" } : {}),
+			env,
+			keyring: { get: async () => ({ state: "unavailable" }), set: async () => ({ state: "unavailable" }) },
 		});
-	await transport.request("POST", "/api/hooks/user-prompt-submit", {
-		body: { ...body, userMessage: "Name a harbor." },
+		return new NodeTransport(target, { env, hookLifecycle: harness ? hookLifecycleMappings[harness] : undefined });
+	};
+	const reply = "Harbor One.";
+	const empty = join(mkdtempSync(join(tmpdir(), "turn-end-")), "empty.jsonl");
+	writeFileSync(empty, "");
+	afterAll(() => rmSync(dirname(empty), { recursive: true, force: true }));
+	const missing = { transcriptPath: "/never/written.jsonl" };
+	const old = { reason: "session.idle", transcript: `User: Name a harbor.\nAssistant: ${reply}` };
+
+	test.each([
+		{ name: "local, declared by the caller", remote: false, turn: { boundary: "turn" } },
+		{ name: "local, with a transcript", remote: false, turn: { boundary: "turn", transcript: "User: hi" } },
+		{ name: "remote, empty inline transcript", remote: true, turn: { boundary: "turn", transcript: "" } },
+		{ name: "remote, blank inline transcript", remote: true, turn: { boundary: "turn", transcript: " \n" } },
+		{ name: "remote, missing file", remote: true, turn: { boundary: "turn", ...missing } },
+		{ name: "remote, empty file", remote: true, turn: { boundary: "turn", transcriptPath: empty } },
+		{
+			name: "local, left in the outbox by an older version",
+			remote: false,
+			harness: "opencode",
+			replay: true,
+			turn: old,
+		},
+		{
+			name: "remote, left in the outbox with a missing file",
+			remote: true,
+			replay: true,
+			turn: { boundary: "turn", ...missing },
+		},
+		{
+			name: "remote, left in the outbox with no text",
+			remote: true,
+			replay: true,
+			turn: { boundary: "turn", transcript: "" },
+		},
+	])(
+		"$name",
+		async ({ name, remote, harness, replay, turn }) => {
+			calls = [];
+			const sessionKey = `turn-end-${name.replace(/\W+/g, "-")}`;
+			const transport = await connect(remote, harness);
+			const body = { harness: harness ?? "claude-code", sessionKey, runtimePath: "plugin" };
+			const end = async (extra: object): Promise<void> => {
+				const request = {
+					method: "POST",
+					path: "/api/hooks/session-end",
+					body: { ...body, ...turn, ...extra },
+				} as const;
+				if (!replay) await transport.request(request.method, request.path, { body: request.body });
+				else {
+					await transport.outbox.enqueue(request);
+					expect(await transport.flush({ force: true })).toMatchObject({ pending: 0, sent: 1 });
+				}
+			};
+			await transport.request("POST", "/api/hooks/user-prompt-submit", {
+				body: { ...body, userMessage: "Name a harbor." },
+			});
+			await end({ lastAssistantMessage: reply });
+			await end({});
+			expect(sent("session-end")).toEqual([]);
+			await transport.request("POST", "/api/hooks/session-end", { body: { ...body, reason: "session_shutdown" } });
+
+			const [exit, ...more] = sent("session-end");
+			expect(more).toEqual([]);
+			expect(exit?.response).not.toHaveProperty("duplicateSessionEnd");
+			const stored = async (): Promise<Record<string, unknown>> =>
+				record((await request(daemon.origin, `/api/sessions/${sessionKey}/transcript?agent_id=default`)).body);
+			await until(async () => Boolean((await stored()).completedAt), "closed session", 30_000);
+			expect((await stored()).content).toBe(`User: Name a harbor.\nAssistant: ${reply}`);
+		},
+		60_000,
+	);
+
+	test("except a local turn of a harness with no exit event, which ends it as on main", async () => {
+		calls = [];
+		const transport = await connect(false, "muse-code");
+		const body = { harness: "muse-code", sessionKey: "turn-end-no-exit", lastAssistantMessage: reply };
+		await transport.request("POST", "/api/hooks/session-end", { body, nativeHookEvent: "Stop" });
+		expect(calls.filter(({ path }) => path !== "/health").map(({ path }) => path)).toEqual(["/api/hooks/session-end"]);
+		expect(sent("session-end")[0]?.body.lastAssistantMessage).toBe(reply);
 	});
-	await end("Stop", { lastAssistantMessage: "Harbor One." });
-	await end("Stop");
-	await end("SessionEnd");
-	const [exit, ...more] = sent("session-end");
-	expect(more).toEqual([]);
-	expect(exit?.response).not.toHaveProperty("duplicateSessionEnd");
-	const stored = async (): Promise<Record<string, unknown>> =>
-		record((await request(daemon.origin, `/api/sessions/${sessionKey}/transcript?agent_id=default`)).body);
-	await until(async () => Boolean((await stored()).completedAt), "closed session", 30_000);
-	expect((await stored()).content).toBe("User: Name a harbor.\nAssistant: Harbor One.");
-}, 60_000);
+});

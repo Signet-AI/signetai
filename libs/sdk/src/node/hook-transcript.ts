@@ -11,7 +11,9 @@ export function hasTranscriptPath(body: unknown): boolean {
 }
 
 export function hasTranscript(body: unknown): boolean {
-	return typeof body === "object" && body !== null && ("transcript" in body || "transcriptUpload" in body);
+	if (typeof body !== "object" || body === null) return false;
+	const inline = Reflect.get(body, "transcript");
+	return "transcriptUpload" in body || hasTranscriptPath(body) || (typeof inline === "string" && inline.trim() !== "");
 }
 
 export async function captureHookTranscript(

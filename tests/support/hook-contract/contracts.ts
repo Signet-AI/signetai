@@ -20,7 +20,7 @@ export const contracts: Readonly<Record<string, HookContract>> = {
 		preCompaction: "PreCompact",
 		compactionSummary: null,
 	},
-	codex: { ...finalMessage, ...noCompaction },
+	codex: { turnContext, liveReply: null, storedReply: null, ...noCompaction },
 	"muse-code": { ...finalMessage, ...noCompaction },
 	kimi: { turnContext, liveReply: null, storedReply: null, ...noCompaction },
 	"hermes-agent": { ...wholeTurn, preCompaction: "on_pre_compress", compactionSummary: null },
