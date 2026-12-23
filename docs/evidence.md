@@ -36,9 +36,9 @@ Owner: `platform/daemon/src/sources/lifecycle/source-runs.ts`, `source-removal.t
 
 ## Only a complete scan proves an item is gone
 
-A source item is removed only when a scan that started at the root read everything and did not see it. For vaults that is not enough: an unmounted drive can leave an empty folder or only `.obsidian`, so a scan that finds no notes removes nothing, and each missing note is checked on disk before its removal. Keeping a note that is gone is a smaller error than dropping one that exists. Removed items keep a tombstone with no text or metadata; health warns only when text or chunks remain.
+A source item is removed only when a scan that started at the root read everything and did not see it. For vaults that is not enough: an unmounted drive can leave an empty folder or only `.obsidian`, so a scan that finds no notes removes no missing note, and each note is checked on disk before its removal. A blank file is proof on its own. An exclusion is a setting, not scan evidence, so it applies after an incomplete scan too. Keeping a note that is gone is a smaller error than dropping one that exists. Removed items keep a tombstone with no text or metadata; health warns only when text or chunks remain.
 
-Artifacts are unique by agent and path, so overlapping vaults share one row. A row whose source no longer covers its path is taken over by the source that does, inside the index transaction; removing it instead would drop the other vault's note.
+Artifacts are unique by agent and path, so two vaults can never both hold a note. A note belongs to the innermost enabled vault around it, and every other vault treats that root as excluded. The inner vault skips a note while another enabled vault still holds its row and never takes the row over; that vault's next scan lets go. Do not add shared ownership or a handover: chunks and graph entries are keyed by source, and each attempt left some behind.
 
 Owner: `platform/daemon/src/sources/lifecycle/item-purge.ts`, `platform/daemon/src/sources/providers/native-memory/absent-files.ts`.
 
