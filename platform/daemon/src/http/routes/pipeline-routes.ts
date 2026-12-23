@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { configuredAgent } from "../../config/workspace-settings";
 import { changePipelinePause } from "../../workers/pipeline-control";
+import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
 import type { Context, Hono } from "hono";
 import { isAgentRegistered, resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id.js";
@@ -369,7 +370,10 @@ async function togglePipelinePause(c: Context, paused: boolean): Promise<Respons
 	try {
 		return c.json(await changePipelinePause(p, paused));
 	} catch (error) {
-		if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
+		if (error instanceof IdentityError) {
+			hintConfigRetry(c, error);
+			return c.json({ error: error.message, reason: error.reason }, error.status);
+		}
 		return c.json({ error: "Pipeline transition failed", reason: "pipeline_transition_failed" }, 500);
 	}
 }

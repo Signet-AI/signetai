@@ -49,6 +49,144 @@ describe("Bug 7: /api/update/run accepts targetVersion in body", () => {
 	});
 });
 
+describe("update settings and the config lock", () => {
+	const module = (path: string) => JSON.stringify(join(__dirname, path));
+	const run = (body: string): Record<string, unknown> => {
+		const script = `
+			import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+			import { tmpdir } from "node:os";
+			import { join } from "node:path";
+			import { Hono } from "hono";
+			import { withFileLock } from "@signet/core/private-state";
+			const workspace = mkdtempSync(join(tmpdir(), "signet-update-lock-"));
+			process.env.SIGNET_PATH = workspace;
+			const file = join(workspace, "agent.yaml");
+			const read = () => readFileSync(file, "utf8");
+			writeFileSync(file, "configVersion: 10\\nupdates:\\n  auto_install: false\\n  channel: stable\\n");
+			const update = await import(${module("system.ts")});
+			const { openRuntimeConfig } = await import(${module("../../config/runtime-config-store.ts")});
+			const { registerMiscRoutes } = await import(${module("../../http/routes/misc-routes.ts")});
+			const { registerPipelineRoutes } = await import(${module("../../http/routes/pipeline-routes.ts")});
+			const { failure } = await import(${module("../../auth/identity-middleware.ts")});
+			const { updateAuthSetting } = await import(${module("../../config/runtime-file.ts")});
+			update.initUpdateSystem("1.0.0", workspace);
+			openRuntimeConfig(workspace);
+			const app = new Hono();
+			app.use("*", async (c, next) => {
+				c.set("principal", { permissions: new Set(["admin"]), boundAgentId: null, allowedProjects: null });
+				await next();
+			});
+			app.post("/auth-setting", async (c) => {
+				try {
+					return c.json(await updateAuthSetting(workspace, "trustedProxies", ["127.0.0.1"]));
+				} catch (error) {
+					return failure(c, error);
+				}
+			});
+			registerMiscRoutes(app);
+			registerPipelineRoutes(app);
+			const post = async (path, body) => {
+				const response = await app.request(path, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(body),
+				});
+				return { status: response.status, retry: response.headers.get("retry-after"), ...(await response.json()) };
+			};
+			const holdLock = (hold) => withFileLock(join(workspace, ".pipeline-config.lock"), hold);
+			const live = () => ({ channel: update.getUpdateState().config.channel, timer: update.getUpdateState().timerActive });
+			const result = await (async () => { ${body} })();
+			console.log(JSON.stringify(result));
+			rmSync(workspace, { recursive: true, force: true });
+			process.exit(0);
+		`;
+		const output = execFileSync(process.execPath, ["--eval", script], {
+			cwd: __dirname,
+			encoding: "utf8",
+			timeout: 40_000,
+		});
+		return JSON.parse(output.trim().split("\n").at(-1) ?? "");
+	};
+
+	it("keeps a change that another writer saved while the update setting waited", () => {
+		const result = run(`
+			let saving;
+			await holdLock(async () => {
+				const before = read();
+				saving = post("/api/update/config", { channel: "nightly" });
+				await Bun.sleep(500);
+				writeFileSync(file, before.replace("auto_install: false", "auto_install: false\\n  check_interval: 900") + "agent:\\n  name: Kept\\n");
+			});
+			const { status, persisted, config } = await saving;
+			return { status, persisted, config, text: read(), live: live() };
+		`);
+		expect(result).toMatchObject({
+			status: 200,
+			persisted: true,
+			config: { channel: "nightly", checkInterval: 900 },
+			live: { channel: "nightly" },
+		});
+		expect(parseDocument(String(result.text)).toJS()).toMatchObject({
+			agent: { name: "Kept" },
+			updates: { channel: "nightly", check_interval: 900 },
+		});
+	}, 50_000);
+
+	it("refuses settings that cannot be saved and leaves the updater alone", () => {
+		const result = run(`
+			const attempts = {};
+			const request = { channel: "nightly", autoInstall: true };
+			const good = read();
+			writeFileSync(file, "agent: [\\n");
+			attempts.invalid = await post("/api/update/config", request);
+			rmSync(file);
+			attempts.missing = await post("/api/update/config", request);
+			const elsewhere = join(workspace, "read-only");
+			mkdirSync(elsewhere);
+			writeFileSync(join(elsewhere, "agent.yaml"), good);
+			symlinkSync(join(elsewhere, "agent.yaml"), file);
+			chmodSync(elsewhere, 0o500);
+			if (process.getuid?.() !== 0 && process.platform !== "win32") {
+				attempts.readOnly = await post("/api/update/config", request);
+			}
+			chmodSync(elsewhere, 0o700);
+			return { attempts, text: read() === good, live: live() };
+		`);
+		expect(result).toMatchObject({
+			attempts: {
+				invalid: { status: 400, success: false, error: expect.stringContaining("invalid YAML") },
+				missing: { status: 404, success: false, error: "No Signet config file found" },
+			},
+			text: true,
+			live: { channel: "stable", timer: false },
+		});
+		for (const attempt of Object.values(Object(result.attempts))) expect(attempt).toMatchObject({ success: false });
+	}, 50_000);
+
+	it("answers 503 with a retry hint when the lock stays busy", () => {
+		const result = run(`
+			const before = read();
+			let replies;
+			const pending = [
+				["/api/update/config", { channel: "nightly" }],
+				["/api/config", { file: "agent.yaml", content: "agent:\\n  name: Late\\n" }],
+				["/api/pipeline/pause", {}],
+				["/auth-setting", {}],
+			];
+			await holdLock(async () => {
+				replies = await Promise.all(pending.map(([path, body]) => post(path, body)));
+			});
+			return { replies, unchanged: read() === before, live: live() };
+		`);
+		expect(result.replies).toHaveLength(4);
+		for (const reply of [result.replies].flat()) {
+			expect(reply).toMatchObject({ status: 503, reason: "config_busy", retry: "5" });
+			expect(reply).toMatchObject({ error: expect.stringContaining("try again") });
+		}
+		expect(result).toMatchObject({ unchanged: true, live: { channel: "stable", timer: false } });
+	}, 50_000);
+});
+
 describe("update channel config route", () => {
 	it("replaces the updates block of a CRLF agent.yaml (#2569)", () => {
 		const script = `
@@ -88,7 +226,6 @@ describe("update channel config route", () => {
 		expect(routeBody).toContain("channelRaw");
 		expect(routeBody).toContain("parseUpdateChannel(channelRaw)");
 		expect(routeBody).toContain("channel must be stable or nightly");
-		expect(routeBody).toContain("setUpdateConfig({ autoInstall, checkInterval, channel");
 	});
 });
 
