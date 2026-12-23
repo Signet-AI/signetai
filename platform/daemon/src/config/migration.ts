@@ -345,6 +345,20 @@ function removeRetiredPipelineKeys(doc: Document.Parsed, mutations: string[]): v
 	}
 }
 
+function moveHookBudget(doc: Document.Parsed, mutations: string[]): void {
+	const guardrails = doc.getIn(["memory", "pipelineV2", "guardrails"], true);
+	const hooks = doc.getIn(["hooks"], true);
+	if (!isMap(guardrails) || !isMap(hooks)) return;
+	const budget = guardrails.get("contextBudgetChars");
+	const submit = hooks.get("userPromptSubmit", true);
+	if (typeof budget !== "number" || (isMap(submit) && submit.has("maxInjectChars"))) return;
+	const limit = Math.max(200, Math.min(100_000, budget));
+	if (isMap(submit)) submit.set("maxInjectChars", limit);
+	else hooks.set("userPromptSubmit", doc.createNode({ maxInjectChars: limit }));
+	guardrails.delete("contextBudgetChars");
+	mutations.push("memory.pipelineV2.guardrails.contextBudgetChars → hooks.userPromptSubmit.maxInjectChars");
+}
+
 const STEPS: readonly (readonly [number, MigrationStep])[] = [
 	[2, enableLegacyDefaults],
 	[3, foldExecutors],
@@ -352,6 +366,7 @@ const STEPS: readonly (readonly [number, MigrationStep])[] = [
 	[6, removeSessionSynthesisRoute],
 	[8, migrateEmbeddingBaseUrl],
 	[9, removeRetiredPipelineKeys],
+	[10, moveHookBudget],
 ];
 
 function isVersionPair(pair: unknown): boolean {

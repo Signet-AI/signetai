@@ -45,7 +45,7 @@ inference:
 
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 			expect(after).not.toMatch(/^\s+synthesis:/m);
 			expect(after).not.toContain("writeGate:");
 			expect(after).not.toContain("durability:");
@@ -95,7 +95,7 @@ inference:
 			expect(after).not.toMatch(/memory.pipelineV2.synthesis/);
 			expect(after).toContain("timeout: 90000");
 			expect(after).not.toContain("maxTokens: 1024");
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -127,7 +127,7 @@ memory:
 			);
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 			expect(after).not.toContain("allowRemoteProviders");
 			expect(after).not.toContain("provider: openrouter");
 			expect(after).not.toMatch(/^\s+synthesis:/m);
@@ -156,7 +156,7 @@ memory:
 
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 			expect(after).toContain("provider: groq");
 			expect(after).toContain("model: llama-3");
 			expect(() => loadMemoryConfig(dir)).toThrow("is retired");
@@ -329,7 +329,7 @@ inference:
 			);
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 			expect(after).toContain("background:");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -369,7 +369,7 @@ inference:
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 			expect(after).not.toContain("extractionProvider:");
 			expect(after).not.toContain("extractionModel:");
 			expect(after).not.toContain("extractionStrength:");
@@ -448,7 +448,7 @@ inference:
 			);
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 			expect(after).not.toContain("sessionSynthesis");
 			expect(after).not.toContain("legacy-synthesis");
 			expect(after).not.toContain("session_synthesis");
@@ -509,7 +509,7 @@ memory:
 
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 9/m);
+			expect(after).toMatch(/^configVersion: 10$/m);
 			for (const key of [
 				"writeGate:",
 				"durability:",
