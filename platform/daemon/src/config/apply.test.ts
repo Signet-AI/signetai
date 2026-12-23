@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadMemoryConfig } from "./memory-config";
 import { applyRuntimeConfig, registerTelemetryRefresh } from "./apply";
+import { livePauseState } from "./active-config";
 import { openRuntimeConfig, runtimeConfigHealth } from "./runtime-config-store";
 
 const dirs: string[] = [];
@@ -52,6 +53,34 @@ describe("applyRuntimeConfig", () => {
 		});
 		writeFileSync(join(dir, "agent.yaml"), GRAPH_ON);
 		expect(await applyRuntimeConfig(dir)?.refreshed).toEqual(["telemetry store is busy"]);
+	});
+
+	it("keeps the last good config and its pause state while agent.yaml is missing", async () => {
+		const file = "agent.yaml";
+		const paused = `${GRAPH_OFF}    paused: true\n`;
+		const dir = workspace(paused);
+		openRuntimeConfig(dir);
+		rmSync(join(dir, file));
+		expect(applyRuntimeConfig(dir)?.health).toEqual({ valid: false, error: "agent.yaml is missing" });
+		expect(runtimeConfigHealth()?.valid).toBe(false);
+		expect(graph(dir)).toBe(false);
+		expect(await livePauseState(dir, join(dir, file))).toBe(true);
+		writeFileSync(join(dir, file), paused);
+		expect(applyRuntimeConfig(dir)?.health).toEqual({ valid: true, error: null });
+	});
+
+	it.skipIf(process.getuid?.() === 0)("keeps the last good config while agent.yaml is unreadable", () => {
+		const dir = workspace(GRAPH_OFF);
+		openRuntimeConfig(dir);
+		chmodSync(join(dir, "agent.yaml"), 0o000);
+		expect(applyRuntimeConfig(dir)?.health.valid).toBe(false);
+		expect(graph(dir)).toBe(false);
+	});
+
+	it("starts with defaults when there is no agent.yaml and stays valid", () => {
+		const dir = workspace();
+		expect(openRuntimeConfig(dir).memory.pipelineV2.graph.enabled).toBe(true);
+		expect(applyRuntimeConfig(dir)?.health).toEqual({ valid: true, error: null });
 	});
 
 	it("rejects a malformed routing section and keeps the last good config", () => {

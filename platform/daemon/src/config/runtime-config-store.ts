@@ -1,4 +1,5 @@
 import { logger } from "../runtime/logging/logger";
+import { AGENT_CONFIG_FILE } from "@signet/core";
 import { parseWorkspaceConfig, routingProblem, type RuntimeConfigSnapshot } from "./memory-config";
 
 export interface RuntimeConfigHealth {
@@ -22,8 +23,9 @@ export function openRuntimeConfig(workspace: string): RuntimeConfigSnapshot {
 	return snapshot;
 }
 
-function readValidConfig(workspace: string): RuntimeConfigSnapshot {
+function readValidConfig(workspace: string, current: RuntimeConfigSnapshot): RuntimeConfigSnapshot {
 	const next = parseWorkspaceConfig(workspace);
+	if (next.source === null && current.source !== null) throw new Error(`${AGENT_CONFIG_FILE} is missing`);
 	const problem = routingProblem(next);
 	if (problem !== null) throw new Error(problem);
 	return next;
@@ -33,7 +35,7 @@ export function reloadRuntimeConfig(workspace: string, candidate?: RuntimeConfig
 	const current = owned;
 	if (current?.workspace !== workspace) return null;
 	try {
-		const next = candidate ?? readValidConfig(workspace);
+		const next = candidate ?? readValidConfig(workspace, current.snapshot);
 		const snapshot = next.source === current.snapshot.source ? current.snapshot : next;
 		owned = { workspace, snapshot, health: { valid: true, error: null } };
 	} catch (error) {
