@@ -28,7 +28,7 @@ const HOOK_FILES: Readonly<Record<string, (content: string) => boolean>> = {
 	"handler.js": (content) =>
 		(content.includes("fetchDaemon(") && content.includes("/api/hooks/remember")) ||
 		(content.includes("runMemoryScript(") && content.includes("const MEMORY_SCRIPT = ")),
-	"package.json": (content) => content.includes('"name": "agent-memory"'),
+	"package.json": (content) => content.trim() === JSON.stringify(HOOK_PACKAGE, null, 2),
 	"MIGRATION.md": (content) => content.includes("# Signet OpenClaw Runtime Path Migration"),
 };
 
@@ -444,7 +444,7 @@ export class OpenClawConnector extends BaseConnector {
 		for (const stateDir of this.getStateDirs()) {
 			const link = join(stateDir, "extensions", "signet-memory-openclaw");
 			if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
-			if (!readlinkSync(link).replaceAll("\\", "/").endsWith("/signet-memory-openclaw")) continue;
+			if (!readlinkSync(link).replaceAll("\\", "/").endsWith(`/${OPENCLAW_PLUGIN_PACKAGE}`)) continue;
 			removeFile(link);
 			filesRemoved.push(link);
 		}
