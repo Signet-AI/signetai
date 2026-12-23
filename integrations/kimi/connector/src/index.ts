@@ -7,7 +7,9 @@ import {
 	type InstallLedger,
 	type InstallResult,
 	type UninstallResult,
-	atomicWriteJson,
+	type CleanConfig,
+	isSignetMcpServer,
+	withoutMcpServer,
 	keepSignetApiKeyFilePrivate,
 	resolveHarnessMcpCommand,
 	resolveSignetCliCommand,
@@ -166,14 +168,10 @@ function patchConfigToml(ledger: InstallLedger, path: string, entries: readonly 
 	return false;
 }
 
-function unpatchConfigToml(path: string): boolean {
-	if (!existsSync(path)) return false;
-	const content = readFileSync(path, "utf-8");
-	if (!hookCommands(content).some((command) => isSignetHookCommand(command, "kimi"))) return false;
-	const updated = removeSignetKimiHookBlocks(content);
-	if (updated === content) return false;
-	writeConfigText(path, updated);
-	return true;
+function cleanConfigToml(content: string): string {
+	return hookCommands(content).some((command) => isSignetHookCommand(command, "kimi"))
+		? removeSignetKimiHookBlocks(content)
+		: content;
 }
 
 interface KimiMcpJson {
@@ -206,28 +204,6 @@ function patchMcpJson(ledger: InstallLedger, path: string, config: KimiMcpJson, 
 		path,
 		`${JSON.stringify({ ...config, mcpServers: { ...existingMcp, signet: signetEntry } }, null, 2)}\n`,
 	);
-}
-
-function unpatchMcpJson(path: string): boolean {
-	if (!existsSync(path)) return false;
-	const config = readMcpJson(path);
-	if (config === null) return false;
-	if (
-		typeof config.mcpServers !== "object" ||
-		config.mcpServers === null ||
-		Array.isArray(config.mcpServers) ||
-		!("signet" in config.mcpServers)
-	) {
-		return false;
-	}
-	const { signet: _signet, ...restMcp } = config.mcpServers;
-	if (Object.keys(restMcp).length === 0) {
-		const { mcpServers: _mcpServers, ...restConfig } = config;
-		atomicWriteJson(path, restConfig);
-	} else {
-		atomicWriteJson(path, { ...config, mcpServers: restMcp });
-	}
-	return true;
 }
 
 export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -288,7 +264,6 @@ export class KimiConnector extends BaseConnector {
 		}
 
 		const kimiHome = this.getKimiHome();
-		this.pruneWorkspaceLinks(ledger, kimiHome);
 		if (patchConfigToml(ledger, configPath, buildKimiHookEntries([launcher.command, ...launcher.args]))) {
 			configsPatched.push(configPath);
 		}
@@ -310,19 +285,12 @@ export class KimiConnector extends BaseConnector {
 		};
 	}
 
-	protected async removeSignatures(): Promise<UninstallResult> {
-		const configsPatched: string[] = [];
-		const configPath = this.getConfigPath();
-		if (unpatchConfigToml(configPath)) {
-			configsPatched.push(configPath);
-		}
-		const filesRemoved = [...this.unlinkWorkspaceSkills(this.getKimiHome())];
-		const mcpPath = this.getMcpJsonPath();
-		if (unpatchMcpJson(mcpPath)) {
-			configsPatched.push(mcpPath);
-		}
+	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
+		return { [this.getConfigPath()]: cleanConfigToml, [this.getMcpJsonPath()]: withoutMcpServer };
+	}
 
-		return { filesRemoved, configsPatched };
+	protected removeSignatures(): UninstallResult {
+		return { filesRemoved: this.unlinkWorkspaceSkills(this.getKimiHome()), configsPatched: this.cleanConfigs() };
 	}
 
 	isInstalled(): boolean {
@@ -333,14 +301,7 @@ export class KimiConnector extends BaseConnector {
 		) {
 			return true;
 		}
-		const mcp = readMcpJson(this.getMcpJsonPath());
-		return (
-			mcp !== null &&
-			typeof mcp.mcpServers === "object" &&
-			mcp.mcpServers !== null &&
-			!Array.isArray(mcp.mcpServers) &&
-			"signet" in mcp.mcpServers
-		);
+		return isSignetMcpServer(readMcpJson(this.getMcpJsonPath())?.mcpServers?.signet);
 	}
 }
 

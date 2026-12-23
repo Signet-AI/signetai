@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { atomicWriteText, followLink } from "./files";
-import { denied } from "./workspace-links";
 
 interface Undo {
 	readonly path: string;
@@ -54,20 +53,9 @@ export function capture(path: string): void {
 	if (undo) save(undo, path);
 }
 
-export async function preserving<T>(paths: readonly string[], run: () => Promise<T>): Promise<T> {
-	const before = paths.flatMap((path) => {
-		try {
-			return [snapshot(path)];
-		} catch (error) {
-			if (denied(error)) return [];
-			throw error;
-		}
-	});
-	try {
-		return await run();
-	} finally {
-		for (const item of before) if (stat(item.path) === undefined) restore(item);
-	}
+export function removeFile(path: string): void {
+	capture(path);
+	unlinkSync(path);
 }
 
 function clear(path: string): void {

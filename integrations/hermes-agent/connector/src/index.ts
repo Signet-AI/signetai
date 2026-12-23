@@ -18,7 +18,14 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BaseConnector, type InstallResult, type UninstallResult, resolveInstallApiKey } from "@signet/connector-base";
+import {
+	BaseConnector,
+	type CleanConfig,
+	type InstallLedger,
+	type InstallResult,
+	type UninstallResult,
+	resolveInstallApiKey,
+} from "@signet/connector-base";
 import { hermesUserHome, resolveHome } from "./home";
 import { execFileSyncHidden, expandHome } from "@signet/core";
 import { NodeTransport, resolveTarget } from "@signet/sdk/node";
@@ -696,12 +703,13 @@ function writeContainedFile(
 	}
 }
 
-function ensureTargetDirectory(directory: string, targetRoot: string): void {
-	ensureContainedDirectory(directory, targetRoot);
-}
-
 function writeTargetFile(path: string, content: string | Uint8Array, targetRoot: string): void {
 	writeContainedFile(path, content, targetRoot, false);
+}
+
+function saveTargetFile(ledger: InstallLedger, path: string, content: string | Uint8Array, targetRoot: string): void {
+	const safePath = resolveContainedWritePath(path, targetRoot);
+	ledger.write(safePath, content, { write: (target, bytes) => writeTargetFile(target, bytes, targetRoot) });
 }
 
 function writePrivateTargetFile(path: string, content: string, targetRoot: string): void {
@@ -752,7 +760,13 @@ function resolveContainedWritePath(targetPath: string, targetRoot: string): stri
 	return candidate;
 }
 
-function removeDirectoryContentsNoFollow(directoryFd: number, expectedDirectoryPath: string): void {
+const OWNED_PLUGIN_ENTRIES: ReadonlySet<string> = new Set([...PLUGIN_FILES, INSTALL_MARKER_FILE, "__pycache__"]);
+
+function removeDirectoryContentsNoFollow(
+	directoryFd: number,
+	expectedDirectoryPath: string,
+	owned?: ReadonlySet<string>,
+): boolean {
 	assertDescriptorPathIdentity(
 		directoryFd,
 		expectedDirectoryPath,
@@ -768,6 +782,7 @@ function removeDirectoryContentsNoFollow(directoryFd: number, expectedDirectoryP
 		return 0;
 	});
 	for (const entry of entries) {
+		if (owned && !owned.has(entry.name)) continue;
 		const childPath =
 			process.platform === "darwin"
 				? join(expectedDirectoryPath, entry.name)
@@ -799,6 +814,7 @@ function removeDirectoryContentsNoFollow(directoryFd: number, expectedDirectoryP
 		const childIdentity = lstatSync(childPath);
 		removeEntryNoFollow(directoryFd, expectedDirectoryPath, entry.name, childIdentity.dev, childIdentity.ino, false);
 	}
+	return owned === undefined || entries.every((entry) => owned.has(entry.name));
 }
 
 function removeContainedDirectory(
@@ -860,8 +876,8 @@ function removeContainedDirectory(
 				);
 			}
 			assertEntryIdentityNoFollow(parentFd, expected, targetName, targetIdentity.dev, targetIdentity.ino);
-			removeDirectoryContentsNoFollow(targetFd, expectedTarget);
-			removeEntryNoFollow(parentFd, expected, targetName, targetIdentity.dev, targetIdentity.ino, true);
+			if (removeDirectoryContentsNoFollow(targetFd, expectedTarget))
+				removeEntryNoFollow(parentFd, expected, targetName, targetIdentity.dev, targetIdentity.ino, true);
 			return true;
 		} finally {
 			closeDirectory(targetFd);
@@ -926,11 +942,14 @@ function getUserPluginTargetDir(hermesHome: string): string {
 function getProviderBackupPath(hermesHome: string): string {
 	return join(hermesHome, PROVIDER_BACKUP_FILE);
 }
-function installPlugin(targetDir: string, targetKind: InstallMarker["targetKind"], targetRoot: string): string[] {
+function installPlugin(
+	ledger: InstallLedger,
+	targetDir: string,
+	targetKind: InstallMarker["targetKind"],
+	targetRoot: string,
+): string[] {
 	const writeDir = resolveContainedWritePath(targetDir, targetRoot);
 	const sourceDir = getPluginSourceDir();
-
-	ensureTargetDirectory(writeDir, targetRoot);
 
 	const written: string[] = [];
 
@@ -938,11 +957,11 @@ function installPlugin(targetDir: string, targetKind: InstallMarker["targetKind"
 		const src = join(sourceDir, file);
 		const dst = resolveContainedWritePath(join(writeDir, file), targetRoot);
 		if (existsSync(src)) {
-			writeTargetFile(dst, readFileSync(src), targetRoot);
+			saveTargetFile(ledger, dst, readFileSync(src), targetRoot);
 			written.push(dst);
 		}
 	}
-	written.push(writeInstallMarker(writeDir, targetKind, targetRoot));
+	written.push(writeInstallMarker(ledger, writeDir, targetKind, targetRoot));
 
 	return written;
 }
@@ -1085,6 +1104,7 @@ function setDottedProviderLine(lines: string[], line: number, value: string): vo
 }
 
 function writeProviderBackup(
+	ledger: InstallLedger,
 	hermesHome: string,
 	configPath: string,
 	providerKind: ProviderBackup["providerKind"],
@@ -1101,8 +1121,7 @@ function writeProviderBackup(
 		previousProvider,
 		createdAt: new Date().toISOString(),
 	};
-	ensureTargetDirectory(dirname(backupPath), targetRoot);
-	writeTargetFile(backupPath, `${JSON.stringify(backup, null, 2)}\n`, targetRoot);
+	saveTargetFile(ledger, backupPath, `${JSON.stringify(backup, null, 2)}\n`, targetRoot);
 	return backupPath;
 }
 
@@ -1169,6 +1188,7 @@ function isProviderConfigured(hermesHome: string, targetRoot?: string): boolean 
 }
 
 function configureProvider(
+	ledger: InstallLedger,
 	hermesHome: string,
 	warnings: string[],
 	targetRoot: string,
@@ -1194,6 +1214,7 @@ function configureProvider(
 		const dottedWasSignet = dottedProviderLineIsSignet(lines[dottedProvider] ?? "");
 		if (!dottedWasSignet) {
 			backupPath = writeProviderBackup(
+				ledger,
 				hermesHome,
 				configPath,
 				"dotted",
@@ -1206,6 +1227,7 @@ function configureProvider(
 		if (block !== null && typeof block === "object" && block.provider !== null && block.provider !== undefined) {
 			if (dottedWasSignet) {
 				const nestedBackupPath = writeProviderBackup(
+					ledger,
 					hermesHome,
 					configPath,
 					"nested",
@@ -1217,9 +1239,9 @@ function configureProvider(
 			lines.splice(block.provider, 1);
 			changed = true;
 		}
+		if (!changed) saveTargetFile(ledger, configPath, content, targetRoot);
 		if (!changed) return { configPath: null, backupPath: null };
-		ensureTargetDirectory(dirname(configPath), targetRoot);
-		writeTargetFile(configPath, `${lines.join("\n").replace(/\n+$/g, "")}\n`, targetRoot);
+		saveTargetFile(ledger, configPath, `${lines.join("\n").replace(/\n+$/g, "")}\n`, targetRoot);
 		return { configPath, backupPath };
 	}
 	if (content && block === null) {
@@ -1230,8 +1252,12 @@ function configureProvider(
 	}
 
 	if (block !== null && typeof block === "object" && block.provider !== null && block.provider !== undefined) {
-		if (providerLineIsSignet(lines[block.provider] ?? "")) return { configPath: null, backupPath: null };
+		if (providerLineIsSignet(lines[block.provider] ?? "")) {
+			saveTargetFile(ledger, configPath, content, targetRoot);
+			return { configPath: null, backupPath: null };
+		}
 		backupPath = writeProviderBackup(
+			ledger,
 			hermesHome,
 			configPath,
 			"nested",
@@ -1246,53 +1272,44 @@ function configureProvider(
 		lines.push("memory:", "  provider: signet");
 	}
 
-	ensureTargetDirectory(dirname(configPath), targetRoot);
-	writeTargetFile(configPath, `${lines.join("\n").replace(/\n+$/g, "")}\n`, targetRoot);
+	saveTargetFile(ledger, configPath, `${lines.join("\n").replace(/\n+$/g, "")}\n`, targetRoot);
 	return { configPath, backupPath };
 }
 
-function restoreOrClearProvider(
-	hermesHome: string,
-	targetRoot: string,
-): { configPath: string | null; backupPath: string | null } {
-	const safeConfigPath = resolveContainedWritePath(resolveConfigPath(hermesHome), targetRoot);
-	const config = readConfigYaml(hermesHome, targetRoot);
-	if (!config) return { configPath: null, backupPath: removeProviderBackup(hermesHome, targetRoot) };
-	const lines = config.content.replace(/\r\n/g, "\n").split("\n");
+function withoutProvider(content: string, backup: ProviderBackup | null): string {
+	const lines = content.replace(/\r\n/g, "\n").split("\n");
 	const block = findMemoryBlock(lines);
 	const dottedProvider = findDottedProvider(lines);
-	const backup = readProviderBackup(hermesHome, targetRoot);
-	let configChanged = false;
 	if (dottedProvider !== null && dottedProviderLineIsSignet(lines[dottedProvider] ?? "")) {
 		setDottedProviderLine(lines, dottedProvider, backup?.providerKind === "dotted" ? backup.previousProvider : "''");
 		if (backup?.providerKind === "nested") {
 			if (block !== null && typeof block === "object") {
-				lines.splice(block.start + 1, 0, `${" ".repeat(block.indent)}provider: ${backup.previousProvider}`);
+				if (block.provider === null)
+					lines.splice(block.start + 1, 0, `${" ".repeat(block.indent)}provider: ${backup.previousProvider}`);
 			} else {
 				if (lines.length > 0 && lines[lines.length - 1] !== "") lines.push("");
 				lines.push("memory:", `  provider: ${backup.previousProvider}`);
 			}
 		}
-		configChanged = true;
 	} else if (
 		block !== null &&
 		typeof block === "object" &&
 		block.provider !== null &&
-		block.provider !== undefined &&
 		providerLineIsSignet(lines[block.provider] ?? "")
 	) {
 		lines[block.provider] = `${(lines[block.provider] ?? "").match(/^\s*/)?.[0] ?? "  "}provider: ${
 			backup?.providerKind === "nested" ? backup.previousProvider : "''"
 		}`;
-		configChanged = true;
-	}
-	if (configChanged) {
-		writeTargetFile(safeConfigPath, `${lines.join("\n").replace(/\n+$/g, "")}\n`, targetRoot);
-	}
-	return {
-		configPath: configChanged ? safeConfigPath : null,
-		backupPath: removeProviderBackup(hermesHome, targetRoot),
-	};
+	} else return content;
+	return `${lines.join("\n").replace(/\n+$/g, "")}\n`;
+}
+
+function withoutSignetEnv(content: string): string {
+	const cleaned = content.replace(
+		/^(?:SIGNET_DAEMON_URL|SIGNET_TRUSTED_DAEMON_ORIGINS|SIGNET_AGENT_ID|SIGNET_AGENT_WORKSPACE|SIGNET_API_KEY|SIGNET_TOKEN)=.*\n?/gm,
+		"",
+	);
+	return cleaned === content ? content : `${cleaned.replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
 }
 
 function pluginHasStaticToolSchemas(pluginFile: string): boolean {
@@ -1342,7 +1359,12 @@ function computePluginSourceHash(): string {
 	return hash.digest("hex");
 }
 
-function writeInstallMarker(targetDir: string, targetKind: InstallMarker["targetKind"], targetRoot: string): string {
+function writeInstallMarker(
+	ledger: InstallLedger,
+	targetDir: string,
+	targetKind: InstallMarker["targetKind"],
+	targetRoot: string,
+): string {
 	const markerPath = resolveContainedWritePath(join(targetDir, INSTALL_MARKER_FILE), targetRoot);
 	const marker: InstallMarker = {
 		connector: "@signet/connector-hermes-agent",
@@ -1352,7 +1374,7 @@ function writeInstallMarker(targetDir: string, targetKind: InstallMarker["target
 		targetKind,
 		installedAt: new Date().toISOString(),
 	};
-	writeTargetFile(markerPath, `${JSON.stringify(marker, null, 2)}\n`, targetRoot);
+	saveTargetFile(ledger, markerPath, `${JSON.stringify(marker, null, 2)}\n`, targetRoot);
 	return markerPath;
 }
 
@@ -1674,11 +1696,18 @@ export class HermesAgentConnector extends BaseConnector {
 		const hermesHome = this.getHermesHome();
 		const hermesRepo = this.getHermesRepo();
 		const targetRoot = hermesHome;
-		const ledger = this.ledger(expandedBasePath);
+		let ledger: InstallLedger;
+		try {
+			ledger = this.ledger(expandedBasePath);
+		} catch (e) {
+			const reason = e instanceof Error ? e.message : String(e);
+			const message = `Hermes Agent integration failed — ${reason}`;
+			return { success: false, message, filesWritten, configsPatched, warnings: [...warnings, reason] };
+		}
 		let userPluginInstalled = false;
 		let repoPluginInstalled = false;
 		try {
-			const pluginFiles = installPlugin(getUserPluginTargetDir(hermesHome), "user", targetRoot);
+			const pluginFiles = installPlugin(ledger, getUserPluginTargetDir(hermesHome), "user", targetRoot);
 			filesWritten.push(...pluginFiles);
 			userPluginInstalled = true;
 		} catch (e) {
@@ -1687,7 +1716,7 @@ export class HermesAgentConnector extends BaseConnector {
 		}
 		if (hermesRepo) {
 			try {
-				const pluginFiles = installPlugin(getRepoPluginTargetDir(hermesRepo), "repo", hermesRepo);
+				const pluginFiles = installPlugin(ledger, getRepoPluginTargetDir(hermesRepo), "repo", hermesRepo);
 				filesWritten.push(...pluginFiles);
 				repoPluginInstalled = true;
 			} catch (e) {
@@ -1764,7 +1793,6 @@ export class HermesAgentConnector extends BaseConnector {
 			}
 
 			if (changed) {
-				ensureTargetDirectory(hermesHome, targetRoot);
 				ledger.write(envPath, envContent, {
 					mode: 0o600,
 					write: (target, bytes) => writePrivateTargetFile(target, String(bytes), targetRoot),
@@ -1786,7 +1814,7 @@ export class HermesAgentConnector extends BaseConnector {
 			return { success: false, message: registrationError, filesWritten, configsPatched, warnings };
 		}
 
-		const providerConfig = configureProvider(hermesHome, warnings, targetRoot);
+		const providerConfig = configureProvider(ledger, hermesHome, warnings, targetRoot);
 		if (providerConfig.configPath) {
 			configsPatched.push(providerConfig.configPath);
 		}
@@ -1828,7 +1856,15 @@ export class HermesAgentConnector extends BaseConnector {
 		};
 	}
 
-	protected async removeSignatures(): Promise<UninstallResult> {
+	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
+		const home = this.getHermesHome();
+		return {
+			[this.getConfigPath()]: (text) => withoutProvider(text, readProviderBackup(home)),
+			[join(home, ".env")]: withoutSignetEnv,
+		};
+	}
+
+	protected removeSignatures(): UninstallResult {
 		const filesRemoved: string[] = [];
 		const configsPatched: string[] = [];
 
@@ -1849,52 +1885,20 @@ export class HermesAgentConnector extends BaseConnector {
 		if (userPluginRemoved.length === 0) return { filesRemoved, configsPatched };
 		filesRemoved.push(...userPluginRemoved);
 
-		const providerConfig = restoreOrClearProvider(hermesHome, targetRoot);
-		if (providerConfig.configPath) {
-			configsPatched.push(providerConfig.configPath);
-		}
-		if (providerConfig.backupPath) {
-			filesRemoved.push(providerConfig.backupPath);
-		}
-
-		const envPath = resolveContainedWritePath(join(hermesHome, ".env"), targetRoot);
-		if (existsSync(envPath)) {
-			try {
-				let envContent = readFileSync(envPath, "utf-8");
-				let changed = false;
-				for (const key of [
-					"SIGNET_DAEMON_URL",
-					"SIGNET_TRUSTED_DAEMON_ORIGINS",
-					"SIGNET_AGENT_ID",
-					"SIGNET_AGENT_WORKSPACE",
-					"SIGNET_API_KEY",
-					"SIGNET_TOKEN",
-				]) {
-					const pattern = new RegExp(`^${key}=.*\n?`, "gm");
-					if (pattern.test(envContent)) {
-						envContent = envContent.replace(pattern, "");
-						changed = true;
-					}
-				}
-				if (changed) {
-					writePrivateTargetFile(envPath, `${envContent.replace(/\n{3,}/g, "\n\n").trimEnd()}\n`, targetRoot);
-					configsPatched.push(envPath);
-				}
-			} catch (e) {
-				console.warn(`[hermes-agent] Failed to clean up .env: ${e instanceof Error ? e.message : String(e)}`);
-			}
-		}
+		configsPatched.push(...this.cleanConfigs());
+		const backupPath = removeProviderBackup(hermesHome, targetRoot);
+		if (backupPath) filesRemoved.push(backupPath);
 
 		return { filesRemoved, configsPatched };
 	}
 
 	isInstalled(): boolean {
 		const hermesHome = this.getHermesHome();
-		const hermesRepo = this.getHermesRepo();
-		const targetRoot = this.target?.profile ? hermesHome : undefined;
-		if (!isProviderConfigured(hermesHome, targetRoot)) return false;
-		if (hermesRepo) return pluginLooksCurrent(getRepoPluginTargetDir(hermesRepo));
-		return pluginLooksCurrent(getUserPluginTargetDir(hermesHome), targetRoot);
+		if (!isProviderConfigured(hermesHome, this.target?.profile ? hermesHome : undefined)) return false;
+		return this.getPluginDirs().some((dir) => {
+			const plugin = join(dir, "__init__.py");
+			return existsSync(plugin) && readFileSync(plugin, "utf-8").includes("class SignetMemoryProvider(");
+		});
 	}
 
 	async diagnose(): Promise<HermesDoctorReport> {

@@ -1,5 +1,6 @@
-import { existsSync, lstatSync, readdirSync, readlinkSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { removeFile } from "./transaction";
 
 function workspace(dir: string): boolean {
 	return existsSync(join(dir, "agent.yaml"));
@@ -27,27 +28,21 @@ function entries(dir: string): readonly string[] {
 	}
 }
 
-type Remove = (path: string) => void;
-
-function prune(dir: string, owned: (parent: string) => boolean, keep: string | null, remove: Remove): string[] {
+function prune(dir: string, owned: (parent: string) => boolean): string[] {
 	const removed: string[] = [];
 	for (const name of entries(dir)) {
 		const path = join(dir, name);
-		if (name === keep || !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+		if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
 		const target = resolve(dir, readlinkSync(path));
 		if (basename(target) !== name || !owned(dirname(target)) || (existsSync(target) && !directory(target))) continue;
-		remove(path);
+		removeFile(path);
 		removed.push(path);
 	}
 	return removed;
 }
 
-export function removeWorkspaceLinks(home: string, remove: Remove = unlinkSync): string[] {
-	return prune(home, workspace, "skills", remove);
-}
-
-export function removeSkillLinks(home: string, remove: Remove = unlinkSync): string[] {
+export function removeSkillLinks(home: string): string[] {
 	const inner = join(home, "skills");
 	const real = lstatSync(inner, { throwIfNoEntry: false })?.isDirectory() === true;
-	return [...prune(home, workspace, null, remove), ...(real ? prune(inner, skills, null, remove) : [])];
+	return [...prune(home, workspace), ...(real ? prune(inner, skills) : [])];
 }

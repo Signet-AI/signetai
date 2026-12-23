@@ -15,12 +15,12 @@ export {
 	IDENTITY_FILES,
 	isSignetGeneratedFile,
 	projectIdentity,
-	removeGeneratedIdentity,
+	removeGeneratedFile,
 	type IdentityName,
 	type IdentityProjection,
 	type IdentitySources,
 } from "./identity";
-import { removeSkillLinks, removeWorkspaceLinks } from "./workspace-links";
+import { removeSkillLinks } from "./workspace-links";
 import { cliFromMcp, resolveSignetCliCommand } from "./launcher";
 import type { ResolvedCommand } from "./config";
 import { randomBytes } from "node:crypto";
@@ -29,7 +29,11 @@ import { readManagedTrimmedEnv } from "./config";
 import { InstallLedger } from "./ledger";
 import { connectHarness, disconnectHarness } from "./lifecycle";
 import { exclusive, holding } from "./lock";
-import { preserving, transaction } from "./transaction";
+import { capture, removeFile, transaction } from "./transaction";
+import { atomicWriteText, followLink } from "./files";
+export { capture, removeFile } from "./transaction";
+export { type CleanConfig, cleanJson, withoutMcpServer, isSignetMcpServer } from "./clean";
+import type { CleanConfig } from "./clean";
 export { isJsonObject, isExistingFile, readTrimmedEnv, readManagedTrimmedEnv, type ResolvedCommand } from "./config";
 export {
 	atomicWriteJson,
@@ -65,6 +69,7 @@ export interface InstallResult {
 	message: string;
 	filesWritten: string[];
 	configsPatched?: string[];
+	kept?: readonly string[];
 	warnings?: string[];
 	skipped?: readonly SkippedStep[];
 }
@@ -126,8 +131,38 @@ export abstract class BaseConnector {
 	installId(): string {
 		return InstallLedger.id(this.harnessId, this.installHome());
 	}
+	openLedger(): InstallLedger {
+		return new InstallLedger(this.installId(), (path, text) => {
+			const cleaner = Object.entries(this.configCleaners()).find(
+				([config]) => config === path || followLink(config) === path,
+			);
+			return cleaner ? cleaner[1](text) : text;
+		});
+	}
 	protected ledger(basePath: string): InstallLedger {
-		return new InstallLedger(this.installId()).enter(expandHome(basePath));
+		const ledger = this.openLedger();
+		if (!ledger.exists) this.removeSignatures(expandHome(basePath));
+		return ledger.enter(expandHome(basePath));
+	}
+	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
+		return {};
+	}
+	protected cleanConfigs(): string[] {
+		const unreadable: string[] = [];
+		const cleaned = Object.entries(this.configCleaners()).flatMap(([path, clean]) => {
+			if (!existsSync(path)) return [];
+			const text = readFileSync(path, "utf-8");
+			if (!/signet/i.test(text)) return [];
+			const next = clean(text);
+			if (next === null) unreadable.push(path);
+			if (next === null || next === text) return [];
+			capture(path);
+			atomicWriteText(path, next);
+			return [path];
+		});
+		if (unreadable.length > 0)
+			throw new Error(`Cannot remove Signet entries from ${unreadable.join(", ")}: could not parse JSON`);
+		return cleaned;
 	}
 	exclusive<T>(run: () => Promise<T>, wait?: AbortSignal): Promise<T> {
 		return exclusive(this.installId(), run, wait);
@@ -139,13 +174,9 @@ export abstract class BaseConnector {
 		return this.exclusive(() => transaction([...this.getInstallPaths(), join(expandHome(basePath), "AGENTS.md")], run));
 	}
 	protected linkWorkspaceSkills(ledger: InstallLedger, basePath: string, home: string): readonly string[] {
-		removeSkillLinks(home, (path) => ledger.release(path));
 		return ledger
 			.linkSkills(join(basePath, "skills"), join(home, "skills"))
 			.map((path) => `Skipped skill link ${path}: the path exists and Signet does not own it`);
-	}
-	protected pruneWorkspaceLinks(ledger: InstallLedger, home: string): string[] {
-		return removeWorkspaceLinks(home, (path) => ledger.release(path));
 	}
 	protected unlinkWorkspaceSkills(home: string): string[] {
 		return removeSkillLinks(home);
@@ -157,20 +188,26 @@ export abstract class BaseConnector {
 		return "";
 	}
 	abstract install(basePath: string): Promise<InstallResult>;
-	protected abstract removeSignatures(basePath: string): Promise<UninstallResult>;
+	protected abstract removeSignatures(basePath: string): UninstallResult;
 	async uninstall(basePath: string): Promise<UninstallResult> {
-		const ledger = new InstallLedger(this.installId());
-		const workspace = ledger.workspace ?? expandHome(basePath);
+		const workspace = expandHome(basePath);
+		const ledger = this.openLedger();
+		if (!ledger.exists) {
+			const result = this.removeSignatures(workspace);
+			const changed = result.filesRemoved.length + (result.configsPatched?.length ?? 0) > 0;
+			if (changed && !this.isInstalled()) ledger.uninstall();
+			return result;
+		}
 		const { removed, restored, kept } = ledger.uninstall();
-		const rest = await preserving(kept, () => this.removeSignatures(workspace));
-		const filesRemoved = new Set([...removed, ...rest.filesRemoved.filter((path) => !kept.includes(path))]);
-		return {
-			filesRemoved: [...filesRemoved],
-			configsPatched: [...new Set([...restored, ...(rest.configsPatched ?? [])])].filter(
-				(path) => !filesRemoved.has(path),
-			),
-			kept,
-		};
+		if (ledger.workspace !== null)
+			throw new Error(
+				`Cannot finish disconnecting ${this.name}: could not read or change ${kept.join(", ")}. Fix that, then disconnect again`,
+			);
+		return { filesRemoved: [...removed], configsPatched: [...restored], kept };
+	}
+	isConnected(): boolean {
+		const ledger = this.openLedger();
+		return (!ledger.exists || ledger.workspace !== null) && this.isInstalled();
 	}
 	abstract isInstalled(): boolean;
 	isDetected(): boolean {
@@ -378,9 +415,8 @@ function readManagedExtensionFile(filePath: string): string | null {
 }
 
 export function removeManagedExtensionFile(filePath: string, marker: string): boolean {
-	const content = readManagedExtensionFile(filePath);
-	if (!content?.includes(marker)) return false;
-	unlinkSync(filePath);
+	if (!isManagedExtensionFile(filePath, marker)) return false;
+	removeFile(filePath);
 	return true;
 }
 
@@ -502,6 +538,7 @@ export function runConnectorInstaller(
 			console.log(`${label}: uninstalled`);
 			printConnectorInstallerList("Files removed", result.filesRemoved);
 			printConnectorInstallerList("Configs patched", result.configsPatched);
+			printConnectorInstallerList("Left in place", result.kept);
 			return;
 		}
 

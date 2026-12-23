@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -6,15 +6,17 @@ import {
 	type InstallLedger,
 	type InstallResult,
 	type UninstallResult,
-	atomicWriteJson,
+	type CleanConfig,
+	type ResolvedCommand,
 	isChildOf,
 	isJsonObject,
-	isSignetGeneratedFile,
+	isSignetMcpServer,
 	projectIdentity,
-	removeGeneratedIdentity,
+	removeGeneratedFile,
 	resolveSignetMcpCommand,
 	resolveHarnessMcpCommand,
 	readMcpLauncher,
+	withoutMcpServer,
 } from "@signet/connector-base";
 import { expandHome, hasValidIdentity, loadIdentityMode } from "@signet/core";
 
@@ -97,6 +99,7 @@ export class GeminiConnector extends BaseConnector {
 				filesWritten,
 			};
 		}
+		const existing = readMcpLauncher(this.mcpServer());
 		const ledger = this.ledger(expandedBasePath);
 
 		const strippedAgentsPath = this.stripLegacySignetBlock(expandedBasePath);
@@ -106,7 +109,7 @@ export class GeminiConnector extends BaseConnector {
 
 		const geminiHome = this.getGeminiHome();
 		const warnings: string[] = [];
-		const skipped = this.registerMcpServer(ledger, geminiHome)
+		const skipped = this.registerMcpServer(ledger, geminiHome, existing)
 			? []
 			: [{ step: "mcp", reason: `could not parse ${this.getConfigPath()}`, required: true }];
 		if (skipped.length === 0) configsPatched.push(this.getConfigPath());
@@ -116,7 +119,7 @@ export class GeminiConnector extends BaseConnector {
 			if (projection === "written" || projection === "unchanged") filesWritten.push(target);
 			if (projection === "user-owned") warnings.push(`Left ${target} unchanged: Signet did not generate it`);
 		} else {
-			removeGeneratedIdentity(ledger, target);
+			ledger.remove(target);
 		}
 
 		warnings.push(...this.linkWorkspaceSkills(ledger, expandedBasePath, geminiHome));
@@ -134,61 +137,45 @@ export class GeminiConnector extends BaseConnector {
 		};
 	}
 
-	protected async removeSignatures(): Promise<UninstallResult> {
-		const filesRemoved: string[] = [];
-		const configsPatched: string[] = [];
-		const geminiHome = this.getGeminiHome();
+	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
+		return { [this.getConfigPath()]: withoutMcpServer };
+	}
 
-		if (this.removeMcpServer(geminiHome)) {
-			configsPatched.push(this.getConfigPath());
-		}
+	protected removeSignatures(): UninstallResult {
+		const target = this.identityTarget();
+		return {
+			filesRemoved: [
+				...(removeGeneratedFile(target) ? [target] : []),
+				...this.unlinkWorkspaceSkills(this.getGeminiHome()),
+			],
+			configsPatched: this.cleanConfigs(),
+		};
+	}
 
-		const geminiMdPath = this.identityTarget();
-		if (existsSync(geminiMdPath) && isSignetGeneratedFile(readFileSync(geminiMdPath, "utf-8"))) {
-			rmSync(geminiMdPath);
-			filesRemoved.push(geminiMdPath);
-		}
-
-		filesRemoved.push(...this.unlinkWorkspaceSkills(geminiHome));
-		return { filesRemoved, configsPatched };
+	private mcpServer(): unknown {
+		const servers = readGeminiSettings(this.getConfigPath())?.mcpServers;
+		return isJsonObject(servers) ? servers.signet : undefined;
 	}
 
 	isInstalled(): boolean {
-		const settings = readGeminiSettings(this.getConfigPath());
-		if (!settings) return false;
-		const mcpServers = settings.mcpServers;
-		return isJsonObject(mcpServers) && "signet" in mcpServers;
+		return isSignetMcpServer(this.mcpServer());
 	}
 
 	static isHarnessInstalled(): boolean {
 		return existsSync(join(resolveHome(), "settings.json"));
 	}
 
-	private registerMcpServer(ledger: InstallLedger, geminiHome: string): boolean {
+	private registerMcpServer(ledger: InstallLedger, geminiHome: string, existing?: ResolvedCommand): boolean {
 		const settingsPath = join(geminiHome, "settings.json");
 		const settings = existsSync(settingsPath) ? readGeminiSettings(settingsPath) : {};
 		if (!settings) return false;
 		const servers = isJsonObject(settings.mcpServers) ? settings.mcpServers : {};
-		const mcp = resolveHarnessMcpCommand("gemini", readMcpLauncher(servers.signet));
+		const mcp = resolveHarnessMcpCommand("gemini", existing);
 		settings.mcpServers = {
 			...servers,
 			signet: { command: mcp.command, args: [...mcp.args], ...(mcp.env ? { env: { ...mcp.env } } : {}) },
 		};
 		ledger.write(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
-		return true;
-	}
-
-	private removeMcpServer(geminiHome: string): boolean {
-		const settingsPath = join(geminiHome, "settings.json");
-		const settings = readGeminiSettings(settingsPath);
-		if (!settings || !isJsonObject(settings.mcpServers) || !("signet" in settings.mcpServers)) return false;
-		const { signet: _, ...rest } = settings.mcpServers;
-		if (Object.keys(rest).length === 0) {
-			const { mcpServers: __, ...withoutMcp } = settings;
-			atomicWriteJson(settingsPath, withoutMcp);
-		} else {
-			atomicWriteJson(settingsPath, { ...settings, mcpServers: rest });
-		}
 		return true;
 	}
 }

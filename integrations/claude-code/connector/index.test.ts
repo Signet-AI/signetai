@@ -605,21 +605,25 @@ describe("ClaudeCodeConnector user hooks", () => {
 		expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual({ mcpServers: { other }, model: "opus" });
 	});
 
-	const operations = {
-		install: (connector: InstanceType<typeof ClaudeCodeConnector>) => connector.install(tmpRoot),
-		uninstall: (connector: InstanceType<typeof ClaudeCodeConnector>) => connector.uninstall(tmpRoot),
-	};
 	for (const [label, content] of [
 		["settings that are not valid JSON", "{ not json"],
 		["settings whose hooks value is not an object", JSON.stringify({ hooks: [] })],
 	] as const) {
-		for (const [name, run] of Object.entries(operations)) {
-			it(`${name} refuses ${label} and leaves the file unchanged`, async () => {
-				mkdirSync(join(tmpRoot, ".claude"), { recursive: true });
-				writeFileSync(settingsFile(), content, "utf-8");
-				await expect(run(new ClaudeCodeConnector())).rejects.toThrow("Refusing to modify");
-				expect(readFileSync(settingsFile(), "utf-8")).toBe(content);
-			});
-		}
+		it(`install refuses ${label} and leaves the file unchanged`, async () => {
+			mkdirSync(join(tmpRoot, ".claude"), { recursive: true });
+			writeFileSync(settingsFile(), content, "utf-8");
+			await expect(new ClaudeCodeConnector().install(tmpRoot)).rejects.toThrow("Refusing to modify");
+			expect(readFileSync(settingsFile(), "utf-8")).toBe(content);
+		});
 	}
+
+	it.each([true, false])("uninstall fails on broken settings that may hold Signet hooks; ledger=%s", async (ledger) => {
+		const connector = new ClaudeCodeConnector();
+		if (ledger) await connector.install(tmpRoot);
+		else mkdirSync(join(tmpRoot, ".claude"), { recursive: true });
+		const broken = '{ "command": "signet hook stop -H claude-code"';
+		writeFileSync(settingsFile(), broken, "utf-8");
+		await expect(connector.uninstall(tmpRoot)).rejects.toThrow(settingsFile());
+		expect(readFileSync(settingsFile(), "utf-8")).toBe(broken);
+	});
 });

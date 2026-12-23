@@ -258,7 +258,7 @@ describe("MuseCodeConnector", () => {
 		const broken = `${readFileSync(settingsPath(), "utf-8")}{`;
 		writeFileSync(settingsPath(), broken);
 
-		await expect(connector.uninstall(workspace())).rejects.toThrow("Cannot remove Signet entries");
+		await expect(connector.uninstall(workspace())).rejects.toThrow("Cannot finish disconnecting");
 		expect(readFileSync(settingsPath(), "utf-8")).toBe(broken);
 		expect(connector.isInstalled()).toBe(true);
 	});
