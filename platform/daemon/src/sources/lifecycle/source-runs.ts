@@ -121,7 +121,8 @@ export class SourceRuns {
 		if (slot.live) {
 			slot.live.controller.abort();
 			slot.next = run;
-		} else slot.settled = drive(slot, run, () => this.stopped);
+		} else
+			slot.settled = drive(slot, run, () => this.stopped).then(() => this.prune(request.agentId, request.source.id));
 		return run.job;
 	}
 
