@@ -1317,3 +1317,40 @@ it("interactive chat inherits backend inference while preserving explicit overri
 	);
 	expect(overridden.ok).toBe(false);
 });
+
+describe("routing containers", () => {
+	const containers = [
+		"accounts",
+		"targets",
+		"providers",
+		"policies",
+		"taskClasses",
+		"task_classes",
+		"workloads",
+		"agents",
+	];
+
+	it("rejects a container that is not a mapping", () => {
+		for (const [field, raw] of [
+			["inference", { inference: "nonsense" }],
+			["inference", { inference: ["x"] }],
+			...containers.map((key) => [key, { inference: { [key]: ["x"] } }] as const),
+		] as const) {
+			const parsed = parseRoutingConfig(raw);
+			expect(parsed.ok, field).toBe(false);
+			if ("error" in parsed) expect(parsed.error.message).toContain(`${field}="not a mapping"`);
+		}
+	});
+
+	it("accepts missing and empty containers and the top-level agent roster", () => {
+		for (const raw of [
+			{},
+			{ inference: null },
+			{ inference: {} },
+			...containers.flatMap((key) => [{ inference: { [key]: null } }, { inference: { [key]: {} } }]),
+			{ agents: ["x"] },
+		]) {
+			expect(parseRoutingConfig(raw).ok, JSON.stringify(raw)).toBe(true);
+		}
+	});
+});

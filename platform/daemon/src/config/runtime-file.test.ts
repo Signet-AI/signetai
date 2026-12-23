@@ -77,11 +77,17 @@ describe("publishing agent.yaml", () => {
 	it("rejects a malformed routing section and keeps the last good config", () => {
 		const dir = workspace(GRAPH_OFF);
 		openRuntimeConfig(dir);
-		writeFileSync(join(dir, "agent.yaml"), BAD_ROUTING);
-		const health = reloadRuntimeConfig(dir);
-		expect(health?.valid).toBe(false);
-		expect(health?.error).toContain("targets.a");
-		expect(graph(dir)).toBe(false);
+		for (const [content, detail] of [
+			[BAD_ROUTING, "targets.a"],
+			[`${GRAPH_ON}inference: nonsense\n`, "inference="],
+			[`${GRAPH_ON}inference:\n  targets: [x]\n`, "targets="],
+		]) {
+			writeFileSync(join(dir, "agent.yaml"), content);
+			const health = reloadRuntimeConfig(dir);
+			expect(health?.valid, content).toBe(false);
+			expect(health?.error).toContain(detail);
+			expect(graph(dir)).toBe(false);
+		}
 	});
 
 	it("starts on a malformed routing section but reports it", () => {
@@ -149,6 +155,8 @@ describe("POST /api/config", () => {
 	for (const [problem, content, detail] of [
 		["a setting outside the pipeline section", "search:\n  min_score: 2\n", "search.min_score is invalid"],
 		["a malformed routing section", BAD_ROUTING, "targets.a"],
+		["an inference section that is not a mapping", "inference: nonsense\n", "inference="],
+		["inference targets that are not a mapping", "inference:\n  targets: [x]\n", "targets="],
 		["invalid YAML", "agent: [\n", "invalid YAML"],
 	] as const) {
 		it(`rejects ${problem} and leaves the file untouched`, () => {
