@@ -443,19 +443,14 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 				if (event.type === "session.idle" || event.type === "session.deleted") {
 					const sid = extractSessionId(event.properties);
 
-					let messages: SessionMessages = [];
-					if (sid) {
-						try {
-							messages = await readMessages(oc, sid);
-						} catch {}
-					}
+					const read = sid ? await readMessages(oc, sid).catch(() => []) : [];
+					const messages = read.filter(({ info }) => info.summary !== true);
 					const transcript = buildTranscript(messages);
 					const recorded = sid ? recordedThrough.get(sid) : undefined;
 					const lastAssistantMessage = turnReplyText(
 						messages,
 						({ info }) => info.role === "user" || info.id === recorded,
-						(message) =>
-							message.info.role === "assistant" && message.info.summary !== true ? messageText(message) : undefined,
+						(message) => (message.info.role === "assistant" ? messageText(message) : undefined),
 					);
 					const accepted = await client.post<{ readonly recorded?: boolean }>(
 						"/api/hooks/session-end",
