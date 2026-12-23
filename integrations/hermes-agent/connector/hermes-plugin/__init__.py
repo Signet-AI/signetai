@@ -37,11 +37,11 @@ from agent.memory_provider import MemoryProvider
 
 try:
     from .client import SignetClient
-    from .signet_transport import read_turn_context
+    from .signet_transport import read_turn_context, turn_reply_text
 except ImportError:  # pragma: no cover — only missing during Hermes bootstrap
     try:
         from plugins.memory.signet.client import SignetClient
-        from plugins.memory.signet.signet_transport import read_turn_context
+        from plugins.memory.signet.signet_transport import read_turn_context, turn_reply_text
     except ImportError:
         SignetClient = None  # type: ignore[assignment,misc]
 
@@ -1172,7 +1172,12 @@ class SignetMemoryProvider(MemoryProvider):
             self._fire_checkpoint()
 
     def sync_turn(
-        self, user_content: str, assistant_content: str, *, session_id: str = ""
+        self,
+        user_content: str,
+        assistant_content: str,
+        *,
+        session_id: str = "",
+        messages: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         """Record the turn's reply with the daemon and the turn in the local transcript.
 
@@ -1183,6 +1188,7 @@ class SignetMemoryProvider(MemoryProvider):
         """
         if not assistant_content:
             return
+        assistant_content = turn_reply_text(messages or [], assistant_content)
         with self._transcript_lock:
             if user_content:
                 self._transcript_lines.append(f"user: {_strip_internal_memory_context(user_content)}")

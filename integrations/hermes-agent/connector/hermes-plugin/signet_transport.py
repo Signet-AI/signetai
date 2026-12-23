@@ -40,6 +40,18 @@ def read_turn_context(response):
     return {"dynamicContext": read("dynamicContext") or read("inject"), "clockContext": read("clockContext")}
 
 
+def turn_reply_text(messages, final):
+    texts = []
+    for message in messages:
+        if message.get("role") == "user":
+            texts = []
+        elif message.get("role") == "assistant" and isinstance(message.get("content"), str) and message["content"].strip():
+            texts.append(message["content"].strip())
+    if not texts or final.strip() not in texts[-1]:
+        texts.append(final.strip())
+    return "\n".join(texts)
+
+
 def final_session_reason(reason):
     return reason if reason == "clear" else "session_shutdown"
 

@@ -27,6 +27,18 @@ export function readTurnContext(response: unknown): TurnContext {
 	return { dynamicContext: read("dynamicContext") || read("inject"), clockContext: read("clockContext") };
 }
 
+export function turnReplyText<Message>(
+	messages: readonly Message[],
+	startsAfter: (message: Message) => boolean,
+	assistantText: (message: Message) => string | undefined,
+): string {
+	return messages
+		.slice(messages.map(startsAfter).lastIndexOf(true) + 1)
+		.map((message) => assistantText(message)?.trim())
+		.filter(Boolean)
+		.join("\n");
+}
+
 export function nativeHookBoundary(mapping: HookLifecycleMapping | undefined, event: string): HookBoundary | undefined {
 	const boundary = mapping && Object.hasOwn(mapping.events, event) ? mapping.events[event] : undefined;
 	return boundary === "turn" || boundary === "final" ? boundary : undefined;

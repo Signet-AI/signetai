@@ -20,7 +20,7 @@ import type { RecallPayload, RecallRow } from "@signet/core";
 import { describeDaemonPhase, probeDaemonHealth } from "@signet/core/daemon-health";
 import { SignetApiError, SignetUnauthorizedError, SignetTimeoutError, SignetResponseError } from "@signet/sdk";
 import { hookLifecycle } from "./hook-lifecycle.js";
-import { readTurnContext, resolveTarget, NodeTransport } from "@signet/sdk/node";
+import { readTurnContext, resolveTarget, turnReplyText, NodeTransport } from "@signet/sdk/node";
 
 import { Type } from "@sinclair/typebox";
 import type { OpenClawPluginApi, OpenClawToolResult } from "./openclaw-types.js";
@@ -189,16 +189,6 @@ function getMessageText(message: Record<string, unknown>): string | undefined {
 
 	if (textParts.length === 0) return undefined;
 	return textParts.join("\n");
-}
-
-function extractTurnReply(messages: readonly unknown[]): string | undefined {
-	for (const message of [...messages].reverse()) {
-		if (!isRecord(message)) continue;
-		if (isUserMessage(message)) return undefined;
-		const text = isAssistantMessage(message) ? getMessageText(message) : undefined;
-		if (text) return text;
-	}
-	return undefined;
 }
 
 function isUserMessage(message: Record<string, unknown>): boolean {
@@ -2037,7 +2027,9 @@ const signetPlugin = {
 					sessionKey: resolved.sessionKey,
 					transcriptPath: resolved.sessionFile,
 					...(endTranscript && { transcript: endTranscript }),
-					lastAssistantMessage: extractTurnReply(endMsgs ?? []),
+					lastAssistantMessage: turnReplyText((endMsgs ?? []).filter(isRecord), isUserMessage, (message) =>
+						isAssistantMessage(message) ? getMessageText(message) : undefined,
+					),
 				});
 				if (scopedKey) {
 					claimedSessions.delete(scopedKey);

@@ -1,4 +1,4 @@
-import { readTurnContext, resolveTarget } from "@signet/sdk/node";
+import { readTurnContext, resolveTarget, turnReplyText } from "@signet/sdk/node";
 import type { Plugin, PluginInput } from "@opencode-ai/plugin";
 import {
 	STATIC_IDENTITY_SESSION_START_TIMEOUT_STATUS,
@@ -194,15 +194,6 @@ function lastSummary(messages: SessionMessages): string {
 	return summary ? messageText(summary) : "";
 }
 
-function lastReply(messages: SessionMessages): { readonly id: string; readonly text: string } | undefined {
-	for (const message of [...messages].reverse()) {
-		if (message.info.role === "user") return undefined;
-		const text = message.info.summary === true ? "" : messageText(message);
-		if (text) return { id: message.info.id, text };
-	}
-	return undefined;
-}
-
 function readPartText(part: unknown): string | null {
 	if (typeof part !== "object" || part === null) return null;
 	const type = Reflect.get(part, "type");
@@ -226,7 +217,7 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 	const startedSessions = new Set<string>();
 	const startingSessions = new Map<string, Promise<string>>();
 	const parentBySession = new Map<string, string>();
-	const recordedReplies = new Map<string, string>();
+	const recordedThrough = new Map<string, string>();
 	const start = await client.postResult<SessionStartResult>(
 		"/api/hooks/session-start",
 		{
@@ -459,35 +450,36 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 						} catch {}
 					}
 					const transcript = buildTranscript(messages);
-					const reply = lastReply(messages);
-					const unrecorded = sid && reply && recordedReplies.get(sid) !== reply.id ? reply : undefined;
-					if (sid && unrecorded) recordedReplies.set(sid, unrecorded.id);
-
-					await client
-						.post(
-							"/api/hooks/session-end",
-							{
-								harness: HARNESS,
-								agentId,
-								runtimePath: RUNTIME_PATH,
-								reason: event.type,
-								sessionKey: sid,
-								cwd: directory,
-								...(transcript ? { transcript } : {}),
-								...(unrecorded ? { lastAssistantMessage: unrecorded.text } : {}),
-							},
-							WRITE_TIMEOUT,
-						)
-						.catch((e) => {
-							console.warn("[signet] session-end delivery failed:", e);
-						});
+					const recorded = sid ? recordedThrough.get(sid) : undefined;
+					const lastAssistantMessage = turnReplyText(
+						messages,
+						({ info }) => info.role === "user" || info.id === recorded,
+						(message) =>
+							message.info.role === "assistant" && message.info.summary !== true ? messageText(message) : undefined,
+					);
+					const accepted = await client.post<{ readonly recorded?: boolean }>(
+						"/api/hooks/session-end",
+						{
+							harness: HARNESS,
+							agentId,
+							runtimePath: RUNTIME_PATH,
+							reason: event.type,
+							sessionKey: sid,
+							cwd: directory,
+							...(transcript ? { transcript } : {}),
+							...(lastAssistantMessage ? { lastAssistantMessage } : {}),
+						},
+						WRITE_TIMEOUT,
+					);
+					const last = messages.at(-1);
+					if (sid && last && accepted && accepted.recorded !== false) recordedThrough.set(sid, last.info.id);
 					if (sid) {
 						startedSessions.delete(sid);
 						sessionSystemPrompts.delete(sid);
 						sessionStartDynamicContexts.delete(sid);
 						parentBySession.delete(sid);
 						activeTurns.delete(sid);
-						if (event.type === "session.deleted") recordedReplies.delete(sid);
+						if (event.type === "session.deleted") recordedThrough.delete(sid);
 					}
 				}
 

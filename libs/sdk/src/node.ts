@@ -22,6 +22,7 @@ export { captureRemoteSessionEnd } from "./node/capture.js";
 export {
 	nativeHookBoundary,
 	readTurnContext,
+	turnReplyText,
 	type HookBoundary,
 	type HookContract,
 	type HookLifecycleMapping,
