@@ -1937,12 +1937,13 @@ class NodeTransport(SignetTransport):
         if method.upper() == "POST" and path.split("?", 1)[0] in self.delivery_paths and not delivery:
             raise ValueError("Durable delivery scope must be in the JSON body")
         native_event = options.pop("native_hook_event", None)
-        if self.target.remote and method.upper() == "POST" and path == "/api/hooks/session-end" and isinstance(body, dict):
+        if method.upper() == "POST" and path == "/api/hooks/session-end" and isinstance(body, dict):
             boundary = native_hook_boundary(self.hook_lifecycle, native_event or body.get("reason", ""))
             if boundary:
                 if body.get("boundary", boundary) != boundary:
                     raise ValueError("Native hook boundary conflicts with the capture declaration")
                 body = {**body, "boundary": boundary}
+                if boundary == "final" and native_event: body["reason"] = final_session_reason(body.get("reason"))
         if delivery:
             if set(headers) - {"idempotency-key"} - _DELIVERY_SCOPE_HEADERS:
                 raise ValueError("Durable delivery scope and provenance must be in the JSON body or fixed transport headers")

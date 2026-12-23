@@ -1,4 +1,4 @@
-import type { HookLifecycleMapping } from "../../../../libs/sdk/src/node.js";
+import { nativeHookBoundary, type HookLifecycleMapping } from "../../../../libs/sdk/src/node.js";
 import { hookLifecycle as mapping0 } from "../../../../integrations/claude-code/connector/src/hook-lifecycle.js";
 import { hookLifecycle as mapping1 } from "../../../../integrations/codex/connector/src/hook-lifecycle.js";
 import { hookLifecycle as mapping2 } from "../../../../integrations/muse-code/connector/src/hook-lifecycle.js";
@@ -27,8 +27,7 @@ export const hookLifecycleMappings: Readonly<Record<string, HookLifecycleMapping
 	unreal: mapping11,
 };
 
-export function nativeSessionEndEvent(harness: string): string | undefined {
-	return Object.hasOwn(hookLifecycleMappings, harness)
-		? (hookLifecycleMappings[harness]?.sessionEndEvent ?? undefined)
-		: undefined;
+export function nativeSessionEndEvent(harness: string, reason: string): string | undefined {
+	const mapping = Object.hasOwn(hookLifecycleMappings, harness) ? hookLifecycleMappings[harness] : undefined;
+	return nativeHookBoundary(mapping, reason) ? reason : (mapping?.sessionEndEvent ?? undefined);
 }

@@ -1034,16 +1034,6 @@ class SignetMemoryProvider(MemoryProvider):
 
         return "\n".join(part for part in parts if part and part.strip())
 
-    def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
-        """Record the finished turn's prompt in the session transcript.
-
-        The prompt itself reaches the daemon from prefetch, before the turn.
-        """
-        if not query:
-            return
-        with self._transcript_lock:
-            self._transcript_lines.append(f"user: {_strip_internal_memory_context(query)}")
-
     def _await_session(self, session_id: str) -> Optional[Dict[str, Any]]:
         """Wait for a pending session switch to the session Hermes named.
 
@@ -1171,7 +1161,7 @@ class SignetMemoryProvider(MemoryProvider):
     def sync_turn(
         self, user_content: str, assistant_content: str, *, session_id: str = ""
     ) -> None:
-        """Record the turn's reply with the daemon and in the local transcript.
+        """Record the turn's reply with the daemon and the turn in the local transcript.
 
         Hermes runs this on its background worker, in turn order and before
         any session switch that follows the turn. The next prompt's
@@ -1181,6 +1171,8 @@ class SignetMemoryProvider(MemoryProvider):
         if not assistant_content:
             return
         with self._transcript_lock:
+            if user_content:
+                self._transcript_lines.append(f"user: {_strip_internal_memory_context(user_content)}")
             self._transcript_lines.append(f"assistant: {_strip_internal_memory_context(assistant_content)}")
         client = self._client
         if not client:
@@ -1271,8 +1263,9 @@ class SignetMemoryProvider(MemoryProvider):
         self._turn_count = 0
         self._last_checkpoint_turn = 0
         self._last_user_message = ""
-        with self._transcript_lock:
-            self._transcript_lines = []
+        if new_session_id != previous_session_id:
+            with self._transcript_lock:
+                self._transcript_lines = []
         with self._inject_lock:
             self._inject_cache = ""
         with self._prefetch_lock:

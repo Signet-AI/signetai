@@ -86,13 +86,15 @@ describe("native hook lifecycle contracts", () => {
 		expect(nativeHookBoundary("oh-my-pi", "session_branch")).toBe("final");
 	});
 	test("CLI dispatch uses declared installer events, not harness-name heuristics", () => {
-		expect(nativeSessionEndEvent("codex")).toBe("Stop");
-		expect(nativeSessionEndEvent("muse-code")).toBe("Stop");
-		expect(nativeSessionEndEvent("claude-code")).toBe("SessionEnd");
-		expect(nativeSessionEndEvent("kimi")).toBe("SessionEnd");
-		expect(nativeSessionEndEvent("hermes-agent")).toBe("on_session_end");
+		expect(nativeSessionEndEvent("codex", "")).toBe("Stop");
+		expect(nativeSessionEndEvent("muse-code", "")).toBe("Stop");
+		expect(nativeSessionEndEvent("claude-code", "")).toBe("SessionEnd");
+		expect(nativeSessionEndEvent("kimi", "")).toBe("SessionEnd");
+		expect(nativeSessionEndEvent("kimi", "exit")).toBe("SessionEnd");
+		expect(nativeSessionEndEvent("codex", "session_shutdown")).toBe("session_shutdown");
+		expect(nativeSessionEndEvent("hermes-agent", "")).toBe("on_session_end");
 		for (const harness of ["forge", "gemini", "unreal", "unknown"]) {
-			expect(nativeSessionEndEvent(harness)).toBeUndefined();
+			expect(nativeSessionEndEvent(harness, "")).toBeUndefined();
 			expect(nativeHookBoundary(harness, "Stop")).toBeUndefined();
 			expect(nativeHookBoundary(harness, "session_shutdown")).toBeUndefined();
 		}

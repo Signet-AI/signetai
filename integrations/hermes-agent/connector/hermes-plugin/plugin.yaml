@@ -4,7 +4,6 @@ description: "Signet Memory — persistent cross-session memory with hybrid sear
 hooks:
   - initialize
   - system_prompt_block
-  - queue_prefetch
   - prefetch
   - on_turn_start
   - sync_turn

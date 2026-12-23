@@ -25,7 +25,7 @@ import {
 } from "./outbox.js";
 import type { ResolvedTarget } from "./target.js";
 import { captureHookTranscript, hasTranscript, hasTranscriptPath } from "./hook-transcript.js";
-import { nativeHookBoundary, type HookLifecycleMapping } from "../hook-lifecycle.js";
+import { finalSessionReason, nativeHookBoundary, type HookLifecycleMapping } from "../hook-lifecycle.js";
 import type { StorageOptions } from "@signet/core/private-state";
 
 export interface NodeTransportOptions
@@ -264,7 +264,6 @@ export class NodeTransport extends SignetTransport {
 	}
 	private hookBody(method: string, path: string, opts: RequestOptions): unknown {
 		if (
-			!this.target.remote ||
 			method.toUpperCase() !== "POST" ||
 			path !== "/api/hooks/session-end" ||
 			typeof opts.body !== "object" ||
@@ -283,6 +282,7 @@ export class NodeTransport extends SignetTransport {
 					"native_hook_boundary_mismatch",
 				);
 			body.boundary = boundary;
+			if (boundary === "final" && opts.nativeHookEvent) body.reason = finalSessionReason(body.reason);
 		}
 		return body;
 	}

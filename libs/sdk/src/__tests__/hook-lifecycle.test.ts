@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { nativeHookBoundary } from "../hook-lifecycle.js";
+import { NodeTransport, resolveTarget } from "../node.js";
 
 describe("connector-supplied hook lifecycle", () => {
 	test("applies only supplied boundaries and rejects unknown or inherited events", () => {
@@ -10,5 +14,51 @@ describe("connector-supplied hook lifecycle", () => {
 			expect(nativeHookBoundary(mapping, event)).toBeUndefined();
 		}
 		expect(nativeHookBoundary(undefined, "close")).toBeUndefined();
+	});
+});
+
+const hookLifecycle = {
+	sessionEndEvent: "SessionEnd",
+	events: { Stop: "turn", SessionEnd: "final", session_switch: "final" },
+};
+
+describe.each(["local", "remote"])("native exits on a %s target", (target) => {
+	test.each([
+		{ event: "SessionEnd", reason: "prompt_input_exit", delivered: "session_shutdown" },
+		{ event: "SessionEnd", reason: undefined, delivered: "session_shutdown" },
+		{ event: "SessionEnd", reason: "clear", delivered: "clear" },
+		{ event: "Stop", reason: undefined, delivered: undefined },
+		{ event: undefined, reason: "session_switch", delivered: "session_switch" },
+		{ event: undefined, reason: "someone_elses_reason", delivered: "someone_elses_reason" },
+	])("$event with reason $reason is delivered as $delivered", async ({ event, reason, delivered }) => {
+		const home = await mkdtemp(join(tmpdir(), "native-exit-"));
+		const bodies: Record<string, unknown>[] = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: async (request) => {
+				bodies.push(await request.json());
+				return Response.json({ memoriesSaved: 0 });
+			},
+		});
+		try {
+			const transport = new NodeTransport(
+				await resolveTarget({
+					flagUrl: server.url.origin,
+					...(target === "remote" ? { flagKey: "fixture-key" } : {}),
+					env: { HOME: home },
+					keyring: { get: async () => ({ state: "unavailable" }), set: async () => ({ state: "unavailable" }) },
+				}),
+				{ env: { HOME: home }, hookLifecycle },
+			);
+			await transport.request("POST", "/api/hooks/session-end", {
+				body: { harness: "host", sessionKey: "s", ...(reason ? { reason } : {}) },
+				nativeHookEvent: event,
+			});
+			expect(bodies.map((body) => body.reason)).toEqual([delivered]);
+		} finally {
+			await server.stop(true);
+			await rm(home, { recursive: true, force: true });
+		}
 	});
 });

@@ -1114,7 +1114,7 @@ for vector in contract["vectors"]:
 		const plugin = readFileSync(join(import.meta.dir, "hermes-plugin", "__init__.py"), "utf-8");
 		const initialization = plugin.slice(plugin.indexOf("def initialize"), plugin.indexOf("def system_prompt_block"));
 		const promptBlock = plugin.slice(plugin.indexOf("def system_prompt_block"), plugin.indexOf("def prefetch"));
-		const prefetch = plugin.slice(plugin.indexOf("def prefetch"), plugin.indexOf("def queue_prefetch"));
+		const prefetch = plugin.slice(plugin.indexOf("def prefetch"), plugin.indexOf("def _await_session"));
 
 		expect(initialization).toContain('result.get("stableSystemPrompt")');
 		expect(initialization).toContain('result.get("dynamicContext", "")');
