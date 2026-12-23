@@ -1322,7 +1322,7 @@ export async function applyDreamingOperations(
 	const count = request.operations.length;
 	let scope: DreamingOperationsScope;
 	try {
-		scope = await runStep(accessor, { kind: "scope", request }, () => resolveScopeStep(accessor, request));
+		scope = await runStep(accessor, { kind: "scope", request }, (transact) => resolveScopeStep(transact, request));
 	} catch (error) {
 		return { ok: false, items: [], error: errorMessage(error) };
 	}
@@ -1337,7 +1337,7 @@ export async function applyDreamingOperations(
 	try {
 		for (let from = 0; from < count; ) {
 			const step = { kind: "preflight", request, from } as const;
-			const preflight = await runStep(accessor, step, () => preflightStep(accessor, step));
+			const preflight = await runStep(accessor, step, (transact) => preflightStep(accessor, transact, step));
 			retries.push(...preflight.retries);
 			from = preflight.next;
 		}
@@ -1363,7 +1363,7 @@ export async function applyDreamingOperations(
 		const flagAttentionId =
 			entry.awaitingFlag === undefined ? null : (minted.get(entry.awaitingFlag.flagIndex) ?? null);
 		const step = { kind: "write", request, scope, entry, writeId: randomUUID(), flagAttentionId } as const;
-		const written = await runWriteStep(accessor, step, () => writeStep(accessor, step, noCommitSignal));
+		const written = await runWriteStep(accessor, step, (transact) => writeStep(accessor, transact, step));
 		if (written.kind === "not_applied") {
 			return { ok: false, items, error: written.error, retryFrom: from, retryable: true };
 		}
@@ -1397,7 +1397,7 @@ async function reconcileWrite(
 	{ readonly item: Exclude<ReconciledWrite, "unknown">; readonly cause: string } | { readonly error: string }
 > {
 	try {
-		const item = await runStep(accessor, step, () => reconcileStep(accessor, step));
+		const item = await runStep(accessor, step, (transact) => reconcileStep(accessor, transact, step));
 		if (item === "unknown") {
 			return { error: `${cause}; the operation's outcome could not be confirmed in this request's scope` };
 		}
@@ -1466,19 +1466,23 @@ type DreamingWriteStepResult<Value> =
 	| DreamingWriteOutcome<Value>
 	| { readonly kind: "unknown"; readonly error: string };
 
-const noCommitSignal = (): void => {};
+export type DreamingTransact = <Result>(operation: (db: WriteDb) => Result) => Result | Promise<Result>;
+
+function inlineTransact(accessor: DbAccessor): DreamingTransact {
+	return async (operation) => await runWriteTxAsync(accessor, operation);
+}
 
 export async function runDreamingOperationsStep(
 	accessor: DbAccessor,
 	step: DreamingOperationsStep,
-	onCommit: () => void,
+	transact: DreamingTransact,
 ): Promise<unknown> {
-	if (step.kind === "scope") return await resolveScopeStep(accessor, step.request);
+	if (step.kind === "scope") return await resolveScopeStep(transact, step.request);
 	if (step.kind === "check") return checkStep(accessor, step);
-	if (step.kind === "preflight") return await preflightStep(accessor, step);
+	if (step.kind === "preflight") return await preflightStep(accessor, transact, step);
 	if (step.kind === "validate") return validateStep(accessor, step);
-	if (step.kind === "reconcile") return await reconcileStep(accessor, step);
-	return await writeStep(accessor, step, onCommit);
+	if (step.kind === "reconcile") return await reconcileStep(accessor, transact, step);
+	return await writeStep(accessor, transact, step);
 }
 
 function stepSubmitOptions(step: DreamingOperationsStep): DbOwnerSubmitOptions {
@@ -1494,19 +1498,19 @@ function stepSubmitOptions(step: DreamingOperationsStep): DbOwnerSubmitOptions {
 async function runStep<Result>(
 	accessor: DbAccessor,
 	step: DreamingOperationsStep,
-	inline: () => Result | Promise<Result>,
+	inline: (transact: DreamingTransact) => Result | Promise<Result>,
 ): Promise<Result> {
 	return await runDbOwnerDomainOperation(accessor, {
 		runWithOwner: async (owner) =>
 			await owner.submit<Result>({ kind: "dreaming_operations_step", input: step }, stepSubmitOptions(step)).result,
-		runInline: inline,
+		runInline: () => inline(inlineTransact(accessor)),
 	});
 }
 
 async function runWriteStep<Value>(
 	accessor: DbAccessor,
 	step: DreamingOperationsStep,
-	inline: () => Promise<DreamingWriteOutcome<Value>>,
+	inline: (transact: DreamingTransact) => Promise<DreamingWriteOutcome<Value>>,
 ): Promise<DreamingWriteStepResult<Value>> {
 	return await runDbOwnerDomainOperation<DreamingWriteStepResult<Value>>(accessor, {
 		runWithOwner: async (owner) => {
@@ -1525,16 +1529,17 @@ async function runWriteStep<Value>(
 				return { kind: "unknown", error: errorMessage(error) };
 			}
 		},
-		runInline: inline,
+		runInline: () => inline(inlineTransact(accessor)),
 	});
 }
 
 async function reconcileStep(
 	accessor: DbAccessor,
+	transact: DreamingTransact,
 	step: Extract<DreamingOperationsStep, { readonly kind: "reconcile" }>,
 ): Promise<ReconciledWrite> {
 	const params = { ...step.request, accessor };
-	return await runWriteTxAsync(accessor, (db) => reconciledItemInDb(db, params, step.scope, step.entry, step.writeId));
+	return await transact((db) => reconciledItemInDb(db, params, step.scope, step.entry, step.writeId));
 }
 
 function errorMessage(error: unknown): string {
@@ -1546,10 +1551,10 @@ function stepBudgetSpent(startedAt: number): boolean {
 }
 
 async function resolveScopeStep(
-	accessor: DbAccessor,
+	transact: DreamingTransact,
 	request: DreamingOperationsRequest,
 ): Promise<DreamingOperationsScope> {
-	const resolved = await runWriteTxAsync(accessor, (db) => {
+	const resolved = await transact((db) => {
 		const partition = operationPartitionInDb(db, request.agentId, request.passId);
 		return {
 			scope: dreamingReadScope(db, partition.agentId, partition.compartmentId),
@@ -1576,11 +1581,10 @@ function checkStep(
 
 async function preflightStep(
 	accessor: DbAccessor,
+	transact: DreamingTransact,
 	step: Extract<DreamingOperationsStep, { readonly kind: "preflight" }>,
 ): Promise<{ readonly retries: readonly IndexedMessage[]; readonly next: number }> {
-	return await runWriteTxAsync(accessor, (db) =>
-		preflightDreamingRequestInTx(db, { ...step.request, accessor }, step.from),
-	);
+	return await transact((db) => preflightDreamingRequestInTx(db, { ...step.request, accessor }, step.from));
 }
 
 function validateStep(
@@ -1677,13 +1681,12 @@ function validateContentOperation(
 
 async function writeStep(
 	accessor: DbAccessor,
+	transact: DreamingTransact,
 	step: Extract<DreamingOperationsStep, { readonly kind: "write" }>,
-	onCommit: () => void,
 ): Promise<DreamingWriteOutcome<DreamingOperationItem>> {
 	const params = { ...step.request, accessor };
-	let value: DreamingOperationItem;
 	try {
-		value = await runWriteTxAsync(accessor, (db) =>
+		const value = await transact((db) =>
 			withContentPassWrites(db, params.contentPassId, () => {
 				const entry = resolveAwaitingFlagInTx(db, params, step.scope.readScope, step.entry, step.flagAttentionId);
 				if ("ok" in entry) return entry;
@@ -1691,9 +1694,8 @@ async function writeStep(
 				return applyValidatedOperationInTx(db, { ...entry, input, writeId: step.writeId }, params);
 			}),
 		);
+		return { kind: "committed", value };
 	} catch (error) {
 		return { kind: "not_applied", error: errorMessage(error) };
 	}
-	onCommit();
-	return { kind: "committed", value };
 }
