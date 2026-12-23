@@ -1,7 +1,6 @@
 import { attemptAsync } from "@signet/core";
 import { logger } from "../logging/logger";
 import { randomUUID } from "node:crypto";
-import { readRuntimeConfigFile } from "../../config/runtime-file";
 import { getDbAccessor, resolveSqliteAgentsDir } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
@@ -15,7 +14,7 @@ import {
 	reconcileAgentSources,
 } from "../../auth/agent-access";
 import { resolveReadScope } from "../../recall/scope/read-scope";
-import { loadMemoryConfigFromText, type EmbeddingConfig } from "../../config/memory-config";
+import { loadMemoryConfig, type EmbeddingConfig } from "../../config/memory-config";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import type { UnembeddedRow } from "../../embeddings/index/coverage";
 
@@ -140,8 +139,7 @@ async function startAdmittedOperatorJob(p: Principal, raw: unknown, headerAgent?
 		{ reach: { kind: "own", agentId: selected.value }, projects: p.allowedProjects },
 		p,
 	);
-	const { file: configPath, text } = await readRuntimeConfigFile(resolveSqliteAgentsDir());
-	const cfg = loadMemoryConfigFromText(resolveSqliteAgentsDir(), text, configPath);
+	const cfg = loadMemoryConfig(resolveSqliteAgentsDir());
 	if (active.size >= 2 && input.action === "embed.backfill" && !input.options.dryRun)
 		throw new IdentityError(429, "capacity");
 	const result = await operatorRequest<{ jobId: string; rows: readonly UnembeddedRow[]; embedding: EmbeddingConfig }>({
