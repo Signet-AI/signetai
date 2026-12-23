@@ -172,7 +172,6 @@ pub fn content_read(tx: &mut Tx<'_>, request: &ContentReadRequest) -> Result<Con
         | ContentRead::MemoryList { .. }
         | ContentRead::ReadablePointers { .. }
         | ContentRead::Continuity { .. }
-        | ContentRead::DedupeCompartment { .. }
         | ContentRead::ForgetCandidates { .. }
         | ContentRead::ProjectionRows { .. }
         | ContentRead::Similar { .. }

@@ -684,6 +684,30 @@ describe("document routes", () => {
 		expect(count("memory_jobs")).toEqual({ n: 1 });
 	});
 
+	it("gives two simultaneous first requests of a new classification one document", async () => {
+		const app = await makeApp("local");
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_race','cls_race','now','now')",
+			).run();
+			db.prepare(
+				"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_at) VALUES ('session','race-session','default','cls_race','now')",
+			).run();
+		});
+		const post = (): Response | Promise<Response> =>
+			app.request("/api/documents", {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-signet-session-key": "race-session" },
+				body: JSON.stringify({ source_type: "url", url: "https://example.com/race" }),
+			});
+
+		const responses = await Promise.all([post(), post()]);
+
+		expect(responses.map((response) => response.status).sort()).toEqual([200, 201]);
+		expect(count("documents")).toEqual({ n: 1 });
+		expect(count("memory_jobs")).toEqual({ n: 1 });
+	});
+
 	it("keeps the whole document when the configured overlap is not smaller than the chunk size", async () => {
 		const app = await makeApp("local");
 		writeFileSync(

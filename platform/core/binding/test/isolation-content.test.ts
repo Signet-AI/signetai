@@ -377,7 +377,6 @@ const every: readonly ContentRead[] = [
 		includeLocalDiscord: false,
 		now,
 	},
-	{ op: "dedupe_compartment", destination: { agentId: "agent-a", sessionKey: "s" } },
 	{ op: "dreaming_reviewed" },
 ];
 
@@ -1080,23 +1079,6 @@ describe("clock-bound and write-preview reads", () => {
 		expect(snapshot(own(user("u1", "s1")), true).artifacts).toHaveLength(2);
 	});
 
-	test("the dedupe preview resolves the write key without creating a compartment and refuses a peer agent", () => {
-		const { handle, db } = workspace({ claimed: true });
-		run(db, "INSERT INTO classification_assignments VALUES('session','s-sec','agent-a','cls_l2','u2',?)", now);
-		const before = db.prepare("SELECT COUNT(*) AS n FROM compartments").get()?.n;
-		const preview = (reader: ReaderInput, sessionKey: string) =>
-			answer(
-				read(handle, reader, { op: "dedupe_compartment", destination: { agentId: "agent-a", sessionKey } }),
-				"dedupe_compartment",
-			).result;
-		expect(preview(own(local), "s-sec")).toEqual({ exists: true, id: compartment(db, "cls_l2"), key: "cls_l2" });
-		expect(preview(own(local), "s-open")).toEqual({ exists: true, id: null, key: "" });
-		expect(db.prepare("SELECT COUNT(*) AS n FROM compartments").get()?.n).toBe(before);
-		expect(code(() => preview(own(user("u2", "s2", { boundAgentId: "agent-b" }), "agent-b"), "s-sec"))).toBe(
-			"agent_binding_conflict",
-		);
-	});
-
 	test("projection pages carry a row version that moves with the row and a scope fingerprint that moves with authority", () => {
 		const { handle, db } = workspace({ claimed: true });
 		const u1 = own(user("u1", "s1"));
@@ -1169,21 +1151,6 @@ describe("approved 2.2 behavior changes (D6)", () => {
 		expect(attribution.memories).toEqual([
 			{ id: "/v/attributed.md", agentId: "agent-a", authorUserId: null, sourcePath: "/v/attributed.md" },
 		]);
-	});
-
-	test("the dedupe preview refuses a destination agent the reader cannot reach", () => {
-		const { handle } = workspace({ claimed: true });
-		const preview = (reader: ReaderInput, agentId: string) =>
-			read(handle, reader, { op: "dedupe_compartment", destination: { agentId, sessionKey: "s-open" } });
-		expect(answer(preview(own(user("u1", "s1")), "agent-a"), "dedupe_compartment").result).toEqual({
-			exists: true,
-			id: null,
-			key: "",
-		});
-		expect(code(() => preview(own(user("u1", "s1")), "agent-b"))).not.toBe("ok");
-		expect(code(() => preview(own(user("u2", "s2", { boundAgentId: "agent-b" }), "agent-b"), "agent-a"))).toBe(
-			"agent_binding_conflict",
-		);
 	});
 
 	test("the timeline reads offset-less timestamps as UTC", () => {

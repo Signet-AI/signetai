@@ -15,7 +15,6 @@ export interface DocumentAdmissionInput {
 	readonly project: string | null;
 	readonly author: WriteAuthor;
 	readonly scope: ReadScope;
-	readonly compartment: { readonly exists: boolean; readonly id: number | null };
 	readonly writeScope: {
 		readonly agentId: string;
 		readonly sessionKey: string | null;

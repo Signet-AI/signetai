@@ -403,13 +403,14 @@ export function writeCommunityProjectionInTx(
 export function admitDocumentInTx(db: WriteDb, input: DocumentAdmissionInput): DocumentAdmissionResult {
 	const { source, agentId, project, author } = input;
 	const now = new Date().toISOString();
+	const compartment = compartmentForWrite(db, input.writeScope);
 	if (source.url !== null) {
 		const access = readScopeSql("d", input.scope, { visibility: null, memory: null, session: null, source: "id" });
 		const existing = prepareTypedStatement<{ id: string; status: string }>(
 			db,
 			`SELECT id, status FROM documents d
-			 WHERE source_url = ? AND status NOT IN ('failed', 'deleted') AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ? AND ?${access.sql} ORDER BY d.id LIMIT 1`,
-		).get(source.url, agentId, project, input.compartment.id, input.compartment.exists ? 1 : 0, ...access.args);
+			 WHERE source_url = ? AND status NOT IN ('failed', 'deleted') AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ?${access.sql} ORDER BY d.id LIMIT 1`,
+		).get(source.url, agentId, project, compartment, ...access.args);
 		if (existing) {
 			const jobId = existing.status === "done" ? undefined : ensureDocumentJobInTx(db, existing.id, now);
 			return { deduplicated: true, id: existing.id, status: existing.status, jobId };
@@ -435,7 +436,7 @@ export function admitDocumentInTx(db: WriteDb, input: DocumentAdmissionInput): D
 		now,
 		now,
 		author.userId,
-		compartmentForWrite(db, input.writeScope),
+		compartment,
 	);
 	auditAuthoredWriteInTx(db, author, "document.created", "document", input.id, agentId);
 	return { deduplicated: false, id: input.id, status: "queued", jobId: ensureDocumentJobInTx(db, input.id, now) };
