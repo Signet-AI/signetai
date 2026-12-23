@@ -464,10 +464,25 @@ export function artifactPathsStatement(
 ) {
 	return {
 		sql: `SELECT source_path FROM memory_artifacts
-		 WHERE agent_id = ? AND harness = ? AND source_kind = ? AND source_id IS ? AND source_path > ? AND source_path < ?
+		 WHERE agent_id = ?1 AND harness = ?2 AND source_kind = ?3 AND source_id IS ?4 AND source_path > ?5 AND source_path < ?6
 		   AND is_deleted = 0
+		 UNION
+		 SELECT source_path FROM entity_dependencies
+		 WHERE agent_id = ?1 AND source_kind = ?3 AND source_id = ?4 AND source_path > ?5 AND source_path < ?6
+		   AND dependency_type = 'contains' AND source_root <> 'dreaming'
 		 ORDER BY source_path LIMIT ${ARTIFACT_PATH_PAGE}`,
 		params: [input.agentId, input.harness, input.kind, input.sourceId, input.after, input.before],
+		result: "all",
+		readonly: true,
+	} as const;
+}
+
+export function otherVaultArtifactsStatement(agentId: string, sourceId: string, paths: readonly string[]) {
+	return {
+		sql: `SELECT source_path AS path, source_id AS sourceId, source_root AS vaultRoot FROM memory_artifacts
+		 WHERE agent_id = ? AND source_path IN (${paths.map(() => "?").join(", ")})
+		   AND harness = 'obsidian' AND is_deleted = 0 AND source_id <> ?`,
+		params: [agentId, ...paths, sourceId],
 		result: "all",
 		readonly: true,
 	} as const;

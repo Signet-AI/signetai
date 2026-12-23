@@ -1138,13 +1138,10 @@ export function runDbOwnerWorker(): void {
 			: input.checkpoint;
 		const existing = db
 			.prepare(
-				"SELECT source_sha256, source_id FROM memory_artifacts WHERE agent_id = ? AND source_path = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1",
+				"SELECT source_sha256 FROM memory_artifacts WHERE agent_id = ? AND source_path = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1",
 			)
-			.get(input.agentId, sourcePath) as { source_sha256: string; source_id: string | null } | null | undefined;
-		const owner = existing?.source_id;
-		const abandoned =
-			input.sharedWith !== undefined && owner && owner !== input.sourceId && !input.sharedWith.includes(owner);
-		const artifactChanged = existing?.source_sha256 !== input.sourceHash || Boolean(abandoned);
+			.get(input.agentId, sourcePath) as { source_sha256: string } | null | undefined;
+		const artifactChanged = existing?.source_sha256 !== input.sourceHash;
 		const graphCurrent =
 			input.graph !== undefined &&
 			!artifactChanged &&

@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { addObsidianSource, loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import { startNativeMemoryBridge } from "../providers/native-memory/provider";
+import { obsidianNativeMemorySource, startNativeMemoryBridge } from "../providers/native-memory/provider";
 import { admitSourceIndex, type SourceIndexDeps } from "./source-index";
 import { removeConfiguredSource } from "./source-removal";
 import { type SourceIndexJob, SourceRuns } from "./source-runs";
@@ -471,103 +480,216 @@ test("a note that disappears and comes back unchanged is indexed again by the ne
 	expect(derived(source, "Beta")).toEqual({ search: 1, chunks: 1, entities: 1 });
 });
 
-function shared(): { readonly owner: string | null; readonly live: boolean; readonly text: string } | undefined {
+interface Holders {
+	readonly text: string | null;
+	readonly chunks: readonly string[];
+	readonly graph: readonly string[];
+}
+
+function holders(name: string): Holders {
+	const path = join(vault, `${name}.md`);
+	const sources = loadSourcesConfig(dir).sources;
 	return getDbAccessor().withReadDb((db) => {
-		const row = Object(
-			db
-				.prepare("SELECT source_id, is_deleted, content FROM memory_artifacts WHERE source_path = ?")
-				.get(join(vault, "nested", "Shared.md")),
-		);
-		return "content" in row
-			? { owner: row.source_id, live: row.is_deleted === 0, text: String(row.content).trim() }
-			: undefined;
+		const row = db
+			.prepare("SELECT source_id FROM memory_artifacts WHERE source_path = ? AND is_deleted = 0 AND content <> ''")
+			.get(path);
+		const having = (sql: string, value: (source: SignetSourceEntry) => string): readonly string[] =>
+			sources.filter((source) => db.prepare(sql).get(source.id, value(source))).map((source) => source.name);
+		return {
+			text: sources.find((source) => source.id === Reflect.get(Object(row), "source_id"))?.name ?? null,
+			chunks: having("SELECT 1 FROM embeddings WHERE source_id LIKE ? || ':' || ? || '#%'", (source) =>
+				path.startsWith(`${source.root}/`) ? path.slice(source.root.length + 1) : path,
+			),
+			graph: having(
+				"SELECT 1 FROM entity_dependencies WHERE source_id = ? AND source_path = ? AND dependency_type = 'contains'",
+				() => path,
+			),
+		};
 	});
 }
 
-function chunksOf(source: SignetSourceEntry): number {
-	return getDbAccessor().withReadDb((db) =>
-		Number(
-			Reflect.get(
-				Object(
-					db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE source_id LIKE ?").get(`${source.id}:%Shared.md#%`),
-				),
-				"n",
-			),
-		),
-	);
+const only = (name: string): Holders => ({ text: name, chunks: [name], graph: [name] });
+const nobody: Holders = { text: null, chunks: [], graph: [] };
+
+function vaultAt(folder: string, excludeGlobs: readonly string[] = []): SignetSourceEntry {
+	const added = addObsidianSource({ root: join(vault, folder), name: folder || "outer", excludeGlobs }, dir);
+	if (!added.ok) throw new Error(added.error);
+	return added.source;
 }
 
-const SHARED = `# nested/Shared\n\n${LONG}`;
+function notes(...names: readonly string[]): void {
+	for (const name of names) {
+		mkdirSync(dirname(join(vault, `${name}.md`)), { recursive: true });
+		note(name, LONG);
+	}
+}
 
-async function overlappingVaults(): Promise<{
-	readonly parent: SignetSourceEntry;
-	readonly nested: SignetSourceEntry;
-}> {
+async function indexAsBefore(sources: readonly SignetSourceEntry[]): Promise<void> {
+	const setOwner = (owner: string | null, root: string): void =>
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"UPDATE memory_artifacts SET source_id = ?1 WHERE source_path LIKE ?2 || '/%' AND (?1 IS NULL OR source_id IS NULL)",
+			).run(owner, root);
+		});
+	for (const source of sources) {
+		setOwner(null, vault);
+		const bridge = embedded([obsidianNativeMemorySource(source.root, source.name, source.id, source.excludeGlobs)], {
+			agentId: "default",
+			pollIntervalMs: 0,
+		});
+		await bridge.syncExisting();
+		await bridge.close();
+	}
+	setOwner(null, vault);
+	for (const source of sources) setOwner(source.id, source.root);
+}
+
+async function scanTwice(order: readonly SignetSourceEntry[]): Promise<void> {
+	for (const source of [...order, ...order]) expect((await reindex(source))?.status).toBe("complete");
+}
+
+const orders = [
+	[0, 1, 2],
+	[2, 1, 0],
+	[1, 0, 2],
+	[2, 0, 1],
+] as const;
+
+test.each(orders)("each note belongs to the innermost vault, scanned %d %d %d", async (...order) => {
 	deps = { ...deps, startBridge: embedded };
-	mkdirSync(join(vault, "nested"));
-	note("Top", LONG);
-	note("nested/Shared", LONG);
-	note("nested/Other", LONG);
-	const parent = addVault();
-	const nested = addVault([], join(vault, "nested"));
-	await reindex(parent);
-	await reindex(nested);
-	expect(shared()).toEqual({ owner: parent.id, live: true, text: SHARED });
-	return { parent, nested };
-}
+	notes("Top", "a/Mid", "a/b/Deep", "a/b/Gone", "ab/Sibling");
+	const vaults = [vaultAt(""), vaultAt("a"), vaultAt("a/b")];
+	const sibling = vaultAt("ab");
+	const ordered = order.flatMap((index) => vaults[index] ?? []);
+	await indexAsBefore([...ordered, sibling]);
+	const everyone = ["outer", "a", "a/b"];
+	expect(holders("a/b/Deep")).toEqual({ text: ordered[0]?.name ?? null, chunks: everyone, graph: everyone });
+	rmSync(join(vault, "a", "b", "Gone.md"));
 
-test("a note excluded from the parent vault stays indexed for the nested vault that covers it", async () => {
-	const { parent, nested } = await overlappingVaults();
-	addVault(["nested/**"]);
-	await reindex(parent);
-	expect(shared()).toEqual({ owner: parent.id, live: true, text: SHARED });
-	expect([chunksOf(parent), chunksOf(nested)]).toEqual([0, 1]);
-	await reindex(nested);
-	expect(shared()).toEqual({ owner: nested.id, live: true, text: SHARED });
-	await reindex(parent);
-	expect(shared()).toEqual({ owner: nested.id, live: true, text: SHARED });
-	addVault(["Shared.md"], join(vault, "nested"));
-	await reindex(nested);
-	expect(shared()).toEqual({ owner: nested.id, live: false, text: "" });
-	expect([chunksOf(parent), chunksOf(nested)]).toEqual([0, 0]);
+	await scanTwice([...ordered, sibling]);
+	const expected = { Top: "outer", "a/Mid": "a", "a/b/Deep": "a/b", "ab/Sibling": "ab" };
+	for (const [name, owner] of Object.entries(expected)) expect([name, holders(name)]).toEqual([name, only(owner)]);
+	expect(holders("a/b/Gone")).toEqual(nobody);
 });
 
-test("two vaults that both cover a note do not take it from each other", async () => {
-	const { parent, nested } = await overlappingVaults();
-	const written = (): readonly unknown[] =>
-		getDbAccessor().withReadDb((db) =>
-			db.prepare("SELECT source_path, source_id, updated_at FROM memory_artifacts ORDER BY source_path").all(),
-		);
-	const before = written();
-	for (const source of [nested, parent, nested]) await reindex(source);
-	expect(written()).toEqual(before);
-	expect(shared()?.owner).toBe(parent.id);
-});
+test.each(["outer", "nested"])("a nested vault can be added and removed, %s vault scanned first", async (first) => {
+	deps = { ...deps, startBridge: embedded };
+	notes("Top", "nested/Note");
+	const outer = vaultAt("");
+	await reindex(outer);
+	expect(holders("nested/Note")).toEqual(only("outer"));
 
-test("removing the parent vault leaves the nested vault's notes indexed after its next scan", async () => {
-	const { parent, nested } = await overlappingVaults();
-	expect(await removeConfiguredSource({ source: parent, agentId: "default", agentsDir: dir, runs })).toMatchObject({
+	const nested = vaultAt("nested");
+	await reindex(nested);
+	expect(holders("nested/Note")).toEqual(only("outer"));
+	await scanTwice(first === "outer" ? [outer, nested] : [nested, outer]);
+	expect(holders("nested/Note")).toEqual(only("nested"));
+
+	expect(await removeConfiguredSource({ source: nested, agentId: "default", agentsDir: dir, runs })).toMatchObject({
 		status: "removed",
 	});
-	await reindex(nested);
-	expect(shared()).toEqual({ owner: nested.id, live: true, text: SHARED });
-	expect([chunksOf(parent), chunksOf(nested)]).toEqual([0, 1]);
-	expect(contents(parent)).toEqual([]);
+	expect(holders("nested/Note")).toEqual(nobody);
+	await reindex(outer);
+	expect(holders("nested/Note")).toEqual(only("outer"));
+	expect(holders("Top")).toEqual(only("outer"));
 });
 
-test("only the nested vault decides that its missing notes are gone", async () => {
-	const { parent, nested } = await overlappingVaults();
-	renameSync(join(vault, "nested"), join(dir, "away"));
-	mkdirSync(join(vault, "nested"));
-	await reindex(parent);
-	expect(await reindex(nested)).toMatchObject({ status: "paused" });
-	expect(shared()).toEqual({ owner: parent.id, live: true, text: SHARED });
-	rmSync(join(vault, "nested"), { recursive: true, force: true });
-	renameSync(join(dir, "away"), join(vault, "nested"));
-	rmSync(join(vault, "nested", "Shared.md"));
-	await reindex(parent);
-	expect(shared()?.live).toBe(true);
+test("an outer vault that also excludes the nested folder leaves nothing of it behind", async () => {
+	deps = { ...deps, startBridge: embedded };
+	notes("Top", "nested/Note");
+	const outer = vaultAt("");
+	const nested = vaultAt("nested");
+	await indexAsBefore([outer, nested]);
+	vaultAt("", ["nested/**"]);
+	await scanTwice([nested, outer]);
+	expect(holders("nested/Note")).toEqual(only("nested"));
+});
+
+test("a note its innermost vault excludes is indexed by no vault", async () => {
+	deps = { ...deps, startBridge: embedded };
+	notes("Top", "nested/Note", "nested/Private");
+	const outer = vaultAt("");
+	await reindex(outer);
+	await scanTwice([outer, vaultAt("nested", ["Private.md"])]);
+	expect(holders("nested/Private")).toEqual(nobody);
+	expect(holders("nested/Note")).toEqual(only("nested"));
+});
+
+test("an outer vault with an unreadable note still lets go of a nested vault", async () => {
+	deps = { ...deps, startBridge: embedded };
+	notes("Top", "Locked", "nested/Note");
+	const outer = vaultAt("");
+	await reindex(outer);
+	const nested = vaultAt("nested");
+	chmodSync(join(vault, "Locked.md"), 0o000);
+	expect((await reindex(outer))?.status).toBe("paused");
 	await reindex(nested);
-	expect(shared()).toEqual({ owner: parent.id, live: false, text: "" });
-	expect([chunksOf(parent), chunksOf(nested)]).toEqual([0, 0]);
+	expect(holders("nested/Note")).toEqual(only("nested"));
+	expect(holders("Locked")).toEqual(only("outer"));
+});
+
+test("an outer vault does not enter a nested vault", async () => {
+	notes("Top", "nested/Note");
+	const outer = vaultAt("");
+	vaultAt("nested");
+	chmodSync(join(vault, "nested"), 0o000);
+	const job = await reindex(outer);
+	chmodSync(join(vault, "nested"), 0o755);
+	expect(job).toMatchObject({ status: "complete", indexed: 1 });
+});
+
+test.each(["removed", "disabled"])("a nested vault indexes its notes when the outer vault is %s", async (state) => {
+	deps = { ...deps, startBridge: embedded };
+	notes("Top", "nested/Note");
+	const outer = vaultAt("");
+	await reindex(outer);
+	const nested = vaultAt("nested");
+	if (state === "removed") await removeConfiguredSource({ source: outer, agentId: "default", agentsDir: dir, runs });
+	else {
+		const path = join(dir, "sources.json");
+		const config = JSON.parse(readFileSync(path, "utf8"));
+		for (const source of config.sources) if (source.id === outer.id) source.enabled = false;
+		writeFileSync(path, JSON.stringify(config));
+	}
+	await reindex(nested);
+	expect(holders("nested/Note")).toEqual(only("nested"));
+});
+
+test("legacy rows without a source belong to the innermost vault around them", async () => {
+	notes("Top", "nested/Note");
+	const outer = vaultAt("");
+	const nested = vaultAt("nested");
+	await reindex(nested);
+	getDbAccessor().withWriteTx((db) => {
+		db.prepare("UPDATE memory_artifacts SET source_id = NULL").run();
+	});
+	const live = (): unknown =>
+		getDbAccessor().withReadDb((db) =>
+			db
+				.prepare("SELECT 1 AS live FROM memory_artifacts WHERE source_path LIKE '%/nested/Note.md' AND is_deleted = 0")
+				.get(),
+		);
+	await reindex(outer);
+	expect(live()).toEqual({ live: 1 });
+	rmSync(join(vault, "nested", "Note.md"));
+	notes("nested/Other");
+	await reindex(outer);
+	expect(live()).toEqual({ live: 1 });
+	await reindex(nested);
+	expect(live()).toBeNull();
+});
+
+test("the notes of a folder that is not mounted come back with the first scan after it is mounted", async () => {
+	deps = { ...deps, startBridge: embedded };
+	notes("Top", "drive/Note");
+	const outer = vaultAt("");
+	await reindex(outer);
+	renameSync(join(vault, "drive"), join(dir, "drive"));
+	mkdirSync(join(vault, "drive"));
+	await reindex(outer);
+	expect(holders("drive/Note")).toEqual(nobody);
+	rmSync(join(vault, "drive"), { recursive: true });
+	renameSync(join(dir, "drive"), join(vault, "drive"));
+	await reindex(outer);
+	expect(holders("drive/Note")).toEqual(only("outer"));
 });
