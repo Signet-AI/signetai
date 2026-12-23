@@ -6,9 +6,5 @@
 		"session_shutdown": "final",
 		"stale-session-sweep": "final"
 	},
-	"sessionExit": "on_session_end",
-	"turnContext": ["dynamicContext", "clockContext"],
-	"assistantTurns": "turn-end",
-	"preCompaction": "on_pre_compress",
-	"compactionSummary": null
+	"sessionExit": "on_session_end"
 }

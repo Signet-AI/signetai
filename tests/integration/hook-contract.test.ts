@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
-import { readTurnContext } from "../../libs/sdk/src/hook-lifecycle";
 import { NodeTransport, resolveTarget } from "../../libs/sdk/src/node";
 import { hookLifecycleMappings } from "../../surfaces/cli/src/lib/hook-lifecycle";
+import { contracts } from "../support/hook-contract/contracts";
 import { BEFORE_TOOL, hosts } from "../support/hook-contract/hosts";
 import { personalDaemon } from "./org-mode/conversion-support";
 import type { OrgDaemon } from "./org-mode/daemon";
@@ -15,17 +15,6 @@ interface Call {
 	readonly response: unknown;
 }
 
-const replies: Readonly<Record<string, "whole turn" | "final message" | "none">> = {
-	"claude-code": "whole turn",
-	codex: "final message",
-	"muse-code": "final message",
-	kimi: "none",
-	opencode: "whole turn",
-	openclaw: "whole turn",
-	pi: "whole turn",
-	"oh-my-pi": "whole turn",
-	"hermes-agent": "whole turn",
-};
 const originalEnv = { ...process.env };
 let daemon: OrgDaemon;
 let proxy: ReturnType<typeof Bun.serve>;
@@ -75,15 +64,16 @@ function sent(path: string): readonly Call[] {
 	return calls.filter((call) => call.path === `/api/hooks/${path}`);
 }
 
-test("every harness with a lifecycle has a host", () => {
-	const lifecycle = Object.entries(hookLifecycleMappings).filter(([, contract]) => contract.turnContext.length > 0);
+test("every harness with lifecycle events has a contract and a host", () => {
+	const lifecycle = Object.entries(hookLifecycleMappings).filter(([, { events }]) => Object.keys(events).length > 0);
 	expect(lifecycle.map(([harness]) => harness).sort()).toEqual(Object.keys(hosts).sort());
+	expect(Object.keys(contracts).sort()).toEqual(Object.keys(hosts).sort());
 });
 
 test.each(Object.keys(hosts))(
 	"%s honors its hook contract against a local daemon",
 	async (harness) => {
-		const contract = hookLifecycleMappings[harness];
+		const contract = contracts[harness];
 		const start = hosts[harness];
 		if (!contract || !start) throw new Error(`Unknown harness ${harness}`);
 		calls = [];
@@ -105,20 +95,21 @@ test.each(Object.keys(hosts))(
 			const prompt = `Please describe harbor number ${number} in detail.`;
 			const reply = `Harbor ${number} has a lighthouse and ${number} piers.`;
 			const context = await host.prompt(prompt);
-			const clock = readTurnContext(sent("user-prompt-submit").at(-1)?.response).clockContext;
-			expect(clock).toContain("Current date/time");
-			expect(context).toContain(clock);
+			const response = record(sent("user-prompt-submit").at(-1)?.response);
+			expect(response.clockContext).toContain("Current date/time");
+			for (const field of contract.turnContext) expect(context).toContain(String(response[field]).trim());
 			await host.reply(reply);
-			const stored = { "whole turn": `${BEFORE_TOOL} ${reply}`, "final message": reply, none: null }[
-				replies[harness] ?? "none"
-			];
-			expected.push(`User: ${prompt}`, ...(stored ? [`Assistant: ${stored}`] : []));
+			const stored = contract.storedReply === "whole turn" ? `${BEFORE_TOOL} ${reply}` : reply;
+			expected.push(`User: ${prompt}`, ...(contract.storedReply ? [`Assistant: ${stored}`] : []));
 		};
 
 		await turn(1);
 		await turn(2);
-		if (contract.assistantTurns === "turn-end")
+		if (contract.liveReply) {
 			await until(async () => String((await stored()).content).includes("Harbor 2"), "live reply", 20_000);
+			const whole = String((await stored()).content).split(BEFORE_TOOL).length === 3;
+			expect(whole).toBe(contract.liveReply === "whole turn");
+		}
 		expect(await host.compact("The user asked about two harbors.")).toBeUndefined();
 		await turn(3);
 		await host.exit();
@@ -132,7 +123,8 @@ test.each(Object.keys(hosts))(
 		for (const call of sent("compaction-complete"))
 			expect(call.body).toMatchObject({ sessionKey, summary: "The user asked about two harbors." });
 
-		if (contract.sessionExit) await until(async () => Boolean((await stored()).completedAt), "closed session", 30_000);
+		if (hookLifecycleMappings[harness]?.sessionExit)
+			await until(async () => Boolean((await stored()).completedAt), "closed session", 30_000);
 		else await until(async () => String((await stored()).content).includes("Harbor 3"), "last reply", 20_000);
 		const turns = String((await stored()).content)
 			.replaceAll(`${BEFORE_TOOL}\nAssistant: `, `${BEFORE_TOOL} `)

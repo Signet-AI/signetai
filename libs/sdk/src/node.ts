@@ -24,7 +24,6 @@ export {
 	readTurnContext,
 	turnReplyText,
 	type HookBoundary,
-	type HookContract,
 	type HookLifecycleMapping,
 	type TurnContext,
 } from "./hook-lifecycle.js";
