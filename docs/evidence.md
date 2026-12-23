@@ -36,9 +36,11 @@ Owner: `platform/daemon/src/sources/lifecycle/source-runs.ts`, `source-removal.t
 
 ## Only a complete scan proves an item is gone
 
-A source item is removed only when a scan that started at the root read everything and did not see it. An unmounted vault often looks like an empty folder, and a resumed scan sees only the remaining files, so both keep every row. Removed items keep a tombstone with no text or metadata; health warns only when text or chunks remain.
+A source item is removed only when a scan that started at the root read everything and did not see it. For vaults that is not enough: an unmounted drive can leave an empty folder or only `.obsidian`, so a scan that finds no notes removes nothing, and each missing note is checked on disk before its removal. Keeping a note that is gone is a smaller error than dropping one that exists. Removed items keep a tombstone with no text or metadata; health warns only when text or chunks remain.
 
-Owner: `platform/daemon/src/sources/lifecycle/item-purge.ts`.
+Artifacts are unique by agent and path, so overlapping vaults share one row. A row whose source no longer covers its path is taken over by the source that does, inside the index transaction; removing it instead would drop the other vault's note.
+
+Owner: `platform/daemon/src/sources/lifecycle/item-purge.ts`, `platform/daemon/src/sources/providers/native-memory/absent-files.ts`.
 
 ## Claim premises must resolve to real evidence
 
