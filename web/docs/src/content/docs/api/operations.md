@@ -624,10 +624,10 @@ and `remaining`. While `details.status` is `running`, repeat the request with
 that `operationId` to process the next batch. Other requests ignore
 `operationId`.
 
-Once a full sweep passes the repair gate, an unknown `operationId` returns
-`400`. One that belongs to another agent, embedding model, or embedding profile
-returns `409` and marks that operation `failed`. A `failed` operation cannot be
-resumed; start a new sweep without an `operationId`.
+For a full sweep that is not a dry run and passes the repair gate, an unknown
+`operationId` returns `400`. Dry runs and single batches do not look up the ID.
+A `failed` operation cannot be resumed; start a new sweep without an
+`operationId`.
 
 | Result | HTTP | `outcome` |
 |---|---|---|
