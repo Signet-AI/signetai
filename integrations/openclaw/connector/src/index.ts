@@ -181,12 +181,13 @@ function removeSignetCredentials(config: JsonObject): boolean {
 function detectIndent(content: string): number {
 	return content.includes('    "') ? 4 : 2;
 }
-function cleanOpenClaw(text: string): string | null {
+function cleanOpenClaw(text: string, original = ""): string | null {
 	const config = attempt(() => parseLenientJsonObject(text, OPENCLAW_PARSE_OPTIONS));
 	if (!config) return null;
 	const before = JSON.stringify(config);
 	removeSignetCredentials(config);
 	const shape: OpenClawConfigShape = config;
+	const saved: OpenClawConfigShape = attempt(() => parseLenientJsonObject(original, OPENCLAW_PARSE_OPTIONS)) ?? {};
 	const entries = [
 		shape.hooks?.internal?.entries?.["signet-memory"],
 		shape.plugins?.entries?.["signet-memory"],
@@ -195,9 +196,10 @@ function cleanOpenClaw(text: string): string | null {
 	for (const entry of entries) if (entry) entry.enabled = false;
 	const slots = shape.plugins?.slots;
 	if (slots?.memory?.startsWith?.("signet-memory")) {
-		slots.memory = "memory-core";
+		const mine = saved.plugins?.slots?.memory;
+		slots.memory = mine && !mine.startsWith("signet-memory") ? mine : "memory-core";
 		const search = shape.agents?.defaults?.memorySearch;
-		if (search) search.enabled = true;
+		if (search) search.enabled = saved.agents?.defaults?.memorySearch?.enabled ?? true;
 	}
 	if (isJsonObject(config.plugins)) removePluginAllow(config.plugins, "signet-memory-openclaw");
 	return JSON.stringify(config) === before ? text : `${JSON.stringify(config, null, detectIndent(text))}\n`;

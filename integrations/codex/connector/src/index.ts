@@ -21,6 +21,7 @@ import {
 	type InstallResult,
 	type UninstallResult,
 	type CleanConfig,
+	isSignetMcpServer,
 	removeFile,
 	readTrimmedEnv,
 	resolveRemoteDaemonUrl,
@@ -1145,73 +1146,59 @@ function patchConfigToml(path: string, mcp: SignetMcpConfig, fs: Fs): boolean {
 	return true;
 }
 
-function withoutMcpBlock(content: string, owned: (body: string) => boolean = () => true): string {
-	const lines = content.split("\n");
-	const filtered: string[] = [];
-	let inSection = false;
-	let found = false;
-	const body: string[] = [];
-	for (const line of lines) {
-		if (line.trim() === "# Signet MCP server") continue;
-		if (line.trim() === "[mcp_servers.signet]" || line.trim().startsWith("[mcp_servers.signet.")) {
-			inSection = true;
-			found = true;
-			continue;
-		}
-		if (inSection) {
-			if (line.match(/^\s*\[/)) {
-				if (line.trim().startsWith("[mcp_servers.signet.")) {
-					continue;
-				}
-				inSection = false;
-			} else {
-				body.push(line);
-				continue;
-			}
-		}
-		filtered.push(line);
-	}
-	if (!found || !owned(body.join("\n"))) return content;
-	return `${filtered
-		.join("\n")
-		.replace(/\n{3,}/g, "\n\n")
-		.trimEnd()}\n`;
-}
+const MCP_COMMENT = "# Signet MCP server";
 
-function removeTomlSection(content: string, header: string): string {
-	if (!content.includes(header)) return content;
-	const sectionName = header.slice(1, -1);
-	const lines = content.split("\n");
-	const filtered: string[] = [];
-	let inSection = false;
-	for (const line of lines) {
+function splitToml(content: string, section: string): { readonly rest: string; readonly block: string } {
+	const rest: string[] = [];
+	const block: string[] = [];
+	let target = rest;
+	let loose: string[] = [];
+	for (const line of content.split("\n")) {
 		const trimmed = line.trim();
-		if (trimmed === header) {
-			inSection = true;
+		if (trimmed === "" || trimmed.startsWith("#")) {
+			loose.push(line);
 			continue;
 		}
-		if (inSection && trimmed.startsWith("[") && trimmed.endsWith("]")) {
-			const candidate = trimmed.slice(1, -1);
-			if (candidate === sectionName || candidate.startsWith(`${sectionName}.`)) continue;
-			inSection = false;
-		}
-		if (!inSection) filtered.push(line);
+		if (trimmed.startsWith("[")) {
+			target = trimmed === `[${section}]` || trimmed.startsWith(`[${section}.`) ? block : rest;
+			if (target === block) block.push(...loose.filter((entry) => entry.trim() === MCP_COMMENT));
+			rest.push(...loose.filter((entry) => target === rest || entry.trim() !== MCP_COMMENT));
+		} else target.push(...loose);
+		loose = [];
+		target.push(line);
 	}
-	return `${filtered
-		.join("\n")
-		.replace(/\n{3,}/g, "\n\n")
-		.trimEnd()}\n`;
+	rest.push(...loose);
+	if (block.length === 0) return { rest: content, block: "" };
+	return {
+		rest: `${rest
+			.join("\n")
+			.replace(/\n{3,}/g, "\n\n")
+			.trimEnd()}\n`,
+		block: `${block.join("\n")}\n`,
+	};
 }
 
-function withoutNativePlugin(content: string): string {
-	return removeTomlSection(
-		removeTomlSection(content, `[marketplaces.${CODEX_PLUGIN_MARKETPLACE_NAME}]`),
-		NATIVE_PLUGIN_HEADER,
+function withoutMcpBlock(content: string): string {
+	return splitToml(content, "mcp_servers.signet").rest;
+}
+
+function isSignetMcpBlock(block: string): boolean {
+	const config = attempt(() => parseToml(block));
+	return (
+		block.startsWith(MCP_COMMENT) || (isJsonObject(config?.mcp_servers) && isSignetMcpServer(config.mcp_servers.signet))
 	);
 }
 
-function isSignetMcpBody(body: string): boolean {
-	return /signet|["']connector["'],\s*["']mcp["']/i.test(body);
+function restoreMcpBlock(content: string, original: string): string {
+	const { rest, block } = splitToml(content, "mcp_servers.signet");
+	if (!isSignetMcpBlock(block)) return content;
+	const mine = splitToml(original, "mcp_servers.signet").block;
+	return mine === "" || isSignetMcpBlock(mine) ? rest : `${rest}\n${mine}`;
+}
+
+function withoutNativePlugin(content: string): string {
+	const { rest } = splitToml(content, `marketplaces.${CODEX_PLUGIN_MARKETPLACE_NAME}`);
+	return splitToml(rest, NATIVE_PLUGIN_HEADER.slice(1, -1)).rest;
 }
 
 function rewrite(path: string, change: (content: string) => string, fs: Fs): boolean {
@@ -1465,14 +1452,17 @@ export class CodexConnector extends BaseConnector {
 		}
 	}
 
-	private cleanConfig(content: string): string {
+	private cleanConfig(content: string, original: string): string {
 		const hooksPath = this.getHooksJsonPath();
 		const keys = staleHookTrustKeys(content, hooksPath, readHooksFile(hooksPath));
-		return withoutMcpBlock(withoutNativePlugin(withoutHookTrust(content, keys)), isSignetMcpBody);
+		return restoreMcpBlock(withoutNativePlugin(withoutHookTrust(content, keys)), original);
 	}
 
 	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
-		return { [this.getConfigPath()]: (text) => this.cleanConfig(text), [this.getHooksJsonPath()]: cleanHooks };
+		return {
+			[this.getConfigPath()]: (text, original = "") => this.cleanConfig(text, original),
+			[this.getHooksJsonPath()]: cleanHooks,
+		};
 	}
 
 	private marketplaceRoot(): string {

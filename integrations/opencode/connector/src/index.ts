@@ -29,6 +29,7 @@ import {
 	loadIdentityMode,
 } from "@signet/core";
 import { applyEdits, modify } from "jsonc-parser/lib/esm/main.js";
+import { isDeepStrictEqual } from "node:util";
 import { PLUGIN_BUNDLE } from "./plugin-bundle.js";
 
 type JsonObject = Record<string, unknown>;
@@ -91,9 +92,18 @@ function withoutPlugins(text: string, key: string, owned: (specifier: unknown) =
 	);
 }
 
-function withoutKey(text: string, group: string, key: string, owned: (value: unknown) => boolean): string {
+function withoutKey(
+	text: string,
+	original: string,
+	group: string,
+	key: string,
+	owned: (value: unknown) => boolean,
+): string {
 	const values = parseConfig(text)?.[group];
 	if (!isJsonObject(values) || !(key in values) || !owned(values[key])) return text;
+	const before = parseConfig(original)?.[group];
+	const mine = isJsonObject(before) ? before[key] : undefined;
+	if (mine !== undefined && !owned(mine)) return setValue(text, [group, key], mine);
 	return setValue(text, Object.keys(values).length === 1 ? [group] : [group, key], undefined);
 }
 
@@ -217,11 +227,17 @@ export class OpenCodeConnector extends BaseConnector {
 	}
 	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
 		const pluginEntry = this.getPluginConfigEntry(this.getOpenCodePath());
-		const clean = (text: string): string | null => {
+		const plugin = this.getPluginFilePath(this.getOpenCodePath());
+		const installed = !existsSync(plugin) || this.isInstalled();
+		const clean = (text: string, original?: string): string | null => {
 			if (!parseConfig(text)) return null;
-			const plugins = withoutPlugins(text, "plugin", (specifier) => specifier === pluginEntry);
-			const mcp = withoutKey(plugins, "mcp", "signet", isSignetMcpServer);
-			return withoutKey(mcp, "agent", OPENCODE_PIPELINE_AGENT, () => true);
+			const before = parseConfig(original ?? "")?.plugin;
+			const mine = original === undefined || !installed || (Array.isArray(before) && before.includes(pluginEntry));
+			const plugins = withoutPlugins(text, "plugin", (specifier) => specifier === pluginEntry && !mine);
+			const mcp = withoutKey(plugins, original ?? "", "mcp", "signet", isSignetMcpServer);
+			return withoutKey(mcp, original ?? "", "agent", OPENCODE_PIPELINE_AGENT, (agent) =>
+				isDeepStrictEqual(agent, OpenCodeConnector.PIPELINE_AGENT_CONFIG),
+			);
 		};
 		return Object.fromEntries(this.getConfigCandidates(this.getOpenCodePath()).map((path) => [path, clean]));
 	}
@@ -234,6 +250,7 @@ export class OpenCodeConnector extends BaseConnector {
 			removeFile(legacy);
 			filesRemoved.push(legacy);
 		}
+		const configsPatched = this.cleanConfigs();
 		const plugin = this.getPluginFilePath(opencodePath);
 		const apiKey = this.getApiKeyFilePath(opencodePath);
 		for (const [path, owned] of [
@@ -245,7 +262,6 @@ export class OpenCodeConnector extends BaseConnector {
 			filesRemoved.push(path);
 		}
 		if (removeGeneratedFile(this.identityTarget())) filesRemoved.push(this.identityTarget());
-		const configsPatched = this.cleanConfigs();
 		filesRemoved.push(...this.unlinkWorkspaceSkills(opencodePath));
 
 		return { filesRemoved, configsPatched };
@@ -300,7 +316,7 @@ export class OpenCodeConnector extends BaseConnector {
 		for (const [path, clean] of Object.entries(this.configCleaners())) {
 			if (!existsSync(path)) continue;
 			const text = readFileSync(path, "utf-8");
-			const cleaned = clean(text);
+			const cleaned = clean(text, "");
 			if (cleaned !== null && cleaned !== text) save(path, cleaned);
 		}
 	}

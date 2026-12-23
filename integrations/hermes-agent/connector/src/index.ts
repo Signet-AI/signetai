@@ -1304,12 +1304,14 @@ function withoutProvider(content: string, backup: ProviderBackup | null): string
 	return `${lines.join("\n").replace(/\n+$/g, "")}\n`;
 }
 
-function withoutSignetEnv(content: string): string {
-	const cleaned = content.replace(
-		/^(?:SIGNET_DAEMON_URL|SIGNET_TRUSTED_DAEMON_ORIGINS|SIGNET_AGENT_ID|SIGNET_AGENT_WORKSPACE|SIGNET_API_KEY|SIGNET_TOKEN)=.*\n?/gm,
-		"",
-	);
-	return cleaned === content ? content : `${cleaned.replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
+const SIGNET_ENV_LINE =
+	/^(?:SIGNET_DAEMON_URL|SIGNET_TRUSTED_DAEMON_ORIGINS|SIGNET_AGENT_ID|SIGNET_AGENT_WORKSPACE|SIGNET_API_KEY|SIGNET_TOKEN)=.*(?:\n|$)/gm;
+
+function restoreEnv(content: string, original?: string): string {
+	if (original === undefined) return content;
+	const rest = content.replace(SIGNET_ENV_LINE, "");
+	const mine = (original.match(SIGNET_ENV_LINE) ?? []).join("");
+	return mine === "" || rest === "" || rest.endsWith("\n") ? rest + mine : `${rest}\n${mine}`;
 }
 
 function pluginHasStaticToolSchemas(pluginFile: string): boolean {
@@ -1860,7 +1862,7 @@ export class HermesAgentConnector extends BaseConnector {
 		const home = this.getHermesHome();
 		return {
 			[this.getConfigPath()]: (text) => withoutProvider(text, readProviderBackup(home)),
-			[join(home, ".env")]: withoutSignetEnv,
+			[join(home, ".env")]: restoreEnv,
 		};
 	}
 

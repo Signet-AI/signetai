@@ -344,7 +344,7 @@ describe("KimiConnector.uninstall", () => {
 	});
 
 	test("drops empty mcpServers object from a legacy install without a ledger", async () => {
-		writeFileSync(mcpPath, '{"mcpServers":{"signet":{"command":"signet"}}}');
+		writeFileSync(mcpPath, '{"mcpServers":{"signet":{"command":"signet-mcp"}}}');
 
 		await connector().uninstall(tempHome);
 
