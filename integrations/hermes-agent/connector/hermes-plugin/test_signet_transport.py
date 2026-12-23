@@ -602,6 +602,9 @@ sys.exit(78)
             ([assistant("old"),user,assistant("Checking, ok?"),{"role":"tool","content":"x"},assistant("ok")],"ok","Checking, ok?\nok"),
             ([user,assistant("Checking, ok?")],"Done","Checking, ok?\nDone"),
             ([user,assistant(None),assistant([{"type":"text"}])],"Done","Done"),
+            ([user,assistant([{"type":"text","text":"Checking."},{"type":"image","text":"x"},"odd"]),assistant("Done")],"Done","Checking.\nDone"),
+            ([user,assistant("Will check whether it is blue."),{"role":"tool","content":"blue"}],"blue","Will check whether it is blue.\nblue"),
+            ([user,assistant("blue"),assistant("Checking.")],"blue","blue\nChecking.\nblue"),
             ([],"Done","Done"),
         ):
             with self.subTest(expected=expected): self.assertEqual(transport.turn_reply_text(messages,final),expected)

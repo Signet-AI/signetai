@@ -541,6 +541,27 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 			},
 		});
 	});
+	test("leaves a host compaction summary out of the transcript", async () => {
+		const records = installFetch();
+		const message = (id: string, role: string, text: string, summary: unknown) => ({
+			info: { id, sessionID: "s", role, summary },
+			parts: [{ type: "text" as const, text }],
+		});
+		const hooks = await createHooks(
+			[
+				message("m1", "user", "Question", { title: "A question", diffs: [] }),
+				message("m2", "assistant", "Answer", false),
+				message("m3", "assistant", "What we did", true),
+			],
+			"http://127.0.0.1:9",
+		);
+		await hooks.event({ event: { type: "session.compacted", properties: { sessionID: "s" } } });
+		await hooks.event({ event: { type: "session.deleted", properties: { info: { id: "s" } } } });
+		const body = (path: string) => records.find((record) => record.path === path)?.body;
+		expect(body("/api/hooks/session-end")?.transcript).toBe("User: Question\nAssistant: Answer");
+		expect(body("/api/hooks/compaction-complete")).toMatchObject({ summary: "What we did" });
+	});
+
 	test("records each whole reply until it is accepted, then once, and sends the compaction summary from the session's messages", async () => {
 		const records = installFetch({ "/api/hooks/stop": 1 });
 		const message = (id: string, role: "user" | "assistant", text: string, summary = false) => ({

@@ -45,9 +45,11 @@ def turn_reply_text(messages, final):
     for message in messages:
         if message.get("role") == "user":
             texts = []
-        elif message.get("role") == "assistant" and isinstance(message.get("content"), str) and message["content"].strip():
-            texts.append(message["content"].strip())
-    if not texts or final.strip() not in texts[-1]:
+        elif message.get("role") == "assistant":
+            content = message.get("content") or []
+            parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
+            texts += [part["text"].strip() for part in parts if isinstance(part, dict) and part.get("type") == "text" and (part.get("text") or "").strip()]
+    if texts[-1:] != [final.strip()]:
         texts.append(final.strip())
     return "\n".join(texts)
 
