@@ -660,7 +660,7 @@ export interface SignetSource {
 export interface SourceIndexJob {
 	readonly id: string;
 	readonly sourceId: string;
-	readonly status: "queued" | "running" | "complete" | "error";
+	readonly status: "queued" | "running" | "complete" | "paused" | "error";
 	readonly queuedAt: string;
 	readonly startedAt?: string;
 	readonly finishedAt?: string;
@@ -668,6 +668,7 @@ export interface SourceIndexJob {
 	readonly total?: number;
 	readonly indexed?: number;
 	readonly currentPath?: string;
+	readonly pauseReason?: string;
 	readonly error?: string;
 }
 

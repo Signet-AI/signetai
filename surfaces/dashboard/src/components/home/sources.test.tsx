@@ -695,10 +695,62 @@ describe("source health explanations", () => {
 			detail: "1 orphaned chunk.",
 			fix: "details",
 		});
+		expect(
+			sourceIssue(
+				withHealth("github", {
+					status: "degraded",
+					purge: { deletedArtifacts: 5, retainedArtifacts: 2, orphanChunks: 0 },
+				}),
+			),
+		).toMatchObject({ detail: "2 deleted items." });
+		expect(
+			sourceIssue(
+				withHealth("github", {
+					status: "healthy",
+					purge: { deletedArtifacts: 5, retainedArtifacts: 0, orphanChunks: 0 },
+				}),
+			),
+		).toBeNull();
 	});
 
 	test("healthy and empty sources have nothing to explain", () => {
 		expect(sourceIssue(withHealth("obsidian", { status: "healthy" }))).toBeNull();
 		expect(sourceIssue(withHealth("obsidian", { status: "empty" }))).toBeNull();
+	});
+});
+
+describe("source index job states", () => {
+	const job = {
+		id: "job",
+		sourceId: "obsidian:one",
+		queuedAt: "2026-08-10T00:00:00.000Z",
+		scanned: 2,
+		total: 4,
+	} as const;
+
+	test.each([
+		["queued", { ...job, status: "queued" }, "queued…"],
+		["running", { ...job, status: "running", currentPath: "/vault/Note.md" }, "50% · /vault/Note.md"],
+		["complete", { ...job, status: "complete", indexed: 3 }, "indexed 3"],
+		[
+			"paused by a provider outage",
+			{ ...job, status: "paused", pauseReason: "provider_unavailable" },
+			"paused · provider down",
+		],
+		["paused for another reason", { ...job, status: "paused", pauseReason: "disk_full" }, "paused · disk full"],
+		["paused without a reason", { ...job, status: "paused" }, "paused · reason unknown"],
+		["failed", { ...job, status: "error", error: "boom" }, "error"],
+		["missing", null, "no job"],
+	] as const)("a %s job is shown as what it is (#2579)", async (_state, indexJob, text) => {
+		const source = sourceFixture("obsidian:one", "obsidian", "Vault", "healthy", indexJob);
+		const mounted = await mount(
+			<ViewProvider>
+				<HomeSourcesPanel sources={[source]} loading={false} onRefresh={() => {}} />
+			</ViewProvider>,
+		);
+		await expandSources(mounted.container);
+		expect(mounted.container.textContent).toContain(text);
+		expect(mounted.container.textContent?.includes("no job")).toBe(indexJob === null);
+		await act(async () => mounted.root.unmount());
 	});
 });
