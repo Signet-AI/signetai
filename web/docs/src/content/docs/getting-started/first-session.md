@@ -19,14 +19,14 @@ Look for `Daemon running`. If it says `Daemon stopped`, run `signet daemon start
 signet remember "Keep pull requests small" --tags first-session
 ```
 
-The CLI prints the new memory's ID and tags:
+The CLI prints the new memory's ID and tags. The ID is shortened here:
 
 ```text
 ✔ Saved memory: 114a3b6d-… (no embedding)
   Tags: first-session
 ```
 
-`(no embedding)` means search by meaning cannot find this memory yet. The memory is saved, and keyword search can find it. With a working embedding provider, the line ends in `(embedded)`.
+`(no embedding)` means search by meaning cannot find this memory yet. The memory is saved, and keyword search can find it. If Signet created an embedding, the line ends in `(embedded)`. If you save the same text again, the line can start with `Already saved`.
 
 ## 3. Find it again
 
@@ -58,7 +58,7 @@ Start a new session in your connected harness and ask:
 What does Signet remember about how I work?
 ```
 
-If the harness runs a session-start hook, Signet adds a limited set of saved memories to the agent's context. Memories saved for the current project come first, and pinned memories rank high. If the agent does not mention yours, ask it to search Signet for "pull requests". See your [harness page](/harnesses/) for what it supports.
+If the harness runs a session-start hook, Signet adds a limited set of saved memories to the agent's context. Memories for the current project and pinned memories get priority. If the agent does not mention yours, ask it to search Signet for "pull requests". See your [harness page](/harnesses/) for what it supports.
 
 ## Next steps
 

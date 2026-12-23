@@ -11,7 +11,7 @@ Choose one method and use it for the whole machine. Signet runs on macOS and Lin
 curl -fsSL https://signetai.sh/install.sh | bash
 ```
 
-The script downloads the binary for your platform, checks its SHA-256 against the release manifest, and installs it as `~/.local/bin/signet`. It also checks and unpacks the runtime files that harness connectors use, into `~/.local/runtime`. If a Signet daemon is already running, it restarts on the new binary.
+The script downloads the binary for your platform, checks its SHA-256 against the release manifest, and installs it as `~/.local/bin/signet`. It also checks and unpacks the runtime files that harness connectors use, into `~/.local/runtime`. If a Signet daemon was already running, run `signet daemon restart` afterward and [check the running version](/upgrading/#verify-the-running-daemon).
 
 If the installer says `~/.local/bin` is not on your `PATH`, run the commands it prints. A piped install never edits your shell profile. For the current Bash or Zsh session:
 
@@ -33,7 +33,15 @@ The macOS CLI binaries are signed with a Developer ID but are not notarized. mac
 
 To use a browser download:
 
-1. From one release on [GitHub Releases](https://github.com/Signet-AI/signetai/releases), download the binary (`signet-darwin-arm64` for Apple silicon, `signet-darwin-x64` for Intel), its `.sha256` file, and `signet-connectors-<version>.tar.gz`.
+1. From one release on [GitHub Releases](https://github.com/Signet-AI/signetai/releases), download these files to the same folder:
+
+   - The binary: `signet-darwin-arm64` for Apple silicon, or `signet-darwin-x64` for Intel
+   - The binary's `.sha256` file
+   - `signet-connectors-<version>.tar.gz`
+   - `native-manifest.json`, which step 4 uses to check the archive
+
+   On Intel, replace `signet-darwin-arm64` with `signet-darwin-x64` in every command below.
+
 2. Compare the checksums. The two lines must be identical:
 
    ```bash
@@ -42,20 +50,24 @@ To use a browser download:
    cat signet-darwin-arm64.sha256
    ```
 
-3. Remove the quarantine attribute and make the file executable:
+3. Make the file executable and remove the quarantine attribute:
 
    ```bash
-   xattr -d com.apple.quarantine signet-darwin-arm64
    chmod +x signet-darwin-arm64
+   xattr -d com.apple.quarantine signet-darwin-arm64
    ```
 
-   Instead of `xattr`, you can run the file once, then choose **Open Anyway** in **System Settings > Privacy & Security**.
+   Instead of `xattr`, you can run the file once after `chmod`, then choose **Open Anyway** in **System Settings > Privacy & Security**.
 
 4. Install it, using the version you downloaded:
 
    ```bash
    ./signet-darwin-arm64 install --connector-assets signet-connectors-1.0.1.tar.gz
    ```
+
+   If `~/.local/bin/signet` already exists, this keeps the old binary. To replace it, [back up your workspace](/upgrading/#before-updating), then add `--force`.
+
+If you use the [`bun-js` daemon runtime](/daemon/), also download `signet-daemon-js-<version>.tar.gz` and pass it with `--daemon-js-assets`.
 
 ## Windows
 
@@ -74,10 +86,16 @@ Two environment variables change this. Set them before you run the script:
 
 ## npm or Bun
 
-With npm:
+Check your npm version with `npm --version`. With npm 11 or earlier:
 
 ```bash
 npm install -g signetai
+```
+
+With npm 12, the default settings skip the Signet binary and its install script, so allow both (BUGREF-C-1):
+
+```bash
+npm install -g --allow-remote=all --allow-scripts=signetai signetai
 ```
 
 With Bun:
@@ -94,7 +112,7 @@ A postinstall script checks the binary and downloads the connector files. Bun ma
 bun add -g --trust signetai
 ```
 
-If assets are still missing, use npm or a native installer.
+If assets are still missing, use npm or a native installer. If `signet` prints `Signet native binary is missing` after an npm 12 install, run the npm 12 command above.
 
 The postinstall script also sends one anonymous install count: version, platform, deployment role, and install channel. Set `SIGNET_TELEMETRY_OPTOUT=1` before installing to skip it. All other usage data is opt-in; see [Telemetry](/analytics/).
 
@@ -130,10 +148,21 @@ iwr -useb https://signetai.sh/install.ps1 | iex
 Remove-Item Env:SIGNET_VERSION
 ```
 
-npm or Bun:
+npm 11 or earlier:
 
 ```bash
 npm install -g signetai@1.0.1
+```
+
+npm 12:
+
+```bash
+npm install -g --allow-remote=all --allow-scripts=signetai signetai@1.0.1
+```
+
+Bun:
+
+```bash
 bun add -g signetai@1.0.1
 ```
 
@@ -157,12 +186,18 @@ iwr -useb https://signetai.sh/install.ps1 | iex
 Remove-Item Env:SIGNET_CHANNEL
 ```
 
-npm:
+npm 11 or earlier:
 
 ```bash
 npm install -g signetai@next
 ```
 
-This picks the build to install now. Later updates still follow the stable channel until you change it; see [Update channels](/upgrading/#update-channels).
+npm 12:
+
+```bash
+npm install -g --allow-remote=all --allow-scripts=signetai signetai@next
+```
+
+This selects only the build installed now. Later updates use the channel saved in your workspace, which is stable by default; see [Update channels](/upgrading/#update-channels).
 
 To run Signet from source, see [Contributing](/contributing/).

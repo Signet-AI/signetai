@@ -17,6 +17,8 @@ bun add -g signetai
 signet --help
 ```
 
+On npm 12, use `npm install -g --allow-remote=all --allow-scripts=signetai signetai`; see [npm or Bun](/getting-started/install/#npm-or-bun).
+
 On Windows x64, use the PowerShell installer:
 
 ```powershell
@@ -76,7 +78,7 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 | `--file <path>` | Apply a setup plan from a JSON file. |
 | `--json <plan>` | Apply an inline JSON setup plan. |
 | `--schema` | Print the JSON Schema for setup plans and exit. |
-| `--dry-run` | Print the resolved plan as JSON on stdout without applying it or writing anything. Status text goes to stderr. With flags instead of a plan, it exits `1` if the workspace already has a Signet installation. |
+| `--dry-run` | Print the resolved plan as JSON on stdout without applying it. Status text goes to stderr. With flags instead of a plan, it exits `1` if the workspace already has a Signet installation. With `--host`, it prints the host settings instead. It has no effect with `--join`, which still signs in. |
 
 A plan is for a fresh setup. It does not carry credentials for an interactive provider sign-in. Reconfigure an existing workspace in the dashboard or with `--non-interactive`. The retired `extractionConnect` plan field is rejected.
 

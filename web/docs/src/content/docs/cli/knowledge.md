@@ -7,7 +7,7 @@ These commands browse and maintain the knowledge graph, run Dreaming, and compil
 
 Most commands accept `--agent <name>` for the agent scope (default `default`) and `--json` for JSON output.
 
-When the daemon is down, `knowledge` and `ontology` commands print "Daemon is not running" and exit `5`; `dream` and `context compile` exit `1`. When the daemon answers with an error, `ontology` commands exit `1`. See [Exit codes](/cli/environment/#daemon-not-running).
+When the daemon is down, `knowledge` commands and `ontology` commands other than `config` print "Daemon is not running" and exit `5`; `dream` and `context compile` exit `1`. When the daemon answers with an error, `ontology` commands exit `1`. See [Exit codes](/cli/environment/#daemon-not-running).
 
 ## `signet knowledge`
 
@@ -42,7 +42,7 @@ signet knowledge attributes Nicholai food restaurants favorite_restaurant --stat
 
 ## `signet ontology`
 
-Inspects and changes the operational ontology. Changes are audited.
+Inspects and changes the operational ontology. Changes are audited. When a request carries a credential, the audit trail records that identity. Otherwise it records the name from `--actor` or `--created-by`.
 
 ### Read
 
@@ -93,7 +93,7 @@ Shared options:
 |---|---|---|
 | `--dry-run` | off | Validate and preview. Writes nothing. |
 | `--propose` | off | Create a pending proposal instead of applying. Use it for large refactors you want to review. Cannot be combined with `--dry-run`. |
-| `--actor <name>` | `operator` | Name recorded in the audit trail. |
+| `--actor <name>` | `operator` | Audit name when the request has no credential. |
 | `--reason <text>` | | Reason recorded in the audit trail. |
 | `--evidence-file <path>` | | JSON evidence, one object or an array. |
 
@@ -120,11 +120,11 @@ Proposals are changes waiting for review.
 | `signet ontology propose --operation <op> --payload-file <path>` | Create a proposal from a JSON object. Also accepts `--confidence`, `--rationale`, `--risk`, and the evidence options below. |
 | `signet ontology import-proposals --file <path>` | Import proposals from a JSON array, `{ "proposals": [...] }`, or `extract` output. The `--source-*` options set default evidence. |
 | `signet ontology entity merge-plan <target> <source...>` | Preview a merge. `--propose` saves it as a proposal; `--force` allows pinned or mixed-type sources. Also accepts `--rationale` and `--evidence-file`. |
-| `signet ontology repair --duplicates` | Find entities with the same canonical name. `--limit` caps the results. `--write-proposals` saves merge proposals and cannot be combined with `--dry-run`. `--orphans` is reserved and does nothing yet. |
+| `signet ontology repair --duplicates` | Find entities with the same canonical name. `--limit` caps the results. `--write-proposals` saves merge proposals and cannot be combined with `--dry-run`. `--orphans` is reserved: it adds nothing to `--duplicates`, and on its own the command exits `1`. |
 
 Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--source-kind`, `--source-id`, `--source-path`, and `--source-root`.
 
-`apply` and `reject` record `--actor <name>` (default `operator`) in the audit trail. `import-proposals`, `merge-plan`, and `repair` record `--created-by <name>`, which defaults to `operator`, `ontology-merge-plan`, and `ontology-repair`.
+`apply` and `reject` accept `--actor <name>` (default `operator`). `import-proposals`, `merge-plan`, and `repair` accept `--created-by <name>`, which defaults to `operator`, `ontology-merge-plan`, and `ontology-repair`.
 
 ### Extract and consolidate
 
@@ -133,7 +133,7 @@ Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--so
 | `signet ontology extract --from <source>` | Find candidate changes in `transcript:<id>`, `artifact:<path>`, or `source:<path>`. |
 | `signet ontology consolidate` | Combine pending proposals into fewer, higher-confidence ones. `--proposals` picks the status to read (default `pending`). |
 
-Both only preview (`--dry-run`, the default) unless you pass `--write-proposals`. `extract --write-assertions` also saves the assertions it finds. `--use-provider` uses the configured extraction model; set `--provider-timeout-ms` and `--provider-max-tokens` to bound it. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` sets the audit name (default `ontology-extract` or `ontology-consolidate`).
+Both only preview unless you pass `--write-proposals`, which saves the results as pending proposals even when you also pass `--dry-run` (BUGREF-B2-3). `extract --write-assertions` is always refused (BUGREF-B2-4). `--use-provider` uses the configured extraction model; set `--provider-timeout-ms` and `--provider-max-tokens` to bound it. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
 
 ### Assertions
 
@@ -160,8 +160,8 @@ Assertions record who said or believed what, with a source.
 | `--claim-attribute-id <id>` | `create` | Applied claim value this assertion supports. |
 | `--evidence-file`, `--source-kind`, `--source-id`, `--source-path`, `--source-root` | `create`, `supersede` | Evidence, as for [proposals](#proposals). |
 | `--observer <name>` | `assertions`, `show`, `create` | Must equal `--agent` for now. |
-| `--created-by <name>` | `create`, `supersede`, `import` | Name recorded in the audit trail. Default `operator`. |
-| `--actor <name>` | `archive` | Name recorded in the audit trail. Default `operator`. |
+| `--created-by <name>` | `create`, `supersede`, `import` | Audit name when the request has no credential. Default `operator`. |
+| `--actor <name>` | `archive` | Audit name when the request has no credential. Default `operator`. |
 
 ### Pipeline and config
 

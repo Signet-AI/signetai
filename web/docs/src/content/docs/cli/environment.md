@@ -34,7 +34,7 @@ Commands with their own exit codes:
 
 ### Daemon not running
 
-These commands exit `5` when the daemon is down, so a script can start the daemon and retry:
+These commands exit `5` when the local daemon is down, so a script can start the daemon and retry:
 
 - `signet remember`, `signet recall`, and `signet search`
 - `signet memory list` and `signet memory show`
@@ -44,13 +44,13 @@ These commands exit `5` when the daemon is down, so a script can start the daemo
 - `signet api-key create`, `list`, and `revoke`
 - `signet repair migration-verify`
 
-All of them print "Daemon is not running" to stderr, except `repair migration-verify`, which prints "Could not reach Signet daemon". A request that times out exits `1`.
+All of them print "Daemon is not running" to stderr, except `repair migration-verify`, which prints "Could not reach Signet daemon". A daemon that does not answer the first liveness check within about a second counts as down. A later request that times out exits `1`. Invalid arguments can exit `1` before the check.
 
-Other commands that need the daemon exit `1` when it is down, including `signet session`, `signet dream`, `signet route`, `signet repair queue`, `signet bypass`, and `signet export transcripts`.
+Other commands that need the daemon exit `1` when it is down, including `signet session`, `signet dream`, `signet route` (except `pin` and `unpin`, which work offline), `signet repair queue`, `signet bypass`, and `signet export transcripts`.
 
 Against a signed-in organization, `signet api-key` and `signet embed` exit `1` when the instance cannot be reached.
 
-Every command in the list except `repair migration-verify` checks for a daemon before it sends a request. That check ignores `--url`, `--local`, and the address saved by `signet login`, so a command can exit `5` even though its target is reachable (BUGREF-B2-1). Set `SIGNET_DAEMON_URL` to the target's address to avoid this.
+Most commands in the list check for a daemon before they send a request. `repair migration-verify` does not, and neither do `api-key` and `embed` against an organization. The check ignores `--url`, `--local`, and the address saved by `signet login`, so a command can exit `5` even though its target is reachable (BUGREF-B2-1). Set `SIGNET_DAEMON_URL` to the target's address to avoid this.
 
 ## Automation notes
 

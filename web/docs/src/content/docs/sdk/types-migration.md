@@ -105,7 +105,7 @@ Client construction:
 
 Method arguments and results:
 
-- Hook methods require `harness`, except `sessionEndFireAndForget`.
+- Session and memory hook methods require `harness`. It is optional in the type of `sessionEndFireAndForget`, but pass it there too: the daemon rejects the request without it. The synthesis methods take no `harness`.
 - `remember` no longer accepts `mode`.
 - `reembedMissing` takes `batchSize` instead of `limit`. `pruneSingletonEntities` takes `maxMentions` instead of `minMentions`.
 - `getPinnedEntities` is typed as an array of `PinnedEntity`.

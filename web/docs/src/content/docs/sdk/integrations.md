@@ -99,9 +99,9 @@ These methods call the `/api/hooks/*` routes that harness connectors use. Reques
 
 `rememberHook` and `recallHook` are aliases of `hookRemember` and `hookRecall`.
 
-The daemon requires `harness` on every hook route above except the synthesis routes, and every SDK hook method except `sessionEndFireAndForget` requires it in its type. `userPromptSubmit` sends its `prompt` option as `userMessage`. The daemon ignores the `context` field of `preCompaction`; send `sessionContext` instead.
+The daemon requires `harness` on every hook route above except the synthesis routes, whose methods don't take it. The type of `sessionEndFireAndForget` leaves it optional, but pass it: without it the daemon rejects the request, and the method discards the error. `userPromptSubmit` sends its `prompt` option as `userMessage`. The daemon ignores the `context` field of `preCompaction`; send `sessionContext` instead.
 
-`compactionComplete` can resolve without saving. When the daemon refuses the summary, the result has `success: false`, `saved: false`, and an `outcome` with the reason.
+`compactionComplete` can resolve without saving, so `success: true` alone does not mean the summary was stored. A saved summary has a non-null `memoryId`; a bypassed or temporary session returns `success: true` without one. When transcript admission refuses the summary, the result has `success: false`, `saved: false`, and an `outcome` with the reason.
 
 `sessionEnd` takes no `summary` field. `checkpointExtract` and `preCompaction` accept `transcriptUpload: { uploadId }` in place of inline transcript text. The `transcriptCaptureJobId` they return identifies a queued transcript capture, not a finished one.
 

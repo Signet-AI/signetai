@@ -47,13 +47,15 @@ Exceptions:
 | `SIGNET_ACP_ALLOWED_ORIGINS` | unset | Comma-separated origins allowed as an ACP `baseUrl` even when they use `http` or a private or local host | daemon |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama URL for the native-embedding fallback and the Ollama status probe. Must be a full URL | daemon |
 
-The CLI picks its daemon URL in this order. `--url` overrides all of them.
+CLI commands pick the daemon URL for their requests in this order. `--url` overrides all of them. `--local` uses `http://127.0.0.1:$SIGNET_PORT` instead.
 
 1. `SIGNET_DAEMON_URL`.
-2. The URL saved by `signet login`, or `daemon.url` in `agent.yaml` when no login was saved. Skipped when `SIGNET_HOST` or `SIGNET_PORT` is set.
+2. `daemon.url` in the client config file that `signet login` writes (`~/.config/signet/config.yaml`, or `%APPDATA%\signet\config.yaml` on Windows), or in `agent.yaml` when that file does not exist. Skipped when `SIGNET_HOST` or `SIGNET_PORT` is set.
 3. `http://$SIGNET_HOST:$SIGNET_PORT`.
 
-Other clients that use Signet's shared resolver use `SIGNET_DAEMON_URL`, then `http://$SIGNET_HOST:$SIGNET_PORT`.
+Some commands first check that a daemon is running, and that check can use a different address. See [Daemon not running](/cli/environment/#daemon-not-running).
+
+When no other URL is configured, other clients that use Signet's shared resolver use `SIGNET_DAEMON_URL`, then `http://$SIGNET_HOST:$SIGNET_PORT`.
 
 These clients reject a `SIGNET_DAEMON_URL` that has a path, query, fragment, or embedded credentials. They also reject a `SIGNET_PORT` outside 1–65535. The daemon does not reject a bad port: it falls back to 3850.
 
