@@ -356,6 +356,42 @@ ${extraTarget}`,
 		60_000,
 	);
 
+	test.each([[["--dry-run"]], [["--no-build"]]])(
+		"no key in an endpoint URL is printed %p",
+		(args) => {
+			write(join(repo, "surfaces/dashboard/build/index.html"), "");
+			const secret = (path: string): string => `http://user:sentinel-pw@127.0.0.1:8000/${path}?key=sentinel-query`;
+
+			const result = wrapper(["run", "--profile", "rules", "-j", "local:m", "-m", "local:m", ...args], {
+				SIGNET_BENCH_DREAMING_PROVIDER_FAMILY: "openai-compatible",
+				SIGNET_BENCH_DREAMING_ENDPOINT: secret("dreaming"),
+				LOCAL_LLM_BASE_URL: secret("local"),
+				OPENAI_BASE_URL: secret("openai"),
+			});
+
+			expect(plans(result.output)[0]).toMatchObject({
+				dreaming: { endpoint: "http://127.0.0.1:8000/dreaming" },
+				judge: { endpoint: "http://127.0.0.1:8000/local" },
+				extraction: { endpoint: "http://127.0.0.1:8000/openai" },
+			});
+			expect(result.output).not.toContain("sentinel");
+		},
+		60_000,
+	);
+
+	test("the canary hides keys in its printed commands and still passes them on", () => {
+		write(
+			join(repo, "scripts/bench-memory.ts"),
+			`console.log("received", process.env.OPENAI_API_KEY === "sk-sentinel");`,
+		);
+
+		const result = canary([], { OPENAI_API_KEY: "sk-sentinel" });
+
+		expect(result.output).toContain("received true");
+		expect(result.output).toContain("OPENAI_API_KEY=");
+		expect(result.output).not.toContain("sk-sentinel");
+	}, 60_000);
+
 	test.each([[["--dry-run"]], [[]]])(
 		"a missing credential leaves no scratch directory %p",
 		(args) => {
