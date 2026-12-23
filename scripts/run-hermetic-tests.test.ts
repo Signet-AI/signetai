@@ -30,6 +30,16 @@ test("the hermetic environment moves home but keeps the Rust toolchain installat
 	}
 });
 
+test("the hermetic environment never downloads embedding or reranker models", () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-hermetic-models-"));
+	try {
+		const env = buildHermeticEnvironment({ SIGNET_EMBEDDING_REMOTE_HOST: "https://huggingface.co" }, root);
+		expect(env.SIGNET_EMBEDDING_REMOTE_HOST).toBe("http://127.0.0.1:1");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("the hermetic runner refuses a Bun older than the packageManager pin", () => {
 	const older = unsupportedBun("1.3.8", "/home/someone/node_modules/.bin/bun", "bun@1.4.2");
 	expect(older).toContain("Bun 1.4.2");
