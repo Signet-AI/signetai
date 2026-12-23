@@ -73,7 +73,6 @@ describe("remote session-end whose transcript file is gone", () => {
 		{ name: "native exit", event: "SessionEnd", extra: { reason: "other" }, reason: "session_shutdown" },
 		{ name: "native clear", event: "SessionEnd", extra: { reason: "clear" }, reason: "clear" },
 		{ name: "bare SDK call", event: undefined, extra: {}, reason: "session_shutdown" },
-		{ name: "turn boundary", event: "Stop", extra: { lastAssistantMessage: "done" }, reason: undefined },
 	])("is delivered once without evidence: $name", async ({ event, extra, reason }) => {
 		const transport = await connect();
 		await transport.request("POST", "/api/hooks/session-end", {
@@ -87,6 +86,36 @@ describe("remote session-end whose transcript file is gone", () => {
 			expect(deliveries[0]?.body).not.toHaveProperty(key);
 		expect(await transport.outbox.status()).toMatchObject({ pending: 0, quarantined: 0 });
 		expect(notices).toHaveLength(1);
+	});
+
+	test("a turn records its reply and never ends the session, first or on replay", async () => {
+		const transport = await connect();
+		const send = (event: string, path: string, extra: object = {}): Promise<unknown> =>
+			transport.request("POST", "/api/hooks/session-end", { body: sessionEnd(path, extra), nativeHookEvent: event });
+		const path = join(home, "session.jsonl");
+		await send("Stop", path, { lastAssistantMessage: "First." });
+		await writeFile(path, "User: hi\nAssistant: Second.");
+		offline = true;
+		await expect(send("Stop", path, { lastAssistantMessage: "Second." })).rejects.toThrow();
+		await expect(send("Stop", path)).rejects.toThrow();
+		await rm(path);
+		offline = false;
+		uploadExpired = true;
+		await transport.flush({ force: true });
+		expect(await send("Stop", path)).toEqual({ recorded: false });
+		await send("SessionEnd", path);
+		expect(deliveries.map(({ path: route, body }) => [route, body.lastAssistantMessage])).toEqual([
+			["/api/hooks/stop", "First."],
+			["/api/hooks/stop", "Second."],
+			["/api/hooks/session-end", undefined],
+		]);
+		expect(deliveries[1]?.body).toEqual({
+			harness: "claude-code",
+			agentId: "alice",
+			sessionKey: "gone",
+			lastAssistantMessage: "Second.",
+		});
+		expect(await transport.outbox.status()).toMatchObject({ pending: 0, quarantined: 0 });
 	});
 
 	test("keeps inline evidence sent with the missing path", async () => {

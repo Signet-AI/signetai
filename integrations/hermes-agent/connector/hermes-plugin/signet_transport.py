@@ -1872,7 +1872,12 @@ class NodeTransport(SignetTransport):
             try:
                 accept=[]
                 body=_capture_remote_session_end(entry["body"],upload,checkpoint,lambda method,path,**step:self._send(method,path,captured_headers=entry["headers"],deadline=deadline,cancel=options.get("cancel"),timeout=options.get("timeout"),**step),end,options.get("cancel"),snapshot_directory=None if is_checkpoint else self.outbox.directory/".transcript-snapshots",origin=self.target.origin,on_prepared=accept.append,boundary="turn" if is_checkpoint else None)
-                value=self._send(entry["method"],entry["path"],body,captured_headers=entry["headers"],deadline=deadline,**options)
+                path=entry["path"]
+                if path=="/api/hooks/session-end" and isinstance(body,dict) and _capture_boundary(body,None)=="turn" and not {"transcript","transcriptUpload"} & body.keys():
+                    if not body.get("lastAssistantMessage"): return {"recorded":False}
+                    path="/api/hooks/stop"
+                    body={k:body[k] for k in ("harness","sessionKey","sessionId","agentId","cwd","lastAssistantMessage","runtimePath") if k in body}
+                value=self._send(entry["method"],path,body,captured_headers=entry["headers"],deadline=deadline,**options)
                 if accept: accept[0](value)
                 return value
             except SignetApiError as error:
