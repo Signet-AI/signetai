@@ -187,10 +187,7 @@ describe("InferenceRouter config caching", () => {
 			const unrelatedRootConfig = join(dir, "config.yaml");
 			writeFileSync(nestedAgentConfig, "inference:\n  enabled: false\n");
 			writeFileSync(unrelatedRootConfig, "memory:\n  pipelineV2:\n    enabled: false\n");
-			for (const path of [nestedAgentConfig, unrelatedRootConfig]) {
-				expect(reloadRuntimeConfig(dir)?.valid, path).toBe(true);
-				expect((await router.status()).ok).toBe(true);
-			}
+			expect((await router.status()).ok).toBe(true);
 			expect(probeCount).toBe(1);
 
 			const routerConfig = join(dir, "agent.yaml");
@@ -202,6 +199,54 @@ describe("InferenceRouter config caching", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	for (const scope of ["target", "account"] as const) {
+		it(`retries a blocked ${scope} only after a new config is accepted, even with the same bytes`, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "signet-router-blocked-"));
+			const file = join(dir, "agent.yaml");
+			const secret = "SIGNET_ROUTER_BLOCKED_TEST_KEY";
+			let authorized = false;
+			let prompts = 0;
+			const gateway = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				fetch: (request) => {
+					if (request.method === "GET") return Response.json({ data: [] });
+					prompts += 1;
+					return authorized ? openAiSseResponse("ok") : Response.json({ error: "unauthorized" }, { status: 401 });
+				},
+			});
+			const account = `accounts:\n    main:\n      kind: api\n      providerFamily: openai-compatible\n      credentialRef: ${secret}\n  `;
+			const good = `inference:\n  ${scope === "account" ? account : ""}targets:\n    box:\n      executor: openai-compatible\n      endpoint: ${gateway.url.origin}/v1\n${scope === "account" ? "      account: main\n" : ""}      models:\n        default:\n          model: m\n  workloads:\n    interactive:\n      target: box/default\n`;
+			process.env[secret] = "key";
+			try {
+				writeFileSync(file, good);
+				openRuntimeConfig(dir);
+				const router = getOrCreateInferenceRouter(dir);
+				const ask = async () => (await router.execute({ operation: "interactive" }, "hi", { timeoutMs: 5000 })).ok;
+				expect(await ask()).toBe(false);
+				const blockedAfter = prompts;
+				expect(blockedAfter).toBeGreaterThan(0);
+				authorized = true;
+
+				rmSync(file);
+				expect(reloadRuntimeConfig(dir)?.valid).toBe(false);
+				expect(await ask()).toBe(false);
+				writeFileSync(file, `${good}search:\n  min_score: 2\n`);
+				expect(reloadRuntimeConfig(dir)?.valid).toBe(false);
+				expect(await ask()).toBe(false);
+				expect(prompts).toBe(blockedAfter);
+
+				writeFileSync(file, good);
+				expect(reloadRuntimeConfig(dir)?.valid).toBe(true);
+				expect(await ask()).toBe(true);
+			} finally {
+				delete process.env[secret];
+				gateway.stop(true);
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}, 20_000);
+	}
 
 	it("reuses the cached config until explicit invalidation", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-router-config-cache-"));

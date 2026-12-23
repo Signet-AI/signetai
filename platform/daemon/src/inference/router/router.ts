@@ -392,7 +392,6 @@ export class InferenceRouter {
 	private readonly providerCache = new Map<string, Promise<StreamCapableLlmProvider>>();
 	private readonly observedTargetState = new Map<string, ObservedRuntimeOverride>();
 	private readonly observedAccountState = new Map<string, ObservedRuntimeOverride>();
-	private providerCacheSignature: string | null = null;
 	private lastValidationSignature: string | null = null;
 	private backgroundAdmissionsOpen = true;
 	private readonly activeBackgroundExecutions = new Map<
@@ -509,7 +508,6 @@ export class InferenceRouter {
 		this.configCache = null;
 		this.configLoad = null;
 		this.configLoadForced = false;
-		this.providerCacheSignature = null;
 		this.lastValidationSignature = null;
 		this.providerCache.clear();
 		this.observedTargetState.clear();
@@ -521,10 +519,7 @@ export class InferenceRouter {
 		const snapshot = ownedRuntimeConfig(this.agentsDir);
 		if (snapshot !== this.configSnapshot) {
 			this.configSnapshot = snapshot;
-			this.configGeneration += 1;
-			this.configCache = null;
-			this.configLoad = null;
-			this.configLoadForced = false;
+			this.invalidateConfig();
 		}
 		if (forceReload && this.configLoad && this.configLoadForced) return this.configLoad;
 		if (forceReload) this.invalidateConfig();
@@ -575,14 +570,6 @@ export class InferenceRouter {
 		const configIssues = validateRoutingReferences(parsed.value);
 		if (signature !== this.lastValidationSignature) {
 			this.logConfigIssues(configIssues, signature);
-		}
-
-		if (this.providerCacheSignature !== signature) {
-			this.providerCache.clear();
-			this.observedTargetState.clear();
-			this.observedAccountState.clear();
-			this.providerCacheSignature = signature;
-			this.resetRuntimeCaches();
 		}
 
 		return {
