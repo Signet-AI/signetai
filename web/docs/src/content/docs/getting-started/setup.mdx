@@ -133,7 +133,7 @@ This creates the workspace, connects Claude Code, starts the daemon, and prepare
 
 To see the resolved configuration without changing anything, add `--dry-run`. For every flag and accepted value, run `signet setup --help` or see [`signet setup`](/cli/getting-started/#signet-setup).
 
-Setup exits `1` on an invalid provider, harness, or identity value. It does not reject an invalid `--network-mode` or `--openclaw-runtime-path`, or an OpenAI `--embedding-model` it does not know; it uses the default instead (BUGREF-E-4). Check the `--dry-run` output for these.
+Setup exits `1` on an invalid provider, harness, or identity value. It does not reject an invalid `--network-mode` or `--openclaw-runtime-path`, or an OpenAI `--embedding-model` it does not know; it uses the default instead ([#2573](https://github.com/Signet-AI/signetai/issues/2573)). Check the `--dry-run` output for these.
 
 ### Defaults
 
@@ -225,8 +225,8 @@ It ignores other configuration flags, including the name, provider, and remote U
 
 On a directory that has identity files or `agent.yaml` but no database, setup works in place: it creates or updates `agent.yaml`, adds missing workspace files, and connects the harnesses it detects. Back up any file you need to keep unchanged. In this case:
 
-- It ignores `--harness`, `--name`, `--network-mode`, and `--remote-url`, and starts a local daemon (BUGREF-E-2). Run `signet connect <harness>` afterward.
-- It lists Kimi as found but does not connect it (BUGREF-E-3). Run `signet connect kimi`.
+- It ignores `--harness`, `--name`, `--network-mode`, and `--remote-url`, and starts a local daemon ([#2571](https://github.com/Signet-AI/signetai/issues/2571)). Run `signet connect <harness>` afterward.
+- It lists Kimi as found but does not connect it ([#2572](https://github.com/Signet-AI/signetai/issues/2572)). Run `signet connect kimi`.
 - It fails with `Workspace startup lock is owned or unavailable` if a daemon is running on that workspace ([#2507](https://github.com/Signet-AI/signetai/issues/2507)). Stop the daemon first.
 
 ### Organization setup
@@ -284,7 +284,7 @@ Good to know:
 | Message | What to do |
 |---|---|
 | `signet setup is interactive and requires a TTY.` | Use an interactive terminal or [headless setup](#headless-setup). |
-| `Keychain access requires interactive mode` | When `SIGNET_DAEMON_URL` is set or your selected workspace has a `daemon.url`, headless setup can stop here while looking for a saved sign-in (BUGREF-E-1). For local setup, add `--local`. |
+| `Keychain access requires interactive mode` | When `SIGNET_DAEMON_URL` is set or your selected workspace has a `daemon.url`, headless setup can stop here while looking for a saved sign-in ([#2570](https://github.com/Signet-AI/signetai/issues/2570)). For local setup, add `--local`. |
 | `Another workspace is running at this address.` | Stop that daemon, or select its workspace, before you continue. |
 | `Could not start Signet.` or `Signet is not ready` | Run `signet doctor`. Setup keeps the workspace. |
 | `Workspace saved, but these agent integrations failed` | Run `signet sync`, then `signet setup`. |

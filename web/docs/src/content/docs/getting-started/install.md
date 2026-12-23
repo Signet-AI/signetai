@@ -92,7 +92,7 @@ Check your npm version with `npm --version`. With npm 11 or earlier:
 npm install -g signetai
 ```
 
-With npm 12, the default settings skip the Signet binary and its install script, so allow both (BUGREF-C-1):
+With npm 12, the default settings skip the Signet binary and its install script, so allow both ([#2564](https://github.com/Signet-AI/signetai/issues/2564)):
 
 ```bash
 npm install -g --allow-remote=all --allow-scripts=signetai signetai

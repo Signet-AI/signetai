@@ -83,7 +83,7 @@ remove the file from `files/`. Keep your own copy elsewhere.
   ignored.
 - A file that fails to import stays in `files/`, and the daemon tries it again.
 - A folder, an empty file, or a file over 25 MiB stops the files listed after
-  it from importing (BUGREF-E-5). Remove it to continue.
+  it from importing ([#2574](https://github.com/Signet-AI/signetai/issues/2574)). Remove it to continue.
 
 Documents you upload in the dashboard do not pass through `files/`. For all
 import and source workflows, see
@@ -192,7 +192,7 @@ days.
 Signet does not currently write the backup receipts, the runtime proof, or the
 restore receipt, and its own `.gitignore` excludes
 `workspace-layout.json`. Expect `missing` or `unverified` for those components
-even when you have good backups (BUGREF-E-6). Here, `missing` means the
+even when you have good backups ([#2575](https://github.com/Signet-AI/signetai/issues/2575)). Here, `missing` means the
 evidence is missing, not the data.
 
 To make a backup you can rely on, see

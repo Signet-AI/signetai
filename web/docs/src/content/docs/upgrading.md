@@ -37,7 +37,7 @@ Always restart after installing. Until you do, the old version can keep running.
 
 The update commands also work while the daemon is stopped.
 
-Read the result of `signet update check --force` before you install. If every release lookup fails, the check reports the error, but `signet update install` can print `Already running the latest version` and exit `0` (BUGREF-D-1).
+Read the result of `signet update check --force` before you install. If every release lookup fails, the check reports the error, but `signet update install` can print `Already running the latest version` and exit `0` ([#2566](https://github.com/Signet-AI/signetai/issues/2566)).
 
 ### What an update changes
 
@@ -52,7 +52,7 @@ If a native install is active and a package-manager copy is also present, it pri
 
 ### Update with npm 12
 
-If Signet was installed with npm and you use npm 12, `signet update install` fails with npm's default settings, because npm skips the Signet binary (BUGREF-C-1). Install the new version yourself with the [npm 12 command](/getting-started/install/#install-a-specific-version), then run `signet daemon restart`.
+If Signet was installed with npm and you use npm 12, `signet update install` fails with npm's default settings, because npm skips the Signet binary ([#2564](https://github.com/Signet-AI/signetai/issues/2564)). Install the new version yourself with the [npm 12 command](/getting-started/install/#install-a-specific-version), then run `signet daemon restart`.
 
 ### If the update fails
 
@@ -101,13 +101,13 @@ The interval is in seconds, from 300 to 604800. The default is 21600 (6 hours). 
 After an automatic install, the daemon tries to restart:
 
 - **macOS**: launchd normally starts the new version.
-- **Linux**: when systemd runs the daemon, which is the default for `signet daemon start`, systemd can stop the replacement too and leave Signet stopped (BUGREF-D-2). Check `signet status` and run `signet daemon start` if needed, or leave automatic installation off.
+- **Linux**: when systemd runs the daemon, which is the default for `signet daemon start`, systemd can stop the replacement too and leave Signet stopped ([#2567](https://github.com/Signet-AI/signetai/issues/2567)). Check `signet status` and run `signet daemon start` if needed, or leave automatic installation off.
 
 Automatic installs do not update built-in skills or harness hooks. Run `signet sync` afterward.
 
 They also skip major versions. `signet update status` then shows `Major version upgrade requires manual install` as the last error. [Install it yourself](#check-and-install).
 
-If `signet update status` tells you to set `GITHUB_TOKEN` after a rate limit, that has no effect; wait and try again (BUGREF-D-3).
+If `signet update status` tells you to set `GITHUB_TOKEN` after a rate limit, that has no effect; wait and try again ([#2568](https://github.com/Signet-AI/signetai/issues/2568)).
 
 ## Update settings
 
@@ -124,7 +124,7 @@ The daemon reads them when it starts, so restart it after editing the file by ha
 
 If a command prints `Could not persist updates block to agent.yaml`, the change is lost at the next restart. This happens when the workspace has no `agent.yaml` or the file cannot be written.
 
-If `agent.yaml` uses Windows (CRLF) line endings and already has an `updates` block, the commands report success but add a second block, which makes the file invalid (BUGREF-D-4). Edit the settings by hand in that case.
+If `agent.yaml` uses Windows (CRLF) line endings and already has an `updates` block, the commands report success but add a second block, which makes the file invalid ([#2569](https://github.com/Signet-AI/signetai/issues/2569)). Edit the settings by hand in that case.
 
 ## Command reference
 

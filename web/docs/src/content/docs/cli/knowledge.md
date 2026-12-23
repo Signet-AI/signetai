@@ -133,7 +133,7 @@ Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--so
 | `signet ontology extract --from <source>` | Find candidate changes in `transcript:<id>`, `artifact:<path>`, or `source:<path>`. |
 | `signet ontology consolidate` | Combine pending proposals into fewer, higher-confidence ones. `--proposals` picks the status to read (default `pending`). |
 
-Both only preview unless you pass `--write-proposals`, which saves the results as pending proposals even when you also pass `--dry-run` (BUGREF-B2-3). `extract --write-assertions` is always refused (BUGREF-B2-4). `--use-provider` uses the configured extraction model; set `--provider-timeout-ms` and `--provider-max-tokens` to bound it. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
+Both only preview unless you pass `--write-proposals`, which saves the results as pending proposals even when you also pass `--dry-run` ([#2562](https://github.com/Signet-AI/signetai/issues/2562)). `extract --write-assertions` is always refused ([#2563](https://github.com/Signet-AI/signetai/issues/2563)). `--use-provider` uses the configured extraction model; set `--provider-timeout-ms` and `--provider-max-tokens` to bound it. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
 
 ### Assertions
 

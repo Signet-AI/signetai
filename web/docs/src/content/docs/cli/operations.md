@@ -213,7 +213,7 @@ Repairs the memory job queue. Every subcommand only previews until you pass `--a
 |---|---|---|---|
 | `--apply` | all | off | Make the change. Without it, the command previews. |
 | `--ids <list>` | all | | Comma-separated job IDs. At most 500 locally, 100 against an organization. |
-| `--tables <list>` | all | `memory` | `memory`, or `capture` (`requeue` only) for quarantined captures. `summary` is retired and refused. The help for `cancel` and `prune` says the default is both tables, but it is `memory` (BUGREF-B2-2). |
+| `--tables <list>` | all | `memory` | `memory`, or `capture` (`requeue` only) for quarantined captures. `summary` is retired and refused. The help for `cancel` and `prune` says the default is both tables, but it is `memory` ([#2561](https://github.com/Signet-AI/signetai/issues/2561)). |
 | `--older-than <duration>` | all | none for `requeue`, `30d` for `cancel`, `90d` for `prune` | Age, such as `7d`, `12h`, `30m`, or `60000ms`. |
 | `--error-pattern <pattern>` | `requeue`, `cancel` | | Match the error text. |
 | `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune`; `20` against an organization | Most rows to change. Maximum 1000 locally, 100 against an organization. |

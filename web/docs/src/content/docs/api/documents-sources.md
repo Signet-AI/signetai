@@ -319,7 +319,7 @@ matching row applies:
 | `health.status` | When |
 |-----------------|------|
 | `unhealthy` | `permission.status` is `denied`. |
-| `degraded` | Source failures, partial or stale Discord checkpoints, tombstones (`purge.deletedArtifacts`), or orphan chunks. Re-indexing does not clear the tombstone of an item that stays gone (BUGREF-A-2). |
+| `degraded` | Source failures, partial or stale Discord checkpoints, tombstones (`purge.deletedArtifacts`), or orphan chunks. Re-indexing does not clear the tombstone of an item that stays gone ([#2550](https://github.com/Signet-AI/signetai/issues/2550)). |
 | `healthy` | An evidence count found artifacts, chunks, or imported conversations. |
 | `unknown` | An evidence count could not be read and no other count found anything. |
 | `empty` | Every evidence count was read and found nothing: no artifacts, no chunks, and for `import` sources no imported conversations. |

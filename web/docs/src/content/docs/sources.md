@@ -46,7 +46,7 @@ signet sources add github --repo Signet-AI/signetai --token-ref GITHUB_TOKEN --r
 signet sources add github --repo 'Signet-AI/*' --resource-type docs --doc-path "docs/**/*.md" --max-items 50
 ```
 
-Pass at least one `--resource-type` (`issues`, `pulls`, `discussions`, or `docs`). Without one, the command fails with `GitHub resourceTypes must include at least one resource type` (BUGREF-A-6).
+Pass at least one `--resource-type` (`issues`, `pulls`, `discussions`, or `docs`). Without one, the command fails with `GitHub resourceTypes must include at least one resource type` ([#2554](https://github.com/Signet-AI/signetai/issues/2554)).
 
 Without `--token-ref`, a GitHub source can index what the REST API serves without a token: issues, pull requests, and selected Markdown docs, with comments. Discussions use the GraphQL API and need a token. Other flags: `--state` filters issues and pull requests by state, `--label` filters by label, and `--no-include-comments` skips comments.
 
@@ -148,7 +148,7 @@ When Signet looks for changes depends on the source:
 
 - **Obsidian vaults and harness memory files** are scanned about every 10 seconds while the daemon runs, starting about 30 seconds after startup. The scan also picks up vaults you add with the CLI.
 - **GitHub, Notion, web, and Discord sources** sync when you add them, change their settings, or re-index them. They have no schedule ([#2192](https://github.com/Signet-AI/signetai/issues/2192)).
-- **Discord gateway tail** receives events while its index job runs. The job ends if Discord closes the connection with an error that can't be retried, and it does not resume after a daemon restart (BUGREF-A-3). Re-index the source to start it again. A running job keeps its old settings; to apply new ones, restart the daemon, then re-index.
+- **Discord gateway tail** receives events while its index job runs. The job ends if Discord closes the connection with an error that can't be retried, and it does not resume after a daemon restart ([#2551](https://github.com/Signet-AI/signetai/issues/2551)). Re-index the source to start it again. A running job keeps its old settings; to apply new ones, restart the daemon, then re-index.
 
 Re-index a source from its row on the dashboard or with [`POST /api/sources/:sourceId/reindex`](/api/documents-sources/#post-apisourcessourceidreindex). To change its settings, use [`PATCH /api/sources/:sourceId`](/api/documents-sources/#patch-apisourcessourceid). A request made while an index job is queued or running returns that job and does not start another; re-index again after it finishes.
 
@@ -157,14 +157,14 @@ What a sync does:
 - Unchanged files are not reprocessed.
 - When a file changes, claims that cite it stay. An active claim written by Dreaming is flagged for review if the file no longer contains the text it quotes.
 - When a sync confirms that a GitHub item, Notion page, or harness memory file is gone, Signet deletes its text and search entry and keeps a tombstone row for provenance. A sync with errors can leave removed items in place until a later sync succeeds.
-- A file deleted from an Obsidian vault is not removed from Signet. Its text, search entry, and chunks stay, and recall can still return it (BUGREF-A-4). A renamed file is indexed under its new path and the old entry stays too. To clear deleted files, remove the source and add it again.
+- A file deleted from an Obsidian vault is not removed from Signet. Its text, search entry, and chunks stay, and recall can still return it ([#2552](https://github.com/Signet-AI/signetai/issues/2552)). A renamed file is indexed under its new path and the old entry stays too. To clear deleted files, remove the source and add it again.
 
 ## Health
 
 `GET /api/sources/:sourceId/health` returns detailed diagnostics: artifact and chunk counts, the latest artifact and checkpoint times, failures, partial and stale checkpoints, tombstones, and orphan chunks. Import sources also report how many imported conversations they own. The source row on the dashboard shows the counts, the last index time, and one summary of the most important problem. The status is one of:
 
 - `healthy`: content was found and nothing below applies.
-- `degraded`: there are recorded fetch failures, partial or stale checkpoints, tombstones, or orphan chunks. One removed item is enough, and re-indexing does not clear its tombstone while the item stays gone (BUGREF-A-2).
+- `degraded`: there are recorded fetch failures, partial or stale checkpoints, tombstones, or orphan chunks. One removed item is enough, and re-indexing does not clear its tombstone while the item stays gone ([#2550](https://github.com/Signet-AI/signetai/issues/2550)).
 - `unhealthy`: the operating system denied access to the folder.
 - `empty`: every count was read and found nothing.
 - `unknown`: a check failed, or a count could not be read and no other count found content. `error` says what failed, and some values can be missing or placeholders.
@@ -193,7 +193,7 @@ The CLI and the dashboard both say when a removal is still in progress. When the
 
 An Obsidian vault removed during a scan can keep being indexed ([#2298](https://github.com/Signet-AI/signetai/issues/2298)).
 
-Start the daemon before you remove a source. Only when the daemon can't be reached at all does the CLI remove the settings itself, and it leaves the indexed rows in the database. The CLI then suggests running `remove` again with the daemon up, but that fails with `Source not found` because the settings are gone (BUGREF-A-5). For a connected source, add it again with the same settings (its ID comes from them), then remove it with the daemon running.
+Start the daemon before you remove a source. Only when the daemon can't be reached at all does the CLI remove the settings itself, and it leaves the indexed rows in the database. The CLI then suggests running `remove` again with the daemon up, but that fails with `Source not found` because the settings are gone ([#2553](https://github.com/Signet-AI/signetai/issues/2553)). For a connected source, add it again with the same settings (its ID comes from them), then remove it with the daemon running.
 
 ## Permissions
 
