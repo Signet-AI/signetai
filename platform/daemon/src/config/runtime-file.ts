@@ -1,6 +1,6 @@
 import { open, lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { atomicFileWrite, withFileLock } from "@signet/core/private-state";
+import { atomicFileWrite, atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
 import { AGENT_CONFIG_FILE, resolveAgentConfigFile } from "@signet/core";
 import { parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
@@ -46,7 +46,7 @@ export async function writeWorkspaceFile(file: string, text: string): Promise<vo
 		throw error;
 	});
 	if (info?.isSymbolicLink()) throw new IdentityError(409, "config_symlink");
-	await atomicFileWrite(file, text);
+	await atomicPrivateWrite(file, text);
 }
 
 export interface PublishOptions {
