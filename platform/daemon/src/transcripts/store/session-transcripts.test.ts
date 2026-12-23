@@ -249,6 +249,32 @@ describe("session transcript live turns", () => {
 		});
 	});
 
+	it("replaces live turns with a snapshot that contains them in order, and keeps them when it does not", async () => {
+		const accessor = await init();
+		const live = "User: first\nline\nAssistant: done";
+		const snapshot = "User: first line\nAssistant: Let me check.\nAssistant: done";
+		const reordered = "User: later\nAssistant: done";
+		for (const [transcript, content] of [
+			[live, live],
+			[snapshot, snapshot],
+			[reordered, `${snapshot}\n${reordered}`],
+		] as const) {
+			await upsertSessionTranscriptAsync(
+				"live-session",
+				transcript,
+				"claude-code",
+				"/repo",
+				"agent-a",
+				undefined,
+				accessor,
+				{
+					preserveExistingContent: true,
+				},
+			);
+			expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(content);
+		}
+	});
+
 	it("commits upserts and concurrent live turns through the database owner without a local write", async () => {
 		const accessor = await init();
 		const { dbOwnerQuery, getDbOwner, ownerStatement } = await import("../../db/owner/runtime");
