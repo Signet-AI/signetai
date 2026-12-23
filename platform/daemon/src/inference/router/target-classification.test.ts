@@ -18,6 +18,13 @@ function gateway(): { readonly url: string; readonly requests: { path: string; b
 		async fetch(request) {
 			const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
 			requests.push({ path: new URL(request.url).pathname, body });
+			if (body.stream === true) {
+				const chunks = [{ delta: { content: "ok" } }, { delta: {}, finish_reason: "stop" }];
+				const events = chunks.map((choice) => `data: ${JSON.stringify({ choices: [{ index: 0, ...choice }] })}\n\n`);
+				return new Response(`${events.join("")}data: [DONE]\n\n`, {
+					headers: { "content-type": "text/event-stream" },
+				});
+			}
 			return Response.json({
 				id: "x",
 				object: "chat.completion",
@@ -88,21 +95,48 @@ describe("inference target classification", () => {
 	});
 
 	it("prefers streaming models without blocking non-streaming ones (#2381)", () => {
-		const ref = makeRoutingTargetRef("b", "d");
+		const decide = (streamingPreferred: boolean, targets: readonly string[]) => {
+			const parsed = parseRoutingConfig({
+				inference: {
+					targets: {
+						plain: { executor: "ollama", models: { d: { model: "x", streaming: false } } },
+						stream: { executor: "ollama", models: { d: { model: "y", streaming: true } } },
+					},
+					policies: { auto: { mode: "automatic", defaultTargets: targets.map((id) => `${id}/d`) } },
+					taskClasses: { chat: { streamingPreferred } },
+					workloads: { interactive: { taskClass: "chat", policy: "auto" } },
+				},
+			});
+			if ("error" in parsed) throw new Error(parsed.error.message);
+			const decision = resolveRoutingDecision(
+				parsed.value,
+				{ operation: "interactive", taskClass: "chat", explicitPolicy: "auto" },
+				{ targets: Object.fromEntries(targets.map((id) => [makeRoutingTargetRef(id, "d"), ready])) },
+			);
+			return decision.ok ? decision.value.targetRef : decision.error.code;
+		};
+		expect(decide(false, ["plain", "stream"])).toBe(makeRoutingTargetRef("plain", "d"));
+		expect(decide(true, ["plain", "stream"])).toBe(makeRoutingTargetRef("stream", "d"));
+		expect(decide(true, ["plain"])).toBe(makeRoutingTargetRef("plain", "d"));
+	});
+
+	it("tells the user to reconfigure a retired executor instead of restarting (#2376)", async () => {
 		const parsed = parseRoutingConfig({
-			inference: {
-				targets: { b: { executor: "ollama", models: { d: { model: "y", streaming: false } } } },
-				taskClasses: { chat: { streamingPreferred: true } },
-				workloads: { interactive: { taskClass: "chat" } },
-			},
+			inference: { targets: { old: { executor: "codex", models: { default: { model: "gpt-5" } } } } },
 		});
 		if ("error" in parsed) throw new Error(parsed.error.message);
-		const decision = resolveRoutingDecision(
-			parsed.value,
-			{ operation: "interactive", taskClass: "chat" },
-			{ targets: { [ref]: ready } },
+		const error = await createRoutingProvider({
+			config: parsed.value,
+			targetId: "old",
+			modelId: "default",
+			resolveCredential: async () => undefined,
+		}).then(
+			() => "no error",
+			(reason: unknown) => String(reason),
 		);
-		expect(decision.ok).toBe(true);
+		expect(error).toContain('Reconfigure target "old"');
+		expect(error).toContain("executor: acpx");
+		expect(error).not.toMatch(/restart/i);
 	});
 });
 
@@ -143,7 +177,7 @@ describe("inference target transport", () => {
 						executor: "qwen-token-plan",
 						account: "plan",
 						endpoint: `${server.url}/compatible-mode/v1`,
-						models: { default: { model: "not-in-any-catalog-model" } },
+						models: { default: { model: "deepseek-v4-flash" } },
 					},
 				},
 			},
@@ -155,7 +189,7 @@ describe("inference target transport", () => {
 			modelId: "default",
 			resolveCredential: async () => ({ apiKey: "test-key" }),
 		});
-		await provider.generate("hi", { timeoutMs: 5000 }).catch(() => undefined);
+		expect(await provider.generate("hi", { timeoutMs: 5000 })).toBe("ok");
 		expect(server.requests.map((request) => request.path)).toContain("/compatible-mode/v1/chat/completions");
 	});
 

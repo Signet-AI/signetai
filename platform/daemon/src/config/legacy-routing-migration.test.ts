@@ -406,7 +406,7 @@ memory:
 		}
 	});
 
-	it("skips an unparseable file without throwing", async () => {
+	it("refuses an unparseable file", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(join(dir, "agent.yaml"), "memory:\n  [unterminated");
