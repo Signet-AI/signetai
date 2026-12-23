@@ -31,7 +31,7 @@ import {
 	readNativeSourceSyncState,
 	clearNativeSourceSyncCheckpoint,
 } from "./sync-state";
-import { absentArtifactPaths, isGoneOrBlank, nestedRoots, withoutFilesOfOtherVaults } from "./absent-files";
+import { absentArtifactPaths, isBlankOrGone, nestedRoots, withoutFilesOfOtherVaults } from "./absent-files";
 import { isWithin } from "./directory";
 import type { EmbeddingConfig } from "../../../config/memory-config";
 import { hashNormalizedBody } from "../../lifecycle/artifact-body";
@@ -1603,8 +1603,10 @@ export function startNativeMemoryBridge(
 					const covered = safeRelativePath(source.root, path) !== null && matchesPattern(source, path) !== null;
 					if (source.harness === "obsidian" && covered) {
 						if (!complete) continue;
-						if (current.size === 0) unfinished = "the vault folder has no notes; nothing was removed";
-						if (current.size === 0 || !(await isGoneOrBlank(path))) continue;
+						const removable = await isBlankOrGone(path, current.size > 0);
+						if (!removable && current.size === 0)
+							unfinished = "the vault folder has no notes; no missing note was removed";
+						if (!removable) continue;
 					}
 					await removeNativeMemoryFile(source, path, agentId, signal);
 				}

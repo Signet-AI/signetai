@@ -70,10 +70,10 @@ export async function withoutFilesOfOtherVaults<File extends { readonly path: st
 	return files.filter((_, index) => !held.has(paths[index] ?? ""));
 }
 
-export async function isGoneOrBlank(path: string): Promise<boolean> {
+export async function isBlankOrGone(path: string, mayBeGone: boolean): Promise<boolean> {
 	try {
 		return (await lstat(path)).isFile() && (await readFile(path, "utf8")).trim() === "";
 	} catch (error) {
-		return error instanceof Error && Reflect.get(error, "code") === "ENOENT";
+		return mayBeGone && error instanceof Error && Reflect.get(error, "code") === "ENOENT";
 	}
 }

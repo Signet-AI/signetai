@@ -425,7 +425,7 @@ test.each(Object.keys(emptied))("a vault folder with %s keeps every note until t
 	emptied[left]?.();
 	expect(await poll(source)).toMatchObject({
 		status: "paused",
-		pauseReason: "the vault folder has no notes; nothing was removed",
+		pauseReason: "the vault folder has no notes; no missing note was removed",
 	});
 	expect(contents(source)).toEqual(before);
 	expect(derived(source, "Alpha")).toEqual({ search: 1, chunks: 1, entities: 1 });
@@ -692,4 +692,29 @@ test("the notes of a folder that is not mounted come back with the first scan af
 	renameSync(join(dir, "drive"), join(vault, "drive"));
 	await reindex(outer);
 	expect(holders("drive/Note")).toEqual(only("outer"));
+});
+
+test("a blank note leaves the index even when the vault has no other note", async () => {
+	deps = { ...deps, startBridge: embedded };
+	notes("Alpha");
+	const outer = vaultAt("");
+	await reindex(outer);
+	writeFileSync(join(vault, "Alpha.md"), " \n");
+	expect((await reindex(outer))?.status).toBe("complete");
+	expect(holders("Alpha")).toEqual(nobody);
+});
+
+test("without any note in the vault, a blank note leaves and a missing one stays", async () => {
+	deps = { ...deps, startBridge: embedded };
+	notes("Blank", "Missing");
+	const outer = vaultAt("");
+	await reindex(outer);
+	writeFileSync(join(vault, "Blank.md"), "");
+	rmSync(join(vault, "Missing.md"));
+	expect(await reindex(outer)).toMatchObject({
+		status: "paused",
+		pauseReason: "the vault folder has no notes; no missing note was removed",
+	});
+	expect(holders("Blank")).toEqual(nobody);
+	expect(holders("Missing")).toEqual(only("outer"));
 });
