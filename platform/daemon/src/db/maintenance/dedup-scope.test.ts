@@ -1,4 +1,7 @@
-import type { Connection as Database } from "@signet/core-binding";
+import { type Connection as Database, openConnection } from "@signet/core-binding";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Hono } from "hono";
 import { createMigrationDb, runMigrations } from "../../../../core/binding/test/migrations/fixture";
@@ -6,6 +9,9 @@ import { parseAuthConfig } from "../../auth";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
 import { registerRepairRoutes } from "../../http/routes/repair-routes";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
+import { createDbOwnerClient, type DbOwnerClient } from "../owner/client";
+import { closeRegisteredDbOwnerMaintenance, createDbOwnerMaintenance, registerDbOwnerMaintenance } from "./maintenance";
+import { createRateLimiter, deduplicateMemories } from "./repair-actions";
 import { startMaintenanceWorker } from "../../workers/maintenance";
 import type { DbAccessor, ReadDb, WriteDb } from "../owner/accessor";
 
@@ -25,6 +31,8 @@ const FOREIGN: ReadonlyArray<readonly [string, Identity]> = [
 ];
 
 let db: Database;
+let root: string;
+let owner: DbOwnerClient;
 let beforeWrite: (() => void) | undefined;
 let reads = 0;
 let sequence = 0;
@@ -123,19 +131,34 @@ async function dedupe(extra: Record<string, unknown> = {}): Promise<unknown> {
 	return await response.json();
 }
 
-beforeEach(() => {
-	db = createMigrationDb(":memory:");
-	runMigrations(db);
-	db.exec(
+beforeEach(async () => {
+	root = mkdtempSync(join(tmpdir(), "signet-dedup-scope-"));
+	const dbPath = join(root, "signet.db");
+	const setup = createMigrationDb(dbPath);
+	runMigrations(setup);
+	setup.exec(
 		"DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[768] distance_metric=cosine)",
 	);
+	setup.close();
 	beforeWrite = undefined;
 	reads = 0;
-});
+	owner = createDbOwnerClient({ dbPath });
+	await owner.initialize(root);
+	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath, owner }));
+	db = openConnection(dbPath, {
+		networkFilesystem: false,
+		lock: "external",
+		joinEpoch: owner.health().coreEpoch,
+		now: new Date().toISOString(),
+	});
+}, 20_000);
 
-afterEach(() => {
+afterEach(async () => {
 	db.close();
-});
+	await closeRegisteredDbOwnerMaintenance();
+	await owner.close();
+	rmSync(root, { recursive: true, force: true });
+}, 20_000);
 
 describe.each(FOREIGN)("deduplication across a different %s", (dimension, other) => {
 	it("merges identical and near-identical content only within one identity", async () => {
@@ -155,13 +178,13 @@ describe.each(FOREIGN)("deduplication across a different %s", (dimension, other)
 describe("deduplication scope", () => {
 	it("finds the agent's duplicate when more than k foreign neighbors are nearer", async () => {
 		seed("own-1", OWN);
-		for (let i = 0; i < 12; i++) {
+		for (let i = 0; i < 70; i++) {
 			seed(`foreign-${i}`, { ...OWN, agent: "agent-b", project: `p-${i}` });
 		}
 		seed("own-2", OWN, { embedding: vector(0.2) });
 
 		expect(await dedupe()).toMatchObject({ affected: 1 });
-		expect(live().filter((id) => id.startsWith("foreign"))).toHaveLength(12);
+		expect(live().filter((id) => id.startsWith("foreign"))).toHaveLength(70);
 		expect(live().filter((id) => id.startsWith("own"))).toHaveLength(1);
 	});
 
@@ -228,10 +251,36 @@ describe("deduplication scope", () => {
 			affected: 0,
 			details: { semanticExamined: 100, semanticStoppedEarly: true },
 		});
-		expect(reads).toBeLessThanOrEqual(102);
+		expect(reads).toBeLessThanOrEqual(2);
 		expect(await dedupe({ dryRun: true })).toMatchObject({
 			details: { semanticExamined: 100, semanticStoppedEarly: true },
 		});
+	});
+
+	it("stops at its time limit and says so, on dry runs too", async () => {
+		for (let i = 0; i < 5; i++) seed(`own-${i}`, OWN, { embedding: vector(0, i * 2) });
+
+		for (const dryRun of [true, false]) {
+			const result = await deduplicateMemories(
+				accessor,
+				DEFAULT_PIPELINE_V2,
+				{ actor: "test", actorType: "operator", reason: "test", requestId: "test" },
+				createRateLimiter(),
+				{ agentId: OWN.agent, semanticEnabled: true, semanticBudgetMs: 0, dryRun },
+			);
+			expect(result.details).toMatchObject({ semanticExamined: 1, semanticStoppedEarly: true });
+		}
+	});
+
+	it("reports similarity cleanup unavailable without the DB owner and changes nothing", async () => {
+		seed("own-1", OWN, { content: "same text" });
+		seed("own-2", OWN, { embedding: vector(0.01) });
+		await closeRegisteredDbOwnerMaintenance();
+
+		const response = await request("/api/repair/deduplicate", { agentId: OWN.agent, semanticEnabled: true });
+
+		expect(await response.json()).toMatchObject({ outcome: { status: "unavailable" }, affected: 0 });
+		expect(live()).toHaveLength(2);
 	});
 
 	it.each([

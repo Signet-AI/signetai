@@ -377,6 +377,7 @@ export function registerRepairRoutes(
 				dryRun: body.dryRun ?? undefined,
 				semanticThreshold: body.semanticThreshold ?? undefined,
 				semanticEnabled: body.semanticEnabled ?? undefined,
+				signal: c.req.raw.signal,
 			}),
 		);
 	});
