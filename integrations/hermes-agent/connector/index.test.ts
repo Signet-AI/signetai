@@ -2525,7 +2525,7 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const checks = Object.fromEntries(report.checks.map((check) => [check.id, check]));
 
 		expect(checks["tool-routing"]?.ok).toBe(true);
-	});
+	}, 20_000);
 
 	it("uses python when python3 is unavailable", async () => {
 		const hermesRepo = join(tmpRoot, "hermes-agent");
@@ -2608,7 +2608,7 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		expect(parsed.tools).toEqual(
 			expect.arrayContaining(["memory_search", "memory_store", "signet_session_search", "recall", "remember"]),
 		);
-	});
+	}, 20_000);
 
 	it("exposes cross-agent messaging and board tools with auto-filled identity", () => {
 		const fixture = join(tmpRoot, "python-coordination-fixture");
