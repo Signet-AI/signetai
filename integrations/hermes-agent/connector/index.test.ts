@@ -2116,7 +2116,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 
 		const plugin = join(hermesHome, "plugins", "signet");
 		const target = join(plugin, "__pycache__");
-		const ownedFile = join(target, "owned.txt");
+		const ownedFile = join(target, "owned.pyc");
 		const moved = join(tmpRoot, "moved-open-parent");
 		const replacement = join(tmpRoot, "replacement-open-parent");
 		const sentinel = join(tmpRoot, "open-parent-race-triggered");
@@ -2134,7 +2134,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 				`moved = ${JSON.stringify(moved)}`,
 				`replacement = ${JSON.stringify(replacement)}`,
 				`sentinel = ${JSON.stringify(sentinel)}`,
-				"if len(sys.argv) > 6 and sys.argv[5] == 'file' and sys.argv[6] == 'owned.txt' and not os.path.exists(sentinel):",
+				"if len(sys.argv) > 6 and sys.argv[5] == 'file' and sys.argv[6] == 'owned.pyc' and not os.path.exists(sentinel):",
 				"    os.rename(target, moved)",
 				"    os.rename(replacement, target)",
 				"    open(sentinel, 'w').close()",
@@ -2148,7 +2148,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		await expect(connector.uninstall(tmpRoot)).rejects.toThrow(/directory entry changed/);
 		expect(existsSync(target)).toBe(true);
 		expect(existsSync(moved)).toBe(true);
-		expect(readFileSync(join(moved, "owned.txt"), "utf8")).toBe("preserve after parent moves");
+		expect(readFileSync(join(moved, "owned.pyc"), "utf8")).toBe("preserve after parent moves");
 	});
 
 	it("does not remove a replacement file after the target identity changes", async () => {

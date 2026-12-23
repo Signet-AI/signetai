@@ -1,6 +1,7 @@
 import { attempt, attemptAsync, parseYamlDocument, spawnSyncHidden as spawnSync } from "@signet/core";
 import { createHash } from "node:crypto";
 import {
+	type Dirent,
 	closeSync,
 	constants,
 	existsSync,
@@ -761,12 +762,21 @@ function resolveContainedWritePath(targetPath: string, targetRoot: string): stri
 	return candidate;
 }
 
-const OWNED_PLUGIN_ENTRIES: ReadonlySet<string> = new Set([...PLUGIN_FILES, INSTALL_MARKER_FILE, "__pycache__"]);
+const BYTECODE_DIRECTORY = "__pycache__";
+
+function isPluginEntry(entry: Dirent): boolean {
+	if (entry.isDirectory()) return entry.name === BYTECODE_DIRECTORY;
+	return entry.name === INSTALL_MARKER_FILE || PLUGIN_FILES.some((name) => name === entry.name);
+}
+
+function isBytecode(entry: Dirent): boolean {
+	return entry.isFile() && entry.name.endsWith(".pyc");
+}
 
 function removeDirectoryContentsNoFollow(
 	directoryFd: number,
 	expectedDirectoryPath: string,
-	owned?: ReadonlySet<string>,
+	owned: (entry: Dirent) => boolean,
 ): boolean {
 	assertDescriptorPathIdentity(
 		directoryFd,
@@ -782,8 +792,12 @@ function removeDirectoryContentsNoFollow(
 		if (left.name > right.name) return 1;
 		return 0;
 	});
+	let emptied = true;
 	for (const entry of entries) {
-		if (owned && !owned.has(entry.name)) continue;
+		if (!owned(entry)) {
+			emptied = false;
+			continue;
+		}
 		const childPath =
 			process.platform === "darwin"
 				? join(expectedDirectoryPath, entry.name)
@@ -805,8 +819,16 @@ function removeDirectoryContentsNoFollow(
 					childIdentity.dev,
 					childIdentity.ino,
 				);
-				removeDirectoryContentsNoFollow(childFd, expectedChildPath);
-				removeEntryNoFollow(directoryFd, expectedDirectoryPath, entry.name, childIdentity.dev, childIdentity.ino, true);
+				if (removeDirectoryContentsNoFollow(childFd, expectedChildPath, isBytecode))
+					removeEntryNoFollow(
+						directoryFd,
+						expectedDirectoryPath,
+						entry.name,
+						childIdentity.dev,
+						childIdentity.ino,
+						true,
+					);
+				else emptied = false;
 			} finally {
 				closeDirectory(childFd);
 			}
@@ -815,7 +837,7 @@ function removeDirectoryContentsNoFollow(
 		const childIdentity = lstatSync(childPath);
 		removeEntryNoFollow(directoryFd, expectedDirectoryPath, entry.name, childIdentity.dev, childIdentity.ino, false);
 	}
-	return owned === undefined || entries.every((entry) => owned.has(entry.name));
+	return emptied;
 }
 
 function removeContainedDirectory(
@@ -877,7 +899,7 @@ function removeContainedDirectory(
 				);
 			}
 			assertEntryIdentityNoFollow(parentFd, expected, targetName, targetIdentity.dev, targetIdentity.ino);
-			if (removeDirectoryContentsNoFollow(targetFd, expectedTarget, OWNED_PLUGIN_ENTRIES))
+			if (removeDirectoryContentsNoFollow(targetFd, expectedTarget, isPluginEntry))
 				removeEntryNoFollow(parentFd, expected, targetName, targetIdentity.dev, targetIdentity.ino, true);
 			return true;
 		} finally {
