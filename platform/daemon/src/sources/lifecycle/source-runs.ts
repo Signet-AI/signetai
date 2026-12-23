@@ -1,4 +1,5 @@
 import type { SignetSourceEntry } from "@signet/core";
+import { logger } from "../../runtime/logging/logger";
 
 export type SourceIndexJobStatus = "queued" | "running" | "complete" | "paused" | "error";
 
@@ -94,8 +95,9 @@ export class SourceRuns {
 	private sequence = 0;
 
 	admit(request: SourceRunRequest): SourceIndexJob | undefined {
+		if (this.stopped) return undefined;
 		const slot = this.slot(request.agentId, request.source.id);
-		if (this.stopped || slot.holds > 0) return undefined;
+		if (slot.holds > 0) return undefined;
 		const settings = settingsOf(request.source);
 		const current = slot.next ?? slot.live;
 		if (current?.settings === settings && !current.finished && !current.controller.signal.aborted) {
@@ -136,12 +138,17 @@ export class SourceRuns {
 				if (released) return;
 				released = true;
 				slot.holds--;
+				this.prune(agentId, sourceId);
 			},
 		};
 	}
 
 	forget(agentId: string, sourceId: string): void {
-		this.slots.delete(slotKey(agentId, sourceId));
+		const slot = this.slots.get(slotKey(agentId, sourceId));
+		if (!slot) return;
+		slot.job = undefined;
+		slot.history = undefined;
+		this.prune(agentId, sourceId);
 	}
 
 	job(agentId: string, sourceId: string): SourceIndexJob | undefined {
@@ -161,6 +168,12 @@ export class SourceRuns {
 		const slots = [...this.slots.values()];
 		for (const slot of slots) cancel(slot);
 		await Promise.all(slots.map((slot) => slot.settled));
+	}
+
+	private prune(agentId: string, sourceId: string): void {
+		const slot = this.slots.get(slotKey(agentId, sourceId));
+		if (slot && slot.holds === 0 && !slot.live && !slot.job && !slot.history)
+			this.slots.delete(slotKey(agentId, sourceId));
 	}
 
 	private slot(agentId: string, sourceId: string): SourceSlot {
@@ -188,22 +201,23 @@ async function drive(slot: SourceSlot, first: AdmittedRun, stopping: () => boole
 async function perform(slot: SourceSlot, run: AdmittedRun, stopping: () => boolean): Promise<void> {
 	const { signal } = run.controller;
 	update(slot, run, { status: "running", startedAt: new Date().toISOString() });
-	const outcome = await run.request
-		.execute({
+	let outcome: SourceRunOutcome | undefined;
+	const failure = await failureOf(async () => {
+		outcome = await run.request.execute({
 			signal,
 			job: () => run.job,
 			progress: (event) => {
 				if (!signal.aborted && !run.finished) update(slot, run, event);
 			},
-		})
-		.catch(
-			(error: unknown): SourceRunOutcome => ({
-				result: { status: "error", error: error instanceof Error ? error.message : String(error) },
-			}),
-		);
+		});
+	});
+	const result: SourceRunResult = outcome?.result ?? { status: "error", error: failure ?? "Source run had no result" };
 	run.finished = true;
-	const reported = signal.aborted ? stopping() && run.visible : settle(slot, run, outcome.result);
-	if (reported) await outcome.report?.();
+	const reported = signal.aborted ? stopping() && run.visible : settle(slot, run, result);
+	if (!reported) return;
+	const unreported = await failureOf(() => outcome?.report?.());
+	if (unreported !== undefined)
+		logger.warn("system", `Source run result for ${run.job.sourceId} was not reported`, { error: unreported });
 }
 
 function settle(slot: SourceSlot, run: AdmittedRun, result: SourceRunResult): boolean {
