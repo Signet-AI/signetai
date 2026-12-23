@@ -276,7 +276,7 @@ export class InstallLedger {
 		if (lstat(path)) return;
 		this.directory(dirname(path));
 		this.record({ kind: "dir", path });
-		mkdirSync(path);
+		mkdirSync(path, { recursive: true });
 	}
 
 	private find(path: string): Entry | undefined {
