@@ -330,6 +330,12 @@ function runCanary(args: string[]): void {
 	const ingest = [...wrapper(["ingest"]), "--question-ids-file", canaryFile, "--concurrency-ingest", ingestConcurrency];
 	const evaluate = [
 		...wrapper(["--resume", "run", "--from-phase", "search"]),
+		"--provider",
+		"signet",
+		"--benchmark",
+		"longmemeval",
+		"--question-ids-file",
+		canaryFile,
 		"--concurrency-answer",
 		answerConcurrency,
 		"--concurrency-evaluate",

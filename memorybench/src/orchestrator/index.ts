@@ -476,15 +476,6 @@ export class Orchestrator {
     logger.success("Run complete!")
   }
 
-  async ingest(
-    options: Omit<OrchestratorOptions, "judgeModel" | "phases"> & { judgeModel?: string }
-  ): Promise<void> {
-    await this.run({
-      ...options,
-      judgeModel: options.judgeModel || "gpt-4o",
-      phases: ["ingest", "indexing"],
-    })
-  }
 
   async search(
     options: Omit<OrchestratorOptions, "judgeModel" | "phases"> & { judgeModel?: string }

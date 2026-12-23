@@ -1,8 +1,7 @@
-import type { ProviderName } from "../../types/provider"
-import type { BenchmarkConfig, BenchmarkName } from "../../types/benchmark"
+import type { BenchmarkConfig } from "../../types/benchmark"
 import type { PhaseId, SampleType } from "../../types/checkpoint"
 import type { ConcurrencyConfig } from "../../types/concurrency"
-import { PHASE_ORDER, getPhasesFromPhase } from "../../types/checkpoint"
+import { PHASE_ORDER } from "../../types/checkpoint"
 import { orchestrator, CheckpointManager } from "../../orchestrator"
 import { getAvailableProviders } from "../../providers"
 import { getAvailableBenchmarks } from "../../benchmarks"
@@ -14,10 +13,8 @@ import {
   isBenchmarkConfigFlag,
   parseCommaSeparated,
   readIdListFile,
-  samplingFromArgs,
 } from "../args"
-
-const DEFAULT_JUDGE_MODEL = "gpt-4o"
+import { DEFAULT_JUDGE_MODEL, resolveRunIntent } from "../intent"
 
 interface RunArgs {
   provider?: string
@@ -194,59 +191,15 @@ export async function runCommand(args: string[]): Promise<void> {
     return
   }
 
-  const checkpointManager = new CheckpointManager()
-  if (checkpointManager.exists(parsed.runId)) {
-    const checkpoint = checkpointManager.load(parsed.runId)!
-    if (parsed.provider && parsed.provider !== checkpoint.provider) {
-      logger.error(
-        `Run ${parsed.runId} exists with provider ${checkpoint.provider}, not ${parsed.provider}`
-      )
-      return
-    }
-    if (parsed.benchmark && parsed.benchmark !== checkpoint.benchmark) {
-      logger.error(
-        `Run ${parsed.runId} exists with benchmark ${checkpoint.benchmark}, not ${parsed.benchmark}`
-      )
-      return
-    }
-    parsed.provider = checkpoint.provider
-    parsed.benchmark = checkpoint.benchmark
-    parsed.judgeModel = parsed.judgeModel || checkpoint.judge
-    parsed.answeringModel = parsed.answeringModel || checkpoint.answeringModel
-
-    logger.info(`Continuing run ${parsed.runId} (${checkpoint.provider}/${checkpoint.benchmark})`)
-  } else {
-    if (!parsed.provider || !parsed.benchmark) {
-      logger.error("New run requires -p/--provider and -b/--benchmark")
-      return
-    }
-
-    if (!getAvailableProviders().includes(parsed.provider as ProviderName)) {
-      console.error(`Invalid provider: ${parsed.provider}`)
-      return
-    }
-
-    if (!getAvailableBenchmarks().includes(parsed.benchmark as BenchmarkName)) {
-      console.error(`Invalid benchmark: ${parsed.benchmark}`)
-      return
-    }
-    parsed.judgeModel = parsed.judgeModel || DEFAULT_JUDGE_MODEL
+  const resolved = resolveRunIntent("run", parsed, new CheckpointManager().load(parsed.runId))
+  if ("error" in resolved) {
+    logger.error(resolved.error)
+    return
+  }
+  const { intent, resumed } = resolved
+  if (resumed) {
+    logger.info(`Continuing run ${intent.runId} (${intent.provider}/${intent.benchmark})`)
   }
 
-  const phases = parsed.fromPhase ? getPhasesFromPhase(parsed.fromPhase) : undefined
-
-  await orchestrator.run({
-    provider: parsed.provider as ProviderName,
-    benchmark: parsed.benchmark as BenchmarkName,
-    judgeModel: parsed.judgeModel!,
-    runId: parsed.runId,
-    answeringModel: parsed.answeringModel,
-    questionIds: parsed.questionIds,
-    questionTypes: parsed.questionTypes,
-    sampling: samplingFromArgs(parsed),
-    concurrency: parsed.concurrency,
-    benchmarkConfig: parsed.benchmarkConfig,
-    force: parsed.force,
-    phases,
-  })
+  await orchestrator.run(intent)
 }
