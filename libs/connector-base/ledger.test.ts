@@ -137,6 +137,16 @@ describe("InstallLedger", () => {
 		expect(readFileSync(first, "utf-8")).toBe("same");
 	});
 
+	it("does not take over an install it cannot remove", () => {
+		const config = join(home, "settings.json");
+		const install = (): InstallLedger => new InstallLedger(InstallLedger.id("demo", home), () => null);
+		install().enter(workspace).write(config, "signet");
+		writeFileSync(config, "unreadable");
+		expect(() => install().enter(join(root, "other"))).toThrow(config);
+		expect(() => install().enter(workspace).write(config, "signet")).toThrow("could not parse");
+		expect(readFileSync(config, "utf-8")).toBe("unreadable");
+	});
+
 	it("does not take over a skill link the user made", () => {
 		const target = join(home, "skills");
 		mkdirSync(target);

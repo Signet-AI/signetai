@@ -123,7 +123,7 @@ function hookCommands(content: string): string[] {
 }
 
 function isSignetKimiHookBlock(block: readonly string[]): boolean {
-	return hookCommands(block.join("\n")).some((command) => isSignetHookCommand(command, "kimi"));
+	return hasSignetHooks(block.join("\n"));
 }
 export function removeSignetKimiHookBlocks(content: string): string {
 	const lines = content.split("\n");
@@ -168,10 +168,13 @@ function patchConfigToml(ledger: InstallLedger, path: string, entries: readonly 
 	return false;
 }
 
-function cleanConfigToml(content: string): string {
-	return hookCommands(content).some((command) => isSignetHookCommand(command, "kimi"))
-		? removeSignetKimiHookBlocks(content)
-		: content;
+function hasSignetHooks(content: string): boolean {
+	return hookCommands(content).some((command) => isSignetHookCommand(command, "kimi"));
+}
+
+function cleanConfigToml(content: string): string | null {
+	const cleaned = hasSignetHooks(content) ? removeSignetKimiHookBlocks(content) : content;
+	return hasSignetHooks(cleaned) ? null : cleaned;
 }
 
 interface KimiMcpJson {
@@ -295,12 +298,7 @@ export class KimiConnector extends BaseConnector {
 
 	isInstalled(): boolean {
 		const configPath = this.getConfigPath();
-		if (
-			existsSync(configPath) &&
-			hookCommands(readFileSync(configPath, "utf-8")).some((command) => isSignetHookCommand(command, "kimi"))
-		) {
-			return true;
-		}
+		if (existsSync(configPath) && hasSignetHooks(readFileSync(configPath, "utf-8"))) return true;
 		return isSignetMcpServer(readMcpJson(this.getMcpJsonPath())?.mcpServers?.signet);
 	}
 }

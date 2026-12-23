@@ -1,4 +1,4 @@
-import { attemptAsync, spawnSyncHidden as spawnSync } from "@signet/core";
+import { attempt, attemptAsync, parseYamlDocument, spawnSyncHidden as spawnSync } from "@signet/core";
 import { createHash } from "node:crypto";
 import {
 	closeSync,
@@ -24,6 +24,7 @@ import {
 	type InstallLedger,
 	type InstallResult,
 	type UninstallResult,
+	isJsonObject,
 	resolveInstallApiKey,
 } from "@signet/connector-base";
 import { hermesUserHome, resolveHome } from "./home";
@@ -1276,6 +1277,14 @@ function configureProvider(
 	return { configPath, backupPath };
 }
 
+function cleanProvider(content: string, backup: ProviderBackup | null): string | null {
+	const cleaned = withoutProvider(content, backup);
+	const config = attempt(() => parseYamlDocument(cleaned) ?? {});
+	if (!isJsonObject(config)) return null;
+	const provider = isJsonObject(config.memory) ? config.memory.provider : undefined;
+	return provider === "signet" || config["memory.provider"] === "signet" ? null : cleaned;
+}
+
 function withoutProvider(content: string, backup: ProviderBackup | null): string {
 	const lines = content.replace(/\r\n/g, "\n").split("\n");
 	const block = findMemoryBlock(lines);
@@ -1861,7 +1870,7 @@ export class HermesAgentConnector extends BaseConnector {
 	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
 		const home = this.getHermesHome();
 		return {
-			[this.getConfigPath()]: (text) => withoutProvider(text, readProviderBackup(home)),
+			[this.getConfigPath()]: (text) => cleanProvider(text, readProviderBackup(home)),
 			[join(home, ".env")]: restoreEnv,
 		};
 	}
@@ -1879,15 +1888,10 @@ export class HermesAgentConnector extends BaseConnector {
 		const hermesHome = this.getHermesHome();
 		const userPluginTarget = getUserPluginTargetDir(hermesHome);
 		const targetRoot = hermesHome;
-		const safeUserPluginTarget = resolveContainedWritePath(userPluginTarget, targetRoot);
-		if (!pathEntryExists(safeUserPluginTarget)) {
+		if (readInstallMarker(resolveContainedWritePath(userPluginTarget, targetRoot))?.targetKind !== "user")
 			return { filesRemoved, configsPatched };
-		}
-		const userPluginRemoved = uninstallPlugin(userPluginTarget, "user", targetRoot, "skip");
-		if (userPluginRemoved.length === 0) return { filesRemoved, configsPatched };
-		filesRemoved.push(...userPluginRemoved);
-
 		configsPatched.push(...this.cleanConfigs());
+		filesRemoved.push(...uninstallPlugin(userPluginTarget, "user", targetRoot, "skip"));
 		const backupPath = removeProviderBackup(hermesHome, targetRoot);
 		if (backupPath) filesRemoved.push(backupPath);
 

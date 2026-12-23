@@ -151,7 +151,11 @@ export class InstallLedger {
 	}
 
 	enter(workspace: string): this {
-		if (!this.ownedBy(workspace)) this.uninstall();
+		if (!this.ownedBy(workspace)) {
+			const { kept } = this.uninstall();
+			if (this.owner !== null)
+				throw new Error(`Cannot take over from ${this.owner}: could not read or change ${kept.join(", ")}`);
+		}
 		this.owner = workspace;
 		return this;
 	}
@@ -330,9 +334,9 @@ export class InstallLedger {
 
 	private cleaned(path: string, bytes: Buffer, entry?: Entry): Buffer | null {
 		const text = bytes.toString("utf-8");
-		if (!Buffer.from(text).equals(bytes)) return bytes;
 		const cleaned = this.clean(path, text, this.original(entry));
-		return cleaned === null ? null : Buffer.from(cleaned);
+		if (cleaned === text) return bytes;
+		return cleaned === null || !Buffer.from(text).equals(bytes) ? null : Buffer.from(cleaned);
 	}
 
 	private original(entry: Entry | undefined): string | undefined {
@@ -377,7 +381,9 @@ export class InstallLedger {
 		if (entry?.kind === "file" && entry.hash === null) return entry.prior;
 		if (current === null) return null;
 		if (entry?.kind === "file" && digest(current) === entry.hash) return entry.prior;
-		return this.backup(this.cleaned(path, current, entry) ?? current);
+		const cleaned = this.cleaned(path, current, entry);
+		if (cleaned === null && entry) throw new Error(`Cannot update ${path}: could not parse it`);
+		return this.backup(cleaned ?? current);
 	}
 
 	private backup(bytes: Buffer): string {
