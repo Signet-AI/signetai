@@ -19,6 +19,8 @@ export async function rememberDirectoryMutation(path: string): Promise<void> {
 const operation =
 	"$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; $item=Get-Item -LiteralPath $v.path -Force -ErrorAction Stop; if(($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and -not $v.allowSymlink){throw 'unsafe_acl'}; if($v.write){if($v.directory){$acl=[System.Security.AccessControl.DirectorySecurity]::new(); $rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')}else{$acl=[System.Security.AccessControl.FileSecurity]::new(); $rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow')}; $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false); $acl.AddAccessRule($rule); Set-Acl -LiteralPath $v.path -AclObject $acl -ErrorAction Stop}; $p=$item.FullName; for($i=0;$item.LinkType -and $i -lt 32;$i++){$p=$item.Target[0]; if(-not [System.IO.Path]::IsPathRooted($p)){$p=Join-Path $item.DirectoryName $p}; $item=Get-Item -LiteralPath $p -Force -ErrorAction Stop}; if($item.LinkType){throw 'unsafe_acl'}; $acl=Get-Acl -LiteralPath $p -ErrorAction Stop; if($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value){throw 'unsafe_acl'}; foreach($r in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])){if($r.AccessControlType -eq 'Allow' -and $r.IdentityReference.Value -ne $sid.Value){throw 'unsafe_acl'}}; if($v.directory -and -not $acl.AreAccessRulesProtected){throw 'unsafe_acl'}";
 const script = `[Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); while($null -ne ($line=[Console]::ReadLine())){$v=$null; try{$v=$line|ConvertFrom-Json; ${operation}; $r=@{id=$v.id;ok=$true}}catch{$r=@{id=$v.id;ok=$false;code=if($_.Exception.Message -eq 'unsafe_acl'){'unsafe_acl'}else{'helper_error'}}}; [Console]::WriteLine(($r|ConvertTo-Json -Compress))}`;
+const REQUEST_LIMIT_MS = 1_000;
+const STARTUP_LIMIT_MS = 15_000;
 interface Pending {
 	resolve: () => void;
 	reject: (error: Error) => void;
@@ -35,12 +37,14 @@ class AclWorker {
 	private sequence = 0;
 	private output = "";
 	private stderrBytes = 0;
+	private started = false;
 	private closed = false;
 	private idle?: ReturnType<typeof setTimeout>;
 	constructor() {
 		this.child = spawnHidden("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
 			windowsHide: true,
 			stdio: ["pipe", "pipe", "pipe"],
+			env: { ...process.env, PSModulePath: undefined },
 		});
 		this.child.stdout.setEncoding("utf8");
 		this.child.stdout.on("data", (data: string) => this.receive(data));
@@ -80,6 +84,7 @@ class AclWorker {
 			}
 			clearTimeout(pending.timer);
 			this.pending.delete(value.id);
+			this.started = true;
 			if (value.ok) pending.resolve();
 			else
 				pending.reject(
@@ -117,7 +122,7 @@ class AclWorker {
 		for (const stream of [this.child, this.child.stdout, this.child.stderr, this.child.stdin]) reference(stream, true);
 		const id = ++this.sequence;
 		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => this.close(), 1000);
+			const timer = setTimeout(() => this.close(), this.started ? REQUEST_LIMIT_MS : STARTUP_LIMIT_MS);
 			this.pending.set(id, { resolve, reject, timer });
 			this.child.stdin.write(`${JSON.stringify({ ...input, id })}\n`);
 		});
