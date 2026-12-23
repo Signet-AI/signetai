@@ -43,7 +43,7 @@ export interface LaunchdEnvironmentInput {
 	readonly values?: Readonly<Record<string, string>>;
 }
 
-function isExecutableFile(path: string): boolean {
+export function isExecutableFile(path: string): boolean {
 	try {
 		accessSync(path, constants.X_OK);
 		return statSync(path).isFile();

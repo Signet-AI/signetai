@@ -4,13 +4,18 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveDaemonLaunchSpec } from "./daemon-launch-spec";
-import { buildLaunchdDaemonPlist, buildSystemdDaemonStartArgs, writeLaunchdDaemonPlist } from "./runtime";
+import {
+	buildLaunchdDaemonPlist,
+	buildSystemdDaemonStartArgs,
+	writeLaunchdDaemonPlist,
+	resolveDaemonRuntimeCommand,
+} from "./runtime";
 
 describe("daemon launch spec", () => {
 	it("keeps the caller's SIGNET_PORT instead of the default port (#2370)", () => {
 		const dir = mkdtempSync(join(tmpdir(), "signet-launch-spec-"));
 		const daemonPath = join(dir, "signet-daemon");
-		writeFileSync(daemonPath, "");
+		writeFileSync(daemonPath, "", { mode: 0o755 });
 		try {
 			const spec = resolveDaemonLaunchSpec({ SIGNET_PORT: "4123" }, { runtime: "compiled", daemonPath });
 			expect(spec).toEqual({
@@ -74,6 +79,49 @@ describe("daemon launch spec", () => {
 		}
 		expect(credentials.filter((key) => args.join(" ").includes(key))).toEqual([]);
 		expect(credentials.filter((key) => plist.includes(key))).toEqual([]);
+	});
+
+	it.skipIf(process.platform === "win32")("accepts only executable files for the daemon and Bun", () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-launch-executable-"));
+		const daemonPath = join(root, "signet-daemon");
+		const bun = join(root, "bun");
+		const execPath = process.execPath;
+		try {
+			process.execPath = "/opt/signet/signet";
+			const resolvers = [
+				[daemonPath, () => resolveDaemonLaunchSpec({ PATH: "" }, { runtime: "compiled", daemonPath }).command[0]],
+				[bun, () => resolveDaemonRuntimeCommand({}, process.execPath, root, "bun-js")],
+			] as const;
+			for (const [path, resolve] of resolvers) {
+				writeFileSync(path, "#!/bin/sh\n", { mode: 0o644 });
+				expect(resolve, path).toThrow("not found");
+				rmSync(path);
+				mkdirSync(path);
+				expect(resolve, path).toThrow("not found");
+				rmSync(path, { recursive: true });
+				writeFileSync(path, "#!/bin/sh\n", { mode: 0o755 });
+				expect(resolve()).toBe(path);
+			}
+		} finally {
+			process.execPath = execPath;
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("passes SIGNET_DIR to launchd as before", () => {
+		const input = {
+			daemonPath: "/opt/signet/signet-daemon",
+			command: ["/opt/signet/signet-daemon"],
+			runtime: "compiled" as const,
+			agentsDir: "/workspace",
+			port: 4123,
+			host: "127.0.0.1",
+			bind: "127.0.0.1",
+			startupLogPath: "/logs/startup.log",
+		};
+		const plist = buildLaunchdDaemonPlist({ ...input, telemetryEnv: { SIGNET_DIR: "/opt/signet" } });
+		expect(plist).toMatch(/<key>SIGNET_DIR<\/key>\s*<string>\/opt\/signet<\/string>/);
+		expect(buildLaunchdDaemonPlist({ ...input, telemetryEnv: {} })).not.toContain("SIGNET_DIR");
 	});
 
 	it("writes the launchd plist readable by its owner only", async () => {
