@@ -21,7 +21,12 @@ import { atomicWriteText, followLink } from "./files";
 import { capture, inTransaction } from "./transaction";
 import { denied } from "./workspace-links";
 
-type FileEntry = { readonly kind: "file"; readonly path: string; readonly hash: string; readonly prior: string | null };
+type FileEntry = {
+	readonly kind: "file";
+	readonly path: string;
+	readonly hash: string;
+	readonly prior: string | null;
+};
 type LinkEntry = { readonly kind: "link"; readonly path: string; readonly target: string };
 type DirEntry = { readonly kind: "dir"; readonly path: string };
 type Entry = FileEntry | LinkEntry | DirEntry;
@@ -35,11 +40,13 @@ export interface LedgerUninstall {
 export interface LedgerWriteOptions {
 	readonly mode?: number;
 	readonly write?: (path: string, content: string | Uint8Array) => void;
-	readonly backup?: (prior: Buffer) => string | Uint8Array;
-	readonly signet?: readonly string[];
 }
 
 export type LinkOutcome = "linked" | "conflict";
+
+export type Clean = (path: string, text: string) => string | null;
+
+type Undone = "removed" | "restored" | "cleaned" | "kept" | "stuck" | "gone";
 
 function digest(bytes: Uint8Array): string {
 	return createHash("sha256").update(bytes).digest("hex");
@@ -79,6 +86,13 @@ function privateWrite(path: string, content: string | Uint8Array): void {
 	atomicWriteText(path, content, 0o600);
 }
 
+function removeBytecode(dir: string): void {
+	const cache = join(dir, "__pycache__");
+	if (!lstat(cache)?.isDirectory()) return;
+	const names = readdirSync(cache);
+	if (names.every((name) => name.endsWith(".pyc"))) rmSync(cache, { recursive: true });
+}
+
 function canonical(path: string): string {
 	if (statSync(path, { throwIfNoEntry: false })) return realpathSync(path);
 	const parent = dirname(path);
@@ -92,11 +106,15 @@ function withoutSignetKeys(bytes: Buffer): Buffer {
 export class InstallLedger {
 	private entries: readonly Entry[] = [];
 	private owner: string | null = null;
+	private recorded = false;
 	private readonly dir: string;
 	private readonly file: string;
 	private readonly backups: string;
 
-	constructor(install: string) {
+	constructor(
+		install: string,
+		private readonly clean: Clean = (_path, text) => text,
+	) {
 		this.dir = join(configDirectory(), "connector-installs", install);
 		this.file = join(this.dir, "ledger.json");
 		this.backups = join(this.dir, "backups");
@@ -106,10 +124,11 @@ export class InstallLedger {
 		if (
 			!isJsonObject(parsed) ||
 			parsed.version !== 1 ||
-			typeof parsed.workspace !== "string" ||
+			(parsed.workspace !== null && typeof parsed.workspace !== "string") ||
 			!Array.isArray(parsed.entries)
 		)
 			throw new Error(`Connector install ledger is unreadable. Move ${this.file} away, then try again`);
+		this.recorded = true;
 		this.owner = parsed.workspace;
 		this.entries = parsed.entries.map(parseEntry);
 	}
@@ -122,8 +141,16 @@ export class InstallLedger {
 		return this.owner;
 	}
 
+	get exists(): boolean {
+		return this.recorded;
+	}
+
+	ownedBy(workspace: string): boolean {
+		return this.owner === null || canonical(resolve(this.owner)) === canonical(resolve(workspace));
+	}
+
 	enter(workspace: string): this {
-		if (this.owner !== null && this.owner !== workspace) this.uninstall();
+		if (!this.ownedBy(workspace)) this.uninstall();
 		this.owner = workspace;
 		return this;
 	}
@@ -132,11 +159,7 @@ export class InstallLedger {
 		const path = followLink(file);
 		const bytes = Buffer.from(content);
 		const current = readBytes(path);
-		const signet =
-			options.signet !== undefined &&
-			current !== null &&
-			(current.equals(bytes) || options.signet.some((marker) => current.includes(marker)));
-		const prior = signet ? null : this.prior(path, current, options.backup);
+		const prior = this.prior(path, current);
 		capture(path);
 		this.directory(dirname(path));
 		const previous = this.entries;
@@ -164,7 +187,8 @@ export class InstallLedger {
 		if (current !== null) this.record({ kind: "file", path, hash: digest(current), prior });
 		const result = change();
 		const after = readBytes(path);
-		if (after !== null) this.record({ kind: "file", path, hash: digest(after), prior });
+		if (after === null) this.forget(path);
+		else this.record({ kind: "file", path, hash: digest(after), prior });
 		return result;
 	}
 
@@ -175,9 +199,9 @@ export class InstallLedger {
 			if (!stat.isSymbolicLink()) return "conflict";
 			const current = readlinkSync(path);
 			const entry = this.find(path);
-			if (current !== target && (entry?.kind !== "link" || entry.target !== current)) return "conflict";
-			this.record({ kind: "link", path, target });
 			if (current === target) return "linked";
+			if (entry?.kind !== "link" || entry.target !== current) return "conflict";
+			this.record({ kind: "link", path, target });
 			unlinkSync(path);
 		} else {
 			this.directory(dirname(path));
@@ -198,6 +222,9 @@ export class InstallLedger {
 			if (denied(error)) return [];
 			throw error;
 		}
+		for (const entry of this.entries)
+			if (entry.kind === "link" && dirname(entry.path) === target && !names.includes(basename(entry.path)))
+				this.remove(entry.path);
 		const conflicts: string[] = [];
 		for (const name of names) {
 			const skill = join(source, name);
@@ -208,68 +235,87 @@ export class InstallLedger {
 		return conflicts;
 	}
 
-	release(path: string): void {
-		if (!lstat(path)) return;
-		capture(path);
-		this.forget(path);
-		unlinkSync(path);
-	}
-
-	remove(path: string): boolean {
-		const current = readBytes(path);
-		if (current !== null) {
-			this.backup(current);
-			capture(path);
-		}
-		this.forget(path);
-		if (current === null) return false;
-		unlinkSync(path);
-		return true;
+	remove(file: string): boolean {
+		const path = followLink(file);
+		const entry = this.find(path) ?? this.find(file);
+		if (!entry) return false;
+		const outcome = this.undo(entry);
+		if (outcome !== "stuck") this.forget(entry.path);
+		return outcome === "removed" || outcome === "restored";
 	}
 
 	uninstall(): LedgerUninstall {
 		const removed: string[] = [];
 		const restored: string[] = [];
 		const kept: string[] = [];
+		const stuck: Entry[] = [];
 		for (const entry of [...this.entries].reverse()) {
-			try {
-				const stat = lstat(entry.path);
-				if (!stat) continue;
-				capture(entry.path);
-				if (entry.kind === "dir") {
-					if (!stat.isDirectory() || readdirSync(entry.path).length > 0) continue;
-					rmdirSync(entry.path);
-					removed.push(entry.path);
-					continue;
-				}
-				const unchanged =
-					entry.kind === "link"
-						? stat.isSymbolicLink() && readlinkSync(entry.path) === entry.target
-						: stat.isFile() && digest(readFileSync(entry.path)) === entry.hash;
-				if (!unchanged) {
-					kept.push(entry.path);
-					continue;
-				}
-				if (entry.kind === "link" || entry.prior === null) {
-					unlinkSync(entry.path);
-					removed.push(entry.path);
-					continue;
-				}
-				const prior = readFileSync(join(this.backups, entry.prior));
-				if (digest(prior) !== entry.prior) throw new Error(`Connector backup is corrupt: ${entry.prior}`);
+			const outcome = this.undo(entry);
+			if (outcome === "removed") removed.push(entry.path);
+			if (outcome === "restored" || outcome === "cleaned") restored.push(entry.path);
+			if (outcome === "cleaned" || outcome === "kept" || outcome === "stuck") kept.push(entry.path);
+			if (outcome === "stuck") stuck.unshift(entry);
+		}
+		this.entries = stuck;
+		if (stuck.length === 0) this.owner = null;
+		this.persist();
+		if (kept.length === 0 && !inTransaction()) rmSync(this.backups, { recursive: true, force: true });
+		return { removed, restored, kept };
+	}
+
+	private undo(entry: Entry): Undone {
+		try {
+			capture(entry.path);
+			const stat = lstat(entry.path);
+			if (entry.kind === "file") {
+				const target = followLink(entry.path);
+				const current = !stat || statSync(target, { throwIfNoEntry: false })?.isFile() ? readBytes(target) : null;
+				return this.undoFile(entry, current, !stat, target !== entry.path);
+			}
+			if (!stat) return "gone";
+			if (entry.kind === "dir") {
+				if (!stat.isDirectory()) return "gone";
+				removeBytecode(entry.path);
+				if (readdirSync(entry.path).length > 0) return "gone";
+				rmdirSync(entry.path);
+				return "removed";
+			}
+			if (!stat.isSymbolicLink() || readlinkSync(entry.path) !== entry.target) return "kept";
+			unlinkSync(entry.path);
+			return "removed";
+		} catch (error) {
+			if (denied(error)) return entry.kind === "file" ? "stuck" : "kept";
+			throw error;
+		}
+	}
+
+	private undoFile(entry: FileEntry, current: Buffer | null, missing: boolean, moved: boolean): Undone {
+		if (missing) return "gone";
+		if (current === null && !missing) return "kept";
+		if (!moved && current !== null && digest(current) === entry.hash) {
+			if (entry.prior === null) {
+				unlinkSync(entry.path);
+				return "removed";
+			}
+			const prior = readBytes(join(this.backups, entry.prior));
+			if (prior !== null && digest(prior) === entry.prior) {
 				atomicWriteText(entry.path, prior);
-				restored.push(entry.path);
-			} catch (error) {
-				if (!denied(error)) throw error;
-				kept.push(entry.path);
+				return "restored";
 			}
 		}
-		this.entries = [];
-		this.owner = null;
-		capture(this.file);
-		rmSync(this.file, { force: true });
-		if (kept.length === 0 && !inTransaction()) rmSync(this.dir, { recursive: true, force: true });
-		return { removed, restored, kept };
+		if (current === null) return "gone";
+		const cleaned = this.cleaned(entry.path, current);
+		if (cleaned === null) return "stuck";
+		if (cleaned.equals(current)) return "kept";
+		atomicWriteText(entry.path, cleaned);
+		return "cleaned";
+	}
+
+	private cleaned(path: string, bytes: Buffer): Buffer | null {
+		const text = bytes.toString("utf-8");
+		if (!Buffer.from(text).equals(bytes)) return bytes;
+		const cleaned = this.clean(path, text);
+		return cleaned === null ? null : Buffer.from(cleaned);
 	}
 
 	private directory(path: string): void {
@@ -297,17 +343,18 @@ export class InstallLedger {
 	}
 
 	private persist(): void {
+		this.recorded = true;
 		privateWrite(
 			this.file,
 			`${JSON.stringify({ version: 1, workspace: this.owner, entries: this.entries }, null, 2)}\n`,
 		);
 	}
 
-	private prior(path: string, current: Buffer | null, clean?: LedgerWriteOptions["backup"]): string | null {
-		if (current === null) return null;
+	private prior(path: string, current: Buffer | null): string | null {
 		const entry = this.find(path);
+		if (current === null) return null;
 		if (entry?.kind === "file" && digest(current) === entry.hash) return entry.prior;
-		return this.backup(clean ? Buffer.from(clean(current)) : current);
+		return this.backup(this.cleaned(path, current) ?? current);
 	}
 
 	private backup(bytes: Buffer): string {

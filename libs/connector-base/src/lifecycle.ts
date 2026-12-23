@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { ConnectorRegistry, type ConnectorEntry } from "@signet/sdk/node";
 import { resolveSignetDaemonUrl } from "@signet/core";
-import { type IdentityProjection, type IdentitySources, removeGeneratedIdentity, writeIdentity } from "./identity";
+import { atomicWriteText } from "./files";
+import { type IdentityProjection, type IdentitySources, removeGeneratedFile, writeIdentity } from "./identity";
 import type { BaseConnector, InstallResult, UninstallResult } from "./index";
-import { InstallLedger } from "./ledger";
 import { type PendingRevoke, PendingRevokes } from "./revocations";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -56,12 +57,8 @@ export function disconnectHarness(
 ): Promise<UninstallResult> {
 	return connector.exclusive(async () => {
 		const result = await connector.uninstall(workspace);
-		if (connector.isInstalled())
-			throw new Error(
-				`${connector.name} is still installed; Signet could not verify the disconnect${
-					result.kept?.length ? `. Changed since Signet wrote them, so left in place: ${result.kept.join(", ")}` : ""
-				}`,
-			);
+		if (connector.isConnected())
+			throw new Error(`${connector.name} is still installed; Signet could not verify the disconnect`);
 		await commit?.();
 		return result;
 	});
@@ -75,12 +72,20 @@ export async function refreshIdentity(
 	const target = connector.identityTarget();
 	if (target === null) return "not-installed";
 	return connector.exclusive(async () => {
-		if (!connector.isInstalled()) return "not-installed";
-		const ledger = new InstallLedger(connector.installId());
-		if (ledger.workspace !== null && ledger.workspace !== workspace) return "not-installed";
-		ledger.enter(workspace);
-		if (sources === null) return removeGeneratedIdentity(ledger, target) ? "removed" : "unchanged";
-		return writeIdentity(ledger, workspace, target, sources, connector.identityFooter());
+		if (!connector.isConnected()) return "not-installed";
+		const ledger = connector.openLedger();
+		if (!ledger.ownedBy(workspace)) return "not-installed";
+		if (sources === null) {
+			const removed = ledger.exists ? ledger.remove(target) : removeGeneratedFile(target);
+			return removed ? "removed" : "unchanged";
+		}
+		const save = (path: string, text: string): boolean => {
+			if (ledger.exists) return ledger.write(path, text);
+			if (existsSync(path) && readFileSync(path, "utf-8") === text) return false;
+			atomicWriteText(path, text);
+			return true;
+		};
+		return writeIdentity(save, workspace, target, sources, connector.identityFooter());
 	});
 }
 
@@ -113,14 +118,13 @@ export async function readConnectedHarnesses(options: { readonly env?: Env } = {
 }
 
 export async function connectedHarnesses(
-	listed: readonly string[],
+	catalog: readonly string[],
 	create: (harness: string) => Promise<BaseConnector | null>,
 	options: { readonly env?: Env } = {},
 ): Promise<readonly string[]> {
-	const recorded = await readConnectedHarnesses(options);
 	const connected: string[] = [];
-	for (const harness of new Set([...recorded, ...listed])) {
-		if (!(await create(harness))?.isInstalled()) continue;
+	for (const harness of new Set([...(await readConnectedHarnesses(options)), ...catalog])) {
+		if (!(await create(harness))?.isConnected()) continue;
 		await recordConnection(connectorRegistryKey(harness, undefined, options.env), options);
 		connected.push(harness);
 	}

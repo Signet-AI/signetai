@@ -8,6 +8,7 @@ import {
 	buildManagedExtensionContent,
 	isManagedExtensionFile,
 	managedExtensionFilePath,
+	capture,
 	removeManagedExtensionFile,
 	resolveSignetAgentId,
 	resolveInstallApiKey,
@@ -93,8 +94,7 @@ export class PiConnector extends BaseConnector {
 		}
 
 		for (const filePath of this.getManagedCandidatePaths()) {
-			if (filePath === targetPath) continue;
-			if (isManagedExtensionFile(filePath, PI_MANAGED_MARKER)) ledger.remove(filePath);
+			if (filePath !== targetPath) ledger.remove(filePath);
 		}
 
 		const managedContent = buildManagedPiExtensionContent({
@@ -103,12 +103,7 @@ export class PiConnector extends BaseConnector {
 			agentId: resolveSignetAgentId(),
 			apiKey: auth.apiKey,
 		});
-		if (
-			ledger.write(targetPath, managedContent, {
-				mode: 0o600,
-				signet: [PI_MANAGED_MARKER],
-			})
-		) {
+		if (ledger.write(targetPath, managedContent, { mode: 0o600 })) {
 			filesWritten.push(targetPath);
 		}
 
@@ -130,7 +125,7 @@ export class PiConnector extends BaseConnector {
 		};
 	}
 
-	protected async removeSignatures(): Promise<UninstallResult> {
+	protected removeSignatures(): UninstallResult {
 		const filesRemoved: string[] = [];
 		for (const path of this.getManagedCandidatePaths()) {
 			if (removeManagedExtensionFile(path, PI_MANAGED_MARKER)) {
@@ -140,6 +135,7 @@ export class PiConnector extends BaseConnector {
 
 		const configPath = getPiConfigPath();
 		if (filesRemoved.length > 0 && existsSync(configPath)) {
+			capture(configPath);
 			clearConfiguredPiAgentDir();
 			if (!existsSync(configPath)) {
 				filesRemoved.push(configPath);

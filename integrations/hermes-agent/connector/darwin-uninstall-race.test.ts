@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { configDirectory } from "@signet/core/private-state";
 
 await import("@signet/core");
 
@@ -40,7 +41,7 @@ test("uninstall preserves a replacement entry swapped after the descriptor ident
 	const fixture = realpathSync(mkdtempSync(join(tmpdir(), "signet-hermes-uninstall-race-")));
 	const hermesHome = join(fixture, ".hermes");
 	const target = join(hermesHome, "plugins", "signet");
-	const raceEntry = join(target, "a-race-entry.txt");
+	const raceEntry = join(target, "README.md");
 	const markerPath = join(target, "signet.install.json");
 	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ agentId: "default" }) });
 	try {
@@ -49,7 +50,7 @@ test("uninstall preserves a replacement entry swapped after the descriptor ident
 		process.env.HOME = fixture;
 		process.env.HERMES_HOME = hermesHome;
 		delete process.env.HERMES_REPO;
-		process.env.SIGNET_RACE_ENTRY = "a-race-entry.txt";
+		process.env.SIGNET_RACE_ENTRY = "README.md";
 		Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
 
 		const pythonPath = resolveTestPythonPath();
@@ -88,6 +89,7 @@ test("uninstall preserves a replacement entry swapped after the descriptor ident
 		for (const name of readdirSync(target)) unlinkSync(join(target, name));
 		writeFileSync(raceEntry, "owned file contents");
 		writeFileSync(markerPath, marker);
+		rmSync(join(configDirectory(), "connector-installs"), { recursive: true });
 
 		let uninstallError: unknown;
 		try {
@@ -101,7 +103,7 @@ test("uninstall preserves a replacement entry swapped after the descriptor ident
 		expect(existsSync(raceEntry)).toBe(true);
 		expect(readFileSync(raceEntry, "utf8")).toBe("unowned replacement");
 		expect(existsSync(markerPath)).toBe(true);
-		expect(readdirSync(target).sort()).toEqual(["a-race-entry.txt", "signet.install.json"]);
+		expect(readdirSync(target).sort()).toEqual(["README.md", "signet.install.json"]);
 	} finally {
 		server.stop(true);
 		if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);

@@ -1,22 +1,24 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
 	BaseConnector,
 	type InstallResult,
 	type UninstallResult,
-	atomicWriteJson,
+	type CleanConfig,
 	buildSignetRuntimeEnv,
 	isJsonObject,
-	isSignetGeneratedFile,
+	isSignetMcpServer,
 	projectIdentity,
-	removeGeneratedIdentity,
+	removeFile,
+	removeGeneratedFile,
 	readTrimmedEnv,
 	resolveInstallApiKey,
 	readMcpLauncher,
 	type ResolvedCommand,
 	resolveSignetMcpCommand,
 	resolveHarnessMcpCommand,
+	withoutMcpServer,
 } from "@signet/connector-base";
 import { expandHome, hasValidIdentity, loadIdentityMode } from "@signet/core";
 
@@ -114,9 +116,9 @@ export class ForgeConnector extends BaseConnector {
 			};
 		}
 
-		let config: JsonObject;
+		let existing: ResolvedCommand | undefined;
 		try {
-			config = readJsonObject(this.getMcpConfigPath());
+			existing = readMcpLauncher(readMcpServers(readJsonObject(this.getMcpConfigPath())).signet);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			return {
@@ -138,11 +140,13 @@ export class ForgeConnector extends BaseConnector {
 			if (projection === "written" || projection === "unchanged") filesWritten.push(target);
 			if (projection === "user-owned") warnings.push(`Left ${target} unchanged: Signet did not generate it`);
 		} else {
-			removeGeneratedIdentity(ledger, target);
+			ledger.remove(target);
 		}
 
 		try {
-			this.registerMcpServer(config, expandedBasePath, auth.apiKey);
+			const config = readJsonObject(this.getMcpConfigPath());
+			const signet = buildMcpServer(expandedBasePath, auth.apiKey, existing);
+			config.mcpServers = { ...readMcpServers(config), signet };
 			ledger.write(this.getMcpConfigPath(), `${JSON.stringify(config, null, 2)}\n`);
 			configsPatched.push(this.getMcpConfigPath());
 		} catch (error) {
@@ -166,44 +170,25 @@ export class ForgeConnector extends BaseConnector {
 		};
 	}
 
-	protected async removeSignatures(): Promise<UninstallResult> {
-		const filesRemoved: string[] = [];
-		const configsPatched: string[] = [];
+	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
+		return { [this.getMcpConfigPath()]: withoutMcpServer };
+	}
 
+	protected removeSignatures(): UninstallResult {
 		const agentsPath = this.identityTarget();
-		if (existsSync(agentsPath)) {
-			const raw = readFileSync(agentsPath, "utf-8");
-			if (isSignetGeneratedFile(raw) || raw.includes(SIGNET_FORGE_MARKER)) {
-				rmSync(agentsPath, { force: true });
-				filesRemoved.push(agentsPath);
-			}
+		const filesRemoved = this.unlinkWorkspaceSkills(this.getForgeHome());
+		if (removeGeneratedFile(agentsPath)) filesRemoved.push(agentsPath);
+		else if (existsSync(agentsPath) && readFileSync(agentsPath, "utf-8").includes(SIGNET_FORGE_MARKER)) {
+			removeFile(agentsPath);
+			filesRemoved.push(agentsPath);
 		}
-
-		filesRemoved.push(...this.unlinkWorkspaceSkills(this.getForgeHome()));
-
-		let config: JsonObject | null = null;
-		try {
-			config = readJsonObject(this.getMcpConfigPath());
-		} catch {
-			config = null;
-		}
-		if (config && this.removeMcpServer(config)) {
-			if (Object.keys(config).length === 0) {
-				rmSync(this.getMcpConfigPath(), { force: true });
-				filesRemoved.push(this.getMcpConfigPath());
-			} else {
-				atomicWriteJson(this.getMcpConfigPath(), config);
-				configsPatched.push(this.getMcpConfigPath());
-			}
-		}
-
-		return { filesRemoved, configsPatched };
+		return { filesRemoved, configsPatched: this.cleanConfigs() };
 	}
 
 	isInstalled(): boolean {
 		try {
 			const config = readJsonObject(this.getMcpConfigPath());
-			return "signet" in readMcpServers(config);
+			return isSignetMcpServer(readMcpServers(config).signet);
 		} catch {
 			return false;
 		}
@@ -226,24 +211,6 @@ export class ForgeConnector extends BaseConnector {
 
 	private getMcpConfigPath(): string {
 		return join(this.getForgeHome(), ".mcp.json");
-	}
-
-	private registerMcpServer(config: JsonObject, basePath: string, apiKey: string | undefined): void {
-		const servers = readMcpServers(config);
-		servers.signet = buildMcpServer(basePath, apiKey, readMcpLauncher(servers.signet));
-		config.mcpServers = servers;
-	}
-
-	private removeMcpServer(config: JsonObject): boolean {
-		const servers = readMcpServers(config);
-		if (!("signet" in servers)) return false;
-		const { signet: _, ...rest } = servers;
-		if (Object.keys(rest).length === 0) {
-			Reflect.deleteProperty(config, "mcpServers");
-		} else {
-			config.mcpServers = rest;
-		}
-		return true;
 	}
 }
 

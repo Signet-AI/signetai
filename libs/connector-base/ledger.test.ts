@@ -58,7 +58,8 @@ describe("InstallLedger", () => {
 		expect(existsSync(plugin)).toBe(false);
 		expect(result.restored).toEqual([config]);
 		expect(result.removed).toEqual([plugin]);
-		expect(existsSync(store())).toBe(false);
+		expect(readdirSync(store())).toEqual(["ledger.json"]);
+		expect(open().uninstall()).toEqual({ removed: [], restored: [], kept: [] });
 	});
 
 	it("keeps files the user changed after Signet wrote them, whatever they became", () => {
@@ -75,6 +76,60 @@ describe("InstallLedger", () => {
 		expect(statSync(replaced).isDirectory()).toBe(true);
 		expect(result.kept).toEqual([edited, replaced]);
 		expect(existsSync(after)).toBe(false);
+	});
+
+	it("keeps the first backup when the same bytes are written again", () => {
+		const plugin = join(home, "plugin.js");
+		writeFileSync(plugin, "user");
+		open().write(plugin, "signet");
+		open().write(plugin, "signet");
+		open().uninstall();
+		expect(readFileSync(plugin, "utf-8")).toBe("user");
+	});
+
+	it("leaves a file the user edited alone on the second uninstall", () => {
+		const plugin = join(home, "plugin.js");
+		open().write(plugin, "signet");
+		writeFileSync(plugin, "signet, edited");
+		expect(open().uninstall().kept).toEqual([plugin]);
+		expect(open().uninstall()).toEqual({ removed: [], restored: [], kept: [] });
+		expect(readFileSync(plugin, "utf-8")).toBe("signet, edited");
+	});
+
+	it("takes only Signet's text out of a shared file the user changed", () => {
+		const config = join(home, "settings.json");
+		writeFileSync(config, "mine\n");
+		const clean = (_path: string, text: string): string => text.replace("signet\n", "");
+		const shared = (): InstallLedger => new InstallLedger(InstallLedger.id("demo", home), clean).enter(workspace);
+		shared().write(config, "mine\nsignet\n");
+		writeFileSync(config, "mine\nsignet\nadded\n");
+		shared().write(config, "mine\nadded\nsignet\n");
+		writeFileSync(config, "mine\nadded\nsignet\nagain\n");
+		expect(shared().uninstall()).toEqual({ removed: [], restored: [config], kept: [config] });
+		expect(readFileSync(config, "utf-8")).toBe("mine\nadded\nagain\n");
+	});
+
+	it("cleans a config the user moved behind a symlink after connect", () => {
+		const config = join(home, "settings.json");
+		const moved = join(root, "dotfiles.json");
+		const clean = (_path: string, text: string): string => text.replace("signet\n", "");
+		const ledger = new InstallLedger(InstallLedger.id("demo", home), clean).enter(workspace);
+		ledger.write(config, "mine\nsignet\n");
+		writeFileSync(moved, readFileSync(config));
+		rmSync(config);
+		symlinkSync(moved, config);
+		expect(ledger.uninstall().kept).toEqual([config]);
+		expect(readlinkSync(config)).toBe(moved);
+		expect(readFileSync(moved, "utf-8")).toBe("mine\n");
+	});
+
+	it("does not take over a skill link the user made", () => {
+		const target = join(home, "skills");
+		mkdirSync(target);
+		symlinkSync(join(workspace, "skills", "alpha"), join(target, "alpha"));
+		expect(open().linkSkills(join(workspace, "skills"), target)).toEqual([]);
+		open().uninstall();
+		expect(readlinkSync(join(target, "alpha"))).toBe(join(workspace, "skills", "alpha"));
 	});
 
 	it("aborts the write when the backup cannot be saved", () => {

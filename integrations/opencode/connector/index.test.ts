@@ -238,15 +238,19 @@ describe("OpenCodeConnector — pipeline agent registration", () => {
 			jsonPath,
 			JSON.stringify({
 				plugin: ["./plugins/signet.mjs", "./keep.mjs"],
-				mcp: { signet: { type: "remote" }, keep: { type: "remote" } },
+				mcp: { signet: { type: "local", command: ["signet-mcp"] }, keep: { type: "remote" } },
 				agent: { "signet-pipeline": EXPECTED_AGENT, keep: { prompt: "keep" } },
 			}),
 			"utf-8",
 		);
 		writeFileSync(jsoncPath, "{ invalid", "utf-8");
 		mkdirSync(join(ocPath(), "plugins"), { recursive: true });
-		writeFileSync(join(ocPath(), "plugins", "signet.mjs"), "process.env.SIGNET_DAEMON_URL", "utf-8");
-		writeFileSync(join(ocPath(), "plugins", ".signet-api-key"), "secret", "utf-8");
+		writeFileSync(
+			join(ocPath(), "plugins", "signet.mjs"),
+			"process.env.SIGNET_DAEMON_URL; 'x-signet-runtime-path'",
+			"utf-8",
+		);
+		writeFileSync(join(ocPath(), "plugins", ".signet-api-key"), "sig_sk_fixture", "utf-8");
 		const warn = spyOn(console, "warn").mockImplementation(() => {});
 
 		try {

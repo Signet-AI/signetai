@@ -8,6 +8,7 @@ import {
 	buildManagedExtensionContent,
 	isManagedExtensionFile,
 	managedExtensionFilePath,
+	capture,
 	removeManagedExtensionFile,
 	resolveSignetAgentId,
 	resolveInstallApiKey,
@@ -98,7 +99,6 @@ export class OhMyPiConnector extends BaseConnector {
 		const ledger = this.ledger(expandedBasePath);
 		const agentDir = resolveOhMyPiAgentDir();
 		const targetPath = managedExtensionFilePath(agentDir, OH_MY_PI_MANAGED_FILENAME);
-		const legacyPath = managedExtensionFilePath(agentDir, OH_MY_PI_LEGACY_MANAGED_FILENAME);
 
 		if (existsSync(targetPath) && !isManagedExtensionFile(targetPath, OH_MY_PI_MANAGED_MARKER)) {
 			throw new Error(
@@ -107,12 +107,7 @@ export class OhMyPiConnector extends BaseConnector {
 		}
 
 		for (const filePath of this.getManagedCandidatePaths(OH_MY_PI_MANAGED_FILENAME)) {
-			if (filePath === targetPath) continue;
-			if (isManagedExtensionFile(filePath, OH_MY_PI_MANAGED_MARKER)) ledger.remove(filePath);
-		}
-		for (const filePath of this.getManagedCandidatePaths(OH_MY_PI_LEGACY_MANAGED_FILENAME)) {
-			if (filePath === legacyPath) continue;
-			if (isManagedExtensionFile(filePath, OH_MY_PI_MANAGED_MARKER)) ledger.remove(filePath);
+			if (filePath !== targetPath) ledger.remove(filePath);
 		}
 
 		const managedContent = buildManagedOhMyPiExtensionContent({
@@ -121,16 +116,9 @@ export class OhMyPiConnector extends BaseConnector {
 			agentId: resolveSignetAgentId(),
 			apiKey: auth.apiKey,
 		});
-		if (
-			ledger.write(targetPath, managedContent, {
-				mode: 0o600,
-				signet: [OH_MY_PI_MANAGED_MARKER],
-			})
-		) {
+		if (ledger.write(targetPath, managedContent, { mode: 0o600 })) {
 			filesWritten.push(targetPath);
 		}
-
-		if (isManagedExtensionFile(legacyPath, OH_MY_PI_MANAGED_MARKER)) ledger.remove(legacyPath);
 
 		const configPath = getOhMyPiConfigPath();
 		const previousConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
@@ -151,7 +139,7 @@ export class OhMyPiConnector extends BaseConnector {
 		};
 	}
 
-	protected async removeSignatures(): Promise<UninstallResult> {
+	protected removeSignatures(): UninstallResult {
 		const filesRemoved: string[] = [];
 		for (const path of [
 			...this.getManagedCandidatePaths(OH_MY_PI_MANAGED_FILENAME),
@@ -164,6 +152,7 @@ export class OhMyPiConnector extends BaseConnector {
 
 		const configPath = getOhMyPiConfigPath();
 		if (filesRemoved.length > 0 && existsSync(configPath)) {
+			capture(configPath);
 			clearConfiguredOhMyPiAgentDir();
 			if (!existsSync(configPath)) {
 				filesRemoved.push(configPath);

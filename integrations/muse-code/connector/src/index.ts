@@ -7,7 +7,8 @@ import {
 	MANAGED_AGENT_ID_DEFAULT,
 	MANAGED_DAEMON_URL_DEFAULT,
 	type UninstallResult,
-	atomicWriteText,
+	type CleanConfig,
+	isSignetMcpServer,
 	isJsonObject,
 	keepSignetApiKeyFilePrivate,
 	readTrimmedEnv,
@@ -18,7 +19,6 @@ import {
 	isSignetHookCommand,
 	parseHookLauncher,
 	quoteCommandArg,
-	type InstallLedger,
 	readMcpLauncher,
 	cliFromMcp,
 	mcpFromCli,
@@ -195,10 +195,13 @@ function parseHooks(value: Record<string, unknown>): HookMap | string {
 }
 
 export function readMuseSettings(path: string): SettingsRead {
-	if (!existsSync(path)) return { kind: "missing" };
+	return existsSync(path) ? parseMuseSettings(readFileSync(path, "utf-8")) : { kind: "missing" };
+}
+
+function parseMuseSettings(text: string): SettingsRead {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(readFileSync(path, "utf-8"));
+		parsed = JSON.parse(text);
 	} catch (error) {
 		return { kind: "invalid", reason: `could not parse JSON (${error instanceof Error ? error.message : error})` };
 	}
@@ -227,11 +230,32 @@ export function buildMuseMcpServer(env: MuseRuntimeEnv, existing?: ResolvedComma
 		mode: "optional",
 	};
 }
-function writeMuseSettings(path: string, value: unknown, ledger?: InstallLedger): void {
-	const mode = existsSync(path) ? undefined : 0o600;
-	const text = `${JSON.stringify(value, null, 2)}\n`;
-	if (ledger) ledger.write(path, text, { mode });
-	else atomicWriteText(path, text, mode);
+
+function readLaunchers(settings: SettingsRead): { mcp?: ResolvedCommand; launcher?: ResolvedCommand } {
+	if (settings.kind !== "ok") return {};
+	const servers = settings.value.mcp_servers;
+	return {
+		mcp: isJsonObject(servers) ? readMcpLauncher(servers.signet) : undefined,
+		launcher: Object.values(settings.hooks)
+			.flatMap((groups) => groups.flatMap((group) => group.hooks))
+			.map((hook) => (typeof hook.command === "string" ? parseHookLauncher(hook.command) : undefined))
+			.find((value) => value !== undefined),
+	};
+}
+
+function cleanSettings(text: string): string | null {
+	const settings = parseMuseSettings(text);
+	if (settings.kind !== "ok") return null;
+	const { hooks: _hooks, mcp_servers: servers, ...rest } = settings.value;
+	const keptHooks = removeSignetMuseHooks(settings.hooks);
+	const keptServers: Record<string, unknown> = isJsonObject(servers) ? { ...servers } : {};
+	if (isSignetMcpServer(keptServers.signet)) Reflect.deleteProperty(keptServers, "signet");
+	const next = {
+		...rest,
+		...(Object.keys(keptHooks).length > 0 ? { hooks: keptHooks } : {}),
+		...(Object.keys(keptServers).length > 0 ? { mcp_servers: keptServers } : {}),
+	};
+	return JSON.stringify(next) === JSON.stringify(settings.value) ? text : `${JSON.stringify(next, null, 2)}\n`;
 }
 
 export class MuseCodeConnector extends BaseConnector {
@@ -274,10 +298,12 @@ export class MuseCodeConnector extends BaseConnector {
 			);
 		}
 		const workspace = resolve(expandHome(basePath || defaultWorkspacePath()));
-		const ledger = this.ledger(workspace);
 		const settingsPath = this.getConfigPath();
+		const before = readMuseSettings(settingsPath);
+		if (before.kind === "invalid") return refuse(`Refusing to modify ${settingsPath}: ${before.reason}`);
+		const { mcp, launcher } = readLaunchers(before);
+		const ledger = this.ledger(workspace);
 		const settings = readMuseSettings(settingsPath);
-		if (settings.kind === "invalid") return refuse(`Refusing to modify ${settingsPath}: ${settings.reason}`);
 
 		const filesWritten: string[] = [];
 		const configsPatched: string[] = [];
@@ -289,18 +315,14 @@ export class MuseCodeConnector extends BaseConnector {
 		const current = settings.kind === "ok" ? settings.value : { schema_version: SETTINGS_SCHEMA_VERSION };
 		const hooks = settings.kind === "ok" ? settings.hooks : {};
 		const servers = isJsonObject(current.mcp_servers) ? current.mcp_servers : {};
-		const mcp = readMcpLauncher(servers.signet);
-		const launcher = Object.values(hooks)
-			.flatMap((groups) => groups.flatMap((group) => group.hooks))
-			.map((hook) => (typeof hook.command === "string" ? parseHookLauncher(hook.command) : undefined))
-			.find((value) => value !== undefined);
 		const next = {
 			...current,
 			hooks: mergeSignetMuseHooks(hooks, buildMuseHooks(resolveMuseSignetArgs(launcher ?? cliFromMcp(mcp)), env)),
 			mcp_servers: { ...servers, signet: buildMuseMcpServer(env, mcp ?? mcpFromCli(launcher)) },
 		};
 		if (JSON.stringify(next) !== JSON.stringify(current)) {
-			writeMuseSettings(settingsPath, next, ledger);
+			const mode = existsSync(settingsPath) ? undefined : 0o600;
+			ledger.write(settingsPath, `${JSON.stringify(next, null, 2)}\n`, { mode });
 			configsPatched.push(settingsPath);
 		} else {
 			ledger.write(settingsPath, readFileSync(settingsPath));
@@ -322,26 +344,12 @@ export class MuseCodeConnector extends BaseConnector {
 		};
 	}
 
-	protected async removeSignatures(): Promise<UninstallResult> {
-		const settingsPath = this.getConfigPath();
-		const settings = readMuseSettings(settingsPath);
-		if (settings.kind === "missing") return { filesRemoved: [], configsPatched: [] };
-		if (settings.kind === "invalid") {
-			throw new Error(`Cannot remove Signet entries from ${settingsPath}: ${settings.reason}`);
-		}
+	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
+		return { [this.getConfigPath()]: cleanSettings };
+	}
 
-		const { hooks: _hooks, mcp_servers: servers, ...rest } = settings.value;
-		const keptHooks = removeSignetMuseHooks(settings.hooks);
-		const keptServers: Record<string, unknown> = isJsonObject(servers) ? { ...servers } : {};
-		Reflect.deleteProperty(keptServers, "signet");
-		const next = {
-			...rest,
-			...(Object.keys(keptHooks).length > 0 ? { hooks: keptHooks } : {}),
-			...(Object.keys(keptServers).length > 0 ? { mcp_servers: keptServers } : {}),
-		};
-		if (JSON.stringify(next) === JSON.stringify(settings.value)) return { filesRemoved: [], configsPatched: [] };
-		writeMuseSettings(settingsPath, next);
-		return { filesRemoved: [], configsPatched: [settingsPath] };
+	protected removeSignatures(): UninstallResult {
+		return { filesRemoved: [], configsPatched: this.cleanConfigs() };
 	}
 
 	isInstalled(): boolean {
@@ -358,7 +366,9 @@ export class MuseCodeConnector extends BaseConnector {
 		const hasHooks = Object.values(settings.hooks).some((groups) =>
 			groups.some((group) => group.hooks.some(isSignetHandler)),
 		);
-		return hasHooks || (isJsonObject(settings.value.mcp_servers) && "signet" in settings.value.mcp_servers);
+		return (
+			hasHooks || (isJsonObject(settings.value.mcp_servers) && isSignetMcpServer(settings.value.mcp_servers.signet))
+		);
 	}
 }
 
