@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SignetSourceEntry } from "@signet/core";
-import { type SourceRun, type SourceRunResult, SourceRuns } from "./source-runs";
+import { type SourceRun, type SourceRunRequest, type SourceRunResult, SourceRuns } from "./source-runs";
 
 const AGENT = "agent-a";
 
@@ -223,5 +223,121 @@ describe("source run admission", () => {
 		await flush();
 		started[0]?.run.progress({ ...progress, scanned: 9 });
 		expect(runs.job(AGENT, "obsidian:one")).toMatchObject({ status: "complete", scanned: 1 });
+	});
+
+	const brokenRuns: Readonly<Record<string, SourceRunRequest["execute"]>> = {
+		"throws before it starts": () => {
+			throw new Error("boom");
+		},
+		rejects: async () => {
+			throw new Error("boom");
+		},
+		"cannot report its result": async () => ({
+			result: { status: "error", error: "boom" },
+			report: async () => {
+				throw new Error("telemetry down");
+			},
+		}),
+		"throws while reporting": async () => ({
+			result: { status: "error", error: "boom" },
+			report: () => {
+				throw new Error("telemetry down");
+			},
+		}),
+	};
+
+	test.each(Object.keys(brokenRuns))(
+		"a run that %s settles, frees its source, and lets the next one start",
+		async (name) => {
+			const { started, admit, runs } = harness();
+			const execute = brokenRuns[name];
+			if (!execute) throw new Error(`Unknown case: ${name}`);
+			runs.admit({ source: source(), agentId: AGENT, background: false, execute });
+			await flush();
+			expect(runs.job(AGENT, "obsidian:one")).toMatchObject({ status: "error", error: "boom" });
+			admit();
+			await flush();
+			expect(started).toHaveLength(1);
+			started[0]?.finish({ status: "complete", indexed: 1 });
+			const hold = runs.hold(AGENT, "obsidian:one");
+			expect(await hold.drained(1_000)).toBe(true);
+		},
+	);
+
+	test("a run whose report rejects still hands over to the settings that replaced it", async () => {
+		const { started, admit, runs } = harness();
+		let report = (): void => {};
+		runs.admit({
+			source: source(),
+			agentId: AGENT,
+			background: false,
+			execute: async () => ({
+				result: { status: "complete", indexed: 1 },
+				report: () =>
+					new Promise((_resolve, reject) => {
+						report = () => reject(new Error("telemetry down"));
+					}),
+			}),
+		});
+		await flush();
+		admit(source({ name: "Second" }));
+		report();
+		await flush();
+		expect(started.map((entry) => entry.settings)).toEqual(["Second"]);
+	});
+
+	test.each(["held", "not held"])(
+		"forgetting a source with a live run that is %s cannot detach that run",
+		async (held) => {
+			const runs = new SourceRuns();
+			let release = (): void => {};
+			let live = 0;
+			let most = 0;
+			const execute: SourceRunRequest["execute"] = () => {
+				most = Math.max(most, ++live);
+				return new Promise((resolve) => {
+					release = () => {
+						live--;
+						resolve({ result: { status: "complete", indexed: 0 } });
+					};
+				});
+			};
+			const admit = () => runs.admit({ source: source(), agentId: AGENT, background: true, execute });
+			admit();
+			await flush();
+			const hold = held === "held" ? runs.hold(AGENT, "obsidian:one") : undefined;
+			runs.forget(AGENT, "obsidian:one");
+			expect(runs.job(AGENT, "obsidian:one")).toBeUndefined();
+			if (hold) expect(admit()).toBeUndefined();
+			hold?.release();
+			admit();
+			await flush();
+			expect(most).toBe(1);
+			let stopped = false;
+			const stopping = runs.stop().then(() => {
+				stopped = true;
+			});
+			await flush();
+			expect(stopped).toBe(false);
+			release();
+			await stopping;
+			expect(live).toBe(0);
+		},
+	);
+
+	test("refused requests after a stop and forgotten sources leave nothing behind", async () => {
+		const { started, admit, runs } = harness();
+		const kept = (): number => Reflect.get(runs, "slots").size;
+		admit();
+		await flush();
+		started[0]?.finish({ status: "complete", indexed: 1 });
+		await flush();
+		const hold = runs.hold(AGENT, "obsidian:one");
+		runs.forget(AGENT, "obsidian:one");
+		hold.release();
+		expect(kept()).toBe(0);
+		await runs.stop();
+		expect(admit(source({ id: "obsidian:two" }))).toBeUndefined();
+		expect(kept()).toBe(0);
 	});
 });
