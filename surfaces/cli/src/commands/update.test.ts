@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { Command } from "commander";
+import type { DaemonFetchResult } from "../lib/daemon.js";
 import { registerUpdateCommands } from "./update.js";
 
 let workspace = "";
@@ -33,6 +34,7 @@ afterEach(() => {
 function makeProgram(
 	offlineRequest: (path: string, opts?: RequestInit) => Promise<unknown>,
 	reconcileDaemon?: () => Promise<boolean>,
+	daemonResult: Extract<DaemonFetchResult<never>, { ok: false }> = { ok: false, reason: "offline" },
 ) {
 	const calls: Array<{ path: string; opts?: RequestInit }> = [];
 	const program = new Command();
@@ -42,6 +44,7 @@ function makeProgram(
 		MIN_AUTO_UPDATE_INTERVAL: 300,
 		configureHarnessHooks: async () => {},
 		fetchFromDaemon: async () => null,
+		fetchDaemonResult: async () => daemonResult,
 		getSkillsSourceDir: () => "/tmp/skills",
 		getTemplatesDir: () => "/tmp/templates",
 		connectedHarnesses: async () => [],
@@ -86,16 +89,10 @@ describe("daemon-off update command fallback regressions", () => {
 			"enable",
 			["update", "enable", "--interval", "600"],
 			"/api/update/config",
-			{ success: true, persisted: true },
+			{ success: true },
 			"Auto-update enabled",
 		],
-		[
-			"disable",
-			["update", "disable"],
-			"/api/update/config",
-			{ success: true, persisted: true },
-			"Auto-update disabled",
-		],
+		["disable", ["update", "disable"], "/api/update/config", { success: true }, "Auto-update disabled"],
 		[
 			"install",
 			["update", "install"],
@@ -121,6 +118,21 @@ describe("daemon-off update command fallback regressions", () => {
 			expect(output).toContain(expectedOutput);
 		},
 	);
+
+	test.each([
+		["channel", ["update", "channel", "nightly"]],
+		["enable", ["update", "enable"]],
+		["disable", ["update", "disable"]],
+	] as const)("%s fails with the daemon's reason and never writes around it", async (_name, args) => {
+		for (const [result, reason] of [
+			[{ ok: false, reason: "http", status: 503, error: "agent.yaml is busy" }, "agent.yaml is busy"],
+			[{ ok: false, reason: "timeout" }, "did not answer in time"],
+		] as const) {
+			const { calls, program } = makeProgram(async () => ({ success: true }), undefined, result);
+			await expect(invoke(program, [...args])).rejects.toThrow(reason);
+			expect(calls).toEqual([]);
+		}
+	});
 
 	test("startup/reconciliation failure reaches the command dependency boundary", async () => {
 		const exits: unknown[] = [];

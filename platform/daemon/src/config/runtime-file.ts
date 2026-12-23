@@ -5,9 +5,11 @@ import { AGENT_CONFIG_FILE, resolveAgentConfigFile } from "@signet/core";
 import { parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
 import { MemoryConfigValidationError, parseCandidateConfig, type ResolvedMemoryConfig } from "./memory-config";
+import { applyUpdateConfig, editUpdateConfig, type UpdateConfig } from "../runtime/update/system";
 import { reloadRuntimeConfig } from "./runtime-config-store";
 import { constants } from "node:fs";
 const MAX_CONFIG_BYTES = 1_048_576;
+const CONFIG_LOCK_WAIT_MS = 10_000;
 export async function readRuntimeConfigFile(agentsDir: string, refuseSymlinks = false) {
 	const file = resolveAgentConfigFile(agentsDir);
 	if (file === null) throw new IdentityError(404, "config_not_found", "No Signet config file found");
@@ -55,8 +57,36 @@ export async function publishRuntimeConfig(agentsDir: string, text: string, foll
 	reloadRuntimeConfig(agentsDir);
 }
 
-export function withConfigLock<T>(agentsDir: string, run: () => Promise<T>): Promise<T> {
-	return withFileLock(join(agentsDir, ".pipeline-config.lock"), run);
+export async function withConfigLock<T>(agentsDir: string, run: () => Promise<T>): Promise<T> {
+	const signal = AbortSignal.timeout(CONFIG_LOCK_WAIT_MS);
+	let acquired = false;
+	try {
+		return await withFileLock(
+			join(agentsDir, ".pipeline-config.lock"),
+			() => {
+				acquired = true;
+				return run();
+			},
+			signal,
+		);
+	} catch (error) {
+		if (acquired || !signal.aborted) throw error;
+		throw new IdentityError(
+			503,
+			"config_busy",
+			"Another change to agent.yaml is still in progress. Nothing was saved; try again in a few seconds.",
+		);
+	}
+}
+
+export async function saveUpdateConfig(agentsDir: string, patch: Partial<UpdateConfig>): Promise<void> {
+	await withConfigLock(agentsDir, async () => {
+		const { text } = await readRuntimeConfigFile(agentsDir);
+		requireValidConfig(agentsDir, text);
+		const next = editUpdateConfig(text, patch);
+		await publishRuntimeConfig(agentsDir, next.text, true);
+		applyUpdateConfig(next.config);
+	});
 }
 
 export type AuthSetting = "mode" | "trustedProxies";

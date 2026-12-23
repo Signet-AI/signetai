@@ -9,6 +9,7 @@ import {
 	type SignetUpdateTarget,
 	type WorkspaceSourceRepoSyncOptions,
 	type WorkspaceSourceRepoSyncResult,
+	attempt,
 	detectSignetInstallations,
 	parseSimpleYaml,
 	resolveAgentConfigFile,
@@ -294,66 +295,41 @@ export function npmTagForUpdateChannel(channel: UpdateChannel): "latest" | "next
 	return CHANNEL_TO_NPM_TAG[channel];
 }
 
-function loadUpdateConfig(): UpdateConfig {
-	const defaults: UpdateConfig = {
-		autoInstall: false,
-		checkInterval: DEFAULT_UPDATE_INTERVAL_SECONDS,
-		channel: "stable" as const,
+function parseUpdateConfig(text: string): UpdateConfig {
+	const yaml = parseSimpleYaml(text);
+	const updates =
+		(yaml.updates as Record<string, unknown> | undefined) || (yaml.update as Record<string, unknown> | undefined);
+	return {
+		autoInstall: parseBooleanFlag(updates?.autoInstall ?? updates?.auto_install) ?? false,
+		checkInterval:
+			parseUpdateInterval(updates?.checkInterval ?? updates?.check_interval) ?? DEFAULT_UPDATE_INTERVAL_SECONDS,
+		channel: parseUpdateChannel(updates?.channel) ?? "stable",
 	};
-
-	const path = resolveAgentConfigFile(agentsDir);
-	if (path !== null) {
-		try {
-			const yaml = parseSimpleYaml(readFileSync(path, "utf-8"));
-			const updates =
-				(yaml.updates as Record<string, unknown> | undefined) || (yaml.update as Record<string, unknown> | undefined);
-
-			if (updates) {
-				const autoInstallRaw = updates.autoInstall ?? updates.auto_install;
-				if (autoInstallRaw !== undefined) {
-					const flag = parseBooleanFlag(autoInstallRaw);
-					if (flag !== null) {
-						defaults.autoInstall = flag;
-					}
-				}
-
-				const checkIntervalRaw = updates.checkInterval ?? updates.check_interval;
-				if (checkIntervalRaw !== undefined) {
-					const interval = parseUpdateInterval(checkIntervalRaw);
-					if (interval !== null) {
-						defaults.checkInterval = interval;
-					}
-				}
-
-				const channel = parseUpdateChannel(updates.channel);
-				if (channel !== null) {
-					defaults.channel = channel;
-				}
-			}
-		} catch {}
-	}
-
-	return defaults;
 }
 
-export function persistUpdateConfig(config: UpdateConfig): boolean {
-	try {
-		const path = resolveAgentConfigFile(agentsDir);
-		if (path === null) return false;
-		const document = parseDocument(readFileSync(path, "utf-8"));
-		document.set("updates", {
-			auto_install: config.autoInstall,
-			check_interval: config.checkInterval,
-			channel: config.channel,
-		});
-		writeFileSync(path, document.toString());
-		return true;
-	} catch (error) {
-		updateLogger.warn("system", "Failed to persist update config", {
-			error: error instanceof Error ? error.message : String(error),
-		});
-		return false;
-	}
+function loadUpdateConfig(): UpdateConfig {
+	const path = resolveAgentConfigFile(agentsDir);
+	return attempt(() => parseUpdateConfig(path === null ? "" : readFileSync(path, "utf-8"))) ?? parseUpdateConfig("");
+}
+
+export function editUpdateConfig(
+	text: string,
+	patch: Partial<UpdateConfig>,
+): { readonly config: UpdateConfig; readonly text: string } {
+	const document = parseDocument(text);
+	if (document.errors.length > 0) throw new Error("agent.yaml is not valid YAML");
+	const saved = parseUpdateConfig(text);
+	const config: UpdateConfig = {
+		autoInstall: patch.autoInstall ?? saved.autoInstall,
+		checkInterval: patch.checkInterval ?? saved.checkInterval,
+		channel: patch.channel ?? saved.channel,
+	};
+	document.set("updates", {
+		auto_install: config.autoInstall,
+		check_interval: config.checkInterval,
+		channel: config.channel,
+	});
+	return { config, text: document.toString() };
 }
 
 async function fetchStableFromGitHub(): Promise<{
@@ -1033,42 +1009,26 @@ export function stopUpdateTimer(): void {
 	}
 }
 
-export function setUpdateConfig(patch: { autoInstall?: boolean; checkInterval?: number; channel?: UpdateChannel }): {
-	config: UpdateConfig;
-	persisted: boolean;
-} {
-	if (patch.autoInstall !== undefined) {
-		updateConfig.autoInstall = patch.autoInstall;
-	}
-	if (patch.checkInterval !== undefined) {
-		updateConfig.checkInterval = patch.checkInterval;
-	}
-	if (patch.channel !== undefined) {
-		updateConfig.channel = patch.channel;
+function replaceUpdateConfig(config: UpdateConfig): void {
+	if (config.channel !== updateConfig.channel) {
 		lastUpdateCheck = null;
 		lastUpdateCheckTime = null;
 	}
-
-	stopUpdateTimer();
-	if (updateConfig.autoInstall) {
-		startUpdateTimer();
-	}
-
-	const persisted = persistUpdateConfig(updateConfig);
-	return { config: { ...updateConfig }, persisted };
+	updateConfig = config;
 }
-export function setUpdateConfigOffline(patch: {
-	autoInstall?: boolean;
-	checkInterval?: number;
-	channel?: UpdateChannel;
-}): { config: UpdateConfig; persisted: boolean } {
+
+export function applyUpdateConfig(config: UpdateConfig): void {
+	replaceUpdateConfig(config);
+	stopUpdateTimer();
+	if (config.autoInstall) startUpdateTimer();
+}
+
+export function setUpdateConfigOffline(patch: Partial<UpdateConfig>): UpdateConfig {
 	assertInitialized();
-	if (patch.autoInstall !== undefined) updateConfig.autoInstall = patch.autoInstall;
-	if (patch.checkInterval !== undefined) updateConfig.checkInterval = patch.checkInterval;
-	if (patch.channel !== undefined) {
-		updateConfig.channel = patch.channel;
-		lastUpdateCheck = null;
-		lastUpdateCheckTime = null;
-	}
-	return { config: { ...updateConfig }, persisted: persistUpdateConfig(updateConfig) };
+	const path = resolveAgentConfigFile(agentsDir);
+	if (path === null) throw new Error("No Signet config file found. Run `signet setup` first.");
+	const next = editUpdateConfig(readFileSync(path, "utf-8"), patch);
+	writeFileSync(path, next.text);
+	replaceUpdateConfig(next.config);
+	return { ...next.config };
 }

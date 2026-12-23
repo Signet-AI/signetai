@@ -161,8 +161,16 @@ Change update settings and persist them to `agent.yaml`.
 }
 ```
 
-`persisted` is `false` when the settings applied but could not be written.
-Invalid values return `400` with `success: false` and an `error` message.
+The settings are saved first and take effect only after that, so `persisted` is
+always `true` in a successful response. Errors have `success: false` and an
+`error` message, and change nothing:
+
+| Status | When |
+|---|---|
+| `400` | A value is invalid, or the current `agent.yaml` is not valid. |
+| `404` | The workspace has no `agent.yaml`. |
+| `500` | The file could not be written. |
+| `503` | Another change to `agent.yaml` is still in progress. Retry after the time in `Retry-After`. |
 
 ### POST /api/update/run
 

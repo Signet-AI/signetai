@@ -4,6 +4,7 @@ import type { Command } from "commander";
 import ora from "ora";
 import { promptTelemetryConsent } from "../features/telemetry-consent.js";
 import { printConcurrentInstallationWarning } from "../features/installation-warning.js";
+import type { DaemonFetchResult } from "../lib/daemon.js";
 
 interface UpdateDeps {
 	readonly AGENTS_DIR: string;
@@ -11,6 +12,10 @@ interface UpdateDeps {
 	readonly MIN_AUTO_UPDATE_INTERVAL: number;
 	readonly configureHarnessHooks: (harness: string, basePath: string) => Promise<void>;
 	readonly fetchFromDaemon: <T>(path: string, opts?: RequestInit & { timeout?: number }) => Promise<T | null>;
+	readonly fetchDaemonResult: <T>(
+		path: string,
+		opts?: RequestInit & { timeout?: number },
+	) => Promise<DaemonFetchResult<T>>;
 	readonly getTemplatesDir: () => string;
 	readonly connectedHarnesses: () => Promise<readonly string[]>;
 	readonly reconcileDaemon?: () => Promise<boolean>;
@@ -26,6 +31,9 @@ interface UpdateDeps {
 }
 
 const UPDATE_INSTALL_TIMEOUT_MS = 15 * 60_000;
+const SAVE_SETTINGS_TIMEOUT_MS = 20_000;
+
+const NO_ANSWER = "the daemon did not answer in time; run `signet update status` to see the current settings";
 
 type UpdateChannel = "stable" | "nightly";
 
@@ -47,6 +55,30 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 	const fetchUpdate = async <T>(path: string, opts?: RequestInit & { timeout?: number }): Promise<T | null> => {
 		const daemonResult = await deps.fetchFromDaemon<T>(path, opts);
 		return daemonResult ?? (deps.offline ? await deps.offline.request<T>(path, opts) : null);
+	};
+	const saveUpdateSettings = async (
+		action: string,
+		settings: Record<string, unknown>,
+	): Promise<{ readonly config?: { readonly channel?: string } }> => {
+		const path = "/api/update/config";
+		const opts = {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(settings),
+			timeout: SAVE_SETTINGS_TIMEOUT_MS,
+		};
+		interface Saved {
+			readonly success?: boolean;
+			readonly config?: { readonly channel?: string };
+		}
+		const result = await deps.fetchDaemonResult<Saved>(path, opts);
+		if (result.ok && result.data.success) return result.data;
+		if (!result.ok && result.reason === "offline" && deps.offline) {
+			const saved = await deps.offline.request<Saved>(path, opts);
+			if (saved?.success) return saved;
+		}
+		const reason = result.ok ? undefined : (result.error ?? (result.reason === "timeout" ? NO_ANSWER : undefined));
+		throw new Error(`Failed to ${action}${reason ? `: ${reason}` : ""}`);
 	};
 
 	updateCmd
@@ -268,27 +300,10 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 				process.exit(1);
 			}
 
-			const data = await fetchUpdate<{
-				success?: boolean;
-				persisted?: boolean;
-				config?: { channel?: string };
-			}>("/api/update/config", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ channel }),
-			});
-
-			if (!data?.success) {
-				console.error(chalk.red("Failed to set update channel"));
-				process.exit(1);
-			}
-
+			const data = await saveUpdateSettings("set update channel", { channel });
 			console.log(chalk.green(`✓ Update channel set to ${data.config?.channel ?? channel}`));
 			if (channel === "nightly") {
 				console.log(chalk.yellow("  Nightly tracks @next builds and may be unstable."));
-			}
-			if (data.persisted === false) {
-				console.log(chalk.yellow("  ⚠ Could not persist updates block to agent.yaml"));
 			}
 		});
 
@@ -319,44 +334,18 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 				process.exit(1);
 			}
 
-			const data = await fetchUpdate<{ success?: boolean; persisted?: boolean }>("/api/update/config", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ autoInstall: true, checkInterval: interval }),
-			});
-
-			if (!data?.success) {
-				console.error(chalk.red("Failed to enable auto-update"));
-				process.exit(1);
-			}
-
+			await saveUpdateSettings("enable auto-update", { autoInstall: true, checkInterval: interval });
 			console.log(chalk.green("✓ Auto-update enabled"));
 			console.log(chalk.dim(`  Interval: every ${interval}s`));
 			console.log(chalk.dim("  Updates install in the background"));
-			if (data.persisted === false) {
-				console.log(chalk.yellow("  ⚠ Could not persist updates block to agent.yaml"));
-			}
 		});
 
 	updateCmd
 		.command("disable")
 		.description("Disable unattended auto-update installs")
 		.action(async () => {
-			const data = await fetchUpdate<{ success?: boolean; persisted?: boolean }>("/api/update/config", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ autoInstall: false }),
-			});
-
-			if (!data?.success) {
-				console.error(chalk.red("Failed to disable auto-update"));
-				process.exit(1);
-			}
-
+			await saveUpdateSettings("disable auto-update", { autoInstall: false });
 			console.log(chalk.green("✓ Auto-update disabled"));
-			if (data.persisted === false) {
-				console.log(chalk.yellow("  ⚠ Could not persist updates block to agent.yaml"));
-			}
 		});
 
 	updateCmd.action(async () => {

@@ -12,7 +12,7 @@ afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function signet(root: string, ...args: string[]): Promise<string> {
+async function runSignet(root: string, args: readonly string[]) {
 	const child = Bun.spawn([process.execPath, join(repo, "surfaces/cli/src/cli.ts"), ...args], {
 		cwd: repo,
 		env: {
@@ -31,9 +31,25 @@ async function signet(root: string, ...args: string[]): Promise<string> {
 		new Response(child.stderr).text(),
 		child.exited,
 	]);
+	return { stdout, stderr, code };
+}
+
+async function signet(root: string, ...args: string[]): Promise<string> {
+	const { stdout, stderr, code } = await runSignet(root, args);
 	expect(code, stderr).toBe(0);
 	return stdout;
 }
+
+it("exits non-zero with the reason when an offline update setting cannot be saved", async () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-update-config-"));
+	roots.push(root);
+	mkdirSync(join(root, "home"));
+	mkdirSync(join(root, "workspace"));
+	const { stdout, stderr, code } = await runSignet(root, ["update", "channel", "nightly"]);
+	expect(code).not.toBe(0);
+	expect(stderr).toContain("No Signet config file found");
+	expect(stdout).not.toContain("Update channel set");
+}, 60_000);
 
 describe("signet update channel keeps agent.yaml valid (#2569)", () => {
 	for (const [endings, eol] of [

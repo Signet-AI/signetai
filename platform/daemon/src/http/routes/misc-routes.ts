@@ -5,6 +5,7 @@ import { resolveAgentMemoryPolicy } from "@signet/core";
 import type { Hono } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
 import type { AgentRemovalResult } from "../../agents/identity/removal.js";
+import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
 import { localTransportIdentity } from "../server/local-endpoint";
 import { setOperatorSettings } from "../../runtime/operator/settings";
@@ -16,7 +17,12 @@ import { DB_OWNER_READ_DEADLINE_MS, dbOwnerAgentRemove, dbOwnerQuery } from "../
 
 import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/logger.js";
 import { livePauseState } from "../../config/active-config.js";
-import { publishRuntimeConfig, requireValidConfig, withConfigLock } from "../../config/runtime-file.js";
+import {
+	publishRuntimeConfig,
+	requireValidConfig,
+	saveUpdateConfig,
+	withConfigLock,
+} from "../../config/runtime-file.js";
 import { jsonBody } from "../server/request-body";
 import { openBoundedSse } from "../server/sse-stream.js";
 import {
@@ -28,7 +34,6 @@ import {
 	parseUpdateChannel,
 	parseUpdateInterval,
 	runUpdate as runUpdateImpl,
-	setUpdateConfig,
 } from "../../runtime/update/system.js";
 import { isRetryableWritePressure, WRITE_PRESSURE_RETRY_AFTER_SECONDS } from "../../db/maintenance/write-pressure";
 import { loadDashboardIdentity } from "./dashboard-identity.js";
@@ -166,7 +171,10 @@ export function registerMiscRoutes(app: Hono): void {
 			try {
 				return c.json(await setOperatorSettings(c.get("principal"), AGENTS_DIR, input.data));
 			} catch (error) {
-				if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
+				if (error instanceof IdentityError) {
+					hintConfigRetry(c, error);
+					return c.json({ error: error.message, reason: error.reason }, error.status);
+				}
 				throw error;
 			}
 		}
@@ -224,7 +232,10 @@ export function registerMiscRoutes(app: Hono): void {
 			logger.info("api", "Config file updated", { file });
 			return c.json({ success: true });
 		} catch (e) {
-			if (e instanceof IdentityError) return c.json({ error: e.message, reason: e.reason }, e.status);
+			if (e instanceof IdentityError) {
+				hintConfigRetry(c, e);
+				return c.json({ error: e.message, reason: e.reason }, e.status);
+			}
 			logger.error("api", "Error saving config file", e as Error);
 			return c.json({ error: "Failed to save file" }, 500);
 		}
@@ -521,18 +532,25 @@ export function registerMiscRoutes(app: Hono): void {
 		}
 
 		const changed = autoInstall !== undefined || checkInterval !== undefined || channel !== undefined;
-		let persisted = true;
-
 		if (changed) {
-			const result = setUpdateConfig({ autoInstall, checkInterval, channel: channel ?? undefined });
-			persisted = result.persisted;
+			try {
+				await saveUpdateConfig(AGENTS_DIR, { autoInstall, checkInterval, channel: channel ?? undefined });
+			} catch (error) {
+				if (error instanceof IdentityError) {
+					hintConfigRetry(c, error);
+					return c.json({ success: false, error: error.message, reason: error.reason }, error.status);
+				}
+				logger.error("api", "Error saving update settings", error instanceof Error ? error : undefined);
+				const message = error instanceof Error ? error.message : String(error);
+				return c.json({ success: false, error: `Update settings were not saved: ${message}` }, 500);
+			}
 		}
 
 		const us = getUpdateState();
 		return c.json({
 			success: true,
 			config: us.config,
-			persisted,
+			persisted: true,
 			pendingRestartVersion: us.pendingRestartVersion,
 			lastAutoUpdateAt: us.lastAutoUpdateAt?.toISOString(),
 			lastAutoUpdateError: us.lastAutoUpdateError,
