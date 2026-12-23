@@ -389,30 +389,40 @@ describe("organization transcript import reads", () => {
 	});
 });
 
-test("A14d prospective dedupe labels come from assignments without creating compartments", async () => {
-	const dedupe = async (destination: { readonly agentId: string; readonly sourceId?: string }) =>
-		(await contentRead(localReader, { op: "dedupe_compartment", destination })).result;
-	expect(await dedupe({ agentId: "beta" })).toEqual({
-		exists: true,
-		id: null,
-		key: "",
-	});
-	expect(await dedupe({ agentId: "beta", sourceId: "hr-import" })).toEqual({
-		exists: true,
-		id: compartment,
-		key: "cls_hr",
-	});
+test("A14d document URL dedupe follows the write's classification and adds a compartment only with a document", async () => {
+	const compartments = () =>
+		getDbAccessor().withReadDb((db) => db.prepare("SELECT COUNT(*) AS n FROM compartments").get()?.n);
+	const post = async (connector?: string) => {
+		const response = await app.request("http://localhost/api/documents", {
+			method: "POST",
+			headers: { "content-type": "application/json", "x-test-local": "1", "x-signet-agent-id": "beta" },
+			body: JSON.stringify({
+				source_type: "url",
+				url: "https://example.test/a14-labels",
+				agentId: "beta",
+				connector_id: connector,
+			}),
+		});
+		return { status: response.status, id: (await response.json()).id };
+	};
+	const before = Number(compartments());
+	const open = await post();
+	const hr = await post("hr-import");
+	expect([open.status, hr.status]).toEqual([201, 201]);
+	expect(hr.id).not.toBe(open.id);
+	expect(await post()).toEqual({ status: 200, id: open.id });
+	expect(await post("hr-import")).toEqual({ status: 200, id: hr.id });
+	expect(compartments()).toBe(before);
 	getDbAccessor().withWriteTx((db) => {
 		db.prepare("INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_new','New',?,?)").run(at, at);
 		db.prepare(
 			"INSERT INTO classification_assignments VALUES ('source','future-source','beta','cls_new','carol',?)",
 		).run(at);
 	});
-	expect(await dedupe({ agentId: "beta", sourceId: "future-source" })).toEqual({
-		exists: false,
-		id: null,
-		key: "cls_new",
-	});
+	const labeled = await post("future-source");
+	expect(labeled.status).toBe(201);
+	expect(await post("future-source")).toEqual({ status: 200, id: labeled.id });
+	expect(compartments()).toBe(before + 1);
 });
 
 test("A14d document URL dedupe cannot reveal a hidden duplicate", async () => {
