@@ -7,6 +7,7 @@ import { createProvider } from "../providers"
 import { createBenchmark } from "../benchmarks"
 import { createJudge } from "../judges"
 import { CheckpointManager } from "./checkpoint"
+import { filterQuestionsByType, resolveTargetQuestionIds } from "./selection"
 import { getProviderConfig } from "../utils/config"
 import { openRouterModelSettings, resolveModel } from "../utils/models"
 import { addUsage, emptyUsage } from "../utils/llm"
@@ -40,40 +41,6 @@ export function mergeResumeConcurrency(
 ): ConcurrencyConfig | undefined {
   if (!incoming || Object.keys(incoming).length === 0) return existing
   return { ...(existing ?? {}), ...incoming }
-}
-
-function selectQuestionsBySampling(
-  allQuestions: { questionId: string; questionType: string }[],
-  sampling: SamplingConfig
-): string[] {
-  if (sampling.mode === "full") {
-    return allQuestions.map((q) => q.questionId)
-  }
-
-  if (sampling.mode === "limit" && sampling.limit) {
-    return allQuestions.slice(0, sampling.limit).map((q) => q.questionId)
-  }
-
-  if (sampling.mode === "sample" && sampling.perCategory) {
-    const byType: Record<string, { questionId: string; questionType: string }[]> = {}
-    for (const q of allQuestions) {
-      if (!byType[q.questionType]) byType[q.questionType] = []
-      byType[q.questionType].push(q)
-    }
-
-    const selected: string[] = []
-    for (const questions of Object.values(byType)) {
-      if (sampling.sampleType === "random") {
-        const shuffled = [...questions].sort(() => Math.random() - 0.5)
-        selected.push(...shuffled.slice(0, sampling.perCategory).map((q) => q.questionId))
-      } else {
-        selected.push(...questions.slice(0, sampling.perCategory).map((q) => q.questionId))
-      }
-    }
-    return selected
-  }
-
-  return allQuestions.map((q) => q.questionId)
 }
 
 function stableJson(value: unknown): string {
@@ -167,19 +134,6 @@ function recordIngestUsage(
   if (!merged) return
   checkpoint.ingestUsage = merged
   checkpointManager.save(checkpoint)
-}
-
-function filterQuestionsByType<T extends { questionType: string }>(
-  questions: T[],
-  questionTypes?: string[]
-): T[] {
-  if (!questionTypes || questionTypes.length === 0) return questions
-
-  const filters = questionTypes.map((type) => type.toLowerCase())
-  return questions.filter((question) => {
-    const type = question.questionType.toLowerCase()
-    return filters.some((filter) => type === filter || type.includes(filter))
-  })
 }
 
 export class Orchestrator {
@@ -399,19 +353,20 @@ export class Orchestrator {
       )
       effectiveLimit = limit
 
+      targetQuestionIds = resolveTargetQuestionIds(allQuestions, {
+        questionIds,
+        sampling,
+        limit: effectiveLimit,
+      })
       if (questionIds && questionIds.length > 0) {
         logger.info(`Using explicit questionIds: ${questionIds.length} questions`)
-        targetQuestionIds = questionIds
       } else if (sampling) {
-        logger.info(`Using sampling mode: ${sampling.mode}`)
-        targetQuestionIds = selectQuestionsBySampling(allQuestions, sampling)
         checkpoint.sampling = sampling
         logger.info(
-          `Sampling selected ${targetQuestionIds.length} questions from ${allQuestions.length} total`
+          `Sampling (${sampling.mode}) selected ${targetQuestionIds?.length} questions from ${allQuestions.length} total`
         )
       } else if (effectiveLimit) {
         logger.info(`Using limit: ${effectiveLimit}`)
-        targetQuestionIds = allQuestions.slice(0, effectiveLimit).map((q) => q.questionId)
       } else {
         logger.info(`No sampling/limit specified, using all ${allQuestions.length} questions`)
       }

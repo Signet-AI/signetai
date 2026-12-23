@@ -8,6 +8,7 @@ import { listQuestionsCommand } from "./commands/list-questions"
 import { showFailuresCommand } from "./commands/show-failures"
 import { serveCommand } from "./commands/serve"
 import { beamCommand } from "./commands/beam"
+import { planCommand } from "./commands/plan"
 import { listModelsByProvider, MODEL_ALIASES, DEFAULT_ANSWERING_MODEL } from "../utils/models"
 
 function printHelp(): void {
@@ -220,6 +221,9 @@ export async function cli(args: string[]): Promise<void> {
       break
     case "serve":
       await serveCommand(commandArgs)
+      break
+    case "plan":
+      await planCommand(commandArgs)
       break
     case "beam":
       await beamCommand(commandArgs)

@@ -92,6 +92,23 @@ export function assertModelCredentials(modelConfig: ModelConfig): void {
   }
 }
 
+export function modelEndpoint(provider: ModelConfig["provider"]): string {
+  switch (provider) {
+    case "openai":
+      return config.openaiBaseUrl.trim() || "https://api.openai.com/v1"
+    case "anthropic":
+      return "https://api.anthropic.com"
+    case "google":
+      return "https://generativelanguage.googleapis.com"
+    case "zai":
+      return config.zaiBaseUrl
+    case "openrouter":
+      return config.openrouterBaseUrl
+    case "local":
+      return config.localBaseUrl
+  }
+}
+
 export function getLanguageModel(modelConfig: ModelConfig): LanguageModel {
   switch (modelConfig.provider) {
     case "openai":

@@ -82,6 +82,11 @@ export class LongMemEvalBenchmark implements Benchmark {
   private sessionsMap: Map<string, UnifiedSession[]> = new Map()
   private dataPath: string = ""
 
+  hasLocalData(config?: BenchmarkConfig): boolean {
+    const dataPath = config?.dataPath || DEFAULT_DATA_PATH
+    return existsSync(join(process.cwd(), dataPath, "longmemeval_s_cleaned.json"))
+  }
+
   async load(config?: BenchmarkConfig): Promise<void> {
     this.dataPath = config?.dataPath || DEFAULT_DATA_PATH
     const fullPath = join(process.cwd(), this.dataPath)
