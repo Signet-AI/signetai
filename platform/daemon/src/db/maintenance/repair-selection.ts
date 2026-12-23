@@ -133,26 +133,14 @@ export function semanticIdentityNeighborsSql(table: string): string {
 export async function backgroundRunSessions(
 	agentId: string,
 	directories: readonly string[],
-	claudePrefixes: readonly string[],
 	limit: number,
 ): Promise<{ readonly sessions: readonly string[]; readonly total: number }> {
 	const rows = await dbOwnerQuery(
 		ownerStatement(
-			`WITH background AS (
-				SELECT session_key FROM session_transcripts
-				 WHERE +agent_id = ?1 AND project IN (SELECT value FROM json_each(?2))
-				UNION
-				SELECT t.session_key
-				  FROM json_each(?3) p
-				 CROSS JOIN transcript_recovery_files f
-				 CROSS JOIN session_transcripts t
-				 WHERE f.agent_id = ?1 AND f.harness = 'claude-code'
-				   AND f.source_path > p.value AND f.source_path < p.value || char(1114111)
-				   AND t.agent_id = ?1 AND t.harness = 'claude-code' AND t.project IS NULL
-				   AND t.session_key = substr(f.source_path, length(p.value) + 1, length(f.source_path) - length(p.value) - 6)
-			 )
-			 SELECT session_key, COUNT(*) OVER () AS total FROM background ORDER BY session_key LIMIT ?4`,
-			[agentId, JSON.stringify(directories), JSON.stringify(claudePrefixes), limit],
+			`SELECT session_key, COUNT(*) OVER () AS total FROM session_transcripts
+			  WHERE +agent_id = ?1 AND project IN (SELECT value FROM json_each(?2))
+			  ORDER BY session_key LIMIT ?3`,
+			[agentId, JSON.stringify(directories), limit],
 			"all",
 		),
 		{ operation: "repair.background-sessions.read", lane: "read" },

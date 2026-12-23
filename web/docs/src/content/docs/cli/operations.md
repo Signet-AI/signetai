@@ -215,7 +215,7 @@ See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use ea
 
 ## `signet repair background-sessions`
 
-Earlier versions could capture Signet's own background agent runs (Dreaming, daily briefs, and other [ACPX](/configuration/inference-routing/#acpx-targets) work) as if they were your sessions. Signet no longer captures these runs. This command finds the ones already stored for one agent and removes them with the memories derived only from them. A session matches only when it ran in the exact `acpx-background` directory this workspace uses for its own runs, now or in the older `.daemon` layout.
+Earlier versions could capture Signet's own background agent runs (Dreaming, daily briefs, and other [ACPX](/configuration/inference-routing/#acpx-targets) work) as if they were your sessions. Signet now skips a session file that names its own run directory in the first 256 KB. This command finds the ones already stored for one agent and removes them with the memories derived only from them. A session matches only when it is stored with the exact `acpx-background` directory this workspace uses for its own runs, now or in the older `.daemon` layout. Earlier versions stored many Claude Code runs without a directory; the command cannot tell those from your own sessions and leaves them alone.
 
 | Option | Default | Meaning |
 |---|---|---|

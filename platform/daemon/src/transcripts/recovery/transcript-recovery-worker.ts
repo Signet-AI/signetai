@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import { DbOwnerLineBuffer } from "../../db/owner/line-buffer";
 import { handleRecoveryStoreRequest, isRecoveryStoreRequest, RECOVERY_STORE_FRAME_BYTES } from "./store-transport";
-import { backgroundRunDirectories, claudeProjectFolder } from "../../inference/router/background-run";
+import { backgroundRunDirectories } from "../../inference/router/background-run";
 import { logger } from "../../runtime/logging/logger";
 import { hasNativeRuntimeAssets } from "../../runtime/update/native-runtime-assets";
 import { deriveSessionEndFallbackId } from "./session-end";
@@ -119,7 +119,7 @@ function supervisorLaunch(options: TranscriptRecoveryWorkerOptions): {
 	};
 }
 
-export function defaultRoots(): TranscriptRecoveryRoots {
+function defaultRoots(): TranscriptRecoveryRoots {
 	const home = homedir();
 	return {
 		claudeCode: join(home, ".claude", "projects"),
@@ -207,11 +207,7 @@ function readMetadata(
 		project = nonEmptyString(payload?.cwd, parsed.cwd);
 		if (project) break;
 	}
-	const ownRun = project
-		? background.includes(project)
-		: candidate.harness === "claude-code" &&
-			background.map(claudeProjectFolder).includes(basename(dirname(candidate.path)));
-	if (ownRun) return null;
+	if (project && background.includes(project)) return null;
 	sessionKey ??=
 		basename(candidate.path, ".jsonl").match(
 			candidate.harness === "codex" ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i : /^(.+)$/,
