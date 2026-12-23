@@ -8,7 +8,6 @@ import {
 	readdirSync,
 	readlinkSync,
 	realpathSync,
-	rmSync,
 	rmdirSync,
 	statSync,
 	symlinkSync,
@@ -90,8 +89,9 @@ function privateWrite(path: string, content: string | Uint8Array): void {
 function removeBytecode(dir: string): void {
 	const cache = join(dir, "__pycache__");
 	if (!lstat(cache)?.isDirectory()) return;
-	const names = readdirSync(cache);
-	if (names.every((name) => name.endsWith(".pyc"))) rmSync(cache, { recursive: true });
+	for (const entry of readdirSync(cache, { withFileTypes: true }))
+		if (entry.isFile() && entry.name.endsWith(".pyc")) removeFile(join(cache, entry.name));
+	if (readdirSync(cache).length === 0) rmdirSync(cache);
 }
 
 function canonical(path: string): string {

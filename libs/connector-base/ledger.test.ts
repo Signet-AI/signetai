@@ -147,6 +147,18 @@ describe("InstallLedger", () => {
 		expect(readFileSync(config, "utf-8")).toBe("unreadable");
 	});
 
+	it("removes only bytecode from a plugin folder's cache", () => {
+		const plugin = join(home, "plugin");
+		const cache = join(plugin, "__pycache__");
+		open().write(join(plugin, "client.py"), "signet");
+		mkdirSync(join(cache, "personal.pyc"), { recursive: true });
+		writeFileSync(join(cache, "personal.pyc", "notes.txt"), "mine");
+		writeFileSync(join(cache, "client.cpython-313.pyc"), "bytecode");
+		open().uninstall();
+		expect(readdirSync(cache)).toEqual(["personal.pyc"]);
+		expect(readFileSync(join(cache, "personal.pyc", "notes.txt"), "utf-8")).toBe("mine");
+	});
+
 	it("does not take over a skill link the user made", () => {
 		const target = join(home, "skills");
 		mkdirSync(target);
