@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CURRENT_CONFIG_VERSION } from "@signet/core";
@@ -15,7 +15,7 @@ function setupDir(): string {
 afterEach(() => {});
 
 describe("migrateInferenceProviders (#947)", () => {
-	it("rewrites folded harness executors to acpx with the mapped agent", () => {
+	it("rewrites folded harness executors to acpx with the mapped agent", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -51,7 +51,7 @@ inference:
           model: claude-sonnet-4
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("executor: acpx");
 			expect(after).not.toContain("executor: claude-code");
@@ -70,7 +70,7 @@ inference:
 		}
 	});
 
-	it("does not insert a duplicate acpx block if one already exists", () => {
+	it("does not insert a duplicate acpx block if one already exists", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -86,7 +86,7 @@ inference:
           model: opus
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("executor: acpx");
 			expect(after.match(/acpx:/g)).toHaveLength(1);
@@ -96,7 +96,7 @@ inference:
 		}
 	});
 
-	it("compiles legacy provider fields and leaves the command executor for the parser", () => {
+	it("compiles legacy provider fields and leaves the command executor for the parser", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -116,7 +116,7 @@ inference:
           model: x
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("executor: command");
 			expect(after).not.toContain("provider: claude-code");
@@ -127,7 +127,7 @@ inference:
 		}
 	});
 
-	it("is idempotent — a second run is a no-op", () => {
+	it("is idempotent — a second run is a no-op", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -141,9 +141,9 @@ inference:
           model: opus
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after1 = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after2 = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after2).toBe(after1);
 		} finally {
@@ -151,7 +151,7 @@ inference:
 		}
 	});
 
-	it("compiles a nested legacy Kimi provider into the ACPX registry", () => {
+	it("compiles a nested legacy Kimi provider into the ACPX registry", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -163,7 +163,7 @@ inference:
       model: kimi-k2.5
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/executor: acpx/);
 			expect(after).toMatch(/agent: kimi/);
@@ -173,16 +173,16 @@ inference:
 		}
 	});
 
-	it("skips when there is no agent.yaml", () => {
+	it("skips when there is no agent.yaml", async () => {
 		const dir = setupDir();
-		expect(() => migrateAgentConfig(dir)).not.toThrow();
+		await migrateAgentConfig(dir);
 	});
 
-	it("skips an unparseable file without throwing", () => {
+	it("skips an unparseable file without throwing", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(join(dir, "agent.yaml"), "inference:\n  [unterminated");
-			expect(() => migrateAgentConfig(dir)).toThrow();
+			await expect(migrateAgentConfig(dir)).rejects.toThrow();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -190,7 +190,7 @@ inference:
 });
 
 describe("migrateEmbeddingBaseUrl (#1264)", () => {
-	it("rewrites dashboard baseUrl to the daemon's canonical base_url", () => {
+	it("rewrites dashboard baseUrl to the daemon's canonical base_url", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -202,7 +202,7 @@ embedding:
   endpoint: http://127.0.0.1:11434
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("base_url: http://192.168.1.10:11434");
 			expect(after).not.toContain("baseUrl:");
@@ -214,7 +214,7 @@ embedding:
 		}
 	});
 
-	it("keeps the canonical value when both endpoint spellings conflict", () => {
+	it("keeps the canonical value when both endpoint spellings conflict", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -225,7 +225,7 @@ embedding:
   baseUrl: http://192.168.1.10:11434
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("base_url: http://127.0.0.1:11434");
 			expect(after).not.toContain("baseUrl:");
@@ -234,7 +234,7 @@ embedding:
 		}
 	});
 
-	it("leaves retired memory.embeddings configuration for validation", () => {
+	it("leaves retired memory.embeddings configuration for validation", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -245,7 +245,7 @@ embedding:
     baseUrl: http://192.168.1.10:11434
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("memory:");
 			expect(after).toContain("embeddings:");
@@ -255,13 +255,13 @@ embedding:
 		}
 	});
 
-	it("is idempotent after stamping config version 8", () => {
+	it("is idempotent after stamping config version 8", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(join(dir, "agent.yaml"), "embedding:\n  baseUrl: http://192.168.1.10:11434\n");
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after1 = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(after1);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -270,15 +270,15 @@ embedding:
 });
 
 describe("migrateAgentConfig document runner", () => {
-	function migrate(text: string): { readonly dir: string; readonly after: string } {
+	async function migrate(text: string): Promise<{ readonly dir: string; readonly after: string }> {
 		const dir = setupDir();
 		writeFileSync(join(dir, "agent.yaml"), text);
-		migrateAgentConfig(dir);
+		await migrateAgentConfig(dir);
 		return { dir, after: readFileSync(join(dir, "agent.yaml"), "utf-8") };
 	}
 
-	it("flips only the exact legacy default paths (#2168)", () => {
-		const { dir, after } = migrate(
+	it("flips only the exact legacy default paths (#2168)", async () => {
+		const { dir, after } = await migrate(
 			"memory:\n  pipelineV2:\n    graph:\n      enabled: true\n    reranker:\n      enabled: true\n    autonomous:\n      enabled: false\n    hints:\n      enabled: false\n  dreaming:\n    enabled: false\n",
 		);
 		try {
@@ -292,12 +292,12 @@ describe("migrateAgentConfig document runner", () => {
 		}
 	});
 
-	it("replaces an old configVersion instead of adding a duplicate key (#2387)", () => {
+	it("replaces an old configVersion instead of adding a duplicate key (#2387)", async () => {
 		for (const text of [
 			"configVersion: 1\nagent:\n  name: test\n",
 			"configVersion: 2\nconfigVersion: 1\nagent:\n  name: test\n",
 		]) {
-			const { dir, after } = migrate(text);
+			const { dir, after } = await migrate(text);
 			try {
 				expect(after.match(/^configVersion:/gm)).toHaveLength(1);
 				expect(after).toMatch(new RegExp(`^configVersion: ${CURRENT_CONFIG_VERSION}$`, "m"));
@@ -309,9 +309,9 @@ describe("migrateAgentConfig document runner", () => {
 		}
 	});
 
-	it("leaves a current config untouched, including explicit disabled toggles", () => {
+	it("leaves a current config untouched, including explicit disabled toggles", async () => {
 		const text = `configVersion: ${CURRENT_CONFIG_VERSION}\nmemory:\n  pipelineV2:\n    graph:\n      enabled: false\n`;
-		const { dir, after } = migrate(text);
+		const { dir, after } = await migrate(text);
 		try {
 			expect(after).toBe(text);
 		} finally {
@@ -319,8 +319,8 @@ describe("migrateAgentConfig document runner", () => {
 		}
 	});
 
-	it("folds retired executors under the providers alias (#2376)", () => {
-		const { dir, after } = migrate(
+	it("folds retired executors under the providers alias (#2376)", async () => {
+		const { dir, after } = await migrate(
 			"configVersion: 2\ninference:\n  providers:\n    old:\n      executor: codex\n      models:\n        default:\n          model: gpt-5\n",
 		);
 		try {
@@ -331,17 +331,60 @@ describe("migrateAgentConfig document runner", () => {
 		}
 	});
 
-	it("refuses a retired config filename instead of migrating it (#2363)", () => {
+	it("refuses a retired config filename instead of migrating it (#2363)", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(join(dir, "AGENT.yaml"), "agent:\n  name: test\n");
-			expect(() => migrateAgentConfig(dir)).toThrow(/rename it to .*agent\.yaml/);
+			await expect(migrateAgentConfig(dir)).rejects.toThrow(/rename it to .*agent\.yaml/);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
-	it("rejects duplicate non-version keys without rewriting the file", () => {
+	it.skipIf(process.platform === "win32")("keeps the file mode for the migrated file and its backup", async () => {
+		const dir = setupDir();
+		const file = join(dir, "agent.yaml");
+		try {
+			writeFileSync(file, "configVersion: 1\n");
+			chmodSync(file, 0o600);
+			await migrateAgentConfig(dir);
+			expect([file, `${file}.v1.bak`].map((path) => statSync(path).mode & 0o777)).toEqual([0o600, 0o600]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("never overwrites an earlier backup or someone else's temporary file", async () => {
+		const dir = setupDir();
+		const file = join(dir, "agent.yaml");
+		try {
+			writeFileSync(`${file}.v1.bak`, "earlier backup\n");
+			writeFileSync(`${file}.migration.tmp`, "not ours\n");
+			writeFileSync(file, "configVersion: 1\nagent:\n  name: test\n");
+			await migrateAgentConfig(dir);
+			expect(readFileSync(`${file}.v1.bak`, "utf-8")).toBe("earlier backup\n");
+			expect(readFileSync(`${file}.v1.1.bak`, "utf-8")).toBe("configVersion: 1\nagent:\n  name: test\n");
+			expect(readFileSync(`${file}.migration.tmp`, "utf-8")).toBe("not ours\n");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps CRLF line endings and long lines", async () => {
+		const description = "word ".repeat(40).trim();
+		const { dir, after } = await migrate(
+			`configVersion: 1\r\n# note\r\nagent:\r\n  name: test\r\n  description: ${description}\r\n`,
+		);
+		try {
+			expect(after).toBe(
+				`configVersion: ${CURRENT_CONFIG_VERSION}\r\n# note\r\nagent:\r\n  name: test\r\n  description: ${description}\r\n`,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects duplicate non-version keys without rewriting the file", async () => {
 		for (const text of [
 			"configVersion: 8\nagent:\n  name: a\nagent:\n  name: b\n",
 			"configVersion: 1\nconfigVersion: 2\nmemory:\n  pipelineV2:\n    enabled: true\n    enabled: false\n",
@@ -349,7 +392,7 @@ describe("migrateAgentConfig document runner", () => {
 			const dir = setupDir();
 			try {
 				writeFileSync(join(dir, "agent.yaml"), text);
-				expect(() => migrateAgentConfig(dir)).toThrow(/duplicate key (agent|memory\.pipelineV2\.enabled)/);
+				await expect(migrateAgentConfig(dir)).rejects.toThrow(/duplicate key (agent|memory\.pipelineV2\.enabled)/);
 				expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(text);
 				expect(readdirSync(dir).filter((name) => name.includes(".bak") || name.includes(".tmp"))).toEqual([]);
 			} finally {

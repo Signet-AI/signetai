@@ -12,7 +12,7 @@ function setupDir(): string {
 }
 
 describe("migrateLegacyRoutingToRegistry (#947 v4, #1004 v5 cleanup)", () => {
-	it("repairs retired synthesis in an already-v8 config before strict loading (#1380)", () => {
+	it("repairs retired synthesis in an already-v8 config before strict loading (#1380)", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -43,7 +43,7 @@ inference:
 `,
 			);
 
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).not.toMatch(/^\s+synthesis:/m);
@@ -55,7 +55,7 @@ inference:
 		}
 	});
 
-	it("compiles legacy extraction and removes the obsolete synthesis block", () => {
+	it("compiles legacy extraction and removes the obsolete synthesis block", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -77,7 +77,7 @@ inference:
 `,
 			);
 			expect(() => readRuntimeConfig(dir)).not.toThrow();
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("inference:");
 			expect(after).toMatch(/accounts:\s*\n\s+legacy-openrouter:/);
@@ -101,7 +101,7 @@ inference:
 		}
 	});
 
-	it("removes retired routing from an already-versioned config before strict loading", () => {
+	it("removes retired routing from an already-versioned config before strict loading", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -125,7 +125,7 @@ memory:
       maxTokens: 1024
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).not.toContain("allowRemoteProviders");
@@ -138,7 +138,7 @@ memory:
 		}
 	});
 
-	it("preserves unsupported routing so strict loading reports the required reconfiguration", () => {
+	it("preserves unsupported routing so strict loading reports the required reconfiguration", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -154,7 +154,7 @@ memory:
 `,
 			);
 
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).toContain("provider: groq");
@@ -164,7 +164,7 @@ memory:
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
-	it("compiles legacy flat extraction routing instead of deleting it", () => {
+	it("compiles legacy flat extraction routing instead of deleting it", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -177,7 +177,7 @@ memory:
     extractionStrength: high
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
 			expect(after).toMatch(/legacy-extraction:/);
@@ -193,7 +193,7 @@ memory:
 		}
 	});
 
-	it("falls back to a valid nested route when flat routing is unsupported", () => {
+	it("falls back to a valid nested route when flat routing is unsupported", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -209,7 +209,7 @@ memory:
       endpoint: https://openrouter.ai/api/v1
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
 			expect(after).toContain("extractionProvider: groq");
@@ -221,7 +221,7 @@ memory:
 		}
 	});
 
-	it("preserves a nested base_url when compiling the legacy route", () => {
+	it("preserves a nested base_url when compiling the legacy route", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -234,7 +234,7 @@ memory:
       base_url: http://127.0.0.1:9999/v1
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
 			expect(after).toMatch(/executor: openai-compatible/);
@@ -245,7 +245,7 @@ memory:
 		}
 	});
 
-	it("creates no account for local providers (ollama/llama-cpp/local-openai-compat)", () => {
+	it("creates no account for local providers (ollama/llama-cpp/local-openai-compat)", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -258,7 +258,7 @@ memory:
       endpoint: http://127.0.0.1:11434
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/executor: ollama/);
 			expect(after).not.toMatch(/legacy-ollama:/);
@@ -268,7 +268,7 @@ memory:
 		}
 	});
 
-	it("leaves the command provider intact for manual reconfiguration", () => {
+	it("leaves the command provider intact for manual reconfiguration", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -281,7 +281,7 @@ memory:
         bin: ./my-script
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("provider: command");
 			expect(after).toContain("bin: ./my-script");
@@ -291,7 +291,7 @@ memory:
 		}
 	});
 
-	it("is idempotent — a second run is a no-op", () => {
+	it("is idempotent — a second run is a no-op", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -303,9 +303,9 @@ memory:
       model: x
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after1 = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after2 = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after2).toBe(after1);
 		} finally {
@@ -313,7 +313,7 @@ memory:
 		}
 	});
 
-	it("stamps v5 even when there is no legacy routing to migrate", () => {
+	it("stamps v5 even when there is no legacy routing to migrate", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -327,7 +327,7 @@ inference:
       executor: openai-compatible
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).toContain("background:");
@@ -336,7 +336,7 @@ inference:
 		}
 	});
 
-	it("cleans flat routing keys from already-migrated v4 configs while preserving tuning", () => {
+	it("cleans flat routing keys from already-migrated v4 configs while preserving tuning", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -366,7 +366,7 @@ inference:
 `,
 			);
 
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
 			expect(after).toMatch(/^configVersion: 9/m);
@@ -382,7 +382,7 @@ inference:
 		}
 	});
 
-	it("keeps canonical strength when the legacy flat value is null", () => {
+	it("keeps canonical strength when the legacy flat value is null", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -396,7 +396,7 @@ memory:
 `,
 			);
 
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
 			expect(after).not.toContain("extractionStrength:");
@@ -406,17 +406,17 @@ memory:
 		}
 	});
 
-	it("skips an unparseable file without throwing", () => {
+	it("skips an unparseable file without throwing", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(join(dir, "agent.yaml"), "memory:\n  [unterminated");
-			expect(() => migrateAgentConfig(dir)).toThrow();
+			await expect(migrateAgentConfig(dir)).rejects.toThrow();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
-	it("removes stale session synthesis routing in v6 and is idempotent", () => {
+	it("removes stale session synthesis routing in v6 and is idempotent", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -446,21 +446,21 @@ inference:
       reasoning: medium
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/^configVersion: 9/m);
 			expect(after).not.toContain("sessionSynthesis");
 			expect(after).not.toContain("legacy-synthesis");
 			expect(after).not.toContain("session_synthesis");
 			expect(after).toContain("target: aggregation/default");
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(after);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
-	it("does not create a synthesis target when synthesis.enabled is false", () => {
+	it("does not create a synthesis target when synthesis.enabled is false", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -476,7 +476,7 @@ inference:
       model: anthropic/claude-haiku
 `,
 			);
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toContain("legacy-extraction");
 			expect(after).not.toContain("sessionSynthesis");
@@ -486,7 +486,7 @@ inference:
 		}
 	});
 
-	it("removes retired extraction writer config in v7 and is idempotent", () => {
+	it("removes retired extraction writer config in v7 and is idempotent", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -507,7 +507,7 @@ memory:
 `,
 			);
 
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 			expect(after).toMatch(/^configVersion: 9/m);
 			for (const key of [
@@ -522,7 +522,7 @@ memory:
 			expect(after).toContain("timeout: 30000");
 			expect(() => loadMemoryConfig(dir)).not.toThrow();
 
-			migrateAgentConfig(dir);
+			await migrateAgentConfig(dir);
 			expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(after);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

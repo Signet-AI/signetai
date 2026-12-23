@@ -2328,7 +2328,7 @@ async function main() {
 	restartedHeartbeatPending = previousExit !== null && previousExit.classification !== "clean";
 	writeDaemonLifecycle(AGENTS_DIR, buildLifecycleRecord("starting"));
 	try {
-		migrateAgentConfig(AGENTS_DIR);
+		await migrateAgentConfig(AGENTS_DIR);
 	} catch (err) {
 		logger.warn("config-migration", "Config migration failed; continuing startup", {
 			error: err instanceof Error ? err.message : String(err),
