@@ -25,8 +25,17 @@ import { registerOntologyRoutes } from "../http/routes/ontology-routes";
 import type { ReadScope } from "../recall/scope/read-scope";
 
 const author = { userId: null, credential: "system" };
-const hiddenScope: ReadScope = { reach: { kind: "own", agentId: "team" }, compartments: [], projects: null };
-const readableScope: ReadScope = { ...hiddenScope, compartments: [91] };
+const hiddenScope: ReadScope = {
+	reach: { kind: "own", agentId: "team" },
+	compartments: [],
+	projects: null,
+	source: { dreaming: { agentId: "team", compartmentId: null } },
+};
+const readableScope: ReadScope = {
+	...hiddenScope,
+	compartments: [91],
+	source: { dreaming: { agentId: "team", compartmentId: 91 } },
+};
 
 describe("manual ontology compartment boundaries", () => {
 	let dir = "";
@@ -73,6 +82,12 @@ describe("manual ontology compartment boundaries", () => {
 	it.each(mutationRoutes)("hides classified rows across %s %s", async (method, path, body) => {
 		getDbAccessor().withWriteTx((db) =>
 			db.exec(`
+		UPDATE organization SET claimed_at=datetime('now'),organization_agent_id='default',agent_model='personal' WHERE id=1;
+		INSERT INTO users (id,username,display_name,role) VALUES ('member','member','Member','operator');
+		INSERT INTO groups (id,name) VALUES ('group','Group');
+		INSERT INTO group_members (group_id,user_id,role) VALUES ('group','member','member');
+		INSERT INTO agents (id,name,kind,read_policy,owner_group_id,created_at,updated_at) VALUES ('team','Team','team','isolated','group',datetime('now'),datetime('now'));
+		INSERT INTO auth_sessions (id,user_id,kind,token_hash,access_expires_at) VALUES ('fixture-session','member','browser','fixture',strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 day'));
 		INSERT INTO entities (id,name,canonical_name,entity_type,agent_id,compartment_id,created_at,updated_at) VALUES ('target','Hidden','hidden','project','team',91,datetime('now'),datetime('now'));
 		INSERT INTO epistemic_assertions(id,agent_id,subject_entity_id,predicate,content,normalized_content,asserted_at,created_by,created_at,updated_at,compartment_id) VALUES ('assertion','team','target','believes','hidden','hidden',datetime('now'),'test',datetime('now'),datetime('now'),91);
 		INSERT INTO ontology_proposals(id,agent_id,operation,status,payload,confidence,rationale,evidence,created_by,created_at,updated_at,compartment_id) VALUES ('proposal','team','create_entity','pending','{"name":"Hidden proposed"}',0.9,'hidden','[]','test',datetime('now'),datetime('now'),91);`),
@@ -82,6 +97,8 @@ describe("manual ontology compartment boundaries", () => {
 			kind: "user" as const,
 			userId: "member",
 			role: "operator" as const,
+			credential: { kind: "session" as const, id: "fixture-session" },
+			sessionId: "fixture-session",
 			boundAgentId: "team",
 			groupIds: ["group"],
 		};
