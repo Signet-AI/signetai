@@ -123,7 +123,7 @@ export async function connectedHarnesses(
 	options: { readonly env?: Env } = {},
 ): Promise<readonly string[]> {
 	const connected: string[] = [];
-	for (const harness of new Set([...(await readConnectedHarnesses(options)), ...catalog])) {
+	for (const harness of catalog) {
 		if (!(await create(harness))?.isConnected()) continue;
 		await recordConnection(connectorRegistryKey(harness, undefined, options.env), options);
 		connected.push(harness);

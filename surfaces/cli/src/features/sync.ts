@@ -22,7 +22,7 @@ interface Deps {
 		basePath: string,
 		options?: { openclawRuntimePath?: "plugin" | "legacy" },
 	) => Promise<void>;
-	readonly connectedHarnesses: (basePath: string) => Promise<readonly string[]>;
+	readonly connectedHarnesses: () => Promise<readonly string[]>;
 	readonly detectedHarnesses: () => Promise<readonly string[]>;
 	readonly getSkillsSourceDir: () => string;
 	readonly getTemplatesDir: () => string;
@@ -209,7 +209,7 @@ async function syncNative(basePath: string, deps: Deps): Promise<number> {
 
 async function syncHarnessHooks(basePath: string, deps: Deps): Promise<number> {
 	let synced = 0;
-	const harnesses = await deps.connectedHarnesses(basePath);
+	const harnesses = await deps.connectedHarnesses();
 	const unconnected = (await deps.detectedHarnesses()).filter((harness) => !harnesses.includes(harness));
 	if (unconnected.length > 0) {
 		console.log(chalk.dim(`  Detected but not connected: ${unconnected.join(", ")} (run signet connect <harness>)`));
