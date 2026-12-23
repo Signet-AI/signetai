@@ -75,6 +75,7 @@ export function atomicWriteText(file: string, content: string | Uint8Array, mode
 	if (containsSignetApiKey(content)) writeMode = (writeMode ?? 0o600) & 0o700;
 	try {
 		writeFileSync(tmp, content, { mode: writeMode });
+		if (writeMode !== undefined) chmodSync(tmp, writeMode);
 		renameSync(tmp, path);
 	} catch (err) {
 		rmSync(tmp, { force: true });

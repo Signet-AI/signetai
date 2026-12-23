@@ -1,6 +1,7 @@
 import "../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
+	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -157,6 +158,20 @@ describe("InstallLedger", () => {
 		open().uninstall();
 		expect(readdirSync(cache)).toEqual(["personal.pyc"]);
 		expect(readFileSync(join(cache, "personal.pyc", "notes.txt"), "utf-8")).toBe("mine");
+	});
+
+	it.skipIf(process.platform === "win32")("restores the exact file mode whatever the umask", () => {
+		const config = join(home, "settings.json");
+		writeFileSync(config, "mine");
+		chmodSync(config, 0o664);
+		const umask = process.umask(0o077);
+		try {
+			open().write(config, "signet");
+			open().uninstall();
+		} finally {
+			process.umask(umask);
+		}
+		expect(statSync(config).mode & 0o777).toBe(0o664);
 	});
 
 	it("does not take over a skill link the user made", () => {
