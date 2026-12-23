@@ -1,4 +1,10 @@
 import type { ReadDb, WriteDb } from "../owner/accessor";
+import { dbOwnerQuery, ownerStatement } from "../owner/runtime";
+import {
+	BACKGROUND_RUN_DIRECTORY,
+	isBackgroundClaudeTranscript,
+	isBackgroundRunDirectory,
+} from "../../inference/router/background-run";
 import { enqueueHintsJob } from "../../workers/prospective-index.js";
 
 const UNLINKED = `FROM memories
@@ -127,4 +133,32 @@ export function semanticIdentityNeighborsSql(table: string): string {
 				WHERE ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED}
 			   )
 			 ORDER BY v.distance`;
+}
+
+export async function backgroundRunSessions(agentId: string): Promise<readonly string[]> {
+	const rows = await dbOwnerQuery(
+		ownerStatement(
+			`WITH background AS MATERIALIZED (
+				SELECT source_path FROM transcript_recovery_files
+				 WHERE agent_id = ?1 AND harness = 'claude-code' AND source_path LIKE '%-' || ?2 || '%'
+			 )
+			 SELECT t.session_key, t.project, b.source_path
+			   FROM session_transcripts t
+			   LEFT JOIN background b ON t.project IS NULL AND instr(b.source_path, t.session_key || '.jsonl') > 0
+			  WHERE t.agent_id = ?1 AND (t.project LIKE '%' || ?2 || '%' OR b.source_path IS NOT NULL)
+			  ORDER BY t.session_key`,
+			[agentId, BACKGROUND_RUN_DIRECTORY],
+			"all",
+		),
+		{ operation: "repair.background-sessions.read", lane: "read" },
+	);
+	return (Array.isArray(rows) ? rows : []).flatMap((row: unknown) =>
+		isRecord(row) &&
+		typeof row.session_key === "string" &&
+		(typeof row.project === "string"
+			? isBackgroundRunDirectory(row.project)
+			: typeof row.source_path === "string" && isBackgroundClaudeTranscript(row.source_path))
+			? [row.session_key]
+			: [],
+	);
 }

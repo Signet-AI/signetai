@@ -4,7 +4,7 @@ import { invalidateAgentScopeCache } from "./agent-id";
 import { IdentityError } from "../../auth/organization-store";
 import type { Principal } from "../../auth/principal";
 import type { OperatorActor } from "../../runtime/operator/job-contract";
-import { deleteSessionTranscript } from "../../transcripts/store/lifecycle";
+import { purgeSessionTranscript } from "../../transcripts/store/purge";
 import { logger } from "../../runtime/logging/logger";
 import { reconcileAgentSources } from "../../auth/agent-access";
 const active = new Set<string>();
@@ -38,19 +38,10 @@ async function run(actor: OperatorActor, jobId: string, agentId: string) {
 			});
 			if (next.more) continue;
 			if (!next.sessionKey) break;
-			let complete = false;
-			for (let continuation = 0; continuation < 64 && Date.now() < deadline; continuation++) {
-				const removed = await deleteSessionTranscript(
-					{ agentId, sessionKey: next.sessionKey, hard: true, changedBy: `user:${actor.userId}` },
-					AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-				);
-				if (removed.status === "complete") {
-					complete = true;
-					break;
-				}
-				if (removed.status !== "pending") break;
-				await new Promise<void>((resolve) => setTimeout(resolve, 50));
-			}
+			const complete = await purgeSessionTranscript(
+				{ agentId, sessionKey: next.sessionKey, changedBy: `user:${actor.userId}` },
+				deadline,
+			);
 			if (!complete) throw new Error("transcript_purge_incomplete");
 		}
 		await operatorRequest({ op: "agent-purge", stage: "finish", actor, jobId, runtimeId: "" });

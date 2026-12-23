@@ -213,6 +213,23 @@ Against an organization, exit `0` without `--wait` means only that the job was s
 
 See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
 
+## `signet repair background-sessions`
+
+Earlier versions could capture Signet's own background agent runs (Dreaming, daily briefs, and other [ACPX](/configuration/inference-routing/#acpx-targets) work) as if they were your sessions. Signet no longer captures these runs. This command finds the ones already stored for one agent, by the background working directory they ran in, and removes them with the memories derived only from them.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--agent <id>` | the daemon's agent | Agent whose captured sessions to check. |
+| `--apply` | off | Purge. Without it the command only counts what it would remove. |
+| `--json` | off | Print the daemon response as JSON, including the session keys in a preview. |
+
+Each run purges up to 50 sessions for up to a minute and says how many remain; repeat it until none do. It exits `1` while sessions remain, or when the repair is refused. Background runs that used a custom `cwd` before the upgrade cannot be told apart from your own sessions, so the command leaves them alone. Delete those with [`DELETE /api/sessions/:key/transcript`](/api/sessions-hooks/#delete-apisessionskeytranscript).
+
+```bash
+signet repair background-sessions
+signet repair background-sessions --apply
+```
+
 ## `signet repair migration-verify`
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If the automatic checks cannot finish, `/health` reports `degraded:integrity-unverified`, and the backup and the next migration wait. Run this command to repeat the check.

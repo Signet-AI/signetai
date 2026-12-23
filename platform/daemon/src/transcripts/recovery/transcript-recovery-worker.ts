@@ -1,4 +1,4 @@
-import { spawnHidden as spawn, type ChildProcess } from "@signet/core";
+import { attempt, spawnHidden as spawn, type ChildProcess } from "@signet/core";
 import { createHash } from "node:crypto";
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import { DbOwnerLineBuffer } from "../../db/owner/line-buffer";
 import { handleRecoveryStoreRequest, isRecoveryStoreRequest, RECOVERY_STORE_FRAME_BYTES } from "./store-transport";
+import { isBackgroundRunDirectory, recordsBackgroundPrompt } from "../../inference/router/background-run";
 import { logger } from "../../runtime/logging/logger";
 import { hasNativeRuntimeAssets } from "../../runtime/update/native-runtime-assets";
 import { deriveSessionEndFallbackId } from "./session-end";
@@ -184,36 +185,26 @@ function nonEmptyString(...values: unknown[]): string | null {
 	return null;
 }
 
-function readMetadata(candidate: RecoveryCandidate, raw: string): TranscriptMetadata | null {
-	for (const line of raw.split(/\r?\n/, 100)) {
-		if (!line.trim()) continue;
-		let parsed: Record<string, unknown> | null = null;
-		try {
-			parsed = record(JSON.parse(line));
-		} catch {
-			continue;
-		}
-		if (!parsed) continue;
-		const payload = record(parsed.payload);
-		const sessionKey =
-			candidate.harness === "codex"
-				? nonEmptyString(payload?.session_id, payload?.id, parsed.session_id, parsed.sessionId)
-				: nonEmptyString(parsed.sessionId, parsed.session_id, payload?.session_id, payload?.id);
-		if (!sessionKey) continue;
-		if (candidate.harness === "claude-code" && parsed.isSidechain === true) return null;
-		const project = nonEmptyString(payload?.cwd, parsed.cwd);
-		return { sessionKey, project, capturedAt: new Date(candidate.mtimeMs).toISOString() };
-	}
+interface TranscriptIdentity {
+	sessionKey: string | null;
+	project: string | null;
+}
 
-	const fallback = basename(candidate.path, ".jsonl").match(
-		candidate.harness === "codex" ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i : /^(.+)$/,
-	)?.[1];
-	if (!fallback) return null;
-	return {
-		sessionKey: fallback,
-		project: null,
-		capturedAt: new Date(candidate.mtimeMs).toISOString(),
-	};
+function belongsToUserSession(candidate: RecoveryCandidate, line: string, identity: TranscriptIdentity): boolean {
+	if (recordsBackgroundPrompt(line)) return false;
+	const parsed = record(attempt(() => JSON.parse(line)));
+	if (!parsed) return true;
+	const payload = record(parsed.payload);
+	const sessionKey =
+		candidate.harness === "codex"
+			? nonEmptyString(payload?.session_id, payload?.id, parsed.session_id, parsed.sessionId)
+			: nonEmptyString(parsed.sessionId, parsed.session_id, payload?.session_id, payload?.id);
+	if (!sessionKey) return true;
+	identity.sessionKey ??= sessionKey;
+	if (identity.project !== null) return true;
+	if (candidate.harness === "claude-code" && parsed.isSidechain === true) return false;
+	identity.project = nonEmptyString(payload?.cwd, parsed.cwd);
+	return identity.project === null || !isBackgroundRunDirectory(identity.project);
 }
 
 const RECOVERY_METADATA_MAX_BYTES = 256 * 1024;
@@ -224,16 +215,37 @@ async function readMetadataFromSource(
 ): Promise<TranscriptMetadata | null> {
 	throwIfAborted(signal);
 	if (candidate.size <= 0) return null;
+	const identity: TranscriptIdentity = { sessionKey: null, project: null };
 	const handle = await open(candidate.path, "r");
 	try {
 		const buffer = Buffer.alloc(Math.min(candidate.size, RECOVERY_METADATA_MAX_BYTES));
-		const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-		throwIfAborted(signal);
-		return readMetadata(candidate, buffer.subarray(0, bytesRead).toString("utf8"));
+		const decoder = new TextDecoder();
+		let partial: string[] = [];
+		for (let offset = 0; offset < candidate.size; ) {
+			const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+			throwIfAborted(signal);
+			if (bytesRead === 0) break;
+			offset += bytesRead;
+			partial.push(decoder.decode(buffer.subarray(0, bytesRead), { stream: true }));
+			if (!partial.at(-1)?.includes("\n")) continue;
+			const lines = partial.join("").split("\n");
+			partial = [lines.pop() ?? ""];
+			if (!lines.every((line) => belongsToUserSession(candidate, line, identity))) return null;
+			if (identity.project !== null) break;
+		}
+		if (!belongsToUserSession(candidate, partial.join(""), identity)) return null;
 	} finally {
 		await handle.close().catch(() => undefined);
 	}
+	const sessionKey =
+		identity.sessionKey ??
+		basename(candidate.path, ".jsonl").match(
+			candidate.harness === "codex" ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i : /^(.+)$/,
+		)?.[1];
+	if (!sessionKey) return null;
+	return { sessionKey, project: identity.project, capturedAt: new Date(candidate.mtimeMs).toISOString() };
 }
+
 function sourceMetadataFingerprint(candidate: RecoveryCandidate): string {
 	return createHash("sha256")
 		.update(String(candidate.size))

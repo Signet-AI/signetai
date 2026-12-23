@@ -112,7 +112,7 @@ function writeAcpxInferenceFixture(root: string): { readonly argsPath: string; r
 		`#!/usr/bin/env bash
 printf '%s\n' "$@" > ${JSON.stringify(argsPath)}
 cat > ${JSON.stringify(promptPath)}
-printf 'acpx:%s\n' "$(cat ${JSON.stringify(promptPath)})"
+printf 'acpx:%s\n' "$(tail -n +2 ${JSON.stringify(promptPath)})"
 `,
 	);
 	chmodSync(bin, 0o755);
@@ -160,7 +160,7 @@ function writeAcpxInferenceFixtureWithoutHooks(root: string): {
 		`#!/usr/bin/env bash
 cat > ${JSON.stringify(promptPath)}
 printf '%s' "\${SIGNET_NO_HOOKS:-}" > ${JSON.stringify(hooksPath)}
-printf 'acpx:%s\n' "$(cat ${JSON.stringify(promptPath)})"
+printf 'acpx:%s\n' "$(tail -n +2 ${JSON.stringify(promptPath)})"
 	`,
 	);
 	chmodSync(bin, 0o755);
@@ -828,7 +828,7 @@ describe("inference route hardening", () => {
 			};
 			expect(body.text).toBe("acpx:through acpx");
 			expect(body.decision?.targetRef).toBe("background-acpx/default");
-			expect(readFileSync(fixture.promptPath, "utf-8")).toBe("through acpx");
+			expect(readFileSync(fixture.promptPath, "utf-8")).toBe("<signet-background-run/>\nthrough acpx");
 			const args = readFileSync(fixture.argsPath, "utf-8").trim().split("\n");
 			expect(args).toContain("--model");
 			expect(args[args.indexOf("--model") + 1]).toBe("gpt-5.4-mini");
@@ -869,7 +869,7 @@ describe("inference route hardening", () => {
 			expect(result.ok).toBe(true);
 			if (!result.ok) return;
 			expect(result.value.text).toBe("acpx:sterile aggregate prompt");
-			expect(readFileSync(fixture.promptPath, "utf-8")).toBe("sterile aggregate prompt");
+			expect(readFileSync(fixture.promptPath, "utf-8")).toBe("<signet-background-run/>\nsterile aggregate prompt");
 			expect(readFileSync(fixture.hooksPath, "utf-8")).toBe("1");
 		} finally {
 			resetInferenceRouterForTests();
