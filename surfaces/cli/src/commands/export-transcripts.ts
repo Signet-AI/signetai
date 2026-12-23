@@ -69,20 +69,7 @@ export function registerExportTranscriptsCommand(exportCmd: Command, deps: Expor
 				if (!result.ok) throw new Error(result.error ?? `Transcript export failed: ${result.reason}`);
 				if (!result.response.body) throw new Error("Empty export response");
 				const output = options.output ? createWriteStream(options.output, { flags: "wx" }) : process.stdout;
-				let tail = "";
-				await pipeline(
-					Readable.fromWeb(result.response.body),
-					async function* (chunks: AsyncIterable<Buffer>) {
-						for await (const chunk of chunks) {
-							tail = (tail + chunk.toString("utf8")).slice(-128);
-							yield chunk;
-						}
-					},
-					output,
-					{ end: Boolean(options.output) },
-				);
-				const skipped = /\{"kind":"summary","skipped":(\d+)\}\]?\n$/.exec(tail)?.[1];
-				if (skipped) console.error(chalk.yellow(`  Skipped ${skipped} conversation(s) with nothing to import`));
+				await pipeline(Readable.fromWeb(result.response.body), output, { end: Boolean(options.output) });
 			},
 		);
 }

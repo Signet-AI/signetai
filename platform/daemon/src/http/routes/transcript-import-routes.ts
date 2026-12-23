@@ -1,7 +1,7 @@
 import { failure } from "../../auth/identity-middleware";
 import { classifyCoreIsolationError } from "../../auth/write-destination";
 import { resolveImportSourceIdentity } from "../../sources/imports/source-identity";
-import { exportSummary } from "../../transcripts/import/adapter";
+import { logger } from "../../runtime/logging/logger";
 import { encodeTranscriptExport } from "../../embeddings/vectors/projection-worker-client";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { ImportFileRow, ImportJobRow, ImportRecordRow } from "@signet/core-binding";
@@ -345,9 +345,9 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 							return;
 						}
 						const finish = (): void => {
-							const summary = skipped ? exportSummary(skipped) : "";
-							const tail = json ? `${summary && emitted ? "," : ""}${summary}]\n` : summary && `${summary}\n`;
-							if (tail) controller.enqueue(encoder.encode(tail));
+							if (skipped)
+								logger.info("transcripts", "Export left out conversations with no message text", { skipped });
+							if (json) controller.enqueue(encoder.encode("]\n"));
 							controller.close();
 						};
 						let line: string | null = null;
