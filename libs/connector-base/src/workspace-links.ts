@@ -35,7 +35,7 @@ function prune(dir: string, owned: (parent: string) => boolean, keep: string | n
 		const path = join(dir, name);
 		if (name === keep || !lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
 		const target = resolve(dir, readlinkSync(path));
-		if (basename(target) !== name || !owned(dirname(target)) || !directory(target)) continue;
+		if (basename(target) !== name || !owned(dirname(target)) || (existsSync(target) && !directory(target))) continue;
 		remove(path);
 		removed.push(path);
 	}

@@ -245,7 +245,7 @@ describe("OpenCodeConnector — pipeline agent registration", () => {
 		);
 		writeFileSync(jsoncPath, "{ invalid", "utf-8");
 		mkdirSync(join(ocPath(), "plugins"), { recursive: true });
-		writeFileSync(join(ocPath(), "plugins", "signet.mjs"), "plugin", "utf-8");
+		writeFileSync(join(ocPath(), "plugins", "signet.mjs"), "process.env.SIGNET_DAEMON_URL", "utf-8");
 		writeFileSync(join(ocPath(), "plugins", ".signet-api-key"), "secret", "utf-8");
 		const warn = spyOn(console, "warn").mockImplementation(() => {});
 

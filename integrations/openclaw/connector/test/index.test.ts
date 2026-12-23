@@ -2,7 +2,6 @@ import "../../../../tests/support/connector-safety.js";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
-	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -15,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectHarness } from "@signet/connector-base";
+import { configDirectory } from "@signet/core/private-state";
 import { OpenClawConnector } from "../src/index";
 import { ConnectorRegistry, writeKeyFile } from "../../../../libs/sdk/src/node";
 
@@ -122,13 +122,14 @@ it("reinstall removes legacy inline credentials from config and its managed back
 		}),
 	);
 	const workspace = join(tmpRoot, "agents");
-	const result = await new OpenClawConnector().install(workspace, {
+	const connector = new OpenClawConnector();
+	const result = await connector.install(workspace, {
 		configureWorkspace: false,
 		runtimePath: "legacy",
 	});
 	expect(result.success).toBe(true);
 	expect(readFileSync(configPath, "utf8")).not.toContain(secret);
-	const backups = join(workspace, ".daemon", "connectors", "openclaw.backups");
+	const backups = join(configDirectory(), "connector-installs", connector.installId(), "backups");
 	for (const name of readdirSync(backups)) expect(readFileSync(join(backups, name), "utf8")).not.toContain(secret);
 });
 
@@ -789,33 +790,27 @@ describe("OpenClaw install ledger", () => {
 		mkdirSync(workspace, { recursive: true });
 		const connector = new OpenClawConnector();
 		const written = connector.installHookFiles(workspace);
-		expect(written.map((path) => path.slice(workspace.length))).toContain("/hooks/agent-memory/MIGRATION.md");
+		expect(written).toContain(join(workspace, "hooks", "agent-memory", "MIGRATION.md"));
 
 		await connector.uninstall(workspace);
 
 		expect(written.filter((path) => existsSync(path))).toEqual([]);
 	});
 
-	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-		"leaves the config untouched when its backup cannot be saved",
-		async () => {
-			const configPath = join(tmpRoot, "openclaw.json");
-			const original = `${JSON.stringify({ plugins: { entries: {} } })}\n`;
-			writeFileSync(configPath, original);
-			mkdirSync(`${configPath}.signet-backup`);
-			process.env.OPENCLAW_CONFIG_PATH = configPath;
-			const workspace = join(tmpRoot, "agents");
-			const runtime = join(workspace, ".daemon");
-			mkdirSync(runtime, { recursive: true });
-			chmodSync(runtime, 0o500);
-			try {
-				await new OpenClawConnector().install(workspace, { configureWorkspace: false, runtimePath: "legacy" });
-			} catch {}
-			chmodSync(runtime, 0o700);
+	it("connect fails and leaves the config untouched when its backup cannot be saved", async () => {
+		const configPath = join(tmpRoot, "openclaw.json");
+		const original = `${JSON.stringify({ plugins: { entries: {} } })}\n`;
+		writeFileSync(configPath, original);
+		process.env.OPENCLAW_CONFIG_PATH = configPath;
+		const connector = new OpenClawConnector({ configureWorkspace: false, runtimePath: "legacy" });
+		const store = join(configDirectory(), "connector-installs", connector.installId());
+		mkdirSync(store, { recursive: true });
+		writeFileSync(join(store, "backups"), "not a directory");
 
-			expect(readFileSync(configPath, "utf-8")).toBe(original);
-		},
-	);
+		await expect(connectHarness(connector, join(tmpRoot, "agents"))).rejects.toThrow(/could not save/);
+
+		expect(readFileSync(configPath, "utf-8")).toBe(original);
+	});
 });
 
 describe("OpenClaw plugin package step", () => {
@@ -833,7 +828,7 @@ describe("OpenClaw plugin package step", () => {
 		const connector = new OpenClawConnector({
 			version: "9.9.9",
 			configureWorkspace: false,
-			pluginPackage: (_basePath, version) => {
+			pluginPackage: async (_basePath, version) => {
 				requested.push(version);
 				return pkg;
 			},
@@ -856,7 +851,7 @@ describe("OpenClaw plugin package step", () => {
 		const connector = new OpenClawConnector({
 			version: "9.9.9",
 			configureWorkspace: false,
-			pluginPackage: () => undefined,
+			pluginPackage: async () => undefined,
 		});
 
 		await expect(connectHarness(connector, workspace)).rejects.toThrow(/plugin-package/);

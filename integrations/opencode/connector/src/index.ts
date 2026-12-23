@@ -186,7 +186,8 @@ export class OpenCodeConnector extends BaseConnector {
 		const opencodePath = this.getOpenCodePath();
 		const filesRemoved: string[] = [];
 
-		for (const path of [this.getPluginFilePath(opencodePath), this.getApiKeyFilePath(opencodePath)]) {
+		const plugin = this.isInstalled() ? [this.getPluginFilePath(opencodePath)] : [];
+		for (const path of [...plugin, this.getApiKeyFilePath(opencodePath)]) {
 			if (!existsSync(path)) continue;
 			rmSync(path);
 			filesRemoved.push(path);

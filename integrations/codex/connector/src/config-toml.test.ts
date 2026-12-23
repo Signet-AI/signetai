@@ -1692,6 +1692,7 @@ describe("CodexConnector.install — launcher and auth", () => {
 		const key = "sig_sk_windows_fixture_not_a_secret";
 		try {
 			Reflect.set(process, "platform", "win32");
+			process.env.APPDATA = tempHome;
 			process.env.SIGNET_PORT = String(server.port);
 			process.env.SIGNET_API_KEY = key;
 			process.env.SIGNET_HOOK_COMMAND = JSON.stringify(["C:\\Host Tools\\signet.exe"]);

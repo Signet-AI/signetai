@@ -39,7 +39,13 @@ ${action === "connect" ? `await connectHarness(kimi, ${JSON.stringify(workspace)
 async function run(action: "connect" | "disconnect", count: number): Promise<void> {
 	const children = Array.from({ length: count }, () =>
 		Bun.spawn([process.execPath, "-e", connector(action)], {
-			env: { ...process.env, HOME: home, SIGNET_HOOK_COMMAND: "/opt/signet/bin/signet" },
+			env: {
+				...process.env,
+				HOME: home,
+				KIMI_SHARE_DIR: join(home, ".kimi"),
+				KIMI_CODE_HOME: undefined,
+				SIGNET_HOOK_COMMAND: "/opt/signet/bin/signet",
+			},
 			stdout: "pipe",
 			stderr: "pipe",
 		}),
@@ -49,8 +55,7 @@ async function run(action: "connect" | "disconnect", count: number): Promise<voi
 	const codes = await Promise.all(children.map((child) => child.exited));
 	rmSync(join(root, "go"), { force: true });
 	const errors = await Promise.all(children.map((child) => new Response(child.stderr).text()));
-	expect({ codes, errors }).toEqual({ codes: codes.map(() => 0), errors: errors.map((error) => error) });
-	expect(codes.every((code) => code === 0)).toBe(true);
+	expect({ codes, errors }).toEqual({ codes: codes.map(() => 0), errors: errors.map(() => "") });
 }
 
 test("two processes connecting at once leave a ledger that disconnects exactly", async () => {

@@ -1,27 +1,35 @@
 import "../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
-	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readdirSync,
 	readlinkSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { InstallLedger } from "./src/ledger";
+import { transaction } from "./src/transaction";
 
 let root: string;
 let workspace: string;
 let home: string;
+const saved = { HOME: process.env.HOME, APPDATA: process.env.APPDATA };
+
+const open = (): InstallLedger => new InstallLedger(InstallLedger.id("demo", home)).enter(workspace);
+const store = (): string => join(root, ".config", "signet", "connector-installs", InstallLedger.id("demo", home));
 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), "signet-ledger-"));
+	process.env.HOME = root;
+	process.env.APPDATA = join(root, ".config");
 	workspace = join(root, "agents");
 	home = join(root, "harness");
 	mkdirSync(join(workspace, "skills", "alpha"), { recursive: true });
@@ -29,7 +37,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	chmodSync(root, 0o700);
+	for (const [key, value] of Object.entries(saved)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
 	rmSync(root, { recursive: true, force: true });
 });
 
@@ -38,37 +49,102 @@ describe("InstallLedger", () => {
 		const config = join(home, "settings.json");
 		const plugin = join(home, "plugin.js");
 		writeFileSync(config, '{"user":true}\n');
-		const ledger = InstallLedger.open(workspace, "demo");
+		const ledger = open();
 		ledger.write(config, '{"user":true,"signet":1}\n');
 		ledger.write(plugin, "plugin");
-		const reopened = InstallLedger.open(workspace, "demo");
-		reopened.write(config, '{"user":true,"signet":2}\n');
-		const result = InstallLedger.open(workspace, "demo").uninstall();
+		open().write(config, '{"user":true,"signet":2}\n');
+		const result = open().uninstall();
 		expect(readFileSync(config, "utf-8")).toBe('{"user":true}\n');
 		expect(existsSync(plugin)).toBe(false);
 		expect(result.restored).toEqual([config]);
 		expect(result.removed).toEqual([plugin]);
-		expect(InstallLedger.open(workspace, "demo").paths()).toEqual([]);
+		expect(existsSync(store())).toBe(false);
 	});
 
-	it("keeps files the user changed after Signet wrote them", () => {
-		const plugin = join(home, "plugin.js");
-		InstallLedger.open(workspace, "demo").write(plugin, "plugin");
-		writeFileSync(plugin, "user edit");
-		const result = InstallLedger.open(workspace, "demo").uninstall();
-		expect(readFileSync(plugin, "utf-8")).toBe("user edit");
-		expect(result.kept).toEqual([plugin]);
+	it("keeps files the user changed after Signet wrote them, whatever they became", () => {
+		const edited = join(home, "edited.js");
+		const replaced = join(home, "replaced.js");
+		const after = join(home, "after.js");
+		const ledger = open();
+		for (const path of [after, replaced, edited]) ledger.write(path, "plugin");
+		writeFileSync(edited, "user edit");
+		rmSync(replaced);
+		mkdirSync(replaced);
+		const result = open().uninstall();
+		expect(readFileSync(edited, "utf-8")).toBe("user edit");
+		expect(statSync(replaced).isDirectory()).toBe(true);
+		expect(result.kept).toEqual([edited, replaced]);
+		expect(existsSync(after)).toBe(false);
 	});
 
 	it("aborts the write when the backup cannot be saved", () => {
 		const config = join(home, "settings.json");
 		writeFileSync(config, "user");
-		const runtime = join(workspace, ".daemon");
-		mkdirSync(runtime, { recursive: true });
-		chmodSync(runtime, 0o500);
-		expect(() => InstallLedger.open(workspace, "demo").write(config, "signet")).toThrow();
-		chmodSync(runtime, 0o700);
+		mkdirSync(store(), { recursive: true });
+		writeFileSync(join(store(), "backups"), "not a directory");
+		expect(() => open().write(config, "signet")).toThrow();
 		expect(readFileSync(config, "utf-8")).toBe("user");
+	});
+
+	it("keeps the previous record when a later write fails", () => {
+		const config = join(home, "settings.json");
+		writeFileSync(config, "user");
+		open().write(config, "signet v1");
+		expect(() =>
+			open().write(config, "signet v2", {
+				write: () => {
+					throw new Error("disk full");
+				},
+			}),
+		).toThrow("disk full");
+		open().write(config, "signet v2");
+		open().uninstall();
+		expect(readFileSync(config, "utf-8")).toBe("user");
+	});
+
+	it.each([true, false])("writes and restores through a config symlink; target exists=%s", (exists) => {
+		const real = join(root, "dotfiles", "settings.json");
+		const config = join(home, "settings.json");
+		mkdirSync(dirname(real), { recursive: true });
+		if (exists) writeFileSync(real, "user");
+		symlinkSync(real, config);
+		open().write(config, "signet");
+		expect(readFileSync(real, "utf-8")).toBe("signet");
+		open().uninstall();
+		expect(readlinkSync(config)).toBe(real);
+		expect(existsSync(real) ? readFileSync(real, "utf-8") : null).toBe(exists ? "user" : null);
+	});
+
+	it("never keeps a Signet key in a backup", () => {
+		const config = join(home, "settings.json");
+		writeFileSync(config, '{"env":{"SIGNET_API_KEY":"sig_sk_abcdef_123456"},"mine":1}');
+		open().write(config, "signet");
+		for (const name of readdirSync(join(store(), "backups")))
+			expect(readFileSync(join(store(), "backups", name), "utf-8")).toBe('{"env":{"SIGNET_API_KEY":""},"mine":1}');
+	});
+
+	it("undoes the first workspace's install when another workspace takes over the harness home", () => {
+		const config = join(home, "settings.json");
+		writeFileSync(config, "user");
+		const ledger = open();
+		ledger.write(config, "signet A");
+		ledger.write(join(home, "only-a.js"), "a");
+		const other = new InstallLedger(InstallLedger.id("demo", home)).enter(join(root, "other"));
+		other.write(config, "signet B");
+		expect(existsSync(join(home, "only-a.js"))).toBe(false);
+		open().uninstall();
+		expect(readFileSync(config, "utf-8")).toBe("user");
+	});
+
+	it("names one install whether or not the harness home exists yet", () => {
+		const real = join(root, "real");
+		mkdirSync(real);
+		symlinkSync(real, join(root, "link"));
+		const before = InstallLedger.id("demo", join(root, "link", "harness"));
+		mkdirSync(join(real, "harness"));
+		expect(InstallLedger.id("demo", join(root, "link", "harness"))).toBe(before);
+		expect(InstallLedger.id("demo", join(real, "harness"))).toBe(before);
+		expect(InstallLedger.id("demo", home)).not.toBe(before);
 	});
 
 	it("links skills without replacing entries it does not own and removes only its links", () => {
@@ -76,37 +152,54 @@ describe("InstallLedger", () => {
 		mkdirSync(join(workspace, "skills", "beta"), { recursive: true });
 		mkdirSync(target, { recursive: true });
 		symlinkSync(join(root, "elsewhere"), join(target, "beta"));
-		const conflicts = InstallLedger.open(workspace, "demo").linkSkills(join(workspace, "skills"), target);
+		const conflicts = open().linkSkills(join(workspace, "skills"), target);
 		expect(conflicts).toEqual([join(target, "beta")]);
 		expect(readlinkSync(join(target, "alpha"))).toBe(join(workspace, "skills", "alpha"));
-		InstallLedger.open(workspace, "demo").uninstall();
+		open().uninstall();
 		expect(existsSync(join(target, "alpha"))).toBe(false);
 		expect(lstatSync(join(target, "beta")).isSymbolicLink()).toBe(true);
 	});
 });
 
-describe("InstallLedger.transaction", () => {
+describe("transaction", () => {
 	it("restores files, links and the ledger when the attempt fails", async () => {
+		const real = join(root, "dotfiles.json");
 		const config = join(home, "settings.json");
-		writeFileSync(config, "before");
-		const ledger = InstallLedger.open(workspace, "demo");
-		ledger.write(join(home, "kept.js"), "v1");
+		const secret = join(home, "secret.env");
+		writeFileSync(real, "before");
+		symlinkSync(real, config);
+		writeFileSync(secret, "mine", { mode: 0o600 });
+		open().write(join(home, "kept.js"), "v1");
 		await expect(
-			InstallLedger.transaction(workspace, "demo", [config], async () => {
-				const attempt = InstallLedger.open(workspace, "demo");
-				attempt.write(config, "after");
+			transaction([config, secret], async () => {
+				const attempt = open();
+				writeFileSync(config, "in place");
+				rmSync(secret);
 				attempt.write(join(home, "kept.js"), "v2");
 				attempt.write(join(home, "new", "file.js"), "new");
 				attempt.linkSkills(join(workspace, "skills"), join(home, "skills"));
 				throw new Error("attempt failed");
 			}),
 		).rejects.toThrow("attempt failed");
-		expect(readFileSync(config, "utf-8")).toBe("before");
+		expect(readlinkSync(config)).toBe(real);
+		expect(readFileSync(real, "utf-8")).toBe("before");
+		expect(statSync(secret).mode & 0o777).toBe(process.platform === "win32" ? 0o666 : 0o600);
 		expect(readFileSync(join(home, "kept.js"), "utf-8")).toBe("v1");
 		expect(existsSync(join(home, "new"))).toBe(false);
 		expect(existsSync(join(home, "skills"))).toBe(false);
-		InstallLedger.open(workspace, "demo").uninstall();
+		open().uninstall();
 		expect(existsSync(join(home, "kept.js"))).toBe(false);
-		expect(readFileSync(config, "utf-8")).toBe("before");
+	});
+
+	it("leaves no ledger behind when a first attempt fails", async () => {
+		writeFileSync(join(home, "settings.json"), "user");
+		await expect(
+			transaction([], async () => {
+				open().write(join(home, "settings.json"), "signet");
+				throw new Error("attempt failed");
+			}),
+		).rejects.toThrow("attempt failed");
+		expect(readFileSync(join(home, "settings.json"), "utf-8")).toBe("user");
+		expect(existsSync(join(root, ".config"))).toBe(false);
 	});
 });

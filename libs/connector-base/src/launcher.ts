@@ -5,7 +5,7 @@ import { isExistingFile, isJsonObject, readManagedTrimmedEnv, type ResolvedComma
 export const SIGNET_MCP_STDIO_WORKER_ENV = "SIGNET_MCP_STDIO_WORKER";
 
 export function quoteCommandArg(value: string, platform: NodeJS.Platform = process.platform): string {
-	if (/^[A-Za-z0-9_./\\:@+=,-]+$/.test(value)) return value;
+	if ((platform === "win32" ? /^[A-Za-z0-9_./\\:@+=,-]+$/ : /^[A-Za-z0-9_./:@+=,-]+$/).test(value)) return value;
 	if (platform === "win32") {
 		return `"${value.replace(/[%^&|<>!"]/g, (char) => (char === "%" ? "%%" : `^${char}`))}"`;
 	}

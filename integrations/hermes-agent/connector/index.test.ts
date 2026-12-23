@@ -1840,7 +1840,7 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 
 		const connector = new HermesAgentConnector({ profile: "owned" });
 		const install = await connector.install(join(home, ".agents"));
-		const result = await connector.uninstall(tmpRoot);
+		const result = await connector.uninstall(join(home, ".agents"));
 
 		expect(install.success).toBe(true);
 		expect(result.filesRemoved).toContain(join(profile, "plugins", "signet"));
@@ -1863,9 +1863,9 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 		marker.targetKind = "repo";
 		writeFileSync(markerPath, JSON.stringify(marker));
 
-		const result = await connector.uninstall(tmpRoot);
+		const result = await connector.uninstall(join(home, ".agents"));
 
-		expect(result.filesRemoved).toEqual([]);
+		expect(result.filesRemoved).toEqual([join(profile, ".env")]);
 		expect(existsSync(join(profile, "plugins", "signet"))).toBe(true);
 	});
 
@@ -1912,7 +1912,7 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 		marker.targetKind = "user";
 		writeFileSync(markerPath, JSON.stringify(marker));
 
-		await expect(connector.uninstall(tmpRoot)).rejects.toThrow(/unowned Hermes plugin path/);
+		await expect(connector.uninstall(join(home, ".agents"))).rejects.toThrow(/unowned Hermes plugin path/);
 		expect(existsSync(plugin)).toBe(true);
 	});
 
@@ -1930,7 +1930,7 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 		const plugin = join(profile, "plugins", "signet");
 		symlinkSync(victim, join(plugin, "victim-link"));
 
-		await connector.uninstall(tmpRoot);
+		await connector.uninstall(join(home, ".agents"));
 
 		expect(existsSync(victim)).toBe(true);
 		expect(existsSync(plugin)).toBe(false);
@@ -2358,7 +2358,8 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const isolatedRoot = mkdtempSync(join(import.meta.dir, "isolated-embedded-connector-"));
 		const isolatedDistDir = join(isolatedRoot, "runtime", "cli", "dist");
 		mkdirSync(isolatedDistDir, { recursive: true });
-		cpSync(join(import.meta.dir, "src", "index.ts"), join(isolatedDistDir, "index.ts"));
+		for (const file of ["index.ts", "home.ts"])
+			cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
 
 		try {
 			const isolatedModule = await import(
@@ -2378,7 +2379,8 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const isolatedRoot = mkdtempSync(join(import.meta.dir, "isolated-missing-connector-"));
 		const isolatedDistDir = join(isolatedRoot, "runtime", "cli", "dist");
 		mkdirSync(isolatedDistDir, { recursive: true });
-		cpSync(join(import.meta.dir, "src", "index.ts"), join(isolatedDistDir, "index.ts"));
+		for (const file of ["index.ts", "home.ts"])
+			cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
 
 		try {
 			const isolatedModule = await import(
@@ -2484,7 +2486,8 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const isolatedRoot = mkdtempSync(join(import.meta.dir, "isolated-connector-"));
 		const isolatedDistDir = join(isolatedRoot, "runtime", "cli", "dist");
 		mkdirSync(isolatedDistDir, { recursive: true });
-		cpSync(join(import.meta.dir, "src", "index.ts"), join(isolatedDistDir, "index.ts"));
+		for (const file of ["index.ts", "home.ts"])
+			cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
 
 		process.env.SIGNET_DIR = signetDir;
 		process.env.HERMES_HOME = join(tmpRoot, ".hermes");

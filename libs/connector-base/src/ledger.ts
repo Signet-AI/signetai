@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	lstatSync,
@@ -7,22 +7,19 @@ import {
 	readdirSync,
 	readlinkSync,
 	realpathSync,
-	renameSync,
 	rmSync,
 	rmdirSync,
 	statSync,
 	symlinkSync,
 	unlinkSync,
-	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { basename, dirname, join, resolve } from "node:path";
+import { attempt } from "@signet/core/attempt";
+import { configDirectory } from "@signet/core/private-state";
 import { isJsonObject } from "./config";
-import { exclusive } from "./lock";
-import { capture, inTransaction, transaction } from "./transaction";
+import { atomicWriteText, followLink } from "./files";
+import { capture, inTransaction } from "./transaction";
 import { denied } from "./workspace-links";
-import { atomicWriteText } from "./files";
 
 type FileEntry = { readonly kind: "file"; readonly path: string; readonly hash: string; readonly prior: string | null };
 type LinkEntry = { readonly kind: "link"; readonly path: string; readonly target: string };
@@ -57,13 +54,8 @@ function readBytes(path: string): Buffer | null {
 	}
 }
 
-function lstat(path: string): ReturnType<typeof lstatSync> | null {
-	try {
-		return lstatSync(path);
-	} catch (error) {
-		if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
-		throw error;
-	}
+function lstat(path: string): ReturnType<typeof lstatSync> | undefined {
+	return lstatSync(path, { throwIfNoEntry: false });
 }
 
 function parseEntry(value: unknown): Entry {
@@ -82,155 +74,92 @@ function parseEntry(value: unknown): Entry {
 }
 
 function privateWrite(path: string, content: string | Uint8Array): void {
+	capture(path);
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	const tmp = join(dirname(path), `.${randomBytes(6).toString("hex")}.tmp`);
-	try {
-		writeFileSync(tmp, content, { mode: 0o600 });
-		renameSync(tmp, path);
-	} catch (error) {
-		rmSync(tmp, { force: true });
-		throw error;
-	}
+	atomicWriteText(path, content, 0o600);
 }
 
-export type PreviousInstall =
-	| { readonly kind: "none" }
-	| { readonly kind: "found"; readonly workspace: string }
-	| { readonly kind: "unknown"; readonly reason: string };
-
-function canonical(home: string): string {
-	return lstat(home) ? realpathSync(home) : resolve(home);
+function canonical(path: string): string {
+	if (statSync(path, { throwIfNoEntry: false })) return realpathSync(path);
+	const parent = dirname(path);
+	return parent === path ? path : join(canonical(parent), basename(path));
 }
 
-function pointer(key: string, home: string): string {
-	const id = digest(Buffer.from(canonical(home))).slice(0, 16);
-	return join(signetConfigDir(), "connector-installs", `${ledgerKey(key)}.${id}.json`);
-}
-
-function signetConfigDir(env: NodeJS.ProcessEnv = process.env): string {
-	const appData = env.APPDATA?.trim();
-	if (process.platform === "win32" && appData) return join(appData, "signet");
-	return join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".config", "signet");
-}
-
-export function ledgerKey(value: string): string {
-	return /^[a-z0-9][a-z0-9.-]{0,63}$/.test(value) ? value : digest(Buffer.from(value)).slice(0, 32);
+function withoutSignetKeys(bytes: Buffer): Buffer {
+	return bytes.includes("sig_sk_") ? Buffer.from(bytes.toString("utf-8").replace(/sig_sk_[^\s"'\\]+/g, "")) : bytes;
 }
 
 export class InstallLedger {
-	private entries: Entry[];
+	private entries: readonly Entry[] = [];
+	private owner: string | null = null;
+	private readonly dir: string;
 	private readonly file: string;
 	private readonly backups: string;
 
-	private constructor(dir: string, key: string) {
-		this.file = join(dir, `${key}.json`);
-		this.backups = join(dir, `${key}.backups`);
+	constructor(install: string) {
+		this.dir = join(configDirectory(), "connector-installs", install);
+		this.file = join(this.dir, "ledger.json");
+		this.backups = join(this.dir, "backups");
 		const raw = readBytes(this.file);
-		if (raw === null) {
-			this.entries = [];
-			return;
-		}
-		const parsed: unknown = JSON.parse(raw.toString("utf-8"));
-		if (!isJsonObject(parsed) || parsed.version !== 1 || !Array.isArray(parsed.entries))
-			throw new Error(`Connector install ledger is unreadable: ${this.file}`);
+		if (raw === null) return;
+		const parsed: unknown = attempt(() => JSON.parse(raw.toString("utf-8")));
+		if (
+			!isJsonObject(parsed) ||
+			parsed.version !== 1 ||
+			typeof parsed.workspace !== "string" ||
+			!Array.isArray(parsed.entries)
+		)
+			throw new Error(`Connector install ledger is unreadable. Move ${this.file} away, then try again`);
+		this.owner = parsed.workspace;
 		this.entries = parsed.entries.map(parseEntry);
 	}
 
-	static open(workspace: string, key: string): InstallLedger {
-		return new InstallLedger(InstallLedger.dir(workspace), ledgerKey(key));
+	static id(harness: string, home: string): string {
+		return `${harness}.${digest(Buffer.from(canonical(resolve(home)))).slice(0, 16)}`;
 	}
 
-	static transaction<T>(workspace: string, key: string, track: readonly string[], run: () => Promise<T>): Promise<T> {
-		return InstallLedger.exclusive(workspace, key, () =>
-			transaction([join(InstallLedger.dir(workspace), `${ledgerKey(key)}.json`), ...track], run),
-		);
+	get workspace(): string | null {
+		return this.owner;
 	}
 
-	static exclusive<T>(workspace: string, key: string, run: () => Promise<T>): Promise<T> {
-		const dir = InstallLedger.dir(workspace);
-		if (!lstat(workspace)) return run();
-		return exclusive(join(dir, `${ledgerKey(key)}.lock`), run);
+	enter(workspace: string): this {
+		if (this.owner !== null && this.owner !== workspace) this.uninstall();
+		this.owner = workspace;
+		return this;
 	}
 
-	static current(key: string, home: string): PreviousInstall {
-		const raw = readBytes(pointer(key, home));
-		if (raw === null) return { kind: "none" };
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(raw.toString("utf-8"));
-		} catch (error) {
-			if (!(error instanceof SyntaxError)) throw error;
-			return { kind: "unknown", reason: error.message };
-		}
-		if (!isJsonObject(parsed) || typeof parsed.workspace !== "string" || parsed.home !== canonical(home))
-			return { kind: "unknown", reason: "the record does not name a workspace for this harness home" };
-		return { kind: "found", workspace: parsed.workspace };
-	}
-
-	static claim(key: string, home: string, workspace: string): void {
-		const path = pointer(key, home);
-		const missing: string[] = [];
-		for (let dir = dirname(path); lstat(dir) === null; dir = dirname(dir)) missing.unshift(dir);
-		for (const dir of missing) capture(dir);
-		capture(path);
-		privateWrite(path, `${JSON.stringify({ workspace, home: canonical(home) })}\n`);
-	}
-
-	static vacate(key: string, home: string, workspace: string): void {
-		const previous = InstallLedger.current(key, home);
-		if (previous.kind !== "found" || previous.workspace !== workspace) return;
-		const path = pointer(key, home);
-		capture(path);
-		rmSync(path, { force: true });
-		for (const dir of [dirname(path), dirname(dirname(path))]) {
-			if (!lstat(dir)?.isDirectory() || readdirSync(dir).length > 0) return;
-			capture(dir);
-			rmdirSync(dir);
-		}
-	}
-
-	private static dir(workspace: string): string {
-		return join(resolveWorkspaceLayout(workspace).runtime, "connectors");
-	}
-
-	paths(): readonly string[] {
-		return this.entries.map((entry) => entry.path);
-	}
-
-	write(path: string, content: string | Uint8Array, options: LedgerWriteOptions = {}): boolean {
+	write(file: string, content: string | Uint8Array, options: LedgerWriteOptions = {}): boolean {
+		const path = followLink(file);
 		const bytes = Buffer.from(content);
-		const hash = digest(bytes);
 		const current = readBytes(path);
-		const entry = this.find(path);
-		const prior =
-			entry?.kind === "file" && current !== null && digest(current) === entry.hash
-				? entry.prior
-				: current === null ||
-						(options.signet !== undefined &&
-							(current.equals(bytes) || options.signet.some((marker) => current.includes(marker))))
-					? null
-					: this.backup(options.backup ? Buffer.from(options.backup(current)) : current);
-		this.directory(dirname(path));
+		const signet =
+			options.signet !== undefined &&
+			current !== null &&
+			(current.equals(bytes) || options.signet.some((marker) => current.includes(marker)));
+		const prior = signet ? null : this.prior(path, current, options.backup);
 		capture(path);
-		this.record({ kind: "file", path, hash, prior });
+		this.directory(dirname(path));
+		const previous = this.entries;
+		this.record({ kind: "file", path, hash: digest(bytes), prior });
 		if (current?.equals(bytes)) {
 			if (options.mode !== undefined && (statSync(path).mode & 0o777) !== options.mode) chmodSync(path, options.mode);
 			return false;
 		}
-		if (options.write) options.write(path, content);
-		else atomicWriteText(path, content, options.mode);
+		try {
+			if (options.write) options.write(path, content);
+			else atomicWriteText(path, content, options.mode);
+		} catch (error) {
+			this.entries = previous;
+			this.persist();
+			throw error;
+		}
 		return true;
 	}
 
-	adopt<T>(path: string, change: () => T): T {
+	adopt<T>(file: string, change: () => T): T {
+		const path = followLink(file);
 		const current = readBytes(path);
-		const entry = this.find(path);
-		const prior =
-			entry?.kind === "file" && current !== null && digest(current) === entry.hash
-				? entry.prior
-				: current === null
-					? null
-					: this.backup(current);
+		const prior = this.prior(path, current);
 		capture(path);
 		if (current !== null) this.record({ kind: "file", path, hash: digest(current), prior });
 		const result = change();
@@ -241,24 +170,19 @@ export class InstallLedger {
 
 	link(target: string, path: string): LinkOutcome {
 		const stat = lstat(path);
+		capture(path);
 		if (stat) {
 			if (!stat.isSymbolicLink()) return "conflict";
 			const current = readlinkSync(path);
-			if (current !== target) {
-				const entry = this.find(path);
-				if (entry?.kind !== "link" || entry.target !== current) return "conflict";
-				capture(path);
-				this.record({ kind: "link", path, target });
-				unlinkSync(path);
-				symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
-				return "linked";
-			}
+			const entry = this.find(path);
+			if (current !== target && (entry?.kind !== "link" || entry.target !== current)) return "conflict";
 			this.record({ kind: "link", path, target });
-			return "linked";
+			if (current === target) return "linked";
+			unlinkSync(path);
+		} else {
+			this.directory(dirname(path));
+			this.record({ kind: "link", path, target });
 		}
-		this.directory(dirname(path));
-		capture(path);
-		this.record({ kind: "link", path, target });
 		symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
 		return "linked";
 	}
@@ -287,18 +211,18 @@ export class InstallLedger {
 	release(path: string): void {
 		if (!lstat(path)) return;
 		capture(path);
-		this.entries = this.entries.filter((entry) => entry.path !== path);
-		this.persist();
+		this.forget(path);
 		unlinkSync(path);
 	}
 
 	remove(path: string): boolean {
 		const current = readBytes(path);
-		this.entries = this.entries.filter((entry) => entry.path !== path);
-		this.persist();
+		if (current !== null) {
+			this.backup(current);
+			capture(path);
+		}
+		this.forget(path);
 		if (current === null) return false;
-		this.backup(current);
-		capture(path);
 		unlinkSync(path);
 		return true;
 	}
@@ -309,30 +233,24 @@ export class InstallLedger {
 		const kept: string[] = [];
 		for (const entry of [...this.entries].reverse()) {
 			try {
+				const stat = lstat(entry.path);
+				if (!stat) continue;
 				capture(entry.path);
 				if (entry.kind === "dir") {
-					if (lstat(entry.path)?.isDirectory() && readdirSync(entry.path).length === 0) {
-						rmdirSync(entry.path);
-						removed.push(entry.path);
-					}
+					if (!stat.isDirectory() || readdirSync(entry.path).length > 0) continue;
+					rmdirSync(entry.path);
+					removed.push(entry.path);
 					continue;
 				}
-				if (entry.kind === "link") {
-					const stat = lstat(entry.path);
-					if (!stat) continue;
-					if (stat.isSymbolicLink() && readlinkSync(entry.path) === entry.target) {
-						unlinkSync(entry.path);
-						removed.push(entry.path);
-					} else kept.push(entry.path);
-					continue;
-				}
-				const current = readBytes(entry.path);
-				if (current === null) continue;
-				if (digest(current) !== entry.hash) {
+				const unchanged =
+					entry.kind === "link"
+						? stat.isSymbolicLink() && readlinkSync(entry.path) === entry.target
+						: stat.isFile() && digest(readFileSync(entry.path)) === entry.hash;
+				if (!unchanged) {
 					kept.push(entry.path);
 					continue;
 				}
-				if (entry.prior === null) {
+				if (entry.kind === "link" || entry.prior === null) {
 					unlinkSync(entry.path);
 					removed.push(entry.path);
 					continue;
@@ -347,24 +265,18 @@ export class InstallLedger {
 			}
 		}
 		this.entries = [];
+		this.owner = null;
 		capture(this.file);
 		rmSync(this.file, { force: true });
-		if (kept.length === 0 && !inTransaction()) rmSync(this.backups, { recursive: true, force: true });
+		if (kept.length === 0 && !inTransaction()) rmSync(this.dir, { recursive: true, force: true });
 		return { removed, restored, kept };
 	}
 
 	private directory(path: string): void {
-		mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-		const missing: string[] = [];
-		for (let dir = path; lstat(dir) === null; dir = dirname(dir)) {
-			if (dirname(dir) === dir) break;
-			missing.unshift(dir);
-		}
-		for (const dir of missing) {
-			capture(dir);
-			this.record({ kind: "dir", path: dir });
-			if (lstat(dir) === null) mkdirSync(dir);
-		}
+		if (lstat(path)) return;
+		this.directory(dirname(path));
+		this.record({ kind: "dir", path });
+		mkdirSync(path);
 	}
 
 	private find(path: string): Entry | undefined {
@@ -372,21 +284,39 @@ export class InstallLedger {
 	}
 
 	private record(next: Entry): void {
-		const index = this.entries.findIndex((entry) => entry.path === next.path);
-		if (index === -1) this.entries.push(next);
-		else this.entries[index] = next;
+		const known = this.find(next.path);
+		if (JSON.stringify(known) === JSON.stringify(next)) return;
+		this.entries = known
+			? this.entries.map((entry) => (entry === known ? next : entry))
+			: [...this.entries, next];
+		this.persist();
+	}
+
+	private forget(path: string): void {
+		if (!this.find(path)) return;
+		this.entries = this.entries.filter((entry) => entry.path !== path);
 		this.persist();
 	}
 
 	private persist(): void {
-		privateWrite(this.file, `${JSON.stringify({ version: 1, entries: this.entries }, null, 2)}\n`);
+		privateWrite(
+			this.file,
+			`${JSON.stringify({ version: 1, workspace: this.owner, entries: this.entries }, null, 2)}\n`,
+		);
+	}
+
+	private prior(path: string, current: Buffer | null, clean?: LedgerWriteOptions["backup"]): string | null {
+		if (current === null) return null;
+		const entry = this.find(path);
+		if (entry?.kind === "file" && digest(current) === entry.hash) return entry.prior;
+		return this.backup(clean ? Buffer.from(clean(current)) : current);
 	}
 
 	private backup(bytes: Buffer): string {
-		const hash = digest(bytes);
+		const safe = withoutSignetKeys(bytes);
+		const hash = digest(safe);
 		const target = join(this.backups, hash);
-		if (readBytes(target)?.equals(bytes)) return hash;
-		privateWrite(target, bytes);
+		if (!readBytes(target)?.equals(safe)) privateWrite(target, safe);
 		return hash;
 	}
 }

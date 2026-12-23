@@ -8,14 +8,14 @@ export {
 	forgetConnection,
 	readConnectedHarnesses,
 	recordConnection,
+	refreshIdentity,
 } from "./lifecycle";
+export { type PendingRevoke, PendingRevokes } from "./revocations";
 export {
 	IDENTITY_FILES,
-	identityWritable,
 	isSignetGeneratedFile,
 	projectIdentity,
 	removeGeneratedIdentity,
-	renderIdentity,
 	type IdentityName,
 	type IdentityProjection,
 	type IdentitySources,
@@ -27,7 +27,9 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { readManagedTrimmedEnv } from "./config";
 import { InstallLedger } from "./ledger";
-import { preserving } from "./transaction";
+import { connectHarness, disconnectHarness } from "./lifecycle";
+import { exclusive, holding } from "./lock";
+import { preserving, transaction } from "./transaction";
 export { isJsonObject, isExistingFile, readTrimmedEnv, readManagedTrimmedEnv, type ResolvedCommand } from "./config";
 export {
 	atomicWriteJson,
@@ -38,7 +40,6 @@ export {
 } from "./files";
 export {
 	InstallLedger,
-	ledgerKey,
 	type LedgerUninstall,
 	type LedgerWriteOptions,
 	type LinkOutcome,
@@ -119,36 +120,24 @@ export abstract class BaseConnector {
 		}
 		return agentsPath;
 	}
-	protected ledgerKey(): string {
-		return this.harnessId;
-	}
-	protected ledger(basePath: string): InstallLedger {
-		return InstallLedger.open(expandHome(basePath), this.ledgerKey());
-	}
 	installHome(): string {
 		return dirname(this.getConfigPath());
 	}
-	transact<T>(basePath: string, run: (notes: readonly string[]) => Promise<T>): Promise<T> {
-		const workspace = expandHome(basePath);
-		const home = this.installHome();
-		return InstallLedger.transaction(
-			workspace,
-			this.ledgerKey(),
-			[...this.getInstallPaths(), join(workspace, "AGENTS.md")],
-			async () => {
-				const previous = InstallLedger.current(this.ledgerKey(), home);
-				const notes: string[] = [];
-				if (previous.kind === "found" && previous.workspace !== workspace) await this.uninstall(previous.workspace);
-				if (previous.kind === "unknown") {
-					await preserving(this.ledger(workspace).paths(), () => this.removeSignatures(workspace));
-					notes.push(
-						`Signet could not read the previous install record (${previous.reason}); removed earlier Signet entries by signature`,
-					);
-				}
-				const result = await run(notes);
-				InstallLedger.claim(this.ledgerKey(), home, workspace);
-				return result;
-			},
+	installId(): string {
+		return InstallLedger.id(this.harnessId, this.installHome());
+	}
+	protected ledger(basePath: string): InstallLedger {
+		return new InstallLedger(this.installId()).enter(expandHome(basePath));
+	}
+	exclusive<T>(run: () => Promise<T>, wait?: AbortSignal): Promise<T> {
+		return exclusive(this.installId(), run, wait);
+	}
+	underHeldLock<T>(run: () => Promise<T>): Promise<T> {
+		return holding(this.installId(), run);
+	}
+	transact<T>(basePath: string, run: () => Promise<T>): Promise<T> {
+		return this.exclusive(() =>
+			transaction([...this.getInstallPaths(), join(expandHome(basePath), "AGENTS.md")], run),
 		);
 	}
 	protected linkWorkspaceSkills(ledger: InstallLedger, basePath: string, home: string): readonly string[] {
@@ -171,25 +160,18 @@ export abstract class BaseConnector {
 	}
 	abstract install(basePath: string): Promise<InstallResult>;
 	protected abstract removeSignatures(basePath: string): Promise<UninstallResult>;
-	uninstall(basePath: string): Promise<UninstallResult> {
-		const workspace = expandHome(basePath);
-		return InstallLedger.exclusive(workspace, this.ledgerKey(), async () => {
-			const result = await this.replay(workspace);
-			InstallLedger.vacate(this.ledgerKey(), this.installHome(), workspace);
-			return result;
-		});
-	}
-	private async replay(basePath: string): Promise<UninstallResult> {
-		const ledger = this.ledger(basePath);
-		const known = ledger.paths();
-		const replay = ledger.uninstall();
-		const rest = await preserving(known, () => this.removeSignatures(basePath));
-		const removed = [...replay.removed, ...rest.filesRemoved.filter((path) => !known.includes(path))];
-		const patched = [...replay.restored, ...(rest.configsPatched ?? [])];
+	async uninstall(basePath: string): Promise<UninstallResult> {
+		const ledger = new InstallLedger(this.installId());
+		const workspace = ledger.workspace ?? expandHome(basePath);
+		const { removed, restored, kept } = ledger.uninstall();
+		const rest = await preserving(kept, () => this.removeSignatures(workspace));
+		const filesRemoved = new Set([...removed, ...rest.filesRemoved.filter((path) => !kept.includes(path))]);
 		return {
-			filesRemoved: [...new Set(removed)],
-			configsPatched: [...new Set(patched)].filter((path) => !removed.includes(path)),
-			kept: replay.kept,
+			filesRemoved: [...filesRemoved],
+			configsPatched: [...new Set([...restored, ...(rest.configsPatched ?? [])])].filter(
+				(path) => !filesRemoved.has(path),
+			),
+			kept,
 		};
 	}
 	abstract isInstalled(): boolean;
@@ -518,7 +500,7 @@ export function runConnectorInstaller(
 		}
 
 		if (parsed.command === "uninstall") {
-			const result = await connector.uninstall(basePath);
+			const result = await disconnectHarness(connector, basePath);
 			console.log(`${label}: uninstalled`);
 			printConnectorInstallerList("Files removed", result.filesRemoved);
 			printConnectorInstallerList("Configs patched", result.configsPatched);
@@ -544,7 +526,7 @@ export function runConnectorInstaller(
 			});
 			return;
 		}
-		const result = await connector.install(basePath);
+		const result = await connectHarness(connector, basePath);
 		console.log(result.message || `${label}: installed`);
 		printConnectorInstallerList("Files written", result.filesWritten);
 		printConnectorInstallerList("Configs patched", result.configsPatched);

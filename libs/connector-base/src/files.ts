@@ -6,15 +6,18 @@ import {
 	fchmodSync,
 	fstatSync,
 	ftruncateSync,
+	lstatSync,
 	openSync,
 	readFileSync,
+	readlinkSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 	writeSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { readManagedTrimmedEnv } from "./config";
 
 export function resolveSignetApiKey(): string | undefined {
@@ -58,7 +61,14 @@ export function writeConfigText(path: string, content: string | Uint8Array): voi
 	}
 }
 
-export function atomicWriteText(path: string, content: string | Uint8Array, mode?: number): void {
+export function followLink(path: string): string {
+	if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return path;
+	if (statSync(path, { throwIfNoEntry: false })) return realpathSync(path);
+	return followLink(resolve(dirname(path), readlinkSync(path)));
+}
+
+export function atomicWriteText(file: string, content: string | Uint8Array, mode?: number): void {
+	const path = followLink(file);
 	const tmp = join(dirname(path), `.${randomBytes(6).toString("hex")}.tmp`);
 	const existing = mode === undefined ? statSync(path, { throwIfNoEntry: false }) : undefined;
 	let writeMode = mode ?? (existing ? existing.mode & 0o777 : undefined);

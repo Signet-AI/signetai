@@ -22,20 +22,14 @@ import {
 	BaseConnector,
 	type InstallResult,
 	type UninstallResult,
-	connectorRegistryKey,
 	resolveInstallApiKey,
 } from "@signet/connector-base";
+import { hermesUserHome, resolveHome } from "./home";
 import { execFileSyncHidden, expandHome } from "@signet/core";
 import { NodeTransport, resolveTarget } from "@signet/sdk/node";
 import { SignetApiError } from "@signet/sdk";
 
-function hermesUserHome(env: NodeJS.ProcessEnv): string {
-	return env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
-}
-
-export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
-	return env.HERMES_HOME?.trim() || join(hermesUserHome(env), ".hermes");
-}
+export { resolveHome };
 
 export function resolveRepo(env: NodeJS.ProcessEnv = process.env): string | null {
 	const configured = env.HERMES_REPO?.trim();
@@ -1531,7 +1525,7 @@ function sanitizedEnv(name: string): string {
 	return (process.env[name]?.trim() || "").replace(/[\r\n]+/g, "");
 }
 
-function _trustedOriginForDaemonUrl(daemonUrl: string): string | null {
+function trustedOriginForDaemonUrl(daemonUrl: string): string | null {
 	try {
 		return new URL(daemonUrl).origin;
 	} catch {
@@ -1627,10 +1621,6 @@ export class HermesAgentConnector extends BaseConnector {
 		this.target = target;
 	}
 
-	protected ledgerKey(): string {
-		return connectorRegistryKey(this.harnessId, this.getHermesHome());
-	}
-
 	installHome(): string {
 		return this.getHermesHome();
 	}
@@ -1656,17 +1646,23 @@ export class HermesAgentConnector extends BaseConnector {
 		const hermesHome = this.getHermesHome();
 		return resolveConfigPath(hermesHome, this.target?.profile ? hermesHome : undefined);
 	}
-	getInstallPaths(): readonly string[] {
+	private getPluginDirs(): readonly string[] {
 		const repo = this.getHermesRepo();
+		return [getUserPluginTargetDir(this.getHermesHome()), ...(repo ? [getRepoPluginTargetDir(repo)] : [])];
+	}
+
+	getInstallPaths(): readonly string[] {
+		const home = this.getHermesHome();
 		return [
 			this.getConfigPath(),
-			getUserPluginTargetDir(this.getHermesHome()),
-			...(repo ? [getRepoPluginTargetDir(repo)] : []),
+			getProviderBackupPath(home),
+			join(home, ".env"),
+			...this.getPluginDirs().flatMap((dir) => [...PLUGIN_FILES, INSTALL_MARKER_FILE].map((file) => join(dir, file))),
 		];
 	}
 
 	getConfigPaths(): readonly string[] {
-		return [...this.getInstallPaths(), join(this.getHermesHome(), "profiles")];
+		return [this.getConfigPath(), ...this.getPluginDirs(), join(this.getHermesHome(), "profiles")];
 	}
 
 	async install(basePath: string, options: HermesConnectorOptions = {}): Promise<InstallResult> {
@@ -1775,6 +1771,7 @@ export class HermesAgentConnector extends BaseConnector {
 			if (changed) {
 				ensureTargetDirectory(hermesHome, targetRoot);
 				ledger.write(envPath, envContent, {
+					mode: 0o600,
 					write: (target, bytes) => writePrivateTargetFile(target, String(bytes), targetRoot),
 				});
 				configsPatched.push(envPath);
