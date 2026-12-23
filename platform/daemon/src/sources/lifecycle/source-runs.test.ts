@@ -340,4 +340,17 @@ describe("source run admission", () => {
 		expect(admit(source({ id: "obsidian:two" }))).toBeUndefined();
 		expect(kept()).toBe(0);
 	});
+
+	test("a run that settles after its source was held, forgotten, and released leaves nothing behind", async () => {
+		const { started, admit, runs } = harness();
+		admit();
+		await flush();
+		const hold = runs.hold(AGENT, "obsidian:one");
+		runs.forget(AGENT, "obsidian:one");
+		hold.release();
+		expect(Reflect.get(runs, "slots").size).toBe(1);
+		started[0]?.finish({ status: "complete", indexed: 1 });
+		await hold.settled;
+		expect(Reflect.get(runs, "slots").size).toBe(0);
+	});
 });
