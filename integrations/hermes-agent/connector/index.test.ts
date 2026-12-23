@@ -2358,8 +2358,7 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const isolatedRoot = mkdtempSync(join(import.meta.dir, "isolated-embedded-connector-"));
 		const isolatedDistDir = join(isolatedRoot, "runtime", "cli", "dist");
 		mkdirSync(isolatedDistDir, { recursive: true });
-		for (const file of ["index.ts", "home.ts"])
-			cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
+		for (const file of ["index.ts", "home.ts"]) cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
 
 		try {
 			const isolatedModule = await import(
@@ -2379,8 +2378,7 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const isolatedRoot = mkdtempSync(join(import.meta.dir, "isolated-missing-connector-"));
 		const isolatedDistDir = join(isolatedRoot, "runtime", "cli", "dist");
 		mkdirSync(isolatedDistDir, { recursive: true });
-		for (const file of ["index.ts", "home.ts"])
-			cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
+		for (const file of ["index.ts", "home.ts"]) cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
 
 		try {
 			const isolatedModule = await import(
@@ -2486,8 +2484,7 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const isolatedRoot = mkdtempSync(join(import.meta.dir, "isolated-connector-"));
 		const isolatedDistDir = join(isolatedRoot, "runtime", "cli", "dist");
 		mkdirSync(isolatedDistDir, { recursive: true });
-		for (const file of ["index.ts", "home.ts"])
-			cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
+		for (const file of ["index.ts", "home.ts"]) cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
 
 		process.env.SIGNET_DIR = signetDir;
 		process.env.HERMES_HOME = join(tmpRoot, ".hermes");
