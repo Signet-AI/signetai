@@ -1,7 +1,21 @@
 import type { OperationOutcome } from "@signet/core-binding";
 import { QUEUE_BATCH } from "../../runtime/operator/queue-batch";
 import { linkMemoryToEntities, previewMemoryEntityLinks } from "../../recall/graph/inline-entity-linker.js";
-import { countUnhinted, countUnlinked, enqueueHintBatch, unlinkedMemories } from "./repair-selection";
+import {
+	ACTIVE_EMBEDDING_PROFILE_SQL,
+	countUnhinted,
+	countUnlinked,
+	DEDUP_AGENT,
+	DEDUP_IDENTITY,
+	DEDUP_MEMBER,
+	DEDUP_UNPROTECTED,
+	EMBEDDING_INDEX_STATE_TABLE_SQL,
+	enqueueHintBatch,
+	semanticCandidatesSql,
+	semanticIdentityNeighborsSql,
+	semanticWindowSql,
+	unlinkedMemories,
+} from "./repair-selection";
 import type { SemanticDedupCursorKey } from "./repair-cursor";
 import {
 	memoriesFtsNeedsTokenizerRepair,
@@ -1867,10 +1881,6 @@ export interface DedupStats {
 	readonly totalActive: number;
 }
 
-const DEDUP_AGENT = "COALESCE(NULLIF(m.agent_id, ''), 'default') = ?";
-const DEDUP_IDENTITY = `json_object('agentId', COALESCE(NULLIF(m.agent_id, ''), 'default'), 'project', COALESCE(m.project, ''), 'scope', COALESCE(m.scope, '__NULL__'), 'visibility', COALESCE(m.visibility, 'global'), 'compartmentId', m.compartment_id)`;
-const DEDUP_MEMBER = `m.is_deleted = 0 AND ${DEDUP_AGENT} AND ${DEDUP_IDENTITY} = ?`;
-const DEDUP_UNPROTECTED = "m.pinned = 0 AND m.manual_override = 0";
 const DEDUP_COLUMNS = `m.id, m.content, ${DEDUP_IDENTITY} AS identity, m.tags, m.importance,
 	m.access_count, m.update_count, m.updated_at, m.pinned, m.manual_override`;
 const SEMANTIC_CANDIDATE_CAP = 100;
@@ -2250,13 +2260,13 @@ async function semanticVectorTable(owner: DbOwnerClient): Promise<string> {
 	const present = await ownerQueryOne<{ readonly name: string }>(
 		owner,
 		"repair.semantic-duplicates.schema",
-		"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'embedding_index_state'",
+		EMBEDDING_INDEX_STATE_TABLE_SQL,
 	);
 	const state = present
 		? await ownerQueryOne<{ readonly active_profile_json?: unknown }>(
 				owner,
 				"repair.semantic-duplicates.projection",
-				"SELECT active_profile_json FROM embedding_index_state WHERE id = 1",
+				ACTIVE_EMBEDDING_PROFILE_SQL,
 			)
 		: undefined;
 	return activeVectorProjectionTable({ prepare: () => ({ get: () => state }) });
@@ -2277,7 +2287,6 @@ async function findSemanticNeighbors(
 	threshold: number,
 	options: DbOwnerMaintenanceOptions,
 ): Promise<readonly SemanticMember[]> {
-	const vector = `(SELECT embedding FROM ${table} WHERE id = ?)`;
 	const qualifying = (hits: readonly SemanticHit[]): readonly SemanticMember[] =>
 		hits
 			.flatMap(({ id, embeddingId, content, distance }) =>
@@ -2289,15 +2298,7 @@ async function findSemanticNeighbors(
 	const window = await ownerQueryAll<SemanticHit>(
 		owner,
 		"repair.semantic-duplicates.window",
-		`WITH hits AS MATERIALIZED (
-			SELECT id, distance FROM ${table} WHERE embedding MATCH ${vector} AND k = ?
-		 )
-		 SELECT m.id, e.id AS embeddingId, hits.distance,
-			CASE WHEN ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED} THEN m.content END AS content
-		 FROM hits
-		 LEFT JOIN embeddings e ON e.id = hits.id AND e.source_type = 'memory'
-		 LEFT JOIN memories m ON m.id = e.source_id
-		 ORDER BY hits.distance`,
+		semanticWindowSql(table),
 		[seed.embeddingId, SEMANTIC_WINDOW, agentId, seed.identity],
 		options,
 	);
@@ -2310,17 +2311,7 @@ async function findSemanticNeighbors(
 		await ownerQueryAll<SemanticHit>(
 			owner,
 			"repair.semantic-duplicates.identity-neighbors",
-			`SELECT m.id, e.id AS embeddingId, m.content, v.distance
-			 FROM ${table} v
-			 JOIN embeddings e ON e.id = v.id
-			 JOIN memories m ON m.id = e.source_id
-			 WHERE v.embedding MATCH ${vector} AND k = ?
-			   AND v.id IN (
-				SELECT e.id FROM memories m
-				JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
-				WHERE ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED}
-			   )
-			 ORDER BY v.distance`,
+			semanticIdentityNeighborsSql(table),
 			[seed.embeddingId, SEMANTIC_NEIGHBORS + 1, agentId, seed.identity],
 			options,
 		),
@@ -2352,15 +2343,7 @@ async function findSemanticDuplicates(
 		const candidates = await ownerQueryAll<SemanticCandidate>(
 			owner,
 			"repair.semantic-duplicates.candidates",
-			`SELECT m.id, m.content, m.created_at AS createdAt, e.id AS embeddingId, ${DEDUP_IDENTITY} AS identity
-			 FROM memories m
-			 JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
-			 JOIN ${table} v ON v.id = e.id
-			 WHERE m.is_deleted = 0 AND ${DEDUP_UNPROTECTED}
-			   AND ${DEDUP_AGENT}
-			   AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
-			 ORDER BY m.created_at DESC, m.id DESC
-			 LIMIT ?`,
+			semanticCandidatesSql(table),
 			[agentId, after.createdAt, after.createdAt, after.id, SEMANTIC_CANDIDATE_CAP + 1],
 			queryOptions(),
 		);
