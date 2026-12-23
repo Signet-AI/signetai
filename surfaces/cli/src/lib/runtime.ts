@@ -14,6 +14,7 @@ import {
 	spawnSyncHidden as spawnSync,
 	type SpawnSyncReturns,
 } from "@signet/core";
+import { atomicFileWrite } from "@signet/core/private-state";
 import { randomUUID } from "node:crypto";
 import { assertHostPortAvailable, probeHostDaemon, probeOwnedDaemon } from "./host-target.js";
 import {
@@ -2004,6 +2005,13 @@ export function buildLaunchdDaemonPlist(input: LaunchdDaemonPlistInput): string 
 	});
 }
 
+export async function writeLaunchdDaemonPlist(input: LaunchdDaemonPlistInput, home?: string): Promise<string> {
+	const plistPath = launchdDaemonPlistPath(input.agentsDir, home);
+	mkdirSync(dirname(plistPath), { recursive: true });
+	await atomicFileWrite(plistPath, buildLaunchdDaemonPlist(input), 0o600);
+	return plistPath;
+}
+
 export function buildLaunchdDaemonStartArgs(plistPath: string): string[] {
 	return ["bootstrap", currentLaunchdDomain(), plistPath];
 }
@@ -2227,23 +2235,18 @@ export async function startDaemon(
 			}
 			rmSync(migration.legacyPlistPath, { force: true });
 		}
-		const plistPath = launchdDaemonPlistPath(agentsDir);
-		mkdirSync(dirname(plistPath), { recursive: true });
-		writeFileSync(
-			plistPath,
-			buildLaunchdDaemonPlist({
-				daemonPath,
-				agentsDir,
-				runtime,
-				port,
-				host: net.host,
-				bind: net.bind,
-				startupLogPath,
-				startAttemptId,
-				bunInspect: inspectorForwarding.childInspector,
-				telemetryEnv: process.env,
-			}),
-		);
+		const plistPath = await writeLaunchdDaemonPlist({
+			daemonPath,
+			agentsDir,
+			runtime,
+			port,
+			host: net.host,
+			bind: net.bind,
+			startupLogPath,
+			startAttemptId,
+			bunInspect: inspectorForwarding.childInspector,
+			telemetryEnv: process.env,
+		});
 		let bootout: SpawnSyncReturns<Buffer> | null = null;
 		if (isLaunchdDaemonLoaded(agentsDir)) {
 			bootout = spawnSync("launchctl", buildLaunchdDaemonStopArgs(launchdDaemonLabel(agentsDir)), {

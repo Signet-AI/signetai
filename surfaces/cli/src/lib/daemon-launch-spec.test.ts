@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { launchdDaemonPlistPath } from "@signet/core";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { resolveDaemonLaunchSpec } from "./daemon-launch-spec";
-import { buildLaunchdDaemonPlist, buildSystemdDaemonStartArgs } from "./runtime";
+import { buildLaunchdDaemonPlist, buildSystemdDaemonStartArgs, writeLaunchdDaemonPlist } from "./runtime";
 
 describe("daemon launch spec", () => {
 	it("keeps the caller's SIGNET_PORT instead of the default port (#2370)", () => {
@@ -25,7 +26,16 @@ describe("daemon launch spec", () => {
 		).toThrow();
 	});
 
-	it("forwards every SIGNET_* override through systemd and launchd with launcher values winning (#2371)", () => {
+	it("forwards daemon settings but no credentials through systemd and launchd with launcher values winning (#2371)", () => {
+		const credentials = [
+			"SIGNET_API_KEY",
+			"SIGNET_API_KEY_FILE",
+			"SIGNET_TOKEN",
+			"SIGNET_ADMIN_PASSWORD",
+			"SIGNET_ADMIN_PASSWORD_HASH",
+			"SIGNET_FUTURE_SECRET",
+			"OPENAI_API_KEY",
+		];
 		const input = {
 			daemonPath: "/opt/signet/signet-daemon",
 			runtime: "compiled" as const,
@@ -39,7 +49,8 @@ describe("daemon launch spec", () => {
 				SIGNET_MAX_LLM_CONCURRENCY: "3",
 				SIGNET_PORT: "9999",
 				SIGNET_PATH: "/elsewhere",
-				OPENAI_API_KEY: "not-forwarded",
+				SIGNET_TELEMETRY_OPTOUT: "1",
+				...Object.fromEntries(credentials.map((key) => [key, `value-of-${key}`])),
 			},
 		};
 		const args = buildSystemdDaemonStartArgs(input);
@@ -47,13 +58,39 @@ describe("daemon launch spec", () => {
 		for (const [key, value] of [
 			["SIGNET_DB_OWNER_START_TIMEOUT_MS", "90000"],
 			["SIGNET_MAX_LLM_CONCURRENCY", "3"],
+			["SIGNET_TELEMETRY_OPTOUT", "1"],
 			["SIGNET_PORT", "4123"],
 			["SIGNET_PATH", "/sandbox/.agents"],
 		]) {
 			expect(args.filter((arg) => arg.startsWith(`--setenv=${key}=`))).toEqual([`--setenv=${key}=${value}`]);
 			expect(plist).toContain(`<key>${key}</key><string>${value}</string>`);
 		}
-		expect(args.join(" ")).not.toContain("OPENAI_API_KEY");
-		expect(plist).not.toContain("OPENAI_API_KEY");
+		expect(credentials.filter((key) => args.join(" ").includes(key))).toEqual([]);
+		expect(credentials.filter((key) => plist.includes(key))).toEqual([]);
+	});
+
+	it("writes the launchd plist readable by its owner only", async () => {
+		const home = mkdtempSync(join(tmpdir(), "signet-launch-plist-"));
+		const agentsDir = join(home, ".agents");
+		const input = {
+			daemonPath: "/opt/signet/signet-daemon",
+			runtime: "compiled" as const,
+			agentsDir,
+			port: 4123,
+			host: "127.0.0.1",
+			bind: "127.0.0.1",
+			startupLogPath: join(home, "startup.log"),
+			telemetryEnv: {},
+		};
+		try {
+			const existing = launchdDaemonPlistPath(agentsDir, home);
+			mkdirSync(dirname(existing), { recursive: true });
+			writeFileSync(existing, "old", { mode: 0o644 });
+			expect(await writeLaunchdDaemonPlist(input, home)).toBe(existing);
+			expect(statSync(existing).mode & 0o777).toBe(0o600);
+			expect(readFileSync(existing, "utf8")).toBe(buildLaunchdDaemonPlist(input));
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
 	});
 });
