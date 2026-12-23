@@ -1782,24 +1782,24 @@ function mergeTranscriptContent(existing: string, incoming: string): string {
 }
 function comparableTurns(
 	transcript: string,
-	joinSpeaker: boolean,
+	joinReplies: boolean,
 ): readonly { readonly role: string; readonly text: string; readonly source: string }[] {
 	const turns: { role: string; text: string; source: string }[] = [];
 	for (const { role, content } of transcriptTextToTurns(transcript)) {
 		const text = content.trim();
 		const source = `${TURN_LABELS[role]}${content}`;
 		const last = turns.at(-1);
-		if (joinSpeaker && last?.role === role) {
+		if (joinReplies && role === "assistant" && last?.role === role) {
 			last.text += `\n${text}`;
 			last.source += `\n${source}`;
 		} else turns.push({ role, text, source });
 	}
 	return turns;
 }
-function withRetainedTurns(incoming: string, existing: string, joinSpeaker: boolean): string | undefined {
-	const retained = comparableTurns(existing, joinSpeaker);
+function withRetainedTurns(incoming: string, existing: string, joinReplies: boolean): string | undefined {
+	const retained = comparableTurns(existing, joinReplies);
 	let found = 0;
-	const turns = comparableTurns(incoming, joinSpeaker).map((turn) => {
+	const turns = comparableTurns(incoming, joinReplies).map((turn) => {
 		const kept = retained[found];
 		if (kept?.role !== turn.role || withoutLineBreaks(kept.text) !== withoutLineBreaks(turn.text)) return turn.source;
 		found++;
