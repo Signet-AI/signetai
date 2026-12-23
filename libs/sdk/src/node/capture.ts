@@ -158,7 +158,7 @@ function progress(value: unknown, total: number): { uploadId: string; receivedBy
 function withoutTranscript(body: object): Record<string, unknown> {
 	return Object.fromEntries(Object.entries(body).filter(([key]) => key !== "transcriptPath" && key !== "transcript"));
 }
-function captureBoundary(body: object, declared?: HookBoundary): HookBoundary {
+export function captureBoundary(body: object, declared?: HookBoundary): HookBoundary {
 	const boundary =
 		declared ??
 		("boundary" in body ? body.boundary : "reason" in body && body.reason === "turn_snapshot" ? "turn" : "final");

@@ -58,7 +58,10 @@ describe.each(["local", "remote"])("native boundaries on a %s target", (target) 
 				body: { harness: "host", sessionKey: "s", ...(reason ? { reason } : {}) },
 				nativeHookEvent: event,
 			});
-			expect(bodies.map((body) => body.reason)).toEqual([delivered]);
+			const turn = event === "Stop";
+			const ends = turn && target === "remote" ? [] : ["/api/hooks/session-end"];
+			expect(paths).toEqual(ends);
+			expect(bodies[0]?.reason).toBe(delivered);
 
 			bodies.length = 0;
 			paths.length = 0;
@@ -66,10 +69,9 @@ describe.each(["local", "remote"])("native boundaries on a %s target", (target) 
 				body: { harness: "host", sessionKey: "s", agentId: "alice", lastAssistantMessage: "Done.", reason },
 				nativeHookEvent: event,
 			});
-			const separate = target === "local" && event === "Stop";
-			expect(paths).toEqual([...(separate ? ["/api/hooks/stop"] : []), "/api/hooks/session-end"]);
+			expect(paths).toEqual([...(turn ? ["/api/hooks/stop"] : []), ...ends]);
 			expect(bodies[0]).toMatchObject({ agentId: "alice", sessionKey: "s", lastAssistantMessage: "Done." });
-			if (separate) expect(bodies[1]).not.toHaveProperty("lastAssistantMessage");
+			if (turn && ends.length > 0) expect(bodies[1]).not.toHaveProperty("lastAssistantMessage");
 		} finally {
 			await server.stop(true);
 			await rm(home, { recursive: true, force: true });

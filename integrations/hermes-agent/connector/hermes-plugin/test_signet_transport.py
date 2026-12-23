@@ -583,7 +583,7 @@ sys.exit(78)
         self.authorized=True
         client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
         harness = "hermes-agent"
-        for boundary,reason,expected in (("final","other","session_shutdown"),("final","clear","clear"),("turn",None,None)):
+        for boundary,reason,expected in (("final","other","session_shutdown"),("final","clear","clear")):
             with self.subTest(boundary=boundary,reason=reason):
                 before=len(self.received)
                 client.request("POST","/api/hooks/session-end",{"harness":harness,"agentId":"agent-a","sessionKey":"gone","boundary":boundary,"transcriptPath":str(Path(self.home)/"never-written"),**({"reason":reason} if reason else {})})
@@ -594,6 +594,19 @@ sys.exit(78)
                 self.assertEqual(client.outbox.status()["pending"],0)
         with self.assertRaises(ValueError):
             client.request("POST","/api/hooks/session-end",{"harness":harness,"agentId":"agent-a","sessionKey":"unreadable","transcriptPath":self.home})
+
+    def test_missing_transcript_turn_records_its_reply_and_never_ends_the_session(self):
+        self.authorized=True
+        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
+        turn={"harness":"hermes","agentId":"agent-a","sessionKey":"gone","boundary":"turn","transcriptPath":str(Path(self.home)/"never-written")}
+        before=len(self.received)
+        self.assertEqual(client.request("POST","/api/hooks/session-end",turn),{"recorded":False})
+        client.request("POST","/api/hooks/session-end",{**turn,"lastAssistantMessage":"Done."})
+        client.request("POST","/api/hooks/session-end",{**turn,"boundary":"final"})
+        sent=self.received[before:]
+        self.assertEqual([item[0] for item in sent],["/api/hooks/stop","/api/hooks/session-end"])
+        self.assertEqual(sent[0][2],{"harness":"hermes","agentId":"agent-a","sessionKey":"gone","lastAssistantMessage":"Done."})
+        self.assertEqual(client.outbox.status()["pending"],0)
 
     def test_remote_hook_paths_are_captured_on_the_caller(self):
         self.authorized = True

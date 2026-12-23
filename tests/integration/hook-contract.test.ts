@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { readTurnContext } from "../../libs/sdk/src/hook-lifecycle";
+import { NodeTransport, resolveTarget } from "../../libs/sdk/src/node";
 import { hookLifecycleMappings } from "../../surfaces/cli/src/lib/hook-lifecycle";
 import { hosts } from "../support/hook-contract/hosts";
 import { personalDaemon } from "./org-mode/conversion-support";
@@ -127,3 +128,38 @@ test.each(Object.keys(hosts))(
 	},
 	180_000,
 );
+
+test("a turn whose transcript file is gone leaves a remote session open for its real exit", async () => {
+	calls = [];
+	const sessionKey = "contract-missing-file";
+	const target = await resolveTarget({
+		flagUrl: proxy.url.origin,
+		flagKey: "fixture-key",
+		env: { HOME: daemon.root },
+		keyring: { get: async () => ({ state: "unavailable" }), set: async () => ({ state: "unavailable" }) },
+	});
+	const transport = new NodeTransport(target, {
+		env: { HOME: daemon.root },
+		hookLifecycle: hookLifecycleMappings["claude-code"],
+	});
+	const body = { harness: "claude-code", sessionKey, runtimePath: "plugin" };
+	const transcriptPath = join(daemon.root, "never-written.jsonl");
+	const end = (nativeHookEvent: string, extra: object = {}): Promise<unknown> =>
+		transport.request("POST", "/api/hooks/session-end", {
+			body: { ...body, transcriptPath, ...extra },
+			nativeHookEvent,
+		});
+	await transport.request("POST", "/api/hooks/user-prompt-submit", {
+		body: { ...body, userMessage: "Name a harbor." },
+	});
+	await end("Stop", { lastAssistantMessage: "Harbor One." });
+	await end("Stop");
+	await end("SessionEnd");
+	const [exit, ...more] = sent("session-end");
+	expect(more).toEqual([]);
+	expect(exit?.response).not.toHaveProperty("duplicateSessionEnd");
+	const stored = async (): Promise<Record<string, unknown>> =>
+		record((await request(daemon.origin, `/api/sessions/${sessionKey}/transcript?agent_id=default`)).body);
+	await until(async () => Boolean((await stored()).completedAt), "closed session", 30_000);
+	expect((await stored()).content).toBe("User: Name a harbor.\nAssistant: Harbor One.");
+}, 60_000);
