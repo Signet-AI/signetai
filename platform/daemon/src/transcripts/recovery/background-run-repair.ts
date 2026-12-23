@@ -1,6 +1,3 @@
-import { realpath } from "node:fs/promises";
-import { join, sep } from "node:path";
-import { attemptAsync } from "@signet/core";
 import type { PipelineV2Config } from "../../config/memory-config";
 import {
 	COMPLETED,
@@ -11,10 +8,9 @@ import {
 	refusal,
 } from "../../db/maintenance/repair-actions";
 import { backgroundRunSessions } from "../../db/maintenance/repair-selection";
-import { backgroundRunDirectories, claudeProjectFolder } from "../../inference/router/background-run";
+import { backgroundRunDirectories } from "../../inference/router/background-run";
 import { logger } from "../../runtime/logging/logger";
 import { purgeSessionTranscript } from "../store/purge";
-import { defaultRoots } from "./transcript-recovery-worker";
 
 const ACTION = "purgeBackgroundSessions";
 const PURGE_COOLDOWN_MS = 60_000;
@@ -36,10 +32,7 @@ export async function purgeBackgroundSessions(
 			message: gate.reason ?? "denied by policy gate",
 		};
 	const directories = await backgroundRunDirectories();
-	const { claudeCode } = defaultRoots();
-	const root = (await attemptAsync(() => realpath(claudeCode))) ?? claudeCode;
-	const prefixes = directories.map((directory) => join(root, claudeProjectFolder(directory), sep));
-	const { sessions, total } = await backgroundRunSessions(options.agentId, directories, prefixes, options.batchSize);
+	const { sessions, total } = await backgroundRunSessions(options.agentId, directories, options.batchSize);
 	if (options.dryRun)
 		return {
 			action: ACTION,
