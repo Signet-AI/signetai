@@ -1,7 +1,7 @@
 import { lstat, readFile, stat } from "node:fs/promises";
-import { resolveHome as resolveClaudeHome } from "@signet/connector-claude-code";
-import { resolveHome as resolveCodexHome } from "@signet/connector-codex";
-import { resolveHome as resolveHermesHome } from "@signet/connector-hermes-agent";
+import { resolveHome as resolveClaudeHome } from "@signet/connector-claude-code/home";
+import { resolveHome as resolveCodexHome } from "@signet/connector-codex/home";
+import { resolveHome as resolveHermesHome } from "@signet/connector-hermes-agent/home";
 
 import { basename, dirname, join, relative, resolve } from "node:path";
 import {
