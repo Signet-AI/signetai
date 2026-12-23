@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type FileHandle, open } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { attempt } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
@@ -124,8 +124,8 @@ function* bufferLines(buffer: Buffer): Generator<ByteLine> {
 	if (start < buffer.length) yield byteLine(++number, start, buffer.subarray(start), NONE);
 }
 
-async function* fileLines(source: string | FileHandle): AsyncGenerator<ByteLine> {
-	const handle = typeof source === "string" ? await open(source, "r") : source;
+async function* fileLines(path: string): AsyncGenerator<ByteLine> {
+	const handle = await open(path, "r");
 	const chunk = Buffer.alloc(READ_CHUNK_BYTES);
 	let parts: Buffer[] = [];
 	let lineStart = 0;
@@ -133,7 +133,7 @@ async function* fileLines(source: string | FileHandle): AsyncGenerator<ByteLine>
 	let number = 0;
 	try {
 		for (;;) {
-			const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+			const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
 			if (bytesRead === 0) break;
 			const read = chunk.subarray(0, bytesRead);
 			let start = 0;
@@ -148,7 +148,7 @@ async function* fileLines(source: string | FileHandle): AsyncGenerator<ByteLine>
 		}
 		if (parts.length > 0) yield byteLine(++number, lineStart, Buffer.concat(parts), NONE);
 	} finally {
-		if (handle !== source) await handle.close();
+		await handle.close();
 	}
 }
 
