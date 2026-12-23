@@ -2842,14 +2842,17 @@ async function main() {
 	): DaemonLifecycleAccepted => {
 		const plan = planDaemonLifecycle(action, {
 			env: process.env,
-			execPath: preferredExecutablePath ?? process.execPath,
 			script: process.argv[1],
 			pid: process.pid,
 			overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: HOST, SIGNET_PATH: AGENTS_DIR },
 		});
 		if (plan.mode === "replacement") {
 			logger.info("daemon", "Spawning replacement daemon that waits for this process to exit", { reason });
-			spawn(plan.command, [...plan.args], { detached: true, stdio: "ignore", env: plan.env }).unref();
+			spawn(preferredExecutablePath ?? process.execPath, [...plan.args], {
+				detached: true,
+				stdio: "ignore",
+				env: plan.env,
+			}).unref();
 		} else {
 			logger.info("daemon", "Daemon lifecycle request accepted", { reason, mode: plan.mode });
 		}

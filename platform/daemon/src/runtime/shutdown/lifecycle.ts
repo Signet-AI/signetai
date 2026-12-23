@@ -7,7 +7,6 @@ export type DaemonLifecyclePlan =
 	| { readonly mode: "service-manager" }
 	| {
 			readonly mode: "replacement";
-			readonly command: string;
 			readonly args: readonly string[];
 			readonly env: Readonly<Record<string, string>>;
 	  };
@@ -24,7 +23,6 @@ export function planDaemonLifecycle(
 	action: DaemonLifecycleAction,
 	input: {
 		readonly env: NodeJS.ProcessEnv;
-		readonly execPath: string;
 		readonly script: string | undefined;
 		readonly pid: number;
 		readonly overrides: Readonly<Record<string, string>>;
@@ -37,7 +35,6 @@ export function planDaemonLifecycle(
 	for (const [key, value] of Object.entries(input.env)) if (value !== undefined) env[key] = value;
 	return {
 		mode: "replacement",
-		command: input.execPath,
 		args: [input.script],
 		env: { ...env, ...input.overrides, SIGNET_DAEMON_ENTRYPOINT: "1", [REPLACED_DAEMON_PID_ENV]: String(input.pid) },
 	};
@@ -72,6 +69,7 @@ export async function awaitReplacedDaemon(
 	deadlineMs = 30_000,
 ): Promise<boolean> {
 	const pid = Number(env[REPLACED_DAEMON_PID_ENV]);
+	delete env[REPLACED_DAEMON_PID_ENV];
 	if (!Number.isInteger(pid) || pid <= 0) return true;
 	for (let waited = 0; waited < deadlineMs; waited += 100) {
 		if (!alive(pid)) return true;

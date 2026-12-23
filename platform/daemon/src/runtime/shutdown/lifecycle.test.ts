@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { awaitReplacedDaemon, planDaemonLifecycle, REPLACED_DAEMON_PID_ENV } from "./lifecycle";
 
-const input = { execPath: "/bin/signet-daemon", script: "/app/daemon.js", pid: 42, overrides: { SIGNET_PORT: "4000" } };
+const input = { script: "/app/daemon.js", pid: 42, overrides: { SIGNET_PORT: "4000" } };
 
 describe("daemon lifecycle plan (#1797)", () => {
 	it("hands restart to launchd when it owns the process", () => {
@@ -17,9 +17,10 @@ describe("daemon lifecycle plan (#1797)", () => {
 		expect(plan.env.SIGNET_PORT).toBe("4000");
 		let alive = 3;
 		const slept: number[] = [];
+		const env: NodeJS.ProcessEnv = { ...plan.env };
 		expect(
 			await awaitReplacedDaemon(
-				plan.env,
+				env,
 				() => alive-- > 0,
 				async (ms) => {
 					slept.push(ms);
@@ -27,9 +28,10 @@ describe("daemon lifecycle plan (#1797)", () => {
 			),
 		).toBe(true);
 		expect(slept).toHaveLength(3);
+		expect(env).not.toHaveProperty(REPLACED_DAEMON_PID_ENV);
 		expect(
 			await awaitReplacedDaemon(
-				plan.env,
+				{ ...plan.env },
 				() => true,
 				async () => {},
 				300,
