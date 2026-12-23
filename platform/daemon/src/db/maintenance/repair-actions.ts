@@ -2117,13 +2117,23 @@ export async function deduplicateMemories(
 			const removed = await withRepairWriteTx(
 				accessor,
 				(db) => {
-					const placeholders = cluster.ids.map(() => "?").join(", ");
-					const candidates = db
-						.prepare(
-							`SELECT ${DEDUP_COLUMNS} FROM memories m
-						 WHERE m.id IN (${placeholders}) AND ${DEDUP_MEMBER}`,
-						)
-						.all<DedupCandidate>(...cluster.ids, options.agentId, cluster.identity);
+					const unchanged = db.prepare(
+						`SELECT ${DEDUP_COLUMNS} FROM memories m
+					 WHERE m.id = ? AND ${DEDUP_MEMBER} AND m.content IS ?
+					   AND EXISTS (SELECT 1 FROM embeddings e WHERE e.id = ? AND e.source_id = m.id)`,
+					);
+					const reread = (member: SemanticMember): DedupCandidate[] =>
+						unchanged.all<DedupCandidate>(
+							member.id,
+							options.agentId,
+							cluster.identity,
+							member.content,
+							member.embeddingId,
+						);
+					const [seed, ...neighbors] = cluster.members;
+					const [current] = reread(seed);
+					if (!current) return 0;
+					const candidates = [current, ...neighbors.flatMap(reread)];
 
 					const result = processCluster(db, candidates, ctx);
 					return result?.removed ?? 0;
@@ -2160,14 +2170,23 @@ export async function deduplicateMemories(
 	};
 }
 
-interface SemanticCandidate {
+interface SemanticMember {
 	readonly id: string;
+	readonly content: string;
 	readonly embeddingId: string;
+}
+
+interface SemanticCandidate extends SemanticMember {
 	readonly identity: string;
 }
 
+interface SemanticCluster {
+	readonly identity: string;
+	readonly members: readonly [SemanticMember, ...SemanticMember[]];
+}
+
 interface SemanticSearch {
-	readonly clusters: readonly { readonly identity: string; readonly ids: readonly string[] }[];
+	readonly clusters: readonly SemanticCluster[];
 	readonly examined: number;
 	readonly stoppedEarly: boolean;
 }
@@ -2187,7 +2206,7 @@ async function findSemanticDuplicates(
 	threshold: number,
 	maxClusters: number,
 ): Promise<SemanticSearch> {
-	const clusters: { identity: string; ids: string[] }[] = [];
+	const clusters: SemanticCluster[] = [];
 	const seen = new Set<string>();
 	let examined = 0;
 	let stoppedEarly = false;
@@ -2196,7 +2215,7 @@ async function findSemanticDuplicates(
 		async (db) => {
 			return db
 				.prepare(
-					`SELECT m.id, e.id AS embeddingId, ${DEDUP_IDENTITY} AS identity
+					`SELECT m.id, m.content, e.id AS embeddingId, ${DEDUP_IDENTITY} AS identity
 				 FROM memories m
 				 JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
 				 WHERE m.is_deleted = 0 AND ${DEDUP_UNPROTECTED}
@@ -2228,9 +2247,10 @@ async function findSemanticDuplicates(
 
 				const rows = db
 					.prepare(
-						`SELECT e.source_id, v.distance
+						`SELECT e.source_id AS id, e.id AS embeddingId, m.content, v.distance
 					 FROM ${vecTable} v
 					 JOIN embeddings e ON v.id = e.id
+					 JOIN memories m ON m.id = e.source_id
 					 WHERE v.embedding MATCH ? AND k = 6
 					   AND v.id IN (
 						SELECT e.id FROM memories m
@@ -2239,16 +2259,16 @@ async function findSemanticDuplicates(
 					   )
 					 ORDER BY v.distance`,
 					)
-					.all(vecRow.embedding, agentId, candidate.identity) as Array<{ source_id: string; distance: number }>;
-				return rows.filter((r) => r.source_id !== candidate.id && 1 - r.distance >= threshold).map((r) => r.source_id);
+					.all(vecRow.embedding, agentId, candidate.identity) as Array<SemanticMember & { distance: number }>;
+				return rows.filter((r) => r.id !== candidate.id && 1 - r.distance >= threshold);
 			},
 			{ siteToken: "db:repair.semantic-duplicates.neighbors.read" },
 		);
 
 		if (neighbors.length > 0) {
-			const ids = [candidate.id, ...neighbors];
-			for (const id of ids) seen.add(id);
-			clusters.push({ identity: candidate.identity, ids });
+			seen.add(candidate.id);
+			for (const neighbor of neighbors) seen.add(neighbor.id);
+			clusters.push({ identity: candidate.identity, members: [candidate, ...neighbors] });
 		}
 	}
 

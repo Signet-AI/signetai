@@ -176,6 +176,22 @@ describe("deduplication scope", () => {
 		expect(live()).toEqual(["own-1", "own-2"]);
 	});
 
+	it.each([
+		["a neighbor", "own-1", ["own-1", "own-3"]],
+		["the seed", "own-3", ["own-1", "own-2", "own-3"]],
+	])("keeps %s that was rewritten between the search and the write", async (_role, rewritten, survivors) => {
+		for (const id of ["own-1", "own-2", "own-3"]) seed(id, OWN);
+		beforeWrite = () => {
+			db.prepare("UPDATE memories SET content = 'unrelated', content_hash = 'unrelated' WHERE id = ?").run(rewritten);
+		};
+
+		await dedupe();
+
+		const after = live();
+		expect(after).toContain(rewritten);
+		expect(after).toHaveLength(survivors.length);
+	});
+
 	it("stays on the daemon's own agent when the request names none", async () => {
 		seed("default-1", { ...OWN, agent: "default" });
 		seed("default-2", { ...OWN, agent: "default" }, { embedding: vector(0.01) });
