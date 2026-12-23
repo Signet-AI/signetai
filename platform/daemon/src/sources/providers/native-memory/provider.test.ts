@@ -4,14 +4,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addObsidianSource, loadSourcesConfig } from "@signet/core";
+import { addObsidianSource } from "@signet/core";
 import { closeDbAccessor, getDbAccessor } from "../../../db/owner/accessor";
 import { dbOwnerQuery, ownerStatement } from "../../../db/owner/runtime";
 import { resetEmbeddingCircuitBreakers } from "../../../inference/embeddings/circuit-breaker";
 import { logger } from "../../../runtime/logging/logger";
 import { buildObsidianSourceChunks, resetObsidianSourceEmbeddingBackoff } from "../obsidian/embeddings";
 import { indexExternalMemoryArtifact } from "../../lifecycle/memory-lineage";
-import type { NativeMemoryBridgeOptions } from "./provider";
+
 import {
 	activeNativeArtifactPathsStatement,
 	claudeCodeNativeMemorySource,
@@ -89,13 +89,6 @@ describe("native memory sources", () => {
 		expect(source).toContain("Owner read failed for source embedding existence");
 		expect(source).toContain("Owner read failed while listing native memory artifacts");
 		expect(source).toContain("throw err;");
-	});
-
-	it("keeps production native bridges graph-enabled", () => {
-		const daemon = readFileSync(new URL("../../../daemon.ts", import.meta.url), "utf8");
-		const routes = readFileSync(new URL("../../../http/routes/sources-routes.ts", import.meta.url), "utf8");
-		expect(daemon).toContain("sourceGraphEnabled: true");
-		expect(routes).toContain("sourceGraphEnabled: true");
 	});
 
 	it("heals legacy pre-epoch captured_at rows on rescan (#1149)", async () => {
@@ -1468,67 +1461,6 @@ describe("native memory sources", () => {
 		}
 	});
 
-	it("joins a polling bridge scan from a manual bridge without duplicating provider calls", async () => {
-		const root = join(dir, "cross-instance-vault");
-		const file = join(root, "permanent", "Shared.md");
-		mkdirSync(join(root, "permanent"), { recursive: true });
-		writeFileSync(file, "# Shared\n\nOne provider call must serve both the polling and manual bridge instances.\n");
-		const source = obsidianNativeMemorySource(root, "Cross Instance Vault", "obsidian:cross-instance");
-		let releaseEmbedding = () => {};
-		const embeddingGate = new Promise<void>((resolve) => {
-			releaseEmbedding = resolve;
-		});
-		let embeddingStarted = false;
-		let providerCalls = 0;
-		let rejectedEmptyInputs = 0;
-		let embeddingCalls = 0;
-		const embeddingOptions: Pick<NativeMemoryBridgeOptions, "embeddingConfig" | "fetchEmbedding"> = {
-			embeddingConfig: { provider: "native", model: "cross-instance", dimensions: 3, base_url: "", profile: "cross" },
-			fetchEmbedding: async (text: string, _cfg, _role, options) => {
-				providerCalls++;
-				if (text.trim().length === 0) {
-					rejectedEmptyInputs++;
-					options?.onFailure?.("invalid_input");
-					return null;
-				}
-				if (text.includes("source_path:")) {
-					embeddingCalls++;
-					embeddingStarted = true;
-					await embeddingGate;
-				}
-				return [1, 2, 3];
-			},
-		};
-		const pollingBridge = startNativeMemoryBridge([source], {
-			agentId: "agent-native",
-			pollIntervalMs: 0,
-			...embeddingOptions,
-		});
-		const manualBridge = startNativeMemoryBridge([source], {
-			agentId: "agent-native",
-			pollIntervalMs: 0,
-			...embeddingOptions,
-		});
-		try {
-			const pollingRun = pollingBridge.syncExisting();
-			for (let attempt = 0; attempt < 200 && !embeddingStarted; attempt++) await Bun.sleep(10);
-			expect(embeddingStarted).toBe(true);
-			const manualRun = manualBridge.syncExisting();
-			await Bun.sleep(20);
-			expect(providerCalls).toBe(3);
-			expect(rejectedEmptyInputs).toBe(0);
-			expect(embeddingCalls).toBe(1);
-			releaseEmbedding();
-			expect(await pollingRun).toBe(1);
-			expect(await manualRun).toBe(1);
-			expect(providerCalls).toBe(3);
-		} finally {
-			releaseEmbedding();
-			await pollingBridge.close();
-			await manualBridge.close();
-		}
-	});
-
 	it("resumes a paused source from its durable checkpoint after provider recovery", async () => {
 		const root = join(dir, "checkpoint-vault");
 		const first = join(root, "permanent", "A.md");
@@ -1985,12 +1917,10 @@ describe("native memory sources", () => {
 		expect(added.ok).toBe(true);
 		if (added.ok === false) throw new Error(added.error);
 
-		const handle = startNativeMemoryBridge([codexNativeMemorySource(join(dir, ".codex"))], {
-			agentId: "agent-native",
-			agentsDir: dir,
-			includeConfiguredSources: true,
-			pollIntervalMs: 0,
-		});
+		const handle = startNativeMemoryBridge(
+			[obsidianNativeMemorySource(root, "Exclude Vault", sourceId, added.source.excludeGlobs)],
+			{ agentId: "agent-native", pollIntervalMs: 0 },
+		);
 		try {
 			expect(await handle.syncExisting()).toBe(0);
 		} finally {
@@ -2019,91 +1949,6 @@ describe("native memory sources", () => {
 			).count,
 		}));
 		expect(after).toEqual({ artifacts: 0, chunks: 0, entities: 0 });
-	});
-
-	it("does not mark a configured Obsidian source indexed when the root is missing", async () => {
-		const root = join(dir, "missing-vault");
-		mkdirSync(root, { recursive: true });
-		const added = addObsidianSource({ root, name: "Missing Vault" }, dir);
-		expect(added.ok).toBe(true);
-		rmSync(root, { recursive: true, force: true });
-
-		const handle = startNativeMemoryBridge([codexNativeMemorySource(join(dir, ".codex"))], {
-			agentId: "agent-native",
-			agentsDir: dir,
-			includeConfiguredSources: true,
-			pollIntervalMs: 0,
-		});
-		try {
-			expect(await handle.syncExisting()).toBe(0);
-			const stored = loadSourcesConfig(dir).sources.find((source) => source.root === root);
-			expect(stored?.lastIndexedAt).toBeUndefined();
-		} finally {
-			await handle.close();
-		}
-	});
-
-	it("reloads configured Obsidian sources on each sync and updates them in place", async () => {
-		const root = join(dir, "vault");
-		const file = join(root, "permanent", "Live.md");
-		mkdirSync(join(root, "permanent"), { recursive: true });
-		writeFileSync(file, "# Live\n\nInitial source text.\n");
-		const added = addObsidianSource({ root, name: "Live Vault" }, dir);
-		expect(added.ok).toBe(true);
-
-		const handle = startNativeMemoryBridge([codexNativeMemorySource(join(dir, ".codex"))], {
-			agentId: "agent-native",
-			agentsDir: dir,
-			includeConfiguredSources: true,
-			pollIntervalMs: 0,
-		});
-		try {
-			expect(await handle.syncExisting()).toBe(1);
-			writeFileSync(file, "# Live\n\nUpdated source text.\n");
-			expect(await handle.syncExisting()).toBe(1);
-			const row = getDbAccessor().withReadDb(
-				(db) =>
-					db
-						.prepare("SELECT content FROM memory_artifacts WHERE agent_id = ? AND source_path = ?")
-						.get("agent-native", file) as { content: string },
-			);
-			expect(row.content).toContain("Updated source text");
-		} finally {
-			await handle.close();
-		}
-	});
-
-	it("can sync configured Obsidian sources without scanning harness memory roots", async () => {
-		const codexRoot = join(dir, ".codex");
-		const codexFile = join(codexRoot, "memories", "memory_summary.md");
-		mkdirSync(join(codexRoot, "memories"), { recursive: true });
-		writeFileSync(codexFile, "Codex memory should not be pulled into source-only startup scans.\n");
-		const vault = join(dir, "vault");
-		const vaultFile = join(vault, "literature", "Source Note.md");
-		mkdirSync(join(vault, "literature"), { recursive: true });
-		writeFileSync(vaultFile, "# Source Note\n\nSource-only bridge scans should still index configured vault files.\n");
-		const added = addObsidianSource({ root: vault, name: "Source Vault" }, dir);
-		expect(added.ok).toBe(true);
-
-		const handle = startNativeMemoryBridge([], {
-			agentId: "agent-native",
-			agentsDir: dir,
-			includeConfiguredSources: true,
-			pollIntervalMs: 0,
-		});
-		try {
-			expect(await handle.syncExisting()).toBe(1);
-			const rows = getDbAccessor().withReadDb(
-				(db) =>
-					db.prepare("SELECT harness, source_path FROM memory_artifacts ORDER BY source_path").all() as Array<{
-						harness: string;
-						source_path: string;
-					}>,
-			);
-			expect(rows).toEqual([{ harness: "obsidian", source_path: vaultFile }]);
-		} finally {
-			await handle.close();
-		}
 	});
 
 	it("reports per-source file progress when a bridge scans multiple sources", async () => {
@@ -2369,6 +2214,7 @@ describe("native memory sources", () => {
 		const source = obsidianNativeMemorySource(root, "Killed resume source", "obsidian:killed-resume");
 		const firstIndexed: string[] = [];
 		let scanStarts = 0;
+		const cancellation = new AbortController();
 		const first = startNativeMemoryBridge([source], {
 			agentId: "agent-killed-resume",
 			pollIntervalMs: 0,
@@ -2376,12 +2222,14 @@ describe("native memory sources", () => {
 			sourceGraphEnabled: false,
 			onSourceWorkerScanStarted: () => {
 				scanStarts += 1;
-				if (scanStarts === 2) first.cancel();
+				if (scanStarts === 2) cancellation.abort(new Error("native source sync cancelled"));
 			},
 			onFileIndexed: ({ filePath }) => firstIndexed.push(filePath),
 		});
 		expect(await first.syncExisting()).toBe(1);
-		await expect(first.syncExisting()).rejects.toThrow(/native source sync cancelled|native source worker/);
+		await expect(first.syncExisting({ signal: cancellation.signal })).rejects.toThrow(
+			/native source sync cancelled|native source worker/,
+		);
 		await first.close();
 		expect(firstIndexed).toHaveLength(1);
 
@@ -2442,6 +2290,7 @@ describe("native memory sources", () => {
 		const source = obsidianNativeMemorySource(root, "Provider frontier source", "obsidian:provider-frontier");
 		let scanStarts = 0;
 		const firstIndexed: string[] = [];
+		const cancellation = new AbortController();
 		const first = startNativeMemoryBridge([source], {
 			agentId: "agent-provider-frontier",
 			pollIntervalMs: 0,
@@ -2452,13 +2301,15 @@ describe("native memory sources", () => {
 			fetchEmbedding: async () => [9, 9, 9],
 			onSourceWorkerScanStarted: () => {
 				scanStarts += 1;
-				if (scanStarts === 2) first.cancel();
+				if (scanStarts === 2) cancellation.abort(new Error("native source sync cancelled"));
 			},
 			onFileIndexed: ({ filePath }) => firstIndexed.push(filePath),
 		});
 		try {
 			expect(await first.syncExisting()).toBe(1);
-			await expect(first.syncExisting()).rejects.toThrow(/native source sync cancelled|native source worker/);
+			await expect(first.syncExisting({ signal: cancellation.signal })).rejects.toThrow(
+				/native source sync cancelled|native source worker/,
+			);
 		} finally {
 			await first.close();
 		}
@@ -2512,6 +2363,7 @@ describe("native memory sources", () => {
 			indexGeneration: "staging" as const,
 		};
 		const firstIndexed: string[] = [];
+		const cancellation = new AbortController();
 		const first = startNativeMemoryBridge([source], {
 			agentId: "agent-owner-embedding",
 			pollIntervalMs: 0,
@@ -2525,11 +2377,13 @@ describe("native memory sources", () => {
 			},
 			onFileIndexed: ({ filePath }) => {
 				firstIndexed.push(filePath);
-				if (firstIndexed.length === 1) first.cancel();
+				if (firstIndexed.length === 1) cancellation.abort(new Error("native source sync cancelled"));
 			},
 		});
 		try {
-			await expect(first.syncExisting()).rejects.toThrow(/native source sync cancelled|native source worker/);
+			await expect(first.syncExisting({ signal: cancellation.signal })).rejects.toThrow(
+				/native source sync cancelled|native source worker/,
+			);
 		} finally {
 			await first.close();
 		}
@@ -2587,8 +2441,9 @@ describe("native memory sources", () => {
 				maxFilesPerScan: 1,
 			},
 		);
-		const sync = handle.syncExisting();
-		handle.cancel();
+		const cancellation = new AbortController();
+		const sync = handle.syncExisting({ signal: cancellation.signal });
+		cancellation.abort(new Error("native source sync cancelled"));
 		await expect(sync).rejects.toThrow(/native source (worker|sync)/);
 		expect(
 			await dbOwnerQuery<{ readonly value: number }>(ownerStatement("SELECT 1 AS value", [], "get"), {

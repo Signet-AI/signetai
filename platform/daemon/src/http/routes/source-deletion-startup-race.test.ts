@@ -3,43 +3,38 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addObsidianSource, loadSourcesConfig } from "@signet/core";
+import { addObsidianSource, loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
 import { Hono } from "hono";
-import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import { parseAuthConfig } from "../../auth/config";
-import { closeDbAccessor } from "../../db/owner/accessor";
+import { createIdentityMiddleware } from "../../auth/identity-middleware";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { beginSourceMutation } from "../../sources/lifecycle/deletion-lock";
+import type { SourceIndexDeps } from "../../sources/lifecycle/source-index";
+import { SourceRuns } from "../../sources/lifecycle/source-runs";
+import { admitDueSources } from "../../sources/lifecycle/source-schedule";
 import {
-	clearSourceIndexInFlight,
-	clearSourceIndexProgressForTests,
-	beginSourceIndexJob,
-	markSourceIndexInFlight,
-	markSourceIndexJobRunning,
-	trackSourceIndexRun,
-	waitForSourceIndexRuns,
-} from "../../sources/lifecycle/index-progress";
-import {
-	obsidianNativeMemorySource,
+	type NativeMemoryBridgeHandle,
 	purgeNativeMemorySourceArtifacts,
 	startNativeMemoryBridge,
 } from "../../sources/providers/native-memory/provider";
-import { beginSourceMutation } from "../../sources/lifecycle/deletion-lock";
-import { finalizeCancelledSourceIndexJob, registerSourcesRoutes } from "./sources-routes";
-import type { NativeMemoryBridgeHandle } from "../../sources/providers/native-memory/provider";
+import { registerSourcesRoutes } from "./sources-routes";
 
-describe("startup source-index deletion race", () => {
+const HOUR_MS = 60 * 60 * 1_000;
+
+describe("removing a source while it is being indexed", () => {
 	let agentsDir = "";
 	let vault = "";
 	let previousSignetPath: string | undefined;
 	let previousSignetAgentId: string | undefined;
-	let bridge: NativeMemoryBridgeHandle | null = null;
+	let runs = new SourceRuns();
 
 	beforeEach(async () => {
-		clearSourceIndexProgressForTests();
+		runs = new SourceRuns();
 		agentsDir = mkdtempSync(join(tmpdir(), "signet-startup-source-delete-"));
 		vault = join(agentsDir, "vault");
 		mkdirSync(join(vault, "permanent"), { recursive: true });
-		writeFileSync(join(vault, "permanent", "First.md"), "# First\n\nFirst startup source artifact.");
-		writeFileSync(join(vault, "permanent", "Second.md"), "# Second\n\nSecond startup source artifact.");
+		for (const name of ["First", "Second", "Third"])
+			writeFileSync(join(vault, "permanent", `${name}.md`), `# ${name}\n\n${name} source artifact.`);
 		previousSignetPath = process.env.SIGNET_PATH;
 		previousSignetAgentId = process.env.SIGNET_AGENT_ID;
 		process.env.SIGNET_PATH = agentsDir;
@@ -50,155 +45,189 @@ describe("startup source-index deletion race", () => {
 	});
 
 	afterEach(async () => {
-		if (bridge !== null) {
-			await bridge.close();
-			bridge = null;
-		}
-		await waitForSourceIndexRuns();
-		clearSourceIndexProgressForTests();
+		await runs.stop();
 		await closeDbAccessor();
 		if (previousSignetPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 		else process.env.SIGNET_PATH = previousSignetPath;
 		if (previousSignetAgentId === undefined) Reflect.deleteProperty(process.env, "SIGNET_AGENT_ID");
 		else process.env.SIGNET_AGENT_ID = previousSignetAgentId;
-		Bun.gc(true);
 		rmSync(agentsDir, { recursive: true, force: true });
 	});
 
-	it("holds deletion through the real startup bridge run and purges its late writes", async () => {
-		const added = addObsidianSource({ root: vault, name: "Startup bridge vault" }, agentsDir);
+	function addVault(): SignetSourceEntry {
+		const added = addObsidianSource({ root: vault, name: "Vault" }, agentsDir);
 		if (added.ok === false) throw new Error(added.error);
-		const source = added.source;
-		const nativeSource = obsidianNativeMemorySource(vault, source.name, source.id, source.excludeGlobs);
-		let indexedEvents = 0;
-		const startupBridge = startNativeMemoryBridge([nativeSource], {
+		return added.source;
+	}
+
+	function indexDeps(startBridge: typeof startNativeMemoryBridge = startNativeMemoryBridge): SourceIndexDeps {
+		return {
 			agentsDir,
-			agentId: "default",
-			pollIntervalMs: 0,
-			sourceCleanupEnabled: true,
-			shouldCleanupSource: (candidate) => candidate.harness !== "obsidian",
-			sourceGraphEnabled: true,
-			workerOwnedIndexing: true,
-			sourceFileDelayMs: 2_000,
-			yieldEveryFiles: 1,
-			onFileIndexed: (event) => {
-				if (event.source.sourceId !== source.id) return;
-				indexedEvents += 1;
-			},
-		});
-		bridge = startupBridge;
-		const job = beginSourceIndexJob(source.id, "source-startup");
-		markSourceIndexInFlight(source.id);
-		markSourceIndexJobRunning(source.id, job.id);
-		const purges: number[] = [];
-		const purgeNativeSource: typeof purgeNativeMemorySourceArtifacts = async (candidate, agentId) => {
-			const purged = await purgeNativeMemorySourceArtifacts(candidate, agentId);
-			purges.push(purged);
-			return purged;
+			runs,
+			recordIndexOperation: async () => {},
+			startBridge: (sources, options) =>
+				startBridge(sources, { ...options, embeddingConfig: undefined, sourceFileDelayMs: 150 }),
 		};
-		const activeRun = startupBridge
-			.syncExisting()
-			.then(() => undefined)
-			.finally(async () => {
-				await finalizeCancelledSourceIndexJob({
-					source,
-					jobId: job.id,
-					agentsDir,
-					agentId: "default",
-					purgeNativeSource,
-				});
-				clearSourceIndexInFlight(source.id);
-			});
-		trackSourceIndexRun({ sourceId: source.id, jobId: job.id, kind: "startup", run: activeRun });
+	}
 
-		await waitFor(() => indexedEvents > 0);
-		const app = new Hono();
-		app.use("*", createIdentityMiddleware(parseAuthConfig({ mode: "local" }, agentsDir), null));
-		registerSourcesRoutes(app, { agentsDir, purgeNativeSource });
-		const indexedBeforeDelete = indexedEvents;
-		const response = await app.request(`/api/sources/${encodeURIComponent(source.id)}`, { method: "DELETE" });
-		const body = (await response.json()) as { readonly cleanupPending?: boolean };
-		const blockedMutation = beginSourceMutation(source.id);
-		blockedMutation?.();
+	function app(deps: SourceIndexDeps, purgeNativeSource = purgeNativeMemorySourceArtifacts, runDrainMs = 5_000): Hono {
+		const hono = new Hono();
+		hono.use("*", createIdentityMiddleware(parseAuthConfig({ mode: "local" }, agentsDir), null));
+		registerSourcesRoutes(hono, { ...deps, purgeNativeSource, runDrainMs });
+		return hono;
+	}
 
-		await activeRun;
-		await waitForSourceIndexRuns();
-		await Bun.sleep(0);
-		const releasedMutation = beginSourceMutation(source.id);
-		releasedMutation?.();
-		const remainingArtifacts = await purgeNativeMemorySourceArtifacts(nativeSource, "default");
-		const tombstonePath = join(agentsDir, ".daemon", "source-deletion-tombstones.json");
-		const tombstones = existsSync(tombstonePath)
-			? (JSON.parse(readFileSync(tombstonePath, "utf8")) as readonly unknown[])
-			: [];
-
-		expect(response.status).toBe(200);
-		expect(body.cleanupPending).toBe(true);
-		expect(indexedEvents).toBeGreaterThan(1);
-		expect(indexedEvents).toBeGreaterThan(indexedBeforeDelete);
-		expect(blockedMutation).toBeUndefined();
-		expect(releasedMutation).toBeFunction();
-		expect(purges).toHaveLength(2);
-		expect(remainingArtifacts).toBe(0);
-		expect(tombstones).toHaveLength(0);
-		expect(loadSourcesConfig(agentsDir).sources.some((candidate) => candidate.id === source.id)).toBe(false);
-	}, 15_000);
-
-	it("retains the tombstone when late startup cleanup fails", async () => {
-		const added = addObsidianSource({ root: vault, name: "Startup cleanup retry vault" }, agentsDir);
-		if (added.ok === false) throw new Error(added.error);
-		const job = beginSourceIndexJob(added.source.id, "source-startup");
-		markSourceIndexInFlight(added.source.id);
-		markSourceIndexJobRunning(added.source.id, job.id);
-		let releaseStartupRun = () => {};
-		const startupGate = new Promise<void>((resolve) => {
-			releaseStartupRun = resolve;
+	function rows(sourceId: string): { readonly artifacts: number; readonly entities: number; readonly chunks: number } {
+		return getDbAccessor().withReadDb((db) => {
+			const count = (sql: string, ...params: readonly string[]): number =>
+				Number(Reflect.get(Object(db.prepare(sql).get(...params)), "n"));
+			return {
+				artifacts: count("SELECT COUNT(*) AS n FROM memory_artifacts WHERE source_id = ?", sourceId),
+				entities: count("SELECT COUNT(*) AS n FROM entities WHERE source_id = ?", sourceId),
+				chunks: count("SELECT COUNT(*) AS n FROM embeddings WHERE source_id LIKE ?", `${sourceId}:%`),
+			};
 		});
-		let purgeCalls = 0;
-		const purgeNativeSource: typeof purgeNativeMemorySourceArtifacts = async () => {
-			purgeCalls += 1;
-			if (purgeCalls === 2) throw new Error("late purge failure");
-			return 0;
-		};
-		const activeRun = startupGate.then(async () => {
-			await finalizeCancelledSourceIndexJob({
-				source: added.source,
-				jobId: job.id,
-				agentsDir,
-				agentId: "default",
-				purgeNativeSource,
-			});
-			clearSourceIndexInFlight(added.source.id);
-		});
-		trackSourceIndexRun({ sourceId: added.source.id, jobId: job.id, kind: "startup", run: activeRun });
-		const app = new Hono();
-		app.use("*", createIdentityMiddleware(parseAuthConfig({ mode: "local" }, agentsDir), null));
-		registerSourcesRoutes(app, { agentsDir, purgeNativeSource });
-		const response = await app.request(`/api/sources/${encodeURIComponent(added.source.id)}`, { method: "DELETE" });
-		const body = (await response.json()) as { readonly cleanupPending?: boolean };
-		releaseStartupRun();
-		await activeRun;
-		await waitForSourceIndexRuns();
-		await Bun.sleep(0);
-		const releasedMutation = beginSourceMutation(added.source.id);
-		releasedMutation?.();
-		const tombstonePath = join(agentsDir, ".daemon", "source-deletion-tombstones.json");
-		const tombstones = existsSync(tombstonePath)
-			? (JSON.parse(readFileSync(tombstonePath, "utf8")) as readonly unknown[])
-			: [];
+	}
 
-		expect(response.status).toBe(200);
-		expect(body.cleanupPending).toBe(true);
-		expect(purgeCalls).toBe(2);
-		expect(tombstones).toHaveLength(1);
-		expect(releasedMutation).toBeFunction();
-	}, 15_000);
+	function tombstones(): readonly unknown[] {
+		const path = join(agentsDir, ".daemon", "source-deletion-tombstones.json");
+		return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
+	}
 
 	async function waitFor(predicate: () => boolean): Promise<void> {
 		for (let attempt = 0; attempt < 500; attempt++) {
 			if (predicate()) return;
 			await Bun.sleep(10);
 		}
-		throw new Error("Timed out waiting for native startup indexing");
+		throw new Error("Timed out waiting for source indexing");
 	}
+
+	const settledRun = (sourceId: string): boolean => runs.job("default", sourceId)?.status === "complete";
+
+	it.each(["startup", "poll", "joined request"] as const)(
+		"a %s run leaves no rows once the source is reported removed (#2298)",
+		async (kind) => {
+			const source = addVault();
+			const deps = indexDeps();
+			const routes = app(deps);
+			admitDueSources(deps, Date.now());
+			if (kind === "poll") {
+				await waitFor(() => settledRun(source.id));
+				for (const name of ["First", "Second", "Third"])
+					writeFileSync(join(vault, "permanent", `${name}.md`), `# ${name}\n\nEdited before the next poll.`);
+				admitDueSources(deps, Date.now() + HOUR_MS);
+				await waitFor(() =>
+					getDbAccessor().withReadDb(
+						(db) => db.prepare("SELECT 1 FROM memory_artifacts WHERE content LIKE '%Edited before%'").get() != null,
+					),
+				);
+			} else await waitFor(() => rows(source.id).artifacts > 0);
+			if (kind === "joined request") {
+				const running = runs.job("default", source.id);
+				const reindex = await routes.request(`/api/sources/${encodeURIComponent(source.id)}/reindex`, {
+					method: "POST",
+				});
+				expect(await reindex.json()).toMatchObject({ queued: true, job: { id: running?.id } });
+			}
+
+			const response = await routes.request(`/api/sources/${encodeURIComponent(source.id)}`, { method: "DELETE" });
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({ removal: "removed" });
+			expect(rows(source.id)).toEqual({ artifacts: 0, entities: 0, chunks: 0 });
+			admitDueSources(deps, Date.now() + HOUR_MS);
+			await Bun.sleep(600);
+			expect(rows(source.id)).toEqual({ artifacts: 0, entities: 0, chunks: 0 });
+			expect(tombstones()).toHaveLength(0);
+			expect(loadSourcesConfig(agentsDir).sources).toHaveLength(0);
+		},
+		15_000,
+	);
+
+	function stuckRun(write: () => Promise<void>) {
+		let release = (): void => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const bridge = (): NativeMemoryBridgeHandle => ({
+			syncExisting: async () => {
+				await gate;
+				await write();
+				return 1;
+			},
+			getLastSyncResult: () => ({ status: "complete", scanned: 1, indexed: 1, rejected: 0, pausedSources: [] }),
+			close: async () => {},
+		});
+		return { bridge, release: () => release() };
+	}
+
+	it("reports cleanup as pending until a run that ignores cancellation has been purged", async () => {
+		const source = addVault();
+		const stuck = stuckRun(async () => {
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					`INSERT INTO memory_artifacts (agent_id, source_path, source_sha256, source_kind, source_id, session_id,
+					 session_token, harness, captured_at, content, updated_at)
+					 VALUES ('default', ?, 'hash', 'source_obsidian_markdown', ?, 's', 't', 'obsidian', ?, 'late write', ?)`,
+				).run(join(vault, "Late.md"), source.id, new Date().toISOString(), new Date().toISOString());
+			});
+		});
+		const deps = indexDeps(stuck.bridge);
+		admitDueSources(deps, Date.now());
+		await Bun.sleep(5);
+
+		const response = await app(deps, undefined, 20).request(`/api/sources/${encodeURIComponent(source.id)}`, {
+			method: "DELETE",
+		});
+		expect(await response.json()).toMatchObject({ removal: "cleanup_pending", cleanupPending: true });
+		expect(beginSourceMutation(source.id)).toBeUndefined();
+		expect(tombstones()).toHaveLength(1);
+
+		stuck.release();
+		await waitFor(() => tombstones().length === 0);
+		expect(rows(source.id).artifacts).toBe(0);
+		const mutation = beginSourceMutation(source.id);
+		expect(mutation).toBeFunction();
+		mutation?.();
+	});
+
+	it("keeps the tombstone when the final purge fails", async () => {
+		const source = addVault();
+		const stuck = stuckRun(async () => {});
+		const deps = indexDeps(stuck.bridge);
+		admitDueSources(deps, Date.now());
+		await Bun.sleep(5);
+		let purges = 0;
+		const routes = app(
+			deps,
+			async () => {
+				if (++purges === 2) throw new Error("late purge failure");
+				return 0;
+			},
+			20,
+		);
+		const response = await routes.request(`/api/sources/${encodeURIComponent(source.id)}`, { method: "DELETE" });
+		expect(await response.json()).toMatchObject({ removal: "cleanup_pending" });
+		stuck.release();
+		await waitFor(() => {
+			const mutation = beginSourceMutation(source.id);
+			mutation?.();
+			return mutation !== undefined;
+		});
+		expect(purges).toBe(2);
+		expect(tombstones()).toHaveLength(1);
+	});
+
+	it("does not schedule a source whose removal failed and is waiting for a retry", async () => {
+		const source = addVault();
+		const deps = indexDeps();
+		const failing = app(deps, async () => {
+			throw new Error("purge failure");
+		});
+		const response = await failing.request(`/api/sources/${encodeURIComponent(source.id)}`, { method: "DELETE" });
+		expect(response.status).toBe(202);
+		expect(loadSourcesConfig(agentsDir).sources).toHaveLength(1);
+		admitDueSources(deps, Date.now() + HOUR_MS);
+		await Bun.sleep(400);
+		expect(rows(source.id).artifacts).toBe(0);
+	});
 });

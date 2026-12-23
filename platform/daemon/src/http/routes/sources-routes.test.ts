@@ -40,19 +40,10 @@ import {
 	beginSourceMutation,
 	isSourceOperationInFlight,
 } from "../../sources/lifecycle/deletion-lock";
-import {
-	beginSourceIndexJob,
-	clearSourceIndexProgressForTests,
-	completeSourceIndexJob,
-	completeSourceIndexJobFromProgress,
-	getSourceIndexJob,
-	isSourceIndexInFlight,
-	markSourceIndexInFlight,
-	markSourceIndexJobRunning,
-	updateSourceIndexJobProgress,
-} from "../../sources/lifecycle/index-progress";
+import { cleanupSourceDeletionTombstones } from "../../sources/lifecycle/source-removal";
+import { type SourceRunOutcome, SourceRuns } from "../../sources/lifecycle/source-runs";
 import { registerImportRoutes } from "./import-routes";
-import { cleanupSourceDeletionTombstones, registerSourcesRoutes } from "./sources-routes";
+import { registerSourcesRoutes } from "./sources-routes";
 import { setWebDnsLookupForTest, setWebRequestForTest } from "../../sources/providers/web/provider";
 import { setActiveTelemetry, type TelemetryCollector } from "../../telemetry/usage/telemetry";
 import { recordSourceConnected, type SourceIndexTelemetryInput } from "../../telemetry/search/source-lifecycle";
@@ -65,11 +56,12 @@ const originalFetch = globalThis.fetch;
 describe("Sources routes", () => {
 	let dir = "";
 	let vault = "";
+	let runs = new SourceRuns();
 	let previousSignetPath: string | undefined;
 	let previousSignetAgentId: string | undefined;
 
 	beforeEach(async () => {
-		clearSourceIndexProgressForTests();
+		runs = new SourceRuns();
 		dir = mkdtempSync(join(tmpdir(), "signet-sources-routes-"));
 		vault = join(dir, "vault");
 		mkdirSync(join(vault, "permanent"), { recursive: true });
@@ -88,7 +80,6 @@ describe("Sources routes", () => {
 		setWebDnsLookupForTest(null);
 		setWebRequestForTest(null);
 		setActiveTelemetry(undefined);
-		clearSourceIndexProgressForTests();
 		await closeDbAccessor();
 		if (previousSignetPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 		else process.env.SIGNET_PATH = previousSignetPath;
@@ -123,6 +114,8 @@ describe("Sources routes", () => {
 		const app = admittedLocalApp();
 		registerSourcesRoutes(app, {
 			agentsDir: dir,
+			runs,
+			runDrainMs: 20,
 			startBridge: (sources: readonly NativeMemorySource[], bridgeOptions: NativeMemoryBridgeOptions) => {
 				expect(sources).toHaveLength(1);
 				expect(sources[0]?.sourceId).toStartWith("obsidian:");
@@ -234,10 +227,7 @@ describe("Sources routes", () => {
 	});
 
 	it("defers startup tombstone cleanup to the post-ready lane (#1630)", async () => {
-		const routeSource = await Bun.file(new URL("./sources-routes.ts", import.meta.url)).text();
 		const daemonSource = await Bun.file(new URL("../../daemon.ts", import.meta.url)).text();
-		expect(routeSource).toContain("trackSourceLifecycleWrite(recordSourceReadiness(input.source, agentId))");
-		expect(routeSource).toContain("trackSourceLifecycleWrite(recordSourceFreshness(input.source, agentId))");
 		const runtimeStartIndex = daemonSource.indexOf("const startPostReadyRuntime = async (): Promise<void> => {");
 		const runtimeEndIndex = daemonSource.indexOf("deferredRuntimeScheduler.schedulePipeline(startPostReadyRuntime);");
 		const cleanupIndex = daemonSource.indexOf("await cleanupSourceDeletionTombstones(AGENTS_DIR);");
@@ -541,9 +531,9 @@ describe("Sources routes", () => {
 		});
 		expect(response.status).toBe(202);
 		const body = (await response.json()) as { source: { id: string } };
-		await waitFor(() => getSourceIndexJob(body.source.id)?.status === "paused");
+		await waitFor(() => runs.job("default", body.source.id)?.status === "paused");
 		expect(loadSourcesConfig(dir).sources[0]?.lastIndexedAt).toBeUndefined();
-		expect(getSourceIndexJob(body.source.id)).toMatchObject({
+		expect(runs.job("default", body.source.id)).toMatchObject({
 			status: "paused",
 			partial: true,
 			scanned: 2,
@@ -562,8 +552,8 @@ describe("Sources routes", () => {
 		});
 		expect(response.status).toBe(202);
 		const body = (await response.json()) as { source: { id: string } };
-		await waitFor(() => getSourceIndexJob(body.source.id)?.status === "paused");
-		expect(getSourceIndexJob(body.source.id)).toMatchObject({
+		await waitFor(() => runs.job("default", body.source.id)?.status === "paused");
+		expect(runs.job("default", body.source.id)).toMatchObject({
 			status: "paused",
 			partial: true,
 			scanned: 0,
@@ -599,8 +589,8 @@ describe("Sources routes", () => {
 		const body = (await response.json()) as { source: { id: string } };
 		setActiveTelemetry(collector);
 		releaseSync?.();
-		await waitFor(() => getSourceIndexJob(body.source.id)?.status === "error");
-		expect(getSourceIndexJob(body.source.id)?.status).toBe("error");
+		await waitFor(() => runs.job("default", body.source.id)?.status === "error");
+		expect(runs.job("default", body.source.id)?.status).toBe("error");
 		expect(
 			events.some(
 				({ event, properties }) => event === "error.occurred" && properties.type === "SourceLifecycleTelemetryFailure",
@@ -987,6 +977,8 @@ describe("Sources routes", () => {
 		const app = admittedLocalApp();
 		registerSourcesRoutes(app, {
 			agentsDir: dir,
+			runs,
+			runDrainMs: 20,
 			startBridge: (sources: readonly NativeMemorySource[], bridgeOptions: NativeMemoryBridgeOptions) => {
 				syncCalls++;
 				const call = syncCalls;
@@ -1003,6 +995,7 @@ describe("Sources routes", () => {
 						});
 						return call;
 					},
+					getLastSyncResult: () => ({ status: "complete", scanned: 1, indexed: call, rejected: 0, pausedSources: [] }),
 					close: async () => {},
 				} satisfies NativeMemoryBridgeHandle;
 			},
@@ -1032,7 +1025,7 @@ describe("Sources routes", () => {
 		expect(blockedReconnect.status).toBe(409);
 
 		releaseFirstScan();
-		await waitFor(() => !isSourceIndexInFlight(first.source.id));
+		await waitFor(() => !isSourceOperationInFlight(first.source.id));
 		const reconnect = (await (
 			await app.request("/api/sources/obsidian", {
 				method: "POST",
@@ -1836,9 +1829,12 @@ describe("Sources routes", () => {
 		expect(added.ok).toBe(true);
 		if (added.ok === false) throw new Error(added.error);
 
-		const job = beginSourceIndexJob(added.source.id);
-		markSourceIndexJobRunning(added.source.id, job.id);
-		markSourceIndexInFlight(added.source.id);
+		runs.admit({
+			source: added.source,
+			agentId: "default",
+			background: false,
+			execute: () => new Promise(() => {}),
+		});
 
 		const res = await makeApp().request(`/api/sources/${encodeURIComponent(added.source.id)}/snapshot/import`, {
 			method: "POST",
@@ -1899,14 +1895,24 @@ describe("Sources routes", () => {
 		expect(added.ok).toBe(true);
 		if (added.ok === false) throw new Error(added.error);
 
-		const job = beginSourceIndexJob(added.source.id, "source-startup");
-		markSourceIndexJobRunning(added.source.id, job.id);
-		updateSourceIndexJobProgress(added.source.id, job.id, {
-			scanned: 3,
-			total: 10,
-			indexed: 2,
-			currentPath: join(vault, "permanent", "Note.md"),
+		let finish = (_outcome: SourceRunOutcome): void => {};
+		runs.admit({
+			source: added.source,
+			agentId: "default",
+			background: true,
+			execute: (run) => {
+				run.progress({
+					scanned: 3,
+					total: 10,
+					indexed: 2,
+					currentPath: join(vault, "permanent", "Note.md"),
+				});
+				return new Promise((resolve) => {
+					finish = resolve;
+				});
+			},
 		});
+		await Bun.sleep(0);
 
 		const res = await makeApp().request("/api/sources");
 		expect(res.status).toBe(200);
@@ -1915,13 +1921,8 @@ describe("Sources routes", () => {
 		};
 		expect(body.sources[0]?.indexJob).toMatchObject({ status: "running", scanned: 3, total: 10, indexed: 2 });
 
-		completeSourceIndexJob(added.source.id, job.id, 2);
-		updateSourceIndexJobProgress(added.source.id, job.id, {
-			scanned: 4,
-			total: 10,
-			indexed: 3,
-			currentPath: join(vault, "permanent", "Note.md"),
-		});
+		finish({ result: { status: "complete", indexed: 2 } });
+		await Bun.sleep(0);
 		const completed = (await (await makeApp().request("/api/sources")).json()) as {
 			sources: Array<{ indexJob?: { status?: string; scanned?: number; indexed?: number } }>;
 		};
@@ -2283,25 +2284,6 @@ describe("Sources routes", () => {
 		const body = (await res.json()) as { health?: { status?: string; error?: string } };
 		expect(body.health?.status).toBe("unknown");
 		expect(body.health?.error).toContain("Source health diagnostics failed");
-	});
-
-	it("completes startup source jobs from their own progress, not aggregate bridge counts", () => {
-		const active = beginSourceIndexJob("obsidian:active", "source-startup");
-		const empty = beginSourceIndexJob("obsidian:empty", "source-startup");
-		markSourceIndexJobRunning("obsidian:active", active.id);
-		markSourceIndexJobRunning("obsidian:empty", empty.id);
-		updateSourceIndexJobProgress("obsidian:active", active.id, {
-			scanned: 2,
-			total: 2,
-			indexed: 2,
-			currentPath: join(vault, "permanent", "Note.md"),
-		});
-
-		completeSourceIndexJobFromProgress("obsidian:active", active.id);
-		completeSourceIndexJobFromProgress("obsidian:empty", empty.id);
-
-		expect(getSourceIndexJob("obsidian:active")?.indexed).toBe(2);
-		expect(getSourceIndexJob("obsidian:empty")?.indexed).toBe(0);
 	});
 
 	it("disconnects a source, removes config, and returns purge count", async () => {

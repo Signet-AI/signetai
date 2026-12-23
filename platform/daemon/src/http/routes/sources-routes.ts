@@ -8,10 +8,9 @@ import {
 } from "../../recall/scope/content-read";
 import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { promisify } from "node:util";
 import {
 	DEFAULT_DISCORD_DESKTOP_CACHE_PATH,
@@ -23,9 +22,7 @@ import {
 	notionSourceId,
 	parseDiscordSettings,
 	parseGitHubSettings,
-	removeSourceIfGeneration,
 	resolveDefaultBasePath,
-	resolveWorkspaceLayout,
 	type SignetSourceEntry,
 	SOURCE_CHUNK_SOURCE_TYPE,
 } from "@signet/core";
@@ -34,65 +31,35 @@ import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { type Permission, requirePermission } from "../../auth";
 import { getPeerAddress } from "../../auth/middleware";
 import { type dbOwnerQuery, dbOwnerSourceEvidenceEligibility } from "../../db/owner/runtime";
-import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import { type ImportExtractionOutcome, readImportedSourceOutcome } from "../../sources/lifecycle/imported-outcome";
 import { logger } from "../../runtime/logging/logger";
-import { loadMemoryConfig } from "../../config/memory-config";
 import {
-	type NativeMemoryBridgeHandle,
 	nativeMemorySourcePermissionHealth,
-	purgeNativeMemorySourceArtifacts,
-	resolveEmbeddingBridgeOptions,
-	startNativeMemoryBridge,
+	type purgeNativeMemorySourceArtifacts,
+	type startNativeMemoryBridge,
 } from "../../sources/providers/native-memory/provider";
 import { jsonBody } from "../server/request-body";
+import { beginSourceMutation, SOURCE_OPERATION_IN_PROGRESS_ERROR } from "../../sources/lifecycle/deletion-lock";
+import { type SourceIndexJob, type SourceRuns, sourceRuns } from "../../sources/lifecycle/source-runs";
+import { admitSourceIndex, sourceRunAgent } from "../../sources/lifecycle/source-index";
 import {
-	beginSourceDeletion,
-	beginSourceMutation,
-	isSourceDeletionInFlight,
-	SOURCE_DELETION_IN_PROGRESS_ERROR,
-	SOURCE_OPERATION_IN_PROGRESS_ERROR,
-} from "../../sources/lifecycle/deletion-lock";
-import {
-	beginSourceIndexJob,
-	cancelSourceIndexJob,
-	clearSourceIndexInFlight,
-	completeSourceIndexJob,
-	consumeCanceledSourceIndexJob,
-	failSourceIndexJob,
-	getSourceIndexJob,
-	getSourceIndexRuns,
-	invalidateSourceIndexJob,
-	isCurrentSourceIndexJob,
-	isSourceIndexInFlight,
-	markSourceIndexInFlight,
-	markSourceIndexJobRunning,
-	pauseSourceIndexJob,
-	type SourceIndexJob,
-	trackSourceIndexRun,
-	updateSourceIndexJobProgress,
-	waitForSourceIndexRuns,
-} from "../../sources/lifecycle/index-progress";
+	isSourceGenerationTombstoned,
+	loadTombstonedSourceGenerations,
+	removeConfiguredSource,
+	SOURCE_RUN_DRAIN_MS,
+} from "../../sources/lifecycle/source-removal";
 import {
 	recordSourceConnected,
 	recordSourceConnectionFailure,
-	recordSourceFreshness,
 	recordSourceIndexOperation,
-	recordSourceReadiness,
-	removeSourceLifecycleState,
 	sourceFailureClass,
 	sourceHasSearchableArtifacts,
-	sourceModeFor,
-	trackSourceLifecycleWrite,
 } from "../../telemetry/search/source-lifecycle";
-import { getSourceProvider } from "../../sources/lifecycle/provider-registry";
-import { purgeSourceOwnedRows } from "../../sources/lifecycle/purge";
 import { importSourceSnapshot } from "../../sources/lifecycle/snapshots";
-import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { exposesWorkspacePrivatePath } from "../../workspace/private-paths";
 import { authConfig } from "./state.js";
 import { resolveScopedAgentId } from "./utils";
-import { currentWritePrincipal, withWritePrincipal } from "@signet/core";
+import { currentWritePrincipal } from "@signet/core";
 import { admitWriteDestination, rethrowCoreIsolationError } from "../../auth/write-destination";
 import {
 	sourceCapabilities,
@@ -143,21 +110,6 @@ function resolveSourceWriteIdentity(c: import("hono").Context) {
 		author,
 		identity: { agentId: resolved.agentId, authorUserId: author.userId, authorCredential: author.credential },
 	};
-}
-
-interface SourceIndexJobInput {
-	readonly source: SignetSourceEntry;
-	readonly agentsDir: string;
-	readonly startBridge: typeof startNativeMemoryBridge;
-	readonly purgeNativeSource: typeof purgeNativeMemorySourceArtifacts;
-	readonly recordIndexOperation: typeof recordSourceIndexOperation;
-}
-
-interface SourceDeletionTombstone {
-	readonly id: string;
-	readonly source: SignetSourceEntry;
-	readonly agentId: string;
-	readonly deletedAt: string;
 }
 
 const execFileAsync = promisify(execFile);
@@ -229,38 +181,9 @@ export interface RegisterSourcesRoutesDeps {
 	readonly pickerPlatform?: NodeJS.Platform;
 	readonly platform?: NodeJS.Platform;
 	readonly recordIndexOperation?: typeof recordSourceIndexOperation;
+	readonly runs?: SourceRuns;
+	readonly runDrainMs?: number;
 	readonly importSourceSnapshot?: typeof importSourceSnapshot;
-}
-
-const sourceIndexTimers = new Set<ReturnType<typeof setTimeout>>();
-const routeSourceJobs = new Map<string, { readonly job: SourceIndexJob; readonly input: SourceIndexJobInput }>();
-let sourceIndexStopping = false;
-export async function stopSourceIndexJobs(): Promise<void> {
-	sourceIndexStopping = true;
-	for (const timer of sourceIndexTimers) clearTimeout(timer);
-	sourceIndexTimers.clear();
-	for (const [sourceId, routeJob] of routeSourceJobs) {
-		const current = getSourceIndexJob(sourceId);
-		if (current?.id !== routeJob.job.id || (current.status !== "queued" && current.status !== "running")) continue;
-		const agentId = routeJob.input.source.writeIdentity?.agentId;
-		if (!agentId) {
-			invalidateSourceIndexJob(sourceId);
-			continue;
-		}
-		await recordSourceIndexOperation({
-			source: routeJob.input.source,
-			agentId,
-			discovered: current.total ?? current.scanned ?? 0,
-			accepted: current.indexed ?? 0,
-			durationMs: Math.max(0, Date.now() - Date.parse(current.startedAt ?? current.queuedAt)),
-			outcome: "cancelled",
-			failureClass: "cancelled",
-			searchable: false,
-		});
-		invalidateSourceIndexJob(sourceId);
-	}
-	await waitForSourceIndexRuns("route");
-	routeSourceJobs.clear();
 }
 
 async function sourceReadable(source: SignetSourceEntry, agentId: string, scope: ReadScope): Promise<boolean> {
@@ -303,9 +226,9 @@ function sourceChunks(source: SignetSourceEntry): { sourceTypes: string[]; start
 export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps = {}): void {
 	app.use("*", readPointerMiddleware);
 	const agentsDir = deps.agentsDir ?? resolveDefaultBasePath();
-	const startBridge = deps.startBridge ?? startNativeMemoryBridge;
-	const purgeNativeSource = deps.purgeNativeSource ?? purgeNativeMemorySourceArtifacts;
-	const recordIndexOperation = deps.recordIndexOperation ?? recordSourceIndexOperation;
+	const runs = deps.runs ?? sourceRuns;
+	const index = (source: SignetSourceEntry): SourceIndexJob | undefined =>
+		admitSourceIndex(source, { ...deps, agentsDir });
 	const importSnapshot = deps.importSourceSnapshot ?? importSourceSnapshot;
 	const pickerExecFile = deps.pickerExecFile ?? execFileAsync;
 	const pickerPlatform = deps.pickerPlatform ?? process.platform;
@@ -350,7 +273,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 						...(c.get("organization") ? { lastIndexedAt: health.latestArtifactAt ?? undefined } : {}),
 						stats,
 						health,
-						indexJob: c.get("organization") ? null : getSourceIndexJob(source.id),
+						indexJob: c.get("organization") ? null : runs.job(sourceRunAgent(source), source.id),
 					};
 				}),
 		);
@@ -427,20 +350,14 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 			}
 			await recordSourceConnected(result.source, writeScope.identity.agentId);
 
-			const job = enqueueSourceIndexJob({
-				source: result.source,
-				agentsDir,
-				startBridge,
-				purgeNativeSource,
-				recordIndexOperation,
-			});
+			const job = index(result.source);
 
 			return c.json(
 				{
 					source: publicSource(result.source, Boolean(c.get("organization"))),
 					created: result.created,
 					indexed: 0,
-					queued: true,
+					queued: job !== undefined,
 					job,
 				},
 				202,
@@ -523,20 +440,14 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 			}
 			await recordSourceConnected(result.source, writeScope.identity.agentId);
 
-			const job = enqueueSourceIndexJob({
-				source: result.source,
-				agentsDir,
-				startBridge,
-				purgeNativeSource,
-				recordIndexOperation,
-			});
+			const job = index(result.source);
 
 			return c.json(
 				{
 					source: publicSource(result.source, Boolean(c.get("organization"))),
 					created: result.created,
 					indexed: 0,
-					queued: true,
+					queued: job !== undefined,
 					job,
 				},
 				202,
@@ -625,13 +536,16 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		if (!source || (source.writeIdentity && source.writeIdentity.agentId !== writeScope.identity.agentId))
 			return c.json({ error: "Source not found" }, 404);
 		if (legacySourceMutationDenied(c, source)) return c.json({ error: "permission", required: "admin" }, 403);
-		if (isSourceImportBlocked(source.id)) {
+		const job = runs.job(sourceRunAgent(source), source.id);
+		if (job?.status === "queued" || job?.status === "running") {
 			return c.json({ error: "Source snapshot import cannot run while source indexing is queued or running" }, 409);
 		}
 		const releaseSourceMutation = beginSourceMutation(source.id);
 		if (releaseSourceMutation === undefined) return c.json({ error: SOURCE_OPERATION_IN_PROGRESS_ERROR }, 409);
-		markSourceIndexInFlight(source.id);
+		const hold = runs.hold(sourceRunAgent(source), source.id);
 		try {
+			if (!(await hold.drained(deps.runDrainMs ?? SOURCE_RUN_DRAIN_MS)))
+				return c.json({ error: SOURCE_OPERATION_IN_PROGRESS_ERROR }, 409);
 			let body: unknown;
 			try {
 				body = await jsonBody(c)();
@@ -686,7 +600,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 			});
 			return c.json(result);
 		} finally {
-			clearSourceIndexInFlight(source.id);
+			hold.release();
 			releaseSourceMutation();
 		}
 	});
@@ -735,20 +649,14 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 			}
 			await recordSourceConnected(result.source, writeScope.identity.agentId);
 
-			const job = enqueueSourceIndexJob({
-				source: result.source,
-				agentsDir,
-				startBridge,
-				purgeNativeSource,
-				recordIndexOperation,
-			});
+			const job = index(result.source);
 
 			return c.json(
 				{
 					source: publicSource(result.source, Boolean(c.get("organization"))),
 					created: result.created,
 					indexed: 0,
-					queued: true,
+					queued: job !== undefined,
 					job,
 				},
 				202,
@@ -782,19 +690,13 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 				return c.json({ error: result.error }, 400);
 			}
 			await recordSourceConnected(result.source, writeScope.identity.agentId);
-			const job = enqueueSourceIndexJob({
-				source: result.source,
-				agentsDir,
-				startBridge,
-				purgeNativeSource,
-				recordIndexOperation,
-			});
+			const job = index(result.source);
 			return c.json(
 				{
 					source: publicSource(result.source, Boolean(c.get("organization"))),
 					created: result.created,
 					indexed: 0,
-					queued: true,
+					queued: job !== undefined,
 					job,
 				},
 				202,
@@ -831,19 +733,13 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 				return c.json({ error: result.error }, 400);
 			}
 			await recordSourceConnected(result.source, writeScope.identity.agentId);
-			const job = enqueueSourceIndexJob({
-				source: result.source,
-				agentsDir,
-				startBridge,
-				purgeNativeSource,
-				recordIndexOperation,
-			});
+			const job = index(result.source);
 			return c.json(
 				{
 					source: publicSource(result.source, Boolean(c.get("organization"))),
 					created: result.created,
 					indexed: 0,
-					queued: true,
+					queued: job !== undefined,
 					job,
 				},
 				202,
@@ -864,66 +760,22 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		const sourceAgentId = writeScope.identity.agentId;
 		if (source.kind === "import" && source.providerSettings?.agentId !== sourceAgentId)
 			return c.json({ error: "Source not found" }, 404);
-		const releaseSourceDeletion = beginSourceDeletion(source.id);
-		if (releaseSourceDeletion === undefined) {
-			const error = isSourceDeletionInFlight(source.id)
-				? SOURCE_DELETION_IN_PROGRESS_ERROR
-				: SOURCE_OPERATION_IN_PROGRESS_ERROR;
-			return c.json({ error }, 409);
-		}
-		let deferRelease = false;
-		try {
-			cancelSourceIndexJob(source.id);
-			recordSourceDeletionTombstone(source, sourceAgentId, agentsDir);
-			const provider = getSourceProvider(source.kind);
-			let purged = 0;
-			try {
-				await removeSourceLifecycleState(source, sourceAgentId);
-				purged += await purgeSourceOwnedRows({ sourceId: source.id, agentId: sourceAgentId });
-				if (provider) purged += await purgeSource(provider, source, sourceAgentId, purgeNativeSource);
-			} catch (error) {
-				deferRelease = true;
-				return sourceDeletionPending(c, source, purged, error);
-			}
-			const result = removeSourceIfGeneration(sourceId, source.generation, agentsDir);
-			if (result.ok === false) {
-				deferRelease = true;
-				return sourceDeletionPending(c, source, purged, new Error(result.error));
-			}
-			const cleanupPending = isSourceIndexInFlight(source.id);
-			if (!cleanupPending) {
-				try {
-					clearSourceDeletionTombstone(source, sourceAgentId, agentsDir);
-				} catch (error) {
-					logger.warn("system", `Source deletion completed for ${source.id}; cleanup marker remains for retry`, {
-						error: error instanceof Error ? error.message : String(error),
-					});
-					return c.json({
-						source: publicSource(result.source ?? source, Boolean(c.get("organization"))),
-						purged,
-						cleanupPending: true,
-						removal: "cleanup_pending",
-					});
-				}
-			}
-			if (cleanupPending) {
-				deferRelease = true;
-				return c.json({
-					source: publicSource(result.source ?? source, Boolean(c.get("organization"))),
-					purged,
-					cleanupPending: true,
-					removal: "cleanup_pending",
-				});
-			}
-			return c.json({
-				source: publicSource(result.source ?? source, Boolean(c.get("organization"))),
-				purged,
-				removal: "removed",
-			});
-		} finally {
-			if (deferRelease) releaseSourceDeletionAfterIndexRuns(source.id, releaseSourceDeletion);
-			else releaseSourceDeletion();
-		}
+		const removal = await removeConfiguredSource({
+			source,
+			agentId: sourceAgentId,
+			agentsDir,
+			runs,
+			purgeNativeSource: deps.purgeNativeSource,
+			drainMs: deps.runDrainMs,
+		});
+		if (removal.status === "busy") return c.json({ error: removal.error }, 409);
+		const body = {
+			source: publicSource(source, Boolean(c.get("organization"))),
+			purged: removal.purged,
+			removal: removal.status,
+		};
+		if (removal.status === "pending") return c.json({ ...body, pending: true }, 202);
+		return c.json(removal.status === "cleanup_pending" ? { ...body, cleanupPending: true } : body);
 	};
 	app.delete("/api/sources/:sourceId", removeSourceRoute);
 	registerSourceChangeRoutes(app, {
@@ -942,20 +794,9 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 					{ provider: kind, agentId },
 				)
 			)?.error,
-		index: (source) =>
-			enqueueSourceIndexJob({ source, agentsDir, startBridge, purgeNativeSource, recordIndexOperation }),
+		index,
 		present: (c, source) => publicSource(source, Boolean(c.get("organization"))),
 	});
-}
-
-function sourceDeletionPending(c: Context, source: SignetSourceEntry, purged: number, error: unknown): Response {
-	logger.warn("system", `Source deletion deferred for ${source.id}; retry remains available`, {
-		error: error instanceof Error ? error.message : String(error),
-	});
-	return c.json(
-		{ source: publicSource(source, Boolean(c.get("organization"))), purged, pending: true, removal: "pending" },
-		202,
-	);
 }
 
 function legacySourceMutationDenied(c: Context, source: SignetSourceEntry): boolean {
@@ -1076,56 +917,6 @@ function sourceIdForGitHub(repos: readonly string[]): string {
 	return `github:${createHash("sha256").update(settings.repos.slice().sort().join(",")).digest("hex").slice(0, 16)}`;
 }
 
-function releaseSourceDeletionAfterIndexRuns(sourceId: string, release: () => void): void {
-	const runs = getSourceIndexRuns(sourceId).map((activeRun) => activeRun.run);
-	if (runs.length === 0) {
-		release();
-		return;
-	}
-	void Promise.allSettled(runs).then(release);
-}
-
-export async function finalizeCancelledSourceIndexJob(input: {
-	readonly source: SignetSourceEntry;
-	readonly jobId: string;
-	readonly agentsDir: string;
-	readonly agentId: string;
-	readonly purgeNativeSource?: typeof purgeNativeMemorySourceArtifacts;
-}): Promise<void> {
-	if (!consumeCanceledSourceIndexJob(input.jobId) || sourceIndexStopping) return;
-	const tombstone = loadSourceDeletionTombstones(input.agentsDir).find(
-		(entry) =>
-			entry.source.id === input.source.id &&
-			entry.source.generation === input.source.generation &&
-			entry.agentId === input.agentId,
-	);
-	if (!tombstone) return;
-	const configuredSource = loadSourcesConfig(input.agentsDir).sources.find(
-		(configured) => configured.id === input.source.id,
-	);
-	if (configuredSource !== undefined && configuredSource.generation !== input.source.generation) return;
-	const provider = getSourceProvider(input.source.kind);
-	try {
-		await removeSourceLifecycleState(input.source, input.agentId);
-		await purgeSourceOwnedRows({ sourceId: input.source.id, agentId: input.agentId });
-		if (provider) {
-			await purgeSource(
-				provider,
-				input.source,
-				input.agentId,
-				input.purgeNativeSource ?? purgeNativeMemorySourceArtifacts,
-			);
-		}
-		const removed = removeSourceIfGeneration(input.source.id, input.source.generation, input.agentsDir);
-		if (!removed.ok) throw new Error(removed.error);
-		clearSourceDeletionTombstone(input.source, input.agentId, input.agentsDir);
-	} catch (error) {
-		logger.warn("system", `Source deletion finalization failed for source ${input.source.id}; deferring to next boot`, {
-			error: error instanceof Error ? error.message : String(error),
-		});
-	}
-}
-
 function findConfiguredSource(
 	sourceId: string,
 	agentsDir: string,
@@ -1141,379 +932,10 @@ function findConfiguredSource(
 	);
 }
 
-function isSourceGenerationTombstoned(source: SignetSourceEntry, generations: ReadonlySet<string>): boolean {
-	const key = sourceGenerationKey(source);
-	return key !== undefined && generations.has(key);
-}
-
-function loadTombstonedSourceGenerations(agentsDir: string, agentId: string): ReadonlySet<string> {
-	return new Set(
-		loadSourceDeletionTombstones(agentsDir)
-			.filter((tombstone) => tombstone.agentId === agentId)
-			.map((tombstone) => sourceGenerationKey(tombstone.source))
-			.filter((generation): generation is string => generation !== undefined),
-	);
-}
-
-function sourceGenerationKey(source: SignetSourceEntry): string | undefined {
-	return source.generation === undefined ? undefined : `${source.id}\u0000${source.generation}`;
-}
-
 function isSourceVisibleToAgent(source: SignetSourceEntry, agentId: string): boolean {
 	return source.writeIdentity
 		? source.writeIdentity.agentId === agentId
 		: source.kind !== "import" || source.providerSettings?.agentId === agentId;
-}
-
-function isSourceImportBlocked(sourceId: string): boolean {
-	const job = getSourceIndexJob(sourceId);
-	return isSourceIndexInFlight(sourceId) || job?.status === "queued" || job?.status === "running";
-}
-
-function enqueueSourceIndexJob(input: SourceIndexJobInput): SourceIndexJob {
-	const job = beginSourceIndexJob(input.source.id);
-	if (job.id.startsWith("source-index:")) routeSourceJobs.set(input.source.id, { job, input });
-	scheduleSourceIndexJob(input, job, 0);
-	return job;
-}
-
-async function recordSourceIndexTelemetryBestEffort(
-	recordIndexOperation: typeof recordSourceIndexOperation,
-	input: Parameters<typeof recordSourceIndexOperation>[0],
-): Promise<void> {
-	try {
-		await recordIndexOperation(input);
-	} catch (error) {
-		const failure = error instanceof Error ? error : new Error(String(error));
-		logger.error("telemetry", "Source index lifecycle telemetry persistence failed", failure);
-		const telemetry = getActiveTelemetry();
-		if (!telemetry) return;
-		try {
-			const properties = { type: "SourceLifecycleTelemetryFailure", operation: "source-index" } as const;
-			if (telemetry.recordDeferred) telemetry.recordDeferred("error.occurred", properties);
-			else telemetry.record("error.occurred", properties);
-		} catch (signalError) {
-			logger.error(
-				"telemetry",
-				"Failed to signal source index lifecycle telemetry failure",
-				signalError instanceof Error ? signalError : new Error(String(signalError)),
-			);
-		}
-	}
-}
-
-async function runSourceIndexJob(input: SourceIndexJobInput, job: SourceIndexJob): Promise<void> {
-	return withWritePrincipal(undefined, () => executeSourceIndexJob(input, job));
-}
-
-async function executeSourceIndexJob(input: SourceIndexJobInput, job: SourceIndexJob): Promise<void> {
-	const startedAt = Date.now();
-	const agentId = input.source.writeIdentity?.agentId;
-	if (!agentId) {
-		failSourceIndexJob(input.source.id, job.id, new Error("source_identity_required"));
-		return;
-	}
-	if (isSourceIndexInFlight(input.source.id)) {
-		scheduleSourceIndexJob(input, job, 50);
-		return;
-	}
-	markSourceIndexInFlight(input.source.id);
-	if (!markSourceIndexJobRunning(input.source.id, job.id)) {
-		clearSourceIndexInFlight(input.source.id);
-		return;
-	}
-
-	let bridge: NativeMemoryBridgeHandle | null = null;
-	let lastRecurringFreshnessAt = 0;
-
-	try {
-		const provider = getSourceProvider(input.source.kind);
-		if (!provider) throw new Error(`Unsupported source provider: ${input.source.kind}`);
-		if (provider.sync) {
-			const result = await provider.sync({
-				source: input.source,
-				agentsDir: input.agentsDir,
-				agentId,
-				shouldContinue: () => isCurrentSourceIndexJob(input.source.id, job.id),
-				onProgress: (event) => {
-					if (!isCurrentSourceIndexJob(input.source.id, job.id)) return;
-					updateSourceIndexJobProgress(input.source.id, job.id, event);
-					const recurring = sourceModeFor(input.source) === "recurring";
-					if (recurring && event.currentPath !== "discord://gateway") {
-						void trackSourceLifecycleWrite(recordSourceReadiness(input.source, agentId));
-					}
-					if (recurring && Date.now() - lastRecurringFreshnessAt >= 5 * 60 * 1_000) {
-						lastRecurringFreshnessAt = Date.now();
-						void trackSourceLifecycleWrite(recordSourceFreshness(input.source, agentId));
-					}
-				},
-			});
-			if (!isCurrentSourceIndexJob(input.source.id, job.id)) return;
-			if (result.failures.length > 0) {
-				const accepted = Math.max(0, result.indexed - result.failures.length);
-				const discovered = Math.max(result.scanned, result.indexed);
-				failSourceIndexJob(
-					input.source.id,
-					job.id,
-					`${input.source.kind} source sync completed with ${result.failures.length} failure(s)`,
-				);
-				await recordSourceIndexTelemetryBestEffort(input.recordIndexOperation, {
-					source: input.source,
-					agentId,
-					discovered,
-					accepted,
-					failed: result.failures.length,
-					durationMs: Date.now() - startedAt,
-					outcome: accepted > 0 ? "partial" : "failed",
-					failureClass: sourceFailureClass(result.failures[0]),
-					searchable: accepted > 0,
-				});
-			} else {
-				const discovered = Math.max(result.scanned, result.indexed);
-				markSourceIndexed(input.source.id, undefined, input.agentsDir);
-				completeSourceIndexJob(input.source.id, job.id, result.indexed);
-				await recordSourceIndexTelemetryBestEffort(input.recordIndexOperation, {
-					source: input.source,
-					agentId,
-					discovered,
-					accepted: result.indexed,
-					durationMs: Date.now() - startedAt,
-					outcome: "success",
-				});
-			}
-			return;
-		}
-		if (!provider.toNativeSource) throw new Error(`Source provider has no sync implementation: ${input.source.kind}`);
-		const memoryCfg = loadMemoryConfig(input.agentsDir);
-		bridge = input.startBridge(
-			[{ ...provider.toNativeSource(input.source), writeIdentity: input.source.writeIdentity }],
-			{
-				agentId,
-				pollIntervalMs: 0,
-				agentsDir: input.agentsDir,
-				yieldEveryFiles: 1,
-				sourceCleanupEnabled: false,
-				sourceGraphEnabled: true,
-				...resolveEmbeddingBridgeOptions(memoryCfg.embedding, fetchEmbedding),
-				onFileIndexed: (event) => {
-					if (!isCurrentSourceIndexJob(input.source.id, job.id)) return;
-					updateSourceIndexJobProgress(input.source.id, job.id, {
-						scanned: event.scanned,
-						total: event.total,
-						indexed: event.changed,
-						currentPath: event.filePath,
-						statusMessage: event.status,
-					});
-				},
-				shouldContinue: () => isCurrentSourceIndexJob(input.source.id, job.id),
-			},
-		);
-		const indexed = await bridge.syncExisting();
-		if (!isCurrentSourceIndexJob(input.source.id, job.id)) return;
-		const syncResult = bridge.getLastSyncResult?.();
-		const paused = syncResult?.pausedSources.find((result) => result.sourceId === input.source.id);
-		if (syncResult?.status === "paused" && paused) {
-			pauseSourceIndexJob(input.source.id, job.id, {
-				pauseReason: paused.pauseReason ?? "provider_unavailable",
-				resumeFrontier: paused.resumeFrontier,
-				scanned: paused.scanned,
-				indexed: paused.indexed,
-			});
-			await recordSourceIndexTelemetryBestEffort(input.recordIndexOperation, {
-				source: input.source,
-				agentId,
-				discovered: syncResult.scanned,
-				accepted: syncResult.indexed,
-				durationMs: Date.now() - startedAt,
-				outcome: "partial",
-				failureClass: sourceFailureClass(new Error("network provider unavailable")),
-				searchable: syncResult.indexed > 0,
-				updateFreshness: false,
-			});
-			return;
-		}
-		markSourceIndexed(input.source.id, undefined, input.agentsDir);
-		const progress = getSourceIndexJob(input.source.id);
-		completeSourceIndexJob(input.source.id, job.id, indexed);
-		await recordSourceIndexTelemetryBestEffort(input.recordIndexOperation, {
-			source: input.source,
-			agentId,
-			discovered: progress?.scanned ?? indexed,
-			accepted: indexed,
-			durationMs: Date.now() - startedAt,
-			outcome: "success",
-		});
-	} catch (err) {
-		if (!isCurrentSourceIndexJob(input.source.id, job.id)) return;
-		failSourceIndexJob(input.source.id, job.id, err);
-		await recordSourceIndexTelemetryBestEffort(input.recordIndexOperation, {
-			source: input.source,
-			agentId,
-			discovered: getSourceIndexJob(input.source.id)?.scanned ?? 0,
-			accepted: getSourceIndexJob(input.source.id)?.indexed ?? 0,
-			failed: 1,
-			durationMs: Date.now() - startedAt,
-			outcome: "failed",
-			failureClass: sourceFailureClass(err),
-			searchable: false,
-		});
-	} finally {
-		await bridge?.close().catch(() => undefined);
-		try {
-			await finalizeCancelledSourceIndexJob({
-				source: input.source,
-				jobId: job.id,
-				agentsDir: input.agentsDir,
-				agentId,
-				purgeNativeSource: input.purgeNativeSource,
-			});
-		} finally {
-			clearSourceIndexInFlight(input.source.id);
-		}
-	}
-}
-
-function scheduleSourceIndexJob(input: SourceIndexJobInput, job: SourceIndexJob, delayMs: number): void {
-	if (sourceIndexStopping) return;
-	const timer = setTimeout(() => {
-		sourceIndexTimers.delete(timer);
-		if (!isCurrentSourceIndexJob(input.source.id, job.id)) return;
-		const run = runSourceIndexJob(input, job);
-		trackSourceIndexRun({ sourceId: input.source.id, jobId: job.id, kind: "route", run });
-	}, delayMs);
-	sourceIndexTimers.add(timer);
-	timer.unref?.();
-}
-export async function cleanupSourceDeletionTombstones(
-	agentsDir = resolveDefaultBasePath(),
-	purgeNativeSource: typeof purgeNativeMemorySourceArtifacts = purgeNativeMemorySourceArtifacts,
-): Promise<void> {
-	const tombstones = loadSourceDeletionTombstones(agentsDir);
-	if (tombstones.length === 0) return;
-	const remaining: SourceDeletionTombstone[] = [];
-	const processedTombstoneIds = new Set<string>();
-	const releaseSourceDeletions: Array<() => void> = [];
-	try {
-		for (const tombstone of tombstones) {
-			const releaseSourceDeletion = beginSourceDeletion(tombstone.source.id);
-			if (releaseSourceDeletion === undefined) {
-				remaining.push(tombstone);
-				continue;
-			}
-			releaseSourceDeletions.push(releaseSourceDeletion);
-			const configured = loadSourcesConfig(agentsDir).sources.find(
-				(source: SignetSourceEntry) => source.id === tombstone.source.id,
-			);
-			if (configured !== undefined && configured.generation !== tombstone.source.generation) {
-				remaining.push(tombstone);
-				continue;
-			}
-			const provider = getSourceProvider(tombstone.source.kind);
-			try {
-				await removeSourceLifecycleState(tombstone.source, tombstone.agentId);
-				await purgeSourceOwnedRows({ sourceId: tombstone.source.id, agentId: tombstone.agentId });
-				if (provider) await purgeSource(provider, tombstone.source, tombstone.agentId, purgeNativeSource);
-				const removed = removeSourceIfGeneration(tombstone.source.id, tombstone.source.generation, agentsDir);
-				if (!removed.ok) throw new Error(removed.error);
-				processedTombstoneIds.add(tombstone.id);
-			} catch (err) {
-				remaining.push(tombstone);
-				logger.warn(
-					"system",
-					`Source-deletion tombstone cleanup failed for source ${tombstone.source.id}; deferring to next boot`,
-					{ error: err instanceof Error ? err.message : String(err) },
-				);
-			}
-		}
-		const latest = loadSourceDeletionTombstones(agentsDir);
-		const merged = new Map<string, SourceDeletionTombstone>();
-		for (const tombstone of remaining) merged.set(tombstone.id, tombstone);
-		for (const tombstone of latest) {
-			if (!processedTombstoneIds.has(tombstone.id)) merged.set(tombstone.id, tombstone);
-		}
-		saveSourceDeletionTombstones([...merged.values()], agentsDir);
-	} finally {
-		for (const releaseSourceDeletion of releaseSourceDeletions.reverse()) releaseSourceDeletion();
-	}
-}
-
-function purgeSource(
-	provider: NonNullable<ReturnType<typeof getSourceProvider>>,
-	source: SignetSourceEntry,
-	agentId: string,
-	purgeNativeSource: typeof purgeNativeMemorySourceArtifacts,
-): Promise<number> {
-	if (provider.toNativeSource) return purgeNativeSource(provider.toNativeSource(source), agentId);
-	return Promise.resolve(provider.purge(source, agentId));
-}
-
-function recordSourceDeletionTombstone(source: SignetSourceEntry, agentId: string, agentsDir: string): void {
-	const tombstones = loadSourceDeletionTombstones(agentsDir);
-	const next = tombstones.filter(
-		(entry) =>
-			entry.source.id !== source.id || entry.agentId !== agentId || entry.source.generation !== source.generation,
-	);
-	saveSourceDeletionTombstones(
-		[
-			...next,
-			{
-				id: randomUUID(),
-				source,
-				agentId,
-				deletedAt: new Date().toISOString(),
-			},
-		],
-		agentsDir,
-	);
-}
-
-function clearSourceDeletionTombstone(source: SignetSourceEntry, agentId: string, agentsDir: string): void {
-	const configured = loadSourcesConfig(agentsDir).sources.find((entry) => entry.id === source.id);
-	if (configured?.generation === source.generation) return;
-	const tombstones = loadSourceDeletionTombstones(agentsDir);
-	const next = tombstones.filter(
-		(entry) =>
-			entry.source.id !== source.id || entry.agentId !== agentId || entry.source.generation !== source.generation,
-	);
-	if (next.length !== tombstones.length) saveSourceDeletionTombstones(next, agentsDir);
-}
-
-function loadSourceDeletionTombstones(agentsDir: string): readonly SourceDeletionTombstone[] {
-	const path = sourceDeletionTombstonesPath(agentsDir);
-	if (!existsSync(path)) return [];
-	try {
-		const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-		if (!Array.isArray(parsed)) return [];
-		return parsed.filter(isSourceDeletionTombstone);
-	} catch {
-		return [];
-	}
-}
-
-function saveSourceDeletionTombstones(tombstones: readonly SourceDeletionTombstone[], agentsDir: string): void {
-	const path = sourceDeletionTombstonesPath(agentsDir);
-	mkdirSync(dirname(path), { recursive: true });
-	const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
-	writeFileSync(tmp, `${JSON.stringify(tombstones, null, 2)}\n`, "utf8");
-	renameSync(tmp, path);
-}
-
-function sourceDeletionTombstonesPath(agentsDir: string): string {
-	return join(resolveWorkspaceLayout(agentsDir).runtime, "source-deletion-tombstones.json");
-}
-
-function isSourceDeletionTombstone(value: unknown): value is SourceDeletionTombstone {
-	if (!value || typeof value !== "object") return false;
-	const candidate = value as Partial<SourceDeletionTombstone>;
-	return (
-		typeof candidate.id === "string" &&
-		typeof candidate.agentId === "string" &&
-		typeof candidate.deletedAt === "string" &&
-		!!candidate.source &&
-		typeof candidate.source === "object" &&
-		typeof candidate.source.id === "string" &&
-		typeof candidate.source.kind === "string"
-	);
 }
 
 interface SourceStats {

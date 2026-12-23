@@ -205,12 +205,7 @@ import {
 	registerParkedMigrationReverify,
 	runMigrationIntegrityVerifyGate,
 } from "./db/integrity/migration-verify";
-import {
-	configuredNativeMemorySources,
-	type NativeMemoryBridgeHandle,
-	resolveEmbeddingBridgeOptions,
-	startNativeMemoryBridge,
-} from "./sources/providers/native-memory/provider";
+import { type NativeMemoryBridgeHandle, startNativeMemoryBridge } from "./sources/providers/native-memory/provider";
 import { materializeEmbeddedWasmAssets, resolveEmbeddedWorkerPath } from "./runtime/update/native-runtime-assets";
 import {
 	DEFAULT_RETENTION,
@@ -277,12 +272,7 @@ import { registerSecretRoutes } from "./http/routes/secrets-routes.js";
 import { registerSessionRoutes } from "./http/routes/session-routes.js";
 import { mountSkillAnalyticsRoutes } from "./http/routes/skill-analytics.js";
 import { mountSkillsRoutes, setFetchEmbedding } from "./http/routes/skills.js";
-import {
-	cleanupSourceDeletionTombstones,
-	finalizeCancelledSourceIndexJob,
-	registerSourcesRoutes,
-	stopSourceIndexJobs,
-} from "./http/routes/sources-routes.js";
+import { registerSourcesRoutes } from "./http/routes/sources-routes.js";
 import {
 	AGENTS_DIR,
 	analyticsCollector,
@@ -341,24 +331,12 @@ import { restoreTranscriptBypasses } from "./transcripts/store/lifecycle";
 import { createTtlEvictionHandler } from "./sessions/ttl-finalizer";
 import { createSingleFlightRunner } from "./runtime/concurrency/single-flight-runner";
 import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "./runtime/service/single-instance-lock";
-import {
-	beginSourceIndexJob,
-	clearSourceIndexInFlight,
-	completeSourceIndexJobFromProgress,
-	failSourceIndexJob,
-	getSourceIndexJob,
-	markSourceIndexInFlight,
-	markSourceIndexJobRunning,
-	pauseSourceIndexJob,
-	trackSourceIndexRun,
-	updateSourceIndexJobProgress,
-	waitForSourceIndexRuns,
-} from "./sources/lifecycle/index-progress";
+import { cleanupSourceDeletionTombstones } from "./sources/lifecycle/source-removal";
+import { sourceRuns } from "./sources/lifecycle/source-runs";
+import { startSourceSchedule } from "./sources/lifecycle/source-schedule";
 import {
 	flushPendingSourceLifecycleTelemetry,
 	recordSourceConnected,
-	recordSourceIndexOperation,
-	sourceFailureClass,
 	trackSourceLifecycleWrite,
 } from "./telemetry/search/source-lifecycle";
 import { observeStartupRecoveryCompletion, runStartupRecovery } from "./db/integrity/startup-recovery";
@@ -659,6 +637,7 @@ let memoryImportInFlight = false;
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let startupSourceSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let stopSourceSchedule: (() => void) | undefined;
 const SYNC_DEBOUNCE_MS = 2000;
 
 function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | undefined {
@@ -2059,12 +2038,12 @@ async function cleanup() {
 	stopMemoryImportPoller();
 	stopStaleSessionSweeper();
 	stopAcpDeliveryReconciliation();
-	await stopSourceIndexJobs();
+	stopSourceSchedule?.();
+	await sourceRuns.stop();
 	if (nativeMemoryBridge) {
 		await nativeMemoryBridge.close();
 		nativeMemoryBridge = null;
 	}
-	await waitForSourceIndexRuns();
 
 	if (heartbeatTimer) {
 		clearInterval(heartbeatTimer);
@@ -3470,138 +3449,15 @@ async function main() {
 			startupSourceSyncTimer = setTimeout(() => {
 				startupSourceSyncTimer = null;
 				if (!nativeMemoryBridge) {
-					const configuredSources = loadSourcesConfig(AGENTS_DIR).sources;
-					const startupSourceJobs = new Map<string, string>();
-					const startupSources = new Map<string, (typeof configuredSources)[number]>();
-					const startupLifecycleWrites: Promise<void>[] = [];
-					const startupAgentId = resolveDaemonAgentId();
-					for (const source of configuredSources) {
-						if (!source.enabled || source.kind !== "obsidian") continue;
-						startupSources.set(source.id, source);
-						startupLifecycleWrites.push(trackSourceLifecycleWrite(recordSourceConnected(source, startupAgentId)));
-						const job = beginSourceIndexJob(source.id, "source-startup");
-						startupSourceJobs.set(source.id, job.id);
-						markSourceIndexInFlight(source.id);
-						markSourceIndexJobRunning(source.id, job.id);
-					}
-					nativeMemoryBridge = startNativeMemoryBridge(configuredNativeMemorySources(AGENTS_DIR), {
-						agentsDir: AGENTS_DIR,
-						includeConfiguredSources: true,
-						pollIntervalMs: 10_000,
-						sourceCleanupEnabled: true,
-						shouldCleanupSource: (source) => source.harness !== "obsidian",
-						sourceGraphEnabled: true,
-						workerOwnedIndexing: true,
-						...resolveEmbeddingBridgeOptions(memoryCfg.embedding, fetchEmbedding),
-						onFileIndexed: (event) => {
-							const sourceId = event.source.sourceId;
-							if (!sourceId) return;
-							const jobId = startupSourceJobs.get(sourceId);
-							if (!jobId) return;
-							updateSourceIndexJobProgress(sourceId, jobId, {
-								scanned: event.scanned,
-								total: event.total,
-								indexed: event.changed,
-								currentPath: event.filePath,
-								statusMessage: event.status,
-							});
-						},
+					nativeMemoryBridge = startNativeMemoryBridge();
+					void nativeMemoryBridge.syncExisting().catch((error: unknown) => {
+						logger.error(
+							"daemon",
+							"Failed to sync native memory sources",
+							error instanceof Error ? error : new Error(String(error)),
+						);
 					});
-					const startupRun = Promise.resolve()
-						.then(() => nativeMemoryBridge?.syncExisting())
-						.then(() => {
-							const syncResult = nativeMemoryBridge?.getLastSyncResult?.();
-							for (const [sourceId, jobId] of startupSourceJobs) {
-								const paused = syncResult?.pausedSources.find((result) => result.sourceId === sourceId);
-								if (syncResult?.status === "paused" && paused) {
-									pauseSourceIndexJob(sourceId, jobId, {
-										pauseReason: paused.pauseReason ?? "provider_unavailable",
-										resumeFrontier: paused.resumeFrontier,
-										scanned: paused.scanned,
-										indexed: paused.indexed,
-									});
-								} else {
-									completeSourceIndexJobFromProgress(sourceId, jobId);
-								}
-								const source = loadSourcesConfig(AGENTS_DIR).sources.find((entry) => entry.id === sourceId);
-								const job = getSourceIndexJob(sourceId);
-								if (source) {
-									startupLifecycleWrites.push(
-										trackSourceLifecycleWrite(
-											recordSourceIndexOperation({
-												source,
-												agentId: startupAgentId,
-												discovered: job?.scanned ?? 0,
-												accepted: job?.indexed ?? 0,
-												durationMs:
-													job?.startedAt && job.finishedAt
-														? Math.max(0, Date.parse(job.finishedAt) - Date.parse(job.startedAt))
-														: 0,
-												outcome: syncResult?.status === "paused" && paused ? "partial" : "success",
-												failureClass:
-													syncResult?.status === "paused" && paused
-														? sourceFailureClass(new Error("network provider unavailable"))
-														: undefined,
-												updateFreshness: syncResult?.status === "paused" && paused ? false : undefined,
-												searchable: syncResult?.status === "paused" && paused ? (job?.indexed ?? 0) > 0 : undefined,
-											}),
-										),
-									);
-								}
-							}
-						})
-						.catch((e) => {
-							for (const [sourceId, jobId] of startupSourceJobs) {
-								const source = loadSourcesConfig(AGENTS_DIR).sources.find((entry) => entry.id === sourceId);
-								const job = getSourceIndexJob(sourceId);
-								if (source) {
-									startupLifecycleWrites.push(
-										trackSourceLifecycleWrite(
-											recordSourceIndexOperation({
-												source,
-												agentId: startupAgentId,
-												discovered: job?.scanned ?? 0,
-												accepted: job?.indexed ?? 0,
-												failed: 1,
-												durationMs: job?.startedAt ? Math.max(0, Date.now() - Date.parse(job.startedAt)) : 0,
-												outcome: (job?.indexed ?? 0) > 0 ? "partial" : "failed",
-												failureClass: sourceFailureClass(e),
-												searchable: (job?.indexed ?? 0) > 0,
-											}),
-										),
-									);
-								}
-								failSourceIndexJob(sourceId, jobId, e);
-							}
-							const errDetails = e instanceof Error ? { message: e.message, stack: e.stack } : { error: String(e) };
-							logger.error("daemon", "Failed to sync native memory sources", undefined, errDetails);
-						})
-						.finally(async () => {
-							await Promise.allSettled(startupLifecycleWrites);
-							for (const [sourceId, jobId] of startupSourceJobs) {
-								try {
-									const source = startupSources.get(sourceId);
-									if (source) {
-										await finalizeCancelledSourceIndexJob({
-											source,
-											jobId,
-											agentsDir: AGENTS_DIR,
-											agentId: startupAgentId,
-										});
-									}
-								} catch (error) {
-									logger.warn("system", `Startup source-index finalization failed for source ${sourceId}`, {
-										error: error instanceof Error ? error.message : String(error),
-									});
-								} finally {
-									clearSourceIndexInFlight(sourceId);
-								}
-							}
-						});
-					for (const [sourceId, jobId] of startupSourceJobs) {
-						trackSourceIndexRun({ sourceId, jobId, kind: "startup", run: startupRun });
-					}
-					void startupRun;
+					stopSourceSchedule = startSourceSchedule({ agentsDir: AGENTS_DIR });
 				}
 			}, 30_000);
 			startupSourceSyncTimer.unref?.();

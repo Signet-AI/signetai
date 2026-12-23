@@ -9,7 +9,6 @@ import { localPrincipal } from "../../auth/principal";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnedImportAdmissionLedger } from "../../sources/imports/admission-ledger";
 import { admitImport } from "../../sources/imports/inbox";
-import { clearSourceIndexProgressForTests } from "../../sources/lifecycle/index-progress";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { registerImportRoutes } from "./import-routes";
 import { registerSourcesRoutes } from "./sources-routes";
@@ -19,7 +18,6 @@ let dir = "";
 const saved = { path: process.env.SIGNET_PATH, agent: process.env.SIGNET_AGENT_ID };
 
 beforeEach(async () => {
-	clearSourceIndexProgressForTests();
 	dir = mkdtempSync(join(tmpdir(), "signet-import-purge-"));
 	mkdirSync(join(dir, "memory"), { recursive: true });
 	process.env.SIGNET_PATH = dir;
@@ -29,7 +27,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-	clearSourceIndexProgressForTests();
 	await closeDbAccessor();
 	for (const [key, value] of [
 		["SIGNET_PATH", saved.path],
