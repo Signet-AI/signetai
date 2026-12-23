@@ -7,6 +7,7 @@ import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { startNativeMemoryBridge } from "../providers/native-memory/provider";
 import type { SourceIndexDeps } from "./source-index";
+import { removeConfiguredSource } from "./source-removal";
 import { type SourceIndexJob, SourceRuns } from "./source-runs";
 import { admitDueSources } from "./source-schedule";
 
@@ -270,4 +271,34 @@ test("a finished run clears text left on rows that were removed by an older vers
 		["Kept.md", 0, "# Kept\n\nBody of Kept."],
 		["Old.md", 1, ""],
 	]);
+});
+
+test("removing a vault mid-scan forgets its scan position, so adding it again indexes every note", async () => {
+	const source = addVault();
+	for (const name of ["A", "B", "C"]) note(name);
+	const { startBridge } = deps;
+	deps = {
+		...deps,
+		startBridge: (sources, options) =>
+			startNativeMemoryBridge(sources, {
+				...options,
+				embeddingConfig: undefined,
+				sourceFileDelayMs: 0,
+				maxFilesPerScan: 1,
+			}),
+	};
+	await poll(source);
+	expect(contents(source)).toHaveLength(1);
+	expect(await removeConfiguredSource({ source, agentId: "default", agentsDir: dir, runs })).toMatchObject({
+		status: "removed",
+	});
+	const remembered = getDbAccessor().withReadDb((db) => [
+		...db.prepare("SELECT source_key FROM source_sync_checkpoints").all(),
+		...db.prepare("SELECT source_key FROM native_source_sync_state").all(),
+	]);
+	expect(remembered).toEqual([]);
+	deps = { ...deps, startBridge };
+	const again = addVault();
+	await poll(again);
+	expect(contents(again).map(([path]) => path)).toEqual(["A.md", "B.md", "C.md"]);
 });
