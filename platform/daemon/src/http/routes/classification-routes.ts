@@ -1,3 +1,5 @@
+import { failure } from "../../auth/identity-middleware";
+import { classifyCoreIsolationError } from "../../auth/write-destination";
 import { attemptAsync } from "@signet/core";
 import type {
 	ClassificationDefinition,
@@ -101,7 +103,9 @@ export function registerClassificationRoutes(parent: Hono, options: Classificati
 	});
 	const read = (a: ReturnType<typeof caller>, body: ClassificationRead) =>
 		call({ op: "classification.read", payload: { reader: reader(a), read: body } });
-	app.onError((error, _c) => {
+	app.onError((error, c) => {
+		const denied = classifyCoreIsolationError(error);
+		if (denied) return failure(c, denied);
 		const reason = error.message;
 		if (reason === "not_found") return reply({ error: "Not found" }, 404);
 		if (reason === "unauthorized") return reply({ error: "Unauthorized", reason: "missing_credential" }, 401);

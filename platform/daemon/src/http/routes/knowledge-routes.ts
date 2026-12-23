@@ -1,3 +1,4 @@
+import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import { publicResponseValue, registerPublicReadResponse } from "../../recall/scope/public-response";
 import { reconcileAgentSources } from "../../auth/agent-access";
 import { resolveKnowledgeReadScope } from "./read-scope";
@@ -576,7 +577,8 @@ export function registerKnowledgeRoutes(app: Hono): void {
 					readScope,
 				),
 			);
-		} catch {
+		} catch (error) {
+			rethrowCoreIsolationError(error);
 			return c.json({ error: "Knowledge graph expansion unavailable.", code: "knowledge_graph_unavailable" }, 503);
 		}
 	});

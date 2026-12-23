@@ -28,6 +28,10 @@ export function classifyCoreIsolationError(error: unknown): IdentityError | unde
 	return status === undefined ? undefined : new IdentityError(status, error.code);
 }
 
+export function rethrowCoreIsolationError(error: unknown): void {
+	if (classifyCoreIsolationError(error)) throw error;
+}
+
 export async function admitWriteDestination(
 	principal: Principal,
 	agentId: string,

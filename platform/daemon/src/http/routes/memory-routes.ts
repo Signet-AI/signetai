@@ -1,3 +1,4 @@
+import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import {
 	compartmentForWrite,
 	type AuthoredExportRow,
@@ -1297,6 +1298,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				})),
 			});
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			const tooLarge = isOwnerResultTooLarge(e);
 			if (!tooLarge) logger.error("memory", "Error loading memories", e as Error);
 			return c.json(
@@ -1331,6 +1333,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			);
 			return c.json({ memories: rows.map((row) => ({ ...row, content: redactCredentials(row.content) })) });
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			const tooLarge = isOwnerResultTooLarge(e);
 			if (!tooLarge) logger.error("memory", "Error loading most-used memories", e as Error);
 			return c.json(
@@ -1403,6 +1406,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			);
 			return c.json({ agentId, minSessions, limit, injectedNeverUsed, contradicted, highUsed });
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			if (isOwnerResultTooLarge(e)) return c.json({ error: RESULT_TOO_LARGE_ERROR }, 413);
 			logger.error("memory", "Error loading curator slices", e as Error);
 			return c.json({ error: "Failed to load curator slices" }, 500);
@@ -1421,6 +1425,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			);
 			return c.json(timeline.result);
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Error building memory timeline", e as Error);
 			return c.json(
 				{
@@ -1462,6 +1467,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			);
 			return c.json({ items: rows });
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Error fetching review queue", e as Error);
 			return c.json({ error: "Failed to fetch review queue", items: [] }, 500);
 		}
@@ -1574,6 +1580,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ results });
 		} catch (e) {
 			recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
+			rethrowCoreIsolationError(e);
 			if (isOwnerResultTooLarge(e)) return c.json({ results: [], error: RESULT_TOO_LARGE_ERROR }, 413);
 			logger.error("memory", "Error searching memories", e as Error);
 			return ftsRepairPendingResponse(e, c) ?? c.json({ results: [], error: "Search failed" }, 500);
@@ -2427,6 +2434,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json(response);
 		} catch (e) {
 			recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Search (recall alias) failed", e as Error);
 			if (e instanceof Error && "code" in e && e.code === "STALE_EPOCH")
 				return c.json({ error: e.message, code: e.code, results: [] }, 503);
@@ -3684,6 +3692,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		} catch (e) {
 			const recallSurface = normalizeRecallSurface(body.recallSurface, "explicit_api");
 			if (recallAttempted) recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Recall failed", e as Error);
 			if (e instanceof Error && "code" in e && e.code === "STALE_EPOCH")
 				return c.json({ error: e.message, code: e.code, results: [] }, 503);
@@ -3797,6 +3806,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				...(results.length < k && searchData.results.length >= k ? { truncated: true } : {}),
 			});
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Similarity search failed", e as Error);
 			return c.json({ error: "Similarity search failed", results: [] }, 500);
 		}
@@ -3845,6 +3855,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				hasMore: offset + embeddings.length < total,
 			});
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			return c.json({
 				error: (e as Error).message,
 				embeddings: [],
@@ -3977,6 +3988,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				edges: projection.result.edges,
 			});
 		} catch (err) {
+			rethrowCoreIsolationError(err);
 			const message = err instanceof Error ? err.message : String(err);
 			return c.json({ status: "error", message }, 500);
 		}
@@ -4117,6 +4129,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const jobId = await enqueueDocumentIngestJob(accessor, id);
 			return c.json({ id, status: "queued", jobId: jobId ?? undefined }, 201);
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			logger.error("documents", "Failed to create document", e as Error);
 			return c.json({ error: "Failed to create document" }, 500);
 		}

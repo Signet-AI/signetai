@@ -2987,29 +2987,134 @@ describe("organization HTTP flows", () => {
 		);
 	});
 
-	test("returns a JSON 401 when a session is revoked after read admission", async () => {
-		await claim();
+	test.each([
+		{ path: "/api/ontology/proposals" },
+		{ path: "/api/classifications" },
+		{ path: "/api/sources/imports" },
+		{
+			path: "/api/hooks/session-end/uploads",
+			body: { sessionKey: "revoke-upload", harness: "codex", totalBytes: 1, sha256: "0".repeat(64) },
+			status: 201,
+		},
+		{ path: "/api/memories" },
+		{ path: "/api/memories/most-used" },
+		{ path: "/api/memories/curator-slices" },
+		{ path: "/api/memory/timeline" },
+		{ path: "/api/memory/review-queue" },
+		{ path: "/api/memory/recall", body: { query: "revocation" } },
+		{ path: "/api/memory/search?q=revocation", afterVisibility: true },
+		{ path: "/memory/search?q=revocation", control: "/memory/search?type=fact", afterVisibility: true },
+		{ path: "/memory/similar?id=revocation-seed", afterVisibility: true },
+		{ path: "/api/embeddings", afterVisibility: true },
+		{ path: "/api/embeddings/projection", afterVisibility: true },
+		{ path: "/api/knowledge/expand", body: { entity: "revocation" }, afterVisibility: true, status: 404 },
+		{ path: "/api/ontology/consolidate", body: {} },
+		{ path: "/api/documents", body: { source_type: "text", content: "revocation" }, status: 201 },
+		{ path: "/api/sources", afterRead: "source_access" },
+		{ path: "/api/sources/:id/health", afterRead: "sources.health_live_paths" },
+		{ path: "/api/reflections/missing/answer", body: { answer: "test" }, status: 404 },
+		{ path: "/api/hooks/session-start", body: { harness: "codex" } },
+		{ path: "/api/hooks/user-prompt-submit", body: { harness: "codex", userMessage: "revocation" } },
+		{ path: "/api/hooks/recall", body: { harness: "codex", query: "revocation" } },
+		{ path: "/api/hooks/pre-compaction", body: { harness: "codex" } },
+		{ path: "/api/hooks/notifications", body: { harness: "codex", hook: "session-start" } },
+		{ path: "/api/cross-agent/wake", body: { harness: "codex", sessionKey: "revocation-wake", waitMs: 0 } },
+		{
+			path: "/api/cross-agent/messages",
+			body: { content: "revocation", via: "acp", acp: { baseUrl: "http://127.0.0.1:9", targetAgentName: "fixture" } },
+		},
+		{ path: "/api/cross-agent/messages/missing/ack", body: { sessionKey: "revocation" }, status: 404 },
+		{ path: "/api/cross-agent/messages/missing/retry", body: {}, status: 404 },
+	])("returns a JSON 401 on $path when a session is revoked after read admission", async (entry) => {
+		const { body, control, afterVisibility, afterRead, status = 200 } = entry;
+		let path: string = entry.path;
+		const root = await claim();
 		const { registerGlobalMiddleware } = await import("../http/server/middleware");
 		const { registerOntologyRoutes } = await import("../http/routes/ontology-routes");
+		const { registerMemoryRoutes } = await import("../http/routes/memory-routes");
+		const { registerKnowledgeRoutes } = await import("../http/routes/knowledge-routes");
+		const { registerReflectionRoutes } = await import("../http/routes/reflection-routes");
+		const { registerHooksRoutes } = await import("../http/routes/hooks-routes");
+		const classifications = await import("../memory/classifications/classifications");
+		const classify = classifications.classificationCall;
+		const reads = await import("../recall/scope/content-read");
+		const read = reads.contentRead;
+		if (afterRead) {
+			const { addObsidianSource } = await import("@signet/core");
+			const source = addObsidianSource({ root: dir, name: "Revocation fixture" }, dir);
+			if (!source.ok) throw new Error(source.error);
+			path = path.replace(":id", source.source.id);
+		}
+		if (path.startsWith("/memory/similar")) {
+			await organizationWrite([
+				statement(
+					"INSERT INTO memories(id,content,agent_id,author_user_id,memory_kind,type,created_at,updated_at) VALUES ('revocation-seed','revocation','default',?,'episodic','fact',datetime('now'),datetime('now'))",
+					[root.user.id],
+				),
+				statement(
+					"INSERT INTO embeddings(id,content_hash,chunk_text,source_type,source_id,vector,dimensions,created_at,agent_id) VALUES ('revocation-vector','revocation','revocation','memory','revocation-seed',X'0000803f00000000',2,datetime('now'),'default')",
+				),
+			]);
+		}
 		const { reloadAuthState } = await import("../http/routes/state");
-		writeFileSync(join(dir, "agent.yaml"), "auth:\n  mode: team\n");
+		const { getDbOwner } = await import("../db/owner/runtime");
+		writeFileSync(join(dir, "agent.yaml"), "auth:\n  mode: team\nembedding:\n  provider: none\n");
 		reloadAuthState(dir);
 		const probe = new Hono();
 		registerGlobalMiddleware(probe);
-		const path = "/api/ontology/proposals";
-		probe.use(path, async (c, next) => {
+		probe.use(path.split("?")[0] ?? path, async (c, next) => {
 			if (c.req.header("x-test-revoke") === "1") {
 				expect(c.get("principal")?.credential.kind).toBe("session");
-				expect((await call("/api/auth/logout", "POST", {})).status).toBe(200);
+				if (!afterVisibility && !afterRead) expect((await call("/api/auth/logout", "POST", {})).status).toBe(200);
 			}
 			await next();
 		});
 		registerOntologyRoutes(probe);
+		registerMemoryRoutes(probe, { recallOwner: await getDbOwner() });
+		registerKnowledgeRoutes(probe);
+		registerReflectionRoutes(probe, { agentsDir: dir });
+		registerHooksRoutes(probe);
+		(await import("../http/routes/sources-routes")).registerSourcesRoutes(probe, { agentsDir: dir });
+		(await import("../http/routes/transcript-import-routes")).registerTranscriptImportRoutes(probe);
+		(await import("../http/routes/classification-routes")).registerClassificationRoutes(probe);
 		try {
-			const headers = { authorization: `Bearer ${admin}` };
-			expect((await probe.request(path, { headers })).status).toBe(200);
-			const denied = await probe.request(path, { headers: { ...headers, "x-test-revoke": "1" } });
+			const headers = { authorization: `Bearer ${admin}`, "content-type": "application/json" };
+			const request = body ? { method: "POST", body: JSON.stringify(body) } : {};
+			expect((await probe.request(control ?? path, { ...request, headers })).status).toBe(status);
+			let revoked = false;
+			const visibility = afterVisibility
+				? spyOn(classifications, "classificationCall").mockImplementation(async (command, owner) => {
+						const result = await classify(command, owner);
+						if (!revoked && command.op === "classification.read" && command.payload.read.op === "visibility") {
+							revoked = true;
+							expect((await call("/api/auth/logout", "POST", {})).status).toBe(200);
+						}
+						return result;
+					})
+				: undefined;
+			const content = afterRead
+				? spyOn(reads, "contentRead").mockImplementation(async (reader, query, signal, options) => {
+						const result = await read(reader, query, signal, options);
+						if (!revoked && query.op === afterRead) {
+							revoked = true;
+							expect((await call("/api/auth/logout", "POST", {})).status).toBe(200);
+						}
+						return result;
+					})
+				: undefined;
+			const revokedRequest =
+				path === "/api/cross-agent/wake"
+					? { ...request, body: JSON.stringify({ ...body, sessionKey: "revoked-wake" }) }
+					: request;
+			const denied = await Promise.resolve(
+				probe.request(path, { ...revokedRequest, headers: { ...headers, "x-test-revoke": "1" } }),
+			).finally(() => {
+				visibility?.mockRestore();
+				content?.mockRestore();
+			});
+			if (afterVisibility || afterRead) expect(revoked).toBe(true);
 			expect(denied.status).toBe(401);
+			expect(denied.headers.get("www-authenticate")).toBe("Bearer");
 			expect(denied.headers.get("content-type")).toContain("application/json");
 			expect(await denied.json()).toEqual({ error: "unauthorized", reason: "unauthorized" });
 		} finally {

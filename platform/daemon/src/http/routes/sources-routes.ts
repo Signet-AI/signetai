@@ -93,7 +93,7 @@ import { exposesWorkspacePrivatePath } from "../../workspace/private-paths";
 import { authConfig } from "./state.js";
 import { resolveScopedAgentId } from "./utils";
 import { currentWritePrincipal, withWritePrincipal } from "@signet/core";
-import { admitWriteDestination } from "../../auth/write-destination";
+import { admitWriteDestination, rethrowCoreIsolationError } from "../../auth/write-destination";
 import {
 	sourceCapabilities,
 	upsertDiscordSource,
@@ -1584,6 +1584,7 @@ async function sourceStats(source: SignetSourceEntry, agentId: string, scope?: R
 		const chunks = chunkRow.result.count;
 		return { artifacts, chunks, indexed: artifacts, hasEligibleUnconsumedEvidence };
 	} catch (error) {
+		rethrowCoreIsolationError(error);
 		const reason = error instanceof Error ? error.message : String(error);
 		return { artifacts: 0, chunks: 0, indexed: 0, hasEligibleUnconsumedEvidence: false, error: reason };
 	}
@@ -1645,6 +1646,7 @@ async function sourceHealth(
 			permission,
 		};
 	} catch (err) {
+		rethrowCoreIsolationError(err);
 		return {
 			status: "unknown",
 			error: `Source health diagnostics failed: ${err instanceof Error ? err.message : String(err)}`,

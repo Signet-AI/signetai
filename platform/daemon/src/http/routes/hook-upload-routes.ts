@@ -1,3 +1,6 @@
+import { IdentityError } from "../../auth/organization-store";
+import { failure } from "../../auth/identity-middleware";
+import { classifyCoreIsolationError } from "../../auth/write-destination";
 import { logger } from "../../runtime/logging/logger";
 import {
 	TranscriptBaseMismatchError,
@@ -61,6 +64,8 @@ export function captureUnavailableResponse(
 	return c.json({ ...body, retryable: true }, 503);
 }
 export function hookUploadErrorResponse(c: Context, error: unknown): Response {
+	const denied = error instanceof IdentityError ? error : classifyCoreIsolationError(error);
+	if (denied) return failure(c, denied);
 	if (
 		error instanceof TranscriptSessionClosedError ||
 		(error instanceof DbOwnerError && error.code === "session_closed")

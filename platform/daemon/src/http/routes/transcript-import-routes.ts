@@ -1,3 +1,5 @@
+import { failure } from "../../auth/identity-middleware";
+import { classifyCoreIsolationError } from "../../auth/write-destination";
 import { resolveImportSourceIdentity } from "../../sources/imports/source-identity";
 import { encodeTranscriptExport } from "../../embeddings/vectors/projection-worker-client";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
@@ -207,6 +209,8 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 	const app = new Hono();
 	app.use("*", readPointerMiddleware);
 	app.onError((error, c) => {
+		const denied = classifyCoreIsolationError(error);
+		if (denied) return failure(c, denied);
 		if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
 		if (error instanceof InvalidUploadError) return respondInvalid(c, error.field, error.message);
 		const code = error instanceof DbOwnerError ? String(error.code) : "transcript_import_conflict";
