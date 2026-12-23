@@ -1,0 +1,339 @@
+import { Database } from "bun:sqlite";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+	chmodSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+const sourceRoot = resolve(import.meta.dir, "..");
+const questionTypes = ["multi-session", "temporal-reasoning"];
+const questionIds = ["q1", "q2", "q3", "q4", "q5", "q6"];
+
+let root = "";
+let repo = "";
+let pod = "";
+
+function write(path: string, text: string): void {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, text);
+}
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "bench-launch-"));
+	repo = join(root, "repo");
+	pod = join(root, "pod");
+	for (const path of [
+		"package.json",
+		"scripts/bench-memory.ts",
+		"scripts/autoresearch-memorybench.ts",
+		"memorybench/src",
+		"memorybench/config",
+		"memorybench/package.json",
+		"memorybench/tsconfig.json",
+	]) {
+		cpSync(join(sourceRoot, path), join(repo, path), { recursive: true });
+	}
+	for (const path of ["node_modules", "memorybench/node_modules"]) {
+		if (existsSync(join(sourceRoot, path))) symlinkSync(join(sourceRoot, path), join(repo, path));
+	}
+	write(
+		join(repo, "memorybench/data/benchmarks/longmemeval/datasets/longmemeval_s_cleaned.json"),
+		JSON.stringify(
+			questionIds.map((id, index) => ({
+				question_id: id,
+				question_type: questionTypes[index % questionTypes.length],
+				question: "?",
+				answer: "!",
+				question_date: "2023/01/01 (Sun) 10:00",
+				haystack_dates: [],
+				haystack_session_ids: [],
+				haystack_sessions: [],
+				answer_session_ids: [],
+			})),
+		),
+	);
+	for (const script of ["start_run.sh", "collect.sh"]) {
+		const source = readFileSync(join(sourceRoot, "scripts/bench-runpod/pod", script), "utf8");
+		write(join(pod, "kit/pod", script), source.replaceAll("/workspace", pod));
+	}
+	write(
+		join(pod, "kit/pod/env.sh"),
+		`export SIGNET_DIR=${repo} WS_ROOT=${pod}/runs SERVED_NAME=served-model SIGNET_REF=main COST_PER_HR=0
+export PORT_VLLM=8000 PORT_SIGNET_DREAM=8091 PORT_SIGNET_QA=8092 DREAM_CONC=2 DREAM_THINK=100 QA_THINK=100 DREAM_TIMEOUT_MS=30000
+export PATH=${root}/bin:$PATH
+`,
+	);
+	for (const [name, body] of Object.entries({
+		curl: "exit 0",
+		pgrep: "exit 1",
+		setsid: "exit 0",
+		sleep: "exit 0",
+		git: "echo abc123",
+		"nvidia-smi": "echo gpu",
+		bun: `if [ -n "\${RECORD:-}" ]; then printf '%s\\n' "$@" > "$RECORD.args"; env > "$RECORD.env"; exit 0; fi\nexec ${process.execPath} "$@"`,
+	})) {
+		write(join(root, "bin", name), `#!/usr/bin/env bash\n${body}\n`);
+		chmodSync(join(root, "bin", name), 0o755);
+	}
+	for (const path of ["tmp", "home", "pod/runs", "pod/kit/state", "pod/evidence", "pod/usage"]) {
+		mkdirSync(join(root, path), { recursive: true });
+	}
+});
+
+afterEach(() => {
+	rmSync(root, { recursive: true, force: true });
+});
+
+interface Result {
+	readonly status: number | null;
+	readonly output: string;
+}
+
+function exec(command: string, args: string[], env: Record<string, string> = {}, cwd = repo): Result {
+	const result = spawnSync(command, args, {
+		cwd,
+		env: { PATH: process.env.PATH ?? "", HOME: join(root, "home"), TMPDIR: join(root, "tmp"), ...env },
+		encoding: "utf8",
+	});
+	return { status: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+function wrapper(args: string[], env: Record<string, string> = {}): Result {
+	return exec(process.execPath, ["scripts/bench-memory.ts", ...args], env);
+}
+
+function plans(output: string): Array<Record<string, unknown>> {
+	return output
+		.split("\n")
+		.filter((line) => line.startsWith("Run plan: "))
+		.map((line) => JSON.parse(line.slice("Run plan: ".length)));
+}
+
+function startRun(run: string, args: string[], env: Record<string, string> = {}): Record<string, unknown> {
+	const result = exec("bash", [join(pod, "kit/pod/start_run.sh"), run, ...args], env);
+	const meta = join(pod, "runs", `${run}.meta`);
+	if (!existsSync(meta)) throw new Error(result.output);
+	return JSON.parse(readFileSync(meta, "utf8").split("\n")[0] ?? "");
+}
+
+function launched(run: string, env: Record<string, string> = {}): { args: string[]; env: Record<string, string> } {
+	const record = join(root, `${run}.record`);
+	const result = exec("bash", [join(pod, "runs", `${run}.cmd.sh`)], { ...env, RECORD: record });
+	if (!existsSync(`${record}.args`)) throw new Error(result.output);
+	const exported = readFileSync(`${record}.env`, "utf8")
+		.split("\n")
+		.filter((line) => /^(SIGNET_BENCH|MEMORYBENCH|LOCAL_LLM)/.test(line))
+		.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]);
+	return {
+		args: readFileSync(`${record}.args`, "utf8").trim().split("\n"),
+		env: Object.fromEntries(exported),
+	};
+}
+
+function checkpoint(run: string, targetQuestionIds: string[]): void {
+	write(
+		join(repo, "memorybench/data/runs", run, "checkpoint.json"),
+		JSON.stringify({
+			runId: run,
+			provider: "signet-dreaming",
+			benchmark: "longmemeval",
+			judge: "local:served-model",
+			answeringModel: "local:served-model",
+			targetQuestionIds,
+			questions: {},
+		}),
+	);
+}
+
+describe("benchmark launchers", () => {
+	test.each([
+		["default", [], "sample", 2],
+		["full", ["--full"], "full", 6],
+		["limit", ["--limit", "3"], "limit", 3],
+		["sample", ["--sample", "2"], "sample", 4],
+		["ids", ["--ids"], "ids", 2],
+		["resume", ["--resume"], "resume", 3],
+	])(
+		"a pod %s run records the plan its wrapper resolves",
+		(name, selection, mode, count) => {
+			const run = `pod-${name}`;
+			if (name === "ids") write(join(root, "ids.txt"), "q2\nq5\n");
+			if (name === "resume") {
+				mkdirSync(join(pod, "runs", `${run}-ws`), { recursive: true });
+				checkpoint(run, ["q1", "q2", "q3"]);
+			}
+
+			const meta = startRun(run, name === "ids" ? [...selection, join(root, "ids.txt")] : selection);
+			const command = launched(run);
+			const actual = plans(exec(process.execPath, [...command.args, "--dry-run"], command.env).output)[0];
+
+			expect(meta.questions).toBe(count);
+			expect(meta.plan).toEqual(actual);
+			expect(actual).toMatchObject({ profile: "dreaming", questions: { mode, count }, policies: "default" });
+			expect(existsSync(join(pod, "runs", `${run}-ws`))).toBe(name === "resume");
+		},
+		60_000,
+	);
+
+	test.each([
+		["default", [], "sample", 2],
+		["full", ["--full"], "full", 6],
+		["limit", ["--limit", "3"], "limit", 3],
+		["sample", ["--sample", "2"], "sample", 4],
+		["ids", ["--question-id", "q2,q5"], "ids", 2],
+		["resume", ["--resume", "run", "-r", "direct-resume"], "resume", 3],
+	])(
+		"a direct %s run prints the arguments it would execute",
+		(name, args, mode, count) => {
+			checkpoint("direct-resume", ["q1", "q2", "q3"]);
+
+			const result = wrapper([...args, "--dry-run"], { ZAI_API_KEY: "test" });
+			const [plan] = plans(result.output);
+
+			expect(plan).toMatchObject({ questions: { mode, count } });
+			expect(result.output).toContain(`MemoryBench command: bun src/index.ts ${(plan?.command as string[]).join(" ")}`);
+		},
+		60_000,
+	);
+
+	test("a pod run without --policies ignores inherited policy files", () => {
+		const stray = join(root, "stray.json");
+		write(stray, JSON.stringify({ content: "File decisions only." }));
+		write(join(repo, "memorybench/.env"), `SIGNET_BENCH_DREAMING_POLICIES_FILE=${stray}\n`);
+		const inherited = { SIGNET_BENCH_DREAMING_POLICIES_FILE: stray };
+
+		const meta = startRun("unpoliced", [], inherited);
+		const command = launched("unpoliced", inherited);
+
+		expect(meta).toMatchObject({ policies: "default", plan: { policies: "default" } });
+		expect(command.env.SIGNET_BENCH_DREAMING_POLICIES_FILE).toBe("");
+	}, 60_000);
+
+	test("the evidence bundle holds the policies a pod run used", () => {
+		const file = join(root, "policies.json");
+		write(file, JSON.stringify({ content: "Keep decisions." }));
+		const sha = createHash("sha256").update(readFileSync(file, "utf8")).digest("hex");
+		const meta = startRun("policed", ["--policies", file]);
+		expect(meta).toMatchObject({ policies: sha.slice(0, 12), plan: { policies: { sha256: sha } } });
+
+		const data = join(pod, "runs/policed-ws/agents/data");
+		mkdirSync(data, { recursive: true });
+		const db = new Database(join(data, "signet.db"));
+		db.run("create table dreaming_policies (hash text, content text)");
+		db.run("insert into dreaming_policies values ('h', 'Keep decisions.')");
+		db.close();
+		const collected = exec("bash", [join(pod, "kit/pod/collect.sh"), "policed"]);
+
+		const bundle = join(pod, "evidence/policed");
+		expect(existsSync(join(bundle, "policed.policies.json")), collected.output).toBe(true);
+		const snapshot = new Database(join(bundle, "db_snapshot.db"), { readonly: true });
+		expect(snapshot.query("select content from dreaming_policies").all()).toEqual([{ content: "Keep decisions." }]);
+		snapshot.close();
+	}, 60_000);
+
+	const canary = (args: string[] = [], env: Record<string, string> = {}): Result =>
+		exec(
+			process.execPath,
+			[
+				"scripts/autoresearch-memorybench.ts",
+				"run-canary",
+				"--run-id",
+				"canary",
+				"--workspace",
+				join(root, "canary"),
+				...args,
+			],
+			env,
+		);
+
+	test("the local canary plans only local models", () => {
+		const result = canary();
+		expect(result.status, result.output).toBe(0);
+		const [ingest, evaluate] = plans(result.output);
+
+		const local = { endpoint: "http://127.0.0.1:8000/v1" };
+		expect(ingest).toMatchObject({
+			profile: "rules",
+			questions: { mode: "ids", count: 12 },
+			dreaming: local,
+			extraction: local,
+			embeddings: { provider: "native" },
+		});
+		expect(evaluate).toMatchObject({ profile: "rules", dreaming: local, answering: local, judge: local });
+		expect(result.output).not.toContain("SIGNET_BENCH_EMBEDDING");
+		expect(existsSync(join(root, "canary"))).toBe(false);
+	}, 60_000);
+
+	test.each([["--base-url"], ["--answer-base-url"]])(
+		"the local canary refuses a remote %s",
+		(flag) => {
+			const result = canary([flag, "https://models.example.com/v1"], { ZAI_API_KEY: "test" });
+
+			expect(result.status).not.toBe(0);
+			expect(result.output).toContain("--local-only refuses a remote model");
+		},
+		60_000,
+	);
+
+	test("the local canary refuses a reused workspace configured for a remote model", () => {
+		write(join(root, "canary/agents/data/signet.db"), "");
+		write(
+			join(root, "canary/agents/agent.yaml"),
+			"inference:\n  targets:\n    background:\n      executor: zai-coding-cn\n      models:\n        default:\n          model: glm-5.3-flash\n",
+		);
+
+		const result = canary();
+
+		expect(result.status).not.toBe(0);
+		expect(result.output).toContain("needs an API key");
+		expect(
+			wrapper(["ingest", "--local-only", "--dry-run", "--workspace", join(root, "canary")], { ZAI_API_KEY: "test" })
+				.output,
+		).toContain("--local-only refuses a remote model: dreaming glm-5.3-flash");
+	}, 60_000);
+
+	test.each([[["--dry-run"]], [[]]])(
+		"a missing credential leaves no scratch directory %p",
+		(args) => {
+			const result = wrapper([...args]);
+
+			expect(result.output).toContain("needs an API key");
+			expect(readdirSync(join(root, "tmp")).filter((name) => name.startsWith("signet-memorybench-"))).toEqual([]);
+		},
+		60_000,
+	);
+
+	test("a failed setup removes the scratch directory", () => {
+		write(join(repo, "surfaces/dashboard/build/index.html"), "");
+
+		const result = wrapper(["--no-build"], { ZAI_API_KEY: "test" });
+
+		expect(result.output).toContain("setup");
+		expect(result.status).not.toBe(0);
+		expect(readdirSync(join(root, "tmp")).filter((name) => name.startsWith("signet-memorybench-"))).toEqual([]);
+	}, 60_000);
+
+	test("the RunPod entry points are executable", () => {
+		const scripts = ["lme", "rpx.sh", "pod.sh"].map((name) => `scripts/bench-runpod/${name}`);
+		const tracked = spawnSync("git", ["ls-files", "-s", ...scripts], { cwd: sourceRoot, encoding: "utf8" }).stdout;
+
+		expect(
+			tracked
+				.trim()
+				.split("\n")
+				.map((line) => line.slice(0, 6)),
+		).toEqual(["100755", "100755", "100755"]);
+	});
+});

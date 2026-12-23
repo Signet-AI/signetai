@@ -7,7 +7,7 @@ flock -w 1800 8 || { echo "another collect of $run is still running"; exit 1; }
 [ -f /workspace/runs/$run.exit ] && kind=final || kind=partial
 E=/workspace/evidence/$run; rm -rf "$E"; mkdir -p "$E"
 fail=0
-cp /workspace/runs/$run.{log,meta,exit,url,qids,cmd.sh} "$E/" 2>/dev/null
+cp /workspace/runs/$run.{log,meta,exit,url,qids,cmd.sh,policies.json} "$E/" 2>/dev/null
 R=$SIGNET_DIR/memorybench/data/runs/$run
 [ -d "$R" ] && { mkdir -p "$E/memorybench"; cp "$R"/*.json "$E/memorybench/" 2>/dev/null; [ -d "$R/results" ] && tar czf "$E/memorybench/results.tgz" -C "$R" results; }
 DB=$WS_ROOT/$run-ws/agents/data/signet.db
@@ -17,7 +17,7 @@ import sqlite3, sys
 src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=60)
 dst = sqlite3.connect(sys.argv[2])
 have = {r[0] for r in src.execute("select name from sqlite_master where type='table'")}
-for t in ["dreaming_passes", "memories", "dreaming_evidence_consumption", "dreaming_history_nodes", "transcript_capture_jobs"]:
+for t in ["dreaming_passes", "dreaming_policies", "memories", "dreaming_evidence_consumption", "dreaming_history_nodes", "transcript_capture_jobs"]:
     if t not in have:
         continue
     cols = [r[1] for r in src.execute(f"pragma table_info({t})")]

@@ -40,9 +40,7 @@ sample run is not a full-benchmark score.
   See [Models](#models) for other providers and local servers.
 - The wrapper reads `memorybench/.env` before it starts. Values already in the
   environment win. The file is ignored by Git.
-- The check for a credential runs before everything else, including
-  `--dry-run`. A failed check leaves an empty `signet-memorybench-*` directory
-  in the system temp directory ([#2508](https://github.com/Signet-AI/signetai/issues/2508)).
+- The wrapper checks for a credential before it creates anything.
 
 ## Run a benchmark
 
@@ -62,7 +60,11 @@ This command:
 5. Stops the daemon and deletes the temporary root.
 
 Before it runs, the wrapper prints the run id, the workspace path, the daemon
-URL, the setup command, and the exact MemoryBench command. The daemon serves
+URL, a `Run plan:` JSON line, the setup command, and the exact MemoryBench
+command. The plan holds the profile, the model and endpoint of each role,
+embeddings, Dreaming policies, and the question selection. The question count is
+`null` when the dataset has not been downloaded yet; it is only resolved from
+LongMemEval or `dreaming-scenarios` data already on disk. The daemon serves
 its dashboard at that URL while the run is active.
 
 The default run samples one question per LongMemEval question type, so it is
@@ -115,7 +117,8 @@ MemoryBench.
 
 | Flag | Effect |
 |------|--------|
-| `--dry-run` | Print the setup and MemoryBench commands, then exit. Skips the build, daemon, and OpenRouter snapshots. |
+| `--dry-run` | Print the run plan and the setup and MemoryBench commands, then exit. Skips the build, daemon, and OpenRouter snapshots, and creates no workspace. |
+| `--local-only` | For `run` and `ingest`: refuse unless every model in the plan is on a loopback endpoint. Dreaming must use the `openai-compatible` provider family. |
 | `--full` | Run every question instead of the default sample. |
 | `--profile <name>` | `dreaming` (default), `rules`, or `supermemory-parity`. See [Profiles](#profiles). |
 | `--no-build` | Skip `bun run build`. The dashboard is still built if `surfaces/dashboard/build/index.html` is missing. |
@@ -565,20 +568,15 @@ bun scripts/autoresearch-memorybench.ts compare --base <old-run-id> --candidate 
 bun scripts/autoresearch-memorybench.ts run-canary
 ```
 
-`run-canary` prints a `bench:ingest` and a `bench:evaluate` command for the
-canary in `.bench/workspaces/lme-canary12`, and runs them only with
-`--execute`. It sets `OPENAI_BASE_URL` (default `http://127.0.0.1:8000/v1`),
-extraction model `google/gemma-4-E4B-it`, and answer and judge model
+`run-canary` ingests the canary into `.bench/workspaces/lme-canary12` and then
+evaluates it, using the `rules` profile with `--local-only`. It first prints
+each phase's command and run plan, and runs them only with `--execute`. Every
+model, including Dreaming, defaults to `http://127.0.0.1:8000/v1`: extraction
+and Dreaming use `google/gemma-4-E4B-it`, and answer and judge use
 `google_gemma-4-26B-A4B-it-Q5_K_M.gguf`, with answer and evaluate concurrency
-1. After an executed evaluation it records the run and writes the failure
-queue.
-
-The printed commands do not pass `--profile`, so they run the default
-`dreaming` profile. Under that profile the extraction model is unused and
-Dreaming runs on the `SIGNET_BENCH_DREAMING_*` model (Z.ai GLM by default), and
-the embedding variables it sets are not read; embeddings use the wrapper's
-`native` provider ([#2509](https://github.com/Signet-AI/signetai/issues/2509)). Set the Dreaming variables from
-[Local model servers](#local-model-servers) if the run must stay local.
+1. Embeddings are `native`. A remote URL, or a reused workspace set up for a
+remote model, is refused. After an executed evaluation it records the run and
+writes the failure queue.
 
 Options: `--run-id`, `--workspace`, `--base-url`, `--ingest-base-url`,
 `--answer-base-url`, `--ingest-model`, `--answer-model`, `--judge-model`,

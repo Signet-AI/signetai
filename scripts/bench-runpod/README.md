@@ -12,7 +12,6 @@ The wrapper, profiles, and report fields are documented in [Benchmarks](https://
 - A RunPod API key, either exported as `RUNPOD_API_KEY` or stored in Signet's secret store (`signet secret put RUNPOD_API_KEY`). It is only used locally and never copied to a pod.
 - `bash`, `python3`, `ssh`, `git`, and `base64` on the machine you run `lme` from.
 - The commit you launch from must be pushed. The pod builds exactly that commit (`git rev-parse HEAD`) unless `SIGNET_REF` names a branch, tag, or SHA. `lme` warns when HEAD is not on any remote branch.
-- The local scripts are committed without the executable bit, so `./lme` fails with `Permission denied` on a fresh checkout ([#2510](https://github.com/Signet-AI/signetai/issues/2510)). Run `chmod +x lme rpx.sh pod.sh` in this directory once.
 
 Local state (pod aliases, pulled evidence) lives in `$LME_HOME`, default `~/.local/share/signet-lme`. Defaults come from `config.env`; a variable already set in the environment wins, for example `GPU_TYPE="NVIDIA B200" ./lme up b1`. `lme config` prints the effective values.
 
@@ -63,7 +62,7 @@ One pod, all 500 questions (`qids_all.txt` is the full question list that bootst
 ./lme watch h1                           # leave running; pulls the evidence when the run ends
 ```
 
-`--full` does not select all questions: `start_run.sh` drops it, so the benchmark wrapper falls back to its one-per-type sample ([#2518](https://github.com/Signet-AI/signetai/issues/2518)).
+`--full` runs all 500 questions; so does the `--ids` form above. Before a run starts, `lme run` prints its `Run plan:` and records it, with the resolved question count, in the run meta.
 
 Several pods in parallel (same GPU hours, less wall time):
 
@@ -76,7 +75,7 @@ for i in 1 2 3 4; do ./lme run h$i lme500-s$i --shard $i/4 --max-hours 40; done
 
 `--sample K` takes K questions per question type in dataset order. `--shard I/N` takes every Nth question of the full list starting at I. `--ids FILE` reads a question id file that is already on the pod. An empty id list is refused.
 
-Dreaming pass policies: `--policies /path/on/pod.json` takes a JSON object mapping `hygiene`, `content`, and `combined` to policy text (at most 64,000 characters each) and writes it to the run's `memory.dreaming.policies`. Pass types it leaves out keep the built-in default. The file is copied to `/workspace/runs/<run>.policies.json`, and the first 12 characters of its SHA-256 are recorded in the run meta (`default` without a file). The evidence bundle from `lme pull` does not include the policy file ([#2244](https://github.com/Signet-AI/signetai/issues/2244)), and a run started without `--policies` can still run with custom policies while recorded as `default` ([#2243](https://github.com/Signet-AI/signetai/issues/2243)). Copy the file onto the pod with `lme exec`. A resumed run keeps the policies it started with.
+Dreaming pass policies: `--policies /path/on/pod.json` takes a JSON object mapping `hygiene`, `content`, and `combined` to policy text (at most 64,000 characters each) and writes it to the run's `memory.dreaming.policies`. Pass types it leaves out keep the built-in default. The file is copied to `/workspace/runs/<run>.policies.json`, and the first 12 characters of its SHA-256 are recorded in the run meta (`default` without a file, whatever the environment or `memorybench/.env` names). The evidence bundle from `lme pull` includes the policy file. Copy the file onto the pod with `lme exec`. A resumed run keeps the policies it started with.
 
 Pod died or hit `--max-hours`? Runs are resumable: `./lme start h1 && ./lme run h1 lme500 --resume`. A resumed run keeps its questions, so do not pass a selection with `--resume`.
 
@@ -86,7 +85,7 @@ Pod died or hit `--max-hours`? Runs are resumable: `./lme start h1 && ./lme run 
 - Cache hits per request: vLLM runs with `--enable-prompt-tokens-details`. Signet's `dreaming_passes.tokens_cache_read` column is also filled from `prompt_tokens_details.cached_tokens`.
 - Whole-GPU counters, GPU, and RAM (cgroup and per-process RSS): `telemetry.py` every 10 seconds into `/workspace/telemetry/telemetry.jsonl`.
 - Score, answer and judge usage, and retrieved context per question: MemoryBench `report.json`.
-- `lme pull` brings all of it home as `$LME_HOME/evidence/<run>/<run>/`: logs, checkpoint, report, results, a database snapshot (`dreaming_passes`, `memories`, evidence consumption, history nodes), usage, telemetry, vLLM log head and tail, and `tokens.txt`/`tokens.json`.
+- `lme pull` brings all of it home as `$LME_HOME/evidence/<run>/<run>/`: logs, checkpoint, report, results, a database snapshot (`dreaming_passes`, `dreaming_policies`, `memories`, evidence consumption, history nodes), usage, telemetry, vLLM log head and tail, and `tokens.txt`/`tokens.json`.
 
 `tokens.py` counts only the time a run executed, summed over its segments (stops and resumes excluded). It does not include bootstrap, serve, or idle time, so the balance drops a little more than the reported run cost. It prints a projection whenever it finds the run's `report.json`, including one left from an earlier segment of a resumed run, so check `lme status` that the run has exited before relying on it.
 
