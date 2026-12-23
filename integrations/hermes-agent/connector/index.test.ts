@@ -2317,10 +2317,15 @@ describe("HermesAgentConnector.uninstall()", () => {
 		);
 	});
 
-	it("removes persisted Signet env vars including SIGNET_TOKEN", async () => {
+	it("removes Signet env vars left by an install from before the ledger", async () => {
 		const hermesHome = join(tmpRoot, ".hermes");
 		mkdirSync(hermesHome, { recursive: true });
 		const envPath = join(hermesHome, ".env");
+		process.env.HERMES_HOME = hermesHome;
+
+		const connector = new HermesAgentConnector();
+		await connector.install(tmpRoot);
+		forgetLedger();
 		writeFileSync(
 			envPath,
 			[
@@ -2333,20 +2338,10 @@ describe("HermesAgentConnector.uninstall()", () => {
 				"",
 			].join("\n"),
 		);
-		process.env.HERMES_HOME = hermesHome;
-
-		const connector = new HermesAgentConnector();
-		await connector.install(tmpRoot);
 		const result = await connector.uninstall(tmpRoot);
 
 		expect(result.configsPatched).toContain(envPath);
-		const envContent = readFileSync(envPath, "utf-8");
-		expect(envContent).toContain("KEEP_ME=1");
-		expect(envContent).not.toContain("SIGNET_DAEMON_URL");
-		expect(envContent).not.toContain("SIGNET_TRUSTED_DAEMON_ORIGINS");
-		expect(envContent).not.toContain("SIGNET_AGENT_ID");
-		expect(envContent).not.toContain("SIGNET_AGENT_WORKSPACE");
-		expect(envContent).not.toContain("SIGNET_TOKEN");
+		expect(readFileSync(envPath, "utf-8")).toBe("KEEP_ME=1\n");
 	});
 });
 

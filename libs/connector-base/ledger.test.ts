@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { isSignetMcpServer } from "./src/clean";
 import { InstallLedger } from "./src/ledger";
 import { transaction } from "./src/transaction";
 
@@ -258,6 +259,36 @@ describe("InstallLedger", () => {
 		open().uninstall();
 		expect(existsSync(join(target, "alpha"))).toBe(false);
 		expect(lstatSync(join(target, "beta")).isSymbolicLink()).toBe(true);
+	});
+});
+
+describe("isSignetMcpServer", () => {
+	it.each([
+		{ command: "signet-mcp", args: [] },
+		{ command: "/opt/signet/bin/signet", args: ["connector", "mcp", "gemini"] },
+		{ command: ["/opt/wrapper", "signet", "connector", "mcp", "opencode"] },
+		{ command: "C:\\signet\\signet.exe", env: { SIGNET_MCP_STDIO_WORKER: "1" } },
+		{ command: "node", args: ["/x/signetai/dist/mcp-stdio.js"] },
+		{ command: "node", args: ["C:\\x\\signetai\\bin\\mcp-stdio.js"] },
+		{ url: "http://nas:3850/mcp" },
+		{
+			type: "remote",
+			url: "https://x.test/mcp",
+			headers: { Authorization: "Bearer {file:/h/plugins/.signet-api-key}" },
+		},
+	])("knows a form Signet wrote: %j", (entry) => {
+		expect(isSignetMcpServer(entry)).toBe(true);
+	});
+
+	it.each([
+		{ command: "/opt/personal-signet-helper" },
+		{ command: "signet-notes", args: ["--signet"] },
+		{ command: "node", args: ["/home/me/signet-tools/server.js"] },
+		{ command: ["my-tool", "mcp"], environment: { SIGNET_AGENT_ID: "me" } },
+		{ url: "https://signet.example.test/mcp" },
+		"signet",
+	])("leaves a form Signet never wrote: %j", (entry) => {
+		expect(isSignetMcpServer(entry)).toBe(false);
 	});
 });
 

@@ -9,6 +9,7 @@ import {
 	type UninstallResult,
 	type CleanConfig,
 	isSignetMcpServer,
+	restoreMcpServer,
 	isJsonObject,
 	keepSignetApiKeyFilePrivate,
 	readTrimmedEnv,
@@ -243,13 +244,14 @@ function readLaunchers(settings: SettingsRead): { mcp?: ResolvedCommand; launche
 	};
 }
 
-function cleanSettings(text: string): string | null {
+function cleanSettings(text: string, original = ""): string | null {
 	const settings = parseMuseSettings(text);
 	if (settings.kind !== "ok") return null;
 	const { hooks: _hooks, mcp_servers: servers, ...rest } = settings.value;
 	const keptHooks = removeSignetMuseHooks(settings.hooks);
-	const keptServers: Record<string, unknown> = isJsonObject(servers) ? { ...servers } : {};
-	if (isSignetMcpServer(keptServers.signet)) Reflect.deleteProperty(keptServers, "signet");
+	const before = parseMuseSettings(original);
+	const mine = before.kind === "ok" ? before.value.mcp_servers : undefined;
+	const keptServers = isJsonObject(servers) ? restoreMcpServer(servers, mine) : {};
 	const next = {
 		...rest,
 		...(Object.keys(keptHooks).length > 0 ? { hooks: keptHooks } : {}),

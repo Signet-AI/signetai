@@ -32,7 +32,7 @@ import { exclusive, holding } from "./lock";
 import { capture, removeFile, transaction } from "./transaction";
 import { atomicWriteText, followLink } from "./files";
 export { capture, removeFile } from "./transaction";
-export { type CleanConfig, cleanJson, withoutMcpServer, isSignetMcpServer } from "./clean";
+export { type CleanConfig, cleanJson, restoreMcpServer, withoutMcpServer, isSignetMcpServer } from "./clean";
 import type { CleanConfig } from "./clean";
 export { isJsonObject, isExistingFile, readTrimmedEnv, readManagedTrimmedEnv, type ResolvedCommand } from "./config";
 export {
@@ -132,11 +132,11 @@ export abstract class BaseConnector {
 		return InstallLedger.id(this.harnessId, this.installHome());
 	}
 	openLedger(): InstallLedger {
-		return new InstallLedger(this.installId(), (path, text) => {
+		return new InstallLedger(this.installId(), (path, text, original) => {
 			const cleaner = Object.entries(this.configCleaners()).find(
 				([config]) => config === path || followLink(config) === path,
 			);
-			return cleaner ? cleaner[1](text) : text;
+			return cleaner ? cleaner[1](text, original) : text;
 		});
 	}
 	protected ledger(basePath: string): InstallLedger {
@@ -153,7 +153,7 @@ export abstract class BaseConnector {
 			if (!existsSync(path)) return [];
 			const text = readFileSync(path, "utf-8");
 			if (!/signet/i.test(text)) return [];
-			const next = clean(text);
+			const next = clean(text, "");
 			if (next === null) unreadable.push(path);
 			if (next === null || next === text) return [];
 			capture(path);
