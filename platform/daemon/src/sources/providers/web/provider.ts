@@ -1,5 +1,6 @@
 import { sourceWriteAuthor } from "../../../auth/audit-owner";
-import { purgeSourceItems } from "../../lifecycle/item-purge";
+import { purgeSelectedSourceItems, purgeSourceItems } from "../../lifecycle/item-purge";
+import { sourceItems } from "../../lifecycle/purge-tx";
 import { lookup } from "node:dns/promises";
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
@@ -16,7 +17,7 @@ import {
 } from "@signet/core";
 import { parseHTML } from "linkedom";
 import { Defuddle, type DefuddleResponse } from "defuddle/node";
-import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../../../db/owner/runtime";
+import { dbOwnerQuery } from "../../../db/owner/runtime";
 import { indexExternalMemoryArtifact } from "../../lifecycle/memory-lineage";
 import { indexSourceArtifactStructureAsync, purgeSourceArtifactStructureAsync } from "../../lifecycle/artifact-graph";
 import type {
@@ -162,7 +163,15 @@ async function syncWebSource(context: SourceProviderSyncContext): Promise<Source
 			context.shouldContinue,
 		);
 		await purgeStaleWebDocumentReferences(context.source.id, context.agentId, new Set([sourceParentPath]));
-		await purgeStaleWebFailureArtifacts(context.source.id, context.agentId);
+		await purgeSelectedSourceItems(
+			{
+				sourceId: context.source.id,
+				agentId: context.agentId,
+				at: syncStartedAt,
+				fence: context.shouldContinue,
+			},
+			sourceItems.failuresBefore("web", syncStartedAt),
+		);
 		context.onProgress?.({ scanned: 1, total: 1, indexed, currentPath: sourcePath });
 		return { indexed, scanned: 1, total: 1, failures };
 	} catch (error) {
@@ -745,18 +754,4 @@ async function purgeStaleWebDocumentReferences(
 	for (const row of rows) {
 		await purgeSourceArtifactStructureAsync({ agentId, sourceId, sourcePath: row.source_path });
 	}
-}
-
-async function purgeStaleWebFailureArtifacts(sourceId: string, agentId: string): Promise<void> {
-	await dbOwnerTransaction(
-		[
-			ownerStatement(
-				`UPDATE memory_artifacts SET is_deleted = 1, updated_at = ?
-				 WHERE agent_id = ? AND source_id = ? AND source_kind = 'source_web_failure'
-				   AND COALESCE(is_deleted, 0) = 0`,
-				[new Date().toISOString(), agentId, sourceId],
-			),
-		],
-		{ operation: "sources.web.purge_failures", lane: "write", deadlineMs: 5_000, estimatedWorkUnits: 1 },
-	);
 }

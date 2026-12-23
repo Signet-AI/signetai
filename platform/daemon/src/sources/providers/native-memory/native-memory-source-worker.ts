@@ -53,6 +53,7 @@ export interface NativeSourceWorkerPage {
 	readonly complete: boolean;
 	readonly frontier: readonly string[];
 	readonly permissionDeniedPaths: readonly string[];
+	readonly unreadable: number;
 }
 
 interface ScanCommand {
@@ -232,6 +233,7 @@ async function scan(
 	const files: NativeSourceWorkerFile[] = [];
 	const rejected: NativeSourceWorkerRejection[] = [];
 	const permissionDeniedPaths: string[] = [];
+	let unreadable = 0;
 	let nextCursor = command.cursor;
 	let examined = 0;
 	while (
@@ -324,6 +326,7 @@ async function scan(
 				complete: frontier.length === 0,
 				frontier,
 				permissionDeniedPaths,
+				unreadable,
 			};
 			const candidateBytes = workerFrameBytes({ type: "result", id: command.id, result: candidate });
 			if (files.length + rejected.length > 0 && candidateBytes > NATIVE_SOURCE_WORKER_MAX_MESSAGE_BYTES) {
@@ -345,6 +348,7 @@ async function scan(
 			files.push(descriptor);
 			nextCursor = path;
 		} catch (error) {
+			unreadable++;
 			if (
 				typeof error === "object" &&
 				error !== null &&
@@ -363,6 +367,7 @@ async function scan(
 		complete: frontier.length === 0,
 		frontier,
 		permissionDeniedPaths,
+		unreadable,
 	};
 }
 

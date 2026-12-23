@@ -123,7 +123,7 @@ describe("Sources routes", () => {
 				expect(bridgeOptions.embeddingConfig).toBeDefined();
 				expect(bridgeOptions.embeddingConfig?.provider).toBe("native");
 				expect(bridgeOptions.fetchEmbedding).toBeDefined();
-				expect(bridgeOptions.sourceCleanupEnabled).toBe(false);
+
 				expect(bridgeOptions.sourceGraphEnabled).toBe(true);
 				const syncResult: NativeMemorySyncResult = options.pausedSync
 					? {

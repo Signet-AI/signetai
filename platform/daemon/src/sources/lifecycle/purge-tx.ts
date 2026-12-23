@@ -221,6 +221,8 @@ export function importedConversationCountStatement(sourceId: string, agentId: st
 	} as const;
 }
 
+const LIVE_ITEM = "COALESCE(is_deleted, 0) = 0";
+
 export function sourceItemTombstoneStatement(input: {
 	readonly agentId: string;
 	readonly sourceId: string;
@@ -228,8 +230,52 @@ export function sourceItemTombstoneStatement(input: {
 	readonly at: string;
 }) {
 	return {
-		sql: "UPDATE memory_artifacts SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?), updated_at = ?, content = '', memory_sentence = NULL WHERE agent_id = ? AND source_id = ? AND source_path = ?",
-		params: [input.at, input.at, input.agentId, input.sourceId, input.sourcePath],
+		sql: `UPDATE memory_artifacts
+		 SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?), updated_at = ?, content = '', memory_sentence = NULL,
+		     source_meta_json = '{}'
+		 WHERE agent_id = ? AND source_path = ? AND (source_id = ? OR (source_id IS NULL AND harness = 'obsidian'))`,
+		params: [input.at, input.at, input.agentId, input.sourcePath, input.sourceId],
+	} as const;
+}
+
+export interface SourceItemSelection {
+	readonly where: string;
+	readonly params: readonly (string | number)[];
+}
+
+export const sourceItems = {
+	failuresBefore: (kind: string, at: string): SourceItemSelection => ({
+		where: `${LIVE_ITEM} AND source_kind = ? AND updated_at <= ?`,
+		params: [`source_${kind}_failure`, at],
+	}),
+	notUpdatedSince: (at: string): SourceItemSelection => ({
+		where: `${LIVE_ITEM} AND updated_at < ?`,
+		params: [at],
+	}),
+	discordMessage: (path: string): SourceItemSelection => ({
+		where: `${LIVE_ITEM} AND (source_path = ? OR source_parent_path = ?)
+		 AND source_kind NOT IN ('source_discord_message_tombstone', 'source_discord_message_event')`,
+		params: [path, path],
+	}),
+	discordMessageParts: (path: string, kinds: readonly string[]): SourceItemSelection => ({
+		where: `${LIVE_ITEM} AND source_parent_path = ? AND source_kind IN (${kinds.map(() => "?").join(", ")})`,
+		params: [path, ...kinds],
+	}),
+	retained: (): SourceItemSelection => ({
+		where: `is_deleted = 1 AND (content <> '' OR memory_sentence IS NOT NULL OR COALESCE(source_meta_json, '{}') <> '{}')`,
+		params: [],
+	}),
+};
+
+export function sourceItemPathsStatement(
+	input: { readonly agentId: string; readonly sourceId: string },
+	selection: SourceItemSelection,
+) {
+	return {
+		sql: `SELECT source_path FROM memory_artifacts WHERE agent_id = ? AND source_id = ? AND ${selection.where} ORDER BY rowid LIMIT 500`,
+		params: [input.agentId, input.sourceId, ...selection.params],
+		result: "all",
+		readonly: true,
 	} as const;
 }
 

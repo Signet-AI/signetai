@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { purgeSourceItems } from "../../lifecycle/item-purge";
+import { purgeSelectedSourceItems, purgeSourceItems } from "../../lifecycle/item-purge";
+import { sourceItems } from "../../lifecycle/purge-tx";
 import {
 	type SignetSourceEntry,
 	type SourceFailureState,
@@ -21,7 +22,7 @@ import {
 	searchNotionPages,
 } from "./fetch";
 import { getSecret } from "../../../secrets/secrets";
-import { indexSourceArtifactStructureAsync, purgeSourceArtifactStructureAsync } from "../../lifecycle/artifact-graph";
+import { indexSourceArtifactStructureAsync } from "../../lifecycle/artifact-graph";
 import type {
 	SourceProviderAdapter,
 	SourceProviderSyncContext,
@@ -203,7 +204,10 @@ async function syncNotionSource(context: SourceProviderSyncContext): Promise<Sou
 	}
 
 	if (!context.shouldContinue()) return { indexed, scanned, total, failures };
-	await purgeStaleFailureArtifacts(source.id, agentId, syncStartedAt);
+	await purgeSelectedSourceItems(
+		{ sourceId: source.id, agentId, at: syncStartedAt, fence: context.shouldContinue },
+		sourceItems.failuresBefore("notion", syncStartedAt),
+	);
 	for (const failure of failures) {
 		await writeFailureArtifact(source, agentId, failure);
 	}
@@ -693,20 +697,6 @@ async function readStaleCandidates(
 		if (rows.length < STALE_SCAN_BATCH) return candidates;
 		after = rows[rows.length - 1]?.source_path ?? after;
 	}
-}
-
-async function purgeStaleFailureArtifacts(sourceId: string, agentId: string, syncStartedAt: string): Promise<void> {
-	await dbOwnerTransaction(
-		[
-			ownerStatement(
-				`UPDATE memory_artifacts SET is_deleted = 1, updated_at = ?
-				 WHERE agent_id = ? AND source_id = ? AND source_kind = 'source_notion_failure'
-				   AND updated_at < ? AND COALESCE(is_deleted, 0) = 0`,
-				[syncStartedAt, agentId, sourceId, syncStartedAt],
-			),
-		],
-		{ operation: "sources.notion.purge_failures", lane: "write", deadlineMs: 5_000, estimatedWorkUnits: 1 },
-	);
 }
 
 async function writeFailureArtifact(

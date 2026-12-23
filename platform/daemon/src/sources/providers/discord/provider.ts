@@ -7,7 +7,6 @@ import {
 import { resolveDaemonAgentId } from "../../../agents/identity/agent-id";
 import { sourceWriteAuthor } from "../../../auth/audit-owner";
 import { getDbAccessor } from "../../../db/owner/accessor";
-import { countChanges } from "../../../db/owner/helpers";
 import { syncDiscordDesktopCacheSource } from "./desktop-cache-source";
 import { setDiscordGatewaySocketFactoryForTest, syncDiscordGatewayTail } from "./gateway-tail";
 import {
@@ -34,7 +33,9 @@ import {
 } from "./fetch";
 import { indexExternalMemoryArtifact } from "../../lifecycle/memory-lineage";
 import { getSecret } from "../../../secrets/secrets";
-import { indexSourceArtifactStructureAsync, purgeSourceArtifactStructureAsync } from "../../lifecycle/artifact-graph";
+import { indexSourceArtifactStructureAsync } from "../../lifecycle/artifact-graph";
+import { purgeSelectedSourceItems, purgeSourceItems } from "../../lifecycle/item-purge";
+import { sourceItems } from "../../lifecycle/purge-tx";
 import type {
 	SourceProviderAdapter,
 	SourceProviderSyncContext,
@@ -311,9 +312,13 @@ async function syncDiscordSource(context: SourceProviderSyncContext): Promise<So
 	}
 
 	if (failures.length === 0 && scanned === total) {
-		await purgeStaleDiscordArtifacts(context.source.id, agentId, syncStartedAt, {
-			preserveMessageChannelPaths: [...incrementalMessageChannelPaths],
-		});
+		await purgeStaleDiscordArtifacts(
+			context.source.id,
+			agentId,
+			syncStartedAt,
+			[...incrementalMessageChannelPaths],
+			context.shouldContinue,
+		);
 	}
 
 	return { indexed, scanned, total, failures };
@@ -383,6 +388,10 @@ async function syncDiscordGatewayTailSource(
 				);
 		},
 		recordMessageDelete: async (guildId, channelId, messageId, sequence, payload) => {
+			await purgeSelectedSourceItems(
+				{ sourceId: context.source.id, agentId, at: new Date().toISOString(), fence: () => true },
+				sourceItems.discordMessage(discordMessagePath(guildId, channelId, messageId)),
+			);
 			indexed += await writeArtifact(
 				context.source,
 				agentId,
@@ -556,9 +565,9 @@ async function purgeStaleDiscordArtifacts(
 	sourceId: string,
 	agentId: string,
 	syncStartedAt: string,
-	options: { readonly preserveMessageChannelPaths?: readonly string[] } = {},
-): Promise<number> {
-	const preservePaths = options.preserveMessageChannelPaths ?? [];
+	preservePaths: readonly string[],
+	fence: () => boolean,
+): Promise<void> {
 	const preserveClause =
 		preservePaths.length > 0
 			? `AND NOT (
@@ -584,27 +593,23 @@ async function purgeStaleDiscordArtifacts(
 					 WHERE agent_id = ?
 					   AND source_id = ?
 					   AND updated_at < ?
+					   AND COALESCE(is_deleted, 0) = 0
 					   ${preserveClause}`,
 				)
 				.all(...params) as Array<{ source_path: string }>,
 		{ siteToken: "db:discord-source-provider.site.573", operation: "discord-source.purge-stale.read" },
 	);
-	for (const row of rows) await purgeSourceArtifactStructureAsync({ agentId, sourceId, sourcePath: row.source_path });
-	return await getDbAccessor().withWriteTxAsync(
-		(db) =>
-			countChanges(
-				db
-					.prepare(
-						`DELETE FROM memory_artifacts
-						 WHERE agent_id = ?
-						   AND source_id = ?
-						   AND updated_at < ?
-						   ${preserveClause}`,
-					)
-					.run(...params),
-			),
-		{ siteToken: "db:discord-source-provider.site.587", operation: "discord-source.purge-stale.delete" },
-	);
+	await purgeSourceItems({
+		sourceId,
+		agentId,
+		sourcePaths: rows.map((row) => row.source_path),
+		at: syncStartedAt,
+		fence,
+	});
+}
+
+function discordMessagePath(guildId: string, channelId: string, messageId: string): string {
+	return `${discordChannelPath(guildId, channelId)}/messages/${messageId}`;
 }
 
 function discordChannelPath(guildId: string, channelId: string): string {
@@ -642,6 +647,7 @@ async function readDiscordCheckpoint(
 					   AND source_id = ?
 					   AND source_kind = 'source_discord_checkpoint'
 					   AND source_path = ?
+					   AND COALESCE(is_deleted, 0) = 0
 					 LIMIT 1`,
 				)
 				.get(agentId, sourceId, `discord://source/${sourceId}/checkpoint/${guildId}/${channelId}`) as
@@ -888,9 +894,10 @@ async function patchedMessageArtifact(
 					   AND source_id = ?
 					   AND source_kind = 'source_discord_message'
 					   AND source_path = ?
+					   AND COALESCE(is_deleted, 0) = 0
 					 LIMIT 1`,
 				)
-				.get(agentId, source.id, `discord://guild/${guildId}/channel/${channelId}/messages/${messageId}`) as
+				.get(agentId, source.id, discordMessagePath(guildId, channelId, messageId)) as
 				| { content: string; source_meta_json: string | null }
 				| undefined,
 		{ siteToken: "db:discord-source-provider.site.875" },
@@ -908,7 +915,7 @@ async function patchedMessageArtifact(
 	return {
 		kind: "source_discord_message",
 		externalId: `message:${messageId}`,
-		path: `discord://guild/${guildId}/channel/${channelId}/messages/${messageId}`,
+		path: discordMessagePath(guildId, channelId, messageId),
 		parentPath: `discord://guild/${guildId}/channel/${channelId}`,
 		mtimeMs: Date.parse(editedAt ?? "") || Date.now(),
 		content,
@@ -943,8 +950,8 @@ async function purgeClearedPartialUpdateArtifacts(
 	channelId: string,
 	messageId: string,
 	payload: unknown,
-): Promise<number> {
-	if (!isRecord(payload)) return 0;
+): Promise<void> {
+	if (!isRecord(payload)) return;
 	const clearedKinds: string[] = [];
 	if (hasOwn(payload, "poll") && !isRecord(payload.poll)) clearedKinds.push("source_discord_poll");
 	if (Array.isArray(payload.attachments) && payload.attachments.length === 0)
@@ -958,39 +965,10 @@ async function purgeClearedPartialUpdateArtifacts(
 		!(mentionRoles && mentionRoles.length > 0)
 	)
 		clearedKinds.push("source_discord_mention");
-	if (clearedKinds.length === 0) return 0;
-	const sourceParentPath = `discord://guild/${guildId}/channel/${channelId}/messages/${messageId}`;
-	const placeholders = clearedKinds.map(() => "?").join(", ");
-	const params = [agentId, source.id, sourceParentPath, ...clearedKinds];
-	const rows = await getDbAccessor().withReadDbAsync(
-		(db) =>
-			db
-				.prepare(
-					`SELECT source_path FROM memory_artifacts
-					 WHERE agent_id = ?
-					   AND source_id = ?
-					   AND source_parent_path = ?
-					   AND source_kind IN (${placeholders})`,
-				)
-				.all(...params) as Array<{ source_path: string }>,
-		{ siteToken: "db:discord-source-provider.site.959", operation: "discord-source.partial-purge.read" },
-	);
-	for (const row of rows)
-		await purgeSourceArtifactStructureAsync({ agentId, sourceId: source.id, sourcePath: row.source_path });
-	return await getDbAccessor().withWriteTxAsync(
-		(db) =>
-			countChanges(
-				db
-					.prepare(
-						`DELETE FROM memory_artifacts
-						 WHERE agent_id = ?
-						   AND source_id = ?
-						   AND source_parent_path = ?
-						   AND source_kind IN (${placeholders})`,
-					)
-					.run(...params),
-			),
-		{ siteToken: "db:discord-source-provider.site.974", operation: "discord-source.partial-purge.delete" },
+	if (clearedKinds.length === 0) return;
+	await purgeSelectedSourceItems(
+		{ sourceId: source.id, agentId, at: new Date().toISOString(), fence: () => true },
+		sourceItems.discordMessageParts(discordMessagePath(guildId, channelId, messageId), clearedKinds),
 	);
 }
 
@@ -1317,7 +1295,7 @@ function messageEventArtifact(
 		kind: "source_discord_message_event",
 		externalId: `message_event:${gatewayEventType}:${messageId}:${eventKey}`,
 		path: `discord://guild/${guildId}/channel/${channelId}/message/${messageId}/event/${eventKey}`,
-		parentPath: `discord://guild/${guildId}/channel/${channelId}/messages/${messageId}`,
+		parentPath: discordMessagePath(guildId, channelId, messageId),
 		mtimeMs: Date.now(),
 		content: [
 			"# Discord Message Event",
@@ -1353,7 +1331,7 @@ function messageTombstoneArtifact(
 		kind: "source_discord_message_tombstone",
 		externalId: `message_tombstone:${messageId}`,
 		path: `discord://guild/${guildId}/channel/${channelId}/messages/${messageId}/deleted`,
-		parentPath: `discord://guild/${guildId}/channel/${channelId}/messages/${messageId}`,
+		parentPath: discordMessagePath(guildId, channelId, messageId),
 		mtimeMs: Date.now(),
 		content: [
 			"# Discord Deleted Message",

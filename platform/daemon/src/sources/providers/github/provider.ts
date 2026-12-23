@@ -1,5 +1,6 @@
 import { sourceWriteAuthor } from "../../../auth/audit-owner";
-import { purgeSourceItems } from "../../lifecycle/item-purge";
+import { purgeSelectedSourceItems, purgeSourceItems } from "../../lifecycle/item-purge";
+import { sourceItems } from "../../lifecycle/purge-tx";
 import { createHash } from "node:crypto";
 import {
 	type GitHubSourceSettings,
@@ -11,7 +12,6 @@ import {
 import { resolveDaemonAgentId } from "../../../agents/identity/agent-id";
 import { yieldEvery } from "../../../runtime/concurrency/async-yield";
 import { getDbAccessor } from "../../../db/owner/accessor";
-import { countChanges } from "../../../db/owner/helpers";
 import {
 	type GitHubComment,
 	type GitHubFetchConfig,
@@ -31,7 +31,7 @@ import {
 import { logger } from "../../../runtime/logging/logger";
 import { indexExternalMemoryArtifact } from "../../lifecycle/memory-lineage";
 import { getSecret } from "../../../secrets/secrets";
-import { indexSourceArtifactStructureAsync, purgeSourceArtifactStructureAsync } from "../../lifecycle/artifact-graph";
+import { indexSourceArtifactStructureAsync } from "../../lifecycle/artifact-graph";
 import type {
 	SourceProviderAdapter,
 	SourceProviderSyncContext,
@@ -113,7 +113,10 @@ async function syncGitHubSource(context: SourceProviderSyncContext): Promise<Sou
 				context.shouldContinue,
 			);
 	}
-	if (context.shouldContinue()) await purgeStaleGitHubFailureArtifacts(context.source.id, agentId, syncStartedAt);
+	await purgeSelectedSourceItems(
+		{ sourceId: context.source.id, agentId, at: syncStartedAt, fence: context.shouldContinue },
+		sourceItems.failuresBefore("github", syncStartedAt),
+	);
 	for (const failure of failures) {
 		indexed += await writeFailureArtifact(context.source, agentId, failure);
 	}
@@ -499,38 +502,6 @@ async function purgeStaleGitHubArtifacts(
 		at: syncStartedAt,
 		fence,
 	});
-}
-
-async function purgeStaleGitHubFailureArtifacts(
-	sourceId: string,
-	agentId: string,
-	syncStartedAt: string,
-): Promise<void> {
-	await getDbAccessor().withWriteTxAsync(
-		(db) => {
-			countChanges(
-				db
-					.prepare(
-						`UPDATE memory_artifacts
-					 SET is_deleted = 1, updated_at = ?
-					 WHERE agent_id = ?
-					   AND source_id = ?
-					   AND source_kind = 'source_github_failure'
-					   AND source_path >= ?
-					   AND source_path < ?
-					   AND COALESCE(is_deleted, 0) = 0`,
-					)
-					.run(
-						syncStartedAt,
-						agentId,
-						sourceId,
-						`github://source/${sourceId}/failures/`,
-						`github://source/${sourceId}/failures/\uffff`,
-					),
-			);
-		},
-		{ siteToken: "db:github-source-provider.site.502" },
-	);
 }
 
 function resourceExternalId(repo: string, resource: GitHubResource): string {
