@@ -96,8 +96,8 @@ export function encodeTranscriptExport(
 	parts: readonly Uint8Array[],
 	messagesOnly: boolean,
 	signal?: AbortSignal,
-): Promise<string> {
-	return runContentWorker<string>(
+): Promise<{ readonly line: string | null }> {
+	return runContentWorker<{ readonly line: string | null }>(
 		"export-worker",
 		{ format: "transcript", record, parts, messagesOnly },
 		signal,

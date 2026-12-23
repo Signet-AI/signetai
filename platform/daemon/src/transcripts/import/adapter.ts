@@ -77,6 +77,13 @@ export const signetExportV1Adapter: TranscriptAdapter = {
 	parse: validateSignetExport,
 };
 
+export function exportSummary(skipped: number): string {
+	return JSON.stringify({ kind: "summary", skipped });
+}
+export function isExportSummary(value: unknown): boolean {
+	return value !== null && typeof value === "object" && "kind" in value && value.kind === "summary";
+}
+
 function fixed(fields: readonly string[]): string {
 	return fields.map((field) => `${field.length}:${field}`).join("|");
 }

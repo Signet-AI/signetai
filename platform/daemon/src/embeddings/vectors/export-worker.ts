@@ -1,5 +1,6 @@
 import { parentPort } from "node:worker_threads";
-import { buildExportTranscriptRecord, redactCredentials } from "@signet/core";
+import { attempt, buildExportTranscriptRecord, redactCredentials } from "@signet/core";
+import { TRANSCRIPT_IMPORT_LIMITS, validateSignetExport } from "../../transcripts/import/adapter";
 import type { ExportWorkerInput } from "./projection-worker-client";
 const port = parentPort;
 if (!port) throw new Error("Export requires a worker thread");
@@ -13,13 +14,16 @@ port.on("message", (data: ExportWorkerInput) => {
 	const messages = data.messagesOnly
 		? record.messages.filter((message) => message.role === "user" || message.role === "assistant")
 		: record.messages;
-	port.postMessage(
-		JSON.stringify({
-			...record,
-			authorUserId: data.record.speaker_user_id,
-			speakerUserId: data.record.speaker_user_id,
-			messages,
-			message_count: messages.length,
-		}),
-	);
+	const exported = {
+		...record,
+		authorUserId: data.record.speaker_user_id,
+		speakerUserId: data.record.speaker_user_id,
+		messages,
+		message_count: messages.length,
+	};
+	const line = JSON.stringify(exported);
+	const importable =
+		attempt(() => validateSignetExport(exported)) !== undefined &&
+		Buffer.byteLength(line) <= TRANSCRIPT_IMPORT_LIMITS.maxCanonicalBatchBytes;
+	port.postMessage({ line: importable ? line : null });
 });
