@@ -13,7 +13,6 @@ import { buildObsidianSourceChunks, resetObsidianSourceEmbeddingBackoff } from "
 import { indexExternalMemoryArtifact } from "../../lifecycle/memory-lineage";
 
 import {
-	activeNativeArtifactPathsStatement,
 	claudeCodeNativeMemorySource,
 	codexNativeMemorySource,
 	hermesNativeMemorySource,
@@ -25,6 +24,7 @@ import {
 	resolveEmbeddingBridgeOptions,
 	startNativeMemoryBridge,
 } from "./provider";
+import { artifactPathRanges, artifactPathsStatement } from "./absent-files";
 
 describe("native memory sources", () => {
 	let dir = "";
@@ -87,7 +87,6 @@ describe("native memory sources", () => {
 		expect(source).toContain("Owner read failed for native artifact hash");
 		expect(source).toContain("Owner read failed for source graph existence");
 		expect(source).toContain("Owner read failed for source embedding existence");
-		expect(source).toContain("Owner read failed while listing native memory artifacts");
 		expect(source).toContain("throw err;");
 	});
 
@@ -817,21 +816,26 @@ describe("native memory sources", () => {
 		for (const analyzed of [false, true]) {
 			if (analyzed) await getDbAccessor().withWriteTxAsync((db) => db.exec("ANALYZE"));
 			for (const { source, file } of sources) {
-				const statement = activeNativeArtifactPathsStatement(source, "agent-plan");
-				const rows = await dbOwnerQuery<readonly { readonly source_path: string }[]>(statement, {
-					operation: "test.active-artifact-paths.rows",
-					lane: "read",
-				});
-				expect(rows).toEqual([{ source_path: file }]);
-				const plan = await dbOwnerQuery<readonly { readonly detail: string }[]>(
-					ownerStatement(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params, "all"),
-					{ operation: "test.active-artifact-paths.plan", lane: "read" },
-				);
-				const reads = plan.map((row) => row.detail).filter((detail) => detail.includes("memory_artifacts"));
+				const paths: string[] = [];
+				const reads: string[] = [];
+				for (const range of artifactPathRanges(source)) {
+					const statement = artifactPathsStatement(source, "agent-plan", range);
+					const rows = await dbOwnerQuery<readonly { readonly source_path: string }[]>(statement, {
+						operation: "test.active-artifact-paths.rows",
+						lane: "read",
+					});
+					paths.push(...rows.map((row) => row.source_path));
+					const plan = await dbOwnerQuery<readonly { readonly detail: string }[]>(
+						ownerStatement(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params, "all"),
+						{ operation: "test.active-artifact-paths.plan", lane: "read" },
+					);
+					reads.push(...plan.map((row) => row.detail));
+				}
+				expect(paths).toEqual([file]);
 				expect(reads.length).toBeGreaterThan(0);
 				for (const detail of reads) {
 					expect(detail).toContain("USING COVERING INDEX idx_memory_artifacts_native_paths");
-					expect(detail).toContain("source_id=?");
+					expect(detail).toContain("source_id=? AND source_path>? AND source_path<?");
 				}
 			}
 		}
