@@ -488,7 +488,7 @@ agent. With more than one agent, the result sums `affected`, joins the
 messages, sets `details.agents` to the number of agents, and uses the first
 `outcome` that is not `completed`. With `x-signet-actor-type: agent`, the
 cooldown and budget are checked again for each agent, so one agent's run can
-cause the rest to be refused with `429` (BUGREF-B1-2). Read `affected` and
+cause the rest to be refused with `429` ([#2557](https://github.com/Signet-AI/signetai/issues/2557)). Read `affected` and
 `message` to see whether anything changed before the refusal.
 
 **Resumable cursors.** relink-entities, backfill-hints, re-embed-migration, and
@@ -999,7 +999,7 @@ finding and `404` for a missing backup.
 After verification finds corruption, the daemon answers every request other
 than `GET`, `HEAD`, and `OPTIONS` with `503` and only `error` and
 `repairGuidance`. This route does the same instead of returning `409` with
-`reason: "failed_terminal"` (BUGREF-B1-1). Restore the database from a
+`reason: "failed_terminal"` ([#2556](https://github.com/Signet-AI/signetai/issues/2556)). Restore the database from a
 verified backup.
 
 ### GET /api/repair/integrity-check
@@ -1040,7 +1040,7 @@ missing an embedding, not all of them; use
 agent's totals.
 Read `fts.message` for the full-text result. `summary` says `FTS: consistent`
 whenever nothing was rebuilt, including when the check was refused
-(BUGREF-B1-3).
+([#2558](https://github.com/Signet-AI/signetai/issues/2558)).
 
 ### POST /api/repair/backfill-hints
 

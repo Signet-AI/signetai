@@ -51,7 +51,7 @@ Other commands that need the daemon exit `1` when it is down, including `signet 
 
 Against a signed-in organization, `signet api-key` and `signet embed` skip the check and exit `1` when the instance cannot be reached.
 
-The check ignores `--url`, `--local`, and the address saved by `signet login`, so a command can exit `5` even though its target is reachable (BUGREF-B2-1). Set `SIGNET_DAEMON_URL` to the target's address to avoid this.
+The check ignores `--url`, `--local`, and the address saved by `signet login`, so a command can exit `5` even though its target is reachable ([#2560](https://github.com/Signet-AI/signetai/issues/2560)). Set `SIGNET_DAEMON_URL` to the target's address to avoid this.
 
 ## Automation notes
 

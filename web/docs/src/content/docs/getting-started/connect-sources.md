@@ -109,7 +109,7 @@ Use this for Signet transcript exports in JSONL format. To create one, see
 2. Choose **Choose JSONL transcript files** and pick up to 25 files.
 3. Select the **Target agent** that will own the conversations. When the daemon
    runs in `local` auth mode, only its own agent works; any other agent in the list
-   fails with `agent scope denied` (BUGREF-F-6).
+   fails with `agent scope denied` ([#2580](https://github.com/Signet-AI/signetai/issues/2580)).
 4. Choose **Import & index**. The dialog creates a job and shows its ID, then
    uploads the files and starts the job. Keep the dialog open until the
    "Importing" message is gone, and check that no error replaced it.
@@ -147,7 +147,7 @@ The job line shows one of:
 | `no job` | The dashboard has no job status to show. This is normal after a restart, for imported files, and in an organization. |
 
 `no job` also appears when an Obsidian job paused because the embedding provider is
-unavailable (BUGREF-F-5).
+unavailable ([#2579](https://github.com/Signet-AI/signetai/issues/2579)).
 
 A row with a problem is labeled **Degraded**, **Unhealthy**, **Empty**, or
 **Couldn't check**, with the number of failures if there are any. A healthy row has

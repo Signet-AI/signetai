@@ -69,7 +69,7 @@ signet daemon logs --level warn
 `--follow` needs a running daemon. When the daemon is stopped or does not return its
 logs, the command reads only today's log file (by UTC date), and it applies `--level`
 and `--category` after taking the last `-n` lines, so older matches can be missing
-(BUGREF-F-2). Raise `-n` to see more.
+([#2577](https://github.com/Signet-AI/signetai/issues/2577)). Raise `-n` to see more.
 
 Log files are in `runtime/logs/` in the workspace, or `.daemon/logs/` in a workspace
 that still uses the v1 layout. [Logs and local state](/daemon/#logs-and-local-state)
@@ -87,7 +87,7 @@ for each problem.
 Many commands that need the daemon, such as `signet recall`, print "Daemon is not
 running" and exit `5` when it is stopped. Run `signet daemon start`, then try again.
 `signet sources imports` exits `1` with "import request failed" instead
-(BUGREF-F-1).
+([#2576](https://github.com/Signet-AI/signetai/issues/2576)).
 
 If the workspace path is not the one you expect, run `signet workspace status`
 before you create a new workspace or delete files.
@@ -105,9 +105,9 @@ Start and stop a remote daemon on its own host. From another machine,
 
 If you reach the daemon through a loopback address, such as an SSH tunnel, and are
 not signed in, the CLI treats it as local. `signet daemon stop` can then report
-"Daemon stopped" while that daemon keeps running (BUGREF-F-3), and
+"Daemon stopped" while that daemon keeps running ([#2578](https://github.com/Signet-AI/signetai/issues/2578)), and
 `signet daemon logs` can show logs from your own machine instead of that daemon's
-(BUGREF-F-4).
+([#2565](https://github.com/Signet-AI/signetai/issues/2565)).
 
 For a signed-in organization, `restart` and `logs` act on the organization instead.
 See [Organization administration](/organization/administration/).

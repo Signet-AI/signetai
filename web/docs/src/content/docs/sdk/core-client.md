@@ -75,7 +75,7 @@ A call is retried at most `retries` times, all within the single `timeoutMs` bud
 
 ## Responses
 
-A JSON response is parsed and returned. A response without a JSON content type is returned as a string. An empty body, including 204 and 205, returns `undefined`. When there is nothing to export, `exportTelemetry` resolves to an empty string, but `exportMemorySearchTelemetry` resolves to `undefined` although its type is `string` (BUGREF-B1-4).
+A JSON response is parsed and returned. A response without a JSON content type is returned as a string. An empty body, including 204 and 205, returns `undefined`. When there is nothing to export, `exportTelemetry` resolves to an empty string, but `exportMemorySearchTelemetry` resolves to `undefined` although its type is `string` ([#2559](https://github.com/Signet-AI/signetai/issues/2559)).
 
 A non-2xx status rejects with `SignetApiError`, `SignetUnauthorizedError` (401), or `SignetForbiddenError` (403). The error message is the body's `error` string when present. See [Errors](/sdk/types-migration/#errors).
 

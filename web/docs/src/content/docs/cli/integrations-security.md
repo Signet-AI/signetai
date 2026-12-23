@@ -133,7 +133,7 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook stop` | Record the reply that ends a turn. |
 | `signet hook session-end` | Close the session and queue its transcript for Dreaming. |
 | `signet hook pre-compaction` | Return summary instructions before the harness compacts the session. |
-| `signet hook compaction-complete` | Save the summary after compaction. If transcript admission refuses it, prints `Summary not saved` and the reason. For a bypassed or temporary session it prints `Summary saved` although nothing is stored (BUGREF-A-7). |
+| `signet hook compaction-complete` | Save the summary after compaction. If transcript admission refuses it, prints `Summary not saved` and the reason. For a bypassed or temporary session it prints `Summary saved` although nothing is stored ([#2555](https://github.com/Signet-AI/signetai/issues/2555)). |
 | `signet hook synthesis` | Print the rendered `MEMORY.md` projection. It does not write `MEMORY.md` or start Dreaming; for that, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
 | `signet hook remember`, `signet hook recall` | Translate old harness memory commands. They read a JSON payload from stdin. |
 
@@ -310,7 +310,7 @@ Running `add` again for the same source updates it. For GitHub and Discord, pass
 |---|---|---|
 | `--repo <owner/repo>` | | Required. Repository, or `owner/*`. Repeatable. |
 | `--token-ref <secret>` | | Secret that holds a GitHub token. |
-| `--resource-type <type>` | | Required today: without it the command fails (BUGREF-A-6). `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
+| `--resource-type <type>` | | Required today: without it the command fails ([#2554](https://github.com/Signet-AI/signetai/issues/2554)). `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
 | `--state <state>` | `all` | `open`, `closed`, or `all`. |
 | `--label <label>` | | Only these labels. Repeatable. |
 | `--doc-path <path>` | | Markdown paths or globs. Repeatable. |
