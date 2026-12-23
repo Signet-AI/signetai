@@ -76,17 +76,6 @@ export async function writeCheckpointAsync(
 	await dbOwnerCheckpoint(db, params, maxPerSession);
 }
 
-function parseJsonArray(raw: string | null): string[] {
-	if (!raw) return [];
-	try {
-		const parsed = JSON.parse(raw) as unknown;
-		if (!Array.isArray(parsed)) return [];
-		return parsed.filter((value): value is string => typeof value === "string" && value.trim().length > 0);
-	} catch {
-		return [];
-	}
-}
-
 function buildStructuralSection(snapshot?: StructuralSnapshot): string[] {
 	if (!snapshot) return [];
 	const lines: string[] = [];
@@ -323,59 +312,27 @@ export function formatSessionEndDigest(state: ContinuityState, structuralSnapsho
 	return parts.join("\n");
 }
 
-export function getCheckpointStructuralSnapshot(row: CheckpointRow | undefined): StructuralSnapshot | undefined {
-	if (!row) return undefined;
-	const focalEntityIds = parseJsonArray(row.focal_entity_ids);
-	const focalEntityNames = parseJsonArray(row.focal_entity_names);
-	const activeAspectIds = parseJsonArray(row.active_aspect_ids);
-	const surfacedConstraintCount = row.surfaced_constraint_count ?? 0;
-	const traversalMemoryCount = row.traversal_memory_count ?? 0;
-	if (
-		focalEntityIds.length === 0 &&
-		focalEntityNames.length === 0 &&
-		activeAspectIds.length === 0 &&
-		surfacedConstraintCount === 0 &&
-		traversalMemoryCount === 0
-	) {
-		return undefined;
-	}
-	return {
-		focalEntityIds,
-		focalEntityNames,
-		activeAspectIds,
-		surfacedConstraintCount,
-		traversalMemoryCount,
+export function formatRecoveryDigest({ digest }: Pick<CheckpointRow, "digest">, budgetChars: number): string {
+	if (budgetChars <= 0) return "";
+	if (digest.length <= budgetChars) return digest;
+	const section = (title: string): number => {
+		const index = digest.lastIndexOf(`\n### ${title}`);
+		return index < 0 ? digest.length : index;
 	};
+	const activityStart = Math.min(section("Recent Prompts"), section("Memory Activity"));
+	const structuralStart = Math.min(section("Structural Context"), activityStart);
+	const contextStart = digest.slice(0, structuralStart).indexOf("\n### Session Context");
+	const head = digest.slice(0, contextStart < 0 ? structuralStart : contextStart);
+	const structural = digest.slice(structuralStart, activityStart);
+	const room = budgetChars - head.length - structural.length;
+	if (room <= 0) return `${(head + structural).slice(0, budgetChars)}\n[truncated]`;
+	const activity = newestChars(digest.slice(activityStart), room);
+	const context = newestChars(digest.slice(head.length, structuralStart), room - activity.length);
+	return head + context + structural + activity;
 }
 
-export function formatRecoveryDigest(row: CheckpointRow, budgetChars: number): string {
-	const digest = row.digest;
-	if (budgetChars <= 0) return "";
-
-	const structuralSnapshot = getCheckpointStructuralSnapshot(row);
-	if (!structuralSnapshot) {
-		return digest.length > budgetChars ? `${digest.slice(0, budgetChars)}\n[truncated]` : digest;
-	}
-
-	const recentPromptIndex = digest.indexOf("\n### Recent Prompts");
-	const memoryActivityIndex = digest.indexOf("\n### Memory Activity");
-	const splitIndices = [recentPromptIndex, memoryActivityIndex].filter((index) => index >= 0);
-	const splitIndex = splitIndices.length > 0 ? Math.min(...splitIndices) : digest.length;
-	const structuralPriority = digest.slice(0, splitIndex);
-	const remainder = digest.slice(splitIndex);
-
-	if (structuralPriority.length >= budgetChars) {
-		return `${structuralPriority.slice(0, budgetChars)}\n[truncated]`;
-	}
-
-	const remainingBudget = budgetChars - structuralPriority.length;
-	if (remainder.length === 0) return structuralPriority;
-	if (remainingBudget <= 0) return `${structuralPriority}\n[truncated]`;
-	if (remainder.length <= remainingBudget) {
-		return structuralPriority + remainder;
-	}
-
-	return `${structuralPriority}${remainder.slice(0, remainingBudget)}\n[truncated]`;
+function newestChars(text: string, budgetChars: number): string {
+	return text.length <= budgetChars ? text : `\n[truncated]\n${text.slice(text.length - Math.max(0, budgetChars))}`;
 }
 
 function formatDuration(ms: number): string {

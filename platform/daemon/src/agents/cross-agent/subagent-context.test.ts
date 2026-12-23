@@ -80,6 +80,17 @@ describe("inherited parent context read scope", () => {
 		).toBeNull();
 	});
 
+	test("bounds a parent checkpoint that holds a transcript", () => {
+		const { conn } = seeded();
+		conn.run("UPDATE session_checkpoints SET digest = ? WHERE id = 'cp-visible'", [
+			`## Pre-Compaction Checkpoint\n\n### Session Context\noldest turn\n${"filler\n".repeat(20_000)}\n\n### Recent Prompts\n- latest prompt`,
+		]);
+		const visible = assembleInheritedContextBlock(conn, parent("parent-visible"), cfg, outside) ?? "";
+		expect(visible).toContain("- latest prompt");
+		expect(visible).not.toContain("oldest turn");
+		expect(visible.length).toBeLessThan(4_000);
+	});
+
 	test("resolves the claude-code parent among readable sessions only", () => {
 		const { conn, hr } = seeded();
 		const request = {

@@ -484,43 +484,47 @@ describe("formatSessionEndDigest", () => {
 });
 
 describe("formatRecoveryDigest", () => {
-	it("preserves structural context when truncating long prompt sections", async () => {
-		const row: CheckpointRow = {
-			id: "cp-1",
-			session_key: "session-1",
-			harness: "claude-code",
-			project: "/tmp/project",
-			project_normalized: "/tmp/project",
-			trigger: "periodic",
-			digest: [
-				"## Session Checkpoint",
-				"Project: /tmp/project",
-				"Prompts: 12 | Duration: 45m",
-				"",
-				"### Structural Context",
-				"Focal entities: signetai",
-				"Active constraints: 3",
-				"Traversal memories: 24",
-				"",
-				"### Recent Prompts",
-				`- ${"x".repeat(400)}`,
-			].join("\n"),
-			prompt_count: 12,
-			memory_queries: null,
-			recent_remembers: null,
-			focal_entity_ids: JSON.stringify(["entity-1"]),
-			focal_entity_names: JSON.stringify(["signetai"]),
-			active_aspect_ids: JSON.stringify(["aspect-1"]),
-			surfaced_constraint_count: 3,
-			traversal_memory_count: 24,
-			created_at: new Date().toISOString(),
-		};
+	const structural = "### Structural Context\nFocal entities: signetai\nActive constraints: 3";
+	const digestOf = (sessionContext: string, prompts: readonly string[]): string =>
+		[
+			"## Pre-Compaction Checkpoint\nProject: /tmp/project",
+			sessionContext && `### Session Context\n${sessionContext}`,
+			structural,
+			`### Recent Prompts\n${prompts.map((prompt) => `- ${prompt}`).join("\n")}`,
+		]
+			.filter(Boolean)
+			.join("\n\n");
 
-		const digest = formatRecoveryDigest(row, 160);
-		expect(digest).toContain("### Structural Context");
-		expect(digest).toContain("Focal entities: signetai");
-		expect(digest).toContain("Active constraints: 3");
-		expect(digest).toContain("[truncated]");
+	it.each([
+		{
+			name: "a transcript in the session context",
+			digest: digestOf(`User: oldest turn\n${"filler\n".repeat(500)}User: newest turn`, ["latest prompt"]),
+			keeps: ["newest turn", "latest prompt"],
+			drops: "oldest turn",
+		},
+		{
+			name: "long prompt sections",
+			digest: digestOf("", ["oldest prompt", "x".repeat(4000), "latest prompt"]),
+			keeps: ["latest prompt"],
+			drops: "oldest prompt",
+		},
+		{
+			name: "a session context that quotes digest headings",
+			digest: digestOf(`### Structural Context\n### Recent Prompts\n${"filler\n".repeat(500)}newest turn`, ["latest"]),
+			keeps: ["newest turn", "- latest"],
+			drops: "### Structural Context\n### Recent Prompts",
+		},
+	])("keeps the header, structural context, and newest turns of $name", ({ digest, keeps, drops }) => {
+		const recovery = formatRecoveryDigest({ digest }, 600);
+		for (const text of ["## Pre-Compaction Checkpoint", structural, "[truncated]", ...keeps])
+			expect(recovery).toContain(text);
+		expect(recovery).not.toContain(drops);
+		expect(recovery.length).toBeLessThan(640);
+	});
+
+	it("returns a digest within the budget unchanged", () => {
+		const digest = digestOf("short", ["prompt"]);
+		expect(formatRecoveryDigest({ digest }, digest.length)).toBe(digest);
 	});
 });
 
