@@ -1,6 +1,7 @@
 import "../../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -249,6 +250,165 @@ describe("the person's files survive every connector", () => {
 		await expect(attempt).rejects.toThrow("injected failure");
 		expect(snapshot(root)).toEqual(before);
 		expect(connector.isConnected()).toBe(true);
+	});
+});
+
+const MINE = { command: "/opt/personal-signet-helper", args: ["--mine"] };
+const OWN_ENTRIES: Readonly<Record<string, string>> = {
+	".claude.json": JSON.stringify({ mcpServers: { signet: MINE } }),
+	".gemini/settings.json": JSON.stringify({ mcpServers: { signet: MINE } }),
+	".forge/.mcp.json": JSON.stringify({ mcpServers: { signet: MINE } }),
+	".kimi/mcp.json": JSON.stringify({ mcpServers: { signet: MINE } }),
+	".config/muse/settings.json": JSON.stringify({ schema_version: 1, mcp_servers: { signet: MINE } }),
+	".config/opencode/opencode.json": JSON.stringify({
+		plugin: ["./plugins/signet.mjs"],
+		mcp: { signet: { type: "local", command: [MINE.command] } },
+		agent: { "signet-pipeline": { description: "mine" } },
+	}),
+	".config/opencode/plugins/signet.mjs": "export default {};\n",
+	".openclaw/openclaw.json": JSON.stringify({ plugins: { slots: { memory: "mine" } } }),
+	".codex/config.toml":
+		'[mcp_servers.signet]\ncommand = "/opt/personal-signet-helper"\n\n# mine\n[profiles.x]\nmodel = "o3"\n',
+	".hermes/.env": "MINE=1\n\n\nSIGNET_DAEMON_URL=http://mine.invalid\nSIGNET_TOKEN=***",
+};
+const EDITS: Readonly<Record<string, (text: string) => string>> = {
+	".codex/config.toml": (text) => `edited = true\n${text}`,
+	".hermes/.env": (text) => `EDITED=1\n${text}`,
+	".config/opencode/plugins/signet.mjs": (text) => text,
+};
+
+function writeOwnEntries(): void {
+	for (const [path, content] of Object.entries(OWN_ENTRIES)) {
+		mkdirSync(join(home, path, ".."), { recursive: true });
+		writeFileSync(join(home, path), content);
+	}
+}
+
+function parsed(path: string): unknown {
+	const text = readFileSync(join(home, path), "utf-8");
+	if (path.endsWith("json")) return JSON.parse(text);
+	return path.endsWith(".toml") ? Bun.TOML.parse(text) : text.split("\n").filter(Boolean).sort();
+}
+
+describe("the person's own entries under Signet's names", () => {
+	const histories = HISTORIES.map(({ name, run }) => [name, run] as const);
+	test.each(harnesses.flatMap((id) => histories.map(([name, run]) => [id, name, run] as const)))(
+		"%s: %s leaves them byte-identical",
+		async (id, _name, run) => {
+			writeOwnEntries();
+			const before = snapshot(root);
+			await run(await connectorOf(id));
+			expect(snapshot(root)).toEqual(before);
+		},
+	);
+
+	test.each(harnesses.flatMap((id) => [false, true].map((reconnect) => [id, reconnect] as const)))(
+		"%s: they come back after the file was edited; reconnect=%s",
+		async (id, reconnect) => {
+			writeOwnEntries();
+			const before = Object.keys(OWN_ENTRIES).map((path) => [path, parsed(path)] as const);
+			const connector = await connectorOf(id);
+			await connectHarness(connector, workspace);
+			for (const path of Object.keys(OWN_ENTRIES)) {
+				const text = readFileSync(join(home, path), "utf-8");
+				const json = (): string => JSON.stringify({ edited: true, ...JSON.parse(text) });
+				writeFileSync(join(home, path), EDITS[path]?.(text) ?? json());
+			}
+			if (reconnect) await connectHarness(connector, workspace);
+			await disconnectHarness(connector, workspace);
+			expect(signetTraces()).toEqual([]);
+			for (const [path, original] of before) {
+				const after = parsed(path);
+				if (Array.isArray(original)) expect(after).toEqual(expect.arrayContaining(original));
+				else expect(after).toMatchObject(Object(original));
+			}
+		},
+	);
+});
+
+const UNREADABLE: Readonly<Record<string, readonly [string, string]>> = {
+	"claude-code": [".claude.json", "{ not json"],
+	codex: [".codex/config.toml", "[not valid\n"],
+	forge: [".forge/.mcp.json", "{ not json"],
+	gemini: [".gemini/settings.json", "{ not json"],
+	"hermes-agent": [".hermes/config.yaml", "memory: [\n"],
+	kimi: [".kimi/mcp.json", "{ not json"],
+	"muse-code": [".config/muse/settings.json", "{ not json"],
+	openclaw: [".openclaw/openclaw.json", "{ not json"],
+	opencode: [".config/opencode/opencode.json", "{ not json"],
+};
+
+describe("a config Signet cannot read", () => {
+	test.each(Object.entries(UNREADABLE))(
+		"%s: disconnect refuses, then finishes once it is repaired",
+		async (id, bad) => {
+			const before = snapshot(root);
+			const connector = await connectorOf(id);
+			await connectHarness(connector, workspace);
+			const path = join(home, bad[0]);
+			const text = readFileSync(path, "utf-8");
+			writeFileSync(path, bad[1] + text);
+			await expect(disconnectHarness(connector, workspace)).rejects.toThrow(path);
+			await expect(disconnectHarness(connector, workspace)).rejects.toThrow(path);
+			expect(readFileSync(path, "utf-8")).toBe(bad[1] + text);
+			writeFileSync(path, text);
+			await disconnectHarness(connector, workspace);
+			expect(snapshot(root)).toEqual(before);
+		},
+	);
+
+	test.each(Object.entries(UNREADABLE))(
+		"%s: an install from before the ledger waits for the repair",
+		async (id, bad) => {
+			const connector = await connectorOf(id);
+			await connectHarness(connector, workspace);
+			rmSync(join(home, ".config", "signet", "connector-installs"), { recursive: true });
+			const path = join(home, bad[0]);
+			const text = readFileSync(path, "utf-8");
+			writeFileSync(path, bad[1] + text);
+			await expect(disconnectHarness(connector, workspace)).rejects.toThrow(path);
+			writeFileSync(path, text);
+			await disconnectHarness(connector, workspace);
+			expect(connector.isInstalled()).toBe(false);
+			expect(signetTraces()).toEqual([]);
+			expect(readFileSync(path, "utf-8")).not.toContain("provider: signet");
+		},
+	);
+
+	test("hermes-agent: a provider in a form Signet cannot edit is refused, not skipped", async () => {
+		const connector = await connectorOf("hermes-agent");
+		await connectHarness(connector, workspace);
+		const path = join(home, ".hermes", "config.yaml");
+		writeFileSync(path, "memory: { provider: signet }\n");
+		await expect(disconnectHarness(connector, workspace)).rejects.toThrow(path);
+	});
+});
+
+describe("what disconnect leaves", () => {
+	test.skipIf(process.platform === "win32").each(harnesses)("%s: file modes come back", async (id) => {
+		writeLookalikes();
+		rmSync(join(home, ".hermes", ".env"));
+		const files = Object.entries(snapshot(root)).flatMap(([path, content]) =>
+			content !== "dir" && !content.startsWith("link:") ? [join(root, path)] : [],
+		);
+		for (const path of files) chmodSync(path, 0o664);
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		await connectHarness(connector, workspace);
+		await disconnectHarness(connector, workspace);
+		expect(files.filter((path) => (lstatSync(path).mode & 0o777) !== 0o664)).toEqual([]);
+	});
+
+	test.each(harnesses)("%s: every kept path is still there after later cycles", async (id) => {
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		for (const path of EDITED) writeFileSync(join(home, path), `${readFileSync(join(home, path), "utf-8")} `);
+		const { kept = [] } = await disconnectHarness(connector, workspace);
+		const bytes = kept.map((path) => readFileSync(path, "utf-8"));
+		await disconnectHarness(connector, workspace);
+		await connectHarness(connector, workspace);
+		await disconnectHarness(connector, workspace);
+		expect(kept.map((path) => readFileSync(path, "utf-8"))).toEqual(bytes);
 	});
 });
 
