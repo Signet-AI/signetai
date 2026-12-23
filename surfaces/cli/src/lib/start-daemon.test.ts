@@ -29,9 +29,16 @@ if (env.SIGNET_DAEMON_START_ATTEMPT_ID) {
 }
 if (port === 3850) process.exit(1);
 const readyAt = Date.now() + Number(env.SIGNET_FAKE_READY_AFTER_MS ?? 0);
-const health = { status: "healthy", pid: Number(env.SIGNET_FAKE_PID ?? process.pid), agentsDir: workspace, db: true };
+const databaseReadyAt = Date.now() + Number(env.SIGNET_FAKE_DB_READY_AFTER_MS ?? 0);
+const health = () => ({
+	status: Date.now() < databaseReadyAt ? "degraded" : "healthy",
+	pid: Number(env.SIGNET_FAKE_PID ?? process.pid),
+	agentsDir: workspace,
+	db: Date.now() >= databaseReadyAt,
+	dbOwner: { state: env.SIGNET_FAKE_DB_STATE ?? "ready" },
+});
 setTimeout(() => {
-	Bun.serve({ hostname: "127.0.0.1", port, fetch: () => Response.json(health) });
+	Bun.serve({ hostname: "127.0.0.1", port, fetch: () => Response.json(health()) });
 	appendFileSync(join(env.SIGNET_PATH, "serving"), "yes");
 }, readyAt - Date.now());
 setInterval(() => {}, 1000);
@@ -136,7 +143,12 @@ function launchFake(target: Fixture, env: Record<string, string> = {}): ChildPro
 async function start(
 	target: Fixture,
 	options: { readonly runtime?: "compiled"; readonly env?: Record<string, string> } = {},
-): Promise<{ readonly started: boolean; readonly servingAtReturn: boolean; readonly stderr: string }> {
+): Promise<{
+	readonly started: boolean;
+	readonly servingAtReturn: boolean;
+	readonly databaseAtReturn?: boolean;
+	readonly stderr: string;
+}> {
 	const request = { runtime: options.runtime, daemonPath: target.daemonPath };
 	const script = `
 		const { existsSync } = await import("node:fs");
@@ -145,7 +157,8 @@ async function start(
 		const spec = resolveDaemonLaunchSpec(process.env, ${JSON.stringify(request)});
 		const started = await startDaemon(${JSON.stringify(target.workspace)}, spec);
 		const servingAtReturn = existsSync(${JSON.stringify(join(target.workspace, "serving"))});
-		console.log("RESULT " + JSON.stringify({ started, servingAtReturn }));
+		const health = started ? await fetch("http://127.0.0.1:${target.port}/health").then((reply) => reply.json()) : null;
+		console.log("RESULT " + JSON.stringify({ started, servingAtReturn, databaseAtReturn: health?.db }));
 		process.exit(0);
 	`;
 	const child = Bun.spawn([process.execPath, "-e", script], {
@@ -193,6 +206,21 @@ describe.skipIf(process.platform !== "linux")("startDaemon reports the daemon it
 		const { started, stderr } = await start(target);
 		expect(started).toBe(false);
 		expect(stderr).toContain("stopped answering its liveness check");
+	}, 30_000);
+
+	it("waits until the launched daemon's database answers", async () => {
+		const target = await fixture("direct");
+		const env = { SIGNET_FAKE_DB_READY_AFTER_MS: "3000" };
+		const result = await start(target, { runtime: "compiled", env });
+		expect(result).toMatchObject({ started: true, databaseAtReturn: true });
+	}, 30_000);
+
+	it("fails when the launched daemon's database owner failed", async () => {
+		const target = await fixture("direct");
+		const env = { SIGNET_FAKE_DB_READY_AFTER_MS: "600000", SIGNET_FAKE_DB_STATE: "failed" };
+		const { started, stderr } = await start(target, { runtime: "compiled", env });
+		expect(started).toBe(false);
+		expect(stderr).toContain("failed to start");
 	}, 30_000);
 
 	it("rejects a daemon that serves another workspace on the configured port", async () => {

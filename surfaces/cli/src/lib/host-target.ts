@@ -51,11 +51,18 @@ function isOwnedBy(state: LiveDaemonHealthState, owner: DaemonOwner): boolean {
 	return canonicalWorkspace(state.agentsDir) === canonicalWorkspace(owner.agentsDir);
 }
 
+function databasePhase(state: LiveDaemonHealthState): LiveDaemonHealthState {
+	if (state.kind !== "ready" || state.body.db !== false) return state;
+	const owner = state.body.dbOwner;
+	const failed = typeof owner === "object" && owner !== null && "state" in owner && owner.state === "failed";
+	return { ...state, kind: failed ? "failed" : "starting" };
+}
+
 export async function probeOwnedDaemon(origins: readonly string[], owner: DaemonOwner): Promise<DaemonHealthState> {
 	const probes = await Promise.all(
 		origins.map(async (origin) => {
 			const state = await probeDaemonHealth(origin, { timeoutMs: 1200 });
-			return state.kind === "down" ? [] : [{ origin, state }];
+			return state.kind === "down" ? [] : [{ origin, state: databasePhase(state) }];
 		}),
 	);
 	const live = probes.flat();
@@ -69,14 +76,4 @@ export async function probeOwnedDaemon(origins: readonly string[], owner: Daemon
 	throw new Error(
 		`${foreign.origin} answers for ${serving} (pid ${foreign.state.pid ?? "unknown"}), not ${expected}workspace ${owner.agentsDir}. Stop that process or choose a free port.`,
 	);
-}
-
-export async function probeHostDaemon(origin: string, pid: number, agentsDir: string): Promise<DaemonHealthState> {
-	const state = await probeOwnedDaemon([origin], { agentsDir, pid });
-	if (state.kind === "down") return state;
-	return state.kind === "ready" && state.body.db !== true ? { ...state, kind: "starting" } : state;
-}
-
-export async function isHostDaemonReady(origin: string, pid: number, agentsDir: string): Promise<boolean> {
-	return (await probeHostDaemon(origin, pid, agentsDir)).kind === "ready";
 }

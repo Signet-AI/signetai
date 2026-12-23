@@ -16,7 +16,7 @@ import {
 } from "@signet/core";
 import { atomicFileWrite } from "@signet/core/private-state";
 import { randomUUID } from "node:crypto";
-import { assertHostPortAvailable, probeHostDaemon, probeOwnedDaemon } from "./host-target.js";
+import { assertHostPortAvailable, probeOwnedDaemon } from "./host-target.js";
 import {
 	appendFileSync,
 	closeSync,
@@ -2324,15 +2324,16 @@ export async function startDaemon(
 			? record.pid
 			: null;
 	};
-	const launchedUrls = resolveDaemonProbeUrls(agentsDir, {
-		SIGNET_DAEMON_URL: resolveSignetDaemonUrl({
-			env: { SIGNET_HOST: process.env.SIGNET_HOST, SIGNET_PORT: String(port) },
-		}),
-	});
+	const launchedUrls = target
+		? [target.origin]
+		: resolveDaemonProbeUrls(agentsDir, {
+				SIGNET_DAEMON_URL: resolveSignetDaemonUrl({
+					env: { SIGNET_HOST: process.env.SIGNET_HOST, SIGNET_PORT: String(port) },
+				}),
+			});
 	const launchedState = async (): Promise<DaemonHealthState> => {
 		const pid = ownedPid();
 		if (pid === null) return { kind: "down" };
-		if (target) return await probeHostDaemon(target.origin, pid, agentsDir);
 		return await probeOwnedDaemon(launchedUrls, { agentsDir, pid });
 	};
 	const launchedIsLive = async (): Promise<boolean> => (await launchedState()).kind !== "down";
