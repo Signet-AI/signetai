@@ -56,7 +56,7 @@ proof("POST /api/harnesses/regenerate", async (host) => {
 	await writeFile(instructions, "Host fixture instructions.\n");
 	await writeFile(settings, original.replace("identity:\n    mode: off", "identity:\n    mode: managed"));
 	await mkdir(join(opencode, "plugins"), { recursive: true });
-	await writeFile(join(opencode, "plugins/signet.mjs"), "process.env.SIGNET_DAEMON_URL;\n");
+	await writeFile(join(opencode, "plugins/signet.mjs"), "process.env.SIGNET_DAEMON_URL; // x-signet-runtime-path\n");
 	await mkdir(join(host.daemon.home, ".config/signet"), { recursive: true });
 	await writeFile(
 		join(host.daemon.home, ".config/signet/connectors.json"),

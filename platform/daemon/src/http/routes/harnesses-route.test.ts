@@ -81,7 +81,10 @@ const {logger} = await import(${JSON.stringify(join(import.meta.dir, "../../runt
 		mkdirSync(join(home, ".gemini"), { recursive: true });
 		mkdirSync(join(home, ".config", "signet"), { recursive: true });
 		mkdirSync(join(home, ".config", "opencode", "plugins"), { recursive: true });
-		writeFileSync(join(home, ".config", "opencode", "plugins", "signet.mjs"), "process.env.SIGNET_DAEMON_URL;\n");
+		writeFileSync(
+			join(home, ".config", "opencode", "plugins", "signet.mjs"),
+			"process.env.SIGNET_DAEMON_URL; // x-signet-runtime-path\n",
+		);
 		writeFileSync(join(workspace, "agent.yaml"), "name: Example\nidentity:\n  mode: managed\n");
 		writeFileSync(join(workspace, "AGENTS.md"), "# custom workspace instructions\n");
 		writeFileSync(
