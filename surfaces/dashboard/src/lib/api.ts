@@ -1159,9 +1159,16 @@ export const api = {
 	getStatus: () => getJSON<DaemonStatus>("/api/status"),
 	getIdentity: () => getJSON<DashboardIdentity>("/api/identity"),
 	connectHarness: (id: string, signal?: AbortSignal) =>
-		postJSONResult<{ success: boolean }>(`/api/harnesses/${encodeURIComponent(id)}/connect`, undefined, signal),
+		postJSONResult<{ success: boolean; kept?: readonly string[] }>(
+			`/api/harnesses/${encodeURIComponent(id)}/connect`,
+			undefined,
+			signal,
+		),
 	disconnectHarness: (id: string) =>
-		postJSONResult<{ success: boolean }>(`/api/harnesses/${encodeURIComponent(id)}/disconnect`, {}),
+		postJSONResult<{ success: boolean; kept?: readonly string[] }>(
+			`/api/harnesses/${encodeURIComponent(id)}/disconnect`,
+			{},
+		),
 	getHarnesses: () => getJSONResult<HarnessesResponse>("/api/harnesses"),
 	getHarnessHealth: (id: string) => getJSONResult<HarnessConnector>(`/api/harnesses/${encodeURIComponent(id)}/health`),
 	repairHarness: (id: string) =>

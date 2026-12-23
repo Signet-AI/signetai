@@ -35,8 +35,8 @@ async function installHarness(request: HarnessInstallWorkerRequest, signal?: Abo
 	const key = connectorRegistryKey(request.id);
 	const run = async (): Promise<InstallResult> => {
 		if (action === "disconnect") {
-			await disconnectHarness(connector, workspace, () => forgetConnection(key));
-			return { success: true, message: "Signet integration disconnected.", filesWritten: [] };
+			const { kept = [] } = await disconnectHarness(connector, workspace, () => forgetConnection(key));
+			return { success: true, message: "Signet integration disconnected.", filesWritten: [], kept };
 		}
 		return connectHarness(
 			connector,
