@@ -14,6 +14,7 @@ beforeEach(() => {
 	process.env.HERMES_HOME = join(workspace, "hermes");
 	process.env.XDG_CONFIG_HOME = join(workspace, "config");
 	delete process.env.HERMES_REPO;
+	delete process.env.CLAUDE_CONFIG_DIR;
 });
 const originalExit = process.exit;
 const originalLog = console.log;
