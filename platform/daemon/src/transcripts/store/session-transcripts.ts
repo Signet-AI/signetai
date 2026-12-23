@@ -1778,8 +1778,8 @@ function comparableTurns(transcript: string, joinSpeaker: boolean): readonly str
 	const turns: string[] = [];
 	let speaker = "";
 	for (const { role, content } of transcriptTextToTurns(transcript)) {
-		const text = content.replace(/\s+/g, " ").trim();
-		turns.push(joinSpeaker && role === speaker ? `${turns.pop()} ${text}` : `${role}: ${text}`);
+		const text = content.trim();
+		turns.push(joinSpeaker && role === speaker ? `${turns.pop()}\n${text}` : `${role}: ${text}`);
 		speaker = role;
 	}
 	return turns;
