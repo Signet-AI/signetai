@@ -433,7 +433,7 @@ describe("memory head owner runtime", () => {
 		await memory("subset", "Subset evidence");
 		await sql("UPDATE memories SET compartment_id=1 WHERE id='subset'");
 		await sql(
-			"INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,content,agent_id,compartment_id,captured_at,updated_at) VALUES ('artifact','sha','note','s','s','Artifact evidence','default',2,datetime('now'),datetime('now'))",
+			"INSERT INTO memory_artifacts(source_path,source_sha256,source_kind,session_id,session_token,content,agent_id,compartment_id,captured_at,ended_at,updated_at) VALUES ('artifact','sha','note','s','s','Artifact evidence','default',2,datetime('now'),datetime('now'),datetime('now'))",
 		);
 		await sql(
 			"INSERT INTO session_transcripts(session_key,content,agent_id,compartment_id,created_at,completed_at) VALUES ('transcript','Transcript evidence','default',3,datetime('now'),datetime('now'))",
