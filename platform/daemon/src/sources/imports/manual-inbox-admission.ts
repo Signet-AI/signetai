@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { access, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { resolveWorkspaceLayout } from "@signet/core";
+import { attemptAsync, type resolveWorkspaceLayout } from "@signet/core";
 import type { DbOwnedImportAdmissionLedger } from "./admission-ledger";
 import { admitImport, readManagedOriginal } from "./inbox";
 import type { ManualInboxAdmission } from "./manual-inbox-worker";
@@ -13,12 +13,16 @@ export function createManualInboxAdmission(input: {
 	const { layout, ledger } = input;
 	const enabledMarker = join(layout.imports, ".manual-inbox-enabled");
 	return {
-		isEnabled: async () => existsSync(enabledMarker),
+		isEnabled: async () =>
+			(await attemptAsync(async () => {
+				await access(enabledMarker);
+				return true;
+			})) ?? false,
 		enable: async () => {
-			mkdirSync(layout.imports, { recursive: true });
+			await mkdir(layout.imports, { recursive: true });
 			const tmp = `${enabledMarker}.tmp-${process.pid}`;
-			writeFileSync(tmp, "enabled\n", { mode: 0o600 });
-			renameSync(tmp, enabledMarker);
+			await writeFile(tmp, "enabled\n", { mode: 0o600 });
+			await rename(tmp, enabledMarker);
 		},
 		claim: async ({ key, fileName, bytes }) => {
 			const row = await ledger.find(key);
