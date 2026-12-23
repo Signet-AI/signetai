@@ -868,13 +868,17 @@ function workspaceEmbedding(workspace: BenchWorkspace | null): { provider: strin
 	if (!workspace) return { provider: BENCH_EMBEDDING_PROVIDER };
 	const provider = workspace.embedding?.provider ?? BENCH_EMBEDDING_PROVIDER;
 	const endpoint = workspace.embedding?.base_url ?? workspace.embedding?.endpoint;
-	return ["native", "local", "none"].includes(provider) || !endpoint
-		? { provider }
-		: { provider, endpoint: printableUrl(endpoint) };
+	return endpoint ? { provider, endpoint: printableUrl(endpoint) } : { provider };
 }
 
 function isLocalEmbedding({ provider, endpoint }: { provider: string; endpoint?: string }): boolean {
-	return ["native", "local", "none"].includes(provider) || isLocalEndpoint(endpoint ?? "");
+	if (provider === "none") return true;
+	return endpoint ? isLocalEndpoint(endpoint) : ["native", "local"].includes(provider);
+}
+
+function remoteOllamaHost(env: NodeJS.ProcessEnv): string | null {
+	const host = env.OLLAMA_HOST;
+	return host && URL.canParse(host) && !isLocalEndpoint(host) ? printableUrl(host) : null;
 }
 
 function sha256(text: string): string {
@@ -998,6 +1002,9 @@ async function main(): Promise<void> {
 			if (!isLocalEmbedding(embeddings)) {
 				refused.push(`embedding provider ${embeddings.provider} (${embeddings.endpoint ?? "default endpoint"})`);
 			}
+			const ollamaHost = remoteOllamaHost(env);
+			if (ollamaHost && embeddings.provider !== "none")
+				refused.push(`OLLAMA_HOST ${ollamaHost}, which embeddings fall back to`);
 			if (snapshotNeeded) refused.push("the OpenRouter price snapshot");
 			if (refused.length > 0) throw new Error(`--local-only refuses ${refused.join(", ")}`);
 		}

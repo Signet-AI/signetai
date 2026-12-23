@@ -351,14 +351,36 @@ ${extraTarget}`,
 		return join(root, "local");
 	}
 
-	const localOnly = (workspace: string, args: string[] = [], profile = "rules"): Result =>
+	const localOnly = (
+		workspace: string,
+		args: string[] = [],
+		profile = "rules",
+		env: Record<string, string> = {},
+	): Result =>
 		wrapper(["ingest", "--local-only", "--dry-run", "--profile", profile, "--workspace", workspace, ...args], {
 			OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
+			...env,
 		});
+
+	test.each([
+		["https://embed.example.com", false],
+		["http://127.0.0.1:11434", true],
+		["0.0.0.0:11434", true],
+	])(
+		"--local-only with OLLAMA_HOST=%s: accepted %p",
+		(host, accepted) => {
+			const result = localOnly(localWorkspace("embedding:\n  provider: native\n"), [], "rules", { OLLAMA_HOST: host });
+
+			expect(result.status === 0, result.output).toBe(accepted);
+			if (!accepted) expect(result.output).toContain("OLLAMA_HOST https://embed.example.com");
+		},
+		60_000,
+	);
 
 	test.each([
 		["embedding:\n  provider: openai\n", "", [], "embedding provider openai (default endpoint)"],
 		["embedding:\n  provider: ollama\n  base_url: https://embed.example.com\n", "", [], "embedding provider ollama"],
+		["embedding:\n  provider: native\n  base_url: https://embed.example.com\n", "", [], "embedding provider native"],
 		["", "    extra:\n      executor: anthropic\n", [], "inference target extra"],
 		["", "", ["-p", "rag"], "MemoryBench provider rag"],
 	])(
