@@ -1,10 +1,9 @@
-import { readRuntimeConfigFile, publishRuntimeConfigFile } from "../config/runtime-file";
+import { publishRuntimeConfig, readRuntimeConfigFile, requireValidConfig } from "../config/runtime-file";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
 import { withFileLock } from "@signet/core/private-state";
 import { auditStatement, IdentityError, organizationWrite } from "../auth/organization-store";
 import type { Principal } from "../auth/principal";
-import { loadMemoryConfigFromText } from "../config/memory-config";
 import {
 	AGENTS_DIR,
 	pipelineTransition,
@@ -24,13 +23,13 @@ export async function changePipelinePause(p: Principal, paused: boolean) {
 		setPipelineTransition(true);
 		try {
 			const previous = await readRuntimeConfigFile(AGENTS_DIR, true);
-			const before = loadMemoryConfigFromText(AGENTS_DIR, previous.text, previous.file);
+			const before = requireValidConfig(AGENTS_DIR, previous.text).memory;
 			const document = parseDocument(previous.text);
 			if (document.errors.length) throw new IdentityError(400, "invalid_config");
 			document.setIn(["memory", "pipelineV2", "paused"], paused);
 			const changed = before.pipelineV2.paused !== paused;
 			const nextText = document.toString();
-			const next = loadMemoryConfigFromText(AGENTS_DIR, nextText, previous.file);
+			const next = requireValidConfig(AGENTS_DIR, nextText).memory;
 			const restart = restartPipelineRuntimeRef;
 			if (changed && !restart) throw new IdentityError(503, "pipeline_unavailable", "Pipeline runtime not initialized");
 			await organizationWrite([
@@ -38,11 +37,11 @@ export async function changePipelinePause(p: Principal, paused: boolean) {
 			]);
 			if (changed && restart) {
 				try {
-					await publishRuntimeConfigFile(previous.file, nextText);
+					await publishRuntimeConfig(AGENTS_DIR, nextText);
 					await restart(next, telemetryRef);
 				} catch (error) {
 					const restored = await Promise.allSettled([
-						publishRuntimeConfigFile(previous.file, previous.text).then(() => restart(before, telemetryRef)),
+						publishRuntimeConfig(AGENTS_DIR, previous.text).then(() => restart(before, telemetryRef)),
 					]);
 					const rollback = restored[0];
 					if (rollback?.status === "rejected")

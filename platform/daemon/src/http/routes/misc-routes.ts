@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { atomicFileWrite } from "@signet/core/private-state";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { parseSimpleYaml, resolveAgentMemoryPolicy } from "@signet/core";
+import { resolveAgentMemoryPolicy } from "@signet/core";
 import type { Hono } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
 import type { AgentRemovalResult } from "../../agents/identity/removal.js";
@@ -14,9 +15,9 @@ import { checkPermission } from "../../auth/middleware";
 import { DB_OWNER_READ_DEADLINE_MS, dbOwnerAgentRemove, dbOwnerQuery } from "../../db/owner/runtime.js";
 
 import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/logger.js";
-import { loadPipelineConfig } from "../../config/memory-config.js";
 import { livePauseState } from "../../config/active-config.js";
-import { reloadRuntimeConfig } from "../../config/runtime-config-store.js";
+import { refreshOutcome } from "../../config/apply.js";
+import { publishRuntimeConfig, requireValidConfig } from "../../config/runtime-file.js";
 import { jsonBody } from "../server/request-body";
 import { openBoundedSse } from "../server/sse-stream.js";
 import {
@@ -201,12 +202,7 @@ export function registerMiscRoutes(app: Hono): void {
 						error: `${guardDecision.reason ?? "forbidden"} - guarded config files require admin permission`,
 					});
 				}
-				let paused: boolean;
-				try {
-					paused = loadPipelineConfig(parseSimpleYaml(content)).paused;
-				} catch (error) {
-					return c.json({ error: error instanceof Error ? error.message : "Invalid memory pipeline config" }, 400);
-				}
+				const { paused } = requireValidConfig(AGENTS_DIR, content).memory.pipelineV2;
 				const live = await livePauseState(AGENTS_DIR, filePath);
 				if (live !== null && paused !== live) {
 					return c.json(
@@ -217,13 +213,19 @@ export function registerMiscRoutes(app: Hono): void {
 						409,
 					);
 				}
+				if (live !== null) {
+					const { refreshed } = await publishRuntimeConfig(AGENTS_DIR, content, { followSymlink: true });
+					const warnings = await refreshOutcome(refreshed);
+					logger.info("api", "Config file updated", { file });
+					return c.json({ success: true, ...(warnings.length > 0 ? { warnings } : {}) });
+				}
 			}
 
-			writeFileSync(filePath, content, "utf-8");
-			if (isGuardedConfig) reloadRuntimeConfig(AGENTS_DIR);
+			await atomicFileWrite(filePath, content);
 			logger.info("api", "Config file updated", { file });
 			return c.json({ success: true });
 		} catch (e) {
+			if (e instanceof IdentityError) return c.json({ error: e.message, reason: e.reason }, e.status);
 			logger.error("api", "Error saving config file", e as Error);
 			return c.json({ error: "Failed to save file" }, 500);
 		}

@@ -22,6 +22,8 @@ import {
 	TELEMETRY_DEPLOYMENT_ROLES,
 	TELEMETRY_INSTALL_CHANNELS,
 	parseRuntimeYaml,
+	AGENT_CONFIG_FILE,
+	parseRoutingConfig,
 	resolveAgentConfigFile,
 } from "@signet/core";
 import { type AuthConfig, parseAuthConfig } from "../auth/config";
@@ -357,7 +359,14 @@ export interface ResolvedMemoryConfig {
 	auth: AuthConfig;
 }
 
-class MemoryConfigValidationError extends Error {}
+export class MemoryConfigValidationError extends Error {
+	constructor(
+		path: string,
+		readonly detail: string,
+	) {
+		super(`${path}: ${detail}`);
+	}
+}
 
 function absoluteConfigPath(raw: unknown, key: string): string {
 	if (raw === undefined || raw === null || raw === "") return "";
@@ -444,30 +453,57 @@ export interface RuntimeConfig {
 }
 
 export interface RuntimeConfigSnapshot {
+	readonly source: string | null;
 	readonly runtime: RuntimeConfig;
 	readonly memory: ResolvedMemoryConfig;
 }
 
 export function readRuntimeConfig(agentsDir: string): RuntimeConfig {
-	return ownedRuntimeConfig(agentsDir)?.runtime ?? readRuntimeConfigFile(agentsDir);
+	const owned = ownedRuntimeConfig(agentsDir);
+	if (owned) return owned.runtime;
+	const { path, source } = readConfigSource(agentsDir);
+	return parseRuntimeConfig(agentsDir, path, source ?? "");
+}
+
+function parseSnapshot(agentsDir: string, path: string | undefined, source: string | null): RuntimeConfigSnapshot {
+	const runtime = parseRuntimeConfig(agentsDir, path, source ?? "");
+	return { source, runtime, memory: resolveMemoryConfig(agentsDir, runtime) };
 }
 
 export function parseWorkspaceConfig(agentsDir: string): RuntimeConfigSnapshot {
-	const runtime = readRuntimeConfigFile(agentsDir);
-	return { runtime, memory: resolveMemoryConfig(agentsDir, runtime) };
+	const { path, source } = readConfigSource(agentsDir);
+	return parseSnapshot(agentsDir, path, source);
 }
 
-function readRuntimeConfigFile(agentsDir: string): RuntimeConfig {
+export function routingProblem(config: RuntimeConfigSnapshot): string | null {
+	const routing = parseRoutingConfig(config.runtime.yaml);
+	return "error" in routing ? routing.error.message : null;
+}
+
+export function parseCandidateConfig(agentsDir: string, source: string): RuntimeConfigSnapshot {
+	const path = join(agentsDir, AGENT_CONFIG_FILE);
+	const candidate = parseSnapshot(agentsDir, path, source);
+	const problem = routingProblem(candidate);
+	if (problem !== null) throw new MemoryConfigValidationError(path, problem);
+	return candidate;
+}
+
+function configError(agentsDir: string, path: string | undefined, error: unknown): MemoryConfigValidationError {
+	return new MemoryConfigValidationError(
+		path ?? join(agentsDir, AGENT_CONFIG_FILE),
+		error instanceof Error ? error.message : "invalid runtime configuration",
+	);
+}
+
+function readConfigSource(agentsDir: string): { readonly path: string | undefined; readonly source: string | null } {
 	const path = resolveAgentConfigFile(agentsDir) ?? undefined;
 	try {
-		return parseRuntimeConfig(agentsDir, path, path ? readFileSync(path, "utf8") : "");
+		return { path, source: path ? readFileSync(path, "utf8") : null };
 	} catch (error) {
-		if (error instanceof MemoryConfigValidationError) throw error;
-		throw new MemoryConfigValidationError(
-			`${path ?? join(agentsDir, "agent.yaml")}: ${error instanceof Error ? error.message : "invalid runtime configuration"}`,
-		);
+		throw configError(agentsDir, path, error);
 	}
 }
+
 function parseRuntimeConfig(agentsDir: string, path: string | undefined, source: string): RuntimeConfig {
 	try {
 		const yaml = source ? parseRuntimeYaml(source) : {};
@@ -519,9 +555,7 @@ function parseRuntimeConfig(agentsDir: string, path: string | undefined, source:
 			search: runtimeSearchConfig(search),
 		};
 	} catch (error) {
-		throw new MemoryConfigValidationError(
-			`${path ?? join(agentsDir, "agent.yaml")}: ${error instanceof Error ? error.message : "invalid runtime configuration"}`,
-		);
+		throw configError(agentsDir, path, error);
 	}
 }
 
@@ -551,13 +585,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function rejectRetiredEmbeddingConfig(yaml: Record<string, unknown>): void {
 	if (Object.hasOwn(yaml, "embeddings")) {
-		throw new MemoryConfigValidationError(
+		throw new Error(
 			"embeddings is retired; configure provider, model, and dimensions under the canonical embedding block instead.",
 		);
 	}
 	const memory = yaml.memory;
 	if (isRecord(memory) && Object.hasOwn(memory, "embeddings")) {
-		throw new MemoryConfigValidationError(
+		throw new Error(
 			"memory.embeddings is retired; configure provider, model, and dimensions under the canonical embedding block instead.",
 		);
 	}
@@ -1146,9 +1180,6 @@ export function graphWriteCaps(cfg: ResolvedMemoryConfig): {
 export function loadMemoryConfig(agentsDir: string): ResolvedMemoryConfig {
 	return ownedRuntimeConfig(agentsDir)?.memory ?? parseWorkspaceConfig(agentsDir).memory;
 }
-export function loadMemoryConfigFromText(agentsDir: string, source: string, path: string): ResolvedMemoryConfig {
-	return resolveMemoryConfig(agentsDir, parseRuntimeConfig(agentsDir, path, source));
-}
 function resolveMemoryConfig(agentsDir: string, config: RuntimeConfig): ResolvedMemoryConfig {
 	try {
 		rejectRetiredEmbeddingConfig(config.yaml);
@@ -1162,8 +1193,6 @@ function resolveMemoryConfig(agentsDir: string, config: RuntimeConfig): Resolved
 			dreamingPolicyProblems: readDreamingPolicies(config.yaml.memory).problems,
 		};
 	} catch (error) {
-		throw new MemoryConfigValidationError(
-			`${config.path ?? join(agentsDir, "agent.yaml")}: ${error instanceof Error ? error.message : "invalid runtime configuration"}`,
-		);
+		throw configError(agentsDir, config.path, error);
 	}
 }
