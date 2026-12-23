@@ -132,6 +132,35 @@ describe("InstallLedger", () => {
 		expect(readlinkSync(join(target, "alpha"))).toBe(join(workspace, "skills", "alpha"));
 	});
 
+	it.skipIf(process.platform === "win32").each([
+		["original", false],
+		["original", true],
+		[null, false],
+		[null, true],
+	] as const)(
+		"recovers from a kill while an outside process edits a file; original=%s, reconnect=%s",
+		async (original, reconnect) => {
+			const config = join(home, "config.toml");
+			if (original !== null) writeFileSync(config, original);
+			const script = `
+				import { InstallLedger } from ${JSON.stringify(join(import.meta.dir, "src", "ledger.ts"))};
+				import { writeFileSync } from "node:fs";
+				const ledger = new InstallLedger(${JSON.stringify(InstallLedger.id("demo", home))}).enter(${JSON.stringify(workspace)});
+				ledger.adopt(${JSON.stringify(config)}, () => {
+					writeFileSync(${JSON.stringify(config)}, "half written");
+					process.kill(process.pid, "SIGKILL");
+				});`;
+			const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env }, stderr: "pipe" });
+			await child.exited;
+			expect(child.signalCode).toBe("SIGKILL");
+			if (reconnect) open().write(config, "connected again");
+			const result = open().uninstall();
+			expect(existsSync(config) ? readFileSync(config, "utf-8") : null).toBe(original);
+			expect(result.kept.map((path) => readFileSync(path, "utf-8"))).toEqual(reconnect ? [] : ["half written"]);
+			expect(result[original === null ? "removed" : "restored"]).toEqual([config]);
+		},
+	);
+
 	it("aborts the write when the backup cannot be saved", () => {
 		const config = join(home, "settings.json");
 		writeFileSync(config, "user");

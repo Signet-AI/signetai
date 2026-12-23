@@ -24,7 +24,7 @@ import { denied } from "./workspace-links";
 type FileEntry = {
 	readonly kind: "file";
 	readonly path: string;
-	readonly hash: string;
+	readonly hash: string | null;
 	readonly prior: string | null;
 };
 type LinkEntry = { readonly kind: "link"; readonly path: string; readonly target: string };
@@ -72,7 +72,7 @@ function parseEntry(value: unknown): Entry {
 			return { kind: "link", path: value.path, target: value.target };
 		if (
 			value.kind === "file" &&
-			typeof value.hash === "string" &&
+			(value.hash === null || typeof value.hash === "string") &&
 			(value.prior === null || typeof value.prior === "string")
 		)
 			return { kind: "file", path: value.path, hash: value.hash, prior: value.prior };
@@ -184,7 +184,7 @@ export class InstallLedger {
 		const current = readBytes(path);
 		const prior = this.prior(path, current);
 		capture(path);
-		if (current !== null) this.record({ kind: "file", path, hash: digest(current), prior });
+		this.record({ kind: "file", path, hash: null, prior });
 		const result = change();
 		const after = readBytes(path);
 		if (after === null) this.forget(path);
@@ -250,6 +250,8 @@ export class InstallLedger {
 		const kept: string[] = [];
 		const stuck: Entry[] = [];
 		for (const entry of [...this.entries].reverse()) {
+			const saved = this.interrupted(entry);
+			if (saved !== null) kept.push(saved);
 			const outcome = this.undo(entry);
 			if (outcome === "removed") removed.push(entry.path);
 			if (outcome === "restored" || outcome === "cleaned") restored.push(entry.path);
@@ -261,6 +263,12 @@ export class InstallLedger {
 		this.persist();
 		if (kept.length === 0 && !inTransaction()) rmSync(this.backups, { recursive: true, force: true });
 		return { removed, restored, kept };
+	}
+
+	private interrupted(entry: Entry): string | null {
+		if (entry.kind !== "file" || entry.hash !== null) return null;
+		const current = readBytes(entry.path);
+		return current === null || digest(current) === entry.prior ? null : join(this.backups, this.backup(current));
 	}
 
 	private undo(entry: Entry): Undone {
@@ -290,10 +298,12 @@ export class InstallLedger {
 	}
 
 	private undoFile(entry: FileEntry, current: Buffer | null, missing: boolean, moved: boolean): Undone {
-		if (missing) return "gone";
+		const pending = entry.hash === null;
+		if (missing && !pending) return "gone";
 		if (current === null && !missing) return "kept";
-		if (!moved && current !== null && digest(current) === entry.hash) {
+		if (pending || (!moved && current !== null && digest(current) === entry.hash)) {
 			if (entry.prior === null) {
+				if (missing) return "gone";
 				unlinkSync(entry.path);
 				return "removed";
 			}
@@ -352,6 +362,7 @@ export class InstallLedger {
 
 	private prior(path: string, current: Buffer | null): string | null {
 		const entry = this.find(path);
+		if (entry?.kind === "file" && entry.hash === null) return entry.prior;
 		if (current === null) return null;
 		if (entry?.kind === "file" && digest(current) === entry.hash) return entry.prior;
 		return this.backup(this.cleaned(path, current) ?? current);
