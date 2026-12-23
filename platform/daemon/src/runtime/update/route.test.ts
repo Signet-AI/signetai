@@ -79,6 +79,10 @@ describe("Bug 1: CLI gives update/run enough time for desktop refresh", () => {
 		expect(CLI_SRC).toContain("Desktop: ${data.desktopUpdate.message}");
 	});
 
+	it("CLI prints why a desktop refresh failed", () => {
+		expect(CLI_SRC).toContain("if (data.desktopUpdate.output) console.log(chalk.dim(data.desktopUpdate.output));");
+	});
+
 	it("CLI exposes stable/nightly update channel management", () => {
 		expect(CLI_SRC).toContain('.command("channel [channel]")');
 		expect(CLI_SRC).toContain("stable = default tested releases");
