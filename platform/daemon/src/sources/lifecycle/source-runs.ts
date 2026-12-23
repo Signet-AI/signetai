@@ -248,6 +248,15 @@ function cancel(slot: SourceSlot): void {
 	if (slot.job?.status === "queued" || slot.job?.status === "running") slot.job = undefined;
 }
 
+export async function failureOf(operation: () => unknown): Promise<string | undefined> {
+	try {
+		await operation();
+		return undefined;
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+
 async function settledWithin(settled: Promise<void>, timeoutMs: number): Promise<boolean> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const expired = new Promise<boolean>((resolve) => {

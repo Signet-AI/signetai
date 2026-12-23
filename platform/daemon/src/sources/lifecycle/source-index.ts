@@ -22,6 +22,7 @@ import { purgeSelectedSourceItems } from "./item-purge";
 import { getSourceProvider, type SourceProviderAdapter } from "./provider-registry";
 import { sourceItems } from "./purge-tx";
 import {
+	failureOf,
 	type SourceIndexJob,
 	type SourceRun,
 	type SourceRunOutcome,
@@ -250,23 +251,11 @@ async function recordTelemetryBestEffort(
 	recordIndexOperation: typeof recordSourceIndexOperation,
 	input: SourceIndexTelemetryInput,
 ): Promise<void> {
-	try {
-		await recordIndexOperation(input);
-	} catch (error) {
-		const failure = error instanceof Error ? error : new Error(String(error));
-		logger.error("telemetry", "Source index lifecycle telemetry persistence failed", failure);
-		const telemetry = getActiveTelemetry();
-		if (!telemetry) return;
-		try {
-			const properties = { type: "SourceLifecycleTelemetryFailure", operation: "source-index" } as const;
-			if (telemetry.recordDeferred) telemetry.recordDeferred("error.occurred", properties);
-			else telemetry.record("error.occurred", properties);
-		} catch (signalError) {
-			logger.error(
-				"telemetry",
-				"Failed to signal source index lifecycle telemetry failure",
-				signalError instanceof Error ? signalError : new Error(String(signalError)),
-			);
-		}
-	}
+	const failure = await failureOf(() => recordIndexOperation(input));
+	if (failure === undefined) return;
+	logger.error("telemetry", "Source index lifecycle telemetry persistence failed", new Error(failure));
+	const telemetry = getActiveTelemetry();
+	const properties = { type: "SourceLifecycleTelemetryFailure", operation: "source-index" } as const;
+	if (telemetry?.recordDeferred) telemetry.recordDeferred("error.occurred", properties);
+	else telemetry?.record("error.occurred", properties);
 }
