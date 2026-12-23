@@ -28,8 +28,8 @@ older Codex installs.
 - Falls back to direct `hooks.json` and `[mcp_servers.signet]` patching for
   older Codex versions, and links the workspace `skills/` directory into
   `CODEX_HOME`. If `CODEX_HOME/skills` is already a directory, it links each
-  workspace skill directory whose name is not taken. No other workspace
-  directory is linked
+  workspace skill directory whose name is not taken. Links to another Signet
+  workspace's skills are replaced. No other workspace directory is linked
 - Indexes Codex native memory files as Signet source artifacts without editing
   Codex-generated `MEMORY.md` or `memory_summary.md`
 - Configurable timeout grace periods (5 s for SessionStart, 2 s for UserPromptSubmit)
@@ -76,8 +76,9 @@ finds no existing or installed launcher, the hooks and MCP entry it writes run
 signet disconnect codex
 ```
 
-This removes the plugin, compatibility hooks, MCP registration, and links to a
-Signet workspace's skills. A real `skills` directory, your own files, and links
+This removes the plugin, compatibility hooks, MCP registration, links to a
+Signet workspace's skills, and links in `CODEX_HOME` that point to a
+same-named directory in a Signet workspace, even ones you made. A real `skills` directory, your own files, and links
 to other places stay. Codex native memories and Signet daemon memories are
 preserved.
 

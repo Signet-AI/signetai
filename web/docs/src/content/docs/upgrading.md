@@ -23,6 +23,8 @@ Back up the workspace. A new version can migrate the database and move workspace
 3. If symbolic links or [path overrides](/workspace-v2/#path-overrides) place the database or other files outside the workspace, copy each one into its own new folder inside `~/agents-backup-1`, such as `external-1` and `external-2`, and write down where each came from.
 4. Start the daemon again with `signet daemon start`.
 
+On Windows, stop the daemon and copy the workspace folder, and any files outside it, into a new private folder the same way.
+
 The copy contains your memories and secrets, so keep it private. Git sync is not a complete backup; see [Protection and restore status](/workspace-v2/#protection-and-restore-status).
 
 ## Check and install
