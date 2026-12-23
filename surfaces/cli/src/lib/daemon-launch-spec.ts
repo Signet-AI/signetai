@@ -1,6 +1,11 @@
-import { type DaemonRuntime, resolveDaemonRuntime } from "@signet/core";
+import { DAEMON_RUNTIME_ENV, type DaemonRuntime, resolveDaemonRuntime } from "@signet/core";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
-import { DEFAULT_PORT, describeBunJsDaemonUnavailable, resolveDaemonPathForRuntime } from "./runtime.js";
+import {
+	DEFAULT_PORT,
+	describeBunJsDaemonUnavailable,
+	resolveDaemonLaunchCommand,
+	resolveDaemonPathForRuntime,
+} from "./runtime.js";
 
 const FORWARDED_DAEMON_SETTINGS = [
 	"HOME",
@@ -37,7 +42,9 @@ const FORWARDED_DAEMON_SETTINGS = [
 
 export interface DaemonLaunchSpec {
 	readonly runtime: DaemonRuntime;
+	readonly runtimeRequested: boolean;
 	readonly daemonPath: string;
+	readonly command: readonly [string, ...string[]];
 	readonly port: number;
 }
 
@@ -57,7 +64,13 @@ export function resolveDaemonLaunchSpec(env: NodeJS.ProcessEnv, request: DaemonL
 	}
 	const origin =
 		request.origin ?? resolveSignetDaemonUrl({ env: { SIGNET_PORT: env.SIGNET_PORT }, defaultPort: DEFAULT_PORT });
-	return { runtime, daemonPath, port: Number(new URL(origin).port || "80") };
+	return {
+		runtime,
+		runtimeRequested: request.runtime !== undefined || Boolean(env[DAEMON_RUNTIME_ENV]?.trim()),
+		daemonPath,
+		command: resolveDaemonLaunchCommand(daemonPath, env, runtime),
+		port: Number(new URL(origin).port || "80"),
+	};
 }
 
 export function forwardedDaemonEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {

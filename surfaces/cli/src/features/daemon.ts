@@ -69,7 +69,7 @@ interface Deps {
 	readonly normalizeAgentPath: (pathValue: string) => string;
 	readonly signetLogo: () => string;
 	readonly sleep: (ms: number) => Promise<void>;
-	readonly startDaemon: (agentsDir?: string, runtime?: DaemonRuntime, daemonPath?: string) => Promise<boolean>;
+	readonly startDaemon: (agentsDir?: string, spec?: DaemonLaunchSpec) => Promise<boolean>;
 	readonly resolveDaemonLaunchSpec: (request: DaemonLaunchRequest) => DaemonLaunchSpec;
 	readonly setupUnconfiguredWorkspace?: (agentsDir: string) => Promise<boolean>;
 	readonly stopDaemon: (agentsDir?: string) => Promise<boolean>;
@@ -230,8 +230,9 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	if (await deps.setupUnconfiguredWorkspace?.(basePath)) return;
 	const runtime = readRuntime(options.runtime);
 	const daemonPath = readDaemonJsPath(options.daemonJsPath, runtime);
+	let spec: DaemonLaunchSpec;
 	try {
-		deps.resolveDaemonLaunchSpec({ runtime, daemonPath });
+		spec = deps.resolveDaemonLaunchSpec({ runtime, daemonPath });
 	} catch (error) {
 		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
 		process.exit(1);
@@ -251,7 +252,7 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	}
 
 	const spinner = ora("Starting daemon...").start();
-	const started = await deps.startDaemon(basePath, runtime, daemonPath);
+	const started = await deps.startDaemon(basePath, spec);
 	if (started) {
 		spinner.succeed(running ? "Daemon ready" : "Daemon started");
 		const status = await deps.getDaemonStatus();
@@ -300,8 +301,9 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 	if (await deps.setupUnconfiguredWorkspace?.(basePath)) return;
 	const runtime = readRuntime(options.runtime);
 	const daemonPath = readDaemonJsPath(options.daemonJsPath, runtime);
+	let spec: DaemonLaunchSpec;
 	try {
-		deps.resolveDaemonLaunchSpec({ runtime, daemonPath });
+		spec = deps.resolveDaemonLaunchSpec({ runtime, daemonPath });
 	} catch (error) {
 		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
 		process.exit(1);
@@ -319,7 +321,7 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 		await deps.sleep(500);
 	}
 
-	const started = await deps.startDaemon(basePath, runtime, daemonPath);
+	const started = await deps.startDaemon(basePath, spec);
 
 	if (started) {
 		spinner.succeed(running || stale ? "Daemon restarted" : "Daemon started");
