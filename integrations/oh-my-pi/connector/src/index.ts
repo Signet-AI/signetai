@@ -65,6 +65,10 @@ export class OhMyPiConnector extends BaseConnector {
 		return "oh-my-pi.svg";
 	}
 
+	installHome(): string {
+		return getOhMyPiConfigPath();
+	}
+
 	private getManagedExtensionPath(): string {
 		return join(resolveOhMyPiExtensionsDir(), OH_MY_PI_MANAGED_FILENAME);
 	}
@@ -159,7 +163,7 @@ export class OhMyPiConnector extends BaseConnector {
 		}
 
 		const configPath = getOhMyPiConfigPath();
-		if (existsSync(configPath)) {
+		if (filesRemoved.length > 0 && existsSync(configPath)) {
 			clearConfiguredOhMyPiAgentDir();
 			if (!existsSync(configPath)) {
 				filesRemoved.push(configPath);

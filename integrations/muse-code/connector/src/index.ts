@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
 	BaseConnector,
 	type InstallResult,
@@ -228,12 +228,10 @@ export function buildMuseMcpServer(env: MuseRuntimeEnv, existing?: ResolvedComma
 	};
 }
 function writeMuseSettings(path: string, value: unknown, ledger?: InstallLedger): void {
-	const exists = existsSync(path);
-	const target = exists ? realpathSync(path) : path;
-	if (!exists) mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+	const mode = existsSync(path) ? undefined : 0o600;
 	const text = `${JSON.stringify(value, null, 2)}\n`;
-	if (ledger) ledger.write(target, text, exists ? {} : { mode: 0o600 });
-	else atomicWriteText(target, text, exists ? undefined : 0o600);
+	if (ledger) ledger.write(path, text, { mode });
+	else atomicWriteText(path, text, mode);
 }
 
 export class MuseCodeConnector extends BaseConnector {
@@ -305,7 +303,7 @@ export class MuseCodeConnector extends BaseConnector {
 			writeMuseSettings(settingsPath, next, ledger);
 			configsPatched.push(settingsPath);
 		} else {
-			ledger.write(realpathSync(settingsPath), readFileSync(realpathSync(settingsPath)));
+			ledger.write(settingsPath, readFileSync(settingsPath));
 			keepSignetApiKeyFilePrivate(settingsPath);
 		}
 

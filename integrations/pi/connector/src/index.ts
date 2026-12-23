@@ -60,6 +60,10 @@ export class PiConnector extends BaseConnector {
 		return "pi.svg";
 	}
 
+	installHome(): string {
+		return getPiConfigPath();
+	}
+
 	private getManagedExtensionPath(): string {
 		return join(resolvePiExtensionsDir(), PI_MANAGED_FILENAME);
 	}
@@ -135,7 +139,7 @@ export class PiConnector extends BaseConnector {
 		}
 
 		const configPath = getPiConfigPath();
-		if (existsSync(configPath)) {
+		if (filesRemoved.length > 0 && existsSync(configPath)) {
 			clearConfiguredPiAgentDir();
 			if (!existsSync(configPath)) {
 				filesRemoved.push(configPath);

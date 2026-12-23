@@ -1,4 +1,5 @@
 import { hookLifecycle } from "./hook-lifecycle.js";
+import { resolveHome } from "./home";
 import { NodeTransport, resolveTarget } from "@signet/sdk/node";
 import { spawnHidden } from "@signet/core";
 import { SignetUnauthorizedError } from "@signet/sdk";
@@ -70,9 +71,7 @@ function signetHookName(hook: unknown): string | undefined {
 	return parseHookCommand(command)?.args[0];
 }
 
-export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
-	return env.CLAUDE_CONFIG_DIR?.trim() || join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".claude");
-}
+export { resolveHome };
 
 function claudeJsonPath(env: NodeJS.ProcessEnv = process.env): string {
 	return join(
@@ -95,6 +94,13 @@ function readClaudeMcpSettings(): Record<string, unknown> | undefined {
 function innerHooks(group: unknown): unknown[] | undefined {
 	const inner = isJsonObject(group) ? group.hooks : undefined;
 	return Array.isArray(inner) ? inner : undefined;
+}
+
+function signetHooks(hooks: unknown): unknown[] {
+	if (!isJsonObject(hooks)) return [];
+	return Object.values(hooks)
+		.flatMap((groups) => (Array.isArray(groups) ? groups.flatMap((group) => innerHooks(group) ?? []) : []))
+		.filter((hook) => signetHookName(hook) !== undefined);
 }
 
 function stripSignetGroups(groups: unknown[]): unknown[] {
@@ -271,14 +277,13 @@ export class ClaudeCodeConnector extends BaseConnector {
 	protected async removeSignatures(): Promise<UninstallResult> {
 		const filesRemoved = [...this.unlinkWorkspaceSkills(resolveHome())];
 		const settingsPath = this.getConfigPath();
-		this.removeMcpServer();
-		if (!existsSync(settingsPath)) return { filesRemoved };
+		const configsPatched = this.removeMcpServer() ? [claudeJsonPath()] : [];
+		if (!existsSync(settingsPath)) return { filesRemoved, configsPatched };
 
 		const settings = readClaudeSettings(settingsPath);
-		if (!settings.hooks) return { filesRemoved };
-		settings.hooks = nonEmpty(withoutSignetHooks(settings.hooks));
-		atomicWriteJson(settingsPath, settings);
-		return { filesRemoved, configsPatched: [settingsPath] };
+		if (signetHooks(settings.hooks).length === 0) return { filesRemoved, configsPatched };
+		atomicWriteJson(settingsPath, { ...settings, hooks: nonEmpty(withoutSignetHooks(settings.hooks)) });
+		return { filesRemoved, configsPatched: [...configsPatched, settingsPath] };
 	}
 	isInstalled(): boolean {
 		const settingsPath = this.getConfigPath();
@@ -348,11 +353,7 @@ export class ClaudeCodeConnector extends BaseConnector {
 			sessionEnd: true,
 			stop: true,
 		};
-		const existing = isJsonObject(settings.hooks)
-			? Object.values(settings.hooks)
-					.flatMap((groups) => (Array.isArray(groups) ? groups.flatMap((group) => innerHooks(group) ?? []) : []))
-					.find((hook) => signetHookName(hook) !== undefined)
-			: undefined;
+		const [existing] = signetHooks(settings.hooks);
 		const launcher =
 			isJsonObject(existing) && typeof existing.command === "string"
 				? parseHookCommand(existing.command)?.launcher
@@ -480,29 +481,13 @@ export class ClaudeCodeConnector extends BaseConnector {
 
 		ledger.write(claudeJsonPath(), `${JSON.stringify(config, null, 2)}\n`);
 	}
-	private removeMcpServer(): void {
-		const path = claudeJsonPath();
-
-		if (!existsSync(path)) return;
-
-		let config: Record<string, unknown>;
-		try {
-			config = JSON.parse(readFileSync(path, "utf-8"));
-		} catch {
-			return;
-		}
-
-		if (config.mcpServers && typeof config.mcpServers === "object" && !Array.isArray(config.mcpServers)) {
-			const mcp = config.mcpServers as Record<string, unknown>;
-			const { signet: _signetMcp, ...restMcp } = mcp;
-			if (Object.keys(restMcp).length === 0) {
-				const { mcpServers: _mcpServers, ...restConfig } = config;
-				config = restConfig;
-			} else {
-				config.mcpServers = restMcp;
-			}
-			atomicWriteJson(path, config);
-		}
+	private removeMcpServer(): boolean {
+		const config = readClaudeMcpSettings();
+		if (!isJsonObject(config?.mcpServers) || !("signet" in config.mcpServers)) return false;
+		const { signet: _signet, ...mcpServers } = config.mcpServers;
+		const { mcpServers: _mcpServers, ...rest } = config;
+		atomicWriteJson(claudeJsonPath(), Object.keys(mcpServers).length === 0 ? rest : { ...config, mcpServers });
+		return true;
 	}
 }
 export function createConnector(config?: ConnectorConfig): ClaudeCodeConnector {
