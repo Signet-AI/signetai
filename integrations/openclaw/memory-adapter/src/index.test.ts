@@ -1448,6 +1448,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			{
 				cwd: "/tmp/event-cwd",
 				sessionKey: "project-resolve",
+				messages: [{ role: "assistant", content: "Done." }],
 			},
 			{
 				agentId: "agent-1",
@@ -1471,6 +1472,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			{
 				project: "/tmp/event-project",
 				sessionKey: "project-fallback",
+				messages: [{ role: "assistant", content: "Done." }],
 			},
 			{
 				agentId: "agent-1",

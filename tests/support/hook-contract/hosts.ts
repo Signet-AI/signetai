@@ -21,6 +21,8 @@ export interface Host {
 
 export type HostFactory = (setup: HostSetup) => Promise<Host>;
 
+export const BEFORE_TOOL = "Let me look that up.";
+
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
 function handlerMap(): {
@@ -93,7 +95,7 @@ function cliHost(harness: string, events: CliEvents): HostFactory {
 				return context;
 			},
 			reply: async (reply) => {
-				await append("assistant", "Let me look that up.");
+				await append("assistant", BEFORE_TOOL);
 				await append("assistant", reply);
 				if (events.reply)
 					await hook(events.reply, {
@@ -155,7 +157,7 @@ const opencode: HostFactory = async ({ root, sessionKey }) => {
 			return sent.messages.at(-1)?.parts[0]?.text ?? "";
 		},
 		reply: async (reply) => {
-			add("assistant", "Let me look that up.", { finish: "tool-calls" });
+			add("assistant", BEFORE_TOOL, { finish: "tool-calls" });
 			add("assistant", reply, { finish: "stop" });
 			await event("session.idle", { sessionID: sessionKey });
 			await event("session.idle", { sessionID: sessionKey });
@@ -205,7 +207,7 @@ const openclaw: HostFactory = async ({ origin, root, sessionKey, ready }) => {
 			return text(field(result, "prependContext"));
 		},
 		reply: async (reply) => {
-			messages.push({ role: "assistant", content: [{ type: "text", text: reply }] });
+			for (const text of [BEFORE_TOOL, reply]) messages.push({ role: "assistant", content: [{ type: "text", text }] });
 			await handlers.fire("agent_end", { messages: [...messages], success: true, durationMs: 5 }, ctx);
 		},
 		compact: async (summary) => {
@@ -255,10 +257,9 @@ function piHost(load: () => Promise<{ readonly default: unknown }>, compacting: 
 				return text(field(result, "message", "content"));
 			},
 			reply: async (reply) => {
-				const content = [{ type: "text", text: reply }];
-				add("assistant", [{ type: "text", text: "Let me look that up." }]);
-				add("assistant", content);
-				await handlers.fire("agent_end", { type: "agent_end", messages: [{ role: "assistant", content }] }, ctx);
+				const messages = [BEFORE_TOOL, reply].map((text) => ({ role: "assistant", content: [{ type: "text", text }] }));
+				for (const { role, content } of messages) add(role, content);
+				await handlers.fire("agent_end", { type: "agent_end", messages }, ctx);
 			},
 			compact: async (summary) => {
 				const preparation = {
@@ -312,7 +313,7 @@ const hermes: HostFactory = async ({ env, origin, root, sessionKey }) => {
 		agentId: "default",
 		prompt: async (prompt) => text(await step({ step: "prompt", text: prompt })),
 		reply: async (reply) => {
-			await step({ step: "reply", text: reply });
+			await step({ step: "reply", text: reply, before: BEFORE_TOOL });
 		},
 		compact: async (summary) => (await step({ step: "compact", text: summary })) || undefined,
 		exit: async () => {

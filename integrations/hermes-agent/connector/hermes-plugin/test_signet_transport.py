@@ -595,6 +595,17 @@ sys.exit(78)
         with self.assertRaises(ValueError):
             client.request("POST","/api/hooks/session-end",{"harness":harness,"agentId":"agent-a","sessionKey":"unreadable","transcriptPath":self.home})
 
+    def test_turn_reply_holds_all_assistant_text_since_the_prompt(self):
+        assistant=lambda text:{"role":"assistant","content":text}
+        user={"role":"user","content":"ask"}
+        for messages,final,expected in (
+            ([assistant("old"),user,assistant("Checking, ok?"),{"role":"tool","content":"x"},assistant("ok")],"ok","Checking, ok?\nok"),
+            ([user,assistant("Checking, ok?")],"Done","Checking, ok?\nDone"),
+            ([user,assistant(None),assistant([{"type":"text"}])],"Done","Done"),
+            ([],"Done","Done"),
+        ):
+            with self.subTest(expected=expected): self.assertEqual(transport.turn_reply_text(messages,final),expected)
+
     def test_missing_transcript_turn_records_its_reply_and_never_ends_the_session(self):
         self.authorized=True
         client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)

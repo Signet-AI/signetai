@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { readTurnContext } from "../../libs/sdk/src/hook-lifecycle";
 import { NodeTransport, resolveTarget } from "../../libs/sdk/src/node";
 import { hookLifecycleMappings } from "../../surfaces/cli/src/lib/hook-lifecycle";
-import { hosts } from "../support/hook-contract/hosts";
+import { BEFORE_TOOL, hosts } from "../support/hook-contract/hosts";
 import { personalDaemon } from "./org-mode/conversion-support";
 import type { OrgDaemon } from "./org-mode/daemon";
 import { record, request, until } from "./org-mode/http";
@@ -15,6 +15,17 @@ interface Call {
 	readonly response: unknown;
 }
 
+const replies: Readonly<Record<string, "whole turn" | "final message" | "none">> = {
+	"claude-code": "whole turn",
+	codex: "final message",
+	"muse-code": "final message",
+	kimi: "none",
+	opencode: "whole turn",
+	openclaw: "whole turn",
+	pi: "whole turn",
+	"oh-my-pi": "whole turn",
+	"hermes-agent": "whole turn",
+};
 const originalEnv = { ...process.env };
 let daemon: OrgDaemon;
 let proxy: ReturnType<typeof Bun.serve>;
@@ -98,7 +109,10 @@ test.each(Object.keys(hosts))(
 			expect(clock).toContain("Current date/time");
 			expect(context).toContain(clock);
 			await host.reply(reply);
-			expected.push(`User: ${prompt}`, ...(contract.assistantTurns ? [`Assistant: ${reply}`] : []));
+			const stored = { "whole turn": `${BEFORE_TOOL} ${reply}`, "final message": reply, none: null }[
+				replies[harness] ?? "none"
+			];
+			expected.push(`User: ${prompt}`, ...(stored ? [`Assistant: ${stored}`] : []));
 		};
 
 		await turn(1);
@@ -121,6 +135,7 @@ test.each(Object.keys(hosts))(
 		if (contract.sessionExit) await until(async () => Boolean((await stored()).completedAt), "closed session", 30_000);
 		else await until(async () => String((await stored()).content).includes("Harbor 3"), "last reply", 20_000);
 		const turns = String((await stored()).content)
+			.replaceAll(`${BEFORE_TOOL}\nAssistant: `, `${BEFORE_TOOL} `)
 			.split(/\n(?=User:|Assistant:)/)
 			.map((turn) => turn.replace(/\s+/g, " ").trim())
 			.filter((turn) => /harbor (number )?\d/i.test(turn));

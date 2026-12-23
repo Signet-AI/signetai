@@ -45,13 +45,18 @@ interface OpenCodeHooks {
 	) => Promise<void>;
 }
 
-function installFetch(): RequestRecord[] {
+function installFetch(failures: Record<string, number> = {}): RequestRecord[] {
 	const records: RequestRecord[] = [];
 	globalThis.fetch = Object.assign(
 		async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
 			const url = new URL(String(input));
 			const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
 			records.push({ path: url.pathname, body });
+			const failing = failures[url.pathname] ?? 0;
+			if (failing > 0) {
+				failures[url.pathname] = failing - 1;
+				return Response.json({ error: "rejected" }, { status: 400 });
+			}
 
 			if (url.pathname === "/api/hooks/session-start") {
 				const sessionKey = typeof body.sessionKey === "string" ? body.sessionKey : "";
@@ -500,7 +505,7 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 		const hooks = await createHooks();
 
 		await hooks.event({
-			event: { type: "session.idle", properties: { sessionID: "finished-session" } },
+			event: { type: "session.deleted", properties: { sessionID: "finished-session" } },
 		});
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -510,8 +515,8 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 				harness: "opencode",
 				agentId: "named-agent",
 				runtimePath: "plugin",
-				reason: "session.idle",
-				boundary: "turn",
+				reason: "session.deleted",
+				boundary: "final",
 				sessionKey: "finished-session",
 				cwd: "/repo",
 			},
@@ -536,8 +541,8 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 			},
 		});
 	});
-	test("records each reply once at idle and sends the compaction summary from the session's messages", async () => {
-		const records = installFetch();
+	test("records each whole reply until it is accepted, then once, and sends the compaction summary from the session's messages", async () => {
+		const records = installFetch({ "/api/hooks/stop": 1 });
 		const message = (id: string, role: "user" | "assistant", text: string, summary = false) => ({
 			info: { id, sessionID: "s", role, summary },
 			parts: [{ type: "text" as const, text }],
@@ -550,17 +555,20 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 		messages.push(message("m3", "assistant", "Answer"));
 		await fire("session.idle");
 		await fire("session.idle");
+		await fire("session.idle");
 		messages.push(message("m4", "user", "Interrupted question"));
 		await fire("session.idle");
 		messages.push(message("m5", "assistant", "What we did", true));
 		await fire("session.compacted");
 		await fire("session.idle");
 
+		messages.push(message("m6", "assistant", "One more thing"));
+		await fire("session.idle");
+
 		expect(bodies("/api/hooks/stop").map((body) => body.lastAssistantMessage)).toEqual([
-			"Answer",
-			undefined,
-			undefined,
-			undefined,
+			"Working on it\nAnswer",
+			"Working on it\nAnswer",
+			"One more thing",
 		]);
 		expect(bodies("/api/hooks/session-end")).toEqual([]);
 		expect(bodies("/api/hooks/compaction-complete")).toEqual([

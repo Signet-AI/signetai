@@ -7,7 +7,7 @@ import type { DaemonClient } from "./daemon-client.js";
 import { readTrimmedRuntimeEnv, readTrimmedString } from "./helpers.js";
 import type { PeerContext } from "./peer-context.js";
 import type { BaseSessionState, PromptRecall } from "./session-state.js";
-import { buildTranscriptFromEntries, lastReplyText, readSessionFileSnapshot } from "./transcript.js";
+import { buildTranscriptFromEntries, replyText, readSessionFileSnapshot } from "./transcript.js";
 import type { BaseAgentEndEvent, BaseExtensionContext, BaseSessionEntry } from "./types.js";
 
 export interface SessionStartResult {
@@ -229,7 +229,7 @@ export async function recordTurnReply(
 	ctx: BaseExtensionContext,
 ): Promise<void> {
 	const session = currentSessionRef(ctx);
-	const lastAssistantMessage = lastReplyText(event.messages);
+	const lastAssistantMessage = replyText(event.messages);
 	if (!session.sessionId || !lastAssistantMessage) return;
 	await deps.client.post(
 		"/api/hooks/stop",

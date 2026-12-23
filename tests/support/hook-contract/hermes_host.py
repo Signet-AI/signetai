@@ -19,8 +19,10 @@ def step(command):
         provider.on_turn_start(len(messages), text)
         return provider.prefetch(text, session_id=session)
     if command["step"] == "reply":
+        messages.append({"role": "assistant", "content": command["before"], "tool_calls": [{"id": "1"}]})
+        messages.append({"role": "tool", "tool_call_id": "1", "content": "ok"})
         messages.append({"role": "assistant", "content": text})
-        provider.sync_turn(prompt, text, session_id=session)
+        provider.sync_turn(prompt, text, session_id=session, messages=messages)
         return None
     if command["step"] == "compact":
         added = provider.on_pre_compress(messages)
