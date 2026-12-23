@@ -10,6 +10,7 @@ import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { beginSourceMutation } from "../../sources/lifecycle/deletion-lock";
 import type { SourceIndexDeps } from "../../sources/lifecycle/source-index";
+import { cleanupSourceDeletionTombstones } from "../../sources/lifecycle/source-removal";
 import { SourceRuns } from "../../sources/lifecycle/source-runs";
 import { admitDueSources } from "../../sources/lifecycle/source-schedule";
 import {
@@ -229,5 +230,58 @@ describe("removing a source while it is being indexed", () => {
 		admitDueSources(deps, Date.now() + HOUR_MS);
 		await Bun.sleep(400);
 		expect(rows(source.id).artifacts).toBe(0);
+	});
+
+	it("refuses to add, change, move, or index a source until its failed removal is retried", async () => {
+		const source = addVault();
+		const deps = indexDeps();
+		let broken = true;
+		const routes = app(deps, async (native, agentId) => {
+			if (broken) throw new Error("database is busy");
+			return purgeNativeMemorySourceArtifacts(native, agentId);
+		});
+		const path = `/api/sources/${encodeURIComponent(source.id)}`;
+		const send = (url: string, method: string, body: object = {}): Promise<Response> =>
+			Promise.resolve(
+				routes.request(url, {
+					method,
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(body),
+				}),
+			);
+		const elsewhere = join(agentsDir, "elsewhere");
+		mkdirSync(elsewhere);
+		expect((await send(path, "DELETE")).status).toBe(202);
+		expect(tombstones()).toHaveLength(1);
+
+		const refused = {
+			add: () => send("/api/sources/obsidian", "POST", { path: vault, name: "Vault" }),
+			change: () => send(path, "PATCH", { name: "Renamed" }),
+			move: () => send(path, "PATCH", { root: elsewhere }),
+			index: () => send(`${path}/reindex`, "POST"),
+			"import a snapshot into": () => send(`${path}/snapshot/import`, "POST"),
+		};
+		for (const [action, request] of Object.entries(refused)) {
+			const response = await request();
+			expect([action, response.status, await response.json()]).toEqual([
+				action,
+				409,
+				{ error: "This source is still being removed; retry the removal" },
+			]);
+		}
+		admitDueSources(deps, Date.now() + HOUR_MS);
+		await Bun.sleep(50);
+		expect(rows(source.id)).toEqual({ artifacts: 0, entities: 0, chunks: 0 });
+
+		broken = false;
+		const retried = await send(path, "DELETE");
+		expect(await retried.json()).toMatchObject({ removal: "removed" });
+		expect(tombstones()).toEqual([]);
+		const added = await send("/api/sources/obsidian", "POST", { path: vault, name: "Vault" });
+		expect(added.status).toBe(202);
+		expect(loadSourcesConfig(agentsDir).sources[0]?.generation).not.toBe(source.generation);
+		await waitFor(() => settledRun(source.id));
+		await cleanupSourceDeletionTombstones(agentsDir);
+		expect(rows(source.id).artifacts).toBe(3);
 	});
 });

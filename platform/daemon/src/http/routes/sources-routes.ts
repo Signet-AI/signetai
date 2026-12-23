@@ -39,11 +39,12 @@ import {
 	type startNativeMemoryBridge,
 } from "../../sources/providers/native-memory/provider";
 import { jsonBody } from "../server/request-body";
-import { beginSourceMutation, SOURCE_OPERATION_IN_PROGRESS_ERROR } from "../../sources/lifecycle/deletion-lock";
+import { SOURCE_OPERATION_IN_PROGRESS_ERROR } from "../../sources/lifecycle/deletion-lock";
 import { type SourceIndexJob, type SourceRuns, sourceRuns } from "../../sources/lifecycle/source-runs";
 import { admitSourceIndex, sourceRunAgent } from "../../sources/lifecycle/source-index";
 import {
 	isSourceGenerationTombstoned,
+	leaseSourceMutation,
 	loadTombstonedSourceGenerations,
 	removeConfiguredSource,
 	SOURCE_RUN_DRAIN_MS,
@@ -532,7 +533,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		const writeScope = resolveSourceWriteIdentity(c);
 		if (!writeScope.ok) return c.json({ error: writeScope.error }, 403);
 		const sourceId = c.req.param("sourceId");
-		const source = findConfiguredSource(sourceId, agentsDir, writeScope.identity.agentId);
+		const source = findConfiguredSource(sourceId, agentsDir, writeScope.identity.agentId, { includeTombstoned: true });
 		if (!source || (source.writeIdentity && source.writeIdentity.agentId !== writeScope.identity.agentId))
 			return c.json({ error: "Source not found" }, 404);
 		if (legacySourceMutationDenied(c, source)) return c.json({ error: "permission", required: "admin" }, 403);
@@ -540,8 +541,8 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 		if (job?.status === "queued" || job?.status === "running") {
 			return c.json({ error: "Source snapshot import cannot run while source indexing is queued or running" }, 409);
 		}
-		const releaseSourceMutation = beginSourceMutation(source.id);
-		if (releaseSourceMutation === undefined) return c.json({ error: SOURCE_OPERATION_IN_PROGRESS_ERROR }, 409);
+		const releaseSourceMutation = leaseSourceMutation(source.id, agentsDir);
+		if (typeof releaseSourceMutation !== "function") return c.json(releaseSourceMutation, 409);
 		const hold = runs.hold(sourceRunAgent(source), source.id);
 		try {
 			if (!(await hold.drained(deps.runDrainMs ?? SOURCE_RUN_DRAIN_MS)))
@@ -781,7 +782,7 @@ export function registerSourcesRoutes(app: Hono, deps: RegisterSourcesRoutesDeps
 	registerSourceChangeRoutes(app, {
 		agentsDir,
 		writer: resolveSourceWriteIdentity,
-		find: (sourceId, agentId) => findConfiguredSource(sourceId, agentsDir, agentId),
+		find: (sourceId, agentId) => findConfiguredSource(sourceId, agentsDir, agentId, { includeTombstoned: true }),
 		denied: legacySourceMutationDenied,
 		remove: removeSourceRoute,
 		lease: (c, sourceId) => beginSourceMutationLease(c, agentsDir, sourceId),
@@ -863,9 +864,8 @@ async function beginSourceMutationLease(
 		if (writeScope.ok === false) return c.json({ error: writeScope.error }, 401);
 		await admitWriteDestination(principal, writeScope.identity.agentId, { sourceId }, c.req.path, undefined);
 	}
-	const release = beginSourceMutation(sourceId);
-	if (release === undefined) return c.json({ error: SOURCE_OPERATION_IN_PROGRESS_ERROR }, 409);
-	return release;
+	const release = leaseSourceMutation(sourceId, agentsDir);
+	return typeof release === "function" ? release : c.json(release, 409);
 }
 
 function sourceIdForObsidian(root: string): string | undefined {
