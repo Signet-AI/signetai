@@ -20,7 +20,12 @@ test("a database at artifact head freshness upgrades once to authority and curso
 		const before = freshness.get();
 		expect(before).toEqual({ sql: expect.stringContaining("OLD.ended_at IS NOT NULL") });
 		expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'authority_version'").get()).toBeNull();
-		expect(db.migrate({ now })).toEqual({ fromVersion: 201, toVersion: 203, applied: [202, 203], repairedVersions: [] });
+		expect(db.migrate({ now })).toEqual({
+			fromVersion: 201,
+			toVersion: 203,
+			applied: [202, 203],
+			repairedVersions: [],
+		});
 		const authority = db.prepare("SELECT version FROM authority_version WHERE id = 1").get();
 		expect(authority).not.toBeNull();
 		expect(freshness.get()).toEqual(before);
