@@ -833,6 +833,8 @@ function resolveMemoryBenchPlan(args: string[], env: NodeJS.ProcessEnv): MemoryB
 	return JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
 }
 
+const SIGNET_PROVIDERS: ReadonlySet<string> = new Set(["signet", "signet-dreaming", "signet-supermemory-parity"]);
+
 const inferenceTargetSchema = z.object({ executor: z.string().optional(), endpoint: z.string().optional() });
 
 const workspaceAgentSchema = z.object({
@@ -991,7 +993,8 @@ async function main(): Promise<void> {
 				answering: memorybench?.answering,
 				judge: memorybench?.judge,
 			}).map((model) => `a remote model: ${model}`);
-			if (memorybench?.provider !== "signet") refused.push(`MemoryBench provider ${memorybench?.provider}`);
+			if (!SIGNET_PROVIDERS.has(memorybench?.provider ?? ""))
+				refused.push(`MemoryBench provider ${memorybench?.provider}`);
 			if (!isLocalEmbedding(embeddings)) {
 				refused.push(`embedding provider ${embeddings.provider} (${embeddings.endpoint ?? "default endpoint"})`);
 			}

@@ -351,8 +351,8 @@ ${extraTarget}`,
 		return join(root, "local");
 	}
 
-	const localOnly = (workspace: string, args: string[] = []): Result =>
-		wrapper(["ingest", "--local-only", "--dry-run", "--profile", "rules", "--workspace", workspace, ...args], {
+	const localOnly = (workspace: string, args: string[] = [], profile = "rules"): Result =>
+		wrapper(["ingest", "--local-only", "--dry-run", "--profile", profile, "--workspace", workspace, ...args], {
 			OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
 		});
 
@@ -379,6 +379,16 @@ ${extraTarget}`,
 		"--local-only accepts %j",
 		(embedding) => {
 			const result = localOnly(localWorkspace(embedding));
+
+			expect(result.status, result.output).toBe(0);
+		},
+		60_000,
+	);
+
+	test.each(["rules", "dreaming", "supermemory-parity"])(
+		"--local-only accepts the %s profile",
+		(profile) => {
+			const result = localOnly(localWorkspace("embedding:\n  provider: none\n"), [], profile);
 
 			expect(result.status, result.output).toBe(0);
 		},
