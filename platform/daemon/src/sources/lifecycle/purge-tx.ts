@@ -449,3 +449,26 @@ export function sourceSyncStateStatements(input: {
 		},
 	] as const;
 }
+
+export const ARTIFACT_PATH_PAGE = 200;
+
+export interface ArtifactPathRange {
+	readonly kind: string;
+	readonly sourceId: string | null;
+	readonly after: string;
+	readonly before: string;
+}
+
+export function artifactPathsStatement(
+	input: ArtifactPathRange & { readonly agentId: string; readonly harness: string },
+) {
+	return {
+		sql: `SELECT source_path FROM memory_artifacts
+		 WHERE agent_id = ? AND harness = ? AND source_kind = ? AND source_id IS ? AND source_path > ? AND source_path < ?
+		   AND is_deleted = 0
+		 ORDER BY source_path LIMIT ${ARTIFACT_PATH_PAGE}`,
+		params: [input.agentId, input.harness, input.kind, input.sourceId, input.after, input.before],
+		result: "all",
+		readonly: true,
+	} as const;
+}
