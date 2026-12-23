@@ -1808,8 +1808,11 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "dreaming_operations_step") {
 			const { runDreamingOperationsStep } = await import("../../dreaming/operations/operations");
 			const { getDbAccessor } = await import("./accessor");
-			return await runDreamingOperationsStep(getDbAccessor(), job.request.input, () => {
-				context.committed = true;
+			const step = job.request.input;
+			return await runDreamingOperationsStep(getDbAccessor(), step, (operation) => {
+				const value = withBusyRetry(() => operation(db));
+				if (step.kind === "write") context.committed = true;
+				return value;
 			});
 		}
 		if (job.request.kind === "dreaming_evidence_manual_requeue") {
