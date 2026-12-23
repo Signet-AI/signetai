@@ -192,6 +192,10 @@ export abstract class BaseConnector {
 	async uninstall(basePath: string): Promise<UninstallResult> {
 		const workspace = expandHome(basePath);
 		const ledger = this.openLedger();
+		if (!ledger.ownedBy(workspace))
+			throw new Error(
+				`${this.name} is connected to the Signet workspace ${ledger.workspace}, not ${workspace}. Nothing was changed; disconnect it with --path ${ledger.workspace}`,
+			);
 		if (!ledger.exists) {
 			const result = this.removeSignatures(workspace);
 			const changed = result.filesRemoved.length + (result.configsPatched?.length ?? 0) > 0;
