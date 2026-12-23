@@ -11,6 +11,7 @@ export interface IdentityProjectionReport {
 	readonly removed: readonly string[];
 	readonly userOwned: readonly string[];
 	readonly failed: readonly string[];
+	readonly omitted: readonly IdentityName[];
 }
 
 async function readText(path: string): Promise<string | null> {
@@ -26,6 +27,7 @@ async function readSources(
 	workspace: string,
 	names: readonly IdentityName[],
 	generatedMemory: (content: string) => Promise<boolean>,
+	omitted: IdentityName[],
 ): Promise<IdentitySources | null> {
 	const agents = await readText(join(workspace, "AGENTS.md"));
 	if (agents === null) return null;
@@ -38,6 +40,7 @@ async function readSources(
 			files.push({ name, content });
 		} catch (error) {
 			logger.warn("harness", `Left ${name} out of harness identity files`, { error: String(error) });
+			omitted.push(name);
 		}
 	}
 	return { agents, files };
@@ -49,12 +52,13 @@ export async function projectHarnessIdentities(
 ): Promise<IdentityProjectionReport> {
 	const { IDENTITY_FILES, readConnectedHarnesses, refreshIdentity } = await import("@signet/connector-base");
 	const managed = identityModeManagesFiles(loadIdentityMode(workspace));
-	const sources = managed ? await readSources(workspace, IDENTITY_FILES, generatedMemory) : null;
+	const omitted: IdentityName[] = [];
+	const sources = managed ? await readSources(workspace, IDENTITY_FILES, generatedMemory, omitted) : null;
 	const written: string[] = [];
 	const removed: string[] = [];
 	const userOwned: string[] = [];
 	const failed: string[] = [];
-	const report = { source: managed ? "read" : "unmanaged", written, removed, userOwned, failed } as const;
+	const report = { source: managed ? "read" : "unmanaged", written, removed, userOwned, failed, omitted } as const;
 	if (managed && sources === null) return { ...report, source: "missing" };
 	for (const harness of await readConnectedHarnesses()) {
 		const connector = await createHarnessConnector(harness);
