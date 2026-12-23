@@ -4,8 +4,6 @@ Signet connector for [Kimi Code (Kimi CLI)](https://github.com/MoonshotAI/kimi-c
 
 The connector adds Signet lifecycle hooks to Kimi's `config.toml`, registers the Signet MCP server in Kimi's `mcp.json`, and links the workspace skills into the Kimi home. The hooks send session and prompt events; they do not write memories. The MCP server lets the agent search and save memory when it decides to.
 
-The `SessionStart` and `UserPromptSubmit` hooks fail today: they pass a `--kimi-json` flag that `signet hook` does not accept ([#2350](https://github.com/Signet-AI/signetai/issues/2350)). Until that is fixed, Kimi sessions get no automatic context or recall.
-
 Full guide: [Kimi harness docs](https://docs.signetai.sh/harnesses/kimi/).
 
 ## Connect
