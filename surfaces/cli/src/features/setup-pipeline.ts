@@ -184,6 +184,7 @@ export function applySetupInferenceRoute(
 		policies?: Record<string, unknown>;
 		workloads?: Record<string, unknown>;
 		taskClasses?: Record<string, unknown>;
+		agents?: Record<string, unknown>;
 	};
 	const generated =
 		route.defaultPolicy === "background-acpx"
@@ -195,9 +196,15 @@ export function applySetupInferenceRoute(
 
 	const workload = route.workloads?.memoryExtraction;
 	if (!isGeneratedSetupWorkload(workload, generated.workloadTarget)) return;
-	if (route.targets) Reflect.deleteProperty(route.targets, generated.target);
-	if (route.policies) Reflect.deleteProperty(route.policies, generated.policy);
 	if (route.workloads) Reflect.deleteProperty(route.workloads, "memoryExtraction");
+	const usesPolicy = (ref: string): boolean => ref === generated.policy;
+	const usesTarget = (ref: string): boolean => ref.startsWith(`${generated.target}/`);
+	if (route.policies && !someRef([route.workloads, route.agents], usesPolicy)) {
+		Reflect.deleteProperty(route.policies, generated.policy);
+	}
+	if (route.targets && !someRef([route.workloads, route.agents, route.policies, route.taskClasses], usesTarget)) {
+		Reflect.deleteProperty(route.targets, generated.target);
+	}
 	if (route.taskClasses && isGeneratedSetupTaskClass(route.taskClasses.memory_extraction)) {
 		Reflect.deleteProperty(route.taskClasses, "memory_extraction");
 	}
@@ -207,6 +214,11 @@ export function applySetupInferenceRoute(
 	if (route.workloads && Object.keys(route.workloads).length === 0) Reflect.deleteProperty(route, "workloads");
 	Reflect.deleteProperty(route, "defaultPolicy");
 	if (Object.keys(route).length === 0) Reflect.deleteProperty(config, "inference");
+}
+
+function someRef(value: unknown, matches: (ref: string) => boolean): boolean {
+	if (typeof value === "string") return matches(value);
+	return typeof value === "object" && value !== null && Object.values(value).some((entry) => someRef(entry, matches));
 }
 
 function isGeneratedSetupTaskClass(value: unknown): boolean {
