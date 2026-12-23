@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseDocument } from "yaml";
 
 const DAEMON_SRC = readFileSync(join(__dirname, "../../http/routes/misc-routes.ts"), "utf-8");
 const CLI_SRC = readFileSync(join(__dirname, "../../../../../surfaces/cli/src/commands/update.ts"), "utf-8");
@@ -49,6 +50,39 @@ describe("Bug 7: /api/update/run accepts targetVersion in body", () => {
 });
 
 describe("update channel config route", () => {
+	it("replaces the updates block of a CRLF agent.yaml (#2569)", () => {
+		const script = `
+			import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+			import { tmpdir } from "node:os";
+			import { join } from "node:path";
+			import { Hono } from "hono";
+			const workspace = mkdtempSync(join(tmpdir(), "signet-update-route-"));
+			process.env.SIGNET_PATH = workspace;
+			const file = join(workspace, "agent.yaml");
+			writeFileSync(file, ["configVersion: 9", "updates:", "  auto_install: false", "  channel: stable", ""].join("\\r\\n"));
+			const { initUpdateSystem } = await import(${JSON.stringify(join(__dirname, "system.ts"))});
+			const { registerMiscRoutes } = await import(${JSON.stringify(join(__dirname, "../../http/routes/misc-routes.ts"))});
+			initUpdateSystem("1.0.0", workspace);
+			const app = new Hono();
+			registerMiscRoutes(app);
+			const response = await app.request("/api/update/config", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ channel: "nightly" }),
+			});
+			const { persisted } = await response.json();
+			console.log(JSON.stringify({ persisted, text: readFileSync(file, "utf8") }));
+			rmSync(workspace, { recursive: true, force: true });
+			process.exit(0);
+		`;
+		const output = execFileSync(process.execPath, ["--eval", script], { encoding: "utf8", timeout: 20_000 });
+		const { persisted, text } = JSON.parse(output.trim().split("\n").at(-1) ?? "");
+		const document = parseDocument(text);
+		expect(persisted).toBe(true);
+		expect(document.errors.map(({ message }) => message)).toEqual([]);
+		expect(document.getIn(["updates", "channel"])).toBe("nightly");
+	}, 30_000);
+
 	it("accepts and validates channel updates", () => {
 		const routeBody = mustMatch(DAEMON_SRC, /app\.post\("\/api\/update\/config"[\s\S]*?\}\);/);
 		expect(routeBody).toContain("channelRaw");
