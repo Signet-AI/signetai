@@ -1,4 +1,5 @@
 import type {
+	BaseAgentEndEvent,
 	BaseAgentMessage,
 	BaseExtensionContext,
 	BaseReadonlySessionManager,
@@ -88,6 +89,7 @@ export interface OmpExtensionApi {
 	on(event: "session_start", handler: (event: unknown, ctx: OmpExtensionContext) => unknown): void;
 	on(event: "session_switch", handler: (event: OmpSessionSwitchEvent, ctx: OmpExtensionContext) => unknown): void;
 	on(event: "session_branch", handler: (event: OmpSessionSwitchEvent, ctx: OmpExtensionContext) => unknown): void;
+	on(event: "agent_end", handler: (event: BaseAgentEndEvent, ctx: OmpExtensionContext) => unknown): void;
 	on(event: "session_shutdown", handler: (event: unknown, ctx: OmpExtensionContext) => unknown): void;
 	on(event: "input", handler: (event: OmpInputEvent, ctx: OmpExtensionContext) => unknown): void;
 	on(

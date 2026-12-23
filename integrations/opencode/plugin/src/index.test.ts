@@ -75,13 +75,16 @@ function installFetch(): RequestRecord[] {
 	return records;
 }
 
-async function createHooks(): Promise<OpenCodeHooks> {
-	process.env.SIGNET_DAEMON_URL = "http://daemon.test";
+async function createHooks(
+	messages: readonly unknown[] = [],
+	daemonUrl = "http://daemon.test",
+): Promise<OpenCodeHooks> {
+	process.env.SIGNET_DAEMON_URL = daemonUrl;
 	const plugin = await SignetPlugin({
 		directory: "/repo",
 		client: {
 			session: {
-				messages: async () => ({ data: [] }),
+				messages: async () => ({ data: messages }),
 			},
 		} as never,
 	} as never);
@@ -510,6 +513,7 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 				reason: "session.idle",
 				boundary: "turn",
 				sessionKey: "finished-session",
+				cwd: "/repo",
 			},
 		});
 	});
@@ -532,6 +536,38 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 			},
 		});
 	});
+	test("records each reply once at idle and sends the compaction summary from the session's messages", async () => {
+		const records = installFetch();
+		const message = (id: string, role: "user" | "assistant", text: string, summary = false) => ({
+			info: { id, sessionID: "s", role, summary },
+			parts: [{ type: "text" as const, text }],
+		});
+		const messages = [message("m1", "user", "Question"), message("m2", "assistant", "Working on it")];
+		const hooks = await createHooks(messages, "http://127.0.0.1:9");
+		const fire = (type: string): Promise<void> => hooks.event({ event: { type, properties: { sessionID: "s" } } });
+		const bodies = (path: string) => records.filter((record) => record.path === path).map((record) => record.body);
+
+		messages.push(message("m3", "assistant", "Answer"));
+		await fire("session.idle");
+		await fire("session.idle");
+		messages.push(message("m4", "user", "Interrupted question"));
+		await fire("session.idle");
+		messages.push(message("m5", "assistant", "What we did", true));
+		await fire("session.compacted");
+		await fire("session.idle");
+
+		expect(bodies("/api/hooks/stop").map((body) => body.lastAssistantMessage)).toEqual([
+			"Answer",
+			undefined,
+			undefined,
+			undefined,
+		]);
+		expect(bodies("/api/hooks/session-end")).toEqual([]);
+		expect(bodies("/api/hooks/compaction-complete")).toEqual([
+			expect.objectContaining({ sessionKey: "s", summary: "What we did", project: "/repo" }),
+		]);
+	});
+
 	test("refreshes peer notifications at tool and system-transform hooks", async () => {
 		const records = installFetch();
 		const hooks = await createHooks();

@@ -1121,7 +1121,7 @@ for vector in contract["vectors"]:
 		expect(initialization).toContain("self._session_prefetch_result =");
 		expect(promptBlock).toContain("deterministic");
 		expect(prefetch).toContain(
-			"parts = [self._session_prefetch_result, self._prefetch_result, self._notification_result]",
+			"parts = [self._session_prefetch_result, self._prefetch_result, self._notification_result, clock]",
 		);
 		expect(prefetch).toContain('self._session_prefetch_result = ""');
 		expect(plugin).toContain("def _strip_internal_memory_context");

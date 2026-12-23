@@ -6,6 +6,10 @@ export interface BaseAgentMessage extends Record<string, unknown> {
 	readonly timestamp?: number;
 }
 
+export interface BaseAgentEndEvent {
+	readonly messages: ReadonlyArray<BaseAgentMessage>;
+}
+
 export interface BaseSessionEntry extends Record<string, unknown> {
 	readonly type?: string;
 	readonly customType?: string;

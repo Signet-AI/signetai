@@ -1,4 +1,4 @@
-import { resolveTarget } from "@signet/sdk/node";
+import { readTurnContext, resolveTarget } from "@signet/sdk/node";
 import type { Plugin, PluginInput } from "@opencode-ai/plugin";
 import {
 	STATIC_IDENTITY_SESSION_START_TIMEOUT_STATUS,
@@ -172,25 +172,40 @@ function extractParentSessionId(props: Record<string, unknown> | undefined): str
 	return typeof parentId === "string" ? parentId : undefined;
 }
 
-async function buildTranscript(oc: PluginInput["client"], sid: string): Promise<string> {
-	const res = await oc.session.messages({
-		path: { id: sid },
-		throwOnError: false,
-	});
-	if (!res.data) return "";
+type SessionMessages = NonNullable<Awaited<ReturnType<PluginInput["client"]["session"]["messages"]>>["data"]>;
 
-	const lines: string[] = [];
-	for (const msg of res.data) {
-		const role = msg.info.role === "user" ? "User" : "Assistant";
-		for (const part of msg.parts) {
-			if (part.type !== "text") continue;
-			const text = stripInternalMemoryContext(part.text ?? "")
-				.trim()
-				.replace(/\s*\r?\n\s*/g, " ");
-			if (text) lines.push(`${role}: ${text}`);
-		}
+async function readMessages(oc: PluginInput["client"], sid: string): Promise<SessionMessages> {
+	const res = await oc.session.messages({ path: { id: sid }, throwOnError: false });
+	return res.data ?? [];
+}
+
+function messageText(message: SessionMessages[number]): string {
+	return message.parts
+		.flatMap((part) => (part.type === "text" ? [stripInternalMemoryContext(part.text ?? "").trim()] : []))
+		.filter((text) => text.length > 0)
+		.join("\n");
+}
+
+function buildTranscript(messages: SessionMessages): string {
+	return messages
+		.map((message) => ({ role: message.info.role === "user" ? "User" : "Assistant", text: messageText(message) }))
+		.filter(({ text }) => text.length > 0)
+		.map(({ role, text }) => `${role}: ${text.replace(/\s*\r?\n\s*/g, " ")}`)
+		.join("\n");
+}
+
+function lastSummary(messages: SessionMessages): string {
+	const summary = [...messages].reverse().find(({ info }) => info.role === "assistant" && info.summary === true);
+	return summary ? messageText(summary) : "";
+}
+
+function lastReply(messages: SessionMessages): { readonly id: string; readonly text: string } | undefined {
+	for (const message of [...messages].reverse()) {
+		if (message.info.role === "user") return undefined;
+		const text = message.info.summary === true ? "" : messageText(message);
+		if (text) return { id: message.info.id, text };
 	}
-	return lines.join("\n");
+	return undefined;
 }
 
 function readPartText(part: unknown): string | null {
@@ -216,6 +231,7 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 	const startedSessions = new Set<string>();
 	const startingSessions = new Map<string, Promise<string>>();
 	const parentBySession = new Map<string, string>();
+	const recordedReplies = new Map<string, string>();
 	const start = await client.postResult<SessionStartResult>(
 		"/api/hooks/session-start",
 		{
@@ -357,7 +373,7 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 				if (result) {
 					const recallInject = recallOnlyInject(result);
 					if (recallInject) appendTurnContext(input.sessionID, turn, recallInject);
-					turn.clockContext = readContextString(result.clockContext);
+					turn.clockContext = readTurnContext(result).clockContext;
 					turn.notificationInject =
 						readContextString(result.notifications?.dynamicContext) || readContextString(result.notifications?.inject);
 				}
@@ -433,7 +449,6 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 		}: {
 			event: {
 				type: string;
-				summary?: string;
 				properties?: Record<string, unknown>;
 			};
 		}): Promise<void> => {
@@ -447,12 +462,16 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 				if (event.type === "session.idle" || event.type === "session.deleted") {
 					const sid = extractSessionId(event.properties);
 
-					let transcript = "";
+					let messages: SessionMessages = [];
 					if (sid) {
 						try {
-							transcript = await buildTranscript(oc, sid);
+							messages = await readMessages(oc, sid);
 						} catch {}
 					}
+					const transcript = buildTranscript(messages);
+					const reply = lastReply(messages);
+					const unrecorded = sid && reply && recordedReplies.get(sid) !== reply.id ? reply : undefined;
+					if (sid && unrecorded) recordedReplies.set(sid, unrecorded.id);
 
 					await client
 						.post(
@@ -463,7 +482,9 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 								runtimePath: RUNTIME_PATH,
 								reason: event.type,
 								sessionKey: sid,
+								cwd: directory,
 								...(transcript ? { transcript } : {}),
+								...(unrecorded ? { lastAssistantMessage: unrecorded.text } : {}),
 							},
 							WRITE_TIMEOUT,
 						)
@@ -476,22 +497,24 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 						sessionStartDynamicContexts.delete(sid);
 						parentBySession.delete(sid);
 						activeTurns.delete(sid);
+						if (event.type === "session.deleted") recordedReplies.delete(sid);
 					}
 				}
 
-				if (event.type === "session.compacted" && event.summary) {
+				if (event.type === "session.compacted") {
 					const sid = extractSessionId(event.properties);
-					if (sid) {
-						activeTurns.delete(sid);
-						sessionStartDynamicContexts.delete(sid);
-					}
+					if (!sid) return;
+					activeTurns.delete(sid);
+					sessionStartDynamicContexts.delete(sid);
+					const summary = lastSummary(await readMessages(oc, sid));
+					if (!summary) return;
 					await client.post(
 						"/api/hooks/compaction-complete",
 						{
 							harness: HARNESS,
-							summary: event.summary,
+							summary,
 							project: directory,
-							sessionKey: sid || undefined,
+							sessionKey: sid,
 							agentId,
 							runtimePath: RUNTIME_PATH,
 						},

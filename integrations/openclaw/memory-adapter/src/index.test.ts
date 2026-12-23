@@ -1096,6 +1096,24 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 		expect(uploads.transcript).toBe("session evidence");
 	});
 
+	it.each([
+		{ reason: "new", closes: true },
+		{ reason: "shutdown", closes: true },
+		{ reason: "compaction", closes: false },
+	])("closes the session on session_end with reason $reason: $closes", async ({ reason, closes }) => {
+		const { api, hooks } = createMockApi();
+		signetPlugin.register(api);
+		await hooks.get("session_end")?.({ sessionId: "id", reason }, { agentId: "agent-1", sessionKey: "ended" });
+		expect(getHits("/api/hooks/session-end")).toBe(closes ? 1 : 0);
+		if (closes)
+			expect(lastSessionEndBody).toMatchObject({
+				agentId: "agent-1",
+				sessionKey: "ended",
+				boundary: "final",
+				reason: "session_shutdown",
+			});
+	});
+
 	it("captures the native agent_end message envelope without legacy session-file fields", async () => {
 		const { api, hooks } = createMockApi();
 		signetPlugin.register(api);
@@ -1115,6 +1133,7 @@ describe("signet-memory-openclaw lifecycle hooks", () => {
 			sessionKey: "native-turn",
 			boundary: "turn",
 			transcriptUpload: { uploadId: uploads.uploadId },
+			lastAssistantMessage: "Native reply",
 		});
 		expect(uploads.transcript).toBe(
 			'{"role":"user","content":"Native prompt"}\n{"role":"assistant","content":"Native reply"}',
@@ -1935,6 +1954,7 @@ describe("registration guard (#422)", () => {
 				"message_received",
 				"before_tool_call",
 				"agent_end",
+				"session_end",
 				"before_compaction",
 				"after_compaction",
 			],

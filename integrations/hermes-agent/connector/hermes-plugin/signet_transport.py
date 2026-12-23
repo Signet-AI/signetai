@@ -32,6 +32,14 @@ def native_hook_boundary(mapping, event):
     return boundary if boundary in ("turn", "final") else None
 
 
+def read_turn_context(response):
+    def read(field):
+        value = response.get(field) if isinstance(response, dict) else None
+        return value.strip() if isinstance(value, str) else ""
+
+    return {"dynamicContext": read("dynamicContext") or read("inject"), "clockContext": read("clockContext")}
+
+
 def final_session_reason(reason):
     return reason if reason == "clear" else "session_shutdown"
 

@@ -1,14 +1,14 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readStaticIdentity } from "@signet/core";
-import { resolveTarget } from "@signet/sdk/node";
+import { readTurnContext, resolveTarget } from "@signet/sdk/node";
 import { emitLifecycleObservation } from "@signet/lifecycle-proof";
 import type { DaemonClient } from "./daemon-client.js";
 import { readTrimmedRuntimeEnv, readTrimmedString } from "./helpers.js";
 import type { PeerContext } from "./peer-context.js";
 import type { BaseSessionState, PromptRecall } from "./session-state.js";
-import { buildTranscriptFromEntries, readSessionFileSnapshot } from "./transcript.js";
-import type { BaseExtensionContext, BaseSessionEntry } from "./types.js";
+import { buildTranscriptFromEntries, lastReplyText, readSessionFileSnapshot } from "./transcript.js";
+import type { BaseAgentEndEvent, BaseExtensionContext, BaseSessionEntry } from "./types.js";
 
 export interface SessionStartResult {
 	readonly inject?: string;
@@ -224,6 +224,28 @@ export async function ensureSessionContext(deps: LifecycleDeps, ctx: BaseExtensi
 	await refreshSessionStart(deps, ctx);
 }
 
+export async function recordTurnReply(
+	deps: LifecycleDeps,
+	event: BaseAgentEndEvent,
+	ctx: BaseExtensionContext,
+): Promise<void> {
+	const session = currentSessionRef(ctx);
+	const lastAssistantMessage = lastReplyText(event.messages);
+	if (!session.sessionId || !lastAssistantMessage) return;
+	await deps.client.post(
+		"/api/hooks/stop",
+		{
+			harness: deps.config.harness,
+			sessionKey: session.sessionId,
+			agentId: deps.agentId,
+			cwd: session.project,
+			lastAssistantMessage,
+			runtimePath: deps.config.runtimePath,
+		},
+		deps.config.writeTimeout,
+	);
+}
+
 export async function endCurrentSession(deps: LifecycleDeps, ctx: BaseExtensionContext, reason: string): Promise<void> {
 	await flushPendingSessionEnds(deps);
 
@@ -347,10 +369,8 @@ async function submitPrompt(
 		await refreshSessionStart(deps, ctx);
 	}
 
-	return {
-		inject: readTrimmedString(result.dynamicContext) ?? readTrimmedString(result.inject),
-		clockContext: readTrimmedString(result.clockContext),
-	};
+	const { dynamicContext, clockContext } = readTurnContext(result);
+	return { inject: dynamicContext || undefined, clockContext: clockContext || undefined };
 }
 
 export function beginPromptSubmit(deps: LifecycleDeps, ctx: BaseExtensionContext, userText: string): void {

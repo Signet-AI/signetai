@@ -17,6 +17,7 @@ export {
 } from "./agent-dir.js";
 
 export type {
+	BaseAgentEndEvent,
 	BaseAgentMessage,
 	BaseExtensionContext,
 	BaseReadonlySessionManager,
@@ -48,6 +49,7 @@ export {
 	endPreviousSession,
 	ensureSessionContext,
 	flushPendingSessionEnds,
+	recordTurnReply,
 	refreshSessionStart,
 	beginPromptSubmit,
 	requestNotifications,

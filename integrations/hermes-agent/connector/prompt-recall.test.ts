@@ -401,4 +401,24 @@ describe("Hermes prompt recall timing", () => {
 			["sess-2", "user: third question\n\nassistant: third answer"],
 		]);
 	});
+
+	it("delivers each turn's own clock outside recall, never a late one, and strips it from the transcript", () => {
+		const out = py([
+			"FakeClient.responses = {q: {'clockContext': 'clock ' + q} for q in ['one', 'slow', 'three']}",
+			"FakeClient.delays = {'slow': 4}",
+			"contexts = [turn(q, 'ok')[0] for q in ['one', 'slow']]",
+			"p._prefetch_thread.join(5)",
+			"contexts.append(turn('three', 'ok')[0])",
+			"stripped = sig._strip_internal_memory_context('kept' + contexts[0][len('recall for one'):])",
+			"print(json.dumps({'contexts': contexts, 'stable': p.system_prompt_block(), 'stripped': stripped}))",
+		]) as { contexts: string[]; stable: string; stripped: string };
+		const clock = (question: string) => `<signet-clock-context>\nclock ${question}\n</signet-clock-context>`;
+		expect(out.contexts).toEqual([
+			`recall for one\n${clock("one")}`,
+			"",
+			`recall for slow\nrecall for three\n${clock("three")}`,
+		]);
+		expect(out.stable).not.toContain("clock");
+		expect(out.stripped.trim()).toBe("kept");
+	}, 20_000);
 });

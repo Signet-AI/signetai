@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { stripInternalMemoryContext } from "@signet/core";
 import { isRecord, readTrimmedString } from "./helpers.js";
-import type { BaseSessionEntry, BaseSessionHeader } from "./types.js";
+import type { BaseAgentMessage, BaseSessionEntry, BaseSessionHeader } from "./types.js";
 
 export interface SessionFileSnapshot {
 	readonly loaded: boolean;
@@ -44,6 +44,15 @@ function extractTextContent(value: unknown): string | undefined {
 
 	if (parts.length === 0) return undefined;
 	return parts.join(" ");
+}
+
+export function lastReplyText(messages: ReadonlyArray<BaseAgentMessage>): string | undefined {
+	for (const message of [...messages].reverse()) {
+		if (message.role === "user") return undefined;
+		const text = message.role === "assistant" ? extractTextContent(message.content) : undefined;
+		if (text) return text;
+	}
+	return undefined;
 }
 
 function buildMessageLine(role: string | undefined, content: unknown): string | undefined {

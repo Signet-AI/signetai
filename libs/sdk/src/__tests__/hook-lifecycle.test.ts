@@ -22,7 +22,7 @@ const hookLifecycle = {
 	events: { Stop: "turn", SessionEnd: "final", session_switch: "final" },
 };
 
-describe.each(["local", "remote"])("native exits on a %s target", (target) => {
+describe.each(["local", "remote"])("native boundaries on a %s target", (target) => {
 	test.each([
 		{ event: "SessionEnd", reason: "prompt_input_exit", delivered: "session_shutdown" },
 		{ event: "SessionEnd", reason: undefined, delivered: "session_shutdown" },
@@ -33,10 +33,13 @@ describe.each(["local", "remote"])("native exits on a %s target", (target) => {
 	])("$event with reason $reason is delivered as $delivered", async ({ event, reason, delivered }) => {
 		const home = await mkdtemp(join(tmpdir(), "native-exit-"));
 		const bodies: Record<string, unknown>[] = [];
+		const paths: string[] = [];
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
 			port: 0,
 			fetch: async (request) => {
+				if (request.method !== "POST") return new Response();
+				paths.push(new URL(request.url).pathname);
 				bodies.push(await request.json());
 				return Response.json({ memoriesSaved: 0 });
 			},
@@ -56,6 +59,17 @@ describe.each(["local", "remote"])("native exits on a %s target", (target) => {
 				nativeHookEvent: event,
 			});
 			expect(bodies.map((body) => body.reason)).toEqual([delivered]);
+
+			bodies.length = 0;
+			paths.length = 0;
+			await transport.request("POST", "/api/hooks/session-end", {
+				body: { harness: "host", sessionKey: "s", agentId: "alice", lastAssistantMessage: "Done.", reason },
+				nativeHookEvent: event,
+			});
+			const separate = target === "local" && event === "Stop";
+			expect(paths).toEqual([...(separate ? ["/api/hooks/stop"] : []), "/api/hooks/session-end"]);
+			expect(bodies[0]).toMatchObject({ agentId: "alice", sessionKey: "s", lastAssistantMessage: "Done." });
+			if (separate) expect(bodies[1]).not.toHaveProperty("lastAssistantMessage");
 		} finally {
 			await server.stop(true);
 			await rm(home, { recursive: true, force: true });

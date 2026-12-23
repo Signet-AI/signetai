@@ -59,7 +59,7 @@ for await (const manifest of new Bun.Glob("integrations/*/*/package.json").scan(
 }
 
 test("bundle isolation rejects foreign mapping keys and runtime event literals", () => {
-	for (const event of ["session_branch", "on_session_end", "agent_end", "session.idle"]) {
+	for (const event of ["session_branch", "on_session_end", "session_end", "session.idle"]) {
 		expect(foreignEvents("pi", `const map = { events: { ${JSON.stringify(event)}: "final" } };`)).toEqual([event]);
 		expect(foreignEvents("pi", `host.on(${JSON.stringify(event)}, handler);`)).toEqual([event]);
 	}
