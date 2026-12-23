@@ -157,7 +157,7 @@ async function start(
 		const spec = resolveDaemonLaunchSpec(process.env, ${JSON.stringify(request)});
 		const started = await startDaemon(${JSON.stringify(target.workspace)}, spec);
 		const servingAtReturn = existsSync(${JSON.stringify(join(target.workspace, "serving"))});
-		const health = started ? await fetch("http://127.0.0.1:${target.port}/health").then((reply) => reply.json()) : null;
+		const health = started ? await fetch("http://127.0.0.1:${target.port}/health").then((reply) => reply.json(), () => null) : null;
 		console.log("RESULT " + JSON.stringify({ started, servingAtReturn, databaseAtReturn: health?.db }));
 		process.exit(0);
 	`;
