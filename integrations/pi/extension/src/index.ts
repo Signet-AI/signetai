@@ -21,6 +21,7 @@ import {
 	endCurrentSession,
 	endPreviousSession,
 	ensureSessionContext,
+	recordTurnReply,
 	refreshSessionStart,
 	requestNotifications,
 	settlePromptSubmit,
@@ -335,6 +336,8 @@ function registerPromptHandlers(pi: PiExtensionApi, deps: PiDeps): void {
 	pi.on("input", (event: PiInputEvent, ctx) => {
 		beginPromptSubmit(deps, ctx, event.text);
 	});
+
+	pi.on("agent_end", (event, ctx) => recordTurnReply(deps, event, ctx));
 
 	pi.on(
 		"before_agent_start",

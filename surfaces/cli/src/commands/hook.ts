@@ -12,6 +12,7 @@ import type { Command } from "commander";
 import type { DaemonFetchResult } from "../lib/daemon.js";
 import { reportCommandError } from "./auth.js";
 import { apiError, SignetError } from "../../../../libs/sdk/src/errors.js";
+import { readTurnContext } from "../../../../libs/sdk/src/hook-lifecycle.js";
 import { nativeSessionEndEvent } from "../lib/hook-lifecycle.js";
 
 interface HookDeps {
@@ -588,9 +589,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			}
 			const dropped = captureDropNotice(data);
 			if (dropped) process.stderr.write(dropped);
-			const dynamicContext = [data.dynamicContext ?? data.inject, data.clockContext]
-				.filter((part): part is string => typeof part === "string" && part.trim().length > 0)
-				.join("\n\n");
+			const turn = readTurnContext(data);
+			const dynamicContext = [turn.dynamicContext, turn.clockContext].filter(Boolean).join("\n\n");
 			if (options.codexJson) {
 				printCodexHookOutput("UserPromptSubmit", dynamicContext);
 			} else if (options.json) {

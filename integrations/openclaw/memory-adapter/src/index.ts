@@ -20,7 +20,7 @@ import type { RecallPayload, RecallRow } from "@signet/core";
 import { describeDaemonPhase, probeDaemonHealth } from "@signet/core/daemon-health";
 import { SignetApiError, SignetUnauthorizedError, SignetTimeoutError, SignetResponseError } from "@signet/sdk";
 import { hookLifecycle } from "./hook-lifecycle.js";
-import { resolveTarget, NodeTransport } from "@signet/sdk/node";
+import { readTurnContext, resolveTarget, NodeTransport } from "@signet/sdk/node";
 
 import { Type } from "@sinclair/typebox";
 import type { OpenClawPluginApi, OpenClawToolResult } from "./openclaw-types.js";
@@ -196,30 +196,13 @@ function getMessageText(message: Record<string, unknown>): string | undefined {
 	return textParts.join("\n");
 }
 
-function extractLastAssistantMessage(event: Record<string, unknown>): string | undefined {
-	const explicit = firstNonEmptyString(
-		event.lastAssistantMessage,
-		event.last_assistant_message,
-		event.assistantMessage,
-		event.assistant_message,
-		event.previousAssistantMessage,
-		event.previous_assistant_message,
-	);
-	if (explicit) return explicit;
-
-	const messages = event.messages;
-	if (!Array.isArray(messages)) return undefined;
-
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const raw = messages[i];
-		if (!isRecord(raw)) continue;
-		const message = raw;
-		if (!isAssistantMessage(message)) continue;
-
-		const text = getMessageText(message);
+function extractTurnReply(messages: readonly unknown[]): string | undefined {
+	for (const message of [...messages].reverse()) {
+		if (!isRecord(message)) continue;
+		if (isUserMessage(message)) return undefined;
+		const text = isAssistantMessage(message) ? getMessageText(message) : undefined;
 		if (text) return text;
 	}
-
 	return undefined;
 }
 
@@ -382,7 +365,6 @@ export async function onUserPromptSubmit(
 		daemonUrl?: string;
 		agentId?: string;
 		userMessage: string;
-		lastAssistantMessage?: string;
 		sessionKey?: string;
 		project?: string;
 	},
@@ -393,7 +375,6 @@ export async function onUserPromptSubmit(
 			harness,
 			userMessage: options.userMessage,
 			userPrompt: options.userMessage,
-			lastAssistantMessage: options.lastAssistantMessage,
 			sessionKey: options.sessionKey,
 			project: options.project,
 			agentId: options.agentId,
@@ -488,6 +469,7 @@ export async function onSessionEnd(
 		sessionId?: string;
 		cwd?: string;
 		reason?: string;
+		lastAssistantMessage?: string;
 		nativeHookEvent?: string;
 	} = {},
 ): Promise<SessionEndResult | null> {
@@ -954,8 +936,7 @@ function installSdkSanitizer(): () => void {
 }
 
 function buildInjectionResult(result: UserPromptSubmitResult): { prependContext: string } | undefined {
-	const dynamicContext = readContextString(result.dynamicContext) || readContextString(result.inject);
-	const clockContext = readContextString(result.clockContext);
+	const { dynamicContext, clockContext } = readTurnContext(result);
 	if (!dynamicContext && !clockContext) {
 		return undefined;
 	}
@@ -1203,6 +1184,7 @@ const signetPlugin = {
 				"message_received",
 				"before_tool_call",
 				"agent_end",
+				"session_end",
 				"before_compaction",
 				"after_compaction",
 			];
@@ -1946,12 +1928,10 @@ const signetPlugin = {
 				}
 				if (sig) inFlightTurns.add(sig);
 
-				const lastAssistantMessage = extractLastAssistantMessage(event);
 				const result = await onUserPromptSubmit("openclaw", {
 					...opts,
 					agentId,
 					userMessage: prompt,
-					lastAssistantMessage,
 					sessionKey,
 				});
 				if (sig) inFlightTurns.delete(sig);
@@ -2050,8 +2030,12 @@ const signetPlugin = {
 				await cacheNotificationHook(event, ctx, "before_tool_call");
 			});
 
-			api.on("agent_end", async (event: Record<string, unknown>, ctx: unknown): Promise<unknown> => {
-				if (!cfg.enabled) return undefined;
+			const reportSessionEnd = async (
+				nativeHookEvent: "agent_end" | "session_end",
+				event: Record<string, unknown>,
+				ctx: unknown,
+			): Promise<void> => {
+				if (!cfg.enabled) return;
 
 				const resolved = resolveCtx(event, ctx);
 				const scopedKey = buildScopedSessionKey(resolved.sessionKey, resolved.agentId);
@@ -2062,13 +2046,14 @@ const signetPlugin = {
 						: undefined;
 				await onSessionEnd("openclaw", {
 					...opts,
-					nativeHookEvent: "agent_end",
+					nativeHookEvent,
 					agentId: resolved.agentId,
 					cwd: resolved.project,
 					sessionId: resolved.sessionId,
 					sessionKey: resolved.sessionKey,
 					transcriptPath: resolved.sessionFile,
 					...(endTranscript && { transcript: endTranscript }),
+					lastAssistantMessage: extractTurnReply(endMsgs ?? []),
 				});
 				if (scopedKey) {
 					claimedSessions.delete(scopedKey);
@@ -2079,7 +2064,10 @@ const signetPlugin = {
 					bpbGen.delete(scopedKey);
 					basGen.delete(scopedKey);
 				}
-				return undefined;
+			};
+			api.on("agent_end", (event: Record<string, unknown>, ctx: unknown) => reportSessionEnd("agent_end", event, ctx));
+			api.on("session_end", async (event: Record<string, unknown>, ctx: unknown): Promise<void> => {
+				if (event.reason !== "compaction") await reportSessionEnd("session_end", event, ctx);
 			});
 
 			api.on("before_compaction", async (event: Record<string, unknown>, ctx: unknown): Promise<unknown> => {

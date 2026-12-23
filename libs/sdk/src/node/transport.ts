@@ -286,6 +286,19 @@ export class NodeTransport extends SignetTransport {
 		}
 		return body;
 	}
+	private localTurn(body: unknown): Record<string, unknown> | undefined {
+		if (this.target.remote || typeof body !== "object" || body === null) return undefined;
+		const turn: Record<string, unknown> = { ...body };
+		return turn.boundary === "turn" && (turn.sessionKey ?? turn.sessionId) ? turn : undefined;
+	}
+	private recordTurnReply<T>(turn: Record<string, unknown>, opts: RequestOptions): Promise<T> {
+		const { harness, sessionKey, sessionId, agentId, cwd, lastAssistantMessage, runtimePath } = turn;
+		return this.request<T>("POST", "/api/hooks/stop", {
+			body: { harness, sessionKey: sessionKey ?? sessionId, agentId, cwd, lastAssistantMessage, runtimePath },
+			signal: opts.signal,
+			timeoutMs: opts.timeoutMs,
+		});
+	}
 	override async request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
 		const scope = requestSignal(opts, this.options.timeoutMs);
 		const headers = new Headers(opts.headers);
@@ -300,10 +313,16 @@ export class NodeTransport extends SignetTransport {
 			deadline: Date.now() + scope.timeoutMs,
 		};
 		try {
-			const body =
+			let body =
 				method.toUpperCase() === "POST" && path === "/api/hooks/user-prompt-submit"
 					? await captureHookTranscript(path, request.body, request.signal)
 					: this.hookBody(method, path, request);
+			const turn = this.localTurn(body);
+			if (turn && this.options.hookLifecycle?.sessionExit) return await this.recordTurnReply<T>(turn, request);
+			if (turn?.lastAssistantMessage) {
+				await this.recordTurnReply(turn, request);
+				body = { ...turn, lastAssistantMessage: undefined };
+			}
 			const scopedRequest = { ...request, body };
 			let result: T;
 			if (delivery) {

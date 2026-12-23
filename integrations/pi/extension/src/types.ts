@@ -1,4 +1,5 @@
 import type {
+	BaseAgentEndEvent,
 	BaseAgentMessage,
 	BaseReadonlySessionManager,
 	BaseSessionEntry,
@@ -166,6 +167,7 @@ export interface PiExtensionApi {
 		event: "session_before_fork",
 		handler: (event: PiSessionBeforeForkEvent, ctx: PiExtensionContext) => unknown,
 	): void;
+	on(event: "agent_end", handler: (event: BaseAgentEndEvent, ctx: PiExtensionContext) => unknown): void;
 	on(event: "session_shutdown", handler: (event: unknown, ctx: PiExtensionContext) => unknown): void;
 	on(event: "tool_result", handler: (event: PiToolResultEvent, ctx: PiExtensionContext) => unknown): void;
 	on(event: "input", handler: (event: PiInputEvent, ctx: PiExtensionContext) => unknown): void;

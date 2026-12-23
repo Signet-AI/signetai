@@ -36,6 +36,7 @@ beforeEach(async () => {
 			if (request.method === "PATCH") return Response.json({ receivedBytes: (await request.arrayBuffer()).byteLength });
 			if (path.startsWith(UPLOADS))
 				return Response.json({ uploadId, receivedBytes: 0, chunkBytes: 65536 }, { status: uploadExpired ? 404 : 200 });
+			if (request.method !== "POST") return new Response();
 			if (offline) return Response.json({ error: "unavailable" }, { status: 503 });
 			deliveries.push({ path, key: request.headers.get("idempotency-key"), body: await request.json() });
 			return Response.json({ memoriesSaved: 0, queued: true });

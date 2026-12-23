@@ -8,6 +8,7 @@ import {
 	endCurrentSession,
 	endPreviousSession,
 	ensureSessionContext,
+	recordTurnReply,
 	refreshSessionStart,
 	requestNotifications,
 	settlePromptSubmit,
@@ -57,6 +58,8 @@ function registerPromptHandlers(pi: OmpExtensionApi, deps: OmpDeps): void {
 	pi.on("input", (event: OmpInputEvent, ctx) => {
 		beginPromptSubmit(deps, ctx, event.text);
 	});
+
+	pi.on("agent_end", (event, ctx) => recordTurnReply(deps, event, ctx));
 
 	pi.on("before_agent_start", async (event: OmpBeforeAgentStartEvent, ctx) => {
 		if (event.messageType !== "custom" && !deps.state.hasPendingPromptSubmit(currentSessionRef(ctx).sessionId)) {

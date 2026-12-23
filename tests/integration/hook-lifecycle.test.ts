@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { HookLifecycleMapping } from "../../libs/sdk/src/hook-lifecycle.js";
+import type { HookContract } from "../../libs/sdk/src/hook-lifecycle.js";
 import { nativeHookBoundary as applyBoundary } from "../../libs/sdk/src/hook-lifecycle.js";
 import { hookLifecycleMappings, nativeSessionEndEvent } from "../../surfaces/cli/src/lib/hook-lifecycle.js";
 
@@ -21,7 +21,22 @@ describe("native hook lifecycle contracts", () => {
 		expect(reasons).not.toBeNull();
 		const finalReasons = codes(reasons?.[1] ?? "");
 		expect(finalReasons.length).toBeGreaterThan(0);
-		const documented: Record<string, HookLifecycleMapping> = {};
+		const documented: Record<string, HookContract> = {};
+		const contracts = new Map(
+			(docs.split("| Session closes at | Per-turn context |")[1]?.split("\n\n")[0] ?? "").split("\n").map((line) => {
+				const [name = "", exit = "", turn = "", replies = "", before = "", summary = ""] = line.split("|").slice(1);
+				return [
+					codes(name)[0],
+					{
+						sessionExit: codes(exit)[0] ?? null,
+						turnContext: codes(turn),
+						assistantTurns: replies.trim() === "None" ? null : replies.trim().toLowerCase().replace(" ", "-"),
+						preCompaction: codes(before)[0] ?? null,
+						compactionSummary: codes(summary)[0] ?? null,
+					},
+				] as const;
+			}),
+		);
 		const table = docs
 			.split("| Connector | CLI session-end event | Turn boundary | Final boundary |")[1]
 			?.split("\n\n")[0];
@@ -41,9 +56,11 @@ describe("native hook lifecycle contracts", () => {
 				for (const event of finalReasons) events[event] = "final";
 			}
 			expect(Object.hasOwn(documented, harness)).toBe(false);
-			documented[harness] = { sessionEndEvent: codes(cli)[0] ?? null, events };
+			const contract = contracts.get(harness);
+			if (!contract) throw new Error(`${harness} has no documented hook contract`);
+			documented[harness] = { sessionEndEvent: codes(cli)[0] ?? null, events, ...contract };
 		}
-		const discovered: Record<string, HookLifecycleMapping> = {};
+		const discovered: Record<string, HookContract> = {};
 		for await (const file of new Bun.Glob("integrations/**/hook-lifecycle.ts").scan({ cwd: root })) {
 			const harness = file.split("/")[1];
 			if (!harness) throw new Error(`Missing integration owner: ${file}`);
@@ -61,6 +78,7 @@ describe("native hook lifecycle contracts", () => {
 		}
 		expect(nativeHookBoundary("opencode", "session.idle")).toBe("turn");
 		expect(nativeHookBoundary("openclaw", "agent_end")).toBe("turn");
+		expect(nativeHookBoundary("openclaw", "session_end")).toBe("final");
 	});
 	test("real final events do not require an invented reason", () => {
 		for (const event of [
