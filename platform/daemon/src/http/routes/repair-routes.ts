@@ -52,8 +52,7 @@ import {
 } from "../../db/maintenance/repair-cursor";
 import { decodeBody } from "../server/request-body";
 import { json, respondInvalid, respondRepair } from "../server/outcome";
-import { resolveScopedAgent, shouldEnforceScope } from "../server/request-scope";
-import { readBoundKey } from "../../auth/organization-store";
+import { resolveScopedAgent } from "../server/request-scope";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { which } from "../../runtime/service/which.js";
 import { AGENTS_DIR, authConfig, repairLimiter } from "./state.js";
@@ -117,11 +116,6 @@ export function registerRepairRoutes(
 		readonly loadMemoryConfig?: typeof loadMemoryConfig;
 		readonly resolveExecutable?: typeof which;
 		readonly spawnCommand?: typeof spawnHidden;
-		readonly readKeyLimits?: (
-			keyId: string,
-		) => Promise<
-			{ readonly agent_id: string | null; readonly allowed_projects_json: string | null } | null | undefined
-		>;
 	} = {},
 ): void {
 	const effectiveAuthConfig = deps.authConfig ?? authConfig;
@@ -140,24 +134,6 @@ export function registerRepairRoutes(
 				c.req.header("x-signet-agent-id"),
 			resolveDaemonAgentId(),
 		);
-	const readKeyLimits = deps.readKeyLimits ?? readBoundKey;
-	const tokenLimits = async (c: Context) => {
-		const claims = c.get("auth")?.claims ?? null;
-		if (!claims || !shouldEnforceScope(effectiveAuthConfig.mode, claims)) return { agent: undefined, project: false };
-		const key = claims.sub.startsWith("api-key:") ? await readKeyLimits(claims.sub.slice("api-key:".length)) : null;
-		return {
-			agent: claims.scope.agent ?? key?.agent_id ?? undefined,
-			project: Boolean(claims.scope.project ?? key?.allowed_projects_json),
-		};
-	};
-	const refuseOutsideToken = async (c: Context, agentId: string): Promise<Response | null> => {
-		const limits = await tokenLimits(c);
-		if (limits.project)
-			return c.json({ error: "token is restricted to a project; this repair covers all of an agent's projects" }, 403);
-		if (limits.agent !== undefined && limits.agent !== agentId)
-			return c.json({ error: `scope restricted to agent '${limits.agent}'` }, 403);
-		return null;
-	};
 	const targetAgents = async (
 		c: Context,
 		body: AgentBody & { readonly scope?: string | null },
@@ -165,9 +141,6 @@ export function registerRepairRoutes(
 		if (body.scope === "all") {
 			if (readString(body.agentId) ?? readString(body.agent_id))
 				return respondInvalid(c, "scope", "scope all cannot be combined with agentId");
-			const limits = await tokenLimits(c);
-			if (limits.agent !== undefined || limits.project)
-				return c.json({ error: "scope all requires a token without an agent or project restriction" }, 403);
 			return await getDreamingWorkerAgentIds(accessor(), resolveDaemonAgentId(), getDbOwnerMaintenance() ?? undefined);
 		}
 		const scoped = scopedAgent(c, body);
@@ -355,8 +328,6 @@ export function registerRepairRoutes(
 	app.get("/api/repair/dedup-stats", async (c) => {
 		const scoped = scopedAgent(c, {});
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
-		const refused = await refuseOutsideToken(c, scoped.agentId);
-		if (refused) return refused;
 		return json(c, await getDedupStats(accessor(), scoped.agentId));
 	});
 
@@ -365,10 +336,6 @@ export function registerRepairRoutes(
 		const body = await decodeBody(c, "DeduplicateBody");
 		const agents = await targetAgents(c, body);
 		if (agents instanceof Response) return agents;
-		for (const agentId of agents) {
-			const refused = await refuseOutsideToken(c, agentId);
-			if (refused) return refused;
-		}
 		if (body.cursor && (body.semanticEnabled !== true || agents.length !== 1))
 			return respondInvalid(c, "cursor", "needs semanticEnabled and one agent");
 		const decoded = readCursor(c, "deduplicate-semantic", agents[0] ?? "", body.cursor);
@@ -600,7 +567,7 @@ export function registerRepairRoutes(
 		});
 	});
 
-	app.get("/api/repair/dead-memories", async (c) => {
+	app.get("/api/repair/dead-memories", (c) => {
 		const thresholds = deadMemoryThresholds(c);
 		const limit = Number(c.req.query("limit") ?? "200");
 		if (!thresholds || !Number.isInteger(limit) || limit < 1 || limit > 500) {
@@ -608,8 +575,6 @@ export function registerRepairRoutes(
 		}
 		const scoped = scopedAgent(c, {});
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
-		const refused = await refuseOutsideToken(c, scoped.agentId);
-		if (refused) return refused;
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		const dead: ReturnType<typeof findDeadMemories> = accessor().withReadDb(
 			(db: ReadDb) => findDeadMemories(db, scoped.agentId, { ...thresholds, limit }),
@@ -622,8 +587,6 @@ export function registerRepairRoutes(
 		const body = await decodeBody(c, "IdSelectionBody");
 		const scoped = scopedAgent(c, body);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
-		const refused = await refuseOutsideToken(c, scoped.agentId);
-		if (refused) return refused;
 		const ids = [...new Set(body.ids)];
 		const thresholds = deadMemoryThresholds(c);
 		if (!thresholds) return c.json({ error: "maxConfidence must be 0–1, maxAccessDays non-negative" }, 400);
