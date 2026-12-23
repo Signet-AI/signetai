@@ -716,6 +716,47 @@ describe("transcript evidence candidates", () => {
 	});
 });
 
+describe("source health", () => {
+	test("retained artifacts count only removed rows that still hold text", () => {
+		const { handle, db } = workspace({ claimed: false });
+		for (const [path, sourceId, deleted, content, sentence] of [
+			["/v/live.md", "src", 0, "live text", null],
+			["/v/clean.md", "src", 1, "", null],
+			["/v/text.md", "src", 1, "left text", null],
+			["/v/sentence.md", "src", 1, "", "left sentence"],
+			["/v/legacy.md", null, 1, "legacy text", null],
+			["/v/other.md", "other", 1, "other text", null],
+		] as const)
+			run(
+				db,
+				"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,harness,session_id,session_token,captured_at,content,updated_at,source_id,is_deleted,memory_sentence) VALUES('agent-a',?,'h','obsidian','obsidian','x','t',?,?,?,?,?,?)",
+				path,
+				now,
+				content,
+				now,
+				sourceId,
+				deleted,
+				sentence,
+			);
+		const health = (obsidianPaths: { start: string; end: string } | null) =>
+			answer(
+				read(handle, own(local), {
+					op: "sources.health_artifacts",
+					agentId: "agent-a",
+					sourceId: "src",
+					obsidianPaths,
+				}),
+				"sources.health_artifacts",
+			).result;
+		expect(health(null)).toEqual({ latestArtifactAt: now, deletedArtifacts: 3, retainedArtifacts: 2 });
+		expect(health({ start: "/v/", end: "/v/\uffff" })).toEqual({
+			latestArtifactAt: now,
+			deletedArtifacts: 4,
+			retainedArtifacts: 3,
+		});
+	});
+});
+
 describe("import reads", () => {
 	test("another agent's import job is missing for the reader and the job list stays per agent", () => {
 		const { handle, db } = workspace({ claimed: true });

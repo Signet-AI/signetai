@@ -2225,12 +2225,12 @@ describe("Sources routes", () => {
 		expect(res.status).toBe(200);
 		const body = (await res.json()) as {
 			stats?: { artifacts?: number; chunks?: number };
-			health?: { status?: string; purge?: { deletedArtifacts?: number } };
+			health?: { status?: string; purge?: { deletedArtifacts?: number; retainedArtifacts?: number } };
 		};
 		expect(body.stats).toMatchObject({ artifacts: 0, chunks: 0 });
 		expect(body.health).toMatchObject({
 			status: "degraded",
-			purge: { deletedArtifacts: 1 },
+			purge: { deletedArtifacts: 1, retainedArtifacts: 1 },
 		});
 	});
 

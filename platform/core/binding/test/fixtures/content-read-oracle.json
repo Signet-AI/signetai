@@ -769,7 +769,8 @@
 	},
 	"local/local/sources health artifacts": {
 		"deletedArtifacts": 0,
-		"latestArtifactAt": "2026-12-19T12:00:00.000Z"
+		"latestArtifactAt": "2026-12-19T12:00:00.000Z",
+		"retainedArtifacts": 0
 	},
 	"local/local/sources live paths": [
 		{
@@ -1612,7 +1613,8 @@
 	},
 	"claimed/local/sources health artifacts": {
 		"deletedArtifacts": 0,
-		"latestArtifactAt": "2026-12-19T12:00:00.000Z"
+		"latestArtifactAt": "2026-12-19T12:00:00.000Z",
+		"retainedArtifacts": 0
 	},
 	"claimed/local/sources live paths": [
 		{
@@ -2239,7 +2241,8 @@
 	},
 	"claimed/member/sources health artifacts": {
 		"deletedArtifacts": 0,
-		"latestArtifactAt": "2026-12-19T12:00:00.000Z"
+		"latestArtifactAt": "2026-12-19T12:00:00.000Z",
+		"retainedArtifacts": 0
 	},
 	"claimed/member/sources live paths": [
 		{
