@@ -1,6 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { describe, expect, it } from "bun:test";
-import { MODEL_DEFAULTS, parseRoutingConfig, resolveRoutingDecision } from "@signet/core";
+import { MODEL_DEFAULTS, parseRoutingConfig, resolveRoutingDecision, validateRoutingReferences } from "@signet/core";
 import {
 	applyAggregateRecallRoute,
 	applySetupInferenceRoute,
@@ -183,6 +183,33 @@ describe("buildSetupInference", () => {
 			workloads: { aggregateRecall: { target: "aggregation/default" } },
 		});
 	});
+
+	for (const [name, user] of [
+		["a workload", { workloads: { interactive: { target: "background/default" } } }],
+		["an agent", { agents: { reviewer: { pinnedTargets: { default: "background/default" } } } }],
+		["a policy", { policies: { mine: { mode: "automatic", defaultTargets: ["background/default"] } } }],
+		["a task class", { taskClasses: { review: { preferredTargets: ["background/default"] } } }],
+		["a workload that uses its policy", { workloads: { interactive: { policy: "background" } } }],
+	] as const) {
+		it(`keeps the generated target while ${name} points to it`, () => {
+			const generated = buildSetupInference("ollama", "qwen3:4b");
+			if (!generated) throw new Error("no generated route");
+			const inference: Record<string, unknown> = { ...generated };
+			for (const [section, entries] of Object.entries(user)) {
+				inference[section] = { ...Reflect.get(generated, section), ...entries };
+			}
+			const config: Record<string, unknown> = { inference };
+			applyAggregateRecallRoute(config, buildSetupAggregateRecall("ollama", "qwen3:4b"));
+
+			applySetupInferenceRoute(config, undefined);
+
+			const parsed = parseRoutingConfig(config);
+			if ("error" in parsed) throw new Error(parsed.error.message);
+			expect(Object.keys(parsed.value.targets).sort()).toEqual(["aggregation", "background"]);
+			expect(validateRoutingReferences(parsed.value)).toEqual([]);
+			expect(parsed.value.workloads).not.toHaveProperty("memoryExtraction");
+		});
+	}
 
 	it("preserves custom inference routing when removing generated ACPX setup routing", () => {
 		const config: Record<string, unknown> = {
