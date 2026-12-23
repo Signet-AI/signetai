@@ -110,13 +110,13 @@ import { randomBytes as randomBytes2 } from "node:crypto";
 import { createHash as createHash5 } from "node:crypto";
 import {
   chmodSync as chmodSync3,
+  existsSync as existsSync5,
   lstatSync as lstatSync4,
   mkdirSync as mkdirSync3,
   readFileSync as readFileSync6,
   readdirSync as readdirSync3,
   readlinkSync as readlinkSync4,
   realpathSync as realpathSync2,
-  rmSync as rmSync4,
   rmdirSync as rmdirSync2,
   statSync as statSync6,
   symlinkSync as symlinkSync2,
@@ -125,7 +125,7 @@ import {
 import { basename as basename3, dirname as dirname8, join as join12, resolve as resolve7 } from "node:path";
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
 import { join as join13 } from "node:path";
-import { existsSync as existsSync5, readFileSync as readFileSync7, realpathSync as realpathSync3, renameSync as renameSync3, statSync as statSync7, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync6, readFileSync as readFileSync7, realpathSync as realpathSync3, renameSync as renameSync3, statSync as statSync7, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname9, isAbsolute as isAbsolute2, join as join14, relative, sep } from "node:path";
 var __esm2 = (fn, res, err) => () => {
   if (fn)
@@ -9121,6 +9121,8 @@ function atomicWriteText(file, content, mode) {
     writeMode = (writeMode ?? 384) & 448;
   try {
     writeFileSync(tmp, content, { mode: writeMode });
+    if (writeMode !== undefined)
+      chmodSync(tmp, writeMode);
     renameSync2(tmp, path);
   } catch (err) {
     rmSync2(tmp, { force: true });
@@ -9207,11 +9209,8 @@ function rollback(undo) {
   }
   return failures;
 }
-function inTransaction() {
-  return flow.getStore() !== undefined;
-}
 async function transaction(track, run) {
-  if (inTransaction())
+  if (flow.getStore())
     return run();
   const undo = new Map;
   return flow.run(undo, async () => {
@@ -9332,6 +9331,7 @@ function removeSkillLinks(home) {
   const real = lstatSync3(inner, { throwIfNoEntry: false })?.isDirectory() === true;
   return [...prune(home, workspace), ...real ? prune(inner, skills) : []];
 }
+var SIGNET_MCP_STDIO_WORKER_ENV = "SIGNET_MCP_STDIO_WORKER";
 function quoteCommandArg(value, platform = process.platform) {
   if ((platform === "win32" ? /^[A-Za-z0-9_./\\:@+=,-]+$/ : /^[A-Za-z0-9_./:@+=,-]+$/).test(value))
     return value;
@@ -9538,9 +9538,11 @@ function removeBytecode(dir) {
   const cache = join12(dir, "__pycache__");
   if (!lstat2(cache)?.isDirectory())
     return;
-  const names = readdirSync3(cache);
-  if (names.every((name) => name.endsWith(".pyc")))
-    rmSync4(cache, { recursive: true });
+  for (const entry of readdirSync3(cache, { withFileTypes: true }))
+    if (entry.isFile() && entry.name.endsWith(".pyc"))
+      removeFile(join12(cache, entry.name));
+  if (readdirSync3(cache).length === 0)
+    rmdirSync2(cache);
 }
 function canonical(path) {
   if (statSync6(path, { throwIfNoEntry: false }))
@@ -9588,8 +9590,11 @@ class InstallLedger {
     return this.owner === null || canonical(resolve7(this.owner)) === canonical(resolve7(workspace));
   }
   enter(workspace) {
-    if (!this.ownedBy(workspace))
-      this.uninstall();
+    if (!this.ownedBy(workspace)) {
+      const { kept } = this.uninstall();
+      if (this.owner !== null)
+        throw new Error(`Cannot take over from ${this.owner}: could not read or change ${kept.join(", ")}`);
+    }
     this.owner = workspace;
     return this;
   }
@@ -9697,6 +9702,7 @@ class InstallLedger {
     const restored = [];
     const kept = [];
     const stuck = [];
+    const used = new Set;
     for (const entry of [...this.entries].reverse()) {
       const saved = this.interrupted(entry);
       if (saved !== null)
@@ -9706,6 +9712,8 @@ class InstallLedger {
         removed.push(entry.path);
       if (outcome === "restored" || outcome === "cleaned")
         restored.push(entry.path);
+      if (outcome === "restored" && entry.kind === "file" && entry.prior !== null)
+        used.add(entry.prior);
       if (outcome === "cleaned" || outcome === "kept" || outcome === "stuck")
         kept.push(entry.path);
       if (outcome === "stuck")
@@ -9715,8 +9723,13 @@ class InstallLedger {
     if (stuck.length === 0)
       this.owner = null;
     this.persist();
-    if (kept.length === 0 && !inTransaction())
-      rmSync4(this.backups, { recursive: true, force: true });
+    for (const hash of used) {
+      const backup = join12(this.backups, hash);
+      if (kept.includes(backup) || stuck.some((entry) => entry.kind === "file" && entry.prior === hash))
+        continue;
+      if (existsSync5(backup))
+        removeFile(backup);
+    }
     return { removed, restored, kept };
   }
   interrupted(entry) {
@@ -9776,7 +9789,7 @@ class InstallLedger {
     }
     if (current === null)
       return "gone";
-    const cleaned = this.cleaned(entry.path, current);
+    const cleaned = this.cleaned(entry.path, current, entry);
     if (cleaned === null)
       return "stuck";
     if (cleaned.equals(current))
@@ -9784,12 +9797,17 @@ class InstallLedger {
     atomicWriteText(entry.path, cleaned);
     return "cleaned";
   }
-  cleaned(path, bytes) {
+  cleaned(path, bytes, entry) {
     const text = bytes.toString("utf-8");
-    if (!Buffer.from(text).equals(bytes))
+    const cleaned = this.clean(path, text, this.original(entry));
+    if (cleaned === text)
       return bytes;
-    const cleaned = this.clean(path, text);
-    return cleaned === null ? null : Buffer.from(cleaned);
+    return cleaned === null || !Buffer.from(text).equals(bytes) ? null : Buffer.from(cleaned);
+  }
+  original(entry) {
+    if (entry?.kind !== "file")
+      return;
+    return entry.prior === null ? "" : readBytes(join12(this.backups, entry.prior))?.toString("utf-8") ?? "";
   }
   directory(path) {
     if (lstat2(path))
@@ -9827,7 +9845,10 @@ class InstallLedger {
       return null;
     if (entry?.kind === "file" && digest2(current) === entry.hash)
       return entry.prior;
-    return this.backup(this.cleaned(path, current) ?? current);
+    const cleaned = this.cleaned(path, current, entry);
+    if (cleaned === null && entry)
+      throw new Error(`Cannot update ${path}: could not parse it`);
+    return this.backup(cleaned ?? current);
   }
   backup(bytes) {
     const safe = withoutSignetKeys(bytes);
@@ -9850,7 +9871,24 @@ async function exclusive(install, run, wait = AbortSignal.timeout(WAIT_MS)) {
   return withFileLock(lock, () => holding(install, run), wait);
 }
 function isSignetMcpServer(value) {
-  return isJsonObject(value) && /signet|"connector","mcp"|:3850\/mcp/i.test(JSON.stringify(value));
+  if (!isJsonObject(value))
+    return false;
+  if (typeof value.url === "string") {
+    const headers = JSON.stringify(value.headers ?? value.http_headers ?? {});
+    return /:3850\/mcp$/.test(value.url) || /\/mcp$/.test(value.url) && /sig_sk_|\.signet-api-key/.test(headers);
+  }
+  const [command, ...args] = Array.isArray(value.command) ? value.command : [value.command, ...Array.isArray(value.args) ? value.args : []];
+  const env = value.env ?? value.environment;
+  return readMcpLauncher({ command, args, env }) !== undefined || args.length >= 3 && args.at(-3) === "connector" && args.at(-2) === "mcp" || isJsonObject(env) && env[SIGNET_MCP_STDIO_WORKER_ENV] === "1" || args.length === 1 && /[\\/]bin[\\/]mcp-stdio\.js$/.test(String(args[0]));
+}
+function restoreMcpServer(servers, original) {
+  if (!isSignetMcpServer(servers.signet))
+    return servers;
+  const mine = isJsonObject(original) ? original.signet : undefined;
+  if (mine !== undefined && !isSignetMcpServer(mine))
+    return { ...servers, signet: mine };
+  const { signet: _signet, ...rest } = servers;
+  return rest;
 }
 function cleanJson(text, edit) {
   const config = attempt(() => JSON.parse(text));
@@ -9860,11 +9898,14 @@ function cleanJson(text, edit) {
   return JSON.stringify(cleaned) === JSON.stringify(config) ? text : `${JSON.stringify(cleaned, null, 2)}
 `;
 }
-function withoutMcpServer(text) {
+function withoutMcpServer(text, original = "") {
   return cleanJson(text, (config) => {
-    if (!isJsonObject(config.mcpServers) || !isSignetMcpServer(config.mcpServers.signet))
+    if (!isJsonObject(config.mcpServers))
       return config;
-    const { signet: _signet, ...mcpServers } = config.mcpServers;
+    const before = attempt(() => JSON.parse(original));
+    const mcpServers = restoreMcpServer(config.mcpServers, isJsonObject(before) ? before.mcpServers : undefined);
+    if (mcpServers === config.mcpServers)
+      return config;
     const { mcpServers: _mcpServers, ...rest } = config;
     return Object.keys(mcpServers).length === 0 ? rest : { ...config, mcpServers };
   });
@@ -9879,7 +9920,7 @@ class BaseConnector {
   }
   stripLegacySignetBlock(basePath) {
     const agentsPath = join14(basePath, "AGENTS.md");
-    if (!existsSync5(agentsPath))
+    if (!existsSync6(agentsPath))
       return null;
     const raw = readFileSync7(agentsPath, "utf-8");
     const cleaned = stripSignetBlock(raw);
@@ -9910,9 +9951,9 @@ class BaseConnector {
     return InstallLedger.id(this.harnessId, this.installHome());
   }
   openLedger() {
-    return new InstallLedger(this.installId(), (path, text) => {
+    return new InstallLedger(this.installId(), (path, text, original) => {
       const cleaner = Object.entries(this.configCleaners()).find(([config]) => config === path || followLink(config) === path);
-      return cleaner ? cleaner[1](text) : text;
+      return cleaner ? cleaner[1](text, original) : text;
     });
   }
   ledger(basePath) {
@@ -9927,12 +9968,12 @@ class BaseConnector {
   cleanConfigs() {
     const unreadable = [];
     const cleaned = Object.entries(this.configCleaners()).flatMap(([path, clean]) => {
-      if (!existsSync5(path))
+      if (!existsSync6(path))
         return [];
       const text = readFileSync7(path, "utf-8");
       if (!/signet/i.test(text))
         return [];
-      const next = clean(text);
+      const next = clean(text, "");
       if (next === null)
         unreadable.push(path);
       if (next === null || next === text)
@@ -9942,7 +9983,7 @@ class BaseConnector {
       return [path];
     });
     if (unreadable.length > 0)
-      throw new Error(`Cannot remove Signet entries from ${unreadable.join(", ")}: could not parse JSON`);
+      throw new Error(`Cannot remove Signet entries from ${unreadable.join(", ")}: could not parse`);
     return cleaned;
   }
   exclusive(run, wait) {
@@ -9988,7 +10029,7 @@ class BaseConnector {
     return (!ledger.exists || ledger.workspace !== null) && this.isInstalled();
   }
   isDetected() {
-    return existsSync5(this.getConfigPath());
+    return existsSync6(this.getConfigPath());
   }
   async inspectHealth() {
     try {
