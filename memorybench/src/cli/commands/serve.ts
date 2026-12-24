@@ -1,5 +1,3 @@
-import { startServer } from "../../server"
-
 function parseArgs(args: string[]): { port: number; open: boolean } {
   let port = 3001
   let open = true
@@ -25,5 +23,6 @@ export async function serveCommand(args: string[]): Promise<void> {
     process.exit(1)
   }
 
+  const { startServer } = await import("../../server")
   await startServer(options)
 }

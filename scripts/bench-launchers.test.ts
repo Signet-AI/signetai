@@ -157,6 +157,10 @@ function checkpoint(run: string, targetQuestionIds: string[]): void {
 	);
 }
 
+function benchData(): string[] {
+	return readdirSync(join(repo, "memorybench/data"), { recursive: true, encoding: "utf8" }).sort();
+}
+
 describe("benchmark launchers", () => {
 	test.each([
 		["default", [], "sample", 2],
@@ -203,14 +207,31 @@ describe("benchmark launchers", () => {
 			checkpoint("direct-resume", ["q1", "q2", "q3"]);
 			checkpoint("direct-repeated", ["q1", "q2", "q1"]);
 
+			const before = benchData();
+
 			const result = wrapper([...args, "--dry-run"], { ZAI_API_KEY: "test" });
 			const [plan] = plans(result.output);
+
+			expect(benchData()).toEqual(before);
 
 			expect(plan).toMatchObject({ questions: { mode, count } });
 			expect(result.output).toContain(`MemoryBench command: bun src/index.ts ${(plan?.command as string[]).join(" ")}`);
 		},
 		60_000,
 	);
+
+	test("a dry run leaves an empty question cache empty and reports no count without a source", () => {
+		const datasets = join(repo, "memorybench/data/benchmarks/longmemeval/datasets");
+		mkdirSync(join(datasets, "questions"));
+		const count = (): unknown => plans(wrapper(["--full", "--dry-run"], { ZAI_API_KEY: "test" }).output)[0]?.questions;
+
+		expect(count()).toEqual({ mode: "full", count: 6 });
+		expect(readdirSync(join(datasets, "questions"))).toEqual([]);
+
+		rmSync(join(datasets, "longmemeval_s_cleaned.json"));
+		expect(count()).toEqual({ mode: "full", count: null });
+		expect(readdirSync(datasets)).toEqual(["questions"]);
+	}, 60_000);
 
 	test("a pod run without --policies ignores inherited policy files", () => {
 		const stray = join(root, "stray.json");

@@ -11,6 +11,7 @@ import type { LongMemEvalItem } from "./types"
 import { logger } from "../../utils/logger"
 
 const DEFAULT_DATA_PATH = "./data/benchmarks/longmemeval/datasets"
+const RAW_DATA_FILE = "longmemeval_s_cleaned.json"
 const HF_DATASET_URL =
   "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json"
 
@@ -75,6 +76,21 @@ export const LONGMEMEVAL_QUESTION_TYPES: QuestionTypeRegistry = {
   },
 }
 
+function hasSplitQuestions(questionsDir: string): boolean {
+  return existsSync(questionsDir) && readdirSync(questionsDir).length > 0
+}
+
+function readSplitQuestions(questionsDir: string): LongMemEvalItem[] {
+  return readdirSync(questionsDir)
+    .filter((file) => file.endsWith(".json"))
+    .map((file) => JSON.parse(readFileSync(join(questionsDir, file), "utf8")))
+}
+
+function readRawQuestions(rawPath: string): LongMemEvalItem[] {
+  const items: LongMemEvalItem[] = JSON.parse(readFileSync(rawPath, "utf8"))
+  return items.filter((item) => item.question_id)
+}
+
 export class LongMemEvalBenchmark implements Benchmark {
   name = "longmemeval"
   private data: LongMemEvalItem[] = []
@@ -82,15 +98,21 @@ export class LongMemEvalBenchmark implements Benchmark {
   private sessionsMap: Map<string, UnifiedSession[]> = new Map()
   private dataPath: string = ""
 
-  hasLocalData(config?: BenchmarkConfig): boolean {
-    const dataPath = config?.dataPath || DEFAULT_DATA_PATH
-    return existsSync(join(process.cwd(), dataPath, "longmemeval_s_cleaned.json"))
+  async loadLocal(config?: BenchmarkConfig): Promise<boolean> {
+    const fullPath = join(process.cwd(), config?.dataPath || DEFAULT_DATA_PATH)
+    const rawDataPath = join(fullPath, RAW_DATA_FILE)
+    const questionsDir = join(fullPath, "questions")
+    if (!existsSync(rawDataPath)) return false
+
+    if (hasSplitQuestions(questionsDir)) this.loadQuestions(readSplitQuestions(questionsDir))
+    else this.loadQuestions(readRawQuestions(rawDataPath))
+    return true
   }
 
   async load(config?: BenchmarkConfig): Promise<void> {
     this.dataPath = config?.dataPath || DEFAULT_DATA_PATH
     const fullPath = join(process.cwd(), this.dataPath)
-    const rawDataPath = join(fullPath, "longmemeval_s_cleaned.json")
+    const rawDataPath = join(fullPath, RAW_DATA_FILE)
     const questionsDir = join(fullPath, "questions")
 
     if (!existsSync(rawDataPath)) {
@@ -98,12 +120,12 @@ export class LongMemEvalBenchmark implements Benchmark {
       await this.downloadDataset(rawDataPath)
     }
 
-    if (!existsSync(questionsDir) || readdirSync(questionsDir).length === 0) {
+    if (!hasSplitQuestions(questionsDir)) {
       logger.info("Splitting questions into individual files...")
       await this.splitQuestions(rawDataPath, questionsDir)
     }
 
-    this.loadQuestions(questionsDir)
+    this.loadQuestions(readSplitQuestions(questionsDir))
   }
 
   private async downloadDataset(destPath: string): Promise<void> {
@@ -163,11 +185,9 @@ export class LongMemEvalBenchmark implements Benchmark {
       mkdirSync(questionsDir, { recursive: true })
     }
 
-    const dataset: LongMemEvalItem[] = JSON.parse(readFileSync(rawPath, "utf8"))
+    const dataset = readRawQuestions(rawPath)
 
     for (const item of dataset) {
-      if (!item.question_id) continue
-
       if (item.haystack_sessions) {
         item.haystack_sessions.forEach((session) => {
           if (Array.isArray(session)) {
@@ -184,11 +204,8 @@ export class LongMemEvalBenchmark implements Benchmark {
     logger.success(`Split ${dataset.length} questions`)
   }
 
-  private loadQuestions(questionsDir: string): void {
-    const files = readdirSync(questionsDir).filter((f) => f.endsWith(".json"))
-
-    for (const file of files) {
-      const item: LongMemEvalItem = JSON.parse(readFileSync(join(questionsDir, file), "utf8"))
+  private loadQuestions(items: LongMemEvalItem[]): void {
+    for (const item of items) {
       this.data.push(item)
 
       const sessions = this.extractSessions(item)

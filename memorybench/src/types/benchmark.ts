@@ -62,7 +62,7 @@ export interface BenchmarkProtocol {
 export interface Benchmark {
   name: string
   protocol?: BenchmarkProtocol
-  hasLocalData?(config?: BenchmarkConfig): boolean
+  loadLocal?(config?: BenchmarkConfig): Promise<boolean>
   load(config?: BenchmarkConfig): Promise<void>
   getQuestions(filter?: QuestionFilter): UnifiedQuestion[]
   getHaystackSessions(questionId: string): UnifiedSession[]

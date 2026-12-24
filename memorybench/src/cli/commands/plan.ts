@@ -32,8 +32,7 @@ export async function planCommand(args: string[]): Promise<void> {
     count = resumed.targetQuestionIds ? new Set(resumed.targetQuestionIds).size : null
   } else if (count === null) {
     const benchmark = createBenchmark(intent.benchmark)
-    if (benchmark.hasLocalData?.(intent.benchmarkConfig)) {
-      await benchmark.load(intent.benchmarkConfig)
+    if (await benchmark.loadLocal?.(intent.benchmarkConfig)) {
       const questions = filterQuestionsByType(benchmark.getQuestions(), intent.questionTypes)
       count = (resolveTargetQuestionIds(questions, intent) ?? questions).length
     }
