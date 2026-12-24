@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readStaticIdentity } from "@signet/core";
-import { readTurnContext, resolveTarget } from "@signet/sdk/node";
+import { MAX_STOP_REPLY_CHARS, readTurnContext, resolveTarget } from "@signet/sdk/node";
 import { emitLifecycleObservation } from "@signet/lifecycle-proof";
 import type { DaemonClient } from "./daemon-client.js";
 import { readTrimmedRuntimeEnv, readTrimmedString } from "./helpers.js";
@@ -231,14 +231,20 @@ export async function recordTurnReply(
 	const session = currentSessionRef(ctx);
 	const lastAssistantMessage = replyText(event.messages);
 	if (!session.sessionId || !lastAssistantMessage) return;
+	const transcript =
+		lastAssistantMessage.length > MAX_STOP_REPLY_CHARS
+			? buildTranscriptFromEntries(getSessionEntries(ctx), deps.config.excludedCustomTypes)
+			: undefined;
 	await deps.client.post(
-		"/api/hooks/stop",
+		"/api/hooks/session-end",
 		{
 			harness: deps.config.harness,
 			sessionKey: session.sessionId,
 			agentId: deps.agentId,
 			cwd: session.project,
+			boundary: "turn",
 			lastAssistantMessage,
+			...(transcript ? { transcript } : {}),
 			runtimePath: deps.config.runtimePath,
 		},
 		deps.config.writeTimeout,

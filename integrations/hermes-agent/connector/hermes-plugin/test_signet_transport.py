@@ -610,6 +610,10 @@ sys.exit(78)
         ):
             with self.subTest(expected=expected): self.assertEqual(transport.turn_reply_text(messages,final),expected)
 
+    def test_reply_length_is_counted_as_the_daemon_counts_it(self):
+        for reply,expected in (("x"*262_144,False),("x"*262_145,True),("\U0001f30a"*131_072,False),("\U0001f30a"*131_073,True),(None,False)):
+            with self.subTest(length=len(reply or "")): self.assertEqual(transport.exceeds_stop_reply(reply),expected)
+
     def test_turn_end_records_its_reply_and_never_ends_the_session(self):
         self.authorized=True
         missing=str(Path(self.home)/"never-written")

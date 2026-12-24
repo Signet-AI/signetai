@@ -32,6 +32,10 @@ def native_hook_boundary(mapping, event):
     return boundary if boundary in ("turn", "final") else None
 
 
+def exceeds_stop_reply(reply):
+    return isinstance(reply, str) and len(reply.encode("utf-16-le", "surrogatepass")) // 2 > 262_144
+
+
 def read_turn_context(response):
     def read(field):
         value = response.get(field) if isinstance(response, dict) else None
@@ -1877,6 +1881,7 @@ class NodeTransport(SignetTransport):
         remote=self._remote_hook(entry["path"],entry["body"],deadline=deadline,**options)
         path,source=self._delivery(entry["path"],entry["body"],remote)
         if path is None: return {"recorded":False}
+        remote=remote or path=="/api/hooks/session-end" and isinstance(source,dict) and _capture_boundary(source,None)=="turn"
         if not staged_checkpoint and (path != "/api/hooks/session-end" or not remote):
             try:
                 return self._send(entry["method"],path,source,captured_headers=entry["headers"],deadline=deadline,**options)
@@ -1916,7 +1921,7 @@ class NodeTransport(SignetTransport):
         boundary=body.get("boundary") or native_hook_boundary(self.hook_lifecycle,body.get("reason"))
         if boundary: body={**body,"boundary":boundary}
         transcript="transcriptUpload" in body or any(str(body.get(k) or "").strip() for k in ("transcript","transcriptPath","transcript_path"))
-        if _capture_boundary(body,None)=="final" or remote and transcript: return path,body
+        if _capture_boundary(body,None)=="final" or transcript and (remote or exceeds_stop_reply(body.get("lastAssistantMessage"))): return path,body
         if not body.get("lastAssistantMessage"): return None,None
         return "/api/hooks/stop",{k:body[k] for k in ("harness","sessionKey","sessionId","agentId","cwd","lastAssistantMessage","runtimePath") if k in body}
 

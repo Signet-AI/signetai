@@ -99,7 +99,8 @@ test.each(Object.keys(hosts))(
 		const expected: string[] = [];
 		const turn = async (number: number): Promise<void> => {
 			const prompt = `Please describe harbor number ${number} in detail.`;
-			const reply = `Harbor ${number} has a lighthouse and ${number} piers.`;
+			const long = number === 2 && contract.liveReply === "whole turn" ? " One more pier.".repeat(20_000) : "";
+			const reply = `Harbor ${number} has a lighthouse and ${number} piers.${long}`;
 			const context = await host.prompt(prompt);
 			const response = record(sent("user-prompt-submit").at(-1)?.response);
 			expect(response.clockContext).toContain("Current date/time");

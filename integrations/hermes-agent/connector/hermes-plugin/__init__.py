@@ -37,11 +37,11 @@ from agent.memory_provider import MemoryProvider
 
 try:
     from .client import SignetClient
-    from .signet_transport import read_turn_context, turn_reply_text
+    from .signet_transport import exceeds_stop_reply, read_turn_context, turn_reply_text
 except ImportError:  # pragma: no cover — only missing during Hermes bootstrap
     try:
         from plugins.memory.signet.client import SignetClient
-        from plugins.memory.signet.signet_transport import read_turn_context, turn_reply_text
+        from plugins.memory.signet.signet_transport import exceeds_stop_reply, read_turn_context, turn_reply_text
     except ImportError:
         SignetClient = None  # type: ignore[assignment,misc]
 
@@ -1194,11 +1194,12 @@ class SignetMemoryProvider(MemoryProvider):
             if user_content:
                 self._transcript_lines.append(f"user: {_strip_internal_memory_context(user_content)}")
             self._transcript_lines.append(f"assistant: {_strip_internal_memory_context(assistant_content)}")
+            transcript = "\n\n".join(self._transcript_lines) if exceeds_stop_reply(assistant_content) else ""
         client = self._client
         if not client:
             return
         try:
-            client.stop(session_id or self._session_key, assistant_content, project=self._project)
+            client.stop(session_id or self._session_key, assistant_content, project=self._project, transcript=transcript)
         except Exception as e:
             logger.debug("Signet stop hook failed: %s", e)
 

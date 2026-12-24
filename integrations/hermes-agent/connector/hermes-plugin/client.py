@@ -258,17 +258,21 @@ class SignetClient:
         last_assistant_message: str,
         *,
         project: str = "",
+        transcript: str = "",
     ) -> Optional[Dict[str, Any]]:
-        """Record a finished turn's assistant reply through the stop hook."""
+        """Record a finished turn's assistant reply, with the transcript when the stop hook cannot hold it."""
         body: Dict[str, Any] = {
             "harness": self._harness,
             "sessionKey": session_key,
             "lastAssistantMessage": last_assistant_message,
             "agentId": self._agent_id,
+            "boundary": "turn",
         }
         if project:
             body["cwd"] = project
-        return self._post("/api/hooks/stop", body)
+        if transcript:
+            body["transcript"] = transcript
+        return self._post("/api/hooks/session-end", body)
 
     def notifications(
         self,
