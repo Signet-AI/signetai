@@ -29,6 +29,11 @@ if [ -n "$policies" ]; then
   python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d,dict) and d and all(k in ('hygiene','content','combined') and isinstance(v,str) and v.strip() and len(v.encode('utf-16-le')) // 2 <= 64000 for k,v in d.items())" "$policies" \
     || { echo "bad --policies file $policies (want a JSON object of hygiene/content/combined to non-empty text of at most 64,000 characters)"; exit 2; }
 fi
+[ -f "$SIGNET_DIR/memorybench/src/cli/commands/plan.ts" ] || {
+  echo "the Signet checkout in $SIGNET_DIR is older than this kit; not launched. Update it from your machine:"
+  echo "  lme push NAME && echo 'rm -f /workspace/.ready/signet; bash /workspace/kit/pod/bootstrap.sh' | lme exec NAME"
+  exit 2
+}
 curl -sf localhost:$PORT_SIGNET_DREAM/v1/models >/dev/null || { echo "inference stack not serving; run serve first"; exit 1; }
 pgrep -f "runs/$run.cmd.sh" >/dev/null && { echo "run $run already active"; exit 1; }
 phase=(--concurrency-ingest 32 --concurrency-indexing 32 --concurrency-search 128 --concurrency-answer 256 --concurrency-evaluate 256)
