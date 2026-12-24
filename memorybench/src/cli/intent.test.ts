@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { orchestrator } from "../orchestrator"
+import { ingestCommand } from "./commands/ingest"
 import { planCommand } from "./commands/plan"
 import { runCommand } from "./commands/run"
 
@@ -66,3 +67,26 @@ test("repeated question ids run once", async () => {
     run.mockRestore()
   }
 })
+
+test.each([["run"], ["ingest"]] as const)(
+  "%s --force keeps the provider and benchmark of the run",
+  async (command) => {
+    const run = spyOn(orchestrator, "run").mockResolvedValue(undefined)
+    const printed = spyOn(console, "log").mockImplementation(() => {})
+    const args = ["-r", "old", "--force"]
+
+    try {
+      await (command === "run" ? runCommand : ingestCommand)(args)
+      printed.mockClear()
+      await planCommand([command, ...args])
+      const plan = JSON.parse(String(printed.mock.calls.at(-1)?.[0]))
+
+      const expected = { provider: "signet", benchmark: "longmemeval" }
+      expect(run.mock.calls[0]?.[0]).toMatchObject({ ...expected, judgeModel: "gpt-4o" })
+      expect(plan).toMatchObject(expected)
+    } finally {
+      run.mockRestore()
+      printed.mockRestore()
+    }
+  }
+)
