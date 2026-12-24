@@ -239,3 +239,123 @@ describe("startEmbeddingTracker admission", () => {
 		}
 	}, 15_000);
 });
+
+describe("startEmbeddingTracker persistence", () => {
+	const repairCfg = {
+		reembedCooldownMs: 3_600_000,
+		reembedHourlyBudget: 1,
+		requeueCooldownMs: 0,
+		requeueHourlyBudget: 1,
+		dedupCooldownMs: 0,
+		dedupHourlyBudget: 1,
+		dedupSemanticThreshold: 0.9,
+		dedupBatchSize: 1,
+	};
+	const activeCfg = {
+		provider: "native",
+		model: "nomic-embed-text-v1.5",
+		dimensions: 768,
+	} as const;
+
+	it("embeds stale memories under their owning agent when the tracker runs for default", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-embedding-tracker-agents-"));
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		initDbAccessor(join(dir, "memory", "memories.db"));
+		const accessor = getDbAccessor();
+		const now = new Date().toISOString();
+		accessor.withWriteTx((db) => {
+			const insert = db.prepare(
+				`INSERT INTO memories (id, content, content_hash, type, agent_id, created_at, updated_at, embedding_model)
+				 VALUES (?, ?, ?, 'fact', ?, ?, ?, NULL)`,
+			);
+			insert.run("mem-default", "A default agent memory.", "hash-default", "default", now, now);
+			insert.run("mem-other", "Another agent's memory.", "hash-other", "tao.hansen", now, now);
+		});
+		const embedded: string[] = [];
+		const tracker = startEmbeddingTracker(
+			accessor,
+			activeCfg,
+			{ enabled: true, pollMs: 20, batchSize: 8 },
+			repairCfg,
+			async (text) => {
+				embedded.push(text);
+				return Array.from({ length: activeCfg.dimensions }, () => 0.01);
+			},
+			async () => ({ available: true }),
+			"default",
+		);
+		try {
+			const deadline = Date.now() + 5_000;
+			const persisted = () =>
+				accessor.withReadDb(
+					(db) =>
+						db.prepare("SELECT source_id, agent_id FROM embeddings ORDER BY source_id").all() as Array<{
+							source_id: string;
+							agent_id: string;
+						}>,
+				);
+			while (persisted().length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(persisted()).toEqual([
+				{ source_id: "mem-default", agent_id: "default" },
+				{ source_id: "mem-other", agent_id: "tao.hansen" },
+			]);
+			expect(embedded).toHaveLength(2);
+			expect(tracker.getStats().processed).toBe(2);
+		} finally {
+			await tracker.stop();
+			closeDbAccessor();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 15_000);
+
+	it("backs off rows whose embeddings failed to persist instead of re-embedding them every poll", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "signet-embedding-tracker-persist-error-"));
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		initDbAccessor(join(dir, "memory", "memories.db"));
+		const accessor = getDbAccessor();
+		const now = new Date().toISOString();
+		accessor.withWriteTx((db) => {
+			const insert = db.prepare(
+				`INSERT INTO memories (id, content, content_hash, type, agent_id, created_at, updated_at, embedding_model)
+				 VALUES (?, ?, ?, 'fact', 'default', ?, ?, NULL)`,
+			);
+			insert.run("mem-a", "Memory A.", "hash-a", now, now);
+			insert.run("mem-b", "Memory B.", "hash-b", now, now);
+			db.exec(
+				"CREATE TRIGGER fail_embedding_insert BEFORE INSERT ON embeddings BEGIN SELECT RAISE(ABORT, 'persist failed'); END",
+			);
+		});
+		let calls = 0;
+		const tracker = startEmbeddingTracker(
+			accessor,
+			activeCfg,
+			{ enabled: true, pollMs: 20, batchSize: 8 },
+			repairCfg,
+			async () => {
+				calls++;
+				return Array.from({ length: activeCfg.dimensions }, () => 0.01);
+			},
+			async () => ({ available: true }),
+		);
+		try {
+			const deadline = Date.now() + 5_000;
+			while (calls < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+			// Many poll intervals pass; backed-off rows must not be embedded again.
+			await new Promise((resolve) => setTimeout(resolve, 400));
+			expect(calls).toBe(2);
+			expect(
+				accessor.withReadDb((db) =>
+					db.prepare("SELECT memory_id, attempts FROM embedding_repair_backoff ORDER BY memory_id").all(),
+				),
+			).toEqual([
+				{ memory_id: "mem-a", attempts: 1 },
+				{ memory_id: "mem-b", attempts: 1 },
+			]);
+			expect(accessor.withReadDb((db) => db.prepare("SELECT count(*) n FROM embeddings").get())).toEqual({ n: 0 });
+		} finally {
+			await tracker.stop();
+			closeDbAccessor();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 15_000);
+});

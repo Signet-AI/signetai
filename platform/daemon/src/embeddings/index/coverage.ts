@@ -12,6 +12,7 @@ export interface StaleEmbeddingRow {
 	readonly id: string;
 	readonly content: string;
 	readonly contentHash: string;
+	readonly agentId: string | null;
 	readonly currentModel: string | null;
 }
 
@@ -191,7 +192,7 @@ export function listStaleEmbeddingRows(
 ): ReadonlyArray<StaleEmbeddingRow> {
 	return db
 		.prepare(
-			`SELECT m.id, m.content, m.content_hash AS contentHash,
+			`SELECT m.id, m.content, m.content_hash AS contentHash, m.agent_id AS agentId,
 			        m.embedding_model AS currentModel
 			 FROM memories m
 			 LEFT JOIN embedding_repair_backoff b
