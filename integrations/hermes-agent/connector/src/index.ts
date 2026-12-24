@@ -27,6 +27,7 @@ import {
 	type UninstallResult,
 	isJsonObject,
 	resolveInstallApiKey,
+	valueAfter,
 } from "@signet/connector-base";
 import { hermesUserHome, resolveHome } from "./home";
 import { execFileSyncHidden, expandHome } from "@signet/core";
@@ -1095,14 +1096,13 @@ function findMemoryBlock(lines: string[]): MemoryBlock | "missing" | null {
 	return { start, end, provider, indent: childIndent };
 }
 
-function providerLineIsSignet(line: string): boolean {
-	const match = /^\s+provider:\s*(.*)$/.exec(line);
-	return match ? parseScalar(match[1] ?? "") === "signet" : false;
+function parseProviderLine(line: string): string | null {
+	const value = /^\s/.test(line) ? valueAfter(line, "provider:") : undefined;
+	return value === undefined ? null : parseScalar(value);
 }
 
-function parseProviderLine(line: string): string | null {
-	const match = /^\s+provider:\s*(.*)$/.exec(line);
-	return match ? parseScalar(match[1] ?? "") : null;
+function providerLineIsSignet(line: string): boolean {
+	return parseProviderLine(line) === "signet";
 }
 
 function findDottedProvider(lines: string[]): number | null {
@@ -1112,14 +1112,13 @@ function findDottedProvider(lines: string[]): number | null {
 	return null;
 }
 
-function dottedProviderLineIsSignet(line: string): boolean {
-	const match = /^memory\.provider:\s*(.*)$/.exec(line);
-	return match ? parseScalar(match[1] ?? "") === "signet" : false;
+function parseDottedProviderLine(line: string): string | null {
+	const value = /^\s/.test(line) ? undefined : valueAfter(line, "memory.provider:");
+	return value === undefined ? null : parseScalar(value);
 }
 
-function parseDottedProviderLine(line: string): string | null {
-	const match = /^memory\.provider:\s*(.*)$/.exec(line);
-	return match ? parseScalar(match[1] ?? "") : null;
+function dottedProviderLineIsSignet(line: string): boolean {
+	return parseDottedProviderLine(line) === "signet";
 }
 
 function setDottedProviderLine(lines: string[], line: number, value: string): void {
@@ -1183,11 +1182,9 @@ function removeProviderBackup(hermesHome: string, targetRoot: string): string | 
 	return backupPath;
 }
 
-function trimTrailingSlashes(value: string): string {
+function trimTrailing(value: string, char: string): string {
 	let end = value.length;
-	while (end > 0 && value.charCodeAt(end - 1) === 47) {
-		end--;
-	}
+	while (end > 0 && value[end - 1] === char) end--;
 	return value.slice(0, end);
 }
 
@@ -1264,7 +1261,7 @@ function configureProvider(
 		}
 		if (!changed) saveTargetFile(ledger, configPath, content, targetRoot);
 		if (!changed) return { configPath: null, backupPath: null };
-		saveTargetFile(ledger, configPath, `${lines.join("\n").replace(/\n+$/g, "")}\n`, targetRoot);
+		saveTargetFile(ledger, configPath, `${trimTrailing(lines.join("\n"), "\n")}\n`, targetRoot);
 		return { configPath, backupPath };
 	}
 	if (content && block === null) {
@@ -1295,7 +1292,7 @@ function configureProvider(
 		lines.push("memory:", "  provider: signet");
 	}
 
-	saveTargetFile(ledger, configPath, `${lines.join("\n").replace(/\n+$/g, "")}\n`, targetRoot);
+	saveTargetFile(ledger, configPath, `${trimTrailing(lines.join("\n"), "\n")}\n`, targetRoot);
 	return { configPath, backupPath };
 }
 
@@ -1344,7 +1341,7 @@ function withoutProvider(content: string, backup: PreviousProvider | null): stri
 			backup?.providerKind === "nested" ? backup.previousProvider : "''"
 		}`;
 	} else return content;
-	return `${lines.join("\n").replace(/\n+$/g, "")}\n`;
+	return `${trimTrailing(lines.join("\n"), "\n")}\n`;
 }
 
 const SIGNET_ENV_LINE =
@@ -1559,7 +1556,7 @@ function probeHermesProvider(hermesRepo: string): HermesProbeResult {
 }
 
 async function checkDaemon(daemonUrl: string): Promise<{ ok: boolean; pending: boolean; detail: string }> {
-	const baseUrl = trimTrailingSlashes(daemonUrl);
+	const baseUrl = trimTrailing(daemonUrl, "/");
 	let transport: NodeTransport | undefined;
 	try {
 		transport = new NodeTransport(await resolveTarget({ flagUrl: baseUrl }));
@@ -1607,7 +1604,7 @@ function configuredAgentReadPolicy(warnings: string[], options: HermesConnectorO
 }
 async function resolveDaemonAgentId(daemonUrl: string): Promise<string | null> {
 	try {
-		const baseUrl = trimTrailingSlashes(daemonUrl);
+		const baseUrl = trimTrailing(daemonUrl, "/");
 		const transport = new NodeTransport(await resolveTarget({ flagUrl: baseUrl }));
 		const body = await transport.get<{ agentId?: unknown }>("/api/status", undefined, { timeoutMs: 1000 });
 		const agentId = typeof body.agentId === "string" ? body.agentId.trim() : "";
@@ -1626,7 +1623,7 @@ async function ensureNamedAgentRegistered(
 	if (!agentId || agentId === "default" || agentId === "hermes-agent") return null;
 	if (process.env.SIGNET_SKIP_AGENT_REGISTER === "1") return null;
 
-	const baseUrl = trimTrailingSlashes(daemonUrl);
+	const baseUrl = trimTrailing(daemonUrl, "/");
 	const transport = new NodeTransport(await resolveTarget({ flagUrl: baseUrl }));
 	try {
 		await transport.get(`/api/agents/${encodeURIComponent(agentId)}`, undefined, { timeoutMs: 1000 });

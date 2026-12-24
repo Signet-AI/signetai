@@ -32,7 +32,14 @@ import { exclusive, holding } from "./lock";
 import { capture, removeFile, transaction } from "./transaction";
 import { atomicWriteText, followLink } from "./files";
 export { capture, removeFile } from "./transaction";
-export { type CleanConfig, cleanJson, restoreMcpServer, withoutMcpServer, isSignetMcpServer } from "./clean";
+export {
+	type CleanConfig,
+	cleanJson,
+	restoreMcpServer,
+	valueAfter,
+	withoutMcpServer,
+	isSignetMcpServer,
+} from "./clean";
 import type { CleanConfig } from "./clean";
 export { isJsonObject, isExistingFile, readTrimmedEnv, readManagedTrimmedEnv, type ResolvedCommand } from "./config";
 export {
