@@ -57,6 +57,15 @@ async function exited(pid: number): Promise<boolean> {
 	return false;
 }
 
+async function writtenPid(path: string): Promise<number> {
+	for (let attempt = 0; attempt < 1000; attempt++) {
+		const pid = existsSync(path) ? Number(readFileSync(path, "utf8")) : 0;
+		if (Number.isInteger(pid) && pid > 0) return pid;
+		await Bun.sleep(5);
+	}
+	throw new Error(`${path} never received a PID`);
+}
+
 async function scan(nowMs = Date.now()) {
 	return runTranscriptRecoveryScan(getDbAccessor(), dir, "agent-a", {
 		roots: { claudeCode: claudeRoot, codex: codexRoot },
@@ -724,13 +733,40 @@ describe("transcript recovery worker", () => {
 			intervalMs: 60_000,
 			childPath,
 		});
-		for (let attempt = 0; attempt < 1000 && !existsSync(pidPath); attempt++) await Bun.sleep(5);
-		expect(existsSync(pidPath)).toBe(true);
-		const targetPid = Number(readFileSync(pidPath, "utf8"));
-		expect(Number.isInteger(targetPid)).toBe(true);
+		const targetPid = await writtenPid(pidPath);
 		await handle.stop();
 		expect(handle.running).toBe(false);
 		expect(await exited(targetPid)).toBe(true);
+	}, 10_000);
+
+	it("kills a SIGTERM-resistant target when the supervisor is signalled as it starts the target", async () => {
+		const childPath = join(dir, "early-sigterm-child.js");
+		const supervisorPath = join(dir, "early-sigterm-supervisor.js");
+		const pidPath = join(dir, "early-sigterm-child.pid");
+		const productionSupervisorPath = join(dirname(fileURLToPath(import.meta.url)), "transcript-recovery-supervisor.ts");
+		writeFileSync(
+			childPath,
+			`process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)); setInterval(() => {}, 1_000);`,
+		);
+		writeFileSync(
+			supervisorPath,
+			`const { existsSync } = require("node:fs"); const pidPath = ${JSON.stringify(pidPath)}; const realSupervisorPath = ${JSON.stringify(productionSupervisorPath)}; const originalWrite = process.stdout.write.bind(process.stdout); process.stdout.write = (chunk, ...rest) => { const written = originalWrite(chunk, ...rest); if (String(chunk).includes('"type":"started"')) { const pause = new Int32Array(new SharedArrayBuffer(4)); for (let attempt = 0; attempt < 1000 && !existsSync(pidPath); attempt++) Atomics.wait(pause, 0, 0, 5); process.kill(process.pid, "SIGTERM"); } return written; }; require(realSupervisorPath);`,
+		);
+		const handle = startTranscriptRecoveryWorker(getDbAccessor(), dir, "agent-a", {
+			roots: { claudeCode: claudeRoot, codex: codexRoot },
+			intervalMs: 60_000,
+			childPath,
+			supervisorPath,
+		});
+		try {
+			const targetPid = await writtenPid(pidPath);
+			await handle.stop();
+			const gone = await exited(targetPid);
+			if (!gone) process.kill(targetPid, "SIGKILL");
+			expect(gone).toBe(true);
+		} finally {
+			await handle.stop();
+		}
 	}, 10_000);
 
 	it("kills the recovery target when its PID handshake is delayed", async () => {
