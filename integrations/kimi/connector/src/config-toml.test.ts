@@ -527,6 +527,10 @@ describe("KimiConnector with configs Kimi 1.52 writes", () => {
 	const HOOK = "[[hooks]]\ncommand = 'signet hook session-end -H kimi'\n";
 	test.each([
 		["hook lines inside a string", `notes = """\n${HOOK}[example]\n"""\n`],
+		[
+			"hook lines inside a string beside a 64-bit number",
+			`n = 1234567890123456789\nnotes = """\n${HOOK}[example]\n"""\n`,
+		],
 		["a table under a Signet hook", `${HOOK}[hooks.options]\nmine = 1\n`],
 		["hooks that is not a list of tables", "hooks = 'mine'\n"],
 	])("refuses and changes nothing: %s", async (_name, config) => {
