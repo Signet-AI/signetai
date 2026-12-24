@@ -148,11 +148,11 @@ async function interceptOwner(
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "signet.db"), owner: intercepted }));
 }
 
-async function request(path: string, body?: unknown): Promise<Response> {
+async function request(path: string, body?: unknown, open = (): DbAccessor => accessor): Promise<Response> {
 	const app = new Hono();
 	registerRepairRoutes(app, {
 		authConfig: parseAuthConfig(undefined, "/tmp/signet-dedup-scope-test"),
-		getDbAccessor: () => accessor,
+		getDbAccessor: open,
 	});
 	if (body === undefined) return await app.request(path);
 	return await app.request(path, {
@@ -658,5 +658,45 @@ describe("deduplication scope", () => {
 			expect(await dedupe({ semanticEnabled: semantic })).toMatchObject({ affected: 0 });
 			expect(live()).toHaveLength(2);
 		},
+	);
+
+	const agentFailures = [
+		["a synchronous throw", () => new Error("broken"), true, 500, "failed"],
+		["a rejection", () => new Error("broken"), false, 500, "failed"],
+		["owner death", () => new DbOwnerDiedError(), false, 503, "unavailable"],
+	] as const;
+	const positions = [
+		["first", 3, 0],
+		["middle", 3, 1],
+		["last", 3, 3],
+		["only", 0, 0],
+	] as const;
+	const repairRoutes = ["deduplicate", "prune-chunk-groups", "prune-singleton-entities"];
+	it.each(
+		repairRoutes.flatMap((route) =>
+			positions.flatMap((position) => agentFailures.map((failure) => [route, ...position, ...failure] as const)),
+		),
+	)(
+		"%s reports the %s of %i seeded agents (index %i) failing by %s",
+		async (route, _position, seeded, index, _kind, failure, synchronous, status, outcome) => {
+			for (const agent of ["agent-a", "agent-b", "agent-c"].slice(0, seeded)) seed(agent, { ...OWN, agent });
+			let opened = 0;
+
+			const response = await request(`/api/repair/${route}`, { scope: "all", dryRun: true }, () => {
+				if (opened++ !== index + 1) return accessor;
+				if (synchronous) throw failure();
+				return { ...accessor, withReadDbAsync: () => Promise.reject(failure()) };
+			});
+
+			expect(response.status).toBe(status);
+			if (status === 503) expect(response.headers.get("Retry-After")).toBe("1");
+			const total = seeded === 0 ? 1 : seeded + 1;
+			const body = Object(await response.json());
+			expect(body).toMatchObject({ outcome: { status: outcome } });
+			const details = Object(Reflect.get(body, "details"));
+			expect(details).toMatchObject({ agents: total, failedAgent: expect.any(String) });
+			expect(Reflect.get(details, "agentsNotReached")).toHaveLength(total - index - 1);
+		},
+		20_000,
 	);
 });

@@ -43,7 +43,7 @@ import {
 	ownerQueryOne,
 	withRegisteredDbOwnerMaintenance,
 } from "./maintenance";
-import { DbOwnerDeadlineError, DbOwnerError, isDbOwnerUnavailable } from "../owner/client";
+import { DbOwnerDeadlineError, type DbOwnerError, isDbOwnerUnavailable } from "../owner/client";
 import {
 	countChanges,
 	evidenceCompartmentInTx,
@@ -2258,12 +2258,17 @@ function semanticStopNote(search: SemanticSearch): string {
 
 function semanticOutcome(search: SemanticSearch | undefined): OperationOutcome {
 	if (!search?.failure) return COMPLETED;
-	if (!(search.failure instanceof DbOwnerDeadlineError))
-		return { status: "unavailable", reason: "DB owner is unavailable", retryAfterMs: 1000 };
-	const reason = search.comparing
+	const timedOut = search.comparing
 		? `memory ${search.comparing} timed out and was not compared`
 		: "the similarity search timed out";
-	return { status: "partial", reason };
+	return repairErrorOutcome(search.failure, timedOut, "the similarity search failed");
+}
+
+function repairErrorOutcome(error: unknown, timedOut: string, failed: string): OperationOutcome {
+	if (error instanceof DbOwnerDeadlineError) return { status: "partial", reason: timedOut };
+	if (isDbOwnerUnavailable(error))
+		return { status: "unavailable", reason: "DB owner is unavailable", retryAfterMs: 1000 };
+	return { status: "failed", code: "agent_repair_failed", reason: failed };
 }
 
 function semanticDetails(search: SemanticSearch | undefined): Pick<RepairResult, "details"> {
@@ -2415,6 +2420,40 @@ export function combineRepairResults(action: string, results: readonly RepairRes
 		message: results.map((result) => result.message).join("; "),
 		details: { agents: results.length },
 	};
+}
+
+export async function repairAgents(
+	action: string,
+	allRequested: boolean,
+	agents: readonly string[],
+	run: (agentId: string) => Promise<RepairResult>,
+): Promise<RepairResult> {
+	const results: RepairResult[] = [];
+	for (const [index, agentId] of agents.entries()) {
+		let thrown = false;
+		let result: RepairResult;
+		try {
+			result = await run(agentId);
+		} catch (error) {
+			if (!allRequested) throw error;
+			const message = `repair failed for agent ${agentId}`;
+			logger.error("pipeline", message, error instanceof Error ? error : new Error(String(error)), { action });
+			thrown = true;
+			const outcome = repairErrorOutcome(error, `repair for agent ${agentId} timed out`, message);
+			result = { action, outcome, affected: 0, message };
+		}
+		if (!allRequested) return result;
+		results.push(result);
+		if (thrown || result.outcome.status === "failed" || result.outcome.status === "unavailable") {
+			return {
+				...combineRepairResults(action, results),
+				outcome: result.outcome,
+				details: { agents: agents.length, failedAgent: agentId, agentsNotReached: agents.slice(index + 1) },
+			};
+		}
+	}
+	const [only] = results;
+	return results.length === 1 && only ? only : combineRepairResults(action, results);
 }
 
 export async function pruneChunkGroupEntities(

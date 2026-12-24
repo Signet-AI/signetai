@@ -22,7 +22,7 @@ import { retentionPurged } from "../../workers/retention.js";
 import {
 	checkFtsConsistency,
 	cleanOrphanedEmbeddings,
-	combineRepairResults,
+	repairAgents,
 	deduplicateMemories,
 	findDeadMemories,
 	forgetDeadMemories,
@@ -57,7 +57,6 @@ import { openBoundedSse } from "../server/sse-stream.js";
 import { which } from "../../runtime/service/which.js";
 import { AGENTS_DIR, authConfig, repairLimiter } from "./state.js";
 import { resolveOperationalActor } from "./utils";
-import { logger } from "../../runtime/logging/logger";
 
 function resolveRepairContext(c: Context): RepairContext {
 	const reason = c.req.header("x-signet-reason") ?? "manual repair";
@@ -158,34 +157,6 @@ export function registerRepairRoutes(
 		const decoded = decodeRepairCursor(kind, scope, cursor);
 		return decoded.ok ? { key: decoded.key } : respondInvalid(c, "cursor", decoded.reason);
 	};
-	const runAgents = async (
-		action: string,
-		agents: readonly string[],
-		run: (agentId: string) => Promise<RepairResult>,
-	): Promise<RepairResult> => {
-		if (agents.length === 1 && agents[0] !== undefined) return await run(agents[0]);
-		const results: RepairResult[] = [];
-		for (const [index, agentId] of agents.entries()) {
-			const result = await run(agentId).catch((error: unknown): RepairResult => {
-				const reason = `repair failed for agent ${agentId}`;
-				logger.error("pipeline", reason, error instanceof Error ? error : new Error(String(error)), { action });
-				return {
-					action,
-					outcome: { status: "failed", code: "agent_repair_failed", reason },
-					affected: 0,
-					message: reason,
-				};
-			});
-			results.push(result);
-			if (result.outcome.status === "failed" || result.outcome.status === "unavailable") {
-				const combined = combineRepairResults(action, results);
-				const details = { agents: agents.length, failedAgent: agentId, agentsNotReached: agents.slice(index + 1) };
-				return { ...combined, details };
-			}
-		}
-		return combineRepairResults(action, results);
-	};
-
 	app.use("/api/repair/*", async (c, next) => {
 		if (c.get("organization"))
 			return c.json({ error: "Use a tracked organization operator job", reason: "tracked_job_required" }, 409);
@@ -377,8 +348,9 @@ export function registerRepairRoutes(
 			cursors[agentId] = cursor;
 			return { ...result, details: { ...result.details, cursor } };
 		};
-		const combined = await runAgents("deduplicateMemories", agents, run);
-		if (agents.length === 1 || body.semanticEnabled !== true) return respondRepair(c, combined);
+		const combined = await repairAgents("deduplicateMemories", body.scope === "all", agents, run);
+		const oneAgentFinished = agents.length === 1 && combined.details?.failedAgent === undefined;
+		if (oneAgentFinished || body.semanticEnabled !== true) return respondRepair(c, combined);
 		const semanticStoppedEarly = Object.keys(cursors).length > 0 || combined.details?.failedAgent !== undefined;
 		return respondRepair(c, { ...combined, details: { ...combined.details, semanticStoppedEarly, cursors } });
 	});
@@ -401,7 +373,7 @@ export function registerRepairRoutes(
 		const ctx = resolveRepairContext(c);
 		return respondRepair(
 			c,
-			await runAgents("pruneChunkGroupEntities", agents, (agentId) =>
+			await repairAgents("pruneChunkGroupEntities", body.scope === "all", agents, (agentId) =>
 				pruneChunkGroupEntities(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
 					agentId,
 					batchSize: body.batchSize ?? undefined,
@@ -419,7 +391,7 @@ export function registerRepairRoutes(
 		const ctx = resolveRepairContext(c);
 		return respondRepair(
 			c,
-			await runAgents("pruneSingletonExtractedEntities", agents, (agentId) =>
+			await repairAgents("pruneSingletonExtractedEntities", body.scope === "all", agents, (agentId) =>
 				pruneSingletonExtractedEntities(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
 					agentId,
 					batchSize: body.batchSize ?? undefined,
