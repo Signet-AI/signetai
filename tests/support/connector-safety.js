@@ -12,7 +12,7 @@ function record(value) {
 }
 function prepend(entry, value, separator) {
 	if (value === undefined || value === "") return entry;
-	return value.startsWith(entry) ? value : `${entry}${separator}${value}`;
+	return value === entry || value.startsWith(`${entry}${separator}`) ? value : `${entry}${separator}${value}`;
 }
 export function guardedTestEnvironment(value = process.env) {
 	const env = Object.fromEntries(Object.entries(record(value)).filter((entry) => typeof entry[1] === "string"));
