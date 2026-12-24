@@ -43,7 +43,7 @@ beforeAll(async () => {
 			const json = reply.headers.get("content-type")?.includes("json") === true;
 			calls.push({
 				path: url.pathname,
-				body: body ? record(JSON.parse(body)) : {},
+				body: incoming.headers.get("content-type")?.includes("json") && body ? record(JSON.parse(body)) : {},
 				response: json && answer ? JSON.parse(answer) : null,
 			});
 			return new Response(answer, {
@@ -224,6 +224,18 @@ describe("a turn end leaves the session open for its real exit", () => {
 		},
 		60_000,
 	);
+
+	test("and a transcript that has to be uploaded is stored under the agent that sent it", async () => {
+		const transport = await connect(false);
+		const body = { harness: "claude-code", sessionKey: "upload-agent", agentId: "main", runtimePath: "plugin" };
+		const transcript = `User: Name a harbor.\nAssistant: ${"Harbor One. ".repeat(360_000)}`;
+		await transport.request("POST", "/api/hooks/session-end", { body: { ...body, transcript }, timeoutMs: 30_000 });
+		await until(
+			async () => (await request(daemon.origin, "/api/sessions/upload-agent/transcript?agent_id=main")).status === 200,
+			"stored transcript",
+			30_000,
+		);
+	}, 60_000);
 
 	test("except a local turn of a harness with no exit event, which ends it as on main", async () => {
 		calls = [];
