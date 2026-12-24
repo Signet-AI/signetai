@@ -1,10 +1,10 @@
-import { deleteSessionTranscript } from "./lifecycle";
+import { deleteSessionTranscript, type TranscriptDeleteInput } from "./lifecycle";
 
 const MAX_CONTINUATIONS = 64;
 const CONTINUATION_DELAY_MS = 50;
 
 export async function purgeSessionTranscript(
-	input: { readonly agentId: string; readonly sessionKey: string; readonly changedBy: string },
+	input: Pick<TranscriptDeleteInput, "agentId" | "sessionKey" | "changedBy" | "project" | "generation">,
 	deadline: number,
 ): Promise<boolean> {
 	for (let continuation = 0; continuation < MAX_CONTINUATIONS && Date.now() < deadline; continuation++) {
