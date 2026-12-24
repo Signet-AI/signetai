@@ -1,5 +1,7 @@
 export type HookBoundary = "turn" | "final";
 
+export const MAX_STOP_REPLY_CHARS = 262_144;
+
 export interface HookLifecycleMapping {
 	readonly sessionEndEvent: string | null;
 	readonly events: Readonly<Record<string, string>>;

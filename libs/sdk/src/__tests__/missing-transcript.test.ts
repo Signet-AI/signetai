@@ -49,10 +49,10 @@ afterEach(async () => {
 	await rm(home, { recursive: true, force: true });
 });
 
-async function connect(): Promise<NodeTransport> {
+async function connect(remote = true): Promise<NodeTransport> {
 	const target = await resolveTarget({
 		flagUrl: server.url.origin,
-		flagKey: "fixture-key",
+		...(remote ? { flagKey: "fixture-key" } : {}),
 		env: { HOME: home },
 		keyring: { get: async () => ({ state: "unavailable" }), set: async () => ({ state: "unavailable" }) },
 	});
@@ -116,6 +116,34 @@ describe("remote session-end whose transcript file is gone", () => {
 			lastAssistantMessage: "Second.",
 		});
 		expect(await transport.outbox.status()).toMatchObject({ pending: 0, quarantined: 0 });
+	});
+
+	test("a local turn whose reply is too long for the stop hook uploads its transcript instead", async () => {
+		const transport = await connect(false);
+		for (const length of [262_144, 262_145])
+			await transport.request("POST", "/api/hooks/session-end", {
+				body: {
+					harness: "claude-code",
+					sessionKey: "s",
+					transcript: "User: hi",
+					lastAssistantMessage: "x".repeat(length),
+				},
+				nativeHookEvent: "Stop",
+			});
+		expect(deliveries.map(({ path, body }) => [path, body.transcriptUpload])).toEqual([
+			["/api/hooks/stop", undefined],
+			["/api/hooks/session-end", { uploadId }],
+		]);
+		await transport.request("POST", "/api/hooks/session-end", {
+			body: {
+				harness: "claude-code",
+				sessionKey: "s",
+				transcript: "User: hi",
+				lastAssistantMessage: "x".repeat(262_145),
+			},
+			nativeHookEvent: "SessionEnd",
+		});
+		expect(deliveries[2]?.body.transcript).toBe("User: hi");
 	});
 
 	test("keeps inline evidence sent with the missing path", async () => {

@@ -20,6 +20,7 @@ export { NodeTransport, createNodeClient, type NodeTransportOptions } from "./no
 export { SignetOutboxAdmissionError } from "./errors.js";
 export { captureRemoteSessionEnd } from "./node/capture.js";
 export {
+	MAX_STOP_REPLY_CHARS,
 	nativeHookBoundary,
 	readTurnContext,
 	turnReplyText,

@@ -33,7 +33,12 @@ import {
 import type { ResolvedTarget } from "./target.js";
 import { captureBoundary } from "./capture.js";
 import { captureHookTranscript, hasTranscript, hasTranscriptPath } from "./hook-transcript.js";
-import { finalSessionReason, nativeHookBoundary, type HookLifecycleMapping } from "../hook-lifecycle.js";
+import {
+	finalSessionReason,
+	MAX_STOP_REPLY_CHARS,
+	nativeHookBoundary,
+	type HookLifecycleMapping,
+} from "../hook-lifecycle.js";
 import type { StorageOptions } from "@signet/core/private-state";
 
 const SESSION_END = "/api/hooks/session-end";
@@ -47,16 +52,18 @@ function sessionEndDelivery(
 	body: unknown,
 	remote: boolean,
 	lifecycle: HookLifecycleMapping | undefined,
-): { readonly path: string; readonly body: unknown } | undefined {
-	if (path !== SESSION_END || typeof body !== "object" || body === null) return { path, body };
+): { readonly path: string; readonly body: unknown; readonly remote: boolean } | undefined {
+	if (path !== SESSION_END || typeof body !== "object" || body === null) return { path, body, remote };
 	const event: Record<string, unknown> = { ...body };
 	const boundary = nativeHookBoundary(lifecycle, String(event.reason));
 	if (boundary) event.boundary ??= boundary;
-	const ends = captureBoundary(event) === "final" || (remote ? hasTranscript(event) : lifecycle?.sessionExit === null);
-	if (ends) return { path, body: event };
+	if (captureBoundary(event) === "final" || (!remote && lifecycle?.sessionExit === null))
+		return { path, body: event, remote };
 	const { harness, sessionKey = event.sessionId, agentId, cwd, lastAssistantMessage, runtimePath } = event;
+	const oversized = typeof lastAssistantMessage === "string" && lastAssistantMessage.length > MAX_STOP_REPLY_CHARS;
+	if ((remote || oversized) && hasTranscript(event)) return { path, body: event, remote: true };
 	if (!sessionKey || !lastAssistantMessage) return undefined;
-	return { path: STOP, body: { harness, sessionKey, agentId, cwd, lastAssistantMessage, runtimePath } };
+	return { path: STOP, body: { harness, sessionKey, agentId, cwd, lastAssistantMessage, runtimePath }, remote };
 }
 export interface NodeTransportOptions
 	extends StorageOptions,
@@ -172,7 +179,7 @@ export class NodeTransport extends SignetTransport {
 		forceBytes = false,
 	): Promise<T> {
 		let acceptSnapshot: ((value: unknown) => Promise<void>) | undefined;
-		const remote = this.target.remote || forceBytes;
+		let remote = this.target.remote || forceBytes;
 		const hook =
 			method.toUpperCase() === "POST" &&
 			path.startsWith("/api/hooks/") &&
@@ -182,6 +189,7 @@ export class NodeTransport extends SignetTransport {
 			const delivery = sessionEndDelivery(path, opts.body, remote, this.options.hookLifecycle);
 			if (delivery) {
 				path = delivery.path;
+				remote = delivery.remote;
 				opts = { ...opts, body: delivery.body };
 			}
 			return delivery !== undefined;
