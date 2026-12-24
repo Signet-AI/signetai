@@ -142,3 +142,27 @@ test.skipIf(process.platform === "win32")("disconnect lists the files it left in
 	expect(report(result.stdout)).toMatchObject({ disconnected: true, kept: [state] });
 	expect(JSON.parse(readFileSync(state, "utf-8"))).toEqual({ numStartups: 2 });
 });
+
+test.skipIf(process.platform === "win32")(
+	"organization onboarding asks for this version's OpenClaw plugin",
+	async () => {
+		const config = join(home, ".openclaw", "openclaw.json");
+		const log = join(home, "requested");
+		writeFileSync(config, "{}\n");
+		for (const name of ["npm", "bun", "pnpm", "yarn"])
+			writeFileSync(join(bin, name), `#!/bin/sh\necho "$*" >> '${log}'\nexit 1\n`);
+		const script = `import { onboardOrganizationHarnesses } from ${JSON.stringify(new URL("../features/organization-onboarding.ts", import.meta.url).pathname)};
+		await onboardOrganizationHarnesses(
+			{ transport: { get: async () => ({ mode: "team", agents: {} }) }, target: { url: process.env.SIGNET_DAEMON_URL, origin: process.env.SIGNET_DAEMON_URL }, options: {}, json: false },
+			{ agentsDir: ${JSON.stringify(workspace)}, version: "1.2.3", interactive: true, print() {}, confirm: async (question) => question.includes("openclaw") },
+		);`;
+		const child = Bun.spawn([process.execPath, "-e", script], {
+			cwd: new URL("../../", import.meta.url).pathname,
+			env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, SIGNET_DAEMON_URL: server.url.origin },
+			stderr: "pipe",
+		});
+		const stderr = await new Response(child.stderr).text();
+		await child.exited;
+		expect(existsSync(log) ? readFileSync(log, "utf-8") : stderr).toContain("signet-memory-openclaw@1.2.3");
+	},
+);

@@ -5,7 +5,7 @@ import { connectorFor, installConnector, supportedHarnesses } from "../commands/
 
 export interface OrganizationOnboardingUi {
 	readonly agentsDir: string;
-	readonly version?: string;
+	readonly version: string;
 	readonly interactive: boolean;
 	readonly print: (value: string) => void;
 	readonly confirm: (question: string) => Promise<boolean>;
