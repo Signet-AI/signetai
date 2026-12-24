@@ -65,7 +65,7 @@ beforeEach(() => {
 			})),
 		),
 	);
-	for (const script of ["start_run.sh", "collect.sh"]) {
+	for (const script of ["start_run.sh", "collect.sh", "watchdog.sh"]) {
 		const source = readFileSync(join(sourceRoot, "scripts/bench-runpod/pod", script), "utf8");
 		write(join(pod, "kit/pod", script), source.replaceAll("/workspace", pod));
 	}
@@ -73,6 +73,7 @@ beforeEach(() => {
 		join(pod, "kit/pod/env.sh"),
 		`export SIGNET_DIR=${repo} WS_ROOT=${pod}/runs SERVED_NAME=served-model SIGNET_REF=main COST_PER_HR=0
 export PORT_VLLM=8000 PORT_SIGNET_DREAM=8091 PORT_SIGNET_QA=8092 DREAM_CONC=2 DREAM_THINK=100 QA_THINK=100 DREAM_TIMEOUT_MS=30000
+export GRACE_MIN=999 HOLD_AFTER_PULL_MIN=999 IDLE_MAX_MIN=999 WS_NETWORK=0
 export PATH=${root}/bin:$PATH
 `,
 	);
@@ -80,7 +81,7 @@ export PATH=${root}/bin:$PATH
 		curl: "exit 0",
 		pgrep: "exit 1",
 		setsid: "exit 0",
-		sleep: "exit 0",
+		sleep: `[ -n "\${ONE_PASS:-}" ] && [ "$1" = 60 ] && kill $PPID\nexit 0`,
 		git: "echo abc123",
 		"nvidia-smi": "echo gpu",
 		bun: `if [ -n "\${RECORD:-}" ]; then printf '%s\\n' "$@" > "$RECORD.args"; env > "$RECORD.env"; exit 0; fi\nexec ${process.execPath} "$@"`,
@@ -88,7 +89,7 @@ export PATH=${root}/bin:$PATH
 		write(join(root, "bin", name), `#!/usr/bin/env bash\n${body}\n`);
 		chmodSync(join(root, "bin", name), 0o755);
 	}
-	for (const path of ["tmp", "home", "pod/runs", "pod/kit/state", "pod/evidence", "pod/usage"]) {
+	for (const path of ["tmp", "home", "pod/runs", "pod/kit/state", "pod/evidence", "pod/usage", "pod/logs"]) {
 		mkdirSync(join(root, path), { recursive: true });
 	}
 });
@@ -324,6 +325,32 @@ inference:
 		},
 		60_000,
 	);
+
+	const collectedThenRecollected = (damage: () => void): void => {
+		const file = join(root, "policies.json");
+		write(file, JSON.stringify({ content: "Keep decisions." }));
+		startRun("again", ["--policies", file]);
+		writeFileSync(join(pod, "runs/again.exit"), "0\n");
+		expect(exec("bash", [join(pod, "kit/pod/collect.sh"), "again"]).status).toBe(0);
+		damage();
+		expect(exec("bash", [join(pod, "kit/pod/collect.sh"), "again"]).status).not.toBe(0);
+		expect(existsSync(join(pod, "runs/again.collected"))).toBe(false);
+	};
+
+	test("the watchdog retries a run whose recollection failed", () => {
+		collectedThenRecollected(() => rmSync(join(pod, "runs/again.policies.json")));
+		rmSync(join(pod, "logs/collect_again.log"), { force: true });
+
+		exec("bash", [join(pod, "kit/pod/watchdog.sh")], { ONE_PASS: "1" });
+
+		expect(readFileSync(join(pod, "logs/collect_again.log"), "utf8")).toContain("policies of again");
+	}, 60_000);
+
+	test("a collection that dies midway leaves no mark of the earlier one", () => {
+		collectedThenRecollected(() => write(join(root, "bin/nvidia-smi"), "#!/usr/bin/env bash\nkill -KILL $PPID\n"));
+
+		expect(existsSync(join(pod, "evidence/again.kind"))).toBe(false);
+	}, 60_000);
 
 	test("a pod checkout older than the kit is refused with how to update it", () => {
 		rmSync(join(repo, "memorybench/src/cli/commands/plan.ts"));
