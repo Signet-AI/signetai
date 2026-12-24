@@ -128,7 +128,8 @@ function addEmbedding(id: string, embedding: Float32Array): void {
 
 async function interceptOwner(
 	before: (operation: string, params: readonly unknown[], options: DbOwnerSubmitOptions) => Error | undefined,
-	windowDelayMs = 0,
+	delayMs = 0,
+	delayed = ".window",
 ): Promise<void> {
 	await closeRegisteredDbOwnerMaintenance();
 	const intercepted: DbOwnerClient = {
@@ -141,8 +142,8 @@ async function interceptOwner(
 				handle.result.catch(() => {});
 				return { ...handle, result: Promise.reject(failure) };
 			}
-			if (windowDelayMs === 0 || !options.operation?.endsWith(".window")) return handle;
-			return { ...handle, result: handle.result.then(async (value) => Bun.sleep(windowDelayMs).then(() => value)) };
+			if (delayMs === 0 || !options.operation?.endsWith(delayed)) return handle;
+			return { ...handle, result: handle.result.then(async (value) => Bun.sleep(delayMs).then(() => value)) };
 		},
 	};
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "signet.db"), owner: intercepted }));
@@ -699,4 +700,76 @@ describe("deduplication scope", () => {
 		},
 		20_000,
 	);
+
+	it.each([".schema", ".projection", ".candidates", ".window", ".identity-neighbors"])(
+		"stops handing out pages when every %s query times out",
+		async (stage) => {
+			for (let i = 0; i < 70; i++) seed(`other-${i}`, { ...OWN, agent: "agent-b" }, { embedding: vector(0.001) });
+			for (let i = 0; i < 3; i++) seed(`own-${i}`, OWN, { embedding: vector(0.01 + i * 0.001) });
+			let timeouts = 0;
+			await interceptOwner((operation) => {
+				if (!operation.endsWith(stage)) return undefined;
+				timeouts++;
+				return new DbOwnerDeadlineError("slow");
+			});
+
+			const cursors: unknown[] = [];
+			let cursor: unknown;
+			do {
+				const result = await dedupe({ cursor, semanticThreshold: 0.1 });
+				cursor = Reflect.get(Object(Reflect.get(Object(result), "details")), "cursor") ?? undefined;
+				cursors.push(cursor);
+			} while (cursor !== undefined && cursors.length < 6);
+
+			expect(timeouts).toBeGreaterThan(0);
+			expect(cursor).toBeUndefined();
+			expect(new Set(cursors).size).toBe(cursors.length);
+		},
+	);
+
+	it.each([".schema", ".projection", ".candidates"])(
+		"submits nothing once the %s query has used up the budget",
+		async (stage) => {
+			seed("own-1", OWN);
+			seed("own-2", OWN, { embedding: vector(0.01) });
+			const submitted: string[] = [];
+			await interceptOwner(
+				(operation) => {
+					if (operation.startsWith("repair.semantic-duplicates")) submitted.push(operation);
+					return undefined;
+				},
+				1_100,
+				stage,
+			);
+
+			const result = await deduplicateMemories(
+				accessor,
+				DEFAULT_PIPELINE_V2,
+				{ actor: "test", actorType: "operator", reason: "test", requestId: "test" },
+				createRateLimiter(),
+				{ agentId: OWN.agent, semanticEnabled: true, semanticBudgetMs: 1_000 },
+			);
+
+			expect(submitted.at(-1)).toEndWith(stage);
+			expect(result).toMatchObject({
+				outcome: { status: "partial", reason: expect.stringContaining("before it could start") },
+				affected: 0,
+				details: { semanticStoppedEarly: true, cursor: null },
+			});
+		},
+	);
+
+	it("says an all-agent search stopped early when an agent's search did not start", async () => {
+		seed("agent-a", OWN);
+		await interceptOwner((operation) =>
+			operation.endsWith(".candidates") ? new DbOwnerDeadlineError("slow") : undefined,
+		);
+
+		const response = await request("/api/repair/deduplicate", { scope: "all", semanticEnabled: true });
+
+		expect(await response.json()).toMatchObject({
+			outcome: { status: "partial" },
+			details: { semanticStoppedEarly: true, cursors: {} },
+		});
+	});
 });

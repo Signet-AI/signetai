@@ -330,6 +330,7 @@ export function registerRepairRoutes(
 		if (decoded instanceof Response) return decoded;
 		const ctx = resolveRepairContext(c);
 		const cursors: Record<string, string> = {};
+		let searchStoppedEarly = false;
 		const run = async (agentId: string): Promise<RepairResult> => {
 			const result = await deduplicateMemories(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
 				agentId,
@@ -339,6 +340,7 @@ export function registerRepairRoutes(
 				semanticEnabled: body.semanticEnabled ?? undefined,
 				cursor: decoded.key,
 			});
+			searchStoppedEarly ||= result.details?.semanticStoppedEarly === true;
 			const next: unknown = result.details?.cursor;
 			if (typeof next !== "object" || next === null || !("createdAt" in next) || !("id" in next)) return result;
 			const cursor = encodeRepairCursor("deduplicate-semantic", agentId, {
@@ -351,7 +353,7 @@ export function registerRepairRoutes(
 		const combined = await repairAgents("deduplicateMemories", body.scope === "all", agents, run);
 		const oneAgentFinished = agents.length === 1 && combined.details?.failedAgent === undefined;
 		if (oneAgentFinished || body.semanticEnabled !== true) return respondRepair(c, combined);
-		const semanticStoppedEarly = Object.keys(cursors).length > 0 || combined.details?.failedAgent !== undefined;
+		const semanticStoppedEarly = searchStoppedEarly || combined.details?.failedAgent !== undefined;
 		return respondRepair(c, { ...combined, details: { ...combined.details, semanticStoppedEarly, cursors } });
 	});
 
