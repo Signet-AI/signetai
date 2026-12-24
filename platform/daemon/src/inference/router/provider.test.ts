@@ -11,7 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { LlmGenerateResult, LlmUsage } from "@signet/core";
 import {
 	LlmConcurrencySemaphore,
@@ -160,20 +160,23 @@ printf '  acpx answer  \\n'
 		{ hooks: "enabled", isolated: false, tools: false },
 	] as const)("isolates a run with hooks $hooks: $isolated", async ({ hooks, isolated, tools }) => {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "signet-acpx-isolation-")));
-		const bin = join(root, "fake-acpx.sh");
+		const launcher = join(root, "fake-acpx.sh");
+		const bin = relative(process.cwd(), launcher);
 		writeFileSync(
-			bin,
+			launcher,
 			`#!/usr/bin/env bash
 cat > /dev/null
 printf '%s|%s|%s' "$PWD" "\${SIGNET_NO_HOOKS:-}" "$*"
 `,
 		);
-		chmodSync(bin, 0o755);
+		chmodSync(launcher, 0o755);
 		const previous = { path: process.env.SIGNET_PATH, hooks: process.env.SIGNET_NO_HOOKS };
 		process.env.SIGNET_PATH = root;
 		Reflect.deleteProperty(process.env, "SIGNET_NO_HOOKS");
 		try {
-			const answer = await createAcpxProvider({ agent: "claude", bin, hooks }).generate("hello", { timeoutMs: 5000 });
+			const provider = createAcpxProvider({ agent: "claude", bin, hooks });
+			expect(await provider.available()).toBe(true);
+			const answer = await provider.generate("hello", { timeoutMs: 5000 });
 			const [cwd, noHooks, args = ""] = answer.split("|");
 			const directory = join(root, ".daemon", "acpx-background");
 			expect({ cwd, noHooks }).toEqual(
