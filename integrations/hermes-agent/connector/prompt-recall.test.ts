@@ -411,14 +411,34 @@ describe("Hermes prompt recall timing", () => {
 			"contexts.append(turn('three', 'ok')[0])",
 			"stripped = sig._strip_internal_memory_context('kept' + contexts[0][len('recall for one'):])",
 			"print(json.dumps({'contexts': contexts, 'stable': p.system_prompt_block(), 'stripped': stripped}))",
-		]) as { contexts: string[]; stable: string; stripped: string };
-		const clock = (question: string) => `<signet-clock-context>\nclock ${question}\n</signet-clock-context>`;
-		expect(out.contexts).toEqual([
-			`recall for one\n${clock("one")}`,
-			"",
-			`recall for slow\nrecall for three\n${clock("three")}`,
 		]);
-		expect(out.stable).not.toContain("clock");
-		expect(out.stripped.trim()).toBe("kept");
+		const clock = (question: string): string => `<signet-clock-context>\nclock ${question}\n</signet-clock-context>`;
+		expect(out).toEqual({
+			contexts: [`recall for one\n${clock("one")}`, "", `recall for slow\nrecall for three\n${clock("three")}`],
+			stable: expect.not.stringContaining("clock"),
+			stripped: expect.stringMatching(/^\s*kept\s*$/),
+		});
 	}, 20_000);
+
+	it.each([
+		{ boundary: "p.on_session_switch('sess-2', reset=True)", next: "sess-2", context: "start for sess-2" },
+		{ boundary: "p.on_session_end([])", next: "sess-1", context: "" },
+		{ boundary: "p.initialize('sess-2', agent_context='subagent')", next: "sess-2", context: "start for sess-2" },
+	])(
+		"does not carry a buffered clock past $boundary",
+		({ boundary, next, context }) => {
+			const out = py([
+				"FakeClient.responses = {'slow': {'clockContext': 'clock slow'}}",
+				"FakeClient.delays = {'slow': 4}",
+				"FakeClient.daemon_state = lambda self: 'ready'",
+				"sig.SignetClient = lambda **kw: FakeClient()",
+				"turn('slow', 'ok')",
+				"p._prefetch_thread.join(5)",
+				boundary,
+				`print(json.dumps(p.prefetch('', session_id='${next}')))`,
+			]);
+			expect(out).toBe(context);
+		},
+		20_000,
+	);
 });

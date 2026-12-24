@@ -961,6 +961,7 @@ class SignetMemoryProvider(MemoryProvider):
                     self._session_prefetch_result = dynamic_context if isinstance(dynamic_context, str) else ""
                     self._prefetch_result = ""
                     self._notification_result = ""
+                    self._clock_result = ""
                 self._identity = result.get("identity")
                 self._warnings = result.get("warnings", [])
                 self._session_initialized = True
@@ -1292,6 +1293,7 @@ class SignetMemoryProvider(MemoryProvider):
             self._session_prefetch_result = ""
             self._prefetch_result = ""
             self._notification_result = ""
+            self._clock_result = ""
 
         agent_id = self._agent_id
         self._project = _resolve_agent_workspace(agent_id, kwargs)
@@ -1715,6 +1717,7 @@ class SignetMemoryProvider(MemoryProvider):
             self._session_prefetch_result = ""
             self._prefetch_result = ""
             self._notification_result = ""
+            self._clock_result = ""
         if not self._client:
             return
         with self._transcript_lock:
