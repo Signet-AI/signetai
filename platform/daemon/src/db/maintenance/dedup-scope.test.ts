@@ -9,8 +9,14 @@ import { parseAuthConfig } from "../../auth";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
 import { registerRepairRoutes } from "../../http/routes/repair-routes";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
-import { createDbOwnerClient, type DbOwnerClient, DbOwnerDeadlineError } from "../owner/client";
-import type { DbOwnerRequest, DbOwnerSubmitOptions } from "../owner/protocol";
+import {
+	createDbOwnerClient,
+	type DbOwnerClient,
+	DbOwnerDeadlineError,
+	DbOwnerDiedError,
+	type DbOwnerSubmitOptions,
+} from "../owner/client";
+import type { DbOwnerRequest } from "../owner/protocol";
 import { closeRegisteredDbOwnerMaintenance, createDbOwnerMaintenance, registerDbOwnerMaintenance } from "./maintenance";
 import { createRateLimiter, deduplicateMemories } from "./repair-actions";
 import { startMaintenanceWorker } from "../../workers/maintenance";
@@ -40,16 +46,16 @@ let sequence = 0;
 
 const methods = {
 	withReadDb<T>(fn: (readDb: ReadDb) => T): T {
-		return fn(db as unknown as ReadDb);
+		return fn(db);
 	},
 	withReadDbAsync<T>(fn: (readDb: ReadDb) => T | Promise<T>): Promise<T> {
 		reads++;
-		return Promise.resolve(fn(db as unknown as ReadDb));
+		return Promise.resolve(fn(db));
 	},
 	withWriteTx<T>(fn: (writeDb: WriteDb) => T): T {
 		db.exec("BEGIN IMMEDIATE");
 		try {
-			const result = fn(db as unknown as WriteDb);
+			const result = fn(db);
 			db.exec("COMMIT");
 			return result;
 		} catch (error) {
@@ -105,6 +111,41 @@ function live(): string[] {
 		.prepare("SELECT id FROM memories WHERE is_deleted = 0 ORDER BY id")
 		.all<{ id: string }>()
 		.map((row) => row.id);
+}
+
+function replaceVector(id: string, embedding: Float32Array): void {
+	db.prepare("DELETE FROM vec_embeddings WHERE id = ?").run(`e-${id}`);
+	db.prepare("INSERT INTO vec_embeddings (id, embedding) VALUES (?, ?)").run(`e-${id}`, embedding);
+}
+
+function addEmbedding(id: string, embedding: Float32Array): void {
+	db.prepare(
+		`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
+		 SELECT ?, ?, ?, 768, 'memory', id, content, '2025-01-01T00:00:00.000Z', agent_id FROM memories WHERE id = ?`,
+	).run(`old-${id}`, `old-${id}`, Buffer.from(embedding.buffer), id);
+	db.prepare("INSERT INTO vec_embeddings (id, embedding) VALUES (?, ?)").run(`old-${id}`, embedding);
+}
+
+async function interceptOwner(
+	before: (operation: string, params: readonly unknown[], options: DbOwnerSubmitOptions) => Error | undefined,
+	windowDelayMs = 0,
+): Promise<void> {
+	await closeRegisteredDbOwnerMaintenance();
+	const intercepted: DbOwnerClient = {
+		...owner,
+		submit<Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions) {
+			const params = request.kind === "query" ? (request.statement.params ?? []) : [];
+			const failure = before(options.operation ?? "", params, options);
+			const handle = owner.submit<Result>(request, options);
+			if (failure) {
+				handle.result.catch(() => {});
+				return { ...handle, result: Promise.reject(failure) };
+			}
+			if (windowDelayMs === 0 || !options.operation?.endsWith(".window")) return handle;
+			return { ...handle, result: handle.result.then(async (value) => Bun.sleep(windowDelayMs).then(() => value)) };
+		},
+	};
+	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "signet.db"), owner: intercepted }));
 }
 
 async function request(path: string, body?: unknown): Promise<Response> {
@@ -292,20 +333,12 @@ describe("deduplication scope", () => {
 
 	it.each([
 		["mid-run", "own-60", 2],
-		["on the first row", "own-119", 3],
-	])("stops at a starting row whose search times out %s, then resumes past it", async (_position, slow, expected) => {
+		["on the first row", "own-119", 1],
+	])("passes a row that times out %s only after it had the whole budget", async (_position, slow, timeouts) => {
 		for (let i = 0; i < 120; i++) seed(`own-${i}`, OWN, { embedding: vector(0, i * 2) });
-		await closeRegisteredDbOwnerMaintenance();
-		const timesOut: DbOwnerClient = {
-			...owner,
-			submit<Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions) {
-				const handle = owner.submit<Result>(request, options);
-				if (request.kind !== "query" || request.statement.params?.[0] !== `e-${slow}`) return handle;
-				handle.result.catch(() => {});
-				return { ...handle, result: Promise.reject(new DbOwnerDeadlineError(handle.job.id)) };
-			},
-		};
-		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "signet.db"), owner: timesOut }));
+		await interceptOwner((_operation, params) =>
+			params[0] === `e-${slow}` ? new DbOwnerDeadlineError(slow) : undefined,
+		);
 
 		const partial: unknown[] = [];
 		let compared = 0;
@@ -323,9 +356,9 @@ describe("deduplication scope", () => {
 		} while (cursor !== undefined && calls < 5);
 
 		expect(cursor).toBeUndefined();
-		expect(calls).toBe(expected);
+		expect(calls).toBe(3);
 		expect(compared).toBe(119);
-		expect(partial).toEqual([expect.stringContaining(slow)]);
+		expect(partial).toEqual(Array(timeouts).fill(expect.stringContaining(slow)));
 	});
 
 	it("reports merged exact duplicates even when the similarity search cannot run", async () => {
@@ -351,14 +384,17 @@ describe("deduplication scope", () => {
 		for (let i = 0; i < 70; i++) seed(`other-${i}`, other, { embedding: vector(0.001 + i * 0.00001) });
 		for (let i = 0; i < 4; i++) seed(`own-far-${i}`, OWN, { embedding: vector(0.01 + i * 0.0001) });
 		seed("own-start", OWN, { embedding: vector(0) });
+		seed("own-unprojected", OWN, { embedding: vector(0, 30) });
+		db.prepare("DELETE FROM vec_embeddings WHERE id = 'e-own-unprojected'").run();
 
 		expect(await dedupe()).toMatchObject({ affected: 5, clusters: 1 });
-		expect(live().filter((id) => id.startsWith("own"))).toHaveLength(1);
+		expect(live().filter((id) => id.startsWith("own"))).toHaveLength(2);
 		expect(live().filter((id) => id.startsWith("other"))).toHaveLength(70);
 	});
 
 	it("stops at its time limit and says so, on dry runs too", async () => {
 		for (let i = 0; i < 5; i++) seed(`own-${i}`, OWN, { embedding: vector(0, i * 2) });
+		await interceptOwner(() => undefined, 1_100);
 
 		for (const dryRun of [true, false]) {
 			const result = await deduplicateMemories(
@@ -366,10 +402,163 @@ describe("deduplication scope", () => {
 				DEFAULT_PIPELINE_V2,
 				{ actor: "test", actorType: "operator", reason: "test", requestId: "test" },
 				createRateLimiter(),
-				{ agentId: OWN.agent, semanticEnabled: true, semanticBudgetMs: 0, dryRun },
+				{ agentId: OWN.agent, semanticEnabled: true, semanticBudgetMs: 1_000, dryRun },
 			);
 			expect(result.details).toMatchObject({ semanticExamined: 1, semanticStoppedEarly: true });
 		}
+	});
+
+	it("gives every similarity query only the time left in the search", async () => {
+		for (let i = 0; i < 3; i++) seed(`own-${i}`, OWN, { embedding: vector(0, i * 2) });
+		const deadlines: number[] = [];
+		await interceptOwner((operation, _params, options) => {
+			if (operation.startsWith("repair.semantic-duplicates")) deadlines.push(options.deadlineMs);
+			return undefined;
+		});
+
+		await deduplicateMemories(
+			accessor,
+			DEFAULT_PIPELINE_V2,
+			{ actor: "test", actorType: "operator", reason: "test", requestId: "test" },
+			createRateLimiter(),
+			{ agentId: OWN.agent, semanticEnabled: true, semanticBudgetMs: 3_000 },
+		);
+
+		expect(deadlines.length).toBeGreaterThan(3);
+		expect(Math.max(...deadlines)).toBeLessThanOrEqual(3_000);
+	});
+
+	it.each([".schema", ".candidates", ".window"])("reports a timed-out %s query as partial", async (stage) => {
+		seed("own-1", OWN);
+		seed("own-2", OWN, { embedding: vector(0.01) });
+		await interceptOwner((operation) => (operation.endsWith(stage) ? new DbOwnerDeadlineError("slow") : undefined));
+
+		expect(await dedupe()).toMatchObject({
+			outcome: { status: "partial" },
+			affected: 0,
+			details: { semanticStoppedEarly: true },
+		});
+	});
+
+	it.each([".schema", ".candidates", ".window"])(
+		"reports unavailable and changes nothing when the owner dies at the %s query",
+		async (stage) => {
+			for (const id of ["own-1", "own-2", "own-3"]) seed(id, OWN);
+			await interceptOwner((operation) => (operation.endsWith(stage) ? new DbOwnerDiedError() : undefined));
+
+			const response = await request("/api/repair/deduplicate", { agentId: OWN.agent, semanticEnabled: true });
+
+			expect(response.status).toBe(503);
+			expect(await response.json()).toMatchObject({ outcome: { status: "unavailable" }, affected: 0 });
+			expect(live()).toHaveLength(3);
+		},
+	);
+
+	it.each([
+		["the owner dies", () => new DbOwnerDiedError(), 503, "unavailable"],
+		["the search fails", () => new Error("broken"), 500, "failed"],
+	])("keeps earlier agents' results when %s on a later agent", async (_case, failure, status, outcome) => {
+		for (const agent of ["agent-a", "agent-b", "agent-c"]) {
+			seed(`${agent}-1`, { ...OWN, agent });
+			seed(`${agent}-2`, { ...OWN, agent }, { embedding: vector(0.01) });
+		}
+		await interceptOwner((operation, params) =>
+			operation.endsWith(".candidates") && params[0] === "agent-b" ? failure() : undefined,
+		);
+
+		const response = await request("/api/repair/deduplicate", { scope: "all", semanticEnabled: true });
+
+		expect(response.status).toBe(status);
+		expect(await response.json()).toMatchObject({
+			outcome: { status: outcome },
+			affected: 1,
+			details: { failedAgent: "agent-b", agentsNotReached: expect.arrayContaining(["agent-c"]) },
+		});
+		expect(live()).toHaveLength(5);
+	});
+
+	it("still fails a single agent's request on an unexpected error", async () => {
+		seed("own-1", OWN);
+		await interceptOwner((operation) => (operation.endsWith(".candidates") ? new Error("broken") : undefined));
+
+		const response = await request("/api/repair/deduplicate", { agentId: OWN.agent, semanticEnabled: true });
+
+		expect(response.status).toBe(500);
+	});
+
+	it.each([".window", ".identity-neighbors"])(
+		"skips a starting row whose vector is gone before the %s query",
+		async (stage) => {
+			for (let i = 0; i < 70; i++) {
+				seed(`other-${i}`, { ...OWN, agent: "agent-b" }, { embedding: vector(0.001) });
+			}
+			seed("own-far", OWN, { embedding: vector(0.01) });
+			seed("own-start", OWN);
+			await interceptOwner((operation, params) => {
+				if (operation.endsWith(stage)) db.prepare("DELETE FROM vec_embeddings WHERE id = ?").run(String(params[0]));
+				return undefined;
+			});
+
+			expect(await dedupe()).toMatchObject({ outcome: { status: "completed" }, affected: 0 });
+			expect(live()).toHaveLength(72);
+		},
+	);
+
+	it.each(["own-1", "own-3"])("keeps a pair when the vector of %s is replaced before the write", async (replaced) => {
+		seed("own-1", OWN);
+		seed("own-3", OWN, { embedding: vector(0.01) });
+		beforeWrite = () => replaceVector(replaced, vector(0, 40));
+
+		expect(await dedupe()).toMatchObject({ affected: 0 });
+		expect(live()).toEqual(["own-1", "own-3"]);
+	});
+
+	it("merges the rest of a group when one member is pinned before the write", async () => {
+		for (const id of ["own-1", "own-2", "own-3"]) seed(id, OWN);
+		beforeWrite = () => {
+			db.prepare("UPDATE memories SET pinned = 1 WHERE id = 'own-1'").run();
+		};
+
+		expect(await dedupe()).toMatchObject({ affected: 1 });
+		expect(live()).toContain("own-1");
+		expect(live()).toHaveLength(2);
+	});
+
+	it.each(["own-keeper", "own-start"])("counts %s once when it has two embeddings", async (twice) => {
+		seed("own-keeper", OWN);
+		seed("own-start", OWN, { embedding: vector(0.01) });
+		db.prepare("UPDATE memories SET importance = 0.9 WHERE id = 'own-keeper'").run();
+		addEmbedding(twice, vector(0.02));
+
+		expect(await dedupe()).toMatchObject({ affected: 1, clusters: 1, details: { semanticExamined: 1 } });
+		expect(live()).toEqual(["own-keeper"]);
+	});
+
+	it.each([null, ""])("never merges a row whose owner is %p with the default agent's", async (ownerless) => {
+		const byDefault = { ...OWN, agent: "default" };
+		seed("default-exact", byDefault, { content: "same text", embedding: vector(0, 10) });
+		seed("lost-exact", byDefault, { content: "same text", embedding: vector(0, 20) });
+		seed("default-near", byDefault);
+		seed("lost-near", byDefault, { embedding: vector(0.01) });
+		db.prepare("UPDATE memories SET agent_id = ? WHERE id LIKE 'lost-%'").run(ownerless);
+
+		expect(await dedupe({ agentId: "default" })).toMatchObject({ affected: 0 });
+		expect(live()).toHaveLength(4);
+	});
+
+	it.each([
+		["exact", "same text"],
+		["similar", undefined],
+	])("keeps an %s pair when one row loses its owner before the write", async (_kind, content) => {
+		const byDefault = { ...OWN, agent: "default" };
+		seed("default-1", byDefault, { content });
+		seed("default-2", byDefault, { content, embedding: vector(0.01) });
+		beforeWrite = () => {
+			db.prepare("UPDATE memories SET agent_id = NULL WHERE id = 'default-1'").run();
+		};
+
+		expect(await dedupe({ agentId: "default" })).toMatchObject({ affected: 0 });
+		expect(live()).toHaveLength(2);
 	});
 
 	it("reports similarity cleanup unavailable without the DB owner and changes nothing", async () => {

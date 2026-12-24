@@ -63,7 +63,7 @@ export function countUnhinted(db: ReadDb, after: string): number {
 }
 
 export const DEDUP_AGENT = "COALESCE(NULLIF(m.agent_id, ''), 'default') = ?";
-export const DEDUP_IDENTITY = `json_object('agentId', COALESCE(NULLIF(m.agent_id, ''), 'default'), 'project', COALESCE(m.project, ''), 'scope', COALESCE(m.scope, '__NULL__'), 'visibility', COALESCE(m.visibility, 'global'), 'compartmentId', m.compartment_id)`;
+export const DEDUP_IDENTITY = `json_object('agentId', m.agent_id, 'project', COALESCE(m.project, ''), 'scope', COALESCE(m.scope, '__NULL__'), 'visibility', COALESCE(m.visibility, 'global'), 'compartmentId', m.compartment_id)`;
 export const DEDUP_MEMBER = `m.is_deleted = 0 AND ${DEDUP_AGENT} AND ${DEDUP_IDENTITY} = ?`;
 export const DEDUP_UNPROTECTED = "m.pinned = 0 AND m.manual_override = 0";
 
@@ -71,12 +71,28 @@ export const EMBEDDING_INDEX_STATE_TABLE_SQL =
 	"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'embedding_index_state'";
 export const ACTIVE_EMBEDDING_PROFILE_SQL = "SELECT active_profile_json FROM embedding_index_state WHERE id = 1";
 
-const seedVector = (table: string): string => `(SELECT embedding FROM ${table} WHERE id = ?)`;
+const CURRENT_EMBEDDING = `e.id = (SELECT n.id FROM embeddings n
+	WHERE n.source_type = 'memory' AND n.source_id = m.id ORDER BY n.created_at DESC, n.id DESC LIMIT 1)`;
+
+const nearSeed = (table: string): string => `${table} s CROSS JOIN ${table} v
+	WHERE s.id = ? AND v.embedding MATCH s.embedding AND v.k = ?`;
+
+export function semanticUnchangedSql(columns: string, table: string): string {
+	return `SELECT ${columns} FROM memories m
+		 WHERE m.id = ? AND ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED} AND m.content IS ?
+		   AND EXISTS (
+			SELECT 1 FROM embeddings e
+			JOIN ${table} v ON v.id = e.id
+			JOIN ${table} s ON s.id = ?
+			WHERE e.id = ? AND e.source_id = m.id AND ${CURRENT_EMBEDDING}
+			  AND (v.id = s.id OR 1 - vec_distance_cosine(s.embedding, v.embedding) >= ?)
+		   )`;
+}
 
 export function semanticCandidatesSql(table: string): string {
 	return `SELECT m.id, m.content, m.created_at AS createdAt, e.id AS embeddingId, ${DEDUP_IDENTITY} AS identity
 			 FROM memories m
-			 JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
+			 JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id AND ${CURRENT_EMBEDDING}
 			 JOIN ${table} v ON v.id = e.id
 			 WHERE m.is_deleted = 0 AND ${DEDUP_UNPROTECTED}
 			   AND ${DEDUP_AGENT}
@@ -87,10 +103,10 @@ export function semanticCandidatesSql(table: string): string {
 
 export function semanticWindowSql(table: string): string {
 	return `WITH hits AS MATERIALIZED (
-			SELECT id, distance FROM ${table} WHERE embedding MATCH ${seedVector(table)} AND k = ?
+			SELECT v.id, v.distance FROM ${nearSeed(table)}
 		 )
 		 SELECT m.id, e.id AS embeddingId, hits.distance,
-			CASE WHEN ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED} THEN m.content END AS content
+			CASE WHEN ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED} AND ${CURRENT_EMBEDDING} THEN m.content END AS content
 		 FROM hits
 		 LEFT JOIN embeddings e ON e.id = hits.id AND e.source_type = 'memory'
 		 LEFT JOIN memories m ON m.id = e.source_id
@@ -99,13 +115,15 @@ export function semanticWindowSql(table: string): string {
 
 export function semanticIdentityNeighborsSql(table: string): string {
 	return `SELECT m.id, e.id AS embeddingId, m.content, v.distance
-			 FROM ${table} v
+			 FROM ${table} s
+			 CROSS JOIN ${table} v
 			 JOIN embeddings e ON e.id = v.id
 			 JOIN memories m ON m.id = e.source_id
-			 WHERE v.embedding MATCH ${seedVector(table)} AND k = ?
+			 WHERE s.id = ? AND v.embedding MATCH s.embedding AND v.k = ?
 			   AND v.id IN (
 				SELECT e.id FROM memories m
-				JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id
+				JOIN embeddings e ON e.source_type = 'memory' AND e.source_id = m.id AND ${CURRENT_EMBEDDING}
+				JOIN ${table}_rowids stored ON stored.id = e.id
 				WHERE ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED}
 			   )
 			 ORDER BY v.distance`;
