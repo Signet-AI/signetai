@@ -777,7 +777,7 @@ describe("deduplication scope", () => {
 	const writeFailures = [
 		["a failed write", () => new Error("broken"), 500, "failed"],
 		["owner death", () => new DbOwnerDiedError(), 503, "unavailable"],
-		["a write deadline", () => new DbOwnerDeadlineError("slow"), 200, "partial"],
+		["a write deadline", () => new DbOwnerDeadlineError("slow"), 503, "unavailable"],
 	] as const;
 	const groups = [
 		["exact", false],

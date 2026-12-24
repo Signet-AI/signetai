@@ -2133,7 +2133,9 @@ export async function deduplicateMemories(
 	const stopAtFailedWrite = (error: unknown): null => {
 		const failed = "a deduplication write failed";
 		logger.error("pipeline", failed, error instanceof Error ? error : new Error(String(error)), { action });
-		writeFailure = repairErrorOutcome(error, "a deduplication write timed out", failed);
+		writeFailure = isDbOwnerUnavailable(error)
+			? { status: "unavailable", reason: "a deduplication write did not finish", retryAfterMs: 1000 }
+			: { status: "failed", code: "agent_repair_failed", reason: failed };
 		return null;
 	};
 	for (const cluster of hashClusters) {
