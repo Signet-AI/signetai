@@ -36,6 +36,7 @@ beforeEach(() => {
 	pod = join(root, "pod");
 	for (const path of [
 		"package.json",
+		"platform/core/src/routing.ts",
 		"scripts/bench-memory.ts",
 		"scripts/autoresearch-memorybench.ts",
 		"memorybench/src",
@@ -406,11 +407,31 @@ ${extraTarget}`,
 		60_000,
 	);
 
+	test.each(["endpoint", "baseUrl", "base_url"])(
+		"a reused workspace may name its loopback endpoint %s",
+		(key) => {
+			const workspace = localWorkspace("");
+			const path = join(workspace, "agents/agent.yaml");
+			write(path, readFileSync(path, "utf8").replace("endpoint:", `${key}:`));
+
+			const result = localOnly(workspace);
+
+			expect(result.status, result.output).toBe(0);
+			expect(plans(result.output)[0]).toMatchObject({ dreaming: { endpoint: "http://127.0.0.1:8000/v1" } });
+		},
+		60_000,
+	);
+
 	test.each([
 		["embedding:\n  provider: openai\n", "", [], "embedding provider openai (default endpoint)"],
 		["embedding:\n  provider: ollama\n  base_url: https://embed.example.com\n", "", [], "embedding provider ollama"],
 		["embedding:\n  provider: native\n  base_url: https://embed.example.com\n", "", [], "embedding provider native"],
-		["", "    extra:\n      executor: anthropic\n", [], "inference target extra"],
+		[
+			"",
+			"    extra:\n      executor: anthropic\n      models:\n        default:\n          model: remote\n",
+			[],
+			"inference target extra",
+		],
 		["", "", ["-p", "rag"], "MemoryBench provider rag"],
 	])(
 		"--local-only refuses %j %j %j",
