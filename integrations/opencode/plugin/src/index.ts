@@ -289,9 +289,9 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 		reason: string,
 		previous: Promise<RecordedTurn | undefined> | undefined,
 	): Promise<RecordedTurn | undefined> {
+		const reading = readMessages(oc, sid).catch(() => []);
 		const recorded = await previous?.catch(() => undefined);
-		const read = await readMessages(oc, sid).catch(() => []);
-		const messages = read.filter(({ info }) => info.summary !== true);
+		const messages = (await reading).filter(({ info }) => info.summary !== true);
 		const transcript = buildTranscript(messages);
 		const user = messages.filter(({ info }) => info.role === "user").at(-1)?.info.id;
 		const reply = turnReplyText(
