@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { configDirectory } from "@signet/core/private-state";
 import { KimiConnector, buildKimiHookEntries, removeSignetKimiHookBlocks } from "./index.js";
 
 class TempConnector extends KimiConnector {
@@ -91,7 +92,7 @@ describe("KimiConnector.install — config.toml hook registration", () => {
 			result.warnings?.some((warning) => warning.includes("could not parse") && warning.includes(configPath)),
 		).toBe(true);
 		const content = readFileSync(configPath, "utf-8");
-		expect(content).toStartWith("[broken\n\n");
+		expect(content).toStartWith("[broken\n#");
 		expect(content.match(/\[\[hooks\]\]/g)?.length).toBe(3);
 		expect(readMcpJson().mcpServers).toBeDefined();
 	});
@@ -412,7 +413,7 @@ describe("removeSignetKimiHookBlocks", () => {
 			"# Signet lifecycle hook (managed by signet)",
 			"[[hooks]]",
 			"event = 'SessionStart'",
-			"command = 'SIGNET_DAEMON_URL=\\'http://10.0.0.2:3850\\' signet hook session-start -H kimi'",
+			`command = "SIGNET_DAEMON_URL='http://10.0.0.2:3850' signet hook session-start -H kimi"`,
 			"timeout = 20",
 			"",
 			"[[hooks]]",
@@ -440,54 +441,55 @@ test("removes hooks around 100,000 blank lines and comments in linear time", () 
 
 describe("KimiConnector hooks in a config the person edited", () => {
 	const MINE = "model = 'k'  \n\n\n\n# my notes\n[mcp]\nx = 1\n";
-	const AFTER: Readonly<Record<string, string>> = {
-		"the end of the file": "",
-		"another hook": "[[hooks]]\nevent = 'Stop'\ncommand = 'echo mine'\n",
-		"a table": "[mine]\ny = 2\n",
-		"an array table": "[[mine]]\ny = 2\n",
-		"a comment and a hook": "\n# mine\n[[hooks]]\ncommand = 'echo mine'\n",
-	};
-	const ORDERS: Readonly<Record<string, (event: string, command: string, timeout: string) => string[]>> = {
-		first: (event, command, timeout) => [command, event, timeout],
-		middle: (event, command, timeout) => [event, command, timeout],
-		last: (event, command, timeout) => [event, timeout, command],
-		only: (_event, command) => [command],
-		commented: (event, command, timeout) => [event, `${command} # cleanup`, timeout],
-	};
+	const inside = (lines: string) => (text: string) => text.replace("event = 'SessionEnd'\n", `$&${lines}`);
+	const EDITS: readonly (readonly [string, (text: string) => string, string | null])[] = [
+		["plain", (text) => `y = 2\n${text}`, `y = 2\n${MINE}`],
+		["a comment inside", inside("# why\n\n"), `${MINE}# why\n\n`],
+		["a multi-line array inside", inside('args = [\n  ["mine"],\n]\n'), null],
+		["an extra key", inside("matcher = 'mine'\n"), null],
+		["a table after", (text) => `${text}[mine]\ny = 2\n`, `${MINE}[mine]\ny = 2\n`],
+		["no final newline", (text) => text.trimEnd(), MINE],
+	];
 	const cases = ["\n", "\r\n"].flatMap((eol) =>
-		Object.keys(ORDERS).flatMap((order) => Object.keys(AFTER).map((after) => [eol, order, after] as const)),
+		[true, false].flatMap((recorded) =>
+			EDITS.flatMap(([name, edit, left]) =>
+				[true, false].map((reconnect) => [eol, name, recorded, reconnect, edit, left] as const),
+			),
+		),
 	);
-	const marker = "# Signet lifecycle hook (managed by signet)";
-	const block = /\[\[hooks\]\]\n(event = .*)\n(command = .*signet.*)\n(timeout = .*)\n/g;
 
-	test.each(cases)("line ending %j, command %s, followed by %s", async (eol, order, after) => {
-		const mine = `${MINE}${AFTER[after]}`.replaceAll("\n", eol);
-		const edit = (): void => {
-			const text = readFileSync(configPath, "utf-8").replaceAll("\r\n", "\n");
-			const hooks = text.replace(block, (_all, event: string, command: string, timeout: string) =>
-				["[[hooks]]", ...(ORDERS[order]?.(event, command, timeout) ?? []), ""].join("\n"),
-			);
-			const start = hooks.indexOf(marker);
-			const end = hooks.indexOf(AFTER[after] || "\0", start);
-			const own = end < 0 ? hooks.slice(start) : hooks.slice(start, end);
-			writeFileSync(configPath, `${MINE}\n${own}${AFTER[after]}`.replaceAll("\n", eol));
-		};
-		writeFileSync(configPath, "first = 1\n");
-		const kimi = connector();
-		await kimi.install(tempHome);
-		edit();
-		rmSync(mcpPath);
-		expect(kimi.isInstalled()).toBe(true);
-		await kimi.install(tempHome);
-		const connected = readFileSync(configPath, "utf-8");
-		expect(connected.match(/hook session-end/g)).toHaveLength(1);
-		expect(connected.startsWith(mine)).toBe(true);
-		edit();
-		await kimi.uninstall(tempHome);
-		expect(readFileSync(configPath, "utf-8")).toBe(mine);
-		await kimi.uninstall(tempHome);
-		expect(readFileSync(configPath, "utf-8")).toBe(mine);
-	});
+	test.each(cases)(
+		"line ending %j, %s, recorded=%p, reconnect=%p",
+		async (eol, _name, recorded, reconnect, edit, left) => {
+			const kimi = connector();
+			writeFileSync(configPath, MINE);
+			await kimi.install(tempHome);
+			const edited = edit(readFileSync(configPath, "utf-8")).replaceAll("\n", eol);
+			writeFileSync(configPath, edited);
+			Bun.TOML.parse(edited);
+			rmSync(mcpPath);
+			if (!recorded) rmSync(join(configDirectory(), "connector-installs"), { recursive: true });
+			expect(kimi.isInstalled()).toBe(true);
+
+			if (left === null) {
+				await expect(kimi.install(tempHome)).rejects.toThrow(/config\.toml.*signet hook session-end -H kimi/);
+				await expect(kimi.uninstall(tempHome)).rejects.toThrow(configPath);
+				expect(readFileSync(configPath, "utf-8")).toBe(edited);
+				return;
+			}
+			const mine = left.replaceAll("\n", eol);
+			if (reconnect) {
+				await kimi.install(tempHome);
+				const connected = readFileSync(configPath, "utf-8");
+				expect(connected.startsWith(mine)).toBe(true);
+				expect(connected.match(/^\[\[hooks\]\]/gm)).toHaveLength(3);
+			}
+			for (let i = 0; i < 2; i++) {
+				await kimi.uninstall(tempHome);
+				expect(readFileSync(configPath, "utf-8")).toBe(mine);
+			}
+		},
+	);
 });
 
 function linkWorkspace(name = "workspace"): string {
