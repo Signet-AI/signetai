@@ -325,6 +325,18 @@ inference:
 		60_000,
 	);
 
+	test("a pod checkout older than the kit is refused with how to update it", () => {
+		rmSync(join(repo, "memorybench/src/cli/commands/plan.ts"));
+
+		const result = exec("bash", [join(pod, "kit/pod/start_run.sh"), "stale"]);
+
+		expect(result.status).not.toBe(0);
+		expect(result.output).toContain("older than this kit");
+		expect(result.output).toContain("lme push");
+		expect(result.output).toContain("bootstrap.sh");
+		expect(readdirSync(join(pod, "runs"))).toEqual([]);
+	});
+
 	const canary = (args: string[] = [], env: Record<string, string> = {}): Result =>
 		exec(
 			process.execPath,

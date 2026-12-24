@@ -77,6 +77,8 @@ for i in 1 2 3 4; do ./lme run h$i lme500-s$i --shard $i/4 --max-hours 40; done
 
 Dreaming pass policies: `--policies /path/on/pod.json` takes a JSON object mapping `hygiene`, `content`, and `combined` to policy text (at most 64,000 characters each) and writes it to the run's `memory.dreaming.policies`. Pass types it leaves out keep the built-in default. The file is copied to `/workspace/runs/<run>.policies.json`, and the first 12 characters of its SHA-256 are recorded in the run meta (`default` only when neither a file nor the run's workspace holds policies; the environment and `memorybench/.env` cannot name a file). The evidence bundle from `lme pull` includes the policy file, or the workspace's policies when no file was saved; collection fails, and the bundle stays partial, when that copy is missing or differs from the run's plan. Copy the file onto the pod with `lme exec`. A resumed run keeps the policies it started with.
 
+`lme run` refuses a pod whose Signet checkout is older than the kit and prints the commands that update it.
+
 Pod died or hit `--max-hours`? Runs are resumable: `./lme start h1 && ./lme run h1 lme500 --resume`. A resumed run keeps its questions, so do not pass a selection with `--resume`.
 
 ## What gets measured (and where)
