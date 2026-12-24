@@ -88,7 +88,7 @@ function readSplitQuestions(questionsDir: string): LongMemEvalItem[] {
 
 function readRawQuestions(rawPath: string): LongMemEvalItem[] {
   const items: LongMemEvalItem[] = JSON.parse(readFileSync(rawPath, "utf8"))
-  return items.filter((item) => item.question_id)
+  return [...new Map(items.filter((item) => item.question_id).map((item) => [item.question_id, item])).values()]
 }
 
 export class LongMemEvalBenchmark implements Benchmark {
