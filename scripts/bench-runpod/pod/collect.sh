@@ -4,6 +4,7 @@ source /workspace/kit/pod/env.sh
 run=$1
 exec 8> /workspace/runs/$run.collect.lock
 flock -w 1800 8 || { echo "another collect of $run is still running"; exit 1; }
+rm -f /workspace/runs/$run.collected /workspace/evidence/$run.kind
 [ -f /workspace/runs/$run.exit ] && kind=final || kind=partial
 E=/workspace/evidence/$run; rm -rf "$E"; mkdir -p "$E"
 fail=0
