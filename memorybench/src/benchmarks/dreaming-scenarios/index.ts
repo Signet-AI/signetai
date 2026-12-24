@@ -161,7 +161,8 @@ export class DreamingScenariosBenchmark implements Benchmark {
   private questions: UnifiedQuestion[] = []
   private sessionsByQuestion = new Map<string, UnifiedSession[]>()
 
-  hasLocalData(): boolean {
+  async loadLocal(config?: BenchmarkConfig): Promise<boolean> {
+    await this.load(config)
     return true
   }
 
