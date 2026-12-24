@@ -1468,7 +1468,10 @@ function loadCurrentSchema(db: MigrationDb): void {
 		statement.finalize?.();
 	}
 }
-export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: FtsWriteStatementOwner): T {
+export function withFtsAdmissionWrites<T extends MigrationDb & { readonly inTransaction: boolean }>(
+	db: T,
+	owner?: FtsWriteStatementOwner,
+): T {
 	if (ftsSynchronizedConnections.has(db)) return db;
 	if (
 		!db.prepare("SELECT 1 FROM sqlite_master WHERE name='fts_shard_repairs'").get() ||
@@ -1482,15 +1485,16 @@ export function withFtsAdmissionWrites<T extends MigrationDb>(db: T, owner?: Fts
 	let inside = false;
 	const synchronized = <R>(run: () => R): R => {
 		if (inside) return run();
+		const nested = db.inTransaction;
+		db.exec(nested ? "SAVEPOINT fts_admission_write" : "BEGIN IMMEDIATE");
 		inside = true;
-		db.exec("SAVEPOINT fts_admission_write");
 		try {
 			const result = run();
 			synchronizeFtsAdmissionWritesInTx(db);
-			db.exec("RELEASE fts_admission_write");
+			db.exec(nested ? "RELEASE fts_admission_write" : "COMMIT");
 			return result;
 		} catch (error) {
-			attempt(() => db.exec("ROLLBACK TO fts_admission_write;RELEASE fts_admission_write"));
+			attempt(() => db.exec(nested ? "ROLLBACK TO fts_admission_write;RELEASE fts_admission_write" : "ROLLBACK"));
 			throw error;
 		} finally {
 			inside = false;

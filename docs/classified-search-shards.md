@@ -92,9 +92,14 @@ shard.
 
 `withFtsAdmissionWrites` therefore reads the schema before it compiles any write
 on every compile entry point (`exec`, `run`, `prepare`, `query`) and runs each
-write inside a savepoint that synchronizes admission, including statements
+write inside a transaction that synchronizes admission, including statements
 returned by chained methods. A new entry point the proxy does not intercept
-bypasses both. Inside `BEGIN IMMEDIATE` the schema read cannot race another
+bypasses both. A write that is not already in a transaction starts one with
+`BEGIN IMMEDIATE`, never a bare savepoint: a savepoint starts as a reader, and
+SQLite fails a reader that becomes a writer at once with `SQLITE_BUSY` instead
+of waiting for `busy_timeout`. The DB owner's temporary tables must not take that
+lock, or one long writer would stall every read result, so the owner writes them
+inside its own savepoint (`writeTemporary` in `db-owner-worker.ts`). Inside `BEGIN IMMEDIATE` the schema read cannot race another
 writer; an autocommit write keeps a window between the read and the compile.
 
 ## Write statements are cached per connection, with bounded bindings

@@ -157,6 +157,7 @@ function ownSqliteStatements<T extends SqliteDatabase>(connection: T): T {
 	return connection;
 }
 type SqliteDatabase = {
+	readonly inTransaction: boolean;
 	prepare(sql: string): SqliteStatement;
 	exec(sql: string): void;
 	clearQueryCache?(): void;

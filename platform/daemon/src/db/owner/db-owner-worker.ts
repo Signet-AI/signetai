@@ -95,6 +95,7 @@ interface SqliteStatement {
 }
 
 interface SqliteDatabase {
+	readonly inTransaction: boolean;
 	prepare(sql: string): SqliteStatement;
 	exec(sql: string): void;
 	loadExtension?(path: string): void;
@@ -157,9 +158,22 @@ export function runDbOwnerWorker(): void {
 	let coreConnection: Connection;
 	let coreHandle: CoreHandle;
 	const scopedHeads = new ScopedHeadCache((key) => {
-		db.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
-		db.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
+		writeTemporary(() => {
+			db.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
+			db.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
+		});
 	});
+	const writeTemporary = (run: () => void): void => {
+		db.exec("SAVEPOINT owner_temporary_write");
+		try {
+			run();
+		} catch (error) {
+			db.exec("ROLLBACK TO owner_temporary_write");
+			throw error;
+		} finally {
+			db.exec("RELEASE owner_temporary_write");
+		}
+	};
 	let headDataVersion: unknown;
 	const headClassificationScopes = new Map<string, string>();
 	let parentWatch: ReturnType<typeof setInterval> | undefined;
@@ -203,9 +217,9 @@ export function runDbOwnerWorker(): void {
 				headClassificationScopes.clear();
 			}
 			authorityEpoch = BigInt(epoch);
-			for (const row of db.prepare("SELECT cache_key FROM temp.signet_head_dirty").all<{ cache_key: string }>())
-				scopedHeads.invalidate(row.cache_key);
-			db.exec("DELETE FROM temp.signet_head_dirty");
+			const dirty = db.prepare("SELECT cache_key FROM temp.signet_head_dirty").all<{ cache_key: string }>();
+			for (const row of dirty) scopedHeads.invalidate(row.cache_key);
+			if (dirty.length > 0) writeTemporary(() => db.exec("DELETE FROM temp.signet_head_dirty"));
 		}
 		let frames: Iterable<string>;
 		try {
@@ -1448,7 +1462,7 @@ export function runDbOwnerWorker(): void {
 			const value = await executeInitialization(job.request.agentsDir, context);
 			db = withFtsAdmissionWrites(db);
 			installAuthorityEpoch();
-			installHeadInvalidation();
+			writeTemporary(installHeadInvalidation);
 			return value;
 		}
 		if (job.request.kind === "auth_observations") {
@@ -1600,29 +1614,28 @@ export function runDbOwnerWorker(): void {
 				) {
 					scopedHeads.set(key, fence, { generated: true, status: result.status, content: result.content });
 					try {
-						if (scopedHeads.get(key, fence) !== undefined) {
-							db.prepare("INSERT INTO temp.signet_head_scopes(cache_key,agent_id,compartments_json) VALUES(?,?,?)").run(
-								key,
-								request.agentId,
-								scope.compartments === "all" ? null : JSON.stringify(scope.compartments),
-							);
-							db.prepare(
-								"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id) VALUES(?,?,'head',?)",
-							).run(key, request.agentId, request.agentId);
-							for (const reference of dependencies) {
-								const dependency: unknown = JSON.parse(reference);
-								if (
-									!Array.isArray(dependency) ||
-									typeof dependency[0] !== "string" ||
-									typeof dependency[1] !== "string" ||
-									!(dependency[2] === null || typeof dependency[2] === "number")
-								)
-									throw new Error("Invalid scoped head dependency");
+						if (scopedHeads.get(key, fence) !== undefined)
+							writeTemporary(() => {
 								db.prepare(
-									"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id,compartment_id) VALUES(?,?,?,?,?)",
-								).run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
-							}
-						}
+									"INSERT INTO temp.signet_head_scopes(cache_key,agent_id,compartments_json) VALUES(?,?,?)",
+								).run(key, request.agentId, scope.compartments === "all" ? null : JSON.stringify(scope.compartments));
+								db.prepare(
+									"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id) VALUES(?,?,'head',?)",
+								).run(key, request.agentId, request.agentId);
+								for (const reference of dependencies) {
+									const dependency: unknown = JSON.parse(reference);
+									if (
+										!Array.isArray(dependency) ||
+										typeof dependency[0] !== "string" ||
+										typeof dependency[1] !== "string" ||
+										!(dependency[2] === null || typeof dependency[2] === "number")
+									)
+										throw new Error("Invalid scoped head dependency");
+									db.prepare(
+										"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id,compartment_id) VALUES(?,?,?,?,?)",
+									).run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
+								}
+							});
 					} catch (error) {
 						scopedHeads.invalidate(key);
 						throw error;
