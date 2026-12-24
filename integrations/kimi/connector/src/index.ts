@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { attempt } from "@signet/core/attempt";
 import { parse as parseToml } from "smol-toml";
 import {
 	BaseConnector,
@@ -115,19 +117,25 @@ function serializeHookEntry(entry: KimiHookEntry): string {
 }
 
 const TEXT_VALUE = /^(?:'([^']*)'|"((?:[^"\\]|\\.)*)")\s*(?:#.*)?$/;
-const NUMBER_VALUE = /^\d+\s*(?:#.*)?$/;
+const MANAGED_VALUES = {
+	event: TEXT_VALUE,
+	command: TEXT_VALUE,
+	matcher: /^(?:''|"")\s*(?:#.*)?$/,
+	timeout: /^\d+\s*(?:#.*)?$/,
+} as const;
+const EMPTY_HOOKS = /^hooks[ \t]*=[ \t]*\[[ \t]*\][ \t]*\r?\n?/m;
 
 function tomlLines(content: string): string[] {
 	return content.split(/(?<=\n)/);
 }
 
-function managedValue(line: string, key: "event" | "command" | "timeout"): RegExpExecArray | null {
+function managedValue(line: string, key: keyof typeof MANAGED_VALUES): RegExpExecArray | null {
 	const value = valueAfter(line.replace(/\r?\n?$/, ""), key, "=");
-	return value === undefined ? null : (key === "timeout" ? NUMBER_VALUE : TEXT_VALUE).exec(value);
+	return value === undefined ? null : MANAGED_VALUES[key].exec(value);
 }
 
 function isManagedLine(line: string): boolean {
-	return (["event", "command", "timeout"] as const).some((key) => managedValue(line, key) !== null);
+	return (["event", "command", "matcher", "timeout"] as const).some((key) => managedValue(line, key) !== null);
 }
 
 function signetHookCommand(lines: readonly string[]): string | undefined {
@@ -158,28 +166,44 @@ export function removeSignetKimiHookBlocks(content: string): string {
 	return lines.filter((_line, index) => !removed.has(index)).join("");
 }
 
+function isSignetHook(hook: unknown): boolean {
+	return isJsonObject(hook) && typeof hook.command === "string" && isSignetHookCommand(hook.command, "kimi");
+}
+
+function withSignetHooks(content: string, entries: readonly KimiHookEntry[]): string | null {
+	const cleaned = removeSignetKimiHookBlocks(content);
+	const blocks = entries.map((entry) => `${serializeHookEntry(entry)}\n`).join("");
+	const before = attempt(() => parseToml(content));
+	const base = blocks !== "" && isDeepStrictEqual(before?.hooks, []) ? cleaned.replace(EMPTY_HOOKS, "") : cleaned;
+	const text = `${base}${blocks === "" || base === "" || base.endsWith("\n") ? "" : "\n"}${blocks}`;
+	if (before === undefined) return signetHookCommand(tomlLines(cleaned)) === undefined ? text : null;
+	const { hooks: found = [], ...settings } = before;
+	const mine = Array.isArray(found) ? found.filter((hook) => !isSignetHook(hook)) : [found];
+	const { hooks = [], ...rest } = attempt(() => parseToml(text)) ?? {};
+	const wanted = [...mine, ...[parseToml(blocks).hooks ?? []].flat()];
+	return isDeepStrictEqual(rest, settings) && isDeepStrictEqual([hooks].flat(), wanted) ? text : null;
+}
+
+function unsafeEdit(path: string, content: string): Error {
+	const command = signetHookCommand(tomlLines(removeSignetKimiHookBlocks(content)));
+	const cause =
+		command === undefined
+			? "Its hooks setting is not a list of [[hooks]] tables; change that"
+			: `The Signet hook "${command}" was changed by hand. Move your own settings out of that [[hooks]] table`;
+	return new Error(`Cannot update ${path} without changing your own settings. ${cause}, then connect again`);
+}
+
 function patchConfigToml(ledger: InstallLedger, path: string, entries: readonly KimiHookEntry[]): boolean {
 	const existing = existsSync(path) ? readFileSync(path, "utf-8") : "";
-	const cleaned = removeSignetKimiHookBlocks(existing);
-	const blocks = entries.map(serializeHookEntry).join("\n");
-	const updated = `${cleaned}${cleaned === "" || cleaned.endsWith("\n") ? "" : "\n"}${blocks}\n`;
+	const updated = withSignetHooks(existing, entries);
+	if (updated === null) throw unsafeEdit(path, existing);
 	if (ledger.write(path, updated, { write: writeConfigText })) return true;
 	keepSignetApiKeyFilePrivate(path);
 	return false;
 }
 
 function cleanConfigToml(content: string): string | null {
-	const cleaned = removeSignetKimiHookBlocks(content);
-	return signetHookCommand(tomlLines(cleaned)) === undefined ? cleaned : null;
-}
-
-function assertReplaceableHooks(path: string): void {
-	if (!existsSync(path)) return;
-	const extended = signetHookCommand(tomlLines(removeSignetKimiHookBlocks(readFileSync(path, "utf-8"))));
-	if (extended !== undefined)
-		throw new Error(
-			`Cannot update ${path}: the Signet hook "${extended}" was changed by hand. Move your own settings out of that [[hooks]] table, then connect again`,
-		);
+	return withSignetHooks(content, []);
 }
 
 interface KimiMcpJson {
@@ -255,7 +279,8 @@ export class KimiConnector extends BaseConnector {
 	async install(basePath: string): Promise<InstallResult> {
 		const configPath = this.getConfigPath();
 		const mcpPath = this.getMcpJsonPath();
-		assertReplaceableHooks(configPath);
+		const config = existsSync(configPath) ? readFileSync(configPath, "utf-8") : "";
+		if (withSignetHooks(config, []) === null) throw unsafeEdit(configPath, config);
 		const warnings: string[] = [];
 		const existing = readMcpLauncher(readMcpJson(mcpPath)?.mcpServers?.signet);
 		const hook = readHookLauncher(configPath, warnings);

@@ -492,6 +492,50 @@ describe("KimiConnector hooks in a config the person edited", () => {
 	);
 });
 
+describe("KimiConnector with configs Kimi 1.52 writes", () => {
+	const DEFAULTS =
+		'default_model = ""\nhooks = []\ntelemetry = true\n\n[models]\n\n[mcp.client]\ntool_call_timeout_ms = 60000\n';
+	const hooks = (): unknown => Reflect.get(Bun.TOML.parse(readFileSync(configPath, "utf-8")), "hooks");
+	const savedByKimi = (): string =>
+		buildKimiHookEntries(["signet"])
+			.map(
+				(hook) =>
+					`\n[[hooks]]\nevent = "${hook.event}"\ncommand = "${hook.command}"\nmatcher = ""\ntimeout = ${hook.timeout}\n`,
+			)
+			.join("");
+
+	test("connects over the empty hooks list of a new config and gives it back", async () => {
+		writeFileSync(configPath, DEFAULTS);
+		await connector().install(tempHome);
+		expect(hooks()).toEqual(buildKimiHookEntries(["signet"]));
+		await connector().uninstall(tempHome);
+		expect(readFileSync(configPath, "utf-8")).toBe(DEFAULTS);
+	});
+
+	test("reconnects and disconnects after Kimi saved the config with Signet's hooks in it", async () => {
+		const settings = DEFAULTS.replace("hooks = []\n", "");
+		writeFileSync(configPath, DEFAULTS);
+		await connector().install(tempHome);
+		writeFileSync(configPath, `${settings}${savedByKimi()}`);
+		await connector().install(tempHome);
+		expect(hooks()).toEqual(buildKimiHookEntries(["signet"]));
+		writeFileSync(configPath, `${settings}${savedByKimi()}`);
+		await connector().uninstall(tempHome);
+		expect(Bun.TOML.parse(readFileSync(configPath, "utf-8"))).toEqual(Bun.TOML.parse(settings));
+	});
+
+	const HOOK = "[[hooks]]\ncommand = 'signet hook session-end -H kimi'\n";
+	test.each([
+		["hook lines inside a string", `notes = """\n${HOOK}[example]\n"""\n`],
+		["a table under a Signet hook", `${HOOK}[hooks.options]\nmine = 1\n`],
+		["hooks that is not a list of tables", "hooks = 'mine'\n"],
+	])("refuses and changes nothing: %s", async (_name, config) => {
+		writeFileSync(configPath, config);
+		await expect(connector().install(tempHome)).rejects.toThrow(configPath);
+		expect(readFileSync(configPath, "utf-8")).toBe(config);
+	});
+});
+
 function linkWorkspace(name = "workspace"): string {
 	const path = join(tempHome, name);
 	for (const dir of ["skills/alpha", "memory", ".secrets", ".git"]) mkdirSync(join(path, dir), { recursive: true });
