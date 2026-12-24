@@ -345,8 +345,9 @@ names the key.
 When the answering model, the judge, or the Dreaming provider family uses
 OpenRouter, the wrapper saves a price and spend snapshot (key status plus the
 model's endpoints) before and after the run under
-`memorybench/data/openrouter-snapshots/<run id>/start.json` and `end.json`. It
-reads models from `-j`/`--judge`, `-m`/`--answering-model` (including
+`memorybench/data/openrouter-snapshots/<run id>/start.json` and `end.json`. For
+`run` and `ingest` it takes the models from the run plan, so a resumed run is
+covered. Other commands read models from `-j`/`--judge`, `-m`/`--answering-model` (including
 `--flag=value`), `SIGNET_BENCH_JUDGE`, and `SIGNET_BENCH_ANSWERING_MODEL`,
 authenticates with `OPENROUTER_API_KEY` only, and uses
 `SIGNET_BENCH_OPENROUTER_BASE_URL` when set. Each request times out after 15

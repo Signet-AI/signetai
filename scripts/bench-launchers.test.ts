@@ -142,15 +142,20 @@ function launched(run: string, env: Record<string, string> = {}): { args: string
 	};
 }
 
-function checkpoint(run: string, targetQuestionIds: string[]): void {
+function checkpoint(
+	run: string,
+	targetQuestionIds: string[],
+	judge = "local:served-model",
+	answeringModel = judge,
+): void {
 	write(
 		join(repo, "memorybench/data/runs", run, "checkpoint.json"),
 		JSON.stringify({
 			runId: run,
 			provider: "signet-dreaming",
 			benchmark: "longmemeval",
-			judge: "local:served-model",
-			answeringModel: "local:served-model",
+			judge,
+			answeringModel,
 			targetQuestionIds,
 			questions: {},
 		}),
@@ -441,6 +446,30 @@ ${extraTarget}`,
 		},
 		60_000,
 	);
+
+	test("the OpenRouter snapshot covers the models a resumed reused workspace runs", () => {
+		write(join(repo, "surfaces/dashboard/build/index.html"), "");
+		write(join(root, "router/agents/data/signet.db"), "");
+		write(
+			join(root, "router/agents/agent.yaml"),
+			"inference:\n  targets:\n    background:\n      executor: openrouter\n      models:\n        default:\n          model: vendor/dreaming\n",
+		);
+		checkpoint("routed", ["q1"], "openrouter:vendor/judge", "openrouter:vendor/answering");
+
+		const result = wrapper(["--resume", "run", "-r", "routed", "--no-build", "--workspace", join(root, "router")], {
+			OPENROUTER_API_KEY: "test",
+			SIGNET_BENCH_OPENROUTER_BASE_URL: "http://127.0.0.1:9",
+			SIGNET_BENCH_DREAMING_CONCURRENCY: "0",
+		});
+
+		const start = join(repo, "memorybench/data/openrouter-snapshots/routed/start.json");
+		expect(existsSync(start), result.output).toBe(true);
+		expect(Object.keys(JSON.parse(readFileSync(start, "utf8")).endpoints).sort()).toEqual([
+			"vendor/answering",
+			"vendor/dreaming",
+			"vendor/judge",
+		]);
+	}, 60_000);
 
 	test.each([[["--dry-run"]], [["--no-build"]]])(
 		"no key in an endpoint URL is printed %p",

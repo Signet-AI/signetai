@@ -12,7 +12,6 @@ import {
 	openRouterSnapshotApiKey,
 	openRouterSnapshotDir,
 	openRouterSnapshotModels,
-	openRouterSnapshotNeeded,
 	writeOpenRouterSnapshot,
 	benchUsesSubscription,
 	benchDreamingCodemode,
@@ -70,6 +69,8 @@ inference:
           model: glm-5.3-flash
       endpoint: https://open.bigmodel.cn/api/coding/paas/v4
 `;
+
+const zai = { model: "glm-5.3-flash", providerFamily: "zai-coding-cn" };
 
 describe("MemoryBench launcher", () => {
 	test("treats loopback inference endpoints as local so they need no API key", () => {
@@ -465,17 +466,15 @@ describe("MemoryBench launcher", () => {
 
 	test("detects snapshot models from judge and answering-model CLI args", () => {
 		const env = { SIGNET_BENCH_ANSWERING_MODEL: "openrouter:a/b" };
-		expect(openRouterSnapshotModels(env, "zai-coding-cn", ["run", "-j", "openrouter:c/d"])).toEqual(["a/b", "c/d"]);
-		expect(openRouterSnapshotModels(env, "zai-coding-cn", ["run", "--answering-model=openrouter:e/f"])).toEqual([
-			"a/b",
-			"e/f",
+		expect(openRouterSnapshotModels(env, zai, ["run", "-j", "openrouter:c/d"])).toEqual(["a/b", "c/d"]);
+		expect(openRouterSnapshotModels(env, zai, ["run", "--answering-model=openrouter:e/f"])).toEqual(["a/b", "e/f"]);
+		expect(openRouterSnapshotModels({}, zai, ["run", "--judge=openrouter:g/h", "-m=openrouter:i/j"])).toEqual([
+			"g/h",
+			"i/j",
 		]);
-		expect(
-			openRouterSnapshotModels({}, "zai-coding-cn", ["run", "--judge=openrouter:g/h", "-m=openrouter:i/j"]),
-		).toEqual(["g/h", "i/j"]);
-		expect(openRouterSnapshotModels({}, "zai-coding-cn", ["run", "-j", "glm-5.3-flash"])).toEqual([]);
-		expect(openRouterSnapshotNeeded({}, "zai-coding-cn", ["run", "--judge", "openrouter:c/d"])).toBe(true);
-		expect(openRouterSnapshotNeeded({}, "zai-coding-cn", ["run", "--judge", "glm-5.3-flash"])).toBe(false);
+		expect(openRouterSnapshotModels({}, zai, ["run", "-j", "glm-5.3-flash"])).toEqual([]);
+		expect(openRouterSnapshotModels({}, zai, ["run", "--judge", "openrouter:c/d"])).toEqual(["c/d"]);
+		expect(openRouterSnapshotModels({}, zai, ["run", "--judge", "glm-5.3-flash"])).toEqual([]);
 	});
 
 	test("removes a stale recall evidence limit when the env is unset", async () => {
@@ -560,15 +559,15 @@ describe("MemoryBench launcher", () => {
 			const baseUrl = `http://127.0.0.1:${server.port}/api/v1`;
 			expect(openRouterApiBaseUrl({ SIGNET_BENCH_OPENROUTER_BASE_URL: baseUrl })).toBe(baseUrl);
 			expect(openRouterApiBaseUrl({})).toBe("https://openrouter.ai/api/v1");
-			expect(openRouterSnapshotModels({}, "zai-coding-cn")).toEqual([]);
+			expect(openRouterSnapshotModels({}, zai)).toEqual([]);
 			expect(
 				openRouterSnapshotModels(
 					{ SIGNET_BENCH_ANSWERING_MODEL: "openrouter:a/b", SIGNET_BENCH_JUDGE: "openrouter:c/d" },
-					"zai-coding-cn",
+					zai,
 				),
 			).toEqual(["a/b", "c/d"]);
-			expect(openRouterSnapshotNeeded({}, "zai-coding-cn")).toBe(false);
-			expect(openRouterSnapshotNeeded({}, "openrouter")).toBe(true);
+			expect(openRouterSnapshotModels({}, zai)).toEqual([]);
+			expect(openRouterSnapshotModels({}, { model: "e/f", providerFamily: "openrouter" })).toEqual(["e/f"]);
 
 			const snapshot = await captureOpenRouterSnapshot(baseUrl, "or-test-key", ["a/b"]);
 			const startPath = writeOpenRouterSnapshot(root, "start", snapshot);

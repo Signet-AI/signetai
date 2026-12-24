@@ -695,11 +695,18 @@ export function openRouterSnapshotApiKey(env: NodeJS.ProcessEnv): string {
 
 export function openRouterSnapshotModels(
 	env: NodeJS.ProcessEnv,
-	providerFamily: string,
+	dreaming: Pick<BenchModelConfig, "model" | "providerFamily">,
 	args: readonly string[] = [],
+	planned?: MemoryBenchPlan,
 ): string[] {
 	const models = new Set<string>();
-	if (providerFamily === "openrouter") models.add(resolveBenchModel(env).model);
+	if (dreaming.providerFamily === "openrouter") models.add(dreaming.model);
+	if (planned) {
+		for (const role of [planned.extraction, planned.answering, planned.judge]) {
+			if (role?.provider === "openrouter") models.add(role.model);
+		}
+		return [...models];
+	}
 	for (const name of ["SIGNET_BENCH_ANSWERING_MODEL", "SIGNET_BENCH_JUDGE"]) {
 		const raw = env[name]?.trim();
 		if (raw?.startsWith(OPENROUTER_MODEL_PREFIX)) models.add(raw.slice(OPENROUTER_MODEL_PREFIX.length));
@@ -710,14 +717,6 @@ export function openRouterSnapshotModels(
 		}
 	}
 	return [...models];
-}
-
-export function openRouterSnapshotNeeded(
-	env: NodeJS.ProcessEnv,
-	providerFamily: string,
-	args: readonly string[] = [],
-): boolean {
-	return providerFamily === "openrouter" || openRouterSnapshotModels(env, providerFamily, args).length > 0;
 }
 
 function snapshotErrorMessage(error: unknown): string {
@@ -963,16 +962,17 @@ async function main(): Promise<void> {
 	};
 	const setupArgs = buildSetupArgs(agentsDir, port, model);
 	const snapshotApiKey = openRouterSnapshotApiKey(process.env);
-	const snapshotModels = openRouterSnapshotModels(process.env, model.providerFamily, parsed.passthrough);
-	const snapshotNeeded = openRouterSnapshotNeeded(process.env, model.providerFamily, parsed.passthrough);
 	const snapshotDir = openRouterSnapshotDir(runId);
 	let daemon: ReturnType<typeof spawn> | null = null;
+	let snapshotModels: string[] = [];
 	let snapshotStarted = false;
 
 	try {
 		const memorybench = resolvesPlan
 			? resolveMemoryBenchPlan(memorybenchArgs, { ...env, HOME: process.env.HOME })
 			: null;
+		snapshotModels = openRouterSnapshotModels(process.env, model, parsed.passthrough, memorybench ?? undefined);
+		const snapshotNeeded = snapshotModels.length > 0;
 		const embeddings = workspaceEmbedding(existing);
 		const dreaming: PlannedModel = {
 			model: model.model,
