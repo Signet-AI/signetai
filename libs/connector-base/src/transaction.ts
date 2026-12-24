@@ -11,7 +11,7 @@ import {
 	unlinkSync,
 } from "node:fs";
 import { dirname } from "node:path";
-import { atomicWriteText, followLink, lstat } from "./files";
+import { atomicWriteText, canonical, lstat } from "./files";
 
 interface Undo {
 	readonly path: string;
@@ -46,7 +46,7 @@ export function capture(path: string): void {
 	const undo = flow.getStore();
 	if (!undo) return;
 	save(undo, path);
-	if (lstat(path)?.isSymbolicLink()) save(undo, followLink(path));
+	if (lstat(path)?.isSymbolicLink()) save(undo, canonical(path));
 }
 
 export function removeFile(path: string): void {

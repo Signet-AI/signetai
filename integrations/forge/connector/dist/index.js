@@ -84,7 +84,7 @@ import {
   writeFileSync,
   writeSync as writeSync2
 } from "node:fs";
-import { dirname as dirname4, join as join6, resolve as resolve4 } from "node:path";
+import { basename as basename2, dirname as dirname4, join as join6, resolve as resolve4 } from "node:path";
 import { statSync as statSync2 } from "node:fs";
 import { readFileSync as readFileSync4 } from "node:fs";
 import { join as join7 } from "node:path";
@@ -102,28 +102,26 @@ import {
 } from "node:fs";
 import { dirname as dirname5 } from "node:path";
 import { existsSync as existsSync3, lstatSync as lstatSync2, readdirSync as readdirSync2, readlinkSync as readlinkSync3, statSync as statSync4 } from "node:fs";
-import { basename as basename2, dirname as dirname6, join as join10, resolve as resolve6 } from "node:path";
+import { basename as basename3, dirname as dirname6, join as join10, resolve as resolve6 } from "node:path";
 import { existsSync as existsSync4, statSync as statSync5 } from "node:fs";
 import { dirname as dirname7, isAbsolute, join as join11, parse, win32 } from "node:path";
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { createHash as createHash5 } from "node:crypto";
 import {
   chmodSync as chmodSync3,
-  existsSync as existsSync5,
   mkdirSync as mkdirSync3,
   readFileSync as readFileSync6,
   readdirSync as readdirSync3,
   readlinkSync as readlinkSync4,
-  realpathSync as realpathSync2,
   rmdirSync as rmdirSync2,
   statSync as statSync6,
   symlinkSync as symlinkSync2,
   unlinkSync as unlinkSync2
 } from "node:fs";
-import { basename as basename3, dirname as dirname8, join as join12, resolve as resolve7 } from "node:path";
+import { basename as basename4, dirname as dirname8, join as join12, resolve as resolve7 } from "node:path";
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
 import { join as join13 } from "node:path";
-import { existsSync as existsSync6, readFileSync as readFileSync7, realpathSync as realpathSync3, renameSync as renameSync3, statSync as statSync7, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync7, realpathSync as realpathSync2, renameSync as renameSync3, statSync as statSync7, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname9, isAbsolute as isAbsolute2, join as join14, relative, sep } from "node:path";
 var __esm2 = (fn, res, err) => () => {
   if (fn)
@@ -9106,15 +9104,21 @@ function containsSignetApiKey(content) {
 function lstat2(path) {
   return lstatSync(path, { throwIfNoEntry: false });
 }
-function followLink(path) {
-  if (!lstat2(path)?.isSymbolicLink())
+function canonical(path, hops = 40) {
+  const found = attempt(() => realpathSync(path));
+  if (found !== undefined)
+    return found;
+  if (hops === 0)
+    throw new Error(`Too many links at ${path}`);
+  const parent = dirname4(path);
+  if (parent === path)
     return path;
-  if (statSync3(path, { throwIfNoEntry: false }))
-    return realpathSync(path);
-  return followLink(resolve4(dirname4(path), readlinkSync(path)));
+  const here = join6(canonical(parent, hops), basename2(path));
+  const target = attempt(() => readlinkSync(here));
+  return target === undefined ? here : canonical(resolve4(dirname4(here), target), hops - 1);
 }
 function atomicWriteText(file, content, mode) {
-  const path = followLink(file);
+  const path = canonical(file);
   const tmp = join6(dirname4(path), `.${randomBytes(6).toString("hex")}.tmp`);
   const existing = mode === undefined ? statSync3(path, { throwIfNoEntry: false }) : undefined;
   let writeMode = mode ?? (existing ? existing.mode & 511 : undefined);
@@ -9156,7 +9160,7 @@ function capture(path) {
     return;
   save(undo, path);
   if (lstat2(path)?.isSymbolicLink())
-    save(undo, followLink(path));
+    save(undo, canonical(path));
 }
 function removeFile(path) {
   const undo = flow.getStore();
@@ -9294,7 +9298,7 @@ function workspace(dir) {
   return existsSync3(join10(dir, "agent.yaml"));
 }
 function skills(dir) {
-  return basename2(dir) === "skills" && workspace(dirname6(dir));
+  return basename3(dir) === "skills" && workspace(dirname6(dir));
 }
 function directory(path) {
   return statSync4(path, { throwIfNoEntry: false })?.isDirectory() === true;
@@ -9320,7 +9324,7 @@ function prune(dir, owned) {
     if (!lstatSync2(path, { throwIfNoEntry: false })?.isSymbolicLink())
       continue;
     const target = resolve6(dir, readlinkSync3(path));
-    if (basename2(target) !== name || !owned(dirname6(target)) || existsSync3(target) && !directory(target))
+    if (basename3(target) !== name || !owned(dirname6(target)) || existsSync3(target) && !directory(target))
       continue;
     removeFile(path);
     removed.push(path);
@@ -9514,41 +9518,27 @@ function readBytes(path) {
     throw new Error(`Cannot read ${path}: it is a folder`);
   return readFileSync6(path);
 }
-function reach(path) {
+function present(real) {
   try {
-    return statSync6(path);
+    return lstat2(real);
   } catch (error) {
-    if (error instanceof Error && "code" in error && ["ENOENT", "ENOTDIR", "ELOOP"].includes(String(error.code)))
+    if (error instanceof Error && "code" in error && error.code === "ENOTDIR")
       return;
     throw error;
   }
 }
-function look(path) {
-  const parent = dirname8(path);
-  if (parent !== path) {
-    const above = look(parent);
-    if (above === "absent")
-      return "absent";
-    if (above !== "dir" && !reach(parent)?.isDirectory())
-      return "blocked";
-  }
-  const stat = lstat2(path);
-  if (!stat)
-    return "absent";
-  if (stat.isSymbolicLink())
-    return "link";
-  if (stat.isDirectory())
-    return "dir";
-  return stat.isFile() ? "file" : "other";
+function location(kind, path) {
+  return kind === "file" ? canonical(path) : join12(canonical(dirname8(path)), basename4(path));
 }
 function parseEntry(value) {
-  if (isJsonObject(value) && typeof value.path === "string") {
-    if (value.kind === "dir")
-      return { kind: "dir", path: value.path };
-    if (value.kind === "link" && typeof value.target === "string")
-      return { kind: "link", path: value.path, target: value.target };
-    if (value.kind === "file" && (value.hash === null || typeof value.hash === "string") && (value.prior === null || typeof value.prior === "string"))
-      return { kind: "file", path: value.path, hash: value.hash, prior: value.prior };
+  if (isJsonObject(value) && typeof value.path === "string" && typeof value.real === "string") {
+    const { kind, path, real, target, hashes, prior } = value;
+    if (kind === "dir")
+      return { kind, path, real };
+    if (kind === "link" && typeof target === "string")
+      return { kind, path, real, target };
+    if (kind === "file" && Array.isArray(hashes) && hashes.every((hash) => typeof hash === "string") && (prior === null || typeof prior === "string"))
+      return { kind, path, real, hashes, prior };
   }
   throw new Error("Connector install ledger has an invalid entry");
 }
@@ -9566,12 +9556,6 @@ function removeBytecode(dir) {
       removeFile(join12(cache, entry.name));
   if (readdirSync3(cache).length === 0)
     rmdirSync2(cache);
-}
-function canonical(path) {
-  if (reach(path))
-    return realpathSync2(path);
-  const parent = dirname8(path);
-  return parent === path ? path : join12(canonical(parent), basename3(path));
 }
 function withoutSignetKeys(bytes) {
   return bytes.includes("sig_sk_") ? Buffer.from(bytes.toString("utf-8").replace(/sig_sk_[^\s"'\\]+/g, "")) : bytes;
@@ -9596,18 +9580,38 @@ class InstallLedger {
     const raw = readBytes(this.file);
     if (raw === null)
       return;
-    const parsed = attempt(() => JSON.parse(raw.toString("utf-8")));
-    if (!isJsonObject(parsed) || parsed.version !== 1 || parsed.workspace !== null && typeof parsed.workspace !== "string" || !Array.isArray(parsed.entries))
-      throw new Error(`Connector install ledger is unreadable. Move ${this.file} away, then try again`);
+    const parsed = attempt(() => {
+      const value = JSON.parse(raw.toString("utf-8"));
+      if (!isJsonObject(value) || !Array.isArray(value.entries))
+        return;
+      if (value.workspace !== null && typeof value.workspace !== "string")
+        return;
+      return { workspace: value.workspace, entries: value.entries.map(parseEntry) };
+    });
+    if (parsed === undefined)
+      throw this.unusable(this.file);
     this.recorded = true;
     this.owner = parsed.workspace;
-    this.entries = parsed.entries.map(parseEntry);
+    this.entries = parsed.entries;
+    for (const entry of this.entries) {
+      if (entry.kind !== "file" || entry.prior === null)
+        continue;
+      const backup = join12(this.backups, entry.prior);
+      if (!lstat2(backup)?.isFile() || digest2(readFileSync6(backup)) !== entry.prior)
+        throw this.unusable(backup);
+    }
+  }
+  unusable(file) {
+    return new Error(`Cannot use the connector install record: ${file} is missing or damaged. Nothing was changed. Move ${this.dir} away, then try again; Signet then treats this harness as installed without a record`);
   }
   static id(harness, home) {
     return `${harness}.${digest2(Buffer.from(canonical(resolve7(home)))).slice(0, 16)}`;
   }
   get workspace() {
     return this.owner;
+  }
+  get unfinished() {
+    return this.entries.map((entry) => entry.path);
   }
   get exists() {
     return this.recorded;
@@ -9617,80 +9621,62 @@ class InstallLedger {
   }
   enter(workspace) {
     if (!this.ownedBy(workspace)) {
-      const { kept } = this.uninstall();
+      this.uninstall();
       if (this.owner !== null)
-        throw new Error(`Cannot take over from ${this.owner}: could not read or change ${kept.join(", ")}`);
+        throw new Error(`Cannot take over from ${this.owner}: could not read or change ${this.unfinished.join(", ")}`);
     }
     this.owner = workspace;
     return this;
   }
-  write(file, content, options = {}) {
-    const path = followLink(file);
+  write(path, content, options = {}) {
+    const real = canonical(path);
     const bytes = Buffer.from(content);
-    const current = readBytes(path);
-    const superseded = this.superseded(path, current);
-    const prior = this.prior(path, current);
-    capture(path);
-    this.directory(dirname8(path));
-    const previous = this.entries;
-    this.record({ kind: "file", path, hash: digest2(bytes), prior });
-    if (current?.equals(bytes)) {
-      if (options.mode !== undefined && (statSync6(path).mode & 511) !== options.mode)
-        chmodSync3(path, options.mode);
-      if (superseded !== null)
-        this.reclaim(superseded);
-      return false;
-    }
-    try {
-      if (options.write)
-        options.write(path, content);
-      else
-        atomicWriteText(path, content, options.mode);
-    } catch (error) {
-      this.entries = previous;
-      this.persist();
-      throw error;
-    }
-    if (superseded !== null)
-      this.reclaim(superseded);
-    return true;
+    const current = readBytes(real);
+    const entry = this.fileEntry(path, real, current);
+    capture(real);
+    this.directory(dirname8(real));
+    this.record({ ...entry, hashes: [...new Set([...entry.hashes, digest2(bytes)])] });
+    const changed = !current?.equals(bytes);
+    if (changed)
+      (options.write ?? atomicWriteText)(real, content, options.mode);
+    else if (options.mode !== undefined && (statSync6(real).mode & 511) !== options.mode)
+      chmodSync3(real, options.mode);
+    this.record({ ...entry, hashes: [digest2(bytes)] });
+    return changed;
   }
-  adopt(file, change) {
-    const path = followLink(file);
-    const current = readBytes(path);
-    const superseded = this.superseded(path, current);
-    const prior = this.prior(path, current);
-    capture(path);
-    this.record({ kind: "file", path, hash: null, prior });
+  adopt(path, change) {
+    const real = canonical(path);
+    const entry = this.fileEntry(path, real, readBytes(real));
+    capture(real);
+    this.record(entry);
     const result = change();
-    const after = readBytes(path);
-    if (after === null)
-      this.forget(path);
+    const after = readBytes(real);
+    if (after === null && entry.prior === null)
+      this.forget(real);
     else
-      this.record({ kind: "file", path, hash: digest2(after), prior });
-    if (superseded !== null)
-      this.reclaim(superseded);
+      this.record({ ...entry, hashes: after === null ? [] : [digest2(after)] });
     return result;
   }
   link(target, path) {
-    const stat = lstat2(path);
-    capture(path);
+    const real = location("link", path);
+    const stat = lstat2(real);
+    capture(real);
     if (stat) {
       if (!stat.isSymbolicLink())
         return "conflict";
-      const current = readlinkSync4(path);
-      const entry = this.find(path);
+      const current = readlinkSync4(real);
+      const entry = this.find(real);
       if (current === target)
         return "linked";
       if (entry?.kind !== "link" || entry.target !== current)
         return "conflict";
-      this.record({ kind: "link", path, target });
-      unlinkSync2(path);
+      this.record({ kind: "link", path, real, target });
+      unlinkSync2(real);
     } else {
-      this.directory(dirname8(path));
-      this.record({ kind: "link", path, target });
+      this.directory(dirname8(real));
+      this.record({ kind: "link", path, real, target });
     }
-    symlinkSync2(target, path, process.platform === "win32" ? "junction" : "dir");
+    symlinkSync2(target, real, process.platform === "win32" ? "junction" : "dir");
     return "linked";
   }
   linkSkills(source, target) {
@@ -9708,7 +9694,7 @@ class InstallLedger {
       throw error;
     }
     for (const entry of this.entries)
-      if (entry.kind === "link" && dirname8(entry.path) === target && !names.includes(basename3(entry.path)))
+      if (entry.kind === "link" && dirname8(entry.path) === target && !names.includes(basename4(entry.path)))
         this.remove(entry.path);
     const conflicts = [];
     for (const name of names) {
@@ -9721,80 +9707,55 @@ class InstallLedger {
     }
     return conflicts;
   }
-  remove(file) {
-    const path = followLink(file);
-    const entry = this.find(path) ?? this.find(file);
+  remove(path) {
+    const entry = this.find(canonical(path)) ?? this.find(location("link", path));
     if (!entry)
       return false;
-    const outcome = this.undo(entry, []);
-    if (outcome !== "stuck")
-      this.forget(entry.path);
+    const outcome = this.undo(entry);
+    if (outcome !== "stuck" && (entry.kind !== "file" || entry.prior === null))
+      this.forget(entry.real);
     return outcome === "removed" || outcome === "restored";
   }
   uninstall() {
-    const removed = [];
-    const restored = [];
-    const kept = [];
-    const stuck = [];
-    const used = new Set;
-    for (const entry of this.entries)
-      this.original(entry);
-    for (const entry of [...this.entries].reverse()) {
-      const outcome = this.undo(entry, kept);
-      if (outcome === "removed")
-        removed.push(entry.path);
-      if (outcome === "restored" || outcome === "cleaned")
-        restored.push(entry.path);
-      if ((outcome === "restored" || outcome === "cleaned") && entry.kind === "file" && entry.prior !== null)
-        used.add(entry.prior);
-      if (outcome === "cleaned" || outcome === "kept" || outcome === "stuck")
-        kept.push(entry.path);
-      if (outcome === "stuck")
-        stuck.unshift(entry);
-    }
-    this.entries = stuck;
-    if (stuck.length === 0)
+    const done = [...this.entries].reverse().map((entry) => ({ entry, outcome: this.undo(entry) }));
+    const paths = (...outcomes) => done.flatMap(({ entry, outcome }) => outcomes.includes(outcome) ? [entry.path] : []);
+    const backups = (returned) => new Set(done.flatMap(({ entry, outcome }) => entry.kind === "file" && entry.prior !== null && ["restored", "original"].includes(outcome) === returned ? [join12(this.backups, entry.prior)] : []));
+    const needed = backups(false);
+    this.entries = this.entries.filter((entry) => done.some((item) => item.entry === entry && item.outcome === "stuck"));
+    if (this.entries.length === 0)
       this.owner = null;
     this.persist();
-    for (const hash of used)
-      if (!kept.includes(join12(this.backups, hash)))
-        this.reclaim(hash);
-    return { removed, restored, kept };
+    for (const backup of backups(true))
+      if (!needed.has(backup))
+        removeFile(backup);
+    return {
+      removed: paths("removed"),
+      restored: paths("restored", "cleaned"),
+      kept: [...paths("cleaned", "kept", "stuck"), ...needed]
+    };
   }
-  reclaim(hash) {
-    if (this.entries.some((entry) => entry.kind === "file" && entry.prior === hash))
-      return;
-    const backup = join12(this.backups, hash);
-    if (existsSync5(backup))
-      removeFile(backup);
-  }
-  superseded(path, current) {
-    const entry = this.find(path);
-    if (entry?.kind !== "file" || entry.prior === null || current === null)
-      return null;
-    const cleaned = this.cleaned(path, current, entry);
-    return cleaned === null || cleaned.equals(current) ? null : entry.prior;
-  }
-  undo(entry, kept) {
+  undo(entry) {
     try {
-      const found = look(entry.path);
-      if (entry.kind === "file")
-        return this.undoFile(entry, found, kept);
-      if (found === "absent")
-        return "gone";
-      if (found !== entry.kind)
+      if (attempt(() => location(entry.kind, entry.path)) !== entry.real)
         return "kept";
+      const stat = present(entry.real);
+      if (!stat)
+        return "gone";
+      if (entry.kind === "file")
+        return stat.isFile() ? this.undoFile(entry) : "kept";
       if (entry.kind === "link") {
-        if (readlinkSync4(entry.path) !== entry.target)
+        if (!stat.isSymbolicLink() || readlinkSync4(entry.real) !== entry.target)
           return "kept";
-        removeFile(entry.path);
+        removeFile(entry.real);
         return "removed";
       }
-      removeBytecode(entry.path);
-      if (readdirSync3(entry.path).length > 0)
+      if (!stat.isDirectory())
+        return "kept";
+      removeBytecode(entry.real);
+      if (readdirSync3(entry.real).length > 0)
         return "gone";
-      capture(entry.path);
-      rmdirSync2(entry.path);
+      capture(entry.real);
+      rmdirSync2(entry.real);
       return "removed";
     } catch (error) {
       if (denied(error))
@@ -9802,42 +9763,28 @@ class InstallLedger {
       throw error;
     }
   }
-  undoFile(entry, found, kept) {
-    const pending = entry.hash === null;
-    if (found === "absent" && (!pending || entry.prior === null))
-      return "gone";
-    if (found !== "absent" && found !== "file" && !(found === "link" && reach(entry.path)?.isFile()))
-      return "kept";
-    const current = readBytes(entry.path);
-    if (found !== "link" && (pending || current !== null && digest2(current) === entry.hash)) {
-      const prior = entry.prior === null ? null : readBytes(join12(this.backups, entry.prior));
-      if (entry.prior === null || prior !== null && digest2(prior) === entry.prior) {
-        if (pending && current !== null && digest2(current) !== entry.prior)
-          kept.push(join12(this.backups, this.backup(current)));
-        if (prior === null) {
-          removeFile(entry.path);
-          return "removed";
-        }
-        capture(entry.path);
-        mkdirSync3(dirname8(entry.path), { recursive: true });
-        atomicWriteText(entry.path, prior);
-        return "restored";
-      }
+  undoFile(entry) {
+    const current = readFileSync6(entry.real);
+    const hash = digest2(current);
+    if (hash === entry.prior)
+      return "original";
+    const ours = entry.hashes.includes(hash);
+    if (ours && entry.prior === null) {
+      removeFile(entry.real);
+      return "removed";
     }
-    if (current === null)
-      return "gone";
-    const cleaned = this.cleaned(entry.path, current, entry);
-    if (cleaned === null)
+    const next = ours ? readBytes(join12(this.backups, String(entry.prior))) : this.cleaned(entry.real, current, entry);
+    if (next === null)
       return "stuck";
-    if (cleaned.equals(current))
+    if (next.equals(current))
       return "kept";
-    capture(entry.path);
-    atomicWriteText(entry.path, cleaned);
-    return "cleaned";
+    capture(entry.real);
+    atomicWriteText(entry.real, next);
+    return digest2(next) === entry.prior ? "restored" : "cleaned";
   }
-  cleaned(path, bytes, entry) {
+  cleaned(real, bytes, entry) {
     const text = bytes.toString("utf-8");
-    const cleaned = this.clean(path, text, this.original(entry));
+    const cleaned = this.clean(real, text, this.original(entry));
     if (cleaned === text)
       return bytes;
     return cleaned === null || !Buffer.from(text).equals(bytes) ? null : Buffer.from(cleaned);
@@ -9847,46 +9794,43 @@ class InstallLedger {
       return;
     return entry.prior === null ? "" : readBytes(join12(this.backups, entry.prior))?.toString("utf-8") ?? "";
   }
-  directory(path) {
-    if (lstat2(path))
+  directory(real) {
+    if (lstat2(real))
       return;
-    this.directory(dirname8(path));
-    this.record({ kind: "dir", path });
-    mkdirSync3(path, { recursive: true });
+    this.directory(dirname8(real));
+    this.record({ kind: "dir", path: real, real });
+    mkdirSync3(real, { recursive: true });
   }
-  find(path) {
-    return this.entries.find((entry) => entry.path === path);
+  find(real) {
+    return this.entries.find((entry) => entry.real === real);
   }
   record(next) {
-    const known = this.find(next.path);
+    const known = this.find(next.real);
     if (JSON.stringify(known) === JSON.stringify(next))
       return;
     this.entries = known ? this.entries.map((entry) => entry === known ? next : entry) : [...this.entries, next];
     this.persist();
   }
-  forget(path) {
-    if (!this.find(path))
-      return;
-    this.entries = this.entries.filter((entry) => entry.path !== path);
+  forget(real) {
+    this.entries = this.entries.filter((entry) => entry.real !== real);
     this.persist();
   }
   persist() {
     this.recorded = true;
-    privateWrite(this.file, `${JSON.stringify({ version: 1, workspace: this.owner, entries: this.entries }, null, 2)}
+    privateWrite(this.file, `${JSON.stringify({ workspace: this.owner, entries: this.entries }, null, 2)}
 `);
   }
-  prior(path, current) {
-    const entry = this.find(path);
-    if (entry?.kind === "file" && entry.hash === null)
-      return entry.prior;
-    if (current === null)
-      return null;
-    if (entry?.kind === "file" && digest2(current) === entry.hash)
-      return entry.prior;
-    const cleaned = this.cleaned(path, current, entry);
-    if (cleaned === null && entry)
+  fileEntry(path, real, current) {
+    const known = this.find(real);
+    const hashes = known?.kind === "file" ? known.hashes : [];
+    const prior = known?.kind === "file" ? known.prior : null;
+    const same = current === null || [prior, ...hashes].includes(digest2(current));
+    if (same)
+      return { kind: "file", path, real, hashes, prior };
+    const cleaned = this.cleaned(real, current, known);
+    if (cleaned === null && known)
       throw new Error(`Cannot update ${path}: could not parse it`);
-    return this.backup(cleaned ?? current);
+    return { kind: "file", path, real, hashes, prior: this.backup(cleaned ?? current) };
   }
   backup(bytes) {
     const safe = withoutSignetKeys(bytes);
@@ -9958,14 +9902,14 @@ class BaseConnector {
   }
   stripLegacySignetBlock(basePath) {
     const agentsPath = join14(basePath, "AGENTS.md");
-    if (!existsSync6(agentsPath))
+    if (!existsSync5(agentsPath))
       return null;
     const raw = readFileSync7(agentsPath, "utf-8");
     const cleaned = stripSignetBlock(raw);
     if (cleaned === raw)
       return null;
-    const root = realpathSync3(basePath);
-    const parent = realpathSync3(dirname9(agentsPath));
+    const root = realpathSync2(basePath);
+    const parent = realpathSync2(dirname9(agentsPath));
     const rel = relative(root, join14(parent, "AGENTS.md"));
     if (rel.startsWith("..") || isAbsolute2(rel)) {
       throw new Error(`Target path escapes validated root: ${agentsPath}`);
@@ -9989,8 +9933,8 @@ class BaseConnector {
     return InstallLedger.id(this.harnessId, this.installHome());
   }
   openLedger() {
-    return new InstallLedger(this.installId(), (path, text, original) => {
-      const cleaner = Object.entries(this.configCleaners()).find(([config]) => config === path || followLink(config) === path);
+    return new InstallLedger(this.installId(), (real, text, original) => {
+      const cleaner = Object.entries(this.configCleaners()).find(([config]) => attempt(() => canonical(config)) === real);
       return cleaner ? cleaner[1](text, original) : text;
     });
   }
@@ -10006,7 +9950,7 @@ class BaseConnector {
   cleanConfigs() {
     const unreadable = [];
     const cleaned = Object.entries(this.configCleaners()).flatMap(([path, clean]) => {
-      if (!existsSync6(path))
+      if (!existsSync5(path))
         return [];
       const text = readFileSync7(path, "utf-8");
       if (!/signet/i.test(text))
@@ -10059,7 +10003,7 @@ class BaseConnector {
     }
     const { removed, restored, kept } = ledger.uninstall();
     if (ledger.workspace !== null)
-      throw new Error(`Cannot finish disconnecting ${this.name}: could not read or change ${kept.join(", ")}. Fix that, then disconnect again`);
+      throw new Error(`Cannot finish disconnecting ${this.name}: could not read or change ${ledger.unfinished.join(", ")}. Fix that, then disconnect again. Left in place: ${kept.join(", ")}`);
     return { filesRemoved: [...removed], configsPatched: [...restored], kept };
   }
   isConnected() {
@@ -10067,7 +10011,7 @@ class BaseConnector {
     return (!ledger.exists || ledger.workspace !== null) && this.isInstalled();
   }
   isDetected() {
-    return existsSync6(this.getConfigPath());
+    return existsSync5(this.getConfigPath());
   }
   async inspectHealth() {
     try {
@@ -10153,7 +10097,7 @@ var DEFAULT_REPLAY_WINDOW_MS22 = 5 * 60 * 1000;
 init_index_9dw13de72();
 import { createRequire as createRequire4 } from "node:module";
 import { homedir as homedir23, platform as platform2 } from "node:os";
-import { basename as basename4, dirname as dirname32, resolve as resolve33 } from "node:path";
+import { basename as basename5, dirname as dirname32, resolve as resolve33 } from "node:path";
 import { existsSync as existsSync8, readFileSync as readFileSync8, statSync as statSync52 } from "node:fs";
 import { join as join8 } from "node:path";
 import { homedir as homedir33 } from "node:os";

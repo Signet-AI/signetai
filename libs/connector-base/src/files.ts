@@ -18,7 +18,8 @@ import {
 	writeFileSync,
 	writeSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { attempt } from "@signet/core/attempt";
 import { readManagedTrimmedEnv } from "./config";
 
 export function resolveSignetApiKey(): string | undefined {
@@ -66,14 +67,19 @@ export function lstat(path: string): Stats | undefined {
 	return lstatSync(path, { throwIfNoEntry: false });
 }
 
-export function followLink(path: string): string {
-	if (!lstat(path)?.isSymbolicLink()) return path;
-	if (statSync(path, { throwIfNoEntry: false })) return realpathSync(path);
-	return followLink(resolve(dirname(path), readlinkSync(path)));
+export function canonical(path: string, hops = 40): string {
+	const found = attempt(() => realpathSync(path));
+	if (found !== undefined) return found;
+	if (hops === 0) throw new Error(`Too many links at ${path}`);
+	const parent = dirname(path);
+	if (parent === path) return path;
+	const here = join(canonical(parent, hops), basename(path));
+	const target = attempt(() => readlinkSync(here));
+	return target === undefined ? here : canonical(resolve(dirname(here), target), hops - 1);
 }
 
 export function atomicWriteText(file: string, content: string | Uint8Array, mode?: number): void {
-	const path = followLink(file);
+	const path = canonical(file);
 	const tmp = join(dirname(path), `.${randomBytes(6).toString("hex")}.tmp`);
 	const existing = mode === undefined ? statSync(path, { throwIfNoEntry: false }) : undefined;
 	let writeMode = mode ?? (existing ? existing.mode & 0o777 : undefined);

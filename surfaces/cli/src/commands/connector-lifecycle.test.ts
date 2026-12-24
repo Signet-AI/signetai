@@ -1,6 +1,16 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -143,6 +153,34 @@ test.skipIf(process.platform === "win32")("disconnect lists the files it left in
 	expect(report(result.stdout)).toMatchObject({ disconnected: true, kept: [state] });
 	expect(JSON.parse(readFileSync(state, "utf-8"))).toEqual({ numStartups: 2 });
 });
+
+test.skipIf(process.platform === "win32").each(["connect", "disconnect"])(
+	"a damaged backup stops %s, and moving the record away lets it finish",
+	async (command) => {
+		const settings = join(home, ".claude", "settings.json");
+		writeFileSync(settings, '{"model":"opus"}\n');
+		expect((await signet("connect", "claude-code", "--path", workspace)).code).toBe(0);
+		const connected = readFileSync(settings, "utf-8");
+		const installs = join(home, ".config", "signet", "connector-installs");
+		const [record = ""] = readdirSync(installs);
+		const [backup = ""] = readdirSync(join(installs, record, "backups"));
+		writeFileSync(join(installs, record, "backups", backup), "damaged");
+
+		const refused = await signet(command, "claude-code", "--path", workspace);
+
+		expect(refused.code).not.toBe(0);
+		const output = refused.stdout + refused.stderr;
+		expect(output).toContain(join(installs, record, "backups", backup));
+		expect(output).toContain(`Move ${join(installs, record)} away`);
+		expect(readFileSync(settings, "utf-8")).toBe(connected);
+
+		renameSync(join(installs, record), join(home, "moved"));
+		const finished = await signet(command, "claude-code", "--path", workspace);
+		expect(finished.code, finished.stderr).toBe(0);
+		if (command === "connect") expect((await signet("disconnect", "claude-code", "--path", workspace)).code).toBe(0);
+		expect(JSON.parse(readFileSync(settings, "utf-8"))).toEqual({ model: "opus" });
+	},
+);
 
 test.skipIf(process.platform === "win32")(
 	"organization onboarding asks for this version's OpenClaw plugin",

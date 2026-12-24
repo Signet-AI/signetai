@@ -30,7 +30,7 @@ import { InstallLedger } from "./ledger";
 import { connectHarness, disconnectHarness } from "./lifecycle";
 import { exclusive, holding } from "./lock";
 import { capture, removeFile, transaction } from "./transaction";
-import { atomicWriteText, followLink } from "./files";
+import { atomicWriteText, canonical } from "./files";
 export { capture, removeFile } from "./transaction";
 export {
 	type CleanConfig,
@@ -58,6 +58,7 @@ export {
 import { existsSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { attempt } from "@signet/core/attempt";
 import {
 	expandHome,
 	resolveSignetDaemonUrl as resolveCoreSignetDaemonUrl,
@@ -139,9 +140,9 @@ export abstract class BaseConnector {
 		return InstallLedger.id(this.harnessId, this.installHome());
 	}
 	openLedger(): InstallLedger {
-		return new InstallLedger(this.installId(), (path, text, original) => {
+		return new InstallLedger(this.installId(), (real, text, original) => {
 			const cleaner = Object.entries(this.configCleaners()).find(
-				([config]) => config === path || followLink(config) === path,
+				([config]) => attempt(() => canonical(config)) === real,
 			);
 			return cleaner ? cleaner[1](text, original) : text;
 		});
@@ -212,7 +213,7 @@ export abstract class BaseConnector {
 		const { removed, restored, kept } = ledger.uninstall();
 		if (ledger.workspace !== null)
 			throw new Error(
-				`Cannot finish disconnecting ${this.name}: could not read or change ${kept.join(", ")}. Fix that, then disconnect again`,
+				`Cannot finish disconnecting ${this.name}: could not read or change ${ledger.unfinished.join(", ")}. Fix that, then disconnect again. Left in place: ${kept.join(", ")}`,
 			);
 		return { filesRemoved: [...removed], configsPatched: [...restored], kept };
 	}

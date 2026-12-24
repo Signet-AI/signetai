@@ -28,7 +28,7 @@ export function ConnectorsSection() {
 			else
 				setMessage(
 					kept.length > 0
-						? `Signet integration disconnected. These files changed after Signet wrote them, so they were left in place: ${kept.join(", ")}`
+						? `Signet integration disconnected. Signet left these files in place, including saved copies of your originals: ${kept.join(", ")}`
 						: "Signet integration disconnected.",
 				);
 			await query.refresh();
