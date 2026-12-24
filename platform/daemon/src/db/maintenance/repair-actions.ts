@@ -2387,19 +2387,21 @@ async function findSemanticDuplicates(
 		stoppedEarly = candidates.length > SEMANTIC_CANDIDATE_CAP;
 		for (const candidate of candidates.slice(0, SEMANTIC_CANDIDATE_CAP)) {
 			const fresh = !seen.has(candidate.id);
-			if (fresh && (clusters.length >= maxClusters || (examined > 0 && Date.now() >= deadlineAt))) {
+			if (fresh && clusters.length >= maxClusters) {
 				stoppedEarly = true;
 				break;
 			}
 			if (fresh) {
 				budget();
 				comparing = candidate;
-				const neighbors = await findSemanticNeighbors(owner, table, agentId, candidate, threshold, budget);
+				const found = await findSemanticNeighbors(owner, table, agentId, candidate, threshold, budget);
+				const neighbors = found.filter(({ id }) => !seen.has(id));
 				comparing = null;
 				examined++;
 				if (neighbors.length > 0) {
-					for (const neighbor of neighbors) seen.add(neighbor.id);
-					clusters.push({ identity: candidate.identity, members: [candidate, ...neighbors] });
+					const members = [candidate, ...neighbors] as const;
+					for (const member of members) seen.add(member.id);
+					clusters.push({ identity: candidate.identity, members });
 				}
 			}
 			position = { createdAt: candidate.createdAt, id: candidate.id };
