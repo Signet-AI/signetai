@@ -13,16 +13,16 @@ let db: Database;
 
 const methods = {
 	withReadDb<T>(fn: (readDb: ReadDb) => T): T {
-		return fn(db as unknown as ReadDb);
+		return fn(db);
 	},
 	withReadDbAsync<T>(fn: (readDb: ReadDb) => T | Promise<T>): Promise<T> {
-		return Promise.resolve(fn(db as unknown as ReadDb));
+		return Promise.resolve(fn(db));
 	},
 	withWriteTxAsync<T>(fn: (writeDb: WriteDb) => T): Promise<T> {
-		return Promise.resolve(fn(db as unknown as WriteDb));
+		return Promise.resolve(fn(db));
 	},
 	withWriteDbAsync<T>(fn: (writeDb: WriteDb) => T): Promise<T> {
-		return Promise.resolve(fn(db as unknown as WriteDb));
+		return Promise.resolve(fn(db));
 	},
 	close(): void {},
 };
