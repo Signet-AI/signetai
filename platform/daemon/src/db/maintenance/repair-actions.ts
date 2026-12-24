@@ -2260,7 +2260,9 @@ function semanticOutcome(search: SemanticSearch | undefined): OperationOutcome {
 	if (!search?.failure) return COMPLETED;
 	const timedOut = search.comparing
 		? `memory ${search.comparing} timed out and was not compared`
-		: "the similarity search timed out";
+		: search.cursor
+			? "the similarity search timed out"
+			: "the similarity search timed out before it could start";
 	return repairErrorOutcome(search.failure, timedOut, "the similarity search failed");
 }
 
@@ -2361,9 +2363,11 @@ async function findSemanticDuplicates(
 	const clusters: SemanticCluster[] = [];
 	const seen = new Set<string>();
 	const deadlineAt = Date.now() + budgetMs;
-	const budget: QueryBudget = () => ({
-		deadlineMs: Math.max(1, Math.min(SEMANTIC_QUERY_DEADLINE_MS, deadlineAt - Date.now())),
-	});
+	const budget: QueryBudget = () => {
+		const left = deadlineAt - Date.now();
+		if (left <= 0) throw new DbOwnerDeadlineError("repair.semantic-duplicates");
+		return { deadlineMs: Math.min(SEMANTIC_QUERY_DEADLINE_MS, left) };
+	};
 	let examined = 0;
 	let comparing: SemanticCandidate | null = null;
 	let failure: DbOwnerError | null = null;
@@ -2388,6 +2392,7 @@ async function findSemanticDuplicates(
 				break;
 			}
 			if (fresh) {
+				budget();
 				comparing = candidate;
 				const neighbors = await findSemanticNeighbors(owner, table, agentId, candidate, threshold, budget);
 				comparing = null;
@@ -2404,12 +2409,12 @@ async function findSemanticDuplicates(
 		failure = error;
 		stoppedEarly = true;
 		if (!(error instanceof DbOwnerDeadlineError)) {
-			return { clusters: [], examined, failure, comparing: null, stoppedEarly, cursor: after };
+			return { clusters: [], examined, failure, comparing: null, stoppedEarly, cursor: null };
 		}
 		if (comparing && examined === 0) position = { createdAt: comparing.createdAt, id: comparing.id };
 	}
 
-	const cursor = stoppedEarly ? position : null;
+	const cursor = stoppedEarly && position !== after ? position : null;
 	return { clusters, examined, failure, comparing: comparing?.id ?? null, stoppedEarly, cursor };
 }
 export function combineRepairResults(action: string, results: readonly RepairResult[]): RepairResult {
