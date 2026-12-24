@@ -39,17 +39,17 @@ export async function purgeBackgroundSessions(
 			outcome: COMPLETED,
 			affected: 0,
 			message: `dry-run: ${total} captured background session(s) for agent ${options.agentId}`,
-			preview: sessions,
+			preview: sessions.map(({ sessionKey }) => sessionKey),
 			totalMatching: total,
 		};
 	limiter.record(ACTION);
 	const deadline = Date.now() + PURGE_DEADLINE_MS;
 	let affected = 0;
-	for (const sessionKey of sessions) {
-		if (await purgeSessionTranscript({ agentId: options.agentId, sessionKey, changedBy: ctx.actor }, deadline))
+	for (const session of sessions) {
+		if (await purgeSessionTranscript({ agentId: options.agentId, ...session, changedBy: ctx.actor }, deadline))
 			affected += 1;
 	}
-	const remaining = total - affected;
+	const { total: remaining } = await backgroundRunSessions(options.agentId, directories, 1);
 	const message = `purged ${affected} captured background session(s) for agent ${options.agentId}; ${remaining} remaining`;
 	logger.info("transcripts", message, { actor: ctx.actor, reason: ctx.reason, requestId: ctx.requestId });
 	return {

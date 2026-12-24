@@ -1,5 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmdirSync,
+	rmSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { workspaceLayoutFilePath } from "@signet/core";
@@ -9,6 +20,7 @@ import { parseAuthConfig } from "../../auth";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { registerRepairRoutes } from "../../http/routes/repair-routes";
 import { enqueueTranscriptCaptureJob, runTranscriptCaptureOnce } from "../capture/worker";
+import { canonicalTranscriptPath } from "../store/jsonl";
 import { deriveSessionEndFallbackId } from "./session-end";
 import { runTranscriptRecoveryScan } from "./transcript-recovery-worker";
 
@@ -81,6 +93,18 @@ async function stored(): Promise<readonly string[]> {
 		db.prepare("SELECT agent_id, session_key FROM session_transcripts ORDER BY agent_id, session_key").all(),
 	);
 	return rows.map((row) => `${row.agent_id}/${row.session_key}`);
+}
+
+async function repair(body: object): Promise<unknown> {
+	const app = new Hono();
+	registerRepairRoutes(app, { authConfig: parseAuthConfig(undefined, workspace), getDbAccessor });
+	const response = await app.request("/api/repair/background-sessions", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ agentId: "agent-a", ...body }),
+	});
+	expect(response.status).toBe(200);
+	return response.json();
 }
 
 beforeEach(async () => {
@@ -187,18 +211,6 @@ describe("background agent sessions", () => {
 			await capture("agent-a", `person-${index}`, claude(`person-${index}`, cwd, "mine"), cwd);
 		const before = await stored();
 
-		const app = new Hono();
-		registerRepairRoutes(app, { authConfig: parseAuthConfig(undefined, workspace), getDbAccessor });
-		const repair = async (body: object): Promise<unknown> => {
-			const response = await app.request("/api/repair/background-sessions", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ agentId: "agent-a", ...body }),
-			});
-			expect(response.status).toBe(200);
-			return response.json();
-		};
-
 		expect(await repair({})).toMatchObject({ affected: 0, totalMatching: 2, preview: ["first", "second"] });
 		expect(await repair({ batchSize: 1 })).toMatchObject({ totalMatching: 2, preview: ["first"] });
 		expect(await stored()).toEqual(before);
@@ -209,4 +221,34 @@ describe("background agent sessions", () => {
 		expect(await repair({ dryRun: false })).toMatchObject({ affected: 1, success: true });
 		expect(await stored()).toEqual(before.filter((row) => row !== "agent-a/first" && row !== "agent-a/second"));
 	});
+
+	it("counts a purge until it is finished and keeps a session that moved to another project meanwhile", async () => {
+		const own = join(workspace, ".daemon", "acpx-background");
+		for (const session of ["first", "second"])
+			await capture("agent-a", session, claude(session, own, `private ${session}`), own);
+		const file = canonicalTranscriptPath(workspace, "claude-code");
+		renameSync(file, `${file}.aside`);
+		mkdirSync(file);
+
+		const running = repair({ dryRun: false });
+		while ((await stored()).includes("agent-a/first")) await Bun.sleep(10);
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db.prepare("UPDATE session_transcripts SET project = '/home/u/project' WHERE session_key = 'second'").run(),
+		);
+		const unfinished = { affected: 0, success: false, outcome: { status: "partial" } };
+		const first = await running;
+		expect(await stored()).toEqual(["agent-a/second"]);
+		expect(first).toMatchObject({ ...unfinished, message: expect.stringContaining("1 remaining") });
+		expect(await repair({})).toMatchObject({ totalMatching: 1, preview: ["first"] });
+		expect(await repair({ dryRun: false })).toMatchObject(unfinished);
+
+		rmdirSync(file);
+		renameSync(`${file}.aside`, file);
+		expect(readFileSync(file, "utf8")).toContain("private first");
+		expect(await repair({ dryRun: false })).toMatchObject({ affected: 1, success: true });
+		expect(readFileSync(file, "utf8")).not.toContain("private first");
+		expect(readFileSync(file, "utf8")).toContain("private second");
+		expect(await repair({})).toMatchObject({ totalMatching: 0, preview: [] });
+		expect(await stored()).toEqual(["agent-a/second"]);
+	}, 30_000);
 });
