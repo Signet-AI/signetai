@@ -54,3 +54,15 @@ test.each([
     printed.mockRestore()
   }
 })
+
+test("repeated question ids run once", async () => {
+  const run = spyOn(orchestrator, "run").mockResolvedValue(undefined)
+
+  try {
+    await runCommand(["-r", "new", "-p", "signet", "-b", "longmemeval", "-q", "q1,q2", "-q", "q1"])
+
+    expect(run.mock.calls[0]?.[0].questionIds).toEqual(["q1", "q2"])
+  } finally {
+    run.mockRestore()
+  }
+})

@@ -195,10 +195,13 @@ describe("benchmark launchers", () => {
 		["sample", ["--sample", "2"], "sample", 4],
 		["ids", ["--question-id", "q2,q5"], "ids", 2],
 		["resume", ["--resume", "run", "-r", "direct-resume"], "resume", 3],
+		["repeated ids", ["--question-id", "q2,q5", "--question-id", "q2"], "ids", 2],
+		["repeated stored ids", ["--resume", "run", "-r", "direct-repeated"], "resume", 2],
 	])(
 		"a direct %s run prints the arguments it would execute",
 		(name, args, mode, count) => {
 			checkpoint("direct-resume", ["q1", "q2", "q3"]);
+			checkpoint("direct-repeated", ["q1", "q2", "q1"]);
 
 			const result = wrapper([...args, "--dry-run"], { ZAI_API_KEY: "test" });
 			const [plan] = plans(result.output);
