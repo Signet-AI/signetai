@@ -89,7 +89,7 @@ async function createHooks(
 		directory: "/repo",
 		client: {
 			session: {
-				messages: async () => ({ data: messages }),
+				messages: async () => ({ data: structuredClone(messages) }),
 			},
 		} as never,
 	} as never);
@@ -620,6 +620,55 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 		await idle();
 		expect(replies()).toEqual(["Working", "Partial answer", "Working"]);
 	});
+
+	test.each(["deleted", "refused"] as const)(
+		"keeps text added while an earlier turn end is still posting: %s",
+		async (outcome) => {
+			const records = installFetch();
+			const send = globalThis.fetch;
+			let release: (() => void) | undefined;
+			let gate: Promise<void> | undefined = new Promise((resolve) => {
+				release = resolve;
+			});
+			globalThis.fetch = Object.assign(
+				async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+					const response = await send(input, init);
+					if (!gate || !String(input).includes("/api/hooks/stop")) return response;
+					const held = gate;
+					gate = undefined;
+					await held;
+					return Response.json({ recorded: true }, { status: outcome === "deleted" ? 200 : 400 });
+				},
+				{ preconnect: originalFetch.preconnect },
+			);
+			const message = (id: string, role: "user" | "assistant", ...texts: readonly string[]) => ({
+				info: { id, sessionID: "s", role },
+				parts: texts.map((text) => ({ type: "text" as const, text })),
+			});
+			const messages = [message("m1", "user", "Question"), message("m2", "assistant", "Working")];
+			const hooks = await createHooks(messages, "http://127.0.0.1:9");
+			const end = async (type: "session.idle" | "session.deleted"): Promise<Promise<void>[]> => {
+				const ended = hooks.event({ event: { type, properties: { sessionID: "s" } } });
+				await Bun.sleep(20);
+				return [ended];
+			};
+			const replies = (): readonly unknown[] =>
+				records.filter(({ path }) => path === "/api/hooks/stop").map(({ body }) => body.lastAssistantMessage);
+
+			const ends = await end("session.idle");
+			while (replies().length === 0) await Bun.sleep(5);
+			messages[1] = message("m2", "assistant", "Working", "Tail");
+			ends.push(...(await end("session.idle")));
+			if (outcome === "deleted") messages.length = 0;
+			if (outcome === "refused") messages.push(message("m3", "user", "Next"), message("m4", "assistant", "Answer"));
+			ends.push(...(await end(outcome === "deleted" ? "session.deleted" : "session.idle")));
+			release?.();
+			await Promise.all(ends);
+
+			const joined = replies().map((reply) => String(reply).replace(/\s+/g, " "));
+			expect(joined).toEqual(outcome === "deleted" ? ["Working", "Tail"] : ["Working", "Working Tail", "Answer"]);
+		},
+	);
 
 	test("refreshes peer notifications at tool and system-transform hooks", async () => {
 		const records = installFetch();
