@@ -1,6 +1,7 @@
 import "../../../../tests/support/connector-safety.js";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
@@ -803,9 +804,9 @@ describe("OpenClaw install ledger", () => {
 		writeFileSync(configPath, original);
 		process.env.OPENCLAW_CONFIG_PATH = configPath;
 		const connector = new OpenClawConnector({ configureWorkspace: false, runtimePath: "legacy" });
-		const store = join(configDirectory(), "connector-installs", connector.installId());
-		mkdirSync(store, { recursive: true });
-		writeFileSync(join(store, "backups"), "not a directory");
+		const backup = createHash("sha256").update(original).digest("hex");
+		const backups = join(configDirectory(), "connector-installs", connector.installId(), "backups");
+		mkdirSync(join(backups, backup), { recursive: true });
 
 		await expect(connectHarness(connector, join(tmpRoot, "agents"))).rejects.toThrow(/could not save/);
 

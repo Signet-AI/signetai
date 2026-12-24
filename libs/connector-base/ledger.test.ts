@@ -1,5 +1,6 @@
 import "../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -218,9 +219,9 @@ describe("InstallLedger", () => {
 	it("aborts the write when the backup cannot be saved", () => {
 		const config = join(home, "settings.json");
 		writeFileSync(config, "user");
-		mkdirSync(store(), { recursive: true });
-		writeFileSync(join(store(), "backups"), "not a directory");
-		expect(() => open().write(config, "signet")).toThrow();
+		const backup = join(store(), "backups", createHash("sha256").update("user").digest("hex"));
+		mkdirSync(backup, { recursive: true });
+		expect(() => open().write(config, "signet")).toThrow(backup);
 		expect(readFileSync(config, "utf-8")).toBe("user");
 	});
 
@@ -422,6 +423,44 @@ describe("replay over what is there now", () => {
 		rmSync(workspace, { recursive: true });
 		writeFileSync(workspace, "mine");
 		await transaction([], async () => expect(open().uninstall().removed).toEqual([path]));
+	});
+});
+
+describe("an install record that is there but cannot be read", () => {
+	const breaks: readonly (readonly [string, () => string])[] = [
+		["a file in place of its folder", () => replace(store(), (path) => writeFileSync(path, "mine"))],
+		["a file in place of every install folder", () => replace(dirname(store()), (path) => writeFileSync(path, "mine"))],
+		["a file in place of the backups", () => replace(join(store(), "backups"), (path) => writeFileSync(path, "mine"))],
+		["a folder in place of the record", () => replace(join(store(), "ledger.json"), (path) => mkdirSync(path))],
+		["a dangling link in place of its folder", () => replace(store(), (path) => symlinkSync(join(root, "gone"), path))],
+		[
+			"a dangling link in place of the record",
+			() => replace(join(store(), "ledger.json"), (path) => symlinkSync("gone", path)),
+		],
+		[
+			"a folder in place of one backup",
+			() => {
+				const [name = ""] = readdirSync(join(store(), "backups"));
+				return replace(join(store(), "backups", name), (path) => mkdirSync(path));
+			},
+		],
+	];
+
+	function replace(path: string, put: (path: string) => void): string {
+		rmSync(path, { recursive: true });
+		put(path);
+		return path;
+	}
+
+	it.each(breaks)("%s stops a disconnect before it changes anything", (_name, damage) => {
+		const [first, last] = [join(home, "a.json"), join(home, "z.js")];
+		writeFileSync(first, "original");
+		open().write(first, "signet");
+		open().write(last, "signet");
+		const path = damage();
+		expect(() => open().uninstall()).toThrow(path);
+		expect(readFileSync(first, "utf-8")).toBe("signet");
+		expect(readFileSync(last, "utf-8")).toBe("signet");
 	});
 });
 

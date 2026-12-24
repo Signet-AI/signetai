@@ -55,7 +55,9 @@ function digest(bytes: Uint8Array): string {
 }
 
 function readBytes(path: string): Buffer | null {
-	return lstat(path) ? readFileSync(path) : null;
+	if (!lstat(path)) return null;
+	if (statSync(path).isDirectory()) throw new Error(`Cannot read ${path}: it is a folder`);
+	return readFileSync(path);
 }
 
 function reach(path: string): Stats | undefined {
@@ -136,6 +138,9 @@ export class InstallLedger {
 		this.dir = join(configDirectory(), "connector-installs", install);
 		this.file = join(this.dir, "ledger.json");
 		this.backups = join(this.dir, "backups");
+		for (const folder of [dirname(this.dir), this.dir, this.backups])
+			if (lstat(folder) && !statSync(folder).isDirectory())
+				throw new Error(`Cannot read the connector install ledger: ${folder} is not a folder`);
 		const raw = readBytes(this.file);
 		if (raw === null) return;
 		const parsed: unknown = attempt(() => JSON.parse(raw.toString("utf-8")));
@@ -277,6 +282,7 @@ export class InstallLedger {
 		const kept: string[] = [];
 		const stuck: Entry[] = [];
 		const used = new Set<string>();
+		for (const entry of this.entries) this.original(entry);
 		for (const entry of [...this.entries].reverse()) {
 			const outcome = this.undo(entry, kept);
 			if (outcome === "removed") removed.push(entry.path);
