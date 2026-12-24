@@ -372,6 +372,21 @@ describe("session transcript live turns", () => {
 		},
 	);
 
+	it("merges a long live reply within the write deadline, however many replies come before its match", async () => {
+		const accessor = await init();
+		const live = `User: go\nAssistant: ${"a long line of a reply\n".repeat(40_000)}end`;
+		const flat = live.slice(live.indexOf("a long")).replaceAll("\n", " ");
+		const snapshot = `User: go\n${"Assistant: step\n".repeat(20_000)}Assistant: ${flat}`;
+		for (const transcript of [live, snapshot])
+			expect(
+				await upsertSessionTranscriptAsync("live-session", transcript, "x", "/repo", "agent-a", undefined, accessor, {
+					preserveExistingContent: true,
+				}),
+			).toBe(true);
+		const stored = (await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content;
+		expect(stored).toHaveLength(snapshot.length);
+	}, 30_000);
+
 	it("commits upserts and concurrent live turns through the database owner without a local write", async () => {
 		const accessor = await init();
 		const { dbOwnerQuery, getDbOwner, ownerStatement } = await import("../../db/owner/runtime");
