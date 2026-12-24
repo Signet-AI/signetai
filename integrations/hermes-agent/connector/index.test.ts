@@ -1709,6 +1709,35 @@ assert gets[0][0] == "/api/memory/search?q=new%20preference&limit=10&tags=hermes
 	});
 });
 
+describe("HermesAgentConnector config line endings", () => {
+	it.each([
+		["", "\n"],
+		["\n", "\n"],
+		["\n\n\n", "\n"],
+		["\r\n\r\n", "\n"],
+		["\n\t\n\n", "\n\t\n"],
+	])("ends the config after a file ending in %j", async (tail, end) => {
+		const hermesHome = join(tmpRoot, ".hermes");
+		process.env.HERMES_HOME = hermesHome;
+		mkdirSync(hermesHome, { recursive: true });
+		writeFileSync(join(hermesHome, "config.yaml"), `memory:\n  provider: other${tail}`);
+		await new HermesAgentConnector().install(tmpRoot);
+		expect(readFileSync(join(hermesHome, "config.yaml"), "utf-8")).toBe(`memory:\n  provider: signet${end}`);
+	});
+
+	it("reads a config with 100,000 blank lines in linear time", async () => {
+		const hermesHome = join(tmpRoot, ".hermes");
+		process.env.HERMES_HOME = hermesHome;
+		mkdirSync(hermesHome, { recursive: true });
+		const config = join(hermesHome, "config.yaml");
+		writeFileSync(config, `model: test${"\n".repeat(100_000)}memory:\n  provider:${"\t".repeat(100_000)}other\n`);
+		const started = performance.now();
+		await new HermesAgentConnector().install(tmpRoot);
+		expect(performance.now() - started).toBeLessThan(2_000);
+		expect(readFileSync(config, "utf-8")).toEndWith("\nmemory:\n  provider: signet\n");
+	});
+});
+
 describe("HermesAgentConnector profile ownership boundaries", () => {
 	it("resolves targeted profiles below HERMES_HOME", async () => {
 		const userHome = join(tmpRoot, "profile-user-home");

@@ -22,6 +22,7 @@ import {
 	mcpFromCli,
 	isJsonObject,
 	type ResolvedCommand,
+	valueAfter,
 	writeConfigText,
 } from "@signet/connector-base";
 import { expandHome, resolvePromptSubmitTimeoutMs, resolveSessionStartTimeoutMs } from "@signet/core";
@@ -115,7 +116,7 @@ function serializeHookEntry(entry: KimiHookEntry): string {
 
 function hookCommands(content: string): string[] {
 	return content.split("\n").flatMap((line) => {
-		const value = /^\s*command\s*=\s*(.*)$/.exec(line)?.[1];
+		const value = valueAfter(line, "command", "=");
 		if (value === undefined) return [];
 		const [, literal, basic] = /^(?:'([^']*)'|"((?:[^"\\]|\\.)*)")\s*(?:#.*)?$/.exec(value) ?? [];
 		return [literal ?? (basic ?? value.trim().slice(1, -1)).replace(/\\(['"\\])/g, "$1")];

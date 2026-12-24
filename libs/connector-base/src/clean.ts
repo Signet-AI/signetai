@@ -6,6 +6,17 @@ export type CleanConfig = (text: string, original?: string) => string | null;
 
 type JsonObject = Record<string, unknown>;
 
+export function valueAfter(line: string, ...tokens: readonly string[]): string | undefined {
+	let rest = line;
+	for (const token of tokens) {
+		rest = rest.trimStart();
+		if (!rest.startsWith(token)) return undefined;
+		rest = rest.slice(token.length);
+	}
+	const value = rest.trimStart();
+	return /[\n\r\u2028\u2029]/.test(value) ? undefined : value;
+}
+
 export function isSignetMcpServer(value: unknown): boolean {
 	if (!isJsonObject(value)) return false;
 	if (typeof value.url === "string") {
