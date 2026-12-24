@@ -54,6 +54,19 @@ test("updates agent workspaces and harness identity files", async () => {
 	expect(readFileSync(gemini, "utf-8")).toContain("# edited");
 });
 
+test("harness files wait for the agent workspace sync", async () => {
+	for (let i = 0; i < 200; i++) mkdirSync(join(workspace, "agents", `agent-${i}`));
+	const log = spyOn(logger.sync, "harness");
+	try {
+		await refreshIdentityFiles(workspace);
+		const names = log.mock.calls.map(([name]) => name);
+		expect(names).toHaveLength(202);
+		expect(names.indexOf("identity")).toBe(201);
+	} finally {
+		log.mockRestore();
+	}
+});
+
 test("a failed agent workspace sync does not stop harness identity files", async () => {
 	mkdirSync(join(workspace, "MEMORY.md"));
 	expect(await failures()).toEqual(["Failed to sync agent workspaces"]);
