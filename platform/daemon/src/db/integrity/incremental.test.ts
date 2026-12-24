@@ -630,20 +630,22 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 		const tableCursor = (step: IntegrityStepResponse): string =>
 			(step.checkpoint.objectCursor || step.cursor).split("\u001f")[0] ?? "";
-		const midTable = statements.find((step) => step.checkpoint.objectCursor === "history:table");
+		const midTable = statements.find(
+			(step) => tableCursor(step) === "history:table" && typeof step.checkpoint.objectRowid === "string",
+		);
 		expect(midTable?.remaining).toBeGreaterThan(0);
 		expect(midTable?.checkpoint.scannedTables).toBe(0);
 		const final = results.at(-1);
 		expect(final).toMatchObject({ phase: "complete", failedObjects: 0, scannedObjects: 1, remainingObjects: 0 });
 		const scans = statements.filter((step) => tableCursor(step) === "history:table" && step.scannedRows > 0);
 		expect(scans.length).toBe(Math.ceil(4801 / 400));
-		expect(scans.filter((step) => step.checkpoint.objectCursor === "history:table")).toHaveLength(
+		expect(scans.filter((step) => typeof step.checkpoint.objectRowid === "string")).toHaveLength(
 			Math.ceil(4801 / 400) - 1,
 		);
 		expect(scans.reduce((total, step) => total + step.scannedRows, 0)).toBe(4801);
 		expect(scans[0]?.scannedRows).toBe(400);
 		const resumeAfter = scans
-			.filter((step) => step.checkpoint.objectCursor === "history:table")
+			.filter((step) => typeof step.checkpoint.objectRowid === "string")
 			.map((step) => BigInt(step.checkpoint.objectRowid ?? "0"));
 		for (let index = 1; index < resumeAfter.length; index++)
 			expect(resumeAfter[index] ?? 0n).toBeGreaterThan(resumeAfter[index - 1] ?? 0n);
@@ -656,6 +658,35 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			],
 		});
 	}, 20_000);
+
+	it("finishes healthy after chunking 60,000 transcript artifacts (#2548)", async () => {
+		resetGlobalIntegrityLatch();
+		const { owner, directory, path } = makeDatabase();
+		const db = testDatabase(path);
+		try {
+			db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60000)
+				INSERT INTO memory_artifacts (source_path,source_sha256,source_kind,session_id,session_token,harness,captured_at,updated_at,content)
+				SELECT '/path/'||i,printf('%064x',i),'transcript','session-'||i,'token-'||i,'codex',
+					'2026-12-12T12:00:00.000Z','2026-12-12T12:00:00.000Z','evidence' FROM n`);
+			expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+		} finally {
+			db.close();
+		}
+		await owner.initialize(directory);
+		let result: Awaited<ReturnType<typeof runIncrementalDatabaseIntegrityCheck>> | undefined;
+		for (let i = 0; i < 40; i++) {
+			result = await runIncrementalDatabaseIntegrityCheck({
+				owner,
+				tablesPerRun: 64,
+				maxWorkUnits: 64,
+				runBudgetMs: 60_000,
+			});
+			if (result.phase !== "running" && result.phase !== "timed_out") break;
+		}
+		expect(result?.unverifiedIndexes).toEqual([]);
+		expect(result).toMatchObject({ phase: "complete", failedObjects: 0, remainingObjects: 0, scannedObjects: 1 });
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "healthy", phase: "complete" });
+	}, 120_000);
 
 	it("moves a table whose size probe exhausts its native budget onto the chunked scan in the next slice", async () => {
 		resetGlobalIntegrityLatch();
@@ -759,7 +790,8 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 		expect(result).toMatchObject({ phase: "complete", failedObjects: 0 });
 		const scans = statements.filter(
-			(step) => (step.checkpoint.objectCursor || step.cursor) === "shadowed:table" && step.scannedRows > 0,
+			(step) =>
+				(step.checkpoint.objectCursor || step.cursor).split("\u001f")[0] === "shadowed:table" && step.scannedRows > 0,
 		);
 		expect(scans).toHaveLength(Math.ceil(50 / 20));
 		expect(scans.reduce((n, step) => n + step.scannedRows, 0)).toBe(50);

@@ -1082,6 +1082,34 @@ describe("Rust integrity operation owner", () => {
 		});
 	}, 60_000);
 
+	it("resumes the same index frontier when only the parent work budget runs out", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(`CREATE TABLE zzzz_parent(a); CREATE INDEX zzzz_parent_i ON zzzz_parent(a);
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000)
+		INSERT INTO zzzz_parent SELECT i FROM n`);
+		const checkpointKey = "parent.index-page";
+		const objectCursor = `zzzz_parent:table\u001f${JSON.stringify({ index: 0, coverage: ["zzzz_parent_i"] })}`;
+		db.prepare(`INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,object_cursor,schema_version,updated_at)
+		VALUES (?,'zzzz_parent:',?,(SELECT schema_version FROM pragma_schema_version),?)`).run(
+			checkpointKey,
+			objectCursor,
+			now,
+		);
+		const payload = { checkpointKey, scope, scanChunkRows: 3000 };
+		const paused = mutation<IntegrityStepResponse>(handle, "integrity.step", "parent.pause", {
+			...payload,
+			limits: { ...budget, maxWorkUnits: 550 },
+		});
+		expect(paused).toMatchObject({ phase: "timed_out", unverifiedIndexes: [], checkpoint: { objectCursor } });
+		const resumed = mutation<IntegrityStepResponse>(handle, "integrity.step", "parent.resume", {
+			...payload,
+			limits: { ...budget, maxWorkUnits: 800 },
+		});
+		expect(resumed).toMatchObject({ phase: "running", unverifiedIndexes: [] });
+		expect(resumed.checkpoint.objectCursor).toContain('"index":0,"key":');
+	});
+
 	it.each([
 		["in", "s IN ('p','l')", "s,a", "CASE WHEN i<1152 THEN 'l' ELSE 'p' END"],
 		["or", "s='p' OR s='l'", "s,a", "CASE WHEN i<1152 THEN 'l' ELSE 'p' END"],
