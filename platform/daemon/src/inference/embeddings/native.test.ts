@@ -50,7 +50,8 @@ class FakeWorker implements EmbeddingWorkerLike {
 describe("native-embedding facade (worker-backed)", () => {
 	let worker: FakeWorker;
 
-	beforeEach(() => {
+	beforeEach(async () => {
+		await __resetEmbeddingProviderForTests();
 		worker = new FakeWorker();
 		const factory: EmbeddingWorkerFactory = (
 			_path: string,

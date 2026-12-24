@@ -33,13 +33,19 @@ afterAll(() => {
 
 let directory: string | null = null;
 let previousSignetPath: string | undefined;
-let stopInferenceServer: (() => void) | null = null;
+let stopInferenceServer: (() => void | Promise<void>) | null = null;
 
-function testConfig(path: string): ResolvedMemoryConfig {
+function testConfig(path: string, ollamaPort?: number): ResolvedMemoryConfig {
+	if (ollamaPort !== undefined) {
+		writeFileSync(
+			join(path, "agent.yaml"),
+			`embedding:\n  provider: ollama\n  model: fake\n  dimensions: 3\n  base_url: http://127.0.0.1:${ollamaPort}\n`,
+		);
+	}
 	const raw = loadMemoryConfig(path);
 	return {
 		...raw,
-		embedding: { ...raw.embedding, provider: "none" },
+		embedding: ollamaPort === undefined ? { ...raw.embedding, provider: "none" } : raw.embedding,
 		search: { ...raw.search, rehearsal_enabled: false, min_score: 0 },
 		pipelineV2: {
 			...raw.pipelineV2,
@@ -127,7 +133,7 @@ function readScopeCallLog(log: string): {
 }
 
 afterEach(async () => {
-	stopInferenceServer?.();
+	await stopInferenceServer?.();
 	stopInferenceServer = null;
 	await closeDbAccessor();
 	Bun.gc(true);
@@ -143,37 +149,32 @@ describe("DB owner recall lane", () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-embedding-"));
 		previousSignetPath = process.env.SIGNET_PATH;
 		mkdirSync(join(directory, "memory"), { recursive: true });
-		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallEmbeddingTest\n");
 		process.env.SIGNET_PATH = directory;
-		const databasePath = join(directory, "memory", "memories.db");
-		copyFileSync(templateDatabase, databasePath);
-		initDbAccessor(databasePath);
-		seedFacts();
 		const embedDelayMs = 250;
+		let requests = 0;
 		const server = Bun.serve({
+			hostname: "127.0.0.1",
 			port: 0,
-			fetch: async () => {
+			fetch: async (request) => {
+				if (request.method !== "POST" || new URL(request.url).pathname !== "/api/embeddings") {
+					return new Response(null, { status: 404 });
+				}
+				requests++;
 				await Bun.sleep(embedDelayMs);
 				return Response.json({ embedding: [1, 0, 0] });
 			},
 		});
-		stopInferenceServer = () => server.stop();
-		const raw = testConfig(directory);
-		const cfg: ResolvedMemoryConfig = {
-			...raw,
-			embedding: {
-				...raw.embedding,
-				provider: "ollama",
-				model: "fake",
-				dimensions: 3,
-				base_url: `http://127.0.0.1:${server.port}`,
-			},
-		};
+		stopInferenceServer = () => server.stop(true);
+		const cfg = testConfig(directory, server.port);
+		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
+		initDbAccessor(databasePath);
+		seedFacts();
 		await closeDbAccessor();
 
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
-		await client.initialize(directory ?? undefined);
 		try {
+			await client.initialize(directory ?? undefined);
 			const routed = await hybridRecallThroughDbOwner(
 				client,
 				{
@@ -188,6 +189,7 @@ describe("DB owner recall lane", () => {
 				},
 				cfg,
 			);
+			expect(requests).toBe(1);
 			const stages = new Map(routed.meta.timings.stages.map((stage) => [stage.name, stage.durationMs]));
 			expect(stages.get("query_embedding_total") ?? 0).toBeGreaterThanOrEqual(embedDelayMs * 0.75);
 			expect(routed.meta.timings.totalMs).toBeGreaterThanOrEqual(embedDelayMs * 0.75);
@@ -309,42 +311,36 @@ describe("DB owner recall lane", () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-snapshot-"));
 		previousSignetPath = process.env.SIGNET_PATH;
 		mkdirSync(join(directory, "memory"), { recursive: true });
-		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallSnapshotTest\n");
 		process.env.SIGNET_PATH = directory;
+		const requested = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			idleTimeout: 0,
+			fetch: async (request) => {
+				if (request.method !== "POST" || new URL(request.url).pathname !== "/api/embeddings") {
+					return new Response(null, { status: 404 });
+				}
+				requested.resolve();
+				await release.promise;
+				return Response.json({ embedding: [1, 0, 0] });
+			},
+		});
+		stopInferenceServer = () => {
+			release.resolve();
+			return server.stop(true);
+		};
+		const cfg = testConfig(directory, server.port);
 		const databasePath = join(directory, "memory", "memories.db");
 		copyFileSync(templateDatabase, databasePath);
 		initDbAccessor(databasePath);
 		seedFacts();
 		getDbAccessor().withWriteTx((db) => db.exec("CREATE TABLE checkpoint_probe (value TEXT)"));
-		let requested: () => void = () => undefined;
-		const request = new Promise<void>((resolve) => {
-			requested = resolve;
-		});
-		const server = Bun.serve({
-			port: 0,
-			fetch: async () => {
-				requested();
-				await Bun.sleep(3_000);
-				return Response.json({ embedding: [1, 0, 0] });
-			},
-		});
-		stopInferenceServer = () => server.stop(true);
-		const raw = testConfig(directory);
-		const cfg: ResolvedMemoryConfig = {
-			...raw,
-			embedding: {
-				...raw.embedding,
-				provider: "ollama",
-				model: "fake",
-				dimensions: 3,
-				base_url: `http://127.0.0.1:${server.port}`,
-			},
-		};
 		await closeDbAccessor();
 		const log = join(directory, "scope-calls.jsonl");
 		writeFileSync(log, "");
 		const previousLog = process.env.SIGNET_TEST_SCOPE_CALL_LOG;
-		process.env.SIGNET_TEST_SCOPE_CALL_LOG = log;
 		const client = createDbOwnerClient({
 			dbPath: databasePath,
 			workerRole: "recall",
@@ -361,26 +357,42 @@ describe("DB owner recall lane", () => {
 			claimRecallResults: false,
 		};
 		try {
+			process.env.SIGNET_TEST_SCOPE_CALL_LOG = log;
 			await client.initialize(directory ?? undefined);
 			await hybridRecallThroughDbOwner(client, params, cfg, { queryEmbedding: null });
 			writeFileSync(log, "");
 			const pending = hybridRecallThroughDbOwner(client, params, cfg);
-			await request;
+			const deadline = Promise.withResolvers<never>();
+			const timer = setTimeout(() => deadline.reject(new Error("Fixture embedding request did not arrive")), 10_000);
+			try {
+				await Promise.race([
+					requested.promise,
+					deadline.promise,
+					pending.then(() => {
+						throw new Error("Recall completed without requesting the fixture embedding");
+					}),
+				]);
+			} finally {
+				clearTimeout(timer);
+			}
 			await Bun.sleep(1_000);
-			const outside = new Database(databasePath);
-			outside.exec("PRAGMA busy_timeout = 5000");
-			outside.exec("INSERT INTO checkpoint_probe VALUES ('committed while recall waits')");
-			outside.exec("PRAGMA busy_timeout = 0");
-			const checkpoint = outside.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
-			outside.close();
+			{
+				using outside = new Database(databasePath);
+				outside.exec("PRAGMA busy_timeout = 5000");
+				outside.exec("INSERT INTO checkpoint_probe VALUES ('committed while recall waits')");
+				outside.exec("PRAGMA busy_timeout = 0");
+				const checkpoint = outside.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+				expect(checkpoint).toEqual(expect.objectContaining({ busy: 0 }));
+			}
+			release.resolve();
 			const response = await pending;
-			expect(checkpoint).toEqual(expect.objectContaining({ busy: 0 }));
 			expect(response.results.map((row) => row.id)).toContain("owner-fact-a");
 			const job = readScopeCallLog(log);
 			expect(job.connections).toBe(1);
 			expect(job.phases.length).toBeGreaterThan(0);
 			for (const phase of job.phases) expect(phase.length).toBe(new Set(phase).size);
 		} finally {
+			release.resolve();
 			if (previousLog === undefined) delete process.env.SIGNET_TEST_SCOPE_CALL_LOG;
 			else process.env.SIGNET_TEST_SCOPE_CALL_LOG = previousLog;
 			await client.close();

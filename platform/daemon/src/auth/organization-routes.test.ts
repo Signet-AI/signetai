@@ -82,6 +82,7 @@ async function maintainVectorProjections() {
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "org-routes-"));
 	process.env.SIGNET_PATH = dir;
+	writeFileSync(join(dir, "agent.yaml"), "embedding:\n  provider: none\n");
 	await initTestDbAccessor((await import("@signet/core")).resolveWorkspaceLayout(dir).database, { agentsDir: dir });
 	setup = (await ensureSetupToken()) ?? "";
 	admin = "";
