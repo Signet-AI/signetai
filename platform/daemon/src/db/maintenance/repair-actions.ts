@@ -1969,6 +1969,7 @@ function processCluster(
 	db: WriteDb,
 	candidates: readonly DedupCandidate[],
 	ctx: RepairContext,
+	duplicates: (loser: DedupCandidate, keeper: DedupCandidate) => boolean = () => true,
 ): { keeperId: string; removed: number } | null {
 	if (candidates.length < 2) return null;
 	let bestIdx = 0;
@@ -1982,7 +1983,8 @@ function processCluster(
 	}
 
 	const keeper = candidates[bestIdx];
-	const losers = candidates.filter((_, i) => i !== bestIdx);
+	const losers = candidates.filter((candidate, i) => i !== bestIdx && duplicates(candidate, keeper));
+	if (losers.length === 0) return null;
 	const now = new Date().toISOString();
 	let mergedTags = keeper.tags;
 	for (const loser of losers) {
@@ -2168,21 +2170,27 @@ export async function deduplicateMemories(
 				(db) => {
 					const unchanged = db.prepare(semanticUnchangedSql(DEDUP_COLUMNS, activeVectorProjectionTable(db)));
 					const [seed, ...neighbors] = cluster.members;
-					const reread = (member: SemanticMember): DedupCandidate[] =>
+					const reread = (member: SemanticMember, reference: SemanticMember): DedupCandidate[] =>
 						unchanged.all<DedupCandidate>(
 							member.id,
 							options.agentId,
 							cluster.identity,
 							member.content,
-							seed.embeddingId,
+							reference.embeddingId,
 							member.embeddingId,
 							threshold,
 						);
-					const [current] = reread(seed);
+					const [current] = reread(seed, seed);
 					if (!current) return 0;
-					const candidates = [current, ...neighbors.flatMap(reread)];
+					const candidates = [current, ...neighbors.flatMap((neighbor) => reread(neighbor, seed))];
+					const members = new Map(cluster.members.map((member) => [member.id, member]));
+					const matchesKeeper = (loser: DedupCandidate, keeper: DedupCandidate): boolean => {
+						const member = members.get(loser.id);
+						const reference = members.get(keeper.id);
+						return member !== undefined && reference !== undefined && reread(member, reference).length > 0;
+					};
 
-					const result = processCluster(db, candidates, ctx);
+					const result = processCluster(db, candidates, ctx, matchesKeeper);
 					return result?.removed ?? 0;
 				},
 				"db:repair.deduplicate.semantic.write",
