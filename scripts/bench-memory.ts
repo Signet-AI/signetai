@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
+import { type RoutingConfig, parseRoutingConfig } from "../platform/core/src/routing";
 import { printableUrl } from "../memorybench/src/utils/url";
 
 const repoRoot = resolve(join(dirname(fileURLToPath(import.meta.url)), ".."));
@@ -834,8 +835,6 @@ function resolveMemoryBenchPlan(args: string[], env: NodeJS.ProcessEnv): MemoryB
 
 const SIGNET_PROVIDERS: ReadonlySet<string> = new Set(["signet", "signet-dreaming", "signet-supermemory-parity"]);
 
-const inferenceTargetSchema = z.object({ executor: z.string().optional(), endpoint: z.string().optional() });
-
 const workspaceAgentSchema = z.object({
 	embedding: z
 		.object({ provider: z.string().optional(), base_url: z.string().optional(), endpoint: z.string().optional() })
@@ -843,27 +842,30 @@ const workspaceAgentSchema = z.object({
 	memory: z
 		.object({ dreaming: z.object({ policies: z.record(z.string(), z.string()).optional() }).optional() })
 		.optional(),
-	inference: z.object({
-		targets: z
-			.object({
-				background: z.object({
-					executor: z.string(),
-					endpoint: z.string().optional(),
-					models: z.object({ default: z.object({ model: z.string() }) }),
-				}),
-			})
-			.catchall(inferenceTargetSchema),
-	}),
 });
 
-type BenchWorkspace = z.infer<typeof workspaceAgentSchema>;
-
-function readBenchWorkspace(agentsDir: string): BenchWorkspace | null {
-	if (!isSetUp(agentsDir)) return null;
-	return workspaceAgentSchema.parse(parseYaml(readFileSync(join(agentsDir, "agent.yaml"), "utf8")));
+interface BenchRouting {
+	readonly dreaming: BenchModelConfig;
+	readonly otherTargets: RoutingConfig["targets"];
 }
 
-function workspaceEmbedding(workspace: BenchWorkspace | null): { provider: string; endpoint?: string } {
+function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSchema> & BenchRouting) | null {
+	if (!isSetUp(agentsDir)) return null;
+	const config: unknown = parseYaml(readFileSync(join(agentsDir, "agent.yaml"), "utf8"));
+	const routing = parseRoutingConfig(config);
+	if (!routing.ok) throw new Error(routing.error.message);
+	const { background, ...otherTargets } = routing.value.targets;
+	const model = background?.models.default?.model;
+	if (!background || !model) throw new Error("The workspace has no background inference target with a default model");
+	const dreaming: BenchModelConfig = {
+		model,
+		endpoint: background.endpoint ?? "",
+		providerFamily: background.executor,
+	};
+	return { ...workspaceAgentSchema.parse(config), dreaming, otherTargets };
+}
+
+function workspaceEmbedding(workspace: ReturnType<typeof readBenchWorkspace>): { provider: string; endpoint?: string } {
 	if (!workspace) return { provider: BENCH_EMBEDDING_PROVIDER };
 	const provider = workspace.embedding?.provider ?? BENCH_EMBEDDING_PROVIDER;
 	const endpoint = (workspace.embedding?.base_url ?? workspace.embedding?.endpoint)?.trim();
@@ -922,10 +924,7 @@ async function main(): Promise<void> {
 	const port = parsed.port ?? (await findFreePort());
 	const baseUrl = `http://127.0.0.1:${port}`;
 	const existing = parsed.workspace ? readBenchWorkspace(join(parsed.workspace, "agents")) : null;
-	const target = existing?.inference.targets.background;
-	const model: BenchModelConfig = target
-		? { model: target.models.default.model, endpoint: target.endpoint ?? "", providerFamily: target.executor }
-		: resolveBenchModel();
+	const model = existing?.dreaming ?? resolveBenchModel();
 	const apiKey = resolveBenchApiKey(process.env, model.providerFamily);
 	if (!apiKey && !isLocalEndpoint(model.endpoint) && !benchUsesSubscription(model.providerFamily)) {
 		throw new Error(
@@ -980,15 +979,15 @@ async function main(): Promise<void> {
 			endpoint: model.providerFamily === "openai-compatible" ? printableUrl(model.endpoint) : null,
 		};
 		if (parsed.localOnly) {
-			const otherTargets = Object.entries(existing?.inference.targets ?? {}).filter(([name]) => name !== "background");
+			const otherTargets = Object.entries(existing?.otherTargets ?? {});
 			const refused = remoteModels({
 				dreaming,
 				...Object.fromEntries(
 					otherTargets.map(([name, other]) => [
 						`inference target ${name}`,
 						{
-							model: other.executor ?? "unknown executor",
-							provider: other.executor ?? "unknown",
+							model: other.executor,
+							provider: other.executor,
 							endpoint: other.executor === "openai-compatible" && other.endpoint ? printableUrl(other.endpoint) : null,
 						},
 					]),
