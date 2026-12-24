@@ -697,6 +697,35 @@ describe("switching workspaces", () => {
 	});
 });
 
+describe.each(harnesses)("%s: an install that cannot be read or reached", (id) => {
+	test("a file in place of the install record stops connect and disconnect before any change", async () => {
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		const folder = join(ledgerFile(connector), "..");
+		rmSync(folder, { recursive: true });
+		writeFileSync(folder, "mine");
+		const before = snapshot(root);
+		await expect(disconnectHarness(connector, workspace)).rejects.toThrow(folder);
+		await expect(connectHarness(connector, workspace)).rejects.toThrow(folder);
+		expect(snapshot(root)).toEqual(before);
+	});
+
+	test("a file in place of the harness home survives two disconnects", async () => {
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		const folder = connector.installHome();
+		if (folder === home) return;
+		rmSync(folder, { recursive: true });
+		writeFileSync(folder, "mine");
+		const { kept } = await disconnectHarness(connector, workspace);
+		expect(kept?.some((path) => path.startsWith(folder))).toBe(true);
+		const before = snapshot(root);
+		await disconnectHarness(connector, workspace);
+		expect(snapshot(root)).toEqual(before);
+		expect(readFileSync(folder, "utf-8")).toBe("mine");
+	});
+});
+
 describe("a workspace behind a symlink", () => {
 	test("connects by the link and disconnects by the real path", async () => {
 		const link = join(root, "linked-workspace");
