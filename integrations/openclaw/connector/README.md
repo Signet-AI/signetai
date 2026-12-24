@@ -16,7 +16,7 @@ signet setup --non-interactive --harness openclaw
 
 Remove it with `signet disconnect openclaw`.
 
-The package also ships a standalone installer: `npx -y @signetai/connector-openclaw [install|status|uninstall]`. It does not install the plugin package. With `--url` or `--api-key-stdin`, it runs `signet connect openclaw`, so a remote install still needs the Signet CLI.
+The package also ships a standalone installer: `npx -y @signetai/connector-openclaw [install|status|uninstall]`. It also installs the plugin package, in its own version. With `--url` or `--api-key-stdin`, it runs `signet connect openclaw`, so a remote install still needs the Signet CLI.
 
 ## What install changes
 
@@ -45,7 +45,7 @@ await connector.install("~/.agents");
 | Method | Behavior |
 |---|---|
 | `install(basePath, options?)` | Patches configs and writes the hook files. Options: `runtimePath` (`"plugin"` by default, or `"legacy"`), `configureWorkspace` (default `true`), `configureHooks` (default `true`). Safe to run again. |
-| `uninstall()` | Sets `plugins.slots.memory` to `memory-core`, disables the Signet plugin entries and the legacy hook, turns OpenClaw memory search back on, and removes the plugin from `plugins.allow`. It removes `HOOK.md`, `handler.js`, and `package.json` from the workspace's `hooks/agent-memory/`. |
+| `uninstall()` | Restores each config file to its earlier bytes if it did not change since connect. Otherwise it puts back the earlier `plugins.slots.memory` (or `memory-core`), disables the Signet plugin entries and the legacy hook, turns OpenClaw memory search back on, and removes the plugin from `plugins.allow`. It removes the hook files Signet wrote to the workspace's `hooks/agent-memory/` and its extension link. |
 | `isInstalled()` | `true` when any found config enables the Signet plugin entry or the legacy `signet-memory` hook. |
 | `getRuntimeState()` | `"plugin"`, `"legacy"`, `"dual"` (both enabled), or `null`. |
 | `configureWorkspace(basePath)` | Sets `agents.defaults.workspace` in every found config. |
