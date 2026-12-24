@@ -115,7 +115,7 @@ function serializeHookEntry(entry: KimiHookEntry): string {
 }
 
 function hookCommands(content: string): string[] {
-	return content.split("\n").flatMap((line) => {
+	return content.split(/\r?\n/).flatMap((line) => {
 		const value = valueAfter(line, "command", "=");
 		if (value === undefined) return [];
 		const [, literal, basic] = /^(?:'([^']*)'|"((?:[^"\\]|\\.)*)")\s*(?:#.*)?$/.exec(value) ?? [];
