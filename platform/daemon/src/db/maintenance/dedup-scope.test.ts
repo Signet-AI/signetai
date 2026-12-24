@@ -280,7 +280,7 @@ describe("deduplication scope", () => {
 		expect(JSON.parse(JSON.parse(row?.metadata ?? "{}").identity)).toEqual({
 			agentId: "agent-a",
 			project: "project-a",
-			scope: "__NULL__",
+			scope: null,
 			visibility: "private",
 			compartmentId: null,
 		});
@@ -645,4 +645,18 @@ describe("deduplication scope", () => {
 		expect(await dedupe()).toMatchObject({ affected: 1, clusters: 1 });
 		expect(live()).toEqual(["far-1", "far-2", "kept"]);
 	});
+
+	it.each([
+		["exact", "same text", false],
+		["similar", undefined, true],
+	])(
+		"keeps an %s pair apart when one scope is NULL and the other the text __NULL__",
+		async (_kind, content, semantic) => {
+			seed("null-scope", { ...OWN, scope: null }, { content });
+			seed("text-scope", { ...OWN, scope: "__NULL__" }, { content });
+
+			expect(await dedupe({ semanticEnabled: semantic })).toMatchObject({ affected: 0 });
+			expect(live()).toHaveLength(2);
+		},
+	);
 });

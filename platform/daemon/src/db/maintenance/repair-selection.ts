@@ -63,7 +63,7 @@ export function countUnhinted(db: ReadDb, after: string): number {
 }
 
 export const DEDUP_AGENT = "COALESCE(NULLIF(m.agent_id, ''), 'default') = ?";
-export const DEDUP_IDENTITY = `json_object('agentId', m.agent_id, 'project', COALESCE(m.project, ''), 'scope', COALESCE(m.scope, '__NULL__'), 'visibility', COALESCE(m.visibility, 'global'), 'compartmentId', m.compartment_id)`;
+export const DEDUP_IDENTITY = `json_object('agentId', m.agent_id, 'project', COALESCE(m.project, ''), 'scope', m.scope, 'visibility', COALESCE(m.visibility, 'global'), 'compartmentId', m.compartment_id)`;
 export const DEDUP_MEMBER = `m.is_deleted = 0 AND ${DEDUP_AGENT} AND ${DEDUP_IDENTITY} = ?`;
 export const DEDUP_UNPROTECTED = "m.pinned = 0 AND m.manual_override = 0";
 
