@@ -405,7 +405,10 @@ describe("deduplication scope", () => {
 				createRateLimiter(),
 				{ agentId: OWN.agent, semanticEnabled: true, semanticBudgetMs: 1_000, dryRun },
 			);
-			expect(result.details).toMatchObject({ semanticExamined: 1, semanticStoppedEarly: true });
+			expect(result).toMatchObject({
+				outcome: { status: "partial" },
+				details: { semanticExamined: 1, semanticStoppedEarly: true, cursor: { id: "own-4" } },
+			});
 		}
 	});
 
@@ -634,6 +637,17 @@ describe("deduplication scope", () => {
 
 		expect(await dedupe()).toMatchObject({ affected: 3 - survivors.length, clusters: 1 });
 		expect(live()).toEqual(survivors);
+	});
+
+	it("never removes a note that the same run kept", async () => {
+		seed("n70", OWN, { embedding: vector(0.7) });
+		seed("n35", OWN, { embedding: vector(0.35) });
+		seed("n0", OWN);
+		db.prepare("UPDATE memories SET importance = 0.8 WHERE id = 'n35'").run();
+		db.prepare("UPDATE memories SET importance = 0.9 WHERE id = 'n70'").run();
+
+		expect(await dedupe()).toMatchObject({ affected: 1, clusters: 1 });
+		expect(live()).toEqual(["n35", "n70"]);
 	});
 
 	it("removes the one member of three that matches the kept neighbor", async () => {
