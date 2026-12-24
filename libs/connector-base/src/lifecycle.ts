@@ -1,3 +1,4 @@
+import { attempt } from "@signet/core/attempt";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -124,9 +125,12 @@ export async function connectedHarnesses(
 ): Promise<readonly string[]> {
 	const connected: string[] = [];
 	for (const harness of catalog) {
-		if (!(await create(harness))?.isConnected()) continue;
-		await recordConnection(connectorRegistryKey(harness, undefined, options.env), options);
-		connected.push(harness);
+		const connector = await create(harness);
+		if (!connector) continue;
+		const key = connectorRegistryKey(harness, undefined, options.env);
+		const found = attempt(() => connector.isConnected());
+		if (found) await recordConnection(key, options);
+		if (found ?? key in (await new ConnectorRegistry(options).read())) connected.push(harness);
 	}
 	return connected;
 }

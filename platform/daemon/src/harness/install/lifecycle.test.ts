@@ -569,6 +569,25 @@ describe("connection state", () => {
 		);
 	});
 
+	test("one unreadable install record does not hide the other harnesses", async () => {
+		const create = (id: string) => createHarnessConnector(id);
+		for (const id of ["gemini", "kimi"]) {
+			const connector = await connectorOf(id);
+			await connectHarness(connector, workspace);
+			await recordConnection(connectorRegistryKey(id), { env: process.env });
+		}
+		for (const id of ["gemini", "pi"]) {
+			const record = join(home, ".config", "signet", "connector-installs", (await connectorOf(id)).installId());
+			mkdirSync(record, { recursive: true });
+			writeFileSync(join(record, "ledger.json"), "{");
+		}
+
+		expect([...(await connectedHarnesses(harnesses, create, { env: process.env }))].sort()).toEqual(["gemini", "kimi"]);
+		expect(connectHarness(await connectorOf("gemini"), workspace)).rejects.toThrow(
+			"Cannot use the connector install record",
+		);
+	});
+
 	test("a Hermes plugin copied in by hand counts as connected", async () => {
 		const hermes = await connectorOf("hermes-agent");
 		await connectHarness(hermes, workspace);
