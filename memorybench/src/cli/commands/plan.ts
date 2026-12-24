@@ -29,7 +29,7 @@ export async function planCommand(args: string[]): Promise<void> {
   let count: number | null = intent.questionIds?.length ?? null
   if (resumed) {
     mode = "resume"
-    count = resumed.targetQuestionIds?.length ?? null
+    count = resumed.targetQuestionIds ? new Set(resumed.targetQuestionIds).size : null
   } else if (count === null) {
     const benchmark = createBenchmark(intent.benchmark)
     if (benchmark.hasLocalData?.(intent.benchmarkConfig)) {

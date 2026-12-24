@@ -75,7 +75,7 @@ export function resolveRunIntent(
       judgeModel: args.judgeModel || models?.judge || DEFAULT_JUDGE_MODEL,
       answeringModel: args.answeringModel || models?.answeringModel || DEFAULT_ANSWERING_MODEL,
       runId: args.runId,
-      questionIds: args.questionIds,
+      questionIds: args.questionIds && [...new Set(args.questionIds)],
       questionTypes: args.questionTypes,
       sampling: samplingFromArgs(args),
       concurrency: args.concurrency,
