@@ -597,6 +597,30 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 		]);
 	});
 
+	test("records a stopped turn once, in order, when its two idle events overlap and its message grows between them", async () => {
+		const records = installFetch();
+		const message = (id: string, role: "user" | "assistant", ...texts: readonly string[]) => ({
+			info: { id, sessionID: "s", role },
+			parts: texts.map((text) => ({ type: "text" as const, text })),
+		});
+		const messages = [message("m1", "user", "Question"), message("m2", "assistant", "Working", "")];
+		const hooks = await createHooks(messages, "http://127.0.0.1:9");
+		const idle = (): Promise<void> => hooks.event({ event: { type: "session.idle", properties: { sessionID: "s" } } });
+		const replies = (): readonly unknown[] =>
+			records.filter(({ path }) => path === "/api/hooks/stop").map(({ body }) => body.lastAssistantMessage);
+
+		await Promise.all([idle(), idle()]);
+		expect(replies()).toEqual(["Working"]);
+
+		messages[1] = message("m2", "assistant", "Working", "Partial answer");
+		await Promise.all([idle(), idle()]);
+		expect(replies()).toEqual(["Working", "Partial answer"]);
+
+		messages.push(message("m3", "user", "Again"), message("m4", "assistant", "Working"));
+		await idle();
+		expect(replies()).toEqual(["Working", "Partial answer", "Working"]);
+	});
+
 	test("refreshes peer notifications at tool and system-transform hooks", async () => {
 		const records = installFetch();
 		const hooks = await createHooks();
