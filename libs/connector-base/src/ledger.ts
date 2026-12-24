@@ -275,7 +275,6 @@ export class InstallLedger {
 		this.persist();
 		for (const backup of backups(true)) removeFile(backup);
 		const older =
-			done.length > 0 &&
 			lstat(this.backups) !== undefined &&
 			readdirSync(this.backups).some((name) => !needed.includes(join(this.backups, name)));
 		return {

@@ -177,7 +177,8 @@ function run(seed: number): void {
 		check(backups().length === 0, "untouched install: a backup stayed");
 	}
 	const everything = tree(root);
-	check(Bun.deepEquals(open().uninstall(), { removed: [], restored: [], kept: [] }), "second disconnect: not a no-op");
+	const again = { removed: [], restored: [], kept: backups().length > 0 ? [join(store, "backups")] : [] };
+	check(Bun.deepEquals(open().uninstall(), again), "second disconnect: not a no-op, or saved copies not named");
 	check(Bun.deepEquals(tree(root), everything), "second disconnect: changed files");
 }
 

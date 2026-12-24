@@ -9727,7 +9727,7 @@ class InstallLedger {
     this.persist();
     for (const backup of backups(true))
       removeFile(backup);
-    const older = done.length > 0 && lstat2(this.backups) !== undefined && readdirSync3(this.backups).some((name) => !needed.includes(join12(this.backups, name)));
+    const older = lstat2(this.backups) !== undefined && readdirSync3(this.backups).some((name) => !needed.includes(join12(this.backups, name)));
     return {
       removed: paths("removed"),
       restored: paths("restored", "cleaned"),
