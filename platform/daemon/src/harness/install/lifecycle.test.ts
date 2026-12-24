@@ -10,6 +10,7 @@ import {
 	readdirSync,
 	readlinkSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -250,6 +251,62 @@ describe("the person's files survive every connector", () => {
 		await expect(attempt).rejects.toThrow("injected failure");
 		expect(snapshot(root)).toEqual(before);
 		expect(connector.isConnected()).toBe(true);
+	});
+});
+
+describe("an install from before the ledger", () => {
+	test.each([
+		["claude-code", ".claude"],
+		["codex", ".codex"],
+		["forge", ".forge"],
+		["gemini", ".gemini"],
+		["kimi", ".kimi"],
+		["opencode", ".config/opencode"],
+	])("%s: a link to a skill deleted since goes, a broken link elsewhere stays", async (id, dir) => {
+		const skills = join(home, dir, "skills");
+		mkdirSync(skills, { recursive: true });
+		symlinkSync(join(workspace, "skills", "deleted"), join(skills, "deleted"));
+		symlinkSync(join(root, "elsewhere", "mine"), join(skills, "mine"));
+		await disconnectHarness(await connectorOf(id), workspace);
+		expect(readdirSync(skills)).toEqual(["mine"]);
+	});
+
+	test.each([
+		["claude-code", ".claude.json"],
+		["codex", ".codex/config.toml"],
+		["forge", ".forge/.mcp.json"],
+		["gemini", ".gemini/settings.json"],
+		["kimi", ".kimi/mcp.json"],
+		["muse-code", ".config/muse/settings.json"],
+		["opencode", ".config/opencode/opencode.json"],
+	])("%s: connect keeps the environment added to Signet's MCP entry", async (id, path) => {
+		const connector = await connectorOf(id);
+		await connectHarness(connector, workspace);
+		const config = join(home, path);
+		const text = readFileSync(config, "utf-8");
+		if (path.endsWith("toml")) writeFileSync(config, `${text}\n[mcp_servers.signet.env]\nCUSTOM = "keep"\n`);
+		else {
+			const json = JSON.parse(text);
+			const entry = (json.mcpServers ?? json.mcp_servers ?? json.mcp).signet;
+			const key = id === "opencode" ? "environment" : "env";
+			entry[key] = { ...entry[key], CUSTOM: "keep" };
+			writeFileSync(config, JSON.stringify(json));
+		}
+		rmSync(join(home, ".config", "signet", "connector-installs"), { recursive: true });
+		await connectHarness(connector, workspace);
+		expect(readFileSync(config, "utf-8")).toMatch(/CUSTOM"?\s*[:=]\s*["']keep["']/);
+	});
+
+	test("openclaw: hook files an older version wrote do not come back", async () => {
+		const openclaw = await connectorOf("openclaw");
+		await connectHarness(openclaw, workspace);
+		const hooks = join(workspace, "hooks", "agent-memory");
+		for (const name of ["HOOK.md", "handler.js", "MIGRATION.md"])
+			writeFileSync(join(hooks, name), `${readFileSync(join(hooks, name), "utf-8")}\n// older\n`);
+		rmSync(join(home, ".config", "signet", "connector-installs"), { recursive: true });
+		await connectHarness(openclaw, workspace);
+		await disconnectHarness(openclaw, workspace);
+		expect(existsSync(hooks)).toBe(false);
 	});
 });
 
@@ -606,6 +663,25 @@ describe("switching workspaces", () => {
 		expect(readFileSync(plugin, "utf-8")).toBe("export default {};\n");
 	});
 
+	test("a connect waits for another workspace's attempt, and its rollback spares the winner", async () => {
+		const other = second();
+		const before = snapshot(root);
+		const kimi = await connectorOf("kimi");
+		const installed = Promise.withResolvers<void>();
+		const refused = connectHarness(kimi, workspace, undefined, async () => {
+			installed.resolve();
+			await Bun.sleep(300);
+			throw new Error("refused");
+		});
+		await Promise.race([installed.promise, refused]);
+		const winner = connectHarness(await connectorOf("kimi"), other);
+		await expect(refused).rejects.toThrow("refused");
+		await winner;
+		expect(kimi.isConnected()).toBe(true);
+		await disconnectHarness(kimi, other);
+		expect(snapshot(root)).toEqual(before);
+	});
+
 	test("switching workspaces then disconnecting restores the original files exactly", async () => {
 		const plugin = join(home, ".config", "opencode", "plugins", "signet.mjs");
 		mkdirSync(join(plugin, ".."), { recursive: true });
@@ -618,6 +694,19 @@ describe("switching workspaces", () => {
 		await connectHarness(opencode, other);
 		await disconnectHarness(opencode, other);
 		expect(snapshot(home)).toEqual(before);
+	});
+});
+
+describe("a workspace behind a symlink", () => {
+	test("connects by the link and disconnects by the real path", async () => {
+		const link = join(root, "linked-workspace");
+		symlinkSync(workspace, link);
+		const before = snapshot(root);
+		const kimi = await connectorOf("kimi");
+		await connectHarness(kimi, link);
+		expect(kimi.isConnected()).toBe(true);
+		await disconnectHarness(kimi, workspace);
+		expect(snapshot(root)).toEqual(before);
 	});
 });
 

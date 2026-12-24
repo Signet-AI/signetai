@@ -861,6 +861,28 @@ describe("OpenClaw plugin package step", () => {
 	});
 });
 
+describe("OpenClaw standalone installer", () => {
+	it.skipIf(process.platform === "win32")("asks for its own version and undoes a failed install", () => {
+		const workspace = join(tmpRoot, "agents");
+		const config = join(tmpRoot, ".openclaw", "openclaw.json");
+		const bin = join(tmpRoot, "bin");
+		const log = join(tmpRoot, "requested");
+		for (const dir of [workspace, join(config, ".."), bin]) mkdirSync(dir, { recursive: true });
+		writeFileSync(config, "{}\n");
+		for (const name of ["npm", "bun", "pnpm", "yarn"])
+			writeFileSync(join(bin, name), `#!/bin/sh\necho "$*" >> '${log}'\nexit 1\n`, { mode: 0o755 });
+		const packageDir = join(import.meta.dir, "..");
+		const result = Bun.spawnSync(
+			[process.execPath, join(packageDir, "bin", "install.js"), "install", "--path", workspace],
+			{ env: { PATH: `${bin}:/usr/bin:/bin`, HOME: tmpRoot } },
+		);
+		const { version } = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf-8"));
+		expect(readFileSync(log, "utf-8")).toContain(`@signetai/signet-memory-openclaw@${version}`);
+		expect(result.exitCode).toBe(1);
+		expect(readFileSync(config, "utf-8")).toBe("{}\n");
+	});
+});
+
 describe("OpenClaw user hook files", () => {
 	it("restores a user's own hook file on disconnect", async () => {
 		const workspace = join(tmpRoot, "agents");

@@ -1,7 +1,7 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { isJsonObject } from "@signet/connector-base";
+import { connectHarness, disconnectHarness, isJsonObject } from "@signet/connector-base";
 import {
 	chmodSync,
 	existsSync,
@@ -625,6 +625,40 @@ describe("CodexConnector.install — native plugin bundle", () => {
 			"plugin marketplace remove signet-local",
 		]);
 	});
+
+	test.skipIf(process.platform === "win32").each(["before", "after"])(
+		"a switch to another workspace that fails %s its install keeps the first one's plugin",
+		async (when) => {
+			const fakeCodex = join(tempHome, "fake-codex");
+			writeFileSync(
+				fakeCodex,
+				[
+					"#!/bin/sh",
+					'cache="$CODEX_HOME/plugins/cache/signet-local"',
+					'case "$1 $2" in',
+					`  "plugin add") mkdir -p "$cache"; echo '[plugins."signet@signet-local"]' >> "$CODEX_HOME/config.toml" ;;`,
+					'  "plugin remove") rm -rf "$cache" ;;',
+					"esac",
+				].join("\n"),
+			);
+			chmodSync(fakeCodex, 0o755);
+			const cache = join(codexDir, "plugins", "cache", "signet-local");
+			const codex = nativePluginCommandConnector(fakeCodex);
+			const [first, second] = [join(tempHome, "first"), join(tempHome, "second")];
+			await connectHarness(codex, first);
+			const config = readFileSync(configPath, "utf-8");
+			const refuse = async (): Promise<never> => {
+				throw new Error("refused");
+			};
+			const attempt =
+				when === "before" ? connectHarness(codex, second, refuse) : connectHarness(codex, second, undefined, refuse);
+			await expect(attempt).rejects.toThrow("refused");
+			expect(existsSync(cache)).toBe(true);
+			expect(readFileSync(configPath, "utf-8")).toBe(config);
+			await disconnectHarness(codex, first);
+			expect(existsSync(cache)).toBe(false);
+		},
+	);
 
 	test("invokes Windows Codex command shims through cmd.exe", async () => {
 		if (process.platform !== "win32") return;

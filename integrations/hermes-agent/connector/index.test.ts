@@ -839,6 +839,11 @@ describe("HermesAgentConnector.install()", () => {
 			expect(envContent).toContain("OPENAI_API_KEY=other-secret");
 			expect(envContent).not.toContain("SIGNET_API_KEY=");
 			expect(statSync(envPath).mode & 0o777).toBe(0o600);
+
+			chmodSync(envPath, 0o644);
+			await new HermesAgentConnector().install(tmpRoot);
+			expect(await Bun.file(envPath).text()).toBe(envContent);
+			expect(statSync(envPath).mode & 0o777).toBe(0o600);
 		},
 	);
 
