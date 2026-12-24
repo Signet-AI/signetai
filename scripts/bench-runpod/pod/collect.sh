@@ -8,15 +8,15 @@ flock -w 1800 8 || { echo "another collect of $run is still running"; exit 1; }
 E=/workspace/evidence/$run; rm -rf "$E"; mkdir -p "$E"
 fail=0
 cp /workspace/runs/$run.{log,meta,exit,url,qids,cmd.sh,policies.json} "$E/" 2>/dev/null
-[ -f "$E/$run.policies.json" ] || python3 - "$E/$run.meta" "$E/$run.policies.json" <<'P'
-import json, sys
-content = None
-for line in open(sys.argv[1]):
-    policies = json.loads(line).get("plan", {}).get("policies")
-    if isinstance(policies, dict):
-        content = policies.get("content", content)
-if content:
-    open(sys.argv[2], "w").write(content)
+python3 - "$E/$run.meta" "$E/$run.policies.json" <<'P' || { echo "the policies of $run are missing from the bundle or differ from its plan"; fail=1; }
+import hashlib, json, os, sys
+meta, path = sys.argv[1:]
+plans = [json.loads(line).get("plan") for line in open(meta)]
+policies = ([plan for plan in plans if plan] or [{}])[-1].get("policies")
+if isinstance(policies, dict):
+    if not os.path.exists(path) and policies.get("content"):
+        open(path, "wb").write(policies["content"].encode())
+    assert hashlib.sha256(open(path, "rb").read()).hexdigest() == policies["sha256"]
 P
 R=$SIGNET_DIR/memorybench/data/runs/$run
 [ -d "$R" ] && { mkdir -p "$E/memorybench"; cp "$R"/*.json "$E/memorybench/" 2>/dev/null; [ -d "$R/results" ] && tar czf "$E/memorybench/results.tgz" -C "$R" results; }
