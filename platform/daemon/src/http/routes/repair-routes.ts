@@ -66,8 +66,8 @@ function resolveRepairContext(c: Context): RepairContext {
 }
 
 function deadMemoryThresholds(c: Context): { maxConfidence: number; maxAccessDays: number } | null {
-	const maxConfidence = Number(c.req.query("maxConfidence") ?? "0.1");
-	const maxAccessDays = Number(c.req.query("maxAccessDays") ?? "90");
+	const maxConfidence = Number(c.req.query("maxConfidence")?.trim() || "0.1");
+	const maxAccessDays = Number(c.req.query("maxAccessDays")?.trim() || "90");
 	if (!Number.isFinite(maxConfidence) || !Number.isFinite(maxAccessDays)) return null;
 	if (maxConfidence < 0 || maxConfidence > 1 || maxAccessDays < 0) return null;
 	return { maxConfidence, maxAccessDays };

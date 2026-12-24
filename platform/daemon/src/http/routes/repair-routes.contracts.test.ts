@@ -213,6 +213,29 @@ describe("destructive repair target", () => {
 		expect((await post("/api/repair/dead-memories/forget?maxConfidence=2", body)).status).toBe(400);
 	});
 
+	it("forgets by age only past maxAccessDays, and reads a blank threshold as the default", async () => {
+		seedMemory("month-old", "agent-a", "old");
+		seedMemory("day-old", "agent-a", "new");
+		for (const [id, days] of [
+			["month-old", 30],
+			["day-old", 1],
+		] as const) {
+			db.prepare("UPDATE memories SET confidence = 1, created_at = ? WHERE id = ?").run(
+				new Date(Date.now() - days * 86_400_000).toISOString(),
+				id,
+			);
+		}
+		const forget = async (query: string): Promise<unknown> =>
+			(
+				await post(`/api/repair/dead-memories/forget${query}`, { agentId: "agent-a", ids: ["month-old", "day-old"] })
+			).json();
+
+		expect(await forget("")).toMatchObject({ forgotten: 0 });
+		expect(await forget("?maxAccessDays=&maxConfidence=%20")).toMatchObject({ forgotten: 0 });
+		expect(await forget("?maxAccessDays=7")).toMatchObject({ forgotten: 1 });
+		expect(liveMemoryIds()).toEqual(["day-old"]);
+	});
+
 	it("audits the caller, reason, request and target agent of a forget", async () => {
 		seedMemory("dead", "agent-a", "stale");
 
@@ -232,14 +255,14 @@ describe("destructive repair target", () => {
 			.prepare(
 				"SELECT changed_by, actor_type, reason, request_id, metadata FROM memory_history WHERE memory_id = 'system'",
 			)
-			.get() as { metadata: string };
+			.get();
 		expect(audit).toMatchObject({
 			changed_by: "reviewer",
 			actor_type: "agent",
 			reason: "weekly cleanup",
 			request_id: "request-1",
 		});
-		expect(JSON.parse(audit.metadata)).toMatchObject({
+		expect(JSON.parse(String(Reflect.get(Object(audit), "metadata")))).toMatchObject({
 			affected: 1,
 			message: "soft-deleted 1 dead memories for agent agent-a",
 		});
