@@ -160,9 +160,7 @@ import {
 	reloadAuthority,
 } from "./auth/organization-mode-transition";
 import { cancelRemoteAccess, teardownRemoteExposure } from "./http/server/remote-access";
-import { inspectGeneratedMemory } from "./harness/identity/generated-memory";
-import { projectHarnessIdentities } from "./harness/identity/projection";
-import { syncAgentWorkspaces } from "./harness/identity/sync";
+import { refreshIdentityFiles } from "./harness/identity/refresh";
 import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger";
 import { admitImport } from "./sources/imports/inbox";
 import {
@@ -766,21 +764,8 @@ function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | u
 }
 
 async function syncHarnessConfigs() {
-	if (identityModeManagesFiles(loadIdentityMode(AGENTS_DIR)))
-		await syncAgentWorkspaces({
-			agentsDir: AGENTS_DIR,
-			onWorkspaceSynced: (name, workspaceAgentsPath) => {
-				logger.sync.harness(`openclaw:${name}`, workspaceAgentsPath);
-			},
-			onError: (name, error) => {
-				logger.error("sync", `Failed to sync agent workspace: ${name}`, error);
-			},
-		});
 	await ensureArchitectureDoc();
-	const report = await projectHarnessIdentities(AGENTS_DIR, inspectGeneratedMemory);
-	for (const path of report.written) logger.sync.harness("identity", path);
-	for (const path of report.removed) logger.sync.harness("identity", `cleaned stale generated file: ${path}`);
-	for (const path of report.userOwned) logger.warn("sync", `Left ${path} unchanged: Signet did not generate it`);
+	await refreshIdentityFiles(AGENTS_DIR);
 }
 
 async function ensureArchitectureDoc(): Promise<void> {
