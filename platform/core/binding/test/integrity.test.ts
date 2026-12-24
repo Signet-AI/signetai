@@ -12,6 +12,7 @@ import {
 	type IntegrityStepResponse,
 	type IntegrityTelemetryRepairResponse,
 } from "../index";
+import { seedIndexFixture } from "./integrity-index-fixture";
 
 const now = "2026-12-12T12:00:00.000Z";
 const principal = { kind: "workspaceMaintenance", operatorId: "integrity.test", local: true } as const;
@@ -203,8 +204,8 @@ describe("Rust integrity operation owner", () => {
 			principal,
 			checkpointKey: "scan.test",
 		}).checkpoint;
+		expect(cp?.objectCursor.split("\u001f")[0]).toBe("aaa_integrity_scan:table");
 		expect(cp).toMatchObject({
-			objectCursor: "aaa_integrity_scan:table",
 			objectRowid: "9007199254740993",
 			scannedTables: 0,
 		});
@@ -595,6 +596,8 @@ describe("Rust integrity operation owner", () => {
 		cursor: string,
 		payload: Readonly<Record<string, unknown>>,
 		afterStep?: (step: IntegrityStepResponse) => void,
+		stopAt?: string,
+		objectCursor = "",
 	): {
 		readonly last: IntegrityStepResponse | undefined;
 		readonly failures: readonly string[];
@@ -603,9 +606,9 @@ describe("Rust integrity operation owner", () => {
 		handle
 			.connection()
 			.prepare(
-				"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,schema_version,updated_at) VALUES(?,?,(SELECT schema_version FROM pragma_schema_version),'before')",
+				"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,object_cursor,schema_version,updated_at) VALUES(?,?,?,(SELECT schema_version FROM pragma_schema_version),'before')",
 			)
-			.run(key, cursor);
+			.run(key, cursor, objectCursor);
 		let last: IntegrityStepResponse | undefined;
 		const failures: string[] = [];
 		const messages: string[] = [];
@@ -623,6 +626,7 @@ describe("Rust integrity operation owner", () => {
 				continue;
 			}
 			afterStep?.(last);
+			if (last.cursor === stopAt) break;
 		}
 		return { last, failures, messages };
 	}
@@ -851,7 +855,7 @@ describe("Rust integrity operation owner", () => {
 						return;
 					}
 					if (!cursor.includes('{"i":"2"}]')) return;
-					const changed = cursor.replace(/"key":\[.*?\],"missing"/, `"key":${JSON.stringify(key)},"missing"`);
+					const changed = cursor.replace(/"key":\[.*?\](?=,"coverage")/, `"key":${JSON.stringify(key)}`);
 					expect(changed).not.toBe(cursor);
 					db.prepare("UPDATE db_integrity_checkpoints SET object_cursor=? WHERE checkpoint_key=?").run(
 						`\0${JSON.stringify([changed, []])}`,
@@ -870,6 +874,418 @@ describe("Rust integrity operation owner", () => {
 		},
 		60_000,
 	);
+
+	it.each([false, true])(
+		"verifies the shipped native paths index in a chunked artifact sweep (legacy cursor: %s)",
+		(legacy) => {
+			const handle = fixture();
+			const db = handle.connection();
+			db.exec(`INSERT INTO memory_artifacts
+		(source_path, source_sha256, source_kind, session_id, session_token, harness, captured_at, updated_at, content)
+		VALUES ('/a', 'a', 'transcript', 'session-a', 'token-a', 'codex', '${now}', '${now}', 'a'),
+		       ('/b', 'b', 'transcript', 'session-b', 'token-b', 'codex', '${now}', '${now}', 'b')`);
+			expect(check(handle, "full").ok).toBe(true);
+			let artifacts: IntegrityStepResponse | undefined;
+			let restored = false;
+			let restartedRows: number | undefined;
+			const key = "artifacts.native-paths";
+			const cursor = "memory_artifacts:table";
+			const { last, failures } = sweepFrom(
+				handle,
+				key,
+				"memory_artifact_tombstones:table",
+				{ largeTableRows: 1, scanChunkRows: 64 },
+				(step) => {
+					if (restored) restartedRows ??= step.scannedRows;
+					if (legacy && !restored && step.checkpoint.objectCursor.startsWith(`${cursor}\u001f`)) {
+						db.prepare(
+							"UPDATE db_integrity_checkpoints SET object_cursor=?, object_rowid='2' WHERE checkpoint_key=?",
+						).run(cursor, key);
+						restored = true;
+					}
+					if (step.cursor === cursor) artifacts = step;
+				},
+			);
+			expect(failures).toEqual([]);
+			expect(last?.checkpoint.unverifiedIndexes).toEqual([]);
+			if (legacy) expect(restartedRows).toBe(2);
+			expect(artifacts?.checkpoint.scannedTables).toBe(1);
+			expect(last).toMatchObject({ status: "complete", phase: "complete", hasMore: false, failedTables: 0 });
+		},
+		60_000,
+	);
+
+	it("resumes 120 mixed-type partial index sweeps without missing or repeating rows", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const values = [
+			"NULL",
+			"-5",
+			"0",
+			"7",
+			"7.5",
+			"'a'",
+			"'A'",
+			"'a '",
+			"'B'",
+			"''",
+			"x''",
+			"x'41'",
+			"CAST(x'ff' AS TEXT)",
+			"CAST(x'610062' AS TEXT)",
+			"9e999",
+			"-9e999",
+			"9223372036854775807",
+		];
+		const types = ["", "TEXT", "INTEGER", "BLOB", "NUMERIC"];
+		const collations = ["BINARY", "NOCASE", "RTRIM"];
+		let seed = 1;
+		const random = (max: number): number => {
+			seed = (seed * 48271) % 2147483647;
+			return seed % max;
+		};
+		const pick = (items: readonly string[]): string => {
+			const value = items[random(items.length)];
+			if (value === undefined) throw new Error("Empty fuzz choices");
+			return value;
+		};
+		for (let trial = 0; trial < 120; trial++) {
+			const keys = ["a", "b"].map((name) => `${name} COLLATE ${pick(collations)}${random(2) ? " DESC" : " ASC"}`);
+			keys.splice(trial % 3, 0, "active");
+			const order = keys.join(", ");
+			db.exec(`CREATE TABLE zzzz_fuzz(a ${pick(types)}, active INTEGER, b ${pick(types)});
+			CREATE INDEX zzzz_fuzz_keys ON zzzz_fuzz(${order}) WHERE active=1;
+			PRAGMA reverse_unordered_selects=${trial % 2 ? "ON" : "OFF"}`);
+			const pool = Array.from({ length: 5 }, () => pick(values));
+			const tie = `(${pick(pool)},1,${pick(pool)})`;
+			const rows = Array.from({ length: 18 }, (_, i) =>
+				i % 3 ? tie : `(${pick(pool)},${random(5) ? 1 : 0},${pick(pool)})`,
+			);
+			db.exec(`INSERT INTO zzzz_fuzz VALUES ${rows.join(",")}`);
+			const want = db
+				.prepare(`SELECT rowid FROM zzzz_fuzz NOT INDEXED WHERE active=1 ORDER BY ${order}, rowid`)
+				.all()
+				.map((r) => Number(r.rowid));
+			const got: number[] = [];
+			const cursor = "zzzz_fuzz:table";
+			const { last, failures } = sweepFrom(
+				handle,
+				`partial.fuzz-${trial}`,
+				"zzzz_fuzz:",
+				{ largeTableRows: 1, scanChunkRows: 1 },
+				(step) => {
+					if (step.checkpoint.objectCursor.includes('"pending_key":')) return;
+					const match = /"key":\[.*?\{"i":"(-?\d+)"\}\]/.exec(step.checkpoint.objectCursor);
+					if (match) got.push(Number(match[1]));
+				},
+				cursor,
+				`${cursor}\u001f${JSON.stringify({ index: 0, coverage: ["zzzz_fuzz_keys"] })}`,
+			);
+			expect(failures.slice(0, 1), `trial ${trial}`).toEqual([]);
+			expect(last, `trial ${trial}`).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+			expect(got, `trial ${trial}, ${order}`).toEqual(want);
+			db.exec("DROP TABLE zzzz_fuzz");
+		}
+	}, 120_000);
+
+	it("seeks past the saved duplicate count in the shipped partial index", () => {
+		const handle = fixture();
+		handle.connection().exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<24000)
+		INSERT INTO memories_duplicate_hash_counts SELECT printf('%08d',i), i+1 FROM n`);
+		const cursor = "memories_duplicate_hash_counts:table";
+		const { last, failures } = sweepFrom(
+			handle,
+			"partial.counts",
+			"memories_duplicate_hash_counts:",
+			{ largeTableRows: 1, scanChunkRows: 384, limits: { ...budget, maxWorkUnits: 800 } },
+			undefined,
+			cursor,
+		);
+		expect(failures.slice(0, 1)).toEqual([]);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [], checkpoint: { scannedTables: 1 } });
+	}, 120_000);
+
+	it.each(["ASC", "DESC"])(
+		"bounds partial resume when the predicate also has a %s range",
+		(order) => {
+			const handle = fixture();
+			const predicate = order === "ASC" ? "a > 0" : "a < 100000000";
+			handle.connection().exec(`CREATE TABLE zzzz_range(a INTEGER, active INTEGER, b TEXT);
+		CREATE INDEX zzzz_range_keys ON zzzz_range(a ${order}, active, b) WHERE ${predicate} AND active=1;
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000)
+		INSERT INTO zzzz_range SELECT i,1,'v' FROM n`);
+			const cursor = "zzzz_range:table";
+			const { last, failures } = sweepFrom(
+				handle,
+				"partial.range",
+				"zzzz_range:",
+				{ largeTableRows: 1, scanChunkRows: 192, limits: { ...budget, maxWorkUnits: 800 } },
+				undefined,
+				cursor,
+			);
+			expect(failures.slice(0, 1)).toEqual([]);
+			expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [], checkpoint: { scannedTables: 1 } });
+		},
+		120_000,
+	);
+
+	it("replays a saved table when a different index replaced one in its coverage", () => {
+		const handle = fixture();
+		handle.connection().exec(`CREATE TABLE zzzz_changed(a INTEGER); CREATE INDEX zzzz_new_keys ON zzzz_changed(a);
+		INSERT INTO zzzz_changed VALUES (1),(2),(3),(4),(5),(6)`);
+		const cursor = "zzzz_changed:table";
+		const stored = `${cursor}\u001f${JSON.stringify({ index: 0, key: [{ i: "4" }, { i: "4" }], coverage: ["zzzz_old_keys"] })}`;
+		let scanned = 0;
+		const { last, failures } = sweepFrom(
+			handle,
+			"partial.changed",
+			"zzzz_changed:",
+			{ scanChunkRows: 2 },
+			(step) => {
+				scanned += step.scannedRows;
+			},
+			cursor,
+			stored,
+		);
+		expect(failures.slice(0, 1)).toEqual([]);
+		expect(scanned).toBe(6);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [], checkpoint: { scannedTables: 1 } });
+	}, 60_000);
+
+	it("parks only the index whose page exceeds its statement budget", () => {
+		const handle = fixture();
+		const predicate = Array.from({ length: 100 }, (_, i) => `c0+${i}>0`).join(" AND ");
+		handle.connection().exec(`CREATE TABLE zzzz_work(c0);
+		CREATE INDEX zzzz_work_a_wide ON zzzz_work(c0) WHERE ${predicate};
+		CREATE INDEX zzzz_work_b_narrow ON zzzz_work(c0);
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300)
+		INSERT INTO zzzz_work SELECT i FROM n`);
+		const cursor = "zzzz_work:table";
+		let sibling = false;
+		const { last, failures } = sweepFrom(
+			handle,
+			"partial.work",
+			"zzzz_work:",
+			{ largeTableRows: 1, scanChunkRows: 96 },
+			(step) => {
+				sibling ||= step.checkpoint.objectCursor.includes('"index":1,"key":');
+			},
+			cursor,
+		);
+		expect(failures.slice(0, 1)).toEqual([]);
+		expect(sibling).toBe(true);
+		expect(last).toMatchObject({
+			cursor,
+			failedTables: 0,
+			status: "degraded:integrity-unverified",
+			unverifiedIndexes: ["zzzz_work.zzzz_work_a_wide"],
+		});
+	}, 60_000);
+
+	it.each([
+		["in", "s IN ('p','l')", "s,a", "CASE WHEN i<1152 THEN 'l' ELSE 'p' END"],
+		["or", "s='p' OR s='l'", "s,a", "CASE WHEN i<1152 THEN 'l' ELSE 'p' END"],
+		["between", "a BETWEEN 1 AND 20000", "a,s", "'p'"],
+		["glob", "s GLOB 'p*'", "s,a", "printf('p%08d',i)"],
+	] as const)(
+		"seeks through partial predicate %s across pages",
+		(label, predicate, keys, value) => {
+			const handle = fixture();
+			handle
+				.connection()
+				.exec(`CREATE TABLE zzzz_filter(s TEXT,a INTEGER); CREATE INDEX zzzz_filter_i ON zzzz_filter(${keys}) WHERE ${predicate};
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<8000)
+		INSERT INTO zzzz_filter SELECT ${value},i FROM n`);
+			const cursor = "zzzz_filter:table";
+			const { last, failures } = sweepFrom(
+				handle,
+				`filter.${label}`,
+				"zzzz_filter:",
+				{ largeTableRows: 1, scanChunkRows: 192 },
+				undefined,
+				cursor,
+			);
+			expect(failures.slice(0, 1)).toEqual([]);
+			expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+		},
+		120_000,
+	);
+
+	it.each([
+		[1151, 192],
+		[39999, undefined],
+	] as const)(
+		"verifies shipped summary jobs after %s leased jobs",
+		(leased, scanChunkRows) => {
+			const handle = fixture();
+			handle.connection().exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${leased + 100})
+			INSERT INTO summary_jobs(id,harness,transcript,status,created_at)
+			SELECT printf('%08d',i),'codex','fixture',CASE WHEN i<=${leased} THEN 'leased' ELSE 'pending' END,'fixed' FROM n`);
+			const cursor = "summary_jobs:table";
+			const { last, failures } = sweepFrom(
+				handle,
+				"summary.pressure",
+				"summary_jobs:",
+				{ largeTableRows: 1, scanChunkRows },
+				undefined,
+				cursor,
+			);
+			expect(failures.slice(0, 1)).toEqual([]);
+			expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+		},
+		120_000,
+	);
+
+	it("binds the SQLite seek register for shipped partial ranges and status segments", () => {
+		const db = fixture().connection();
+		const cases = [
+			[
+				"memories_duplicate_hash_counts",
+				"idx_memories_dup_counts_active",
+				"dup_count > ?1",
+				"dup_count > 1",
+				"dup_count",
+				20,
+				"SeekGT",
+			],
+			[
+				"summary_jobs",
+				"idx_summary_jobs_pressure_status",
+				"status IS ?1",
+				"status IN ('pending','leased')",
+				"status",
+				"pending",
+				"SeekGE",
+			],
+			[
+				"memory_jobs",
+				"idx_memory_jobs_pressure_status",
+				"status IS ?1",
+				"status IN ('pending','leased') AND job_type <> 'extract'",
+				"status",
+				"pending",
+				"SeekGE",
+			],
+		] as const;
+		for (const [table, index, constraint, predicate, order, value, opcode] of cases) {
+			const query = `SELECT rowid FROM ${table} INDEXED BY ${index} WHERE ${constraint} AND (${predicate}) ORDER BY ${order} LIMIT 16`;
+			const plan = db.prepare(`EXPLAIN QUERY PLAN ${query}`).all(value);
+			expect(
+				plan.some(
+					(row) =>
+						String(row.detail).includes(`SEARCH ${table} USING`) && String(row.detail).includes(`INDEX ${index}`),
+				),
+				index,
+			).toBe(true);
+			const program = db.prepare(`EXPLAIN ${query}`).all(value);
+			const seek = program.find((row) => row.opcode === opcode);
+			expect(seek, index).toBeDefined();
+			expect(
+				program.some(
+					(row) =>
+						row.opcode === "Variable" && row.p1 === 1 && row.p2 === seek?.p3 && Number(row.addr) < Number(seek?.addr),
+				),
+				index,
+			).toBe(true);
+		}
+	});
+
+	it("verifies a wide healthy index across production-size pages", () => {
+		const handle = fixture();
+		const columns = Array.from({ length: 24 }, (_, i) => `c${i}`).join(",");
+		const values = Array.from({ length: 24 }, () => "i").join(",");
+		handle.connection().exec(`CREATE TABLE zzzz_wide(${columns}); CREATE INDEX zzzz_wide_i ON zzzz_wide(${columns});
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30000)
+		INSERT INTO zzzz_wide SELECT ${values} FROM n`);
+		const cursor = "zzzz_wide:table";
+		const { last, failures } = sweepFrom(
+			handle,
+			"wide.pages",
+			"zzzz_wide:",
+			{ largeTableRows: 1, scanChunkRows: 20000 },
+			undefined,
+			cursor,
+		);
+		expect(failures.slice(0, 1)).toEqual([]);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+	}, 120_000);
+
+	it("accepts bounded page plans for the shipped rowid indexes", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const groups = db
+			.prepare(`SELECT i.tbl_name AS name, count(*) AS indexes, p.wr AS withoutRowid
+		FROM sqlite_schema i JOIN pragma_table_list p ON p.name=i.tbl_name AND p.schema='main'
+		WHERE i.type='index' GROUP BY i.tbl_name ORDER BY i.tbl_name`)
+			.all();
+		const inventory = db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='index'").get();
+		if (typeof inventory?.n !== "number") throw new Error("Invalid index count");
+		const excluded = groups.filter(
+			(group) =>
+				group.withoutRowid === 1 || group.name === "db_integrity_checkpoints" || group.name === "core_request_results",
+		);
+		const sizes = seedIndexFixture(
+			handle,
+			groups.filter((group) => !excluded.includes(group)).map((group) => String(group.name)),
+		);
+		const rejected: string[] = [];
+		const short: string[] = [];
+		let planned = 0;
+		let withoutRowid = 0;
+		let tableMode = 0;
+		for (const group of groups) {
+			const { name, indexes } = group;
+			if (typeof name !== "string" || typeof indexes !== "number") throw new Error("Invalid index inventory");
+			if (group.withoutRowid === 1 || name === "db_integrity_checkpoints" || name === "core_request_results") {
+				expect(check(handle, "table", name).ok).toBe(true);
+				if (group.withoutRowid === 1) withoutRowid += indexes;
+				else tableMode += indexes;
+				continue;
+			}
+			const telemetry = name === "telemetry_events";
+			const cursor = telemetry ? "\uffff:telemetry_integrity" : `${name}:table`;
+			const key = `pages.${name}`;
+			const seed = sizes.get(name);
+			if (seed === undefined) throw new Error(`Missing seed for ${name}`);
+			const { rows, indexNames } = seed;
+			const object = `${cursor}\u001f${JSON.stringify({ index: 0, coverage: indexNames })}`;
+			db.prepare(`INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,object_cursor,schema_version,updated_at)
+			VALUES (?,?,?,(SELECT schema_version FROM pragma_schema_version),?)`).run(
+				key,
+				telemetry ? "\ufffe" : `${name}:`,
+				object,
+				now,
+			);
+			const seen = new Map<number, { readonly key: string; readonly pages: number }>();
+			let step: IntegrityStepResponse | undefined;
+			for (let i = 0; i < (indexes + 1) * (2 * rows + 4) && step?.cursor !== cursor; i++) {
+				step = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
+					checkpointKey: key,
+					scope,
+					limits: budget,
+					scanChunkRows: 16,
+				});
+				const state = step.checkpoint.objectCursor;
+				const page = /"index":(\d+),"key":(\[[^\]]*\])/.exec(state);
+				if (page?.[2] !== undefined) {
+					const index = Number(page[1]);
+					const prior = seen.get(index);
+					if (prior?.key !== page[2]) seen.set(index, { key: page[2], pages: (prior?.pages ?? 0) + 1 });
+				}
+			}
+			if (seen.size !== indexes || Array.from(seen.values()).some((entry) => entry.pages < 2))
+				short.push(`${name}: ${seen.size}/${indexes}`);
+			expect(step, name).toMatchObject({ cursor, failedTables: 0, checkpoint: { skippedTables: 0 } });
+			if (!step) throw new Error(`No integrity result for ${name}`);
+			expect(step.checkpoint.scannedTables, name).toBe(1);
+			planned += indexes;
+			rejected.push(...step.unverifiedIndexes);
+		}
+		expect(planned).toBeGreaterThan(0);
+		expect(planned + withoutRowid + tableMode).toBe(inventory?.n);
+		expect(rejected).toEqual([]);
+		expect(short).toEqual([]);
+	}, 120_000);
 
 	it("verifies UNIQUE expression and descending RTRIM keys with NULL and partial exclusions", () => {
 		const handle = fixture();

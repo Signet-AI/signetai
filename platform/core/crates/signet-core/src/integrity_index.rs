@@ -9,6 +9,12 @@ pub(crate) struct ChunkState {
     pub(crate) index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_key: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    coverage: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) over_budget: Vec<String>,
     #[serde(default)]
     pub(crate) missing: u64,
     #[serde(default)]
@@ -38,6 +44,40 @@ impl ChunkState {
         Ok(format!("{cursor}{STATE_SEPARATOR}{state}"))
     }
 
+    pub(crate) fn reconcile_coverage(&mut self, plans: &[IndexPlan]) -> bool {
+        let names = plans.iter().map(|plan| &plan.name);
+        if self
+            .coverage
+            .as_ref()
+            .is_some_and(|coverage| coverage.iter().eq(names.clone()))
+        {
+            return true;
+        }
+        *self = Self {
+            coverage: Some(names.cloned().collect()),
+            ..Self::default()
+        };
+        false
+    }
+
+    pub(crate) fn finish_index_page(
+        &mut self,
+        plan: &IndexPlan,
+        outcome: PageOutcome,
+        next: Option<usize>,
+    ) {
+        if matches!(outcome, PageOutcome::More) {
+            return;
+        }
+        if matches!(outcome, PageOutcome::Unverified) {
+            self.over_budget
+                .push(format!("{}.{}", plan.table, plan.name));
+        }
+        self.index = next;
+        self.key = None;
+        self.pending_key = None;
+    }
+
     pub(crate) fn problems(&self) -> u64 {
         self.missing + self.orphans + self.duplicates
     }
@@ -55,6 +95,8 @@ struct Term {
     desc: bool,
     collate: String,
     floor: Value,
+    column: Option<String>,
+    domain: Vec<Value>,
 }
 
 impl Term {
@@ -71,14 +113,18 @@ pub(crate) struct IndexPlan {
     terms: Vec<Term>,
     partial: Option<String>,
     unique: bool,
+    prefix_orders: Vec<(PageShape, usize)>,
 }
 
-#[derive(Debug, Clone, Copy)]
+type PageShape = (usize, Option<After>, bool);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum After {
     Greater,
     Less,
     NotNull,
     IsNull,
+    Segment,
 }
 
 fn quote(value: &str) -> String {
@@ -203,6 +249,104 @@ fn strip_order(item: &str) -> String {
     item
 }
 
+fn literal(token: &str) -> Option<Value> {
+    if let Some(text) = token
+        .strip_prefix('\'')
+        .and_then(|text| text.strip_suffix('\''))
+    {
+        return Some(Value::Text(text.replace("''", "'")));
+    }
+    token.parse::<i64>().ok().map(Value::Integer)
+}
+
+fn finite_domain(predicate: &str, column: &str) -> Vec<Value> {
+    use std::sync::LazyLock;
+    static TOKENS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"'([^']|'')*'|"([^"]|"")*"|\w+|-\d+|[^\s]"#).expect("SQL token pattern")
+    });
+    fn ungroup<'a>(mut tokens: &'a [&'a str]) -> &'a [&'a str] {
+        while let ["(", inner @ .., ")"] = tokens {
+            let mut depth = 0;
+            if inner.iter().any(|token| {
+                depth += i32::from(*token == "(") - i32::from(*token == ")");
+                depth < 0
+            }) || depth != 0
+            {
+                break;
+            }
+            tokens = inner;
+        }
+        tokens
+    }
+    fn split<'a>(tokens: &'a [&'a str], operator: &str) -> Vec<&'a [&'a str]> {
+        let mut depth = 0;
+        let mut start = 0;
+        let mut items = Vec::new();
+        for (i, token) in tokens.iter().enumerate() {
+            depth += i32::from(*token == "(") - i32::from(*token == ")");
+            if depth == 0 && token.eq_ignore_ascii_case(operator) {
+                items.push(&tokens[start..i]);
+                start = i + 1;
+            }
+        }
+        items.push(&tokens[start..]);
+        items
+    }
+    fn domain(tokens: &[&str], column: &str) -> Option<Vec<Value>> {
+        let tokens = ungroup(tokens);
+        let alternatives = split(tokens, "OR");
+        if alternatives.len() > 1 {
+            return alternatives
+                .into_iter()
+                .map(|part| domain(part, column))
+                .collect::<Option<Vec<_>>>()
+                .map(|sets| sets.into_iter().flatten().collect());
+        }
+        let conjuncts = split(tokens, "AND");
+        if conjuncts.len() > 1 {
+            return conjuncts.into_iter().find_map(|part| domain(part, column));
+        }
+        let (name, tail) = tokens.split_first()?;
+        let name = name
+            .strip_prefix('"')
+            .and_then(|name| name.strip_suffix('"'))
+            .unwrap_or(name);
+        if !name.eq_ignore_ascii_case(column) {
+            return None;
+        }
+        match tail {
+            ["=" | "==", value] => Some(vec![literal(value)?]),
+            [op, "(", values @ .., ")"] if op.eq_ignore_ascii_case("IN") => split(values, ",")
+                .into_iter()
+                .map(|part| match part {
+                    [value] => literal(value),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        }
+    }
+    if predicate.contains("--") || predicate.contains("/*") {
+        return Vec::new();
+    }
+    let tokens = TOKENS
+        .find_iter(predicate)
+        .map(|token| token.as_str())
+        .collect::<Vec<_>>();
+    if tokens.len() > 256
+        || tokens.iter().any(|token| {
+            ["CASE", "BETWEEN", "SELECT"]
+                .iter()
+                .any(|keyword| token.eq_ignore_ascii_case(keyword))
+        })
+    {
+        return Vec::new();
+    }
+    domain(&tokens, column)
+        .filter(|values| values.len() <= 32)
+        .unwrap_or_default()
+}
+
 pub(crate) fn plans(
     tx: &mut Tx<'_>,
     table: &str,
@@ -220,9 +364,12 @@ pub(crate) fn plans(
         };
         let partial_flag = integer(&list, row, "partial").unwrap_or(0) != 0;
         let unique = integer(&list, row, "is_unique").unwrap_or(0) != 0;
-        match plan(tx, table, alias, &name, partial_flag, unique)? {
-            Some(plan) if verify_plans(tx, &plan)? => plans.push(plan),
-            _ => unverified.push(format!("{table}.{name}")),
+        if let Some(mut plan) = plan(tx, table, alias, &name, partial_flag, unique)?
+            && verify_plans(tx, &mut plan)?
+        {
+            plans.push(plan);
+        } else {
+            unverified.push(format!("{table}.{name}"));
         }
     }
     Ok((plans, unverified))
@@ -284,8 +431,33 @@ fn plan(
             && (declared.contains("CHAR")
                 || declared.contains("CLOB")
                 || declared.contains("TEXT"));
+        let column = text(&columns, row, "name");
+        let domain = partial
+            .as_ref()
+            .zip(column.as_ref())
+            .map(|(predicate, column)| finite_domain(predicate, column))
+            .unwrap_or_default();
+        let domain = if text_affinity
+            || declared.is_empty()
+            || declared.contains("BLOB")
+            || domain
+                .iter()
+                .all(|value| matches!(value, Value::Integer(_)))
+        {
+            domain
+                .into_iter()
+                .map(|value| match value {
+                    Value::Integer(value) if text_affinity => Value::Text(value.to_string()),
+                    value => value,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         terms.push(Term {
             expr,
+            column,
+            domain,
             desc: integer(&columns, row, "desc").unwrap_or(0) != 0,
             collate: text(&columns, row, "coll").unwrap_or_else(|| "BINARY".into()),
             floor: if text_affinity {
@@ -302,7 +474,16 @@ fn plan(
         terms,
         partial,
         unique,
+        prefix_orders: Vec::new(),
     }))
+}
+
+fn parameter(pos: usize, text: bool) -> String {
+    if text {
+        format!("+CAST(?{pos} AS TEXT)")
+    } else {
+        format!("?{pos}")
+    }
 }
 
 impl IndexPlan {
@@ -371,11 +552,11 @@ impl IndexPlan {
 
     fn page_sql(
         &self,
-        prefix: usize,
-        after: Option<After>,
-        rowid: bool,
+        shape: PageShape,
+        order_end: usize,
         cursor: Option<&[serde_json::Value]>,
     ) -> String {
+        let (prefix, after, rowid) = shape;
         let table = quote(&self.table);
         let n = self.terms.len();
         let selected = self
@@ -384,20 +565,16 @@ impl IndexPlan {
             .enumerate()
             .map(|(i, term)| format!("{} AS sig_k{i}, ", term.expr))
             .collect::<String>();
-        let parameter = |i: usize| {
-            let pos = i + 1;
-            if cursor
-                .and_then(|key| key.get(i))
-                .is_some_and(|value| value.get("x").is_some())
-            {
-                format!("+CAST(?{pos} AS TEXT)")
-            } else {
-                format!("?{pos}")
-            }
+        let param = |i: usize| {
+            let text = !(i == prefix && after == Some(After::Segment))
+                && cursor
+                    .and_then(|key| key.get(i))
+                    .is_some_and(|value| value.get("x").is_some());
+            parameter(i + 1, text)
         };
         let mut constraints = Vec::new();
         for (i, term) in self.terms.iter().enumerate().take(prefix) {
-            constraints.push(format!("{} IS {}", term.compared(), parameter(i)));
+            constraints.push(format!("{} IS {}", term.compared(), param(i)));
         }
         if let Some(after) = after {
             let term = &self.terms[prefix];
@@ -405,13 +582,9 @@ impl IndexPlan {
                 After::Greater => ">",
                 After::Less => "<",
                 After::NotNull => ">=",
-                After::IsNull => "IS",
+                After::IsNull | After::Segment => "IS",
             };
-            constraints.push(format!(
-                "{} {operator} {}",
-                term.compared(),
-                parameter(prefix)
-            ));
+            constraints.push(format!("{} {operator} {}", term.compared(), param(prefix)));
         }
         if rowid {
             constraints.push(format!("{} > ?{}", self.alias, n + 1));
@@ -421,19 +594,22 @@ impl IndexPlan {
         } else {
             constraints.join(" AND ")
         };
-        let ordered_from = prefix + usize::from(matches!(after, Some(After::IsNull)));
-        let order = self
-            .terms
+        let ordered_from =
+            prefix + usize::from(matches!(after, Some(After::IsNull | After::Segment)));
+        let mut order = self.terms[ordered_from..order_end]
             .iter()
-            .skip(ordered_from)
             .map(|term| {
                 format!(
-                    "{}{}, ",
+                    "{}{}",
                     term.compared(),
                     if term.desc { " DESC" } else { "" }
                 )
             })
-            .collect::<String>();
+            .collect::<Vec<_>>();
+        if self.partial.is_none() || order.is_empty() {
+            order.push(self.alias.clone());
+        }
+        let order = order.join(", ");
         let matched = self
             .terms
             .iter()
@@ -445,15 +621,29 @@ impl IndexPlan {
             .as_ref()
             .map(|partial| format!(" AND ({partial})"))
             .unwrap_or_default();
+        let scan_partial = self
+            .partial
+            .as_ref()
+            .map(|predicate| {
+                let upper = predicate.to_ascii_uppercase();
+                if [" BETWEEN ", " GLOB ", " LIKE "]
+                    .iter()
+                    .any(|pattern| upper.contains(pattern))
+                {
+                    format!(" AND likely({predicate})")
+                } else {
+                    partial.clone()
+                }
+            })
+            .unwrap_or_default();
         let keys = (0..n).map(|i| format!("CASE WHEN typeof(sig_k{i})='text' THEN CAST(sig_k{i} AS BLOB) ELSE sig_k{i} END AS sig_v{i}, ")).collect::<String>();
         let text_flags = (0..n)
             .map(|i| format!(", typeof(sig_k{i})='text' AS sig_t{i}"))
             .collect::<String>();
         format!(
-            "SELECT {keys}sig_r, EXISTS (SELECT 1 FROM {table} AS sig_x WHERE sig_x.{alias} = sig_p.sig_r{partial}{matched}) AS sig_ok{text_flags} FROM (SELECT {selected}{alias} AS sig_r FROM {table} AS sig_e INDEXED BY {index} WHERE {where_and}{constraints} ORDER BY {order}{alias} LIMIT ?{limit}) AS sig_p",
+            "SELECT {keys}sig_r, EXISTS (SELECT 1 FROM {table} AS sig_x WHERE sig_x.{alias} = sig_p.sig_r{partial}{matched}) AS sig_ok{text_flags} FROM (SELECT {selected}{alias} AS sig_r FROM {table} AS sig_e INDEXED BY {index} WHERE {constraints}{scan_partial} ORDER BY {order} LIMIT ?{limit}) AS sig_p",
             alias = self.alias,
             index = quote(&self.name),
-            where_and = self.partial_and(),
             limit = n + 2,
         )
     }
@@ -461,8 +651,13 @@ impl IndexPlan {
     fn shapes(&self) -> Vec<(usize, Option<After>, bool)> {
         let n = self.terms.len();
         let mut shapes = vec![(0, None, false), (n, None, true)];
+        if self.partial.is_some() {
+            shapes.push((n, None, false));
+        }
         for (j, term) in self.terms.iter().enumerate() {
-            if term.desc {
+            if !term.domain.is_empty() {
+                shapes.push((j, Some(After::Segment), false));
+            } else if term.desc {
                 shapes.push((j, Some(After::Less), false));
                 shapes.push((j, Some(After::IsNull), false));
             } else {
@@ -507,7 +702,50 @@ fn bounded(details: &[String]) -> bool {
     !details.iter().any(|detail| detail.contains("TEMP B-TREE"))
 }
 
-fn verify_plans(tx: &mut Tx<'_>, plan: &IndexPlan) -> Result<bool> {
+fn page_uses_cursor(details: &[String], plan: &IndexPlan, shape: PageShape) -> bool {
+    let (prefix, after, rowid) = shape;
+    if prefix == 0 && after.is_none() && !rowid {
+        return uses_index(details, "sig_e", &plan.name);
+    }
+    if plan.partial.is_none() {
+        return uses_index_seek(details, "sig_e", &plan.name);
+    }
+    let (column, operator) = if rowid && !plan.unique {
+        ("rowid", '>')
+    } else {
+        let index = if after.is_some() { prefix } else { prefix - 1 };
+        let operator = match after {
+            Some(After::Greater | After::NotNull) => '>',
+            Some(After::Less) => '<',
+            _ => '=',
+        };
+        (
+            plan.terms[index].column.as_deref().unwrap_or("<expr>"),
+            operator,
+        )
+    };
+    let named = format!("INDEX {} (", plan.name);
+    let quoted = format!("INDEX {} (", quote(&plan.name));
+    details
+        .iter()
+        .filter(|detail| detail.starts_with("SEARCH sig_e USING "))
+        .any(|detail| {
+            detail
+                .split_once(&named)
+                .or_else(|| detail.split_once(&quoted))
+                .is_some_and(|(_, constraints)| {
+                    constraints.strip_suffix(')').is_some_and(|constraints| {
+                        constraints.split(" AND ").any(|term| {
+                            term.strip_suffix('?')
+                                .and_then(|term| term.strip_suffix(operator))
+                                .is_some_and(|term| term == column || (rowid && term == plan.alias))
+                        })
+                    })
+                })
+        })
+}
+
+fn verify_plans(tx: &mut Tx<'_>, plan: &mut IndexPlan) -> Result<bool> {
     let probe = match plan_details(tx, &plan.probe_sql(), 2) {
         Ok(details) => details,
         Err(Error::Sqlite { .. }) => return Ok(false),
@@ -522,26 +760,61 @@ fn verify_plans(tx: &mut Tx<'_>, plan: &IndexPlan) -> Result<bool> {
     {
         return Ok(false);
     }
-    for (prefix, after, rowid) in plan.shapes() {
-        let details = match plan_details(
-            tx,
-            &plan.page_sql(prefix, after, rowid, None),
-            plan.terms.len() + 2,
-        ) {
+    let n = plan.terms.len();
+    for j in 0..n {
+        if plan.terms[j].domain.is_empty() {
+            continue;
+        }
+        let range = if plan.terms[j].desc {
+            After::Less
+        } else {
+            After::Greater
+        };
+        let sql = plan.page_sql((j, Some(range), false), n, None);
+        let details = match plan_details(tx, &sql, n + 2) {
             Ok(details) => details,
             Err(Error::Sqlite { .. }) => return Ok(false),
             Err(error) => return Err(error),
         };
-        let scan_ok = if prefix == 0 && after.is_none() && !rowid {
-            uses_index(&details, "sig_e", &plan.name)
-        } else {
-            uses_index_seek(&details, "sig_e", &plan.name)
-        };
-        let row_ok = details
-            .iter()
-            .any(|detail| detail.starts_with("SEARCH sig_x USING INTEGER PRIMARY KEY"));
-        if !bounded(&details) || !scan_ok || !row_ok {
-            return Ok(false);
+        if !page_uses_cursor(&details, plan, (j, Some(After::Segment), false)) {
+            plan.terms[j].domain.clear();
+        }
+    }
+    let mut shapes = plan.shapes();
+    let mut at = 0;
+    while let Some(&shape @ (prefix, after, _)) = shapes.get(at) {
+        at += 1;
+        let mut end = n;
+        loop {
+            let sql = plan.page_sql(shape, end, None);
+            let details = match plan_details(tx, &sql, n + 2) {
+                Ok(details) => details,
+                Err(Error::Sqlite { .. }) => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            let scan_ok = page_uses_cursor(&details, plan, shape);
+            let row_ok = details
+                .iter()
+                .any(|detail| detail.starts_with("SEARCH sig_x USING INTEGER PRIMARY KEY"));
+            if !scan_ok || !row_ok {
+                return Ok(false);
+            }
+            if bounded(&details) {
+                break;
+            }
+            let first_ordered =
+                prefix + usize::from(matches!(after, Some(After::IsNull | After::Segment)));
+            if plan.partial.is_none() || plan.unique || end <= first_ordered + 1 {
+                return Ok(false);
+            }
+            end -= 1;
+        }
+        if end < n {
+            plan.prefix_orders.push((shape, end));
+            let refined = (end, None, false);
+            if !shapes.contains(&refined) {
+                shapes.push(refined);
+            }
         }
     }
     Ok(true)
@@ -641,13 +914,126 @@ fn from_json(value: &serde_json::Value) -> Option<Value> {
         .map(Value::Blob)
 }
 
+fn query_bounded(
+    tx: &mut Tx<'_>,
+    sql: &str,
+    params: Params<'_>,
+    steps: u64,
+) -> Result<Option<Rows>> {
+    use crate::storage::{
+        INDEX_PAGE_WORK_EXCEEDED, MAINTENANCE_VM_STEPS_PER_UNIT, with_index_page_scope,
+    };
+    let budget = crate::maintenance_contract::MaintenanceBudget {
+        max_work_units: steps.div_ceil(MAINTENANCE_VM_STEPS_PER_UNIT),
+        max_bytes: crate::maintenance_contract::MAX_BUDGET_BYTES,
+        ..Default::default()
+    };
+    match with_index_page_scope(|| tx.with_maintenance_budget(&budget, |tx| tx.query(sql, params)))
+    {
+        Ok(rows) => Ok(Some(rows)),
+        Err(Error::LimitExceeded(reason)) if reason == INDEX_PAGE_WORK_EXCEEDED => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn page_vm_steps(rows: u64, width: usize) -> u64 {
+    512 + (128 + 16 * width as u64) * rows
+}
+
+fn text_key(row: &[Value], n: usize, i: usize) -> bool {
+    row.get(n + 2 + i).and_then(Value::as_i64) == Some(1)
+}
+
+fn encode_key(row: &[Value], n: usize, width: usize) -> Vec<serde_json::Value> {
+    row[..width]
+        .iter()
+        .enumerate()
+        .map(|(i, value)| to_json(value, text_key(row, n, i)))
+        .collect()
+}
+
+fn last_key_start(
+    tx: &mut Tx<'_>,
+    plan: &IndexPlan,
+    rows: &[Vec<Value>],
+    width: usize,
+) -> Result<Option<usize>> {
+    let mut hi = rows.len() - 1;
+    let mut lo = 0;
+    let n = plan.terms.len();
+    let last = &rows[hi];
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let row = &rows[mid];
+        let comparisons = plan.terms[..width]
+            .iter()
+            .enumerate()
+            .map(|(i, term)| {
+                let a = parameter(i + 1, text_key(row, n, i));
+                let b = parameter(width + i + 1, text_key(last, n, i));
+                format!("{a} COLLATE {} IS {b}", quote(&term.collate))
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let params = row[..width]
+            .iter()
+            .chain(&last[..width])
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(result) = query_bounded(
+            tx,
+            &format!("SELECT {comparisons} AS matched"),
+            Params::Positional(&params),
+            512 + 32 * width as u64,
+        )?
+        else {
+            return Ok(None);
+        };
+        if integer(&result, 0, "matched") == Some(1) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok(Some(lo))
+}
+
+fn later_segments(tx: &mut Tx<'_>, term: &Term, value: &Value, text: bool) -> Result<Vec<Value>> {
+    if term.domain.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let values = (2..term.domain.len() + 2)
+        .map(|i| format!("(?{i})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let key = format!("column1 COLLATE {}", quote(&term.collate));
+    let (op, order) = if term.desc {
+        ("<", "DESC")
+    } else {
+        (">", "ASC")
+    };
+    let bound = parameter(1, text);
+    let params = std::iter::once(value)
+        .chain(term.domain.iter())
+        .cloned()
+        .collect::<Vec<_>>();
+    let rows = tx.query(&format!("SELECT DISTINCT {key} FROM (VALUES {values}) WHERE {key}{op}{bound} ORDER BY {key} {order}"), Params::Positional(&params))?;
+    Ok(rows.rows.into_iter().flatten().collect())
+}
+
+pub(crate) enum PageOutcome {
+    More,
+    Complete,
+    Unverified,
+}
+
 pub(crate) fn page_index(
     tx: &mut Tx<'_>,
     plan: &IndexPlan,
     page: u32,
     max_work_units: u64,
     state: &mut ChunkState,
-) -> Result<bool> {
+) -> Result<PageOutcome> {
     let n = plan.terms.len();
     let work_limited_rows = max_work_units / (n as u64 + 1);
     let page = page.min(u32::try_from(work_limited_rows.max(1)).unwrap_or(u32::MAX));
@@ -660,27 +1046,53 @@ pub(crate) fn page_index(
     if cursor.is_none() {
         state.key = None;
     }
-    let mut shapes: Vec<(usize, Option<After>, bool)> = Vec::new();
-    match &cursor {
-        None => shapes.push((0, None, false)),
+    let pending = state
+        .pending_key
+        .take()
+        .filter(|key| !key.is_empty() && key.len() <= n);
+    let pending_values = pending
+        .as_ref()
+        .and_then(|key| key.iter().map(from_json).collect::<Option<Vec<_>>>());
+    let bound = pending_values.as_ref().or(cursor.as_ref());
+    let encoded = if pending_values.is_some() {
+        pending.as_deref()
+    } else {
+        state.key.as_deref()
+    };
+    let mut shapes: Vec<(PageShape, Option<Value>)> = Vec::new();
+    match bound {
+        None => shapes.push(((0, None, false), None)),
         Some(values) => {
-            shapes.push((n, None, true));
-            for j in (0..n).rev() {
+            let width = values.len().min(n);
+            shapes.push(((width, None, pending_values.is_none()), None));
+            for j in (0..width).rev() {
+                let term = &plan.terms[j];
+                if !term.domain.is_empty() {
+                    let text = encoded
+                        .and_then(|key| key.get(j))
+                        .is_some_and(|value| value.get("x").is_some());
+                    shapes.extend(
+                        later_segments(tx, term, &values[j], text)?
+                            .into_iter()
+                            .map(|value| ((j, Some(After::Segment), false), Some(value))),
+                    );
+                    continue;
+                }
                 let null = matches!(values[j], Value::Null);
-                match (plan.terms[j].desc, null) {
-                    (false, true) => shapes.push((j, Some(After::NotNull), false)),
-                    (false, false) => shapes.push((j, Some(After::Greater), false)),
+                match (term.desc, null) {
+                    (false, true) => shapes.push(((j, Some(After::NotNull), false), None)),
+                    (false, false) => shapes.push(((j, Some(After::Greater), false), None)),
                     (true, true) => {}
                     (true, false) => {
-                        shapes.push((j, Some(After::Less), false));
-                        shapes.push((j, Some(After::IsNull), false));
+                        shapes.push(((j, Some(After::Less), false), None));
+                        shapes.push(((j, Some(After::IsNull), false), None));
                     }
                 }
             }
         }
     }
     let mut collected: Vec<Vec<Value>> = Vec::new();
-    for (prefix, after, rowid) in shapes {
+    for (shape @ (prefix, after, _), segment) in shapes {
         let taken = i64::try_from(collected.len())
             .map_err(|_| Error::Invalid("Index page overflow".into()))?;
         let remaining = i64::from(page) - taken;
@@ -688,31 +1100,51 @@ pub(crate) fn page_index(
             break;
         }
         let mut params: Vec<Value> = vec![Value::Null; n + 2];
-        if let Some(values) = &cursor {
-            for (i, value) in values.iter().enumerate().take(n) {
-                params[i] = value.clone();
-            }
-            params[n] = values[n].clone();
+        if let Some(values) = bound {
+            params[..values.len()].clone_from_slice(values);
         }
         match after {
             Some(After::NotNull) => params[prefix] = plan.terms[prefix].floor.clone(),
             Some(After::IsNull) => params[prefix] = Value::Null,
             _ => {}
         }
-        params[n + 1] = Value::Integer(remaining);
-        let rows = tx.query(
-            &plan.page_sql(prefix, after, rowid, state.key.as_deref()),
-            Params::Positional(&params),
-        )?;
-        for row in rows.rows {
-            collected.push(row);
+        if let Some(segment) = segment {
+            params[prefix] = segment;
         }
+        params[n + 1] = Value::Integer(remaining);
+        let order_end = plan
+            .prefix_orders
+            .iter()
+            .find_map(|(candidate, end)| (*candidate == shape).then_some(*end))
+            .unwrap_or(n);
+        let sql = plan.page_sql(shape, order_end, encoded);
+        let Some(rows) = query_bounded(
+            tx,
+            &sql,
+            Params::Positional(&params),
+            page_vm_steps(remaining as u64, n),
+        )?
+        else {
+            return Ok(PageOutcome::Unverified);
+        };
+        let mut rows = rows.rows;
+        if plan.partial.is_some() && prefix < n && rows.len() as i64 == remaining {
+            let Some(start) = last_key_start(tx, plan, &rows, order_end)? else {
+                return Ok(PageOutcome::Unverified);
+            };
+            state.pending_key = Some(encode_key(&rows[start], n, order_end));
+            rows.truncate(start);
+            collected.extend(rows);
+            break;
+        }
+        collected.extend(rows);
     }
     let mut prior_rowid = cursor.as_ref().and_then(|key| key[n].as_i64());
     let mut unique_pairs = Vec::new();
     let mut duplicates = 0;
     let ok_at = n + 1;
-    for (i, row) in collected.iter().enumerate() {
+    let mut seen = std::collections::HashSet::new();
+    for row in &collected {
         let ok = row.get(ok_at).and_then(Value::as_i64).unwrap_or(0) != 0;
         if !ok {
             state.orphans += 1;
@@ -731,19 +1163,27 @@ pub(crate) fn page_index(
         let rowid = row[n]
             .as_i64()
             .ok_or_else(|| Error::Invalid("Invalid index rowid".into()))?;
-        if let Some(prior) = prior_rowid {
-            if prior == rowid {
-                duplicates += u64::from(i > 0);
-            } else if plan.unique {
-                unique_pairs.push([prior, rowid]);
-            }
+        if !seen.insert(rowid) {
+            duplicates += 1;
+        } else if let Some(prior) = prior_rowid.filter(|prior| *prior != rowid)
+            && plan.unique
+        {
+            unique_pairs.push([prior, rowid]);
         }
         prior_rowid = Some(rowid);
     }
     if !unique_pairs.is_empty() {
         let pairs =
             serde_json::to_string(&unique_pairs).map_err(|e| Error::Invalid(e.to_string()))?;
-        let rows = tx.query(&plan.duplicate_sql(), Params::Positional(&[pairs.into()]))?;
+        let Some(rows) = query_bounded(
+            tx,
+            &plan.duplicate_sql(),
+            Params::Positional(&[pairs.into()]),
+            page_vm_steps(unique_pairs.len() as u64, n),
+        )?
+        else {
+            return Ok(PageOutcome::Unverified);
+        };
         duplicates += integer(&rows, 0, "n")
             .and_then(|count| u64::try_from(count).ok())
             .ok_or_else(|| Error::Invalid("Invalid duplicate index count".into()))?;
@@ -754,22 +1194,15 @@ pub(crate) fn page_index(
         }
         state.duplicates += duplicates;
     }
-    let done = u64::try_from(collected.len()).unwrap_or(u64::MAX) < u64::from(page);
-    state.key = if done {
-        None
+    if state.pending_key.is_none() && collected.len() < page as usize {
+        state.key = None;
+        Ok(PageOutcome::Complete)
     } else {
-        collected.last().map(|row| {
-            row[..=n]
-                .iter()
-                .enumerate()
-                .map(|(i, value)| {
-                    let text = row.get(n + 2 + i).and_then(Value::as_i64) == Some(1);
-                    to_json(value, text)
-                })
-                .collect()
-        })
-    };
-    Ok(done)
+        if let Some(row) = collected.last() {
+            state.key = Some(encode_key(row, n, n + 1));
+        }
+        Ok(PageOutcome::More)
+    }
 }
 
 pub(crate) fn finish_findings(plans: &[IndexPlan], state: &ChunkState) -> Vec<String> {
