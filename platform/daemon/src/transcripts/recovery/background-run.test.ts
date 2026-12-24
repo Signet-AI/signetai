@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { backgroundRunDirectories } from "../../inference/router/background-run";
 import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
-	rmdirSync,
 	rmSync,
+	rmdirSync,
 	symlinkSync,
 	utimesSync,
 	writeFileSync,
@@ -240,6 +241,20 @@ describe("background agent sessions", () => {
 		expect(await stored()).toEqual(["agent-a/second"]);
 		expect(first).toMatchObject({ ...unfinished, message: expect.stringContaining("1 remaining") });
 		expect(await repair({})).toMatchObject({ totalMatching: 1, preview: ["first"] });
+		const move = (from: string, to: string, project: string): Promise<unknown> =>
+			getDbAccessor().withWriteTxAsync((db) =>
+				db
+					.prepare("UPDATE session_transcripts SET session_key = ?, project = ? WHERE session_key = ?")
+					.run(to, project, from),
+			);
+		const other = mkdtempSync(join(tmpdir(), "signet-linked-"));
+		symlinkSync(other, own);
+		expect(await backgroundRunDirectories()).toEqual([own, realpathSync(other)]);
+		await move("second", "session:first", realpathSync(other));
+		expect(await repair({})).toMatchObject({ totalMatching: 1, preview: ["first"] });
+		await move("session:first", "second", "/home/u/project");
+		rmSync(own);
+		rmSync(other, { recursive: true });
 		expect(await repair({ dryRun: false })).toMatchObject(unfinished);
 
 		rmdirSync(file);
