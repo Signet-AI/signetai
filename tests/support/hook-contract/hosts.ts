@@ -92,7 +92,8 @@ function cliHost(harness: string, events: CliEvents): HostFactory {
 			prompt: async (prompt) => {
 				const context = await hook(events.prompt, { hook_event_name: "UserPromptSubmit", prompt });
 				await append("user", prompt);
-				return context;
+				if (!events.prompt.includes("--codex-json")) return context;
+				return text(field(JSON.parse(context), "hookSpecificOutput", "additionalContext"));
 			},
 			reply: async (reply) => {
 				await append("assistant", BEFORE_TOOL);
