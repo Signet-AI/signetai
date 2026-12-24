@@ -1798,10 +1798,11 @@ function comparableTurns(
 }
 function withRetainedTurns(incoming: string, existing: string, joinReplies: boolean): string | undefined {
 	const retained = comparableTurns(existing, joinReplies);
+	const retainedTexts = retained.map(({ text }) => withoutLineBreaks(text));
 	let found = 0;
 	const turns = comparableTurns(incoming, joinReplies).map((turn) => {
 		const kept = retained[found];
-		if (kept?.role !== turn.role || withoutLineBreaks(kept.text) !== withoutLineBreaks(turn.text)) return turn.source;
+		if (kept?.role !== turn.role || retainedTexts[found] !== withoutLineBreaks(turn.text)) return turn.source;
 		found++;
 		return kept.text !== turn.text && kept.text.includes("\n") ? kept.source : turn.source;
 	});
