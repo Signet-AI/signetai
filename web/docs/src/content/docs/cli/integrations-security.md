@@ -88,7 +88,7 @@ signet disconnect codex
 | `signet connect <harness>` | Install the harness integration and, for an organization, its key. |
 | `signet connector install <harness>` | Same as `connect`. |
 | `signet connector rotate <harness>` | Replace the harness key, then request revocation of the old key. |
-| `signet disconnect <harness>` | Remove the integration and its stored credential, then request revocation of the key. Pass `--path` for a workspace other than the default; Signet refuses to disconnect another workspace's install. The output lists changed files it left in place under `kept`. |
+| `signet disconnect <harness>` | Remove the integration and its stored credential, then request revocation of the key. Pass `--path` for a workspace other than the default; Signet refuses to disconnect another workspace's install. The output lists changed files it left in place under `kept`, along with the saved copy of any original it did not put back. |
 | `signet connector list [--json]` | List connected harnesses with key validity, expiry, and last use. |
 | `signet connector doctor [--json]` | Check keys, key files, harness config, and pending session uploads. |
 | `signet connector mcp <harness>` | Run the MCP server for a harness using its stored key. Harness configs call this. |

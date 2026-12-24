@@ -715,10 +715,16 @@ describe.each(harnesses)("%s: an install that cannot be read or reached", (id) =
 		await connectHarness(connector, workspace);
 		const folder = connector.installHome();
 		if (folder === home) return;
+		const modified = Object.fromEntries(
+			Object.entries(USER_FILES).map(([path, text]) => [path, readFileSync(join(home, path), "utf-8") !== text]),
+		);
 		rmSync(folder, { recursive: true });
 		writeFileSync(folder, "mine");
 		const { kept } = await disconnectHarness(connector, workspace);
-		expect(kept?.some((path) => path.startsWith(folder))).toBe(true);
+		expect(kept?.filter((path) => path.startsWith(`${folder}/`))).toEqual([]);
+		const originals = Object.keys(USER_FILES).filter((path) => join(home, path).startsWith(`${folder}/`));
+		const saved = kept?.map((path) => readFileSync(path, "utf-8")) ?? [];
+		for (const path of originals) if (modified[path]) expect(saved).toContain(USER_FILES[path]);
 		const before = snapshot(root);
 		await disconnectHarness(connector, workspace);
 		expect(snapshot(root)).toEqual(before);
