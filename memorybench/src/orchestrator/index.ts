@@ -249,7 +249,7 @@ export class Orchestrator {
       )
 
       effectiveLimit = checkpoint.limit
-      targetQuestionIds = checkpoint.targetQuestionIds
+      targetQuestionIds = checkpoint.targetQuestionIds && [...new Set(checkpoint.targetQuestionIds)]
 
       if (!targetQuestionIds) {
         const startedQuestions = Object.values(checkpoint.questions)
