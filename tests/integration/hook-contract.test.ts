@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeTransport, resolveTarget } from "../../libs/sdk/src/node";
@@ -9,7 +9,8 @@ import { contracts } from "../support/hook-contract/contracts";
 import { BEFORE_TOOL, hosts } from "../support/hook-contract/hosts";
 import { personalDaemon } from "./org-mode/conversion-support";
 import type { OrgDaemon } from "./org-mode/daemon";
-import { record, request, until } from "./org-mode/http";
+import { graphOperation } from "./org-mode/graph";
+import { id, record, request, until } from "./org-mode/http";
 
 interface Call {
 	readonly path: string;
@@ -17,6 +18,7 @@ interface Call {
 	readonly response: unknown;
 }
 
+const MEMORY = "Describe a harbor in detail by the number of its piers.";
 const originalEnv = { ...process.env };
 const keptProjects = process.platform === "linux" ? "/var/tmp" : tmpdir();
 let projects = "";
@@ -26,7 +28,18 @@ let calls: Call[] = [];
 
 beforeAll(async () => {
 	projects = await mkdtemp(join(keptProjects, "signet-contract-"));
-	daemon = await personalDaemon();
+	daemon = await personalDaemon(async ({ workspace }) => {
+		const config = join(workspace, "agent.yaml");
+		const yaml = await readFile(config, "utf8");
+		await writeFile(config, yaml.replace("hooks:\n", "hooks:\n  sessionStart:\n    maxInjectTokens: 1\n"));
+	});
+	for (const agentId of ["default", "main"]) {
+		const body = { agentId, content: MEMORY, hints: [MEMORY] };
+		const saved = id((await request(daemon.origin, "/api/memory/remember", {}, "POST", body)).body);
+		const entity = { name: "Harbor Number", entity_type: "project" };
+		const evidence = [{ source_ref: `memory:${saved}`, quote: MEMORY }];
+		await graphOperation({ daemon, admin: {} }, agentId, "create_entity", entity, evidence);
+	}
 	proxy = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -104,6 +117,7 @@ test.each(Object.keys(hosts))(
 			const context = await host.prompt(prompt);
 			const response = record(sent("user-prompt-submit").at(-1)?.response);
 			expect(response.clockContext).toContain("Current date/time");
+			if (number === 1) expect(response.dynamicContext).toContain(MEMORY);
 			for (const field of contract.turnContext) expect(context).toContain(String(response[field]).trim());
 			await host.reply(reply);
 			const stored = contract.storedReply === "whole turn" ? `${BEFORE_TOOL} ${reply}` : reply;
