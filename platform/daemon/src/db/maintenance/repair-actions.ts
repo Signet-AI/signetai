@@ -2129,6 +2129,13 @@ export async function deduplicateMemories(
 
 	let totalRemoved = 0;
 	let totalClusters = 0;
+	let writeFailure: OperationOutcome | undefined;
+	const stopAtFailedWrite = (error: unknown): null => {
+		const failed = "a deduplication write failed";
+		logger.error("pipeline", failed, error instanceof Error ? error : new Error(String(error)), { action });
+		writeFailure = repairErrorOutcome(error, "a deduplication write timed out", failed);
+		return null;
+	};
 	for (const cluster of hashClusters) {
 		const removed = await withRepairWriteTx(
 			accessor,
@@ -2144,8 +2151,9 @@ export async function deduplicateMemories(
 				return result?.removed ?? 0;
 			},
 			"db:repair.deduplicate.exact.write",
-		);
+		).catch(stopAtFailedWrite);
 
+		if (removed === null) break;
 		if (removed > 0) {
 			totalRemoved += removed;
 			totalClusters++;
@@ -2194,8 +2202,12 @@ export async function deduplicateMemories(
 					return result?.removed ?? 0;
 				},
 				"db:repair.deduplicate.semantic.write",
-			);
+			).catch(stopAtFailedWrite);
 
+			if (removed === null) {
+				if (semantic) semantic = { ...semantic, stoppedEarly: true, cursor: options.cursor ?? SEMANTIC_START };
+				break;
+			}
 			if (removed > 0) {
 				totalRemoved += removed;
 				totalClusters++;
@@ -2203,8 +2215,8 @@ export async function deduplicateMemories(
 		}
 	}
 
-	const outcome = semanticOutcome(semantic);
-	if (outcome.status !== "unavailable") limiter.record(action);
+	const outcome = writeFailure ?? semanticOutcome(semantic);
+	if (outcome.status !== "unavailable" || totalRemoved > 0) limiter.record(action);
 	const stopNote = semantic ? semanticStopNote(semantic) : "";
 	const msg = `deduplicated ${totalRemoved} memory/memories across ${totalClusters} cluster(s)${stopNote}`;
 
