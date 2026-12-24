@@ -652,7 +652,9 @@ use.
 `-q`/`--question-id`, `--question-ids-file`, `-f`/`--from-phase`, `--force`,
 `--concurrency N`, `--concurrency-<phase> N` for `ingest`, `indexing`,
 `search`, `answer`, and `evaluate`, and the BEAM options above. A new run needs
-`-p` and `-b`; rerunning an existing id continues it unless you pass `--force`.
+`-p` and `-b`; rerunning an existing id continues it unless you pass `--force`, which restarts
+it with the same provider and benchmark (unless `-p` or `-b` says otherwise) and
+the default models.
 
 ## Reports
 

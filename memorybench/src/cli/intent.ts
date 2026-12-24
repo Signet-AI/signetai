@@ -55,8 +55,8 @@ export function resolveRunIntent(
       }
     }
   }
-  const provider = resumed?.provider ?? args.provider
-  const benchmark = resumed?.benchmark ?? args.benchmark
+  const provider = resumed?.provider ?? args.provider ?? checkpoint?.provider
+  const benchmark = resumed?.benchmark ?? args.benchmark ?? checkpoint?.benchmark
   if (!provider || !benchmark) {
     return { error: "New run requires -p/--provider and -b/--benchmark" }
   }
