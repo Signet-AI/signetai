@@ -766,10 +766,6 @@ function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | u
 }
 
 async function syncHarnessConfigs() {
-	const report = await projectHarnessIdentities(AGENTS_DIR, inspectGeneratedMemory);
-	for (const path of report.written) logger.sync.harness("identity", path);
-	for (const path of report.removed) logger.sync.harness("identity", `cleaned stale generated file: ${path}`);
-	for (const path of report.userOwned) logger.warn("sync", `Left ${path} unchanged: Signet did not generate it`);
 	if (identityModeManagesFiles(loadIdentityMode(AGENTS_DIR)))
 		await syncAgentWorkspaces({
 			agentsDir: AGENTS_DIR,
@@ -781,6 +777,10 @@ async function syncHarnessConfigs() {
 			},
 		});
 	await ensureArchitectureDoc();
+	const report = await projectHarnessIdentities(AGENTS_DIR, inspectGeneratedMemory);
+	for (const path of report.written) logger.sync.harness("identity", path);
+	for (const path of report.removed) logger.sync.harness("identity", `cleaned stale generated file: ${path}`);
+	for (const path of report.userOwned) logger.warn("sync", `Left ${path} unchanged: Signet did not generate it`);
 }
 
 async function ensureArchitectureDoc(): Promise<void> {
