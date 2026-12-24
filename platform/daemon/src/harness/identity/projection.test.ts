@@ -1,12 +1,12 @@
 import "../../../../../tests/support/connector-safety.js";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectHarness, disconnectHarness, recordConnection } from "@signet/connector-base";
 
 const { projectHarnessIdentities } = await import("./projection");
-const { createHarnessConnector } = await import("../install/registry");
+const { HARNESS_INSTALLERS, createHarnessConnector } = await import("../install/registry");
 
 const saved = { ...process.env };
 let root = "";
@@ -95,6 +95,19 @@ describe("projectHarnessIdentities", () => {
 		expect(report.omitted).toEqual(["MEMORY.md"]);
 		expect(report.written).toEqual([join(home, ".forge", "AGENTS.md")]);
 		expect(readFileSync(join(home, ".forge", "AGENTS.md"), "utf-8")).not.toContain("## MEMORY");
+	});
+
+	test("a connector that cannot load does not stop the others", async () => {
+		await connect("gemini", "forge");
+		writeFileSync(join(workspace, "AGENTS.md"), "# edited instructions\n");
+		const load = spyOn(HARNESS_INSTALLERS, "gemini").mockRejectedValue(new Error("not built"));
+		try {
+			const report = await projectHarnessIdentities(workspace, notGenerated);
+			expect(report.failed).toEqual(["gemini"]);
+			expect(report.written).toEqual([join(home, ".forge", "AGENTS.md")]);
+		} finally {
+			load.mockRestore();
+		}
 	});
 
 	test("another workspace's install is left alone", async () => {

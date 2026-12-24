@@ -61,17 +61,22 @@ export async function projectHarnessIdentities(
 	const report = { source: managed ? "read" : "unmanaged", written, removed, userOwned, failed, omitted } as const;
 	if (managed && sources === null) return { ...report, source: "missing" };
 	for (const harness of await readConnectedHarnesses()) {
-		const connector = await createHarnessConnector(harness);
-		const target = connector?.identityTarget();
-		if (!connector || !target) continue;
+		let target: string | null = null;
 		try {
+			const connector = await createHarnessConnector(harness);
+			target = connector?.identityTarget() ?? null;
+			if (!connector || !target) continue;
 			const outcome = await refreshIdentity(connector, workspace, sources);
 			if (outcome === "written") written.push(target);
 			if (outcome === "removed") removed.push(target);
 			if (outcome === "user-owned") userOwned.push(target);
 		} catch (error) {
-			logger.error("harness", `Failed to refresh ${target}`, error instanceof Error ? error : new Error(String(error)));
-			failed.push(target);
+			logger.error(
+				"harness",
+				`Failed to refresh ${target ?? harness}`,
+				error instanceof Error ? error : new Error(String(error)),
+			);
+			failed.push(target ?? harness);
 		}
 	}
 	return report;
