@@ -124,7 +124,7 @@ function run(seed: number): void {
 		install(path, below(9));
 		safe(backups(), "connect");
 	}
-	if (!cut && below(3) === 0) for (const path of items) install(path, 4);
+	if (below(3) === 0) for (const path of items) install(path, 4);
 
 	const changed = below(4) > 0;
 	for (const path of changed ? items : []) {
@@ -164,7 +164,7 @@ function run(seed: number): void {
 	const disk = outside();
 	const { kept } = open().uninstall();
 	const after = outside();
-	safe(kept, "disconnect");
+	safe(kept.includes(join(store, "backups")) ? [...kept, ...backups()] : kept, "disconnect");
 	for (const [path, text] of disk)
 		if (after.get(path) !== text)
 			check(

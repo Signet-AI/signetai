@@ -9596,7 +9596,7 @@ class InstallLedger {
     for (const entry of this.entries) {
       if (entry.kind !== "file" || entry.prior === null)
         continue;
-      const backup = join12(this.backups, entry.prior);
+      const backup = this.backupPath(entry.real, entry.prior);
       if (!lstat2(backup)?.isFile() || digest2(readFileSync6(backup)) !== entry.prior)
         throw this.unusable(backup);
     }
@@ -9719,19 +9719,19 @@ class InstallLedger {
   uninstall() {
     const done = [...this.entries].reverse().map((entry) => ({ entry, outcome: this.undo(entry) }));
     const paths = (...outcomes) => done.flatMap(({ entry, outcome }) => outcomes.includes(outcome) ? [entry.path] : []);
-    const backups = (returned) => new Set(done.flatMap(({ entry, outcome }) => entry.kind === "file" && entry.prior !== null && ["restored", "original"].includes(outcome) === returned ? [join12(this.backups, entry.prior)] : []));
+    const backups = (returned) => done.flatMap(({ entry, outcome }) => entry.kind === "file" && entry.prior !== null && ["restored", "original"].includes(outcome) === returned ? [this.backupPath(entry.real, entry.prior)] : []);
     const needed = backups(false);
     this.entries = this.entries.filter((entry) => done.some((item) => item.entry === entry && item.outcome === "stuck"));
     if (this.entries.length === 0)
       this.owner = null;
     this.persist();
     for (const backup of backups(true))
-      if (!needed.has(backup))
-        removeFile(backup);
+      removeFile(backup);
+    const older = done.length > 0 && lstat2(this.backups) !== undefined && readdirSync3(this.backups).some((name) => !needed.includes(join12(this.backups, name)));
     return {
       removed: paths("removed"),
       restored: paths("restored", "cleaned"),
-      kept: [...paths("cleaned", "kept", "stuck"), ...needed]
+      kept: [...paths("cleaned", "kept", "stuck"), ...needed, ...older ? [this.backups] : []]
     };
   }
   undo(entry) {
@@ -9773,7 +9773,7 @@ class InstallLedger {
       removeFile(entry.real);
       return "removed";
     }
-    const next = ours ? readBytes(join12(this.backups, String(entry.prior))) : this.cleaned(entry.real, current, entry);
+    const next = ours ? this.saved(entry) : this.cleaned(entry.real, current, entry);
     if (next === null)
       return "stuck";
     if (next.equals(current))
@@ -9792,7 +9792,13 @@ class InstallLedger {
   original(entry) {
     if (entry?.kind !== "file")
       return;
-    return entry.prior === null ? "" : readBytes(join12(this.backups, entry.prior))?.toString("utf-8") ?? "";
+    return this.saved(entry)?.toString("utf-8") ?? "";
+  }
+  saved(entry) {
+    return entry.prior === null ? null : readBytes(this.backupPath(entry.real, entry.prior));
+  }
+  backupPath(real, hash) {
+    return join12(this.backups, `${digest2(Buffer.from(real)).slice(0, 16)}.${hash}`);
   }
   directory(real) {
     if (lstat2(real))
@@ -9830,12 +9836,12 @@ class InstallLedger {
     const cleaned = this.cleaned(real, current, known);
     if (cleaned === null && known)
       throw new Error(`Cannot update ${path}: could not parse it`);
-    return { kind: "file", path, real, hashes, prior: this.backup(cleaned ?? current) };
+    return { kind: "file", path, real, hashes, prior: this.backup(real, cleaned ?? current) };
   }
-  backup(bytes) {
+  backup(real, bytes) {
     const safe = withoutSignetKeys(bytes);
     const hash = digest2(safe);
-    const target = join12(this.backups, hash);
+    const target = this.backupPath(real, hash);
     if (!readBytes(target)?.equals(safe))
       privateWrite(target, safe);
     return hash;

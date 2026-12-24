@@ -11,6 +11,7 @@ import {
 	readlinkSync,
 	rmSync,
 	writeFileSync,
+	realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -804,7 +805,8 @@ describe("OpenClaw install ledger", () => {
 		writeFileSync(configPath, original);
 		process.env.OPENCLAW_CONFIG_PATH = configPath;
 		const connector = new OpenClawConnector({ configureWorkspace: false, runtimePath: "legacy" });
-		const backup = createHash("sha256").update(original).digest("hex");
+		const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
+		const backup = `${hash(realpathSync(configPath)).slice(0, 16)}.${hash(original)}`;
 		const backups = join(configDirectory(), "connector-installs", connector.installId(), "backups");
 		mkdirSync(join(backups, backup), { recursive: true });
 

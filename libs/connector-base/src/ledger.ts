@@ -136,7 +136,7 @@ export class InstallLedger {
 		this.entries = parsed.entries;
 		for (const entry of this.entries) {
 			if (entry.kind !== "file" || entry.prior === null) continue;
-			const backup = join(this.backups, entry.prior);
+			const backup = this.backupPath(entry.real, entry.prior);
 			if (!lstat(backup)?.isFile() || digest(readFileSync(backup)) !== entry.prior) throw this.unusable(backup);
 		}
 	}
@@ -261,13 +261,11 @@ export class InstallLedger {
 		const done = [...this.entries].reverse().map((entry) => ({ entry, outcome: this.undo(entry) }));
 		const paths = (...outcomes: readonly Undone[]): string[] =>
 			done.flatMap(({ entry, outcome }) => (outcomes.includes(outcome) ? [entry.path] : []));
-		const backups = (returned: boolean): Set<string> =>
-			new Set(
-				done.flatMap(({ entry, outcome }) =>
-					entry.kind === "file" && entry.prior !== null && ["restored", "original"].includes(outcome) === returned
-						? [join(this.backups, entry.prior)]
-						: [],
-				),
+		const backups = (returned: boolean): string[] =>
+			done.flatMap(({ entry, outcome }) =>
+				entry.kind === "file" && entry.prior !== null && ["restored", "original"].includes(outcome) === returned
+					? [this.backupPath(entry.real, entry.prior)]
+					: [],
 			);
 		const needed = backups(false);
 		this.entries = this.entries.filter((entry) =>
@@ -275,11 +273,15 @@ export class InstallLedger {
 		);
 		if (this.entries.length === 0) this.owner = null;
 		this.persist();
-		for (const backup of backups(true)) if (!needed.has(backup)) removeFile(backup);
+		for (const backup of backups(true)) removeFile(backup);
+		const older =
+			done.length > 0 &&
+			lstat(this.backups) !== undefined &&
+			readdirSync(this.backups).some((name) => !needed.includes(join(this.backups, name)));
 		return {
 			removed: paths("removed"),
 			restored: paths("restored", "cleaned"),
-			kept: [...paths("cleaned", "kept", "stuck"), ...needed],
+			kept: [...paths("cleaned", "kept", "stuck"), ...needed, ...(older ? [this.backups] : [])],
 		};
 	}
 
@@ -315,7 +317,7 @@ export class InstallLedger {
 			removeFile(entry.real);
 			return "removed";
 		}
-		const next = ours ? readBytes(join(this.backups, String(entry.prior))) : this.cleaned(entry.real, current, entry);
+		const next = ours ? this.saved(entry) : this.cleaned(entry.real, current, entry);
 		if (next === null) return "stuck";
 		if (next.equals(current)) return "kept";
 		capture(entry.real);
@@ -332,7 +334,15 @@ export class InstallLedger {
 
 	private original(entry: Entry | undefined): string | undefined {
 		if (entry?.kind !== "file") return undefined;
-		return entry.prior === null ? "" : (readBytes(join(this.backups, entry.prior))?.toString("utf-8") ?? "");
+		return this.saved(entry)?.toString("utf-8") ?? "";
+	}
+
+	private saved(entry: FileEntry): Buffer | null {
+		return entry.prior === null ? null : readBytes(this.backupPath(entry.real, entry.prior));
+	}
+
+	private backupPath(real: string, hash: string): string {
+		return join(this.backups, `${digest(Buffer.from(real)).slice(0, 16)}.${hash}`);
 	}
 
 	private directory(real: string): void {
@@ -371,13 +381,13 @@ export class InstallLedger {
 		if (same) return { kind: "file", path, real, hashes, prior };
 		const cleaned = this.cleaned(real, current, known);
 		if (cleaned === null && known) throw new Error(`Cannot update ${path}: could not parse it`);
-		return { kind: "file", path, real, hashes, prior: this.backup(cleaned ?? current) };
+		return { kind: "file", path, real, hashes, prior: this.backup(real, cleaned ?? current) };
 	}
 
-	private backup(bytes: Buffer): string {
+	private backup(real: string, bytes: Buffer): string {
 		const safe = withoutSignetKeys(bytes);
 		const hash = digest(safe);
-		const target = join(this.backups, hash);
+		const target = this.backupPath(real, hash);
 		if (!readBytes(target)?.equals(safe)) privateWrite(target, safe);
 		return hash;
 	}
