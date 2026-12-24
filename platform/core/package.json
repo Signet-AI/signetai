@@ -115,7 +115,7 @@
 		"build:types": "tsc --emitDeclarationOnly --declaration --outDir dist",
 		"dev": "bun --watch src/index.ts",
 		"test": "bun test",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "bun check"
 	},
 	"dependencies": {
 		"@signet/core-binding": "workspace:*",
@@ -125,7 +125,6 @@
 		"yaml": "^2.6.0"
 	},
 	"optionalDependencies": {
-		"better-sqlite3": "^11.0.0",
 		"sqlite-vec-darwin-arm64": "^0.1.7-alpha.2",
 		"sqlite-vec-darwin-x64": "^0.1.7-alpha.2",
 		"sqlite-vec-linux-arm64": "^0.1.7-alpha.2",
@@ -133,16 +132,10 @@
 		"sqlite-vec-windows-x64": "^0.1.7-alpha.2"
 	},
 	"devDependencies": {
-		"@types/better-sqlite3": "^7.6.0",
 		"@types/libsodium-wrappers": "^0.8.2",
 		"@types/node": "^22.0.0",
 		"typescript": "^5.7.0",
 		"@signet/native": "workspace:*"
-	},
-	"peerDependenciesMeta": {
-		"better-sqlite3": {
-			"optional": true
-		}
 	},
 	"publishConfig": {
 		"access": "public"

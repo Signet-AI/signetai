@@ -1015,56 +1015,56 @@
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 252,
+      "line": 254,
       "api": "writeFileSync",
       "source": "writeFileSync(startupStarted, \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 254,
+      "line": 256,
       "api": "existsSync",
       "source": "while (!existsSync(startupRelease)) Atomics.wait(signal, 0, 0, 5);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 296,
+      "line": 298,
       "api": "writeFileSync",
       "source": "if (commitMarker !== undefined) writeFileSync(commitMarker, commitPauseMs > 0 ? \"waiting\\n\" : \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 304,
+      "line": 306,
       "api": "writeFileSync",
       "source": "writeFileSync(commitMarker, \"completed\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 311,
+      "line": 313,
       "api": "existsSync",
       "source": "existsSync(commitResultGate)",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 313,
+      "line": 315,
       "api": "rmSync",
       "source": "rmSync(commitResultGate, { force: true });",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 315,
+      "line": 317,
       "api": "writeFileSync",
       "source": "if (commitMarker !== undefined) writeFileSync(commitMarker, \"result-wait\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1269,
+      "line": 1272,
       "api": "withReadDbAsync",
       "source": "const embedding = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -1072,21 +1072,21 @@
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1309,
+      "line": 1312,
       "api": "writeFileSync",
       "source": "writeFileSync(startedMarker, \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1310,
+      "line": 1313,
       "api": "existsSync",
       "source": "while (!existsSync(releaseMarker)) await new Promise((resolve) => setTimeout(resolve, 5));",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1958,
+      "line": 1964,
       "api": "writeFileSync",
       "source": "if (activeFile) writeFileSync(activeFile, `${Date.now()}\\n`);",
       "category": "hot-path"
@@ -1747,14 +1747,14 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1632,
+      "line": 1639,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1639,
+      "line": 1646,
       "api": "withReadDb",
       "source": "getDbAccessor().withReadDb(",
       "category": "hot-path",
@@ -1818,7 +1818,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 147,
+      "line": 148,
       "api": "withReadDbAsync",
       "source": "embedding: await getDbAccessor().withReadDbAsync(async (db) => resolveActiveEmbeddingConfig(db, cfg.embedding), {",
       "category": "hot-path",
@@ -1826,21 +1826,21 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 276,
+      "line": 277,
       "api": "mkdirSync",
       "source": "mkdirSync(dir, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 292,
+      "line": 293,
       "api": "writeFileSync",
       "source": "writeFileSync(path, noteContent, { encoding: \"utf-8\", flag: \"wx\" });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3866,
+      "line": 3877,
       "api": "withReadDbAsync",
       "source": "const index = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -1848,7 +1848,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3883,
+      "line": 3894,
       "api": "withReadDbAsync",
       "source": "const report = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",

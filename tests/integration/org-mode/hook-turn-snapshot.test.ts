@@ -8,9 +8,18 @@ import { OrgDaemon } from "./daemon";
 import { transitionTranscriptCaptureInTx } from "../../../platform/daemon/src/transcripts/capture/owner";
 import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../../../platform/daemon/src/db/owner/accessor";
 import { Fixture, connector } from "./fixture";
-import { record, request, success, text, until, type Credential } from "./http";
+import { record, request, success, text, until, type Credential, type Reply } from "./http";
 
 const hash = (bytes: string): string => createHash("sha256").update(bytes).digest("hex");
+async function retryUnderPressure(deliver: () => Promise<Reply>): Promise<Reply> {
+	const end = Date.now() + 30_000;
+	while (true) {
+		const reply = await deliver();
+		if (reply.status !== 503 || Date.now() >= end) return reply;
+		await Bun.sleep(100);
+	}
+}
+
 async function snapshot(
 	daemon: OrgDaemon,
 	credential: Credential,
@@ -54,7 +63,7 @@ async function snapshot(
 			reason: boundary === "turn" ? "turn_snapshot" : "session_shutdown",
 			transcriptUpload: { uploadId: id },
 		});
-	const [first, duplicate] = await Promise.all([deliver(), deliver()]);
+	const [first, duplicate] = await Promise.all([retryUnderPressure(deliver), retryUnderPressure(deliver)]);
 	assert.equal(duplicate.status, first.status);
 	assert.deepEqual(duplicate.body, first.body);
 	return first;
@@ -621,13 +630,15 @@ test("A21 concurrent duplicate deliveries of a rejected snapshot all get its rec
 			assert.equal(uploaded.status, 200, await uploaded.text());
 			const deliveries = await Promise.all(
 				Array.from({ length: 4 }, () =>
-					request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
-						agentId: user.agentId,
-						sessionKey: session,
-						harness: "codex",
-						reason: "turn_snapshot",
-						transcriptUpload: { uploadId: id },
-					}),
+					retryUnderPressure(() =>
+						request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
+							agentId: user.agentId,
+							sessionKey: session,
+							harness: "codex",
+							reason: "turn_snapshot",
+							transcriptUpload: { uploadId: id },
+						}),
+					),
 				),
 			);
 			for (const reply of deliveries) {

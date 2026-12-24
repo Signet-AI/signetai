@@ -14,7 +14,7 @@ signet desktop install
 
 ## Requirements
 
-- Bun 1.4.2 or newer.
+- Bun 1.5.0 or newer.
 - A Rust toolchain from [rustup](https://rustup.rs), with `cargo` on `PATH`. The build compiles the Rust core addon with the version pinned in `platform/core/rust-toolchain.toml`.
 
 Before it syncs source or installs dependencies, `build` and `install` check the Bun version:
@@ -30,8 +30,8 @@ A failed `build` or `install` exits `1` and ends with `Signet desktop build fail
 
 | Message | What to do |
 |---|---|
-| `Could not check Bun (<path> --version failed: ...)` | The message shows which `bun` ran and why it failed, or says `no bun executable found on PATH`. Install or repair Bun 1.4.2 or newer. |
-| `Signet desktop requires Bun 1.4.2 or newer; found ...` | Upgrade Bun. |
+| `Could not check Bun (<path> --version failed: ...)` | The message shows which `bun` ran and why it failed, or says `no bun executable found on PATH`. Install or repair Bun 1.5.0 or newer. |
+| `Signet desktop requires Bun 1.5.0 or newer; found ...` | Upgrade Bun. |
 | `build-core-binding: could not find "cargo" on PATH` | Install the Rust version the message names with `rustup toolchain install <version>`, and put `~/.cargo/bin` on `PATH`. |
 | `build-core-binding:` with a `cargo build` command that `exited with status ...` | Read the compiler output above it. The message repeats the Rust install steps, but the cause can be a compile error. |
 | `build-core-binding:` with a `tsc` command that `exited with status ...` | Read the TypeScript output above it. If TypeScript or a dependency is missing, run `bun install` at the repository root. |

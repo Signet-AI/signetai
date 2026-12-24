@@ -16,6 +16,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+await import("@signet/core");
+
 function resolveTestPythonPath(): string {
 	const result = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf-8" });
 	const executable = result.stdout.trim();

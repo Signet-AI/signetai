@@ -414,7 +414,7 @@ describe("deferred database integrity recovery (#1513)", () => {
 			});
 			expect(result.state).toBe("healthy");
 			expect(JSON.parse(readFileSync(markerPath, "utf8"))).toEqual({
-				bunOptions: `--preload=${fileURLToPath(new URL("../../../../../tests/support/block-live-daemon.cjs", import.meta.url))} `,
+				bunOptions: `--preload=${fileURLToPath(new URL("../../../../../tests/support/block-live-daemon.cjs", import.meta.url))}`,
 			});
 		} finally {
 			for (const [key, value] of previous) {

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
-import { type SignetUpdateTarget, getGlobalInstallCommand } from "@signet/core";
+import { REDACTED_CREDENTIAL, type SignetUpdateTarget, getGlobalInstallCommand, redactCredentials } from "@signet/core";
 import {
 	NATIVE_BINARY_MAX_BYTES,
 	NATIVE_CONNECTORS_MAX_BYTES,
@@ -173,8 +173,17 @@ export async function runUpdateProcess(
 	});
 }
 
+function redactLink(link: string): string {
+	const [address = "", query] = link.split("?", 2);
+	const start = address.indexOf("//") + 2;
+	const slash = address.indexOf("/", start);
+	const login = address.lastIndexOf("@", slash === -1 ? address.length : slash);
+	const visible = login < start ? address : `${address.slice(0, start)}${REDACTED_CREDENTIAL}${address.slice(login)}`;
+	return query ? `${visible}?${REDACTED_CREDENTIAL}` : visible;
+}
+
 export function clipUpdateOutput(output: string): string | undefined {
-	const trimmed = output.trim();
+	const trimmed = redactCredentials(output.replace(/\bhttps?:\/\/[^\s"'<>]+/gi, redactLink)).trim();
 	if (!trimmed) return undefined;
 	return trimmed.length <= 6000 ? trimmed : trimmed.slice(-6000);
 }
@@ -237,7 +246,7 @@ export async function verifyExecutableVersion(
 			: `verification exceeded ${timeoutMs}ms before the executable could be started`;
 		const windowsAdvice =
 			platform === "win32"
-				? ` after ${attempts} attempt${attempts === 1 ? "" : "s"}. The replacement may already have succeeded; stop or restart the daemon, then run \"${executablePath}\" --version before retrying the install`
+				? ` after ${attempts} attempt${attempts === 1 ? "" : "s"}. The replacement may already have succeeded; stop or restart the daemon, then run "${executablePath}" --version before retrying the install`
 				: "";
 		return {
 			ok: false,

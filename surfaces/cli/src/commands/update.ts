@@ -159,7 +159,7 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 				activeExecutablePath?: string;
 				activeExecutableVerified?: boolean;
 				observedVersion?: string;
-				desktopUpdate?: { status?: string; message?: string };
+				desktopUpdate?: { status?: string; message?: string; output?: string };
 			}>("/api/update/run", {
 				method: "POST",
 				timeout: UPDATE_INSTALL_TIMEOUT_MS,
@@ -182,6 +182,7 @@ export function registerUpdateCommands(program: Command, deps: UpdateDeps): void
 				console.log(chalk.green(`  ✓ ${data.desktopUpdate.message}`));
 			} else if (data.desktopUpdate?.status === "error") {
 				console.log(chalk.yellow(`  ⚠ ${data.desktopUpdate.message}`));
+				if (data.desktopUpdate.output) console.log(chalk.dim(data.desktopUpdate.output));
 			} else if (data.desktopUpdate?.status === "skipped") {
 				console.log(chalk.dim(`  Desktop: ${data.desktopUpdate.message}`));
 			}

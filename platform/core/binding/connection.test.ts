@@ -60,13 +60,12 @@ interface Options {
 	readonly strict?: boolean;
 	readonly safeIntegers?: boolean;
 }
-const factories: { readonly name: string; readonly create: (options: Options) => DatabaseLike }[] = [
-	{
-		name: "core",
-		create: (options) =>
-			openConnection(":memory:", { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", ...options }),
-	},
-];
+const core = {
+	name: "core",
+	create: (options: Options): DatabaseLike =>
+		openConnection(":memory:", { networkFilesystem: false, now: "2026-12-09T00:00:00.000Z", ...options }),
+};
+const factories: { readonly name: string; readonly create: (options: Options) => DatabaseLike }[] = [core];
 if (typeof Bun !== "undefined") {
 	const { Database } = await import("bun:sqlite");
 	factories.push({
@@ -119,17 +118,6 @@ for (const factory of factories) {
 				db.close();
 			}
 		});
-		it("keeps sibling CTE references separate from nesting depth", () => {
-			const db = factory.create({});
-			try {
-				const columns = Array.from({ length: 1100 }, (_, i) => `(SELECT value FROM reference) AS c${i}`);
-				assert.deepEqual(db.prepare(`WITH reference AS (SELECT 7 value) SELECT ${columns.join(",")}`).values(), [
-					Array.from({ length: 1100 }, () => 7),
-				]);
-			} finally {
-				db.close();
-			}
-		});
 		it("streams reads and releases a cursor on early return or error", () => {
 			const db = factory.create({});
 			try {
@@ -148,42 +136,6 @@ for (const factory of factories) {
 				finite.return?.();
 				db.exec("CREATE TABLE after_cursor(x)");
 				assert.equal(db.inTransaction, false);
-			} finally {
-				db.close();
-			}
-		});
-		it("preserves cached row shape and safe column names", () => {
-			const db = factory.create({});
-			try {
-				db.exec("CREATE TABLE t(x); INSERT INTO t VALUES(1)");
-				const statement = db.query("SELECT * FROM t");
-				assert.deepEqual(statement.get(), { x: 1 });
-				db.exec("ALTER TABLE t ADD COLUMN y TEXT DEFAULT 'added'");
-				assert.deepEqual(statement.get(), { x: 1 });
-				assert.deepEqual(db.prepare("SELECT * FROM t").get(), { x: 1, y: "added" });
-				const row = db.query("SELECT 3 AS '__proto__'").get();
-				assert.equal(Object.hasOwn(Object(row), "__proto__"), true);
-			} finally {
-				db.close();
-			}
-		});
-		it("matches strict named keys, constructor safe integers and SQLite error properties", () => {
-			const db = factory.create({ strict: true, safeIntegers: true });
-			try {
-				const statement = db.prepare("SELECT $x x");
-				assert.deepEqual(statement.get({ x: 7 }), { x: 7n });
-				assert.throws(() => statement.get({ $x: 7 }));
-				db.exec("CREATE TABLE u(x TEXT UNIQUE); INSERT INTO u VALUES('same')");
-				assert.throws(
-					() => db.prepare("INSERT INTO u VALUES(?)").run("same"),
-					(error: unknown) =>
-						error instanceof Error &&
-						"code" in error &&
-						error.code === "SQLITE_CONSTRAINT_UNIQUE" &&
-						"errno" in error &&
-						error.errno === 2067 &&
-						error.message === "UNIQUE constraint failed: u.x",
-				);
 			} finally {
 				db.close();
 			}
@@ -218,6 +170,57 @@ for (const factory of factories) {
 		});
 	});
 }
+
+describe("core SQL contract beyond bun:sqlite", () => {
+	const factory = core;
+	it("keeps sibling CTE references separate from nesting depth", () => {
+		const db = factory.create({});
+		try {
+			const columns = Array.from({ length: 1100 }, (_, i) => `(SELECT value FROM reference) AS c${i}`);
+			assert.deepEqual(db.prepare(`WITH reference AS (SELECT 7 value) SELECT ${columns.join(",")}`).values(), [
+				Array.from({ length: 1100 }, () => 7),
+			]);
+		} finally {
+			db.close();
+		}
+	});
+	it("preserves cached row shape and safe column names", () => {
+		const db = factory.create({});
+		try {
+			db.exec("CREATE TABLE t(x); INSERT INTO t VALUES(1)");
+			const statement = db.query("SELECT * FROM t");
+			assert.deepEqual(statement.get(), { x: 1 });
+			db.exec("ALTER TABLE t ADD COLUMN y TEXT DEFAULT 'added'");
+			assert.deepEqual(statement.get(), { x: 1 });
+			assert.deepEqual(db.prepare("SELECT * FROM t").get(), { x: 1, y: "added" });
+			const row = db.query("SELECT 3 AS '__proto__'").get();
+			assert.equal(Object.hasOwn(Object(row), "__proto__"), true);
+		} finally {
+			db.close();
+		}
+	});
+	it("matches strict named keys, constructor safe integers and SQLite error properties", () => {
+		const db = factory.create({ strict: true, safeIntegers: true });
+		try {
+			const statement = db.prepare("SELECT $x x");
+			assert.deepEqual(statement.get({ x: 7 }), { x: 7n });
+			assert.throws(() => statement.get({ $x: 7 }));
+			db.exec("CREATE TABLE u(x TEXT UNIQUE); INSERT INTO u VALUES('same')");
+			assert.throws(
+				() => db.prepare("INSERT INTO u VALUES(?)").run("same"),
+				(error: unknown) =>
+					error instanceof Error &&
+					"code" in error &&
+					error.code === "SQLITE_CONSTRAINT_UNIQUE" &&
+					"errno" in error &&
+					error.errno === 2067 &&
+					error.message === "UNIQUE constraint failed: u.x",
+			);
+		} finally {
+			db.close();
+		}
+	});
+});
 
 function fixture(run: (path: string) => void): void {
 	const directory = mkdtempSync(join(tmpdir(), "signet-core-binding-"));

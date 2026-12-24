@@ -19,7 +19,7 @@
 		"build": "tsc -p tsconfig.json",
 		"dev": "tsc -p tsconfig.json --watch",
 		"test": "bun test --pass-with-no-tests",
-		"typecheck": "tsc -p tsconfig.json --noEmit"
+		"typecheck": "bun check -p tsconfig.json"
 	},
 	"devDependencies": {
 		"typescript": "^5.7.0"

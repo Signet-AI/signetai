@@ -7,11 +7,11 @@
 	"scripts": {
 		"dev": "bun run build:graph-layout && vite",
 		"dev:onboarding": "bun run build:graph-layout && vite --mode onboarding",
-		"build": "bun run build:graph-layout && tsc --noEmit && vite build",
+		"build": "bun run build:graph-layout && bun check && vite build",
 		"build:graph-layout": "bun scripts/build-graph-layout.ts",
 		"test": "bun test",
 		"preview": "vite preview",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "bun check"
 	},
 	"dependencies": {
 		"@fontsource/geist-mono": "^5.3.0",

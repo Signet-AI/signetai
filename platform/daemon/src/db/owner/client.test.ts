@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	DB_OWNER_HARD_DEADLINE_GRACE_MS,
 	createDbOwnerClient,
 	type DbOwnerSubmitOptions,
 	DB_OWNER_CANCEL_REGISTRY_MAX_AGE_MS,
@@ -1914,6 +1915,8 @@ describe("DB owner client", () => {
 		const result = await new Promise<unknown>((resolve, reject) => {
 			setTimeout(
 				() => {
+					const hardDeadlinePassed = active.job.deadlineAt + DB_OWNER_HARD_DEADLINE_GRACE_MS + 5;
+					while (Date.now() < hardDeadlinePassed) {}
 					const handle = owned.submit(
 						{
 							kind: "query",
@@ -1925,10 +1928,8 @@ describe("DB owner client", () => {
 						{ operation: "test.never-dispatched-write", lane: "write", deadlineMs: 3000 },
 					);
 					void handle.result.then(resolve, reject);
-					const until = Date.now() + 5;
-					while (Date.now() < until) {}
 				},
-				Math.max(0, active.job.deadlineAt + 999 - Date.now()),
+				Math.max(0, active.job.deadlineAt + DB_OWNER_HARD_DEADLINE_GRACE_MS - 20 - Date.now()),
 			);
 		});
 		expect(result).toBeDefined();
@@ -2543,7 +2544,7 @@ process.stdin.on("data", (chunk) => {
 			).result;
 			expect(journal).toEqual({ journal_mode: "delete" });
 			blocker = new Database(database.path);
-			blocker.exec("BEGIN");
+			blocker.exec("PRAGMA busy_timeout=5000; BEGIN");
 			blocker.prepare("SELECT id FROM memories").all();
 			const write = client.submit<{ readonly changes: number }>(
 				{

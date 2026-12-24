@@ -59,6 +59,7 @@ export const CLEARED_ENV_KEYS = [
 
 type HermeticEnvironment = NodeJS.ProcessEnv;
 
+const UNREACHABLE_MODEL_HOST = "http://127.0.0.1:1";
 export const HERMETIC_TEST_GUARD = join(import.meta.dir, "hermetic-test-guard.ts");
 export const DASHBOARD_BROWSER_MODULES = join(
 	import.meta.dir,
@@ -114,6 +115,7 @@ export function buildHermeticEnvironment(
 	env.XDG_CACHE_HOME = cache;
 	env.XDG_STATE_HOME = state;
 	env.XDG_RUNTIME_DIR = runtime;
+	env.SIGNET_EMBEDDING_REMOTE_HOST = UNREACHABLE_MODEL_HOST;
 	return env;
 }
 
@@ -149,7 +151,15 @@ async function run(): Promise<number> {
 	const root = createHermeticRoot();
 	const child = spawn(
 		process.execPath,
-		["test", "--preload", HERMETIC_TEST_GUARD, "--preload", DASHBOARD_BROWSER_MODULES, ...process.argv.slice(2)],
+		[
+			"test",
+			"--isolate=modules",
+			"--preload",
+			HERMETIC_TEST_GUARD,
+			"--preload",
+			DASHBOARD_BROWSER_MODULES,
+			...process.argv.slice(2),
+		],
 		{
 			cwd: join(import.meta.dir, ".."),
 			env: buildHermeticEnvironment(process.env, root),

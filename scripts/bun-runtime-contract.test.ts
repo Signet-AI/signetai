@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 const root = resolve(import.meta.dir, "..");
-const requiredVersion = "1.4.2";
+const requiredVersion = "1.5.0";
 
 function text(path: string): string {
 	return readFileSync(join(root, path), "utf8");
@@ -23,6 +23,18 @@ describe("Bun runtime contract", () => {
 
 		const dockerfile = text("deploy/docker/Dockerfile");
 		expect(dockerfile.match(new RegExp(`FROM oven/bun:${requiredVersion}`, "g"))?.length).toBe(2);
+		for (const [path, count] of [
+			["evals/agent-coordination/docker/Dockerfile.daemon", 2],
+			["evals/agent-coordination/docker/Dockerfile.pi-agent", 1],
+		] as const) {
+			expect(text(path).match(new RegExp(`FROM oven/bun:${requiredVersion}@sha256:`, "g"))?.length).toBe(count);
+		}
+		expect(text("surfaces/cli/src/features/desktop-bun.ts")).toContain(
+			`DESKTOP_MINIMUM_BUN_VERSION = "${requiredVersion}"`,
+		);
+		const bootstrap = text("scripts/bench-runpod/pod/bootstrap.sh");
+		expect(bootstrap).toContain(`--version 2>/dev/null)" = "${requiredVersion}" ]`);
+		expect(bootstrap).toContain(`"bun-v${requiredVersion}"`);
 
 		const workflowsDir = join(root, ".github", "workflows");
 		const setupWithoutPinnedPackage: string[] = [];
@@ -31,7 +43,7 @@ describe("Bun runtime contract", () => {
 			const lines = readFileSync(join(workflowsDir, name), "utf8").split("\n");
 			for (const [index, line] of lines.entries()) {
 				if (/^\s*bun-version:\s*/.test(line)) divergentPins.push({ name, line, number: index + 1 });
-				if (line.includes("uses: oven-sh/setup-bun@v2")) {
+				if (line.includes("uses: oven-sh/setup-bun@")) {
 					const block = lines.slice(index + 1, index + 4).join("\n");
 					if (!block.includes("bun-version-file: package.json")) setupWithoutPinnedPackage.push(`${name}:${index + 1}`);
 				}
@@ -56,6 +68,22 @@ describe("Bun runtime contract", () => {
 			}
 		}
 		expect(divergent).toEqual([]);
+	});
+
+	test("type checks every workspace with bun check", () => {
+		const pkg = JSON.parse(text("package.json")) as { readonly workspaces: readonly string[] };
+		const tsc: string[] = [];
+		for (const pattern of pkg.workspaces) {
+			for (const manifest of new Bun.Glob(`${pattern}/package.json`).scanSync({ cwd: root })) {
+				const scripts = (JSON.parse(text(manifest)) as { readonly scripts?: Readonly<Record<string, string>> }).scripts;
+				for (const [name, script] of Object.entries(scripts ?? {})) {
+					if (/\btsc\b/.test(script) && (name.startsWith("typecheck") || script.includes("--noEmit")))
+						tsc.push(`${manifest}: ${name}`);
+					if (name === "typecheck" && !/\b(bun|astro) check\b/.test(script)) tsc.push(`${manifest}: ${name}`);
+				}
+			}
+		}
+		expect(tsc).toEqual([]);
 	});
 
 	test("the compiled executable exposes and release CI verifies its embedded runtime", () => {

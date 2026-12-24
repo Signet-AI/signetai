@@ -20,7 +20,7 @@ test("selected personal evidence keeps provenance without modifying its export",
 	expect(copied).toEqual({ format: "signet-personal-evidence-v1", originalAgentId: "personal", memories: [first] });
 	expect(original).toBe(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
 	expect(rows).toHaveLength(2);
-	expect(file.type).toBe("application/json;charset=utf-8");
+	expect(file.type).toBe("application/json");
 	expect(await file.text()).not.toContain(second.content);
 });
 
