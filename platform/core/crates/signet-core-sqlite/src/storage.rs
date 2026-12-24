@@ -1,11 +1,18 @@
 use rusqlite::types::{ToSqlOutput, ValueRef};
-use rusqlite::{OpenFlags, Statement, ToSql};
-use signet_core::storage::RowVisitor;
+use rusqlite::{OpenFlags, Statement, StatementStatus, ToSql};
+use signet_core::storage::{
+    INDEX_PAGE_WORK_EXCEEDED, MAINTENANCE_VM_STEPS_PER_UNIT as WORK_UNIT_STEPS, RowVisitor,
+    index_page_scope,
+};
 use signet_core::{Changes, Connection, Error, Params, Result, Rows, Value};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering::Relaxed;
+
+const NESTED_SCOPE_RESERVE: u64 = 4;
+const MAINTENANCE_WORK_EXCEEDED: &str = "Maintenance work budget exceeded";
 
 pub fn sqlite_error(error: rusqlite::Error) -> Error {
     let code = error.sqlite_error().map_or(1, |error| error.extended_code);
@@ -81,6 +88,7 @@ struct MaintenanceScope {
     started: std::time::Instant,
     budget: signet_core::maintenance_contract::MaintenanceBudget,
     work: std::sync::atomic::AtomicU64,
+    page_limit: Option<&'static str>,
 }
 
 impl MaintenanceScope {
@@ -88,9 +96,9 @@ impl MaintenanceScope {
         if self.started.elapsed().as_millis() >= u128::from(self.budget.deadline_ms) {
             return Err(Error::Deadline);
         }
-        if self.work.load(std::sync::atomic::Ordering::Relaxed) > self.budget.max_work_units {
+        if self.work.load(Relaxed) > self.budget.max_work_units {
             return Err(Error::LimitExceeded(
-                "Maintenance work budget exceeded".into(),
+                self.page_limit.unwrap_or(MAINTENANCE_WORK_EXCEEDED).into(),
             ));
         }
         Ok(())
@@ -504,6 +512,17 @@ impl Connection for Sqlite {
             .into_iter()
             .map(str::to_owned)
             .collect();
+        let exact_limit = self.budgets.last().and_then(|scope| {
+            scope.page_limit.map(|reason| {
+                (
+                    scope.budget.max_work_units.saturating_mul(WORK_UNIT_STEPS),
+                    reason,
+                )
+            })
+        });
+        if exact_limit.is_some() {
+            statement.reset_status(StatementStatus::VmStep);
+        }
         let mut rows = statement.raw_query();
         while let Some(row) = rows.next().map_err(sqlite_error)? {
             let mut row_bytes = 0_u64;
@@ -529,6 +548,13 @@ impl Connection for Sqlite {
             if !visit(&columns, &values)? {
                 break;
             }
+        }
+        drop(rows);
+        if let Some((limit, reason)) = exact_limit
+            && !u64::try_from(statement.get_status(StatementStatus::VmStep))
+                .is_ok_and(|steps| steps <= limit)
+        {
+            return Err(Error::LimitExceeded(reason.into()));
         }
         Ok(())
     }
@@ -627,16 +653,40 @@ impl Connection for Sqlite {
         budget: &signet_core::maintenance_contract::MaintenanceBudget,
     ) -> Result<()> {
         budget.validate_check(&signet_core::maintenance_contract::IntegrityCheckMode::Full)?;
+        let mut admitted = budget.clone();
+        let page_limit = if index_page_scope() {
+            for parent in &self.budgets {
+                parent.check()?;
+                let remaining = parent
+                    .budget
+                    .max_work_units
+                    .saturating_sub(parent.work.load(Relaxed));
+                admitted.max_work_units = admitted
+                    .max_work_units
+                    .min(remaining.saturating_sub(NESTED_SCOPE_RESERVE));
+            }
+            if admitted.max_work_units == 0 {
+                return Err(Error::LimitExceeded(MAINTENANCE_WORK_EXCEEDED.into()));
+            }
+            Some(if admitted.max_work_units < budget.max_work_units {
+                MAINTENANCE_WORK_EXCEEDED
+            } else {
+                INDEX_PAGE_WORK_EXCEEDED
+            })
+        } else {
+            None
+        };
         let scope = std::sync::Arc::new(MaintenanceScope {
             started: std::time::Instant::now(),
-            budget: budget.clone(),
+            budget: admitted,
             work: std::sync::atomic::AtomicU64::new(0),
+            page_limit,
         });
         let mut scopes = self.budgets.clone();
         scopes.push(scope.clone());
         self.db
             .progress_handler(
-                100,
+                WORK_UNIT_STEPS as i32,
                 Some(move || {
                     let mut interrupted = false;
                     for scope in &scopes {
@@ -666,7 +716,7 @@ impl Connection for Sqlite {
             let scopes = self.budgets.clone();
             self.db
                 .progress_handler(
-                    100,
+                    WORK_UNIT_STEPS as i32,
                     Some(move || {
                         let mut interrupted = false;
                         for scope in &scopes {

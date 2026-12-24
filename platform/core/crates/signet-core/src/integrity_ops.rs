@@ -514,6 +514,8 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
             "Terminal checkpoint cannot run an integrity sweep".into(),
         ));
     }
+    let mut remaining =
+        remaining(tx, &cp.cursor).map_err(|error| stage(error, "remaining frontier"))?;
     let mut rows = tx.query(
         &format!("{CATALOG} AND (name || ':' || type)>? ORDER BY name||':'||type LIMIT 1"),
         Params::Positional(&[cp.cursor.as_str().into()]),
@@ -598,22 +600,33 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                     } else if let Some(alias) = alias {
                         let mut state = resumed.unwrap_or_default();
                         let (plans, unverified) = integrity_index::plans(tx, &name, alias)?;
+                        let resume_rows = state.reconcile_coverage(&plans);
                         if let Some(index) = state.index {
                             let plan = plans.get(index).ok_or_else(|| {
                                 Error::Invalid("Integrity index cursor is out of range".into())
                             })?;
                             let page = scan_chunk_rows.min(request.limits.max_rows);
-                            let done = integrity_index::page_index(
+                            let outcome = match integrity_index::page_index(
                                 tx,
                                 plan,
                                 page,
                                 request.limits.max_work_units,
                                 &mut state,
-                            )?;
+                            ) {
+                                Ok(outcome) => outcome,
+                                Err(Error::Deadline | Error::LimitExceeded(_)) => {
+                                    phase = IntegrityPhase::TimedOut;
+                                    finished = false;
+                                    return Ok(());
+                                }
+                                Err(error) => return Err(error),
+                            };
                             scanned = true;
-                            if done {
-                                state.index = (index + 1 < plans.len()).then_some(index + 1);
-                            }
+                            state.finish_index_page(
+                                plan,
+                                outcome,
+                                (index + 1 < plans.len()).then_some(index + 1),
+                            );
                             if state.index.is_some() {
                                 finished = false;
                                 cp.object_cursor = state.encode(&cursor)?;
@@ -622,6 +635,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                                 failed = state.problems() > 0;
                                 messages.extend(integrity_index::finish_findings(&plans, &state));
                                 unverified_indexes.extend(unverified);
+                                unverified_indexes.extend(state.over_budget);
                             }
                             return Ok(());
                         }
@@ -633,7 +647,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                             .map(|c| format!("coalesce(length(CAST({} AS BLOB)),0)", identifier(c)))
                             .collect::<Vec<_>>()
                             .join("+");
-                        let after = cp.object_rowid.as_deref();
+                        let after = cp.object_rowid.as_deref().filter(|_| resume_rows);
                         let where_clause = if after.is_some() {
                             format!("WHERE {alias}>CAST(? AS INTEGER)")
                         } else {
@@ -769,6 +783,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
             }
         }
         if finished {
+            remaining -= 1;
             cp.cursor = cursor;
             cp.object_cursor.clear();
             cp.object_rowid = None;
@@ -783,8 +798,6 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
             }
         }
     }
-    let remaining =
-        remaining(tx, &cp.cursor).map_err(|error| stage(error, "remaining frontier"))?;
     if remaining == 0 && matches!(cp.status, IntegrityCheckpointStatus::Running) {
         cp.status = IntegrityCheckpointStatus::Complete;
     }

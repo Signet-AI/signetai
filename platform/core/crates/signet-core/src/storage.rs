@@ -103,6 +103,28 @@ pub struct Changes {
     pub last_insert_rowid: i64,
 }
 
+pub const MAINTENANCE_VM_STEPS_PER_UNIT: u64 = 100;
+pub const INDEX_PAGE_WORK_EXCEEDED: &str = "Index page work allowance exceeded";
+
+thread_local! {
+    static INDEX_PAGE_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn index_page_scope() -> bool {
+    INDEX_PAGE_SCOPE.get()
+}
+
+pub(crate) fn with_index_page_scope<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INDEX_PAGE_SCOPE.set(self.0);
+        }
+    }
+    let _restore = Restore(INDEX_PAGE_SCOPE.replace(true));
+    run()
+}
+
 pub type RowVisitor<'f> = dyn FnMut(&[String], &[Value]) -> Result<bool> + 'f;
 
 pub trait Connection {
