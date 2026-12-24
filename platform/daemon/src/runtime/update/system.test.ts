@@ -6,7 +6,12 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 import { NATIVE_BINARY_MAX_BYTES } from "./native-release-limits";
-import { parseExecutableVersion, parseNativeReleaseManifest, verifyExecutableVersion } from "./install";
+import {
+	clipUpdateOutput,
+	parseExecutableVersion,
+	parseNativeReleaseManifest,
+	verifyExecutableVersion,
+} from "./install";
 import {
 	MAX_UPDATE_INTERVAL_SECONDS,
 	MIN_UPDATE_INTERVAL_SECONDS,
@@ -247,6 +252,28 @@ describe("Issue 322: verify installed version after update install", () => {
 			status: "updated",
 			message: "Signet desktop app updated to v0.78.1.",
 		});
+	});
+});
+
+describe("update output", () => {
+	it("removes credentials and link queries but keeps the failure readable", () => {
+		const output = clipUpdateOutput(
+			[
+				"Signet desktop requires Bun 1.5.0 or newer; found 1.4.2",
+				"error: GET https://bucket.example.com/pkg.tgz?X-Amz-Signature=abc123def456&X-Amz-Date=1 - 401",
+				"error: GET https://user:hunter2secret@registry.example.com/pkg - 401",
+				"NPM_TOKEN=npm_abcdefghijklmnopqrstuvwxyz0123456789",
+			].join("\n"),
+		);
+		expect(output).toContain("Signet desktop requires Bun 1.5.0 or newer; found 1.4.2");
+		expect(output).toContain("https://bucket.example.com/pkg.tgz?[redacted credential] - 401");
+		expect(output).toContain("https://[redacted credential]@registry.example.com/pkg - 401");
+		for (const secret of ["abc123def456", "hunter2secret", "npm_abcdefghij"]) expect(output).not.toContain(secret);
+	});
+
+	it("removes a credential that the length limit would cut in half", () => {
+		const output = clipUpdateOutput(`https://bucket.example.com/pkg?sig=${"s3cret".repeat(20)}\n${"x".repeat(5_950)}`);
+		expect(output).not.toContain("s3cret");
 	});
 });
 
