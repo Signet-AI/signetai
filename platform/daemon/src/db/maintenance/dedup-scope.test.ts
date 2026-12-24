@@ -2,10 +2,11 @@ import { type Connection as Database, openConnection } from "@signet/core-bindin
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Hono } from "hono";
 import { createMigrationDb, runMigrations } from "../../../../core/binding/test/migrations/fixture";
 import { parseAuthConfig } from "../../auth";
+import { logger } from "../../runtime/logging/logger";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
 import { registerRepairRoutes } from "../../http/routes/repair-routes";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
@@ -772,6 +773,82 @@ describe("deduplication scope", () => {
 			});
 		},
 	);
+
+	const writeFailures = [
+		["a failed write", () => new Error("broken"), 500, "failed"],
+		["owner death", () => new DbOwnerDiedError(), 503, "unavailable"],
+		["a write deadline", () => new DbOwnerDeadlineError("slow"), 200, "partial"],
+	] as const;
+	const groups = [
+		["exact", false],
+		["similar", false],
+		["exact", true],
+		["similar", true],
+	] as const;
+	it.each(groups.flatMap((group) => writeFailures.map((failure) => [...group, ...failure] as const)))(
+		"counts the %s group merged before %j (all agents) meets %s",
+		async (kind, all, _case, failure, status, outcome) => {
+			for (const [pair, axis] of [
+				["first", 0],
+				["second", 2],
+			] as const) {
+				const content = kind === "exact" ? pair : undefined;
+				seed(`${pair}-1`, OWN, { content, embedding: vector(0, axis) });
+				seed(`${pair}-2`, OWN, { content, embedding: vector(0.01, axis) });
+			}
+			let writes = 0;
+			beforeWrite = () => {
+				if (++writes === 2) throw failure();
+			};
+			const logged = spyOn(logger, "error");
+			const target = all ? { scope: "all" } : { agentId: OWN.agent };
+			const body = { ...target, semanticEnabled: true, semanticThreshold: 0.9 };
+
+			const response = await request("/api/repair/deduplicate", body);
+
+			expect(response.status).toBe(status);
+			const result = Object(await response.json());
+			expect(result).toMatchObject({ outcome: { status: outcome }, affected: 1 });
+			expect(logged).toHaveBeenCalled();
+			logged.mockRestore();
+			expect(live()).toHaveLength(3);
+			const details = Object(Reflect.get(result, "details"));
+			expect(details).toMatchObject({ semanticStoppedEarly: true });
+			const cursor: unknown = all
+				? Reflect.get(Object(Reflect.get(details, "cursors")), OWN.agent)
+				: Reflect.get(details, "cursor");
+			expect(cursor).toEqual(expect.any(String));
+
+			beforeWrite = undefined;
+			await dedupe({ cursor });
+			expect(live()).toHaveLength(2);
+		},
+		20_000,
+	);
+
+	it("spends the rate limit on a run that lost the owner after merging", async () => {
+		for (const content of ["first", "second"]) {
+			seed(`${content}-1`, OWN, { content });
+			seed(`${content}-2`, OWN, { content });
+		}
+		let writes = 0;
+		beforeWrite = () => {
+			if (++writes === 2) throw new DbOwnerDiedError();
+		};
+		const limiter = createRateLimiter();
+		const recorded = spyOn(limiter, "record");
+
+		const result = await deduplicateMemories(
+			accessor,
+			DEFAULT_PIPELINE_V2,
+			{ actor: "test", actorType: "operator", reason: "test", requestId: "test" },
+			limiter,
+			{ agentId: OWN.agent },
+		);
+
+		expect(result).toMatchObject({ outcome: { status: "unavailable" }, affected: 1, clusters: 1 });
+		expect(recorded).toHaveBeenCalledTimes(1);
+	});
 
 	it("says an all-agent search stopped early when an agent's search did not start", async () => {
 		seed("agent-a", OWN);
