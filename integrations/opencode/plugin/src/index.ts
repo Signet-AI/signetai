@@ -189,6 +189,11 @@ function buildTranscript(messages: SessionMessages): string {
 		.join("\n");
 }
 
+interface RecordedTurn {
+	readonly user: string | undefined;
+	readonly reply: string;
+}
+
 function lastSummary(messages: SessionMessages): string {
 	const summary = [...messages].reverse().find(({ info }) => info.role === "assistant" && info.summary === true);
 	return summary ? messageText(summary) : "";
@@ -217,7 +222,7 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 	const startedSessions = new Set<string>();
 	const startingSessions = new Map<string, Promise<string>>();
 	const parentBySession = new Map<string, string>();
-	const recordedThrough = new Map<string, string>();
+	const recordedTurns = new Map<string, Promise<RecordedTurn | undefined>>();
 	const start = await client.postResult<SessionStartResult>(
 		"/api/hooks/session-start",
 		{
@@ -277,6 +282,40 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 		} finally {
 			startingSessions.delete(sessionID);
 		}
+	}
+
+	async function recordTurnEnd(
+		sid: string,
+		reason: string,
+		previous: Promise<RecordedTurn | undefined> | undefined,
+	): Promise<RecordedTurn | undefined> {
+		const recorded = await previous?.catch(() => undefined);
+		const read = await readMessages(oc, sid).catch(() => []);
+		const messages = read.filter(({ info }) => info.summary !== true);
+		const transcript = buildTranscript(messages);
+		const user = messages.filter(({ info }) => info.role === "user").at(-1)?.info.id;
+		const reply = turnReplyText(
+			messages,
+			({ info }) => info.role === "user",
+			(message) => (message.info.role === "assistant" ? messageText(message) : undefined),
+		);
+		const known = recorded && recorded.user === user && reply.startsWith(recorded.reply) ? recorded.reply.length : 0;
+		const lastAssistantMessage = reply.slice(known).trim();
+		const accepted = await client.post<{ readonly recorded?: boolean }>(
+			"/api/hooks/session-end",
+			{
+				harness: HARNESS,
+				agentId,
+				runtimePath: RUNTIME_PATH,
+				reason,
+				sessionKey: sid,
+				cwd: directory,
+				...(transcript ? { transcript } : {}),
+				...(lastAssistantMessage ? { lastAssistantMessage } : {}),
+			},
+			WRITE_TIMEOUT,
+		);
+		return accepted && accepted.recorded !== false ? { user, reply } : recorded;
 	}
 
 	async function refreshNotifications(sessionID: string, hook: string): Promise<void> {
@@ -442,40 +481,16 @@ export const SignetPlugin: Plugin = async ({ directory, client: oc }) => {
 
 				if (event.type === "session.idle" || event.type === "session.deleted") {
 					const sid = extractSessionId(event.properties);
-
-					const read = sid ? await readMessages(oc, sid).catch(() => []) : [];
-					const messages = read.filter(({ info }) => info.summary !== true);
-					const transcript = buildTranscript(messages);
-					const recorded = sid ? recordedThrough.get(sid) : undefined;
-					const lastAssistantMessage = turnReplyText(
-						messages,
-						({ info }) => info.role === "user" || info.id === recorded,
-						(message) => (message.info.role === "assistant" ? messageText(message) : undefined),
-					);
-					const accepted = await client.post<{ readonly recorded?: boolean }>(
-						"/api/hooks/session-end",
-						{
-							harness: HARNESS,
-							agentId,
-							runtimePath: RUNTIME_PATH,
-							reason: event.type,
-							sessionKey: sid,
-							cwd: directory,
-							...(transcript ? { transcript } : {}),
-							...(lastAssistantMessage ? { lastAssistantMessage } : {}),
-						},
-						WRITE_TIMEOUT,
-					);
-					const last = messages.at(-1);
-					if (sid && last && accepted && accepted.recorded !== false) recordedThrough.set(sid, last.info.id);
-					if (sid) {
-						startedSessions.delete(sid);
-						sessionSystemPrompts.delete(sid);
-						sessionStartDynamicContexts.delete(sid);
-						parentBySession.delete(sid);
-						activeTurns.delete(sid);
-						if (event.type === "session.deleted") recordedThrough.delete(sid);
-					}
+					if (!sid) return;
+					startedSessions.delete(sid);
+					sessionSystemPrompts.delete(sid);
+					sessionStartDynamicContexts.delete(sid);
+					parentBySession.delete(sid);
+					activeTurns.delete(sid);
+					const recording = recordTurnEnd(sid, event.type, recordedTurns.get(sid));
+					recordedTurns.set(sid, recording);
+					await recording;
+					if (event.type === "session.deleted") recordedTurns.delete(sid);
 				}
 
 				if (event.type === "session.compacted") {
