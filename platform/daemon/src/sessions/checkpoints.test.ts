@@ -517,6 +517,33 @@ describe("formatRecoveryDigest", () => {
 		for (const text of [header, structure, "[truncated]", ...keeps]) expect(recovery).toContain(text);
 	});
 
+	it.each([formatPeriodicDigest, formatSessionEndDigest, formatPreCompactionDigest])(
+		"keeps the whole newest prompt and the structure when embedded text looks like the digest: %p",
+		(format) => {
+			const newest = "Critical task\r\n- a list item\n### Memory Activity\n- another item";
+			const state = makeState({
+				project: "/tmp/project\n### Recent Prompts",
+				pendingPromptSnippets: [`older\n${filler}`, newest],
+				structuralSnapshot: {
+					focalEntityIds: ["e"],
+					focalEntityNames: ["signetai\n### Session Context"],
+					activeAspectIds: [],
+					surfacedConstraintCount: 3,
+					traversalMemoryCount: 0,
+				},
+			});
+			for (const pendingQueries of [[], [`first\n### Recent Prompts\n- quoted\n${filler}`]]) {
+				const digest = Reflect.apply(format, undefined, [
+					{ ...state, pendingQueries },
+					...(format === formatPreCompactionDigest ? [`### Memory Activity\n- quoted\n${filler}`] : []),
+				]);
+				const recovery = formatRecoveryDigest({ digest }, 500);
+				for (const text of ["Critical task", "a list item", "another item", "signetai", "Active constraints: 3"])
+					expect(recovery).toContain(text);
+			}
+		},
+	);
+
 	it("never exceeds the limit and drops queries, context, older prompts, structure, then the newest prompt", () => {
 		const digest = digestOf(filler, ["older", "latest"], "query");
 		const seen = [header, "- latest", structure, "- older", "filler", "query"].map(() => Number.POSITIVE_INFINITY);
