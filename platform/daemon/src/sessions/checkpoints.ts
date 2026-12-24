@@ -76,21 +76,11 @@ export async function writeCheckpointAsync(
 	await dbOwnerCheckpoint(db, params, maxPerSession);
 }
 
-function buildStructuralSection(snapshot?: StructuralSnapshot): string[] {
+function structuralLines(snapshot?: StructuralSnapshot): string[] {
 	if (!snapshot) return [];
 	const lines: string[] = [];
 	const focalNames = snapshot.focalEntityNames.join(", ");
 	const activeAspectCount = snapshot.activeAspectIds.length;
-	if (
-		focalNames.length === 0 &&
-		activeAspectCount === 0 &&
-		snapshot.surfacedConstraintCount === 0 &&
-		snapshot.traversalMemoryCount === 0
-	) {
-		return [];
-	}
-
-	lines.push("", "### Structural Context");
 	if (focalNames.length > 0) {
 		lines.push(`Focal entities: ${focalNames}`);
 	}
@@ -223,31 +213,30 @@ export async function pruneCheckpointsAsync(db: DbAccessor, retentionDays: numbe
 	);
 }
 
-export function formatPeriodicDigest(state: ContinuityState, structuralSnapshot?: StructuralSnapshot): string {
-	const elapsed = Date.now() - state.startedAt;
-	const elapsedStr = formatDuration(elapsed);
+function formatDigest(
+	header: readonly string[],
+	state: ContinuityState,
+	structuralSnapshot: StructuralSnapshot | undefined,
+	queriesHeading: string,
+	sessionContext?: string,
+): string {
+	const sections: readonly (readonly [string, readonly string[]])[] = [
+		["Session Context", sessionContext ? [`  ${sessionContext}`] : []],
+		["Structural Context", structuralLines(structuralSnapshot ?? state.structuralSnapshot)],
+		["Recent Prompts", state.pendingPromptSnippets.map((snippet) => `- ${snippet}`)],
+		[queriesHeading, state.pendingQueries.length > 0 ? [`Queries: ${state.pendingQueries.join(", ")}`] : []],
+	];
+	const parts = sections.flatMap(([heading, lines]) => (lines.length > 0 ? ["", `### ${heading}`, ...lines] : []));
+	return [...header, ...parts].map((part) => part.replaceAll("\n", "\n  ")).join("\n");
+}
 
-	const parts: string[] = [
+export function formatPeriodicDigest(state: ContinuityState, structuralSnapshot?: StructuralSnapshot): string {
+	const header = [
 		"## Session Checkpoint",
 		`Project: ${state.project ?? "unknown"}`,
-		`Prompts: ${state.promptCount} | Duration: ${elapsedStr}`,
+		`Prompts: ${state.promptCount} | Duration: ${formatDuration(Date.now() - state.startedAt)}`,
 	];
-
-	parts.push(...buildStructuralSection(structuralSnapshot ?? state.structuralSnapshot));
-
-	if (state.pendingPromptSnippets.length > 0) {
-		parts.push("", "### Recent Prompts");
-		for (const snippet of state.pendingPromptSnippets) {
-			parts.push(`- ${snippet}`);
-		}
-	}
-
-	if (state.pendingQueries.length > 0) {
-		parts.push("", "### Memory Activity Since Last Checkpoint");
-		parts.push(`Queries: ${state.pendingQueries.join(", ")}`);
-	}
-
-	return parts.join("\n");
+	return formatDigest(header, state, structuralSnapshot, "Memory Activity Since Last Checkpoint");
 }
 
 export function formatPreCompactionDigest(
@@ -255,61 +244,21 @@ export function formatPreCompactionDigest(
 	sessionContext?: string,
 	structuralSnapshot?: StructuralSnapshot,
 ): string {
-	const elapsed = Date.now() - state.startedAt;
-	const elapsedStr = formatDuration(elapsed);
-
-	const parts: string[] = [
+	const header = [
 		"## Pre-Compaction Checkpoint",
 		`Project: ${state.project ?? "unknown"}`,
-		`Duration: ${elapsedStr} | Prompts: ${state.promptCount}`,
+		`Duration: ${formatDuration(Date.now() - state.startedAt)} | Prompts: ${state.promptCount}`,
 	];
-
-	if (sessionContext) {
-		parts.push("", "### Session Context", sessionContext);
-	}
-
-	parts.push(...buildStructuralSection(structuralSnapshot ?? state.structuralSnapshot));
-
-	if (state.pendingPromptSnippets.length > 0) {
-		parts.push("", "### Recent Prompts");
-		for (const snippet of state.pendingPromptSnippets) {
-			parts.push(`- ${snippet}`);
-		}
-	}
-
-	if (state.pendingQueries.length > 0) {
-		parts.push("", "### Memory Activity");
-		parts.push(`Queries: ${state.pendingQueries.join(", ")}`);
-	}
-
-	return parts.join("\n");
+	return formatDigest(header, state, structuralSnapshot, "Memory Activity", sessionContext);
 }
 
 export function formatSessionEndDigest(state: ContinuityState, structuralSnapshot?: StructuralSnapshot): string {
-	const elapsed = Date.now() - state.startedAt;
-	const elapsedStr = formatDuration(elapsed);
-
-	const parts: string[] = [
+	const header = [
 		"## Session End Checkpoint",
 		`Project: ${state.project ?? "unknown"}`,
-		`Duration: ${elapsedStr} | Total Prompts: ${state.totalPromptCount}`,
+		`Duration: ${formatDuration(Date.now() - state.startedAt)} | Total Prompts: ${state.totalPromptCount}`,
 	];
-
-	parts.push(...buildStructuralSection(structuralSnapshot ?? state.structuralSnapshot));
-
-	if (state.pendingPromptSnippets.length > 0) {
-		parts.push("", "### Recent Prompts");
-		for (const snippet of state.pendingPromptSnippets) {
-			parts.push(`- ${snippet}`);
-		}
-	}
-
-	if (state.pendingQueries.length > 0) {
-		parts.push("", "### Memory Activity");
-		parts.push(`Queries: ${state.pendingQueries.join(", ")}`);
-	}
-
-	return parts.join("\n");
+	return formatDigest(header, state, structuralSnapshot, "Memory Activity");
 }
 
 const TRUNCATED = "\n[truncated]";
