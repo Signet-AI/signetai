@@ -868,14 +868,15 @@ describe("OpenClaw standalone installer", () => {
 		const config = join(tmpRoot, ".openclaw", "openclaw.json");
 		const bin = join(tmpRoot, "bin");
 		const log = join(tmpRoot, "requested");
-		for (const dir of [workspace, join(config, ".."), bin]) mkdirSync(dir, { recursive: true });
+		const temporary = join(tmpRoot, "tmp");
+		for (const dir of [workspace, join(config, ".."), bin, temporary]) mkdirSync(dir, { recursive: true });
 		writeFileSync(config, "{}\n");
 		for (const name of ["npm", "bun", "pnpm", "yarn"])
 			writeFileSync(join(bin, name), `#!/bin/sh\necho "$*" >> '${log}'\nexit 1\n`, { mode: 0o755 });
 		const packageDir = join(import.meta.dir, "..");
 		const result = Bun.spawnSync(
 			[process.execPath, join(packageDir, "bin", "install.js"), "install", "--path", workspace],
-			{ env: { PATH: `${bin}:/usr/bin:/bin`, HOME: tmpRoot } },
+			{ env: { PATH: `${bin}:/usr/bin:/bin`, HOME: tmpRoot, TMPDIR: temporary } },
 		);
 		const { version } = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf-8"));
 		expect(readFileSync(log, "utf-8")).toContain(`@signetai/signet-memory-openclaw@${version}`);
