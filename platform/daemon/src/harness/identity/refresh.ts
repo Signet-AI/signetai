@@ -21,10 +21,8 @@ async function refreshHarnesses(workspace: string): Promise<void> {
 }
 
 export async function refreshIdentityFiles(workspace: string): Promise<void> {
-	const [agents, harnesses] = await Promise.allSettled([
-		refreshAgentWorkspaces(workspace),
-		refreshHarnesses(workspace),
-	]);
+	const [agents] = await Promise.allSettled([refreshAgentWorkspaces(workspace)]);
+	const [harnesses] = await Promise.allSettled([refreshHarnesses(workspace)]);
 	if (agents.status === "rejected") logger.error("sync", "Failed to sync agent workspaces", agents.reason);
 	if (harnesses.status === "rejected")
 		logger.error("sync", "Failed to refresh harness identity files", harnesses.reason);
