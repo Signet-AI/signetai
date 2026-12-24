@@ -40,16 +40,18 @@ function save(undo: Map<string, Undo>, path: string): void {
 	if (parent !== path && lstat(parent) === undefined) save(undo, parent);
 	const item = snapshot(path);
 	undo.set(path, item);
-	if (item.link !== null) save(undo, followLink(path));
 }
 
 export function capture(path: string): void {
 	const undo = flow.getStore();
-	if (undo) save(undo, path);
+	if (!undo) return;
+	save(undo, path);
+	if (lstat(path)?.isSymbolicLink()) save(undo, followLink(path));
 }
 
 export function removeFile(path: string): void {
-	capture(path);
+	const undo = flow.getStore();
+	if (undo) save(undo, path);
 	unlinkSync(path);
 }
 
