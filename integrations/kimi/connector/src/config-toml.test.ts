@@ -430,6 +430,27 @@ describe("removeSignetKimiHookBlocks", () => {
 	});
 });
 
+describe("KimiConnector hooks in a config the person edited", () => {
+	const edits: readonly (readonly [string, (text: string) => string])[] = [
+		["a trailing comment", (text) => text.replace(/^(command = .*)$/gm, "$1 # cleanup")],
+		["Windows line endings", (text) => text.replaceAll("\n", "\r\n")],
+	];
+	test.each(edits)("finds them again after %s", async (_name, edit) => {
+		writeFileSync(configPath, "model = 'k'\n");
+		const kimi = connector();
+		await kimi.install(tempHome);
+		writeFileSync(configPath, edit(readFileSync(configPath, "utf-8")));
+		rmSync(mcpPath);
+		expect(kimi.isInstalled()).toBe(true);
+		await kimi.install(tempHome);
+		expect(readFileSync(configPath, "utf-8").match(/hook session-end/g)).toHaveLength(1);
+		writeFileSync(configPath, edit(readFileSync(configPath, "utf-8")));
+		await kimi.uninstall(tempHome);
+		expect(readFileSync(configPath, "utf-8")).not.toContain("signet");
+		expect(readFileSync(configPath, "utf-8").trim()).toBe("model = 'k'");
+	});
+});
+
 function linkWorkspace(name = "workspace"): string {
 	const path = join(tempHome, name);
 	for (const dir of ["skills/alpha", "memory", ".secrets", ".git"]) mkdirSync(join(path, dir), { recursive: true });
