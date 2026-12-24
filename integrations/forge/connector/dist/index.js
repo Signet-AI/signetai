@@ -9103,17 +9103,8 @@ function containsSignetApiKey(content) {
     return true;
   return Buffer.from(content).includes(key);
 }
-function isMissing2(error) {
-  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
-}
 function lstat2(path) {
-  try {
-    return lstatSync(path);
-  } catch (error) {
-    if (isMissing2(error))
-      return;
-    throw error;
-  }
+  return lstatSync(path, { throwIfNoEntry: false });
 }
 function followLink(path) {
   if (!lstat2(path)?.isSymbolicLink())
@@ -9158,16 +9149,19 @@ function save(undo, path) {
     save(undo, parent);
   const item = snapshot(path);
   undo.set(path, item);
-  if (item.link !== null)
-    save(undo, followLink(path));
 }
 function capture(path) {
   const undo = flow.getStore();
-  if (undo)
-    save(undo, path);
+  if (!undo)
+    return;
+  save(undo, path);
+  if (lstat2(path)?.isSymbolicLink())
+    save(undo, followLink(path));
 }
 function removeFile(path) {
-  capture(path);
+  const undo = flow.getStore();
+  if (undo)
+    save(undo, path);
   unlinkSync(path);
 }
 function clear(path) {
@@ -9514,13 +9508,38 @@ function digest2(bytes) {
   return createHash5("sha256").update(bytes).digest("hex");
 }
 function readBytes(path) {
+  if (!lstat2(path))
+    return null;
+  if (statSync6(path).isDirectory())
+    throw new Error(`Cannot read ${path}: it is a folder`);
+  return readFileSync6(path);
+}
+function reach(path) {
   try {
-    return readFileSync6(path);
+    return statSync6(path);
   } catch (error) {
-    if (isMissing2(error))
-      return null;
+    if (error instanceof Error && "code" in error && ["ENOENT", "ENOTDIR", "ELOOP"].includes(String(error.code)))
+      return;
     throw error;
   }
+}
+function look(path) {
+  const parent = dirname8(path);
+  if (parent !== path) {
+    const above = look(parent);
+    if (above === "absent")
+      return "absent";
+    if (above !== "dir" && !reach(parent)?.isDirectory())
+      return "blocked";
+  }
+  const stat = lstat2(path);
+  if (!stat)
+    return "absent";
+  if (stat.isSymbolicLink())
+    return "link";
+  if (stat.isDirectory())
+    return "dir";
+  return stat.isFile() ? "file" : "other";
 }
 function parseEntry(value) {
   if (isJsonObject(value) && typeof value.path === "string") {
@@ -9549,7 +9568,7 @@ function removeBytecode(dir) {
     rmdirSync2(cache);
 }
 function canonical(path) {
-  if (statSync6(path, { throwIfNoEntry: false }))
+  if (reach(path))
     return realpathSync2(path);
   const parent = dirname8(path);
   return parent === path ? path : join12(canonical(parent), basename3(path));
@@ -9571,6 +9590,9 @@ class InstallLedger {
     this.dir = join12(configDirectory(), "connector-installs", install);
     this.file = join12(this.dir, "ledger.json");
     this.backups = join12(this.dir, "backups");
+    for (const folder of [dirname8(this.dir), this.dir, this.backups])
+      if (lstat2(folder) && !statSync6(folder).isDirectory())
+        throw new Error(`Cannot read the connector install ledger: ${folder} is not a folder`);
     const raw = readBytes(this.file);
     if (raw === null)
       return;
@@ -9704,7 +9726,7 @@ class InstallLedger {
     const entry = this.find(path) ?? this.find(file);
     if (!entry)
       return false;
-    const outcome = this.undo(entry);
+    const outcome = this.undo(entry, []);
     if (outcome !== "stuck")
       this.forget(entry.path);
     return outcome === "removed" || outcome === "restored";
@@ -9715,11 +9737,10 @@ class InstallLedger {
     const kept = [];
     const stuck = [];
     const used = new Set;
+    for (const entry of this.entries)
+      this.original(entry);
     for (const entry of [...this.entries].reverse()) {
-      const saved = this.interrupted(entry);
-      if (saved !== null)
-        kept.push(saved);
-      const outcome = this.undo(entry);
+      const outcome = this.undo(entry, kept);
       if (outcome === "removed")
         removed.push(entry.path);
       if (outcome === "restored" || outcome === "cleaned")
@@ -9754,35 +9775,26 @@ class InstallLedger {
     const cleaned = this.cleaned(path, current, entry);
     return cleaned === null || cleaned.equals(current) ? null : entry.prior;
   }
-  interrupted(entry) {
-    if (entry.kind !== "file" || entry.hash !== null)
-      return null;
-    const current = lstat2(entry.path)?.isDirectory() ? null : readBytes(entry.path);
-    return current === null || digest2(current) === entry.prior ? null : join12(this.backups, this.backup(current));
-  }
-  undo(entry) {
+  undo(entry, kept) {
     try {
-      capture(entry.path);
-      const stat = lstat2(entry.path);
-      if (entry.kind === "file") {
-        const target = followLink(entry.path);
-        const current = !stat || statSync6(target, { throwIfNoEntry: false })?.isFile() ? readBytes(target) : null;
-        return this.undoFile(entry, current, !stat, target !== entry.path);
-      }
-      if (!stat)
+      const found = look(entry.path);
+      if (entry.kind === "file")
+        return this.undoFile(entry, found, kept);
+      if (found === "absent")
         return "gone";
-      if (entry.kind === "dir") {
-        if (!stat.isDirectory())
-          return "gone";
-        removeBytecode(entry.path);
-        if (readdirSync3(entry.path).length > 0)
-          return "gone";
-        rmdirSync2(entry.path);
+      if (found !== entry.kind)
+        return "kept";
+      if (entry.kind === "link") {
+        if (readlinkSync4(entry.path) !== entry.target)
+          return "kept";
+        removeFile(entry.path);
         return "removed";
       }
-      if (!stat.isSymbolicLink() || readlinkSync4(entry.path) !== entry.target)
-        return "kept";
-      unlinkSync2(entry.path);
+      removeBytecode(entry.path);
+      if (readdirSync3(entry.path).length > 0)
+        return "gone";
+      capture(entry.path);
+      rmdirSync2(entry.path);
       return "removed";
     } catch (error) {
       if (denied(error))
@@ -9790,21 +9802,24 @@ class InstallLedger {
       throw error;
     }
   }
-  undoFile(entry, current, missing, moved) {
+  undoFile(entry, found, kept) {
     const pending = entry.hash === null;
-    if (missing && !pending)
+    if (found === "absent" && (!pending || entry.prior === null))
       return "gone";
-    if (current === null && !missing)
+    if (found !== "absent" && found !== "file" && !(found === "link" && reach(entry.path)?.isFile()))
       return "kept";
-    if (pending || !moved && current !== null && digest2(current) === entry.hash) {
-      if (entry.prior === null) {
-        if (missing)
-          return "gone";
-        unlinkSync2(entry.path);
-        return "removed";
-      }
-      const prior = readBytes(join12(this.backups, entry.prior));
-      if (prior !== null && digest2(prior) === entry.prior) {
+    const current = readBytes(entry.path);
+    if (found !== "link" && (pending || current !== null && digest2(current) === entry.hash)) {
+      const prior = entry.prior === null ? null : readBytes(join12(this.backups, entry.prior));
+      if (entry.prior === null || prior !== null && digest2(prior) === entry.prior) {
+        if (pending && current !== null && digest2(current) !== entry.prior)
+          kept.push(join12(this.backups, this.backup(current)));
+        if (prior === null) {
+          removeFile(entry.path);
+          return "removed";
+        }
+        capture(entry.path);
+        mkdirSync3(dirname8(entry.path), { recursive: true });
         atomicWriteText(entry.path, prior);
         return "restored";
       }
@@ -9816,6 +9831,7 @@ class InstallLedger {
       return "stuck";
     if (cleaned.equals(current))
       return "kept";
+    capture(entry.path);
     atomicWriteText(entry.path, cleaned);
     return "cleaned";
   }
