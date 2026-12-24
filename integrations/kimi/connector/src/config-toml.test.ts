@@ -430,24 +430,63 @@ describe("removeSignetKimiHookBlocks", () => {
 	});
 });
 
+test("removes hooks around 100,000 blank lines and comments in linear time", () => {
+	const mine = `${"\n".repeat(100_000)}${"# mine\n".repeat(100_000)}[[hooks]]\ncommand = 'echo mine'\n${"\n".repeat(100_000)}`;
+	const ours = "[[hooks]]\ncommand = 'signet hook session-end -H kimi'\n";
+	const started = performance.now();
+	expect(removeSignetKimiHookBlocks(`${ours}${mine}`) === mine).toBe(true);
+	expect(performance.now() - started).toBeLessThan(2_000);
+});
+
 describe("KimiConnector hooks in a config the person edited", () => {
-	const edits: readonly (readonly [string, (text: string) => string])[] = [
-		["a trailing comment", (text) => text.replace(/^(command = .*)$/gm, "$1 # cleanup")],
-		["Windows line endings", (text) => text.replaceAll("\n", "\r\n")],
-	];
-	test.each(edits)("finds them again after %s", async (_name, edit) => {
-		writeFileSync(configPath, "model = 'k'\n");
+	const MINE = "model = 'k'  \n\n\n\n# my notes\n[mcp]\nx = 1\n";
+	const AFTER: Readonly<Record<string, string>> = {
+		"the end of the file": "",
+		"another hook": "[[hooks]]\nevent = 'Stop'\ncommand = 'echo mine'\n",
+		"a table": "[mine]\ny = 2\n",
+		"an array table": "[[mine]]\ny = 2\n",
+		"a comment and a hook": "\n# mine\n[[hooks]]\ncommand = 'echo mine'\n",
+	};
+	const ORDERS: Readonly<Record<string, (event: string, command: string, timeout: string) => string[]>> = {
+		first: (event, command, timeout) => [command, event, timeout],
+		middle: (event, command, timeout) => [event, command, timeout],
+		last: (event, command, timeout) => [event, timeout, command],
+		only: (_event, command) => [command],
+		commented: (event, command, timeout) => [event, `${command} # cleanup`, timeout],
+	};
+	const cases = ["\n", "\r\n"].flatMap((eol) =>
+		Object.keys(ORDERS).flatMap((order) => Object.keys(AFTER).map((after) => [eol, order, after] as const)),
+	);
+	const marker = "# Signet lifecycle hook (managed by signet)";
+	const block = /\[\[hooks\]\]\n(event = .*)\n(command = .*signet.*)\n(timeout = .*)\n/g;
+
+	test.each(cases)("line ending %j, command %s, followed by %s", async (eol, order, after) => {
+		const mine = `${MINE}${AFTER[after]}`.replaceAll("\n", eol);
+		const edit = (): void => {
+			const text = readFileSync(configPath, "utf-8").replaceAll("\r\n", "\n");
+			const hooks = text.replace(block, (_all, event: string, command: string, timeout: string) =>
+				["[[hooks]]", ...(ORDERS[order]?.(event, command, timeout) ?? []), ""].join("\n"),
+			);
+			const start = hooks.indexOf(marker);
+			const end = hooks.indexOf(AFTER[after] || "\0", start);
+			const own = end < 0 ? hooks.slice(start) : hooks.slice(start, end);
+			writeFileSync(configPath, `${MINE}\n${own}${AFTER[after]}`.replaceAll("\n", eol));
+		};
+		writeFileSync(configPath, "first = 1\n");
 		const kimi = connector();
 		await kimi.install(tempHome);
-		writeFileSync(configPath, edit(readFileSync(configPath, "utf-8")));
+		edit();
 		rmSync(mcpPath);
 		expect(kimi.isInstalled()).toBe(true);
 		await kimi.install(tempHome);
-		expect(readFileSync(configPath, "utf-8").match(/hook session-end/g)).toHaveLength(1);
-		writeFileSync(configPath, edit(readFileSync(configPath, "utf-8")));
+		const connected = readFileSync(configPath, "utf-8");
+		expect(connected.match(/hook session-end/g)).toHaveLength(1);
+		expect(connected.startsWith(mine)).toBe(true);
+		edit();
 		await kimi.uninstall(tempHome);
-		expect(readFileSync(configPath, "utf-8")).not.toContain("signet");
-		expect(readFileSync(configPath, "utf-8").trim()).toBe("model = 'k'");
+		expect(readFileSync(configPath, "utf-8")).toBe(mine);
+		await kimi.uninstall(tempHome);
+		expect(readFileSync(configPath, "utf-8")).toBe(mine);
 	});
 });
 
