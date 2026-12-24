@@ -12,6 +12,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { InstallLedger } from "./src/ledger";
@@ -145,7 +146,13 @@ function run(seed: number): void {
 		if (change === "dangling link") symlinkSync(join(root, "gone"), target);
 	}
 
-	const damaged = backups()[0];
+	const record: { entries: { real: string; prior?: string | null }[] } = JSON.parse(
+		readFileSync(join(store, "ledger.json"), "utf-8"),
+	);
+	const named = record.entries.flatMap(({ real, prior }) =>
+		prior ? [`${createHash("sha256").update(real).digest("hex").slice(0, 16)}.${prior}`] : [],
+	);
+	const damaged = backups().find((path) => named.includes(basename(path)));
 	if (damaged !== undefined && below(3) === 0) {
 		const [bytes, disk] = [readFileSync(damaged), outside()];
 		rmSync(damaged);
