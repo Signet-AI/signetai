@@ -14,6 +14,7 @@ import {
 	statSync,
 	symlinkSync,
 	writeFileSync,
+	realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -111,7 +112,8 @@ describe("InstallLedger", () => {
 		const { restored, kept } = shared().uninstall();
 		expect(restored).toEqual([config]);
 		expect(kept[0]).toBe(config);
-		expect(kept.slice(1).map((path) => readFileSync(path, "utf-8"))).toEqual(["mine\nadded\n"]);
+		expect(readFileSync(kept[1] ?? "", "utf-8")).toBe("mine\nadded\n");
+		expect(kept.slice(2)).toEqual([join(store(), "backups")]);
 		expect(readFileSync(config, "utf-8")).toBe("mine\nadded\nagain\n");
 	});
 
@@ -129,15 +131,17 @@ describe("InstallLedger", () => {
 		expect(readFileSync(moved, "utf-8")).toBe("mine\nsignet\n");
 	});
 
-	it("keeps a backup another entry still needs", () => {
+	it("keeps the backup of a file it could not restore beside an identical one", () => {
 		const [first, second] = [join(home, "a.json"), join(home, "b.json")];
 		for (const path of [first, second]) writeFileSync(path, "same");
 		const clean = (path: string, text: string): string | null => (path === first ? null : text);
 		const ledger = new InstallLedger(InstallLedger.id("demo", home), clean).enter(workspace);
 		for (const path of [first, second]) ledger.write(path, "signet");
 		writeFileSync(first, "unreadable");
-		const backup = join(store(), "backups", createHash("sha256").update("same").digest("hex"));
-		expect(ledger.uninstall()).toEqual({ removed: [], restored: [second], kept: [first, backup] });
+		const { restored, kept } = ledger.uninstall();
+		expect(restored).toEqual([second]);
+		expect(kept[0]).toBe(first);
+		expect(kept.slice(1).map((path) => readFileSync(path, "utf-8"))).toEqual(["same"]);
 		expect(ledger.unfinished).toEqual([first]);
 		writeFileSync(first, "signet");
 		expect(open().uninstall().restored).toEqual([first]);
@@ -245,7 +249,8 @@ describe("InstallLedger", () => {
 	it("aborts the write when the backup cannot be saved", () => {
 		const config = join(home, "settings.json");
 		writeFileSync(config, "user");
-		const backup = join(store(), "backups", createHash("sha256").update("user").digest("hex"));
+		const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
+		const backup = join(store(), "backups", `${hash(realpathSync(config)).slice(0, 16)}.${hash("user")}`);
 		mkdirSync(backup, { recursive: true });
 		expect(() => open().write(config, "signet")).toThrow(backup);
 		expect(readFileSync(config, "utf-8")).toBe("user");
