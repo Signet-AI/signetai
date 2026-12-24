@@ -145,13 +145,16 @@ export async function backgroundRunSessions(
 		ownerStatement(
 			`SELECT s.session_key, s.project, COALESCE(d.generation, 1) AS generation, COUNT(*) OVER () AS total
 			   FROM (
-			     SELECT IIF(session_key GLOB 'session:*', substr(session_key, 9), session_key) AS session_key, project
-			       FROM session_transcripts
-			      WHERE +agent_id = ?1 AND project IN (SELECT value FROM json_each(?2))
-			      UNION
-			     SELECT session_key, project FROM session_transcript_deletions
-			      WHERE agent_id = ?1 AND hard = 1 AND phase <> 'complete'
-			        AND project IN (SELECT value FROM json_each(?2))
+			     SELECT session_key, project, MIN(unfinished) FROM (
+			       SELECT IIF(session_key GLOB 'session:*', substr(session_key, 9), session_key) AS session_key,
+			              project, 0 AS unfinished
+			         FROM session_transcripts
+			        WHERE +agent_id = ?1 AND project IN (SELECT value FROM json_each(?2))
+			        UNION ALL
+			       SELECT session_key, project, 1 FROM session_transcript_deletions
+			        WHERE agent_id = ?1 AND hard = 1 AND phase <> 'complete'
+			          AND project IN (SELECT value FROM json_each(?2))
+			     ) GROUP BY session_key
 			   ) s
 			   LEFT JOIN session_transcript_deletions d ON d.agent_id = ?1 AND d.session_key = s.session_key
 			  ORDER BY s.session_key LIMIT ?3`,
