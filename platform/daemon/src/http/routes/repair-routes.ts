@@ -57,6 +57,7 @@ import { openBoundedSse } from "../server/sse-stream.js";
 import { which } from "../../runtime/service/which.js";
 import { AGENTS_DIR, authConfig, repairLimiter } from "./state.js";
 import { resolveOperationalActor } from "./utils";
+import { logger } from "../../runtime/logging/logger";
 
 function resolveRepairContext(c: Context): RepairContext {
 	const reason = c.req.header("x-signet-reason") ?? "manual repair";
@@ -157,16 +158,32 @@ export function registerRepairRoutes(
 		const decoded = decodeRepairCursor(kind, scope, cursor);
 		return decoded.ok ? { key: decoded.key } : respondInvalid(c, "cursor", decoded.reason);
 	};
-	const forAgents = async (
-		c: Context,
+	const runAgents = async (
 		action: string,
 		agents: readonly string[],
 		run: (agentId: string) => Promise<RepairResult>,
-	): Promise<Response> => {
-		if (agents.length === 1 && agents[0] !== undefined) return respondRepair(c, await run(agents[0]));
+	): Promise<RepairResult> => {
+		if (agents.length === 1 && agents[0] !== undefined) return await run(agents[0]);
 		const results: RepairResult[] = [];
-		for (const agentId of agents) results.push(await run(agentId));
-		return respondRepair(c, combineRepairResults(action, results));
+		for (const [index, agentId] of agents.entries()) {
+			const result = await run(agentId).catch((error: unknown): RepairResult => {
+				const reason = `repair failed for agent ${agentId}`;
+				logger.error("pipeline", reason, error instanceof Error ? error : new Error(String(error)), { action });
+				return {
+					action,
+					outcome: { status: "failed", code: "agent_repair_failed", reason },
+					affected: 0,
+					message: reason,
+				};
+			});
+			results.push(result);
+			if (result.outcome.status === "failed" || result.outcome.status === "unavailable") {
+				const combined = combineRepairResults(action, results);
+				const details = { agents: agents.length, failedAgent: agentId, agentsNotReached: agents.slice(index + 1) };
+				return { ...combined, details };
+			}
+		}
+		return combineRepairResults(action, results);
 	};
 
 	app.use("/api/repair/*", async (c, next) => {
@@ -360,12 +377,9 @@ export function registerRepairRoutes(
 			cursors[agentId] = cursor;
 			return { ...result, details: { ...result.details, cursor } };
 		};
-		if (agents.length === 1 && agents[0] !== undefined) return respondRepair(c, await run(agents[0]));
-		const results: RepairResult[] = [];
-		for (const agentId of agents) results.push(await run(agentId));
-		const combined = combineRepairResults("deduplicateMemories", results);
-		if (body.semanticEnabled !== true) return respondRepair(c, combined);
-		const semanticStoppedEarly = Object.keys(cursors).length > 0;
+		const combined = await runAgents("deduplicateMemories", agents, run);
+		if (agents.length === 1 || body.semanticEnabled !== true) return respondRepair(c, combined);
+		const semanticStoppedEarly = Object.keys(cursors).length > 0 || combined.details?.failedAgent !== undefined;
 		return respondRepair(c, { ...combined, details: { ...combined.details, semanticStoppedEarly, cursors } });
 	});
 
@@ -385,12 +399,15 @@ export function registerRepairRoutes(
 		const agents = await targetAgents(c, body);
 		if (agents instanceof Response) return agents;
 		const ctx = resolveRepairContext(c);
-		return forAgents(c, "pruneChunkGroupEntities", agents, (agentId) =>
-			pruneChunkGroupEntities(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
-				agentId,
-				batchSize: body.batchSize ?? undefined,
-				dryRun: body.dryRun === true,
-			}),
+		return respondRepair(
+			c,
+			await runAgents("pruneChunkGroupEntities", agents, (agentId) =>
+				pruneChunkGroupEntities(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
+					agentId,
+					batchSize: body.batchSize ?? undefined,
+					dryRun: body.dryRun === true,
+				}),
+			),
 		);
 	});
 
@@ -400,13 +417,16 @@ export function registerRepairRoutes(
 		const agents = await targetAgents(c, body);
 		if (agents instanceof Response) return agents;
 		const ctx = resolveRepairContext(c);
-		return forAgents(c, "pruneSingletonExtractedEntities", agents, (agentId) =>
-			pruneSingletonExtractedEntities(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
-				agentId,
-				batchSize: body.batchSize ?? undefined,
-				dryRun: body.dryRun === true,
-				maxMentions: body.maxMentions ?? undefined,
-			}),
+		return respondRepair(
+			c,
+			await runAgents("pruneSingletonExtractedEntities", agents, (agentId) =>
+				pruneSingletonExtractedEntities(accessor(), cfg.pipelineV2, ctx, repairLimiter, {
+					agentId,
+					batchSize: body.batchSize ?? undefined,
+					dryRun: body.dryRun === true,
+					maxMentions: body.maxMentions ?? undefined,
+				}),
+			),
 		);
 	});
 
