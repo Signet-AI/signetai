@@ -303,6 +303,28 @@ inference:
 		expect(readFileSync(join(pod, "evidence/kept/kept.policies.json"), "utf8")).toBe(content);
 	}, 60_000);
 
+	test.each([
+		["missing", (path: string) => rmSync(path)],
+		["not the one the run used", (path: string) => writeFileSync(path, "{}")],
+	])(
+		"collection fails when the policy file is %s",
+		(_name, damage) => {
+			const file = join(root, "policies.json");
+			write(file, JSON.stringify({ content: "Keep decisions." }));
+			startRun("damaged", ["--policies", file]);
+			writeFileSync(join(pod, "runs/damaged.exit"), "0\n");
+			damage(join(pod, "runs/damaged.policies.json"));
+
+			const collected = exec("bash", [join(pod, "kit/pod/collect.sh"), "damaged"]);
+
+			expect(collected.status, collected.output).not.toBe(0);
+			expect(collected.output).toContain("policies of damaged");
+			expect(readFileSync(join(pod, "evidence/damaged.kind"), "utf8")).toBe("partial\n");
+			expect(existsSync(join(pod, "runs/damaged.collected"))).toBe(false);
+		},
+		60_000,
+	);
+
 	const canary = (args: string[] = [], env: Record<string, string> = {}): Result =>
 		exec(
 			process.execPath,

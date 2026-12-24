@@ -145,7 +145,7 @@ cmd_pull() {  # collect on the pod, copy evidence/<run>.tgz here in chunks over 
   [ "$(sha256sum "$dest/$run.tgz.part" | cut -d' ' -f1)" = "$sha" ] || { echo "lme: checksum mismatch; rerun lme pull $name $run" >&2; return 1; }
   mv "$dest/$run.tgz.part" "$dest/$run.tgz" && tar xzf "$dest/$run.tgz" -C "$dest" || return 1
   if [ "$kind" = final ]; then echo "[ -f /workspace/runs/$run.exit ] && touch /workspace/runs/$run.pulled" | on_pod "$name" >/dev/null || true
-  else echo "note: $run is still running; this is a partial snapshot and the run is not marked pulled"; fi
+  else echo "note: partial snapshot ($run is still running, or see /workspace/logs/collect_$run.log on the pod); not marked pulled"; fi
   echo "pulled $(du -sh "$dest" | cut -f1) to $dest ($kind)"
   [ -f "$dest/$run/tokens.txt" ] && cat "$dest/$run/tokens.txt"
   return 0
