@@ -97,6 +97,15 @@ afterEach(() => {
 });
 
 describe("buildMuseHookCommand", () => {
+	test.skipIf(process.platform === "win32")("a shell reads back the exact workspace and launcher", () => {
+		const path = "/srv/team\\agents it's";
+		const launcher = join(root, "bin\\x", "signet");
+		mkdirSync(join(launcher, ".."), { recursive: true });
+		writeFileSync(launcher, '#!/bin/sh\nprintf "%s|%s" "$SIGNET_PATH" "$1"\n', { mode: 0o755 });
+		const command = buildMuseHookCommand([launcher], "session-end", { SIGNET_PATH: path });
+		expect(Bun.spawnSync(["/bin/sh", "-c", command]).stdout.toString()).toBe(`${path}|hook`);
+	});
+
 	test("pins the workspace and emits hook JSON for context hooks", () => {
 		expect(buildMuseHookCommand(["signet"], "session-start", { SIGNET_PATH: "/home/u/.agents" })).toBe(
 			"SIGNET_PATH=/home/u/.agents signet hook session-start -H muse-code --codex-json",
