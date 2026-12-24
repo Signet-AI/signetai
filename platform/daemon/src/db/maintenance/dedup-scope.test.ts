@@ -621,4 +621,28 @@ describe("deduplication scope", () => {
 		expect(cycle.executed.map((result) => result.action)).toContain("deduplicateMemories");
 		expect(live()).toEqual(before);
 	});
+
+	it.each([
+		["a neighbor, which spares the note that only matches the start", "n1", ["n1", "n2"]],
+		["the start, which every member matches", "start", ["start"]],
+	])("removes only notes that match the kept one when it is %s", async (_case, keeper, survivors) => {
+		seed("n1", OWN, { embedding: vector(0.35) });
+		seed("n2", OWN, { embedding: vector(-0.35) });
+		seed("start", OWN);
+		db.prepare("UPDATE memories SET importance = 0.9 WHERE id = ?").run(keeper);
+
+		expect(await dedupe()).toMatchObject({ affected: 3 - survivors.length, clusters: 1 });
+		expect(live()).toEqual(survivors);
+	});
+
+	it("removes the one member of three that matches the kept neighbor", async () => {
+		seed("far-1", OWN, { embedding: vector(-0.35) });
+		seed("far-2", OWN, { embedding: vector(-0.3) });
+		seed("kept", OWN, { embedding: vector(0.35) });
+		seed("start", OWN);
+		db.prepare("UPDATE memories SET importance = 0.9 WHERE id = 'kept'").run();
+
+		expect(await dedupe()).toMatchObject({ affected: 1, clusters: 1 });
+		expect(live()).toEqual(["far-1", "far-2", "kept"]);
+	});
 });
