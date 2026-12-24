@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
-	lstatSync,
 	mkdirSync,
 	readFileSync,
 	readdirSync,
@@ -17,7 +16,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { attempt } from "@signet/core/attempt";
 import { configDirectory } from "@signet/core/private-state";
 import { isJsonObject } from "./config";
-import { atomicWriteText, followLink } from "./files";
+import { atomicWriteText, followLink, isMissing, lstat } from "./files";
 import { capture, removeFile } from "./transaction";
 import { denied } from "./workspace-links";
 
@@ -56,13 +55,9 @@ function readBytes(path: string): Buffer | null {
 	try {
 		return readFileSync(path);
 	} catch (error) {
-		if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+		if (isMissing(error)) return null;
 		throw error;
 	}
-}
-
-function lstat(path: string): ReturnType<typeof lstatSync> | undefined {
-	return lstatSync(path, { throwIfNoEntry: false });
 }
 
 function parseEntry(value: unknown): Entry {
@@ -293,7 +288,7 @@ export class InstallLedger {
 
 	private interrupted(entry: Entry): string | null {
 		if (entry.kind !== "file" || entry.hash !== null) return null;
-		const current = readBytes(entry.path);
+		const current = lstat(entry.path)?.isDirectory() ? null : readBytes(entry.path);
 		return current === null || digest(current) === entry.prior ? null : join(this.backups, this.backup(current));
 	}
 

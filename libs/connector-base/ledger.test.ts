@@ -80,6 +80,30 @@ describe("InstallLedger", () => {
 		expect(existsSync(after)).toBe(false);
 	});
 
+	it("finishes when a file replaced a folder Signet wrote into", () => {
+		const plugins = join(home, "plugins");
+		const other = join(home, "other.js");
+		open().write(other, "plugin");
+		open().write(join(plugins, "nested", "signet.js"), "plugin");
+		open().linkSkills(join(workspace, "skills"), join(plugins, "skills"));
+		rmSync(plugins, { recursive: true });
+		writeFileSync(plugins, "mine");
+		expect(open().uninstall()).toEqual({ removed: [other], restored: [], kept: [] });
+		expect(readFileSync(plugins, "utf-8")).toBe("mine");
+	});
+
+	it("keeps a folder that replaced a file while a harness command was cut off", () => {
+		const config = join(home, "config.toml");
+		expect(() =>
+			open().adopt(config, () => {
+				mkdirSync(config);
+				throw new Error("cut off");
+			}),
+		).toThrow("cut off");
+		expect(open().uninstall()).toEqual({ removed: [], restored: [], kept: [config] });
+		expect(statSync(config).isDirectory()).toBe(true);
+	});
+
 	it("keeps the first backup when the same bytes are written again", () => {
 		const plugin = join(home, "plugin.js");
 		writeFileSync(plugin, "user");

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+	type Stats,
 	chmodSync,
 	closeSync,
 	constants,
@@ -61,8 +62,21 @@ export function writeConfigText(path: string, content: string | Uint8Array): voi
 	}
 }
 
+export function isMissing(error: unknown): boolean {
+	return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
+}
+
+export function lstat(path: string): Stats | undefined {
+	try {
+		return lstatSync(path);
+	} catch (error) {
+		if (isMissing(error)) return undefined;
+		throw error;
+	}
+}
+
 export function followLink(path: string): string {
-	if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return path;
+	if (!lstat(path)?.isSymbolicLink()) return path;
 	if (statSync(path, { throwIfNoEntry: false })) return realpathSync(path);
 	return followLink(resolve(dirname(path), readlinkSync(path)));
 }

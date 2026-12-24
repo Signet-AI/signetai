@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
 	chmodSync,
-	lstatSync,
 	mkdirSync,
 	readFileSync,
 	readdirSync,
@@ -12,7 +11,7 @@ import {
 	unlinkSync,
 } from "node:fs";
 import { dirname } from "node:path";
-import { atomicWriteText, followLink } from "./files";
+import { atomicWriteText, followLink, lstat } from "./files";
 
 interface Undo {
 	readonly path: string;
@@ -24,12 +23,8 @@ interface Undo {
 
 const flow = new AsyncLocalStorage<Map<string, Undo>>();
 
-function stat(path: string): ReturnType<typeof lstatSync> | undefined {
-	return lstatSync(path, { throwIfNoEntry: false });
-}
-
 function snapshot(path: string): Undo {
-	const current = stat(path);
+	const current = lstat(path);
 	return {
 		path,
 		bytes: current?.isFile() ? readFileSync(path) : null,
@@ -42,7 +37,7 @@ function snapshot(path: string): Undo {
 function save(undo: Map<string, Undo>, path: string): void {
 	if (undo.has(path)) return;
 	const parent = dirname(path);
-	if (parent !== path && stat(parent) === undefined) save(undo, parent);
+	if (parent !== path && lstat(parent) === undefined) save(undo, parent);
 	const item = snapshot(path);
 	undo.set(path, item);
 	if (item.link !== null) save(undo, followLink(path));
@@ -59,7 +54,7 @@ export function removeFile(path: string): void {
 }
 
 function clear(path: string): void {
-	const current = stat(path);
+	const current = lstat(path);
 	if (!current) return;
 	if (!current.isDirectory()) unlinkSync(path);
 	else if (readdirSync(path).length === 0) rmdirSync(path);
@@ -70,7 +65,7 @@ function restore(item: Undo): void {
 		clear(item.path);
 		return;
 	}
-	const current = stat(item.path);
+	const current = lstat(item.path);
 	if (item.link !== null) {
 		if (current?.isSymbolicLink() && readlinkSync(item.path) === item.link) return;
 		rmSync(item.path, { force: true });
