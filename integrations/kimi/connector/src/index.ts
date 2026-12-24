@@ -114,68 +114,50 @@ function serializeHookEntry(entry: KimiHookEntry): string {
 	].join("\n");
 }
 
-function hookCommands(content: string): string[] {
-	return content.split(/\r?\n/).flatMap((line) => {
-		const value = valueAfter(line, "command", "=");
+function hookCommands(lines: readonly string[]): string[] {
+	return lines.flatMap((line) => {
+		const value = valueAfter(line.replace(/\r$/, ""), "command", "=");
 		if (value === undefined) return [];
 		const [, literal, basic] = /^(?:'([^']*)'|"((?:[^"\\]|\\.)*)")\s*(?:#.*)?$/.exec(value) ?? [];
 		return [literal ?? (basic ?? value.trim().slice(1, -1)).replace(/\\(['"\\])/g, "$1")];
 	});
 }
 
-function isSignetKimiHookBlock(block: readonly string[]): boolean {
-	return hasSignetHooks(block.join("\n"));
-}
 export function removeSignetKimiHookBlocks(content: string): string {
 	const lines = content.split("\n");
 	const out: string[] = [];
-	let i = 0;
-	while (i < lines.length) {
-		const line = lines[i];
-		if (line.trim() === "[[hooks]]") {
-			const block: string[] = [line];
-			let j = i + 1;
-			while (j < lines.length && lines[j].trim() !== "[[hooks]]" && !/^\s*\[[^[]/.test(lines[j])) {
-				block.push(lines[j]);
-				j++;
-			}
-			if (isSignetKimiHookBlock(block)) {
-				if (out.length > 0 && out[out.length - 1].trim() === SIGNET_HOOK_COMMENT) {
-					out.pop();
-				}
-				i = j;
-				continue;
-			}
-			out.push(...block);
-			i = j;
-			continue;
-		}
-		out.push(line);
-		i++;
+	for (let start = 0; start < lines.length; ) {
+		let end = start + 1;
+		if (lines[start].trim() === "[[hooks]]")
+			for (let i = end; i < lines.length && !lines[i].trimStart().startsWith("["); i++)
+				if (!/^\s*(?:#|$)/.test(lines[i])) end = i + 1;
+		const block = lines.slice(start, end);
+		if (end > start + 1 && hasSignetHooks(block)) {
+			if (out.at(-1)?.trim() === SIGNET_HOOK_COMMENT) out.pop();
+			if (out.at(-1)?.trim() === "") out.pop();
+		} else out.push(...block);
+		start = end;
 	}
-	return `${out
-		.join("\n")
-		.replace(/\n{3,}/g, "\n\n")
-		.trimEnd()}\n`;
+	return out.join("\n");
 }
 
 function patchConfigToml(ledger: InstallLedger, path: string, entries: readonly KimiHookEntry[]): boolean {
 	const existing = existsSync(path) ? readFileSync(path, "utf-8") : "";
-	const cleaned = removeSignetKimiHookBlocks(existing).trimEnd();
+	const cleaned = removeSignetKimiHookBlocks(existing);
 	const blocks = entries.map(serializeHookEntry).join("\n\n");
-	const updated = `${cleaned.length > 0 ? `${cleaned}\n\n` : ""}${blocks}\n`;
+	const updated = `${cleaned}${cleaned === "" ? "" : cleaned.endsWith("\n") ? "\n" : "\n\n"}${blocks}\n`;
 	if (ledger.write(path, updated, { write: writeConfigText })) return true;
 	keepSignetApiKeyFilePrivate(path);
 	return false;
 }
 
-function hasSignetHooks(content: string): boolean {
-	return hookCommands(content).some((command) => isSignetHookCommand(command, "kimi"));
+function hasSignetHooks(lines: readonly string[]): boolean {
+	return hookCommands(lines).some((command) => isSignetHookCommand(command, "kimi"));
 }
 
 function cleanConfigToml(content: string): string | null {
-	const cleaned = hasSignetHooks(content) ? removeSignetKimiHookBlocks(content) : content;
-	return hasSignetHooks(cleaned) ? null : cleaned;
+	const cleaned = removeSignetKimiHookBlocks(content);
+	return hasSignetHooks(cleaned.split("\n")) ? null : cleaned;
 }
 
 interface KimiMcpJson {
@@ -299,7 +281,7 @@ export class KimiConnector extends BaseConnector {
 
 	isInstalled(): boolean {
 		const configPath = this.getConfigPath();
-		if (existsSync(configPath) && hasSignetHooks(readFileSync(configPath, "utf-8"))) return true;
+		if (existsSync(configPath) && hasSignetHooks(readFileSync(configPath, "utf-8").split("\n"))) return true;
 		return isSignetMcpServer(readMcpJson(this.getMcpJsonPath())?.mcpServers?.signet);
 	}
 }
