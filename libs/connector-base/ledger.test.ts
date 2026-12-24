@@ -80,30 +80,6 @@ describe("InstallLedger", () => {
 		expect(existsSync(after)).toBe(false);
 	});
 
-	it("finishes when a file replaced a folder Signet wrote into", () => {
-		const plugins = join(home, "plugins");
-		const other = join(home, "other.js");
-		open().write(other, "plugin");
-		open().write(join(plugins, "nested", "signet.js"), "plugin");
-		open().linkSkills(join(workspace, "skills"), join(plugins, "skills"));
-		rmSync(plugins, { recursive: true });
-		writeFileSync(plugins, "mine");
-		expect(open().uninstall()).toEqual({ removed: [other], restored: [], kept: [] });
-		expect(readFileSync(plugins, "utf-8")).toBe("mine");
-	});
-
-	it("keeps a folder that replaced a file while a harness command was cut off", () => {
-		const config = join(home, "config.toml");
-		expect(() =>
-			open().adopt(config, () => {
-				mkdirSync(config);
-				throw new Error("cut off");
-			}),
-		).toThrow("cut off");
-		expect(open().uninstall()).toEqual({ removed: [], restored: [], kept: [config] });
-		expect(statSync(config).isDirectory()).toBe(true);
-	});
-
 	it("keeps the first backup when the same bytes are written again", () => {
 		const plugin = join(home, "plugin.js");
 		writeFileSync(plugin, "user");
@@ -320,6 +296,132 @@ describe("InstallLedger", () => {
 		open().uninstall();
 		expect(existsSync(join(target, "alpha"))).toBe(false);
 		expect(lstatSync(join(target, "beta")).isSymbolicLink()).toBe(true);
+	});
+});
+
+describe("replay over what is there now", () => {
+	const HERE = [
+		"same",
+		"edited",
+		"absent",
+		"file",
+		"folder",
+		"link to file",
+		"link to folder",
+		"dangling link",
+		"blocked",
+	];
+	const KINDS = ["file", "file over the person's", "folder", "link", "pending file", "pending file over the person's"];
+	const cases = KINDS.flatMap((kind) => HERE.map((here) => [kind, here] as const));
+
+	function tree(dir: string): Record<string, string> {
+		const out: Record<string, string> = {};
+		for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
+			const path = join(entry.parentPath, entry.name);
+			out[path] = entry.isSymbolicLink()
+				? `link:${readlinkSync(path)}`
+				: entry.isDirectory()
+					? "folder"
+					: readFileSync(path, "utf-8");
+		}
+		return out;
+	}
+
+	function record(kind: string, path: string): void {
+		if (kind.endsWith("person's")) writeFileSync(path, "original");
+		if (kind.startsWith("file")) open().write(path, "signet");
+		if (kind === "link") open().link(join(workspace, "skills", "alpha"), path);
+		if (kind === "folder") {
+			open().write(join(path, "signet.js"), "signet");
+			open().remove(join(path, "signet.js"));
+		}
+		if (kind.startsWith("pending"))
+			expect(() =>
+				open().adopt(path, () => {
+					writeFileSync(path, "half written");
+					throw new Error("cut off");
+				}),
+			).toThrow("cut off");
+	}
+
+	function change(here: string, kind: string, path: string): void {
+		if (here === "same") return;
+		if (here === "edited") {
+			if (kind === "folder") writeFileSync(join(path, "mine.txt"), "mine");
+			else if (kind !== "link") writeFileSync(path, "edited");
+			else {
+				rmSync(path);
+				symlinkSync(join(root, "other-skill"), path);
+			}
+			return;
+		}
+		rmSync(path, { recursive: true });
+		if (here === "file") writeFileSync(path, "mine");
+		if (here === "folder") {
+			mkdirSync(path);
+			writeFileSync(join(path, "mine.txt"), "mine");
+		}
+		if (here === "link to file") symlinkSync(join(root, "mine", "file"), path);
+		if (here === "link to folder") symlinkSync(join(root, "mine"), path);
+		if (here === "dangling link") symlinkSync(join(root, "mine", "file", "gone"), path);
+		if (here === "blocked") {
+			rmSync(dirname(path), { recursive: true });
+			writeFileSync(dirname(path), "mine");
+		}
+	}
+
+	it.each(cases)("recorded %s, now %s", (kind, here) => {
+		const pending = kind.startsWith("pending");
+		const ours = here === "same" || (pending && (here === "edited" || here === "file"));
+		const folder = kind === "folder" && (here === "edited" || here === "folder");
+		const path = join(home, "nested", "item");
+		mkdirSync(dirname(path));
+		mkdirSync(join(root, "mine"));
+		writeFileSync(join(root, "mine", "file"), "theirs");
+		writeFileSync(join(home, "last.js"), "original last");
+		open().write(join(home, "last.js"), "signet");
+		record(kind, path);
+		change(here, kind, path);
+		const cut = pending && ours ? readFileSync(path, "utf-8") : null;
+		const outside = tree(join(root, "mine"));
+		const before = tree(home);
+
+		const { kept } = open().uninstall();
+
+		const after = tree(home);
+		expect(after[join(home, "last.js")]).toBe("original last");
+		const restored = kind.endsWith("person's") && (ours || (pending && here === "absent"));
+		const expected: Record<string, string> = { ...before, [join(home, "last.js")]: "original last" };
+		if (ours || restored) delete expected[path];
+		if (restored) expected[path] = "original";
+		expect(after).toEqual(expected);
+		expect(tree(join(root, "mine"))).toEqual(outside);
+		expect(kept.filter((item) => item.startsWith(home))).toEqual(ours || folder || here === "absent" ? [] : [path]);
+		const copies = kept.filter((item) => !item.startsWith(home));
+		expect(copies.map((item) => readFileSync(item, "utf-8"))).toEqual(cut === null ? [] : [cut]);
+		if (kind.endsWith("person's") && !restored)
+			expect(Object.values(tree(join(store(), "backups")))).toContain("original");
+
+		const everything = tree(root);
+		expect(open().uninstall()).toEqual({ removed: [], restored: [], kept: [] });
+		expect(tree(root)).toEqual(everything);
+	});
+
+	it("puts a cut off file back when its folder is gone too", () => {
+		const path = join(home, "nested", "item");
+		mkdirSync(dirname(path));
+		record("pending file over the person's", path);
+		rmSync(dirname(path), { recursive: true });
+		expect(open().uninstall()).toEqual({ removed: [], restored: [path], kept: [] });
+		expect(readFileSync(path, "utf-8")).toBe("original");
+	});
+
+	it("removes a skill link whose workspace became a file, also inside a transaction", async () => {
+		const path = join(home, "skills");
+		open().link(join(workspace, "skills"), path);
+		rmSync(workspace, { recursive: true });
+		writeFileSync(workspace, "mine");
+		await transaction([], async () => expect(open().uninstall().removed).toEqual([path]));
 	});
 });
 

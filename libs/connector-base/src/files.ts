@@ -62,17 +62,8 @@ export function writeConfigText(path: string, content: string | Uint8Array): voi
 	}
 }
 
-export function isMissing(error: unknown): boolean {
-	return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
-}
-
 export function lstat(path: string): Stats | undefined {
-	try {
-		return lstatSync(path);
-	} catch (error) {
-		if (isMissing(error)) return undefined;
-		throw error;
-	}
+	return lstatSync(path, { throwIfNoEntry: false });
 }
 
 export function followLink(path: string): string {
