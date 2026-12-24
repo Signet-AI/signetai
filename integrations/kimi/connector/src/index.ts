@@ -170,17 +170,21 @@ function isSignetHook(hook: unknown): boolean {
 	return isJsonObject(hook) && typeof hook.command === "string" && isSignetHookCommand(hook.command, "kimi");
 }
 
+function readToml(text: string): Record<string, unknown> {
+	return parseToml(text, { integersAsBigInt: true });
+}
+
 function withSignetHooks(content: string, entries: readonly KimiHookEntry[]): string | null {
 	const cleaned = removeSignetKimiHookBlocks(content);
 	const blocks = entries.map((entry) => `${serializeHookEntry(entry)}\n`).join("");
-	const before = attempt(() => parseToml(content));
+	const before = attempt(() => readToml(content));
 	const base = blocks !== "" && isDeepStrictEqual(before?.hooks, []) ? cleaned.replace(EMPTY_HOOKS, "") : cleaned;
 	const text = `${base}${blocks === "" || base === "" || base.endsWith("\n") ? "" : "\n"}${blocks}`;
 	if (before === undefined) return signetHookCommand(tomlLines(cleaned)) === undefined ? text : null;
 	const { hooks: found = [], ...settings } = before;
 	const mine = Array.isArray(found) ? found.filter((hook) => !isSignetHook(hook)) : [found];
-	const { hooks = [], ...rest } = attempt(() => parseToml(text)) ?? {};
-	const wanted = [...mine, ...[parseToml(blocks).hooks ?? []].flat()];
+	const { hooks = [], ...rest } = attempt(() => readToml(text)) ?? {};
+	const wanted = [...mine, ...[readToml(blocks).hooks ?? []].flat()];
 	return isDeepStrictEqual(rest, settings) && isDeepStrictEqual([hooks].flat(), wanted) ? text : null;
 }
 
