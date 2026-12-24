@@ -32,6 +32,9 @@ describe("Bun runtime contract", () => {
 		expect(text("surfaces/cli/src/features/desktop-bun.ts")).toContain(
 			`DESKTOP_MINIMUM_BUN_VERSION = "${requiredVersion}"`,
 		);
+		const bootstrap = text("scripts/bench-runpod/pod/bootstrap.sh");
+		expect(bootstrap).toContain(`--version 2>/dev/null)" = "${requiredVersion}" ]`);
+		expect(bootstrap).toContain(`"bun-v${requiredVersion}"`);
 
 		const workflowsDir = join(root, ".github", "workflows");
 		const setupWithoutPinnedPackage: string[] = [];
