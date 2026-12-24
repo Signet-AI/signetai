@@ -2,9 +2,11 @@
 
 ## Unbounded checks are reported, not run
 
-The background sweep checks large tables with bounded index lookups. Before it uses a lookup, it reads the query plan. An index whose plan needs a temporary sort, or does not prove that each lookup is bounded, is recorded as unverified and leaves integrity `degraded`. Do not relax that gate or report such a sweep as healthy.
+The background sweep checks large tables with bounded index lookups. Before it uses a lookup, it reads the query plan. An index whose plan needs a temporary sort, or whose seek is not driven by the saved cursor, is recorded as unverified and leaves integrity `degraded`. Each page also runs under a work allowance sized to its rows and key width; a page that exceeds it marks that index unverified. Do not relax either check or report such a sweep as healthy.
 
 Why: an unbounded query holds the DB owner past its slice, and a sweep that skips an index silently would claim coverage it does not have.
+
+Trap: a `SEARCH` plan is not proof of a bounded page. SQLite can seek from a constant in a partial index's `WHERE` (`dup_count > 1`, or each value of `status IN (...)`) and apply the cursor only as a filter, so every page rescans from the start. Page queries walk finite `IN` and OR-equality terms one value at a time, and the gate checks that the cursor column drives the seek.
 
 Owner: `platform/core/crates/signet-core/src/integrity_index.rs`, `platform/core/crates/signet-core/src/integrity_ops.rs`.
 
