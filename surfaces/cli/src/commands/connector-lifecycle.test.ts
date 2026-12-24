@@ -13,7 +13,7 @@ beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "connector-cli-"));
 	workspace = join(home, "work", "agents");
 	bin = join(home, "bin");
-	for (const dir of [join(workspace, "skills"), bin, join(home, ".claude"), join(home, ".openclaw")])
+	for (const dir of [join(workspace, "skills"), bin, join(home, ".claude"), join(home, ".openclaw"), join(home, "tmp")])
 		mkdirSync(dir, { recursive: true });
 	for (const name of ["agent.yaml", "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"])
 		writeFileSync(join(workspace, name), name === "agent.yaml" ? "name: test\n" : `# ${name}\n`);
@@ -36,6 +36,7 @@ async function signet(...args: readonly string[]): Promise<{ code: number; stdou
 		env: {
 			PATH: `${bin}:/usr/bin:/bin`,
 			HOME: home,
+			TMPDIR: join(home, "tmp"),
 			SIGNET_HOOK_COMMAND: "/opt/signet/bin/signet",
 			SIGNET_DAEMON_URL: server.url.origin,
 		},
@@ -158,7 +159,12 @@ test.skipIf(process.platform === "win32")(
 		);`;
 		const child = Bun.spawn([process.execPath, "-e", script], {
 			cwd: new URL("../../", import.meta.url).pathname,
-			env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, SIGNET_DAEMON_URL: server.url.origin },
+			env: {
+				PATH: `${bin}:/usr/bin:/bin`,
+				HOME: home,
+				TMPDIR: join(home, "tmp"),
+				SIGNET_DAEMON_URL: server.url.origin,
+			},
 			stderr: "pipe",
 		});
 		const stderr = await new Response(child.stderr).text();
