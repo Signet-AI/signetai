@@ -91,7 +91,6 @@ import { join as join7 } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   chmodSync as chmodSync2,
-  lstatSync as lstatSync2,
   mkdirSync as mkdirSync2,
   readFileSync as readFileSync3,
   readdirSync,
@@ -102,7 +101,7 @@ import {
   unlinkSync
 } from "node:fs";
 import { dirname as dirname5 } from "node:path";
-import { existsSync as existsSync3, lstatSync as lstatSync3, readdirSync as readdirSync2, readlinkSync as readlinkSync3, statSync as statSync4 } from "node:fs";
+import { existsSync as existsSync3, lstatSync as lstatSync2, readdirSync as readdirSync2, readlinkSync as readlinkSync3, statSync as statSync4 } from "node:fs";
 import { basename as basename2, dirname as dirname6, join as join10, resolve as resolve6 } from "node:path";
 import { existsSync as existsSync4, statSync as statSync5 } from "node:fs";
 import { dirname as dirname7, isAbsolute, join as join11, parse, win32 } from "node:path";
@@ -111,7 +110,6 @@ import { createHash as createHash5 } from "node:crypto";
 import {
   chmodSync as chmodSync3,
   existsSync as existsSync5,
-  lstatSync as lstatSync4,
   mkdirSync as mkdirSync3,
   readFileSync as readFileSync6,
   readdirSync as readdirSync3,
@@ -9105,8 +9103,20 @@ function containsSignetApiKey(content) {
     return true;
   return Buffer.from(content).includes(key);
 }
+function isMissing2(error) {
+  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
+}
+function lstat2(path) {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (isMissing2(error))
+      return;
+    throw error;
+  }
+}
 function followLink(path) {
-  if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
+  if (!lstat2(path)?.isSymbolicLink())
     return path;
   if (statSync3(path, { throwIfNoEntry: false }))
     return realpathSync(path);
@@ -9130,11 +9140,8 @@ function atomicWriteText(file, content, mode) {
   }
 }
 var flow = new AsyncLocalStorage;
-function stat3(path) {
-  return lstatSync2(path, { throwIfNoEntry: false });
-}
 function snapshot(path) {
-  const current = stat3(path);
+  const current = lstat2(path);
   return {
     path,
     bytes: current?.isFile() ? readFileSync3(path) : null,
@@ -9147,7 +9154,7 @@ function save(undo, path) {
   if (undo.has(path))
     return;
   const parent = dirname5(path);
-  if (parent !== path && stat3(parent) === undefined)
+  if (parent !== path && lstat2(parent) === undefined)
     save(undo, parent);
   const item = snapshot(path);
   undo.set(path, item);
@@ -9164,7 +9171,7 @@ function removeFile(path) {
   unlinkSync(path);
 }
 function clear(path) {
-  const current = stat3(path);
+  const current = lstat2(path);
   if (!current)
     return;
   if (!current.isDirectory())
@@ -9177,7 +9184,7 @@ function restore(item) {
     clear(item.path);
     return;
   }
-  const current = stat3(item.path);
+  const current = lstat2(item.path);
   if (item.link !== null) {
     if (current?.isSymbolicLink() && readlinkSync2(item.path) === item.link)
       return;
@@ -9316,7 +9323,7 @@ function prune(dir, owned) {
   const removed = [];
   for (const name of entries(dir)) {
     const path = join10(dir, name);
-    if (!lstatSync3(path, { throwIfNoEntry: false })?.isSymbolicLink())
+    if (!lstatSync2(path, { throwIfNoEntry: false })?.isSymbolicLink())
       continue;
     const target = resolve6(dir, readlinkSync3(path));
     if (basename2(target) !== name || !owned(dirname6(target)) || existsSync3(target) && !directory(target))
@@ -9328,7 +9335,7 @@ function prune(dir, owned) {
 }
 function removeSkillLinks(home) {
   const inner = join10(home, "skills");
-  const real = lstatSync3(inner, { throwIfNoEntry: false })?.isDirectory() === true;
+  const real = lstatSync2(inner, { throwIfNoEntry: false })?.isDirectory() === true;
   return [...prune(home, workspace), ...real ? prune(inner, skills) : []];
 }
 var SIGNET_MCP_STDIO_WORKER_ENV = "SIGNET_MCP_STDIO_WORKER";
@@ -9510,13 +9517,10 @@ function readBytes(path) {
   try {
     return readFileSync6(path);
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+    if (isMissing2(error))
       return null;
     throw error;
   }
-}
-function lstat2(path) {
-  return lstatSync4(path, { throwIfNoEntry: false });
 }
 function parseEntry(value) {
   if (isJsonObject(value) && typeof value.path === "string") {
@@ -9753,7 +9757,7 @@ class InstallLedger {
   interrupted(entry) {
     if (entry.kind !== "file" || entry.hash !== null)
       return null;
-    const current = readBytes(entry.path);
+    const current = lstat2(entry.path)?.isDirectory() ? null : readBytes(entry.path);
     return current === null || digest2(current) === entry.prior ? null : join12(this.backups, this.backup(current));
   }
   undo(entry) {
