@@ -18,11 +18,14 @@ interface Call {
 }
 
 const originalEnv = { ...process.env };
+const keptProjects = process.platform === "linux" ? "/var/tmp" : tmpdir();
+let projects = "";
 let daemon: OrgDaemon;
 let proxy: ReturnType<typeof Bun.serve>;
 let calls: Call[] = [];
 
 beforeAll(async () => {
+	projects = await mkdtemp(join(keptProjects, "signet-contract-"));
 	daemon = await personalDaemon();
 	proxy = Bun.serve({
 		hostname: "127.0.0.1",
@@ -60,6 +63,7 @@ afterAll(async () => {
 	Object.assign(process.env, originalEnv);
 	await proxy?.stop(true);
 	await daemon?.dispose();
+	if (projects) rmSync(projects, { recursive: true, force: true });
 }, 60_000);
 
 function sent(path: string): readonly Call[] {
@@ -79,7 +83,7 @@ test.each(Object.keys(hosts))(
 		const start = hosts[harness];
 		if (!contract || !start) throw new Error(`Unknown harness ${harness}`);
 		calls = [];
-		const root = await mkdtemp(join(daemon.root, `${harness}-`));
+		const root = await mkdtemp(join(projects, `${harness}-`));
 		const sessionKey = `contract-${harness}`;
 		const host = await start({
 			origin: proxy.url.origin,

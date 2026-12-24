@@ -12,6 +12,7 @@ import { enqueueTranscriptCaptureJob, runTranscriptCaptureOnce } from "../captur
 import { deriveSessionEndFallbackId } from "./session-end";
 import { runTranscriptRecoveryScan } from "./transcript-recovery-worker";
 
+const keptProjects = process.platform === "linux" ? "/var/tmp" : tmpdir();
 let workspace = "";
 let home = "";
 let previousSignetPath: string | undefined;
@@ -84,7 +85,7 @@ async function stored(): Promise<readonly string[]> {
 
 beforeEach(async () => {
 	previousSignetPath = process.env.SIGNET_PATH;
-	workspace = realpathSync(mkdtempSync(join(tmpdir(), "signet-background-")));
+	workspace = realpathSync(mkdtempSync(join(keptProjects, "signet-background-")));
 	home = realpathSync(mkdtempSync(join(tmpdir(), "signet-background-home-")));
 	process.env.SIGNET_PATH = workspace;
 	await initTestDbAccessor(join(workspace, "memory", "memories.db"));
