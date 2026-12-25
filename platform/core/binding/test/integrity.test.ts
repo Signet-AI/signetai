@@ -673,8 +673,9 @@ describe("Rust integrity operation owner", () => {
 				childPid = Number(readFileSync(`${resultPath}.pid`, "utf8"));
 				const deadline = Date.now() + 60_000;
 				while (!existsSync(resultPath) && Date.now() < deadline) await Bun.sleep(25);
-				const outcome = JSON.parse(readFileSync(resultPath, "utf8")) as { ok?: unknown; error?: string; code?: string };
-				expect(outcome.ok).toBeUndefined();
+				const outcome: unknown = JSON.parse(readFileSync(resultPath, "utf8"));
+				if (typeof outcome !== "object" || outcome === null) throw new Error("Invalid orphan result");
+				expect("ok" in outcome ? outcome.ok : undefined).toBeUndefined();
 				expect(outcome).toMatchObject({ error: "DB owner parent exited; commit refused", code: "OWNER_ORPHANED" });
 				const after = open(path, { networkFilesystem: false, now });
 				try {

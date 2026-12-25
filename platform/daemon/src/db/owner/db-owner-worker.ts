@@ -31,6 +31,7 @@ import {
 	attempt as attemptOrUndefined,
 	rollbackActiveTransaction,
 	TransactionRollbackError,
+	transactionActive,
 	withWritePrincipal,
 	deleteCompartmentVectors,
 	activeVectorProjectionTable,
@@ -196,11 +197,16 @@ export function runDbOwnerWorker(): void {
 		coreConnection.exec("SAVEPOINT owner_temporary_write");
 		try {
 			run();
-		} catch (error) {
-			coreConnection.exec("ROLLBACK TO owner_temporary_write");
-			throw error;
-		} finally {
 			coreConnection.exec("RELEASE owner_temporary_write");
+		} catch (error) {
+			if (transactionActive(coreConnection) !== false) {
+				try {
+					coreConnection.exec("ROLLBACK TO owner_temporary_write; RELEASE owner_temporary_write");
+				} catch (cleanup) {
+					if (transactionActive(coreConnection) !== false) throw new TransactionRollbackError(error, cleanup);
+				}
+			}
+			throw error;
 		}
 	};
 	let headDataVersion: unknown;
@@ -250,12 +256,19 @@ export function runDbOwnerWorker(): void {
 	const closeAndExit = (code: number): void => {
 		retire(code, []);
 	};
+	function rollbackFailed(error: unknown): boolean {
+		return (
+			error instanceof TransactionRollbackError ||
+			(error instanceof Error && "code" in error && error.code === "ROLLBACK_FAILED")
+		);
+	}
 	function retiresOwner(error: unknown): boolean {
-		return error instanceof TransactionRollbackError || orphanedBy(error);
+		return rollbackFailed(error) || orphanedBy(error);
 	}
 	function orphanedBy(error: unknown): boolean {
 		return (
 			(typeof error === "object" && error !== null && "code" in error && error.code === "OWNER_ORPHANED") ||
+			process.ppid !== parentPid ||
 			ownerOrphaned()
 		);
 	}
@@ -294,11 +307,13 @@ export function runDbOwnerWorker(): void {
 	}
 	function exitWithPoisonedConnection(
 		jobId: string | null,
-		error: TransactionRollbackError,
+		error: unknown,
 		metrics?: { readonly startedAt: number; readonly finishedAt: number },
 	): void {
-		writeDiagnostic(`DB owner rollback failed with a transaction still active; retiring: ${String(error.cleanup)}`);
-		retire(1, terminalError(jobId, serializeError(error.original), metrics));
+		const original = error instanceof TransactionRollbackError ? error.original : error;
+		const diagnostic = error instanceof TransactionRollbackError ? error.cleanup : error;
+		writeDiagnostic(`DB owner rollback failed with a transaction still active; retiring: ${String(diagnostic)}`);
+		retire(1, terminalError(jobId, serializeError(original), metrics));
 	}
 
 	function send(event: DbOwnerEvent): void {
@@ -1531,6 +1546,7 @@ export function runDbOwnerWorker(): void {
 	function requireOwnerForExternalWrite(): void {
 		if (exiting) throw new DbOwnerError(RETIRING_ERROR.code, RETIRING_ERROR.message);
 		if (staleEpoch) throw new DbOwnerEpochRetiredError();
+		if (orphanedBy(undefined)) throw new DbOwnerError("OWNER_ORPHANED", "DB owner parent exited; write refused");
 	}
 
 	async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
@@ -2143,7 +2159,7 @@ export function runDbOwnerWorker(): void {
 				exitAsOrphan(null);
 				return;
 			}
-			if (error instanceof TransactionRollbackError) {
+			if (rollbackFailed(error)) {
 				exitWithPoisonedConnection(null, error);
 				return;
 			}
@@ -2158,6 +2174,10 @@ export function runDbOwnerWorker(): void {
 		draining = true;
 		const next = async (): Promise<void> => {
 			if (exiting) return;
+			if (orphanedBy(undefined)) {
+				exitAsOrphan(null);
+				return;
+			}
 			if (ftsRepairDue) repairFtsBatch();
 			if (exiting) return;
 			const hold = maintenanceHoldMs();
@@ -2177,7 +2197,12 @@ export function runDbOwnerWorker(): void {
 			}
 			if (job.workloadClass === "maintenance") lastMaintenanceAt = Date.now();
 			const startedAt = Date.now();
-			const context: JobExecutionContext = { jobId: job.id, lane: job.lane, deadlineAt: job.deadlineAt, committed: false };
+			const context: JobExecutionContext = {
+				jobId: job.id,
+				lane: job.lane,
+				deadlineAt: job.deadlineAt,
+				committed: false,
+			};
 			activeJob = context;
 			send({ type: "started", jobId: job.id, workloadClass: job.workloadClass });
 			try {
@@ -2202,7 +2227,7 @@ export function runDbOwnerWorker(): void {
 				}
 				if (orphanedBy(error instanceof TransactionRollbackError ? error.original : error)) {
 					exitAsOrphan(job.id, { startedAt, finishedAt: Date.now() });
-				} else if (error instanceof TransactionRollbackError) {
+				} else if (rollbackFailed(error)) {
 					exitWithPoisonedConnection(job.id, error, { startedAt, finishedAt: Date.now() });
 				} else if (error instanceof DbOwnerCancellationRequested) {
 					result(job.id, "cancelled", undefined, { startedAt, finishedAt: Date.now() });

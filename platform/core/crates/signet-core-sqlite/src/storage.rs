@@ -8,11 +8,11 @@ use signet_core::{Changes, Connection, Error, Params, Result, Rows, Value};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::sync::atomic::Ordering::Relaxed;
 
 const NESTED_SCOPE_RESERVE: u64 = 4;
 const MAINTENANCE_WORK_EXCEEDED: &str = "Maintenance work budget exceeded";

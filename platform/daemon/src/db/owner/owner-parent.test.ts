@@ -37,7 +37,7 @@ describe("DB owner parent binding", () => {
 			const importFilter = {
 				recall: /memory-search$/,
 				autocommit: /audit-owner$/,
-				projection: /projection-owner$/,
+				projection: /$^/,
 				vacuum: /maintenance\/vacuum$/,
 				transcript: /store\/session-transcripts$/,
 				"scoped head": /$^/,
@@ -76,6 +76,19 @@ describe("DB owner parent binding", () => {
 										contents: `import { withWritePrincipal } from ${JSON.stringify(committedFixture)};\n${readFileSync(path, "utf8").replace("	withWritePrincipal,\n", "")}`,
 										loader: "ts",
 									}));
+								} else if (kind === "projection") {
+									build.onLoad({ filter: /db-owner-worker\.ts$/ }, ({ path }: { path: string }) => {
+										const source = readFileSync(path, "utf8");
+										const dispatch = "const result = isolationCommand(coreHandle, job.request.command);";
+										if (!source.includes(dispatch)) throw new Error("Native owner command dispatch not found");
+										return {
+											contents: source.replace(
+												dispatch,
+												`if (job.request.command.op === "index.project") await import(${JSON.stringify(fixture)});\n${dispatch}`,
+											),
+											loader: "ts",
+										};
+									});
 								} else {
 									build.onResolve({ filter: importFilter }, (args) =>
 										args.kind === "dynamic-import" ? { path: fixture } : undefined,
@@ -256,7 +269,17 @@ describe("DB owner parent binding", () => {
 				} else {
 					submit("pending", "write", {
 						kind: "embedding_projection",
-						request: { store: "embeddings", projection: "vec_embeddings", ids: [], resetDimensions: 17 },
+						command: {
+							op: "index.project",
+							payload: {
+								requestId: "projection-retirement",
+								now,
+								principal: { kind: "local" },
+								store: "embeddings",
+								projection: "vec_embeddings",
+								mode: { kind: "reset", ids: [], dimensions: 17 },
+							},
+						},
 					});
 				}
 				await waitFor(() => existsSync(entered));
@@ -381,7 +404,7 @@ describe("DB owner parent binding", () => {
 			buffered += chunk.toString("utf8");
 			let newline = buffered.indexOf("\n");
 			while (newline !== -1) {
-				events.push(JSON.parse(buffered.slice(0, newline)) as Record<string, unknown>);
+				events.push(JSON.parse(buffered.slice(0, newline)));
 				buffered = buffered.slice(newline + 1);
 				newline = buffered.indexOf("\n");
 			}
@@ -598,7 +621,7 @@ describe("DB owner parent binding", () => {
 				buffered += chunk.toString("utf8");
 				let newline = buffered.indexOf("\n");
 				while (newline !== -1) {
-					events.push(JSON.parse(buffered.slice(0, newline)) as Record<string, unknown>);
+					events.push(JSON.parse(buffered.slice(0, newline)));
 					buffered = buffered.slice(newline + 1);
 					newline = buffered.indexOf("\n");
 				}

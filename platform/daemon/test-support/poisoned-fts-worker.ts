@@ -21,8 +21,10 @@ Connection.prototype.exec = function (this: Connection, sql: string, ...args: re
 	}
 	exec.call(this, sql, ...args);
 };
-Connection.prototype.prepare = function (this: Connection, sql: string) {
-	if (poisoned) appendFileSync(trace, `prepare ${sql}\n`);
-	return prepare.call(this, sql);
-} as typeof Connection.prototype.prepare;
+Connection.prototype.prepare = new Proxy(prepare, {
+	apply(target, receiver: Connection, args: [string, ...unknown[]]) {
+		if (poisoned) appendFileSync(trace, `prepare ${args[0]}\n`);
+		return Reflect.apply(target, receiver, args);
+	},
+});
 runDbOwnerWorker();

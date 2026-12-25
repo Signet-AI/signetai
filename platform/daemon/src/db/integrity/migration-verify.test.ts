@@ -1006,7 +1006,10 @@ describe("manual verification of a parked migration checkpoint", () => {
 						reject(new Error(`parked resolution parent exited before its job was active (code ${code})`)),
 					);
 				});
-				ownerPid = (JSON.parse(line) as { ownerPid: number }).ownerPid;
+				const event: unknown = JSON.parse(line);
+				if (typeof event !== "object" || event === null || !("ownerPid" in event) || typeof event.ownerPid !== "number")
+					throw new Error("Expected the parked resolution owner PID");
+				ownerPid = event.ownerPid;
 				expect(ownerPid).toBeGreaterThan(0);
 				expect(alive(ownerPid)).toBe(true);
 				const killedAt = Date.now();
