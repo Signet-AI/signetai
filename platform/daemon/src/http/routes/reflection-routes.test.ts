@@ -140,9 +140,12 @@ afterEach(async () => {
 describe("reflection routes", () => {
 	it("preserves lone UTF-16 code units in organization reflection patterns", async () => {
 		seedReflection("utf16-reflection", "default");
-		const patterns = [{ ["\ud800"]: "before\udfffafter", literal: "\u{10ffff}\ue000" }];
+		const patterns = [{ "\ud800": "before\udfffafter", literal: "\u{10ffff}\ue000" }];
 		await dbAccessor.withWriteTxAsync((db) => {
-			db.prepare("UPDATE daily_reflections SET patterns=? WHERE id=?").run(JSON.stringify(patterns), "utf16-reflection");
+			db.prepare("UPDATE daily_reflections SET patterns=? WHERE id=?").run(
+				JSON.stringify(patterns),
+				"utf16-reflection",
+			);
 		});
 		const response = await app("alice").request("/api/reflections");
 		expect(response.status).toBe(200);
