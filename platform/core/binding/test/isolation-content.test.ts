@@ -862,6 +862,32 @@ describe("content.redactPointers and content.publicResponse", () => {
 		).toEqual({ nested: [{ id: "keep" }] });
 	});
 
+	test("public response projection preserves own __proto__ keys without changing object prototypes", () => {
+		const { handle } = workspace({ claimed: false });
+		const value: JsonValue = {
+			["__proto__"]: { ["__proto__"]: { signetPrototypeSentinel: true }, rowid: 7 },
+			__proto_: "distinct",
+		};
+		const { value: projected } = isolationCall(handle, "content.publicResponse", {
+			reader: own(local),
+			value,
+			organizationMode: true,
+		});
+		expect(projected).toEqual({
+			["__proto__"]: { ["__proto__"]: { signetPrototypeSentinel: true } },
+			__proto_: "distinct",
+		});
+		if (typeof projected !== "object" || projected === null) throw new Error("projected object expected");
+		const nested: unknown = Reflect.get(projected, "__proto__");
+		if (typeof nested !== "object" || nested === null) throw new Error("nested object expected");
+		for (const object of [projected, nested]) {
+			expect(Object.hasOwn(object, "__proto__")).toBe(true);
+			const prototype: unknown = Object.getPrototypeOf(object);
+			expect(prototype === Object.prototype || prototype === null).toBe(true);
+		}
+		expect("signetPrototypeSentinel" in {}).toBe(false);
+	});
+
 	test("a value without pointers is projected without a reader lookup; any pointer still resolves the reader", () => {
 		const { handle, db } = workspace({ claimed: true });
 		run(db, "UPDATE auth_sessions SET revoked_at=? WHERE id='s1'", now);
