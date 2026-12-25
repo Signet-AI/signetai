@@ -26,7 +26,7 @@ The CLI prints the new memory's ID and tags. The ID is shortened here:
   Tags: first-session
 ```
 
-`(no embedding)` means search by meaning cannot find this memory yet. The memory is saved, and keyword search can find it. If Signet created an embedding, the line ends in `(embedded)`.
+`(no embedding)` means search by meaning cannot find this memory yet. The memory is saved, and keyword search can find it.
 
 ## 3. Find it again
 

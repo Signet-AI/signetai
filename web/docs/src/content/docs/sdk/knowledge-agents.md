@@ -67,7 +67,6 @@ if (inbox.items[0]) await client.acknowledgeAgentMessage(inbox.items[0].id, { ag
 - `type` is `assist_request`, `decision_update`, `info`, or `question`. `content` is limited to 65,536 characters.
 - With `via: "local"` (the default), set `toAgentId`, `toSessionKey`, or `broadcast: true`.
 - With `via: "acp"`, set `acp.baseUrl` and `acp.targetAgentName`; `acp.timeoutMs` and `acp.metadata` are optional.
-- The sender agent comes from the caller's credential.
 - The result is `{ message }`.
 
 `retryAgentMessage` resends an ACP message whose delivery outcome is unknown. The daemon returns HTTP 409 when the message cannot be retried.

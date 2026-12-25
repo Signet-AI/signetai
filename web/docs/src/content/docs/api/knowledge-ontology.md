@@ -3,8 +3,7 @@ title: "Knowledge and ontology API"
 description: "Knowledge navigation, ontology proposal, reflection, Dreaming, and checkpoint endpoints."
 ---
 
-Knowledge navigation, ontology proposal, reflection, Dreaming, and checkpoint
-endpoints. For what the graph is, see [Knowledge graph](/knowledge-graph/). For
+For what the graph is, see [Knowledge graph](/knowledge-graph/). For
 the matching CLI, see [`signet knowledge`](/cli/knowledge/#signet-knowledge).
 
 [Back to HTTP API overview](/api/).
@@ -64,8 +63,7 @@ missing.
 
 ### GET /api/knowledge/navigation/entities
 
-List active entities with structural counts. Same handler as
-[`GET /api/knowledge/entities`](#get-apiknowledgeentities).
+List active entities with structural counts.
 
 | Query | Type | Default | Notes |
 |-------|------|---------|-------|
@@ -226,8 +224,7 @@ Report-only graph hygiene scan. It does not change graph data.
 Response: `agentId`, `suspiciousEntities`, `duplicateEntities`,
 `attributeSummary` (attributes missing `group_key` or `claim_key`, or without
 a source memory), and `safeMentionCandidates` (memories that name an existing
-entity but are not linked to it). MCP exposes the same report as
-`knowledge_hygiene_report`.
+entity but are not linked to it).
 
 ## Entities, stats, and expansion
 
@@ -431,14 +428,6 @@ Archive an alias through the audited `archive_entity_alias` operation.
 Archived aliases remain readable with `status=archived` or `status=all` and
 are not used for entity detection. Returns `{ "item": {...} }`, or `404` when
 the alias is not found.
-
-CLI equivalents:
-
-```bash
-signet ontology entity alias list entity_signet --status all
-signet ontology entity alias add entity_signet SignetAI --confidence 0.95 --source operator
-signet ontology entity alias archive entity_signet alias_123
-```
 
 ## Ontology proposal loop
 
@@ -648,9 +637,7 @@ exist.
 
 ### GET /api/ontology/claims/evidence
 
-Resolve evidence for applied claim values from stored provenance. Values
-applied through a proposal return that proposal's ID and copied evidence
-before broader source evidence.
+Resolve evidence for applied claim values from stored provenance.
 
 | Query | Default | Notes |
 |-------|---------|-------|
@@ -702,18 +689,9 @@ were truncated. `integrity.status` is `verified`, `unverified`, or
 `invalidated`; deleted, superseded, stale, or incomplete sources are reported
 as invalidated or unverified, not verified.
 
-```bash
-signet ontology explain-claim Signet architecture ontology proposal_loop
-signet ontology explain-claim Signet architecture ontology proposal_loop --session-key session-123 --json
-```
-
-MCP clients call `signet_explain_claim` with the same selectors and bounds.
-
 ### GET /api/ontology/links/:id/evidence
 
-Resolve evidence for an applied ontology link from stored provenance. Links
-applied through a proposal return that proposal's ID and copied evidence
-before broader source evidence.
+Resolve evidence for an applied ontology link from stored provenance.
 
 ### GET /api/ontology/contradictions
 
@@ -742,11 +720,6 @@ becomes `resolved`.
 
 Read one contradiction observation. Returns `404` when it is not found for
 the agent.
-
-```bash
-signet ontology contradictions --agent ant --status all
-signet ontology contradictions --entity Signet --group architecture --claim current_value
-```
 
 ### GET /api/ontology/assertions
 
@@ -980,8 +953,6 @@ eligible evidence is left unreviewed.
 
 List the running passes for the agent, oldest first. Each item has the same
 fields as a pass in `GET /api/dream/status`; the example below is shortened.
-`signet dream attach` attaches implicitly only when this list has exactly one
-item.
 
 ```json
 {
@@ -1020,7 +991,7 @@ Accept: text/event-stream
 | `overflow` | The viewer fell behind its bounded queue, or the pass stopped being readable; carries `reason`, `after`, and `reconnect: true`. Reconnect from `after`. |
 | `error` | The live stream is unavailable |
 
-Large payloads are truncated and marked. Live events are not stored; use the
+Live events are not stored; use the
 pass record and `GET /api/dream/passes/:passId/tools` for auditing.
 
 Returns `404` when the pass is not found for the agent and `400` when the
@@ -1186,12 +1157,6 @@ Response: `{ "items": [...] }`. Each item has `id`, `title`, `description`,
 `list_aspect_claims`, `search_evidence`, `review_evidence`,
 `validate_proposal`, `zoom_history`, `runbook_write`, `attention_list`, and
 `apply_ontology_ops`.
-
-`get_entity` accepts `include: ["aspects", "links"]`. `list_aspect_claims`
-returns each active claim with its evidence quote and `source_ref`;
-`include: ["contradictions"]` adds the aspect's contradiction observations.
-`apply_ontology_ops` takes a cited `operations` batch. `memory_head_commit`
-stages the complete `MEMORY.md` entry set for the running content pass.
 
 ### POST /api/dream/tools/:capability
 

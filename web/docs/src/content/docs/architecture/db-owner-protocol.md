@@ -108,9 +108,3 @@ The daemon starts its HTTP server before the database is ready. While migrations
 The owner reports progress after completed database operations. Thirty seconds without progress retires the owner with `DB_OWNER_MIGRATION_STALLED`, keeps the pre-migration backup, and fails startup. A single statement in a migration must therefore finish within 30 seconds; split a longer backfill into steps that report progress between them.
 
 Each migration version commits atomically. Restart skips committed versions and repeats an interrupted one.
-
-## FTS maintenance
-
-Startup creates only the full-text schema and triggers. Backfill then runs in chunks on the maintenance lane. Each chunk saves a checkpoint in the same batch that inserts its rows, so an owner crash resumes from there.
-
-Scheduled Dreaming sweeps and autonomous maintenance defer while the queue is under pressure. Manual Dreaming runs do not.

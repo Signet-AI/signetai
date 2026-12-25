@@ -9,12 +9,10 @@ In an [organization](/organization/), agents organize work and classifications c
 
 - A reader must be in the audience of **every** classification on a row. Material labeled both HR and Legal is visible only to people in both audiences.
 - Administrators and compliance officers are not in an audience automatically. No role bypasses an audience, and there is no break-glass access.
-- An empty audience means nobody can read the material in organization mode. Local mode stays trusted.
+- An empty audience means nobody can read the material in organization mode.
 - Team membership and audience changes take effect on the next read.
 - People outside an audience cannot see its definition in lists. Requesting it directly returns `404`.
-- Compliance officers can see and manage every definition and its assigned targets. Seeing a definition does not let them read the material it covers.
-
-Classifying changes who can read material. It does not change the source text or the meaning of a claim.
+- Compliance officers can see and manage every definition and its assigned targets.
 
 ## Create a classification
 
@@ -47,7 +45,7 @@ An **Appliers** list narrows this: only listed people and teams, plus compliance
 
 ## Apply a classification
 
-You can classify a memory, a session, a managed source, or a whole agent. A session or source classification also covers its evidence and the claims derived directly from it. A claim's memory, hints, and embeddings move with it.
+You can classify a memory, a session, a managed source, or a whole agent. A session or source classification also covers its evidence and the claims derived directly from it.
 
 From the CLI:
 
@@ -67,14 +65,13 @@ From the dashboard, choose **Classify…** on a memory, session, source, or agen
 Applying or removing a classification starts a tracked job that continues after a daemon restart.
 
 - Matching material hides as soon as the job is accepted, before it finishes.
-- Until the job finishes, search ranking and result counts can still reflect the newly hidden rows.
 - If the job fails, the restriction stays in place. Retry the classification, or have a compliance officer remove it.
 
 ### Superseded memories
 
 A memory can be superseded only by one that all of its readers can read. Superseding public material with HR material is refused with `supersede_narrows_audience`.
 
-If you classify a memory that already supersedes another, and some readers of the older memory could no longer read its replacement, Signet detaches the link, and the older memory becomes current again for everyone. Removing the classification can restore the link.
+If you classify a memory that already supersedes another, and some readers of the older memory could no longer read its replacement, Signet detaches the link, and the older memory becomes current again for everyone.
 
 ## Import classified material
 

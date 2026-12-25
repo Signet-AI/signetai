@@ -57,7 +57,6 @@ for [`GET /api/memories`](/api/memory/write-lifecycle/#get-apimemories);
 ```
 
 - `content` and `text` are the same memory content.
-- `tags` is an array.
 - `vector` is present only with `vectors=true`.
 - On a read failure the route still returns `200`, with `error` set and an empty page.
 

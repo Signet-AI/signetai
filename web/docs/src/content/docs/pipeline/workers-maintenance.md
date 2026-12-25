@@ -13,13 +13,13 @@ Most workers run when `memory.pipelineV2` is enabled and not paused. Retention r
 
 ## Document ingest
 
-The document worker fetches or reads each queued document, splits it into overlapping chunks, embeds them, and saves each chunk as a memory linked to the document. Identical chunks in the same agent and project scope are reused instead of duplicated. If processing fails, the document's status is `failed` with the error text, even while another attempt is queued.
+The document worker fetches or reads each queued document, splits it into overlapping chunks, embeds them, and saves each chunk as a memory linked to the document. If processing fails, the document's status is `failed` with the error text, even while another attempt is queued.
 
 See [Documents](/documents/) for submitting documents, statuses, and chunk settings.
 
 ## Retention
 
-The retention worker purges expired data every six hours, in batches. These windows cannot be configured:
+The retention worker purges expired data. These windows cannot be configured:
 
 | Data | Kept for |
 |---|---|
@@ -46,7 +46,7 @@ When [aspect decay](/knowledge-graph/#aspect-weights-and-maintenance) is enabled
 
 ## Embedding tracker
 
-The embedding tracker finds memories that have no embedding, whose content changed, or that were embedded with a different model, and embeds them in small batches. Memories that have never been embedded go first. A memory that fails is retried later.
+The embedding tracker finds memories that have no embedding, whose content changed, or that were embedded with a different model, and embeds them. A memory that fails is retried later.
 
 If you change to a model with different dimensions, the daemon recreates the vector index at startup. Settings are under [Embedding tracker](/configuration/pipeline/#embedding-tracker).
 

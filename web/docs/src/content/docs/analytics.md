@@ -54,8 +54,8 @@ Set it in CI and other automated environments. The Docker Compose file passes it
 
 ## Where events go
 
-- **PostHog**, US region (`https://us.i.posthog.com`). The key shipped with Signet is a public ingest key. PostHog sees the IP address requests come from.
-- **The workspace database**, table `telemetry_events`.
+- **PostHog**, US region (`https://us.i.posthog.com`). PostHog sees the IP address requests come from.
+- **The workspace database**.
 - **A local audit log**, described in [Audit log](#audit-log).
 
 Daemon and CLI events carry a random install ID created on first use and stored in the workspace database. Each install count from the npm installer uses a new random ID.
@@ -73,7 +73,7 @@ These keys live under `memory.pipelineV2` in `agent.yaml`. Restart the daemon af
 | `telemetry.posthogApiKey`         | shipped public key         | string or `""`                                                         | Ingest key. `""` keeps events local only.                                                        |
 | `telemetry.flushIntervalMs`       | `60000`                    | 5,000–600,000                                                          | Time between daemon flushes.                                                                     |
 | `telemetry.flushBatchSize`        | `50`                       | 1–500                                                                  | Events per delivery request.                                                                     |
-| `telemetry.retentionDays`         | `90`                       | 1–365                                                                  | Days to keep delivered events in `telemetry_events`. Undelivered events are not pruned by age. |
+| `telemetry.retentionDays`         | `90`                       | 1–365                                                                  | Days to keep delivered events. Undelivered events are not pruned by age. |
 | `telemetry.deploymentRole`        | `unknown`                  | `personal`, `service`, `automation`, `development`, `ci`, `unknown`    | Tag sent with every event.                                                                       |
 | `telemetry.installChannel`        | `unknown`                  | `desktop`, `package-manager`, `source`, `container`, `unknown`         | Tag sent with every event.                                                                       |
 | `telemetry.memorySearchQaEnabled` | `false`                    | `true`, `false`                                                        | Local recall QA ledger. Stores query text and result snapshots on this machine. Never sent.      |
@@ -151,5 +151,3 @@ The marketing site uses PostHog only on `signetai.sh` and `www.signetai.sh`, in 
 - `marketing.outbound_clicked`: a destination category (`github`, `discord`, `npm`, `social`, `docs`, or `external`), not the URL.
 
 The documentation site does not load PostHog.
-
-Related: [Diagnostics](/diagnostics/), [Analytics and logs API](/api/telemetry-logs/), [Configuration](/configuration/).

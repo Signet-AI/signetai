@@ -49,7 +49,7 @@ signet daemon start
 3. updates discovered OpenClaw configs to the new path, unless you pass `--no-patch-openclaw`
 4. saves the selection in `workspace.json`
 
-Without a path, it offers a list of detected workspaces in an interactive terminal. `SIGNET_PATH` and `SIGNET_WORKSPACE` still take precedence over the saved selection.
+Without a path, it offers a list of detected workspaces in an interactive terminal.
 
 Do not point two daemons at the same workspace.
 
@@ -189,6 +189,4 @@ A Git repository of the workspace is not a backup of its state. A full backup ne
 - the authored files at the root and `skills/`
 - `workspace-layout.json`, and every path it overrides. Overrides can point outside the workspace root.
 
-Stop the daemon before you copy `data/`. A SQLite copy taken during writes can be inconsistent. For a portable export, see [Data portability](/cli/data-portability/). For Docker volumes, see [Self-hosting](/self-hosting/#back-up-and-upgrade). [Workspace v2](/workspace-v2/#protection-and-restore-status) describes the protection status the daemon reports.
-
-Related: [Configuration](/configuration/), [Environment variables](/configuration/environment/), [Daemon](/daemon/), [Diagnostics](/diagnostics/).
+Stop the daemon before you copy `data/`. A SQLite copy taken during writes can be inconsistent. For a portable export, see [Data portability](/cli/data-portability/). For Docker volumes, see [Self-hosting](/self-hosting/#back-up-and-upgrade).

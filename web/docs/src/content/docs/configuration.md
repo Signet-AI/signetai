@@ -36,7 +36,7 @@ signet daemon restart
 signet daemon status --json
 ```
 
-A new embedding provider, model, or dimensions starts an index rebuild after the restart. Recall keeps using the current index until the new one is ready.
+A new embedding provider, model, or dimensions starts an index rebuild after the restart.
 
 Change `memory.pipelineV2.paused` with `signet daemon pause` and `signet daemon resume`, not by editing the file.
 
@@ -76,14 +76,6 @@ These keys reject the file. Remove them, then configure the replacement:
 | `memory.pipelineV2.procedural.enrichOnInstall`, `enrichMinDescription` | None. Skill frontmatter is used as written. |
 
 Also remove `search.alpha`, which is retired. Dreaming instructions belong in `memory.dreaming.policies`, not in an `identity.special` entry.
-
-## In this section
-
-- [Workspace and identity](/configuration/workspace-identity/): workspace selection, workspace files, identity, embeddings, search, and backups
-- [Pipeline configuration](/configuration/pipeline/): `memory.pipelineV2` and `memory.dreaming`
-- [Inference and routing](/configuration/inference-routing/): `inference`
-- [Hooks and context injection](/configuration/hooks/): `hooks`
-- [Environment variables](/configuration/environment/)
 
 ## Troubleshooting
 

@@ -113,7 +113,7 @@ Roles are `admin`, `operator`, `member`, and `readonly`. See [Roles](/organizati
 
 ## Teams
 
-Administrators create teams in **Settings → Teams** or with `signet org teams create`. The Teams page walks new owners through adding members and creating a team agent.
+Administrators create teams in **Settings → Teams** or with `signet org teams create`.
 
 ```bash
 signet org teams create payments --description "Billing and payouts"
@@ -180,7 +180,7 @@ signet api-key revoke <id>
 
 - A personal key uses a subset of your permissions. The CLI defaults to your permissions and a 30-day expiry. The longest allowed expiry is 365 days.
 - `--agent <id>` asks for a shared-agent key. Only administrators and owners of the agent's team can create one.
-- The secret is printed once. Lists never include it.
+- The secret is printed once.
 - `signet api-key list --all` lists everyone's keys and needs an administrator. `signet org keys list` shows every API and connector key in the organization.
 
 The desktop app cannot create keys or invitations from its window; use the browser dashboard or the CLI. It can list and revoke keys.
@@ -203,7 +203,7 @@ signet agent list                         # agents you can use; usedBy "everyone
 signet connect codex --agent "Support bot"
 ```
 
-Run the command again to change the agent. **Settings → Devices & sessions → Connect a device** shows the same command.
+Run the command again to change the agent.
 
 Connector keys:
 
@@ -244,11 +244,11 @@ A member can bring selected memories from a personal Signet into the organizatio
 
 1. On your own computer, run `signet --local export` to get `memories.jsonl`.
 2. In **Settings → Data & files**, choose that file. The browser accepts up to 4 MiB and 1,000 memories.
-3. Choose the original agent, select memories one by one, and choose a destination classification. Nothing is selected by default.
+3. Choose the original agent, select memories one by one, and choose a destination classification.
 4. **Preview selected copy** shows what will be sent without uploading anything.
 5. **Copy selected memories** uploads only that selection.
 
-The copies are stored as imported source evidence, with you as the author. Dreaming derives organization memory from them. Your personal export and workspace are not changed. To remove the copies, delete the imported source under Sources.
+The copies are stored as imported source evidence, with you as the author. Your personal export and workspace are not changed. To remove the copies, delete the imported source under Sources.
 
 ## Offboard someone
 
@@ -268,7 +268,7 @@ signet org users deactivate usr_bob --mode transfer --transfer-to usr_alice --co
 signet org users reactivate usr_bob
 ```
 
-- The plan counts the memories, transcripts, documents, keys, sessions, and agents you can read. It never counts material hidden from you.
+- The plan counts the memories, transcripts, documents, keys, sessions, and agents you can read.
 - Deactivation revokes the person's credentials before it returns. Their next request fails, including from a connector.
 - If `--wait` times out, the job keeps running. Check it with `signet org jobs <id>` before you retry.
 - A purge can end `incomplete`, for example with `hidden_material_remains` when some of their material is in a classification you are not in. Ask someone in that audience to purge it from the classification's page.

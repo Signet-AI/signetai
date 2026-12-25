@@ -14,7 +14,7 @@ This guide covers every way to start using [organization mode](/organization/). 
 | A `team` or `hybrid` daemon with API keys, from before organizations | [Upgrade an existing team workspace](#upgrade-an-existing-team-workspace) |
 | An invitation, or the URL of your organization | [Join an organization](#join-an-organization) |
 
-Running `signet setup` without options asks the same question: personal workspace, host an organization, or join one. The dashboard's Setup page offers **Personal workspace**, **Join an organization**, and **Host an organization instance**. The join and host choices show the command to run; the browser does not change your workspace. Headless setup is described in [Headless setup](/getting-started/setup/#headless-setup).
+Running `signet setup` without options asks the same question: personal workspace, host an organization, or join one. Headless setup is described in [Headless setup](/getting-started/setup/#headless-setup).
 
 ## Host a new organization
 
@@ -56,7 +56,7 @@ Claiming turns the existing `default` agent into the organization agent and crea
 
 ### After claiming
 
-Home shows a **Set up** checklist for administrators: invite people, choose an AI provider, turn on single sign-on, create teams, add shared sources, and write organization instructions. Every item is optional. Without an AI provider, keyword search still works. Dismiss the checklist when you are done.
+Home shows a **Set up** checklist for administrators: invite people, choose an AI provider, turn on single sign-on, create teams, add shared sources, and write organization instructions. Every item is optional. Without an AI provider, keyword search still works.
 
 **Settings → General** holds the organization name, organization instructions, the AI provider, the search profile, and shared-source defaults. Provider keys are stored in **Secrets**; these settings hold only the secret's name. Organization instructions are saved as the instance's `AGENTS.md`.
 
@@ -83,11 +83,9 @@ Conversion needs a workspace in `local` mode. It refuses with `null_agent_rows` 
 3. Everything you already had is labeled **Private (your name)**. Nobody else can read it or see those agents, including other administrators.
 4. The CLI signs this machine in and keeps your harnesses connected, so they keep capturing as you. It connects the harnesses listed in `agent.yaml`, or the ones you name with `--harness name` or `--harness name=agent`. The dashboard signs you in but connects no harnesses; run `signet connect` afterward.
 5. Your identity files (`SOUL.md`, `USER.md`, `IDENTITY.md`, `AGENTS.md`, and the others except `MEMORY.md`) move to `agents/default/`, so only your own sessions see them. The root `AGENTS.md` becomes an empty organization instructions file.
-6. `auth.mode` becomes `team`. The running daemon switches without a restart.
+6. `auth.mode` becomes `team`.
 
 Existing API keys are assigned to you. Pass `--legacy-keys revoke` to revoke them instead. Old signed tokens stop working.
-
-After conversion, CLI commands on this machine keep working without `--local`.
 
 ### Private labeling
 
@@ -99,7 +97,7 @@ After the switch, a background job labels each of your agents as private. Harnes
 signet org convert --status
 ```
 
-If labeling fails, the status shows `labeling_failed` with the reasons. Run `signet org convert` again, or choose **Retry labeling** in the dashboard. A daemon restart also retries.
+If labeling fails, the status shows `labeling_failed` with the reasons. Run `signet org convert` again, or choose **Retry labeling** in the dashboard.
 
 If conversion stops partway, run `signet org convert` again. It continues from the step it reached.
 
@@ -183,7 +181,7 @@ Joining does not connect a harness or copy personal memories. Until your first c
 
 ## A Signet for one person
 
-An organization can have just one person. Settings work the same as for a larger organization, and you can create teams and team agents before anyone joins.
+An organization can have just one person.
 
 To use it from your other devices, turn on remote access on the instance host:
 

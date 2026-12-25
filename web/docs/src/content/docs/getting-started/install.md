@@ -11,9 +11,9 @@ Choose one method and use it for the whole machine. Signet runs on macOS and Lin
 curl -fsSL https://signetai.sh/install.sh | bash
 ```
 
-The script downloads the binary for your platform, checks its SHA-256, and installs it as `~/.local/bin/signet`. Files that harness connectors use go into `~/.local/runtime`. If a Signet daemon was already running, run `signet daemon restart` afterward and [check the running version](/upgrading/#verify-the-running-daemon).
+The script downloads the binary for your platform, checks its SHA-256, and installs it as `~/.local/bin/signet`. If a Signet daemon was already running, run `signet daemon restart` afterward and [check the running version](/upgrading/#verify-the-running-daemon).
 
-If the installer says `~/.local/bin` is not on your `PATH`, run the commands it prints. A piped install never edits your shell profile. For the current Bash or Zsh session:
+If the installer says `~/.local/bin` is not on your `PATH`, run the commands it prints. For the current Bash or Zsh session:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -21,7 +21,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Add the same line to your shell profile to keep it.
 
-To install somewhere else, pass `--bin-dir`. The runtime files go in a `runtime` folder next to that directory:
+To install somewhere else, pass `--bin-dir`:
 
 ```bash
 curl -fsSL https://signetai.sh/install.sh | bash -s -- --bin-dir "$HOME/tools/bin"

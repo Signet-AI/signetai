@@ -21,7 +21,7 @@ Signet keeps what was recorded separate from what it derives:
 - **Search indexes** make evidence and knowledge findable. Keyword search works without any provider. Search by meaning needs an embedding provider.
 - **Knowledge** is the entities, claims, and relationships that **Dreaming** derives from evidence. Dreaming is background work that uses a model you configure.
 
-Saving a memory makes it searchable. It does not turn the memory into knowledge right away. Dreaming reads new evidence in later passes, and only when it is enabled and has a working model connection.
+Saving a memory makes it searchable. Dreaming reads new evidence in later passes, and only when it is enabled and has a working model connection.
 
 ## How agents get memory
 

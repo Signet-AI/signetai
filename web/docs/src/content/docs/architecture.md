@@ -15,7 +15,7 @@ Signet has one canonical state layer: agent-scoped SQLite rows and user-facing w
 
 ## Database owner boundary
 
-The daemon sends database work to one owner process through an asynchronous protocol. SQLite calls are synchronous, so keeping them in a separate process means a stuck query can be killed without wedging the daemon. If a running job stays stuck past its deadline, the daemon kills the owner, and a replacement must initialize before health becomes ready. Uncommitted transactions roll back, and interrupted jobs are not replayed.
+The daemon sends database work to one owner process through an asynchronous protocol. SQLite calls are synchronous, so keeping them in a separate process means a stuck query can be killed without wedging the daemon.
 
 ## Execution boundaries
 
@@ -27,4 +27,4 @@ Separate processes are kept for work that needs hard containment:
 - database integrity checks and repairs, and transcript recovery;
 - external provider commands.
 
-Native embedding runs in its own worker because the model is memory-heavy. The worker is evicted when idle.
+Native embedding runs in its own worker because the model is memory-heavy.

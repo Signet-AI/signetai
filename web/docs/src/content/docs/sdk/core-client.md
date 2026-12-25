@@ -33,9 +33,9 @@ const client = new SignetClient({ daemonUrl: window.location.origin, cookieAuth:
 | `cookieAuth` | `boolean` | `false` | For browsers. Sends the session cookie and the CSRF header. |
 | `timeoutMs` | `number` | `10000` | Total time budget for one call, including retries. |
 | `retries` | `number` | `2` | Retry count, 0 to 2. Other values throw `RangeError`. |
-| `runtimePath` | `string` | none | Sent as `x-signet-runtime-path` on every request. Provenance only; it does not grant access. |
+| `runtimePath` | `string` | none | Sent as `x-signet-runtime-path` on every request. |
 
-If `credentialProvider` throws or returns an invalid value, the call rejects with `SignetCredentialError`. Redirects are not followed; a redirect response rejects the call.
+If `credentialProvider` throws or returns an invalid value, the call rejects with `SignetCredentialError`.
 
 ## Request control
 
@@ -69,8 +69,6 @@ A call is retried at most `retries` times, with backoff, inside the single `time
 
 ## Responses
 
-A response body is returned as parsed JSON or as text.
-
 A non-2xx status rejects with `SignetApiError`, `SignetUnauthorizedError` (401), or `SignetForbiddenError` (403). See [Errors](/sdk/types-migration/#errors).
 
 ## Target resolution
@@ -85,7 +83,7 @@ A non-2xx status rejects with `SignetApiError`, `SignetUnauthorizedError` (401),
 | `credential` | `{ source, reason?, get(control?), refresh?(rejected, control?) }`. `source` is `flag`, `env`, `key-file`, `keychain`, `login-file`, or `none`. |
 | `remote` | `true` when a credential was found or the host is not loopback. Transcripts are then uploaded instead of passed as file paths. |
 
-Options: `harness`, `flagUrl`, `flagKey`, `configUrl`, `env` (defaults to `process.env`), and `keyring` (a replacement keychain adapter). The connector registry is read only when `harness` is set.
+Options: `harness`, `flagUrl`, `flagKey`, `configUrl`, `env` (defaults to `process.env`), and `keyring` (a replacement keychain adapter).
 
 URL precedence, first match wins:
 
@@ -159,11 +157,10 @@ const status = await transport.outbox.status();
 
 The transport writes the request to the outbox, sends it, and removes the entry on success. On failure the call still rejects, and the entry is kept or dropped by the [outbox rules](#outbox-rules).
 
-- An `Idempotency-Key` header is added when the call has none.
 - If the request cannot be queued, the call rejects with `SignetOutboxAdmissionError`. It may still be delivered later, so a retry can create a duplicate.
 - Put scope such as the agent and session in the JSON body. Query parameters and most per-call headers reject with `TypeError`.
 
-On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hook calls. An interrupted upload resumes on replay. `userPromptSubmit` never sends a transcript.
+On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hook calls.
 
 ### Outbox rules
 
@@ -174,7 +171,6 @@ On a remote target, the transport reads `transcriptPath` and uploads the transcr
 | 403 with an agent, project, actor, or permission reason | Moved to quarantine. |
 | Any other 4xx | Dropped and counted. |
 | 20 attempts, or 7 days since creation | Moved to quarantine. |
-| Unreadable or invalid file | Moved to quarantine. |
 
 The outbox holds at most 200 entries and 64 MiB. When it is full, the oldest pending entries are evicted and counted.
 
@@ -276,8 +272,6 @@ const caller = await client.whoami();
 ```
 
 Tokens are not available in local mode (400) or on an organization daemon (403 with reason `org_policy`). `whoami()` calls `GET /api/auth/whoami` and is typed as `{ authenticated, claims }`. Roles and scopes are described in [Authentication](/auth/).
-
-Keep issued tokens out of source control and logs.
 
 ## Secret execution is asynchronous
 

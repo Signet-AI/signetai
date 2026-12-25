@@ -36,8 +36,7 @@ workspace.
 
 The default run takes one question per LongMemEval question type. Before it
 starts, it prints the run id, the daemon's dashboard URL, and a `Run plan:` line
-with the models, endpoints, and question selection it will use. The question
-count can be `null` until the dataset is downloaded.
+with the models, endpoints, and question selection it will use.
 
 ### Choose questions
 
@@ -103,9 +102,6 @@ restart it.
 
 Do not report `rules` or `supermemory-parity` numbers as Signet results.
 
-When a benchmark shows a better value, change the product default instead of
-adding bench-only configuration.
-
 ## Models
 
 The answering model (`-m`), the judge (`-j`), and harness-side extraction
@@ -144,9 +140,6 @@ It is a JSON object keyed by model id. Each entry accepts `provider`,
 MEMORYBENCH_OPENROUTER_MODELS='{"openai/gpt-4.1-mini":{"provider":{"allow_fallbacks":true},"maxTokens":2048}}'
 ```
 
-OpenRouter price and key usage snapshots are saved in
-`memorybench/data/openrouter-snapshots/<run id>/`.
-
 ### Local model servers
 
 ```bash
@@ -180,7 +173,7 @@ SIGNET_BENCH_JUDGE=glm-5.3-flash \
 bun run bench:evaluate -- --no-build --workspace "$WORKSPACE"
 ```
 
-Git ignores `.bench/`. You can swap model servers between the two steps.
+You can swap model servers between the two steps.
 
 Ingest again after any change to what Signet stores: extraction or Dreaming
 prompts and models, the remember request, graph persistence, embeddings, or the

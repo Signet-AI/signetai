@@ -3,7 +3,7 @@ title: "Remote Harness Connectors"
 description: "Sign in once and connect each harness without putting credentials in its configuration."
 ---
 
-This guide connects an agent harness on one machine, such as a laptop, VM, or server, to a Signet daemon that runs on another. The daemon keeps the memory, sessions, identity, and auth.
+This guide connects an agent harness on one machine, such as a laptop, VM, or server, to a Signet daemon that runs on another.
 
 The remote daemon must be a claimed [organization](/organization/): `signet login` and `signet connect` use its device sign-in, which an unclaimed [Teams](/teams/) daemon does not offer. To set one up, see [Set up an organization](/organization/setup/).
 
@@ -114,7 +114,6 @@ When a session ends while the daemon is unavailable or your credential is reject
 
 ## Related
 
-- [Authentication](/auth/): modes, roles, scopes, and rotation.
 - [Organizations](/organization/) and [Manage people](/organization/people/#connect-a-harness): accounts, agents, and which agent a harness uses.
 - [Harnesses](/harnesses/): harness-specific files and behavior.
 - [CLI integrations and security](/cli/integrations-security/): login, sessions, and connector commands.

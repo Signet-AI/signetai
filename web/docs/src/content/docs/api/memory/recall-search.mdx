@@ -27,7 +27,7 @@ Four endpoints read memories. Use `POST /api/memory/recall` unless one of the ot
 
 ## How recall runs
 
-The daemon checks permission, resolves the agent and its read policy, runs the search, and then applies `minScore` to the ranked result. How candidates are gathered and ranked is described in [How recall ranks candidates](/architecture/pipeline-storage/#how-recall-ranks-candidates).
+How candidates are gathered and ranked is described in [How recall ranks candidates](/architecture/pipeline-storage/#how-recall-ranks-candidates).
 
 `POST /api/memory/recall` and `GET /api/memory/search` share these errors:
 
@@ -61,7 +61,7 @@ curl -s http://localhost:3850/api/memory/recall \
   -d '{"query": "editor preferences", "limit": 5, "sessionKey": "sess-1"}'
 ```
 
-Outside `local` auth mode, add `-H "Authorization: Bearer $SIGNET_TOKEN"`.
+Outside `local` auth mode, add `-H "Authorization: Bearer $SIGNET_API_KEY"`.
 
 </TabItem>
 <TabItem label="CLI">
@@ -214,8 +214,6 @@ const { results } = await signet.recall("editor preferences", {
   Telemetry label: `explicit_api`, `tool_call`, `prompt_injection`, `dashboard`, or `other`.
 
 </Fields>
-
-Use the field names above. The SDK and the other canonical clients translate snake_case options before sending; see [client compatibility](#client-compatibility).
 
 ### Response
 
@@ -414,18 +412,6 @@ With `memory.pipelineV2.reranker.useExtractionModel` on and `limit` of at least 
 | Temporal | `temporal`, `temporal_candidate`, `temporal_hybrid`, `temporal_topic`, `temporal_window`, `temporal_<facet>` |
 | Sources | `source`, `source_obsidian`, `source_import`, `native_memory`, `transcript` |
 | Synthesized | `llm_summary` |
-
-#### Client compatibility
-
-Clients default `limit` to 10, and the daemon clamps every request to 50.
-
-| Client | Scope | Score threshold | Differences |
-|---|---|---|---|
-| Core, SDK | Any scope string | `minScore` | None |
-| OpenClaw | Not exposed | `min_score` | Exposes a subset of fields |
-| OpenCode | Exact scope string | `min_score` | None |
-| Hermes Agent | Through `agent_scoped` | `score_min` | Exposes a subset of fields |
-| Unreal | World or player namespace | Not exposed | NPC default `6`, max `20`; always sets `includeRecalled` |
 
 ## GET /api/memory/search
 

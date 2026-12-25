@@ -28,11 +28,10 @@ When you save a memory:
 - Keyword search can find it right away. Search by meaning also needs an embedding provider. If none is available, the save still succeeds; run `signet embed backfill` later to fill the gap.
 - Long text is split into linked chunks. Set the sizes with `maxContentChars` (default 800) and `chunkTargetChars` (default 600) under `memory.pipelineV2.guardrails`.
 - If the same text was already saved for the same agent, project, scope, and visibility, Signet returns the existing memory instead of a copy.
-- If you give no `type`, Signet picks one from keywords in the text (see [Memory types](#memory-types)).
 - Importance is a number from 0 to 1. The API defaults to 0.8 and `signet remember` to 0.7; pass `--importance` to choose.
-- To pin a memory at full importance, use `--critical --importance 1`. Through the API, start the text with `critical:`. A `[tag1,tag2]:` prefix sets tags.
+- To pin a memory at full importance, use `--critical --importance 1`.
 
-A saved memory is evidence, so its content and type can't be changed later. [Dreaming](/pipeline/) reads new evidence in later passes and decides what claims to write.
+A saved memory is evidence, so its content and type can't be changed later.
 
 ## How recall works
 

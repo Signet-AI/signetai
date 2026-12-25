@@ -5,8 +5,6 @@ description: "Install Signet as the Hermes Agent memory provider, see which Herm
 
 In Hermes Agent, Signet runs as a memory provider plugin named `signet`. The provider adds Signet context at session start and recall to each prompt, records each turn, copies writes from Hermes's built-in memory into Signet, and registers memory and agent-messaging tools. Hermes gets no Signet MCP server; the provider's tools take that role.
 
-The provider captures transcripts and sends hook events. It does not write memories from transcripts. [Dreaming](/pipeline/) does that later. The `memory_store` and `remember` tools save a memory when the agent calls them.
-
 ## Requirements
 
 - A running Signet daemon. See [Install](/getting-started/install/).
@@ -31,7 +29,7 @@ The Hermes home is `$HERMES_HOME`, or `~/.hermes` when it is unset.
 | Path | Change |
 |---|---|
 | `<hermes home>/plugins/signet/` | The provider |
-| `<hermes checkout>/plugins/memory/signet/` | A second copy, when Signet finds a Hermes source checkout. Hermes loads this copy first. Not used with `--profile` |
+| `<hermes checkout>/plugins/memory/signet/` | A second copy, when Signet finds a Hermes source checkout. Not used with `--profile` |
 | `<hermes home>/config.yaml` | Sets `memory.provider: signet` |
 | `<hermes home>/signet.provider.backup.json` | The provider that was set before, so disconnect can restore it |
 | `<hermes home>/.env` | Sets the provider's `SIGNET_*` variables and removes any `SIGNET_API_KEY` and `SIGNET_TOKEN` lines |
@@ -63,7 +61,7 @@ When Hermes's built-in memory tool writes, the provider repeats the change in Si
 
 - `add` saves a new memory.
 - `replace` saves a new memory that supersedes the matching Signet copy.
-- `remove` deletes the matching Signet copy. Deleted memories stay in history.
+- `remove` deletes the matching Signet copy.
 
 Copies are tagged `hermes-builtin` plus `memory` or `user`, and use `global` visibility.
 

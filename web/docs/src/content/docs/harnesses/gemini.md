@@ -23,8 +23,6 @@ signet connect gemini
 
 Selecting Gemini CLI during `signet setup` installs the same files. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
-`npx -y @signetai/connector-gemini install` runs the same connector. It still needs the Signet CLI.
-
 | Path | Change |
 |---|---|
 | `~/.gemini/settings.json` | Adds `mcpServers.signet`. Creates the file if it is missing |
@@ -46,7 +44,7 @@ The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun
 
 ## What happens during a session
 
-Nothing is sent automatically. Every Signet action is an MCP tool call made by the model. The tool list is on the [MCP page](/mcp/).
+Nothing is sent automatically. The tool list is on the [MCP page](/mcp/).
 
 `GEMINI.md` tells the agent to check for messages from other agents at the start of each turn. Gemini CLI sessions do not wake for direct messages. See [Cross-agent notifications](/hooks/#cross-agent-notifications).
 

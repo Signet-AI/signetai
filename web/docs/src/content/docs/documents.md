@@ -39,8 +39,6 @@ Each chunk is a memory with `type: "document_chunk"`. `GET /api/documents/:id/ch
 { "deleted": true, "memoriesRemoved": 3 }
 ```
 
-A chunk that another document also uses is kept, so `memoriesRemoved` can be lower than the number of chunks.
-
 ## Configuration
 
 Document settings are under `memory.pipelineV2.documents` in `agent.yaml`:

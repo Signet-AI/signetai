@@ -116,7 +116,7 @@ signet embed backfill --dry-run --wait
 ```
 
 - Queue commands preview by default. Add `--apply` to make changes.
-- `--tables capture` retries quarantined transcript captures for the selected agent. **Settings → Instance health** shows how many are quarantined.
+- `--tables capture` retries quarantined transcript captures for the selected agent.
 - Queue changes and backfills need the `admin` role. `signet embed audit` needs `diagnostics`.
 - Pass `--agent <id>` to choose the agent. Otherwise backfill uses your default write agent.
 - `signet embed backfill --model-mismatch` and `--all` are server only. Add `--local`.
@@ -198,7 +198,7 @@ If the job reports `failed` or `incomplete`, inspect it with `signet org jobs <j
 
 ## Look up people for compliance
 
-Administrators and compliance officers can search active people by name or email. The dashboard's **Author** filter uses this lookup, and agents can use the MCP tool `signet_org_user_lookup`. Searches are audited without the search text. For the route, see [People](/api/organization/#people).
+Administrators and compliance officers can search active people by name or email. The dashboard's **Author** filter uses this lookup, and agents can use the MCP tool `signet_org_user_lookup`. For the route, see [People](/api/organization/#people).
 
 ## Review memory by author, team, or classification
 
@@ -206,7 +206,7 @@ Administrators and compliance officers can search active people by name or email
 - **API:** `GET /api/memories` accepts `author` (user ID), `team` (owning team ID), and `classification` (classification ID).
 - **MCP:** `memory_list` accepts the same three filters.
 
-Results and totals count only memories you can read. An unknown classification and one you cannot read both return no results.
+Results and totals count only memories you can read.
 
 ## Unattended scripts
 

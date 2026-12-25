@@ -3,8 +3,6 @@ title: "Core configuration API"
 description: "Auth, config, and identity endpoints."
 ---
 
-Auth, config, and identity endpoints.
-
 [Back to HTTP API overview](/api/).
 
 ## Auth
@@ -94,10 +92,6 @@ Open. Returns the identity of the request's credential and what it may do.
 }
 ```
 
-Profile, preference, connector key, device, session-list, and invitation
-routes exist only in an organization. See
-[Organization API](/api/organization/#sign-in-and-sessions).
-
 ### GET /api/auth/methods
 
 Open. Lists the dashboard sign-in providers.
@@ -178,8 +172,6 @@ when the presented credential expires, whichever is first.
   "name": "work laptop pi"
 }
 ```
-
-`name` falls back to `sub` when the credential has no name.
 
 Returns `401` when no accepted credential is presented (including in `local`
 mode and for trusted loopback requests in `hybrid` mode) or the credential has
@@ -278,8 +270,7 @@ a scope is rejected with `401 empty_scope` when used.
 
 ### GET /api/auth/api-keys
 
-Lists daemon API keys, newest first. Requires `admin`. The raw key appears
-in the create response.
+Lists daemon API keys, newest first. Requires `admin`.
 
 **Response**
 
@@ -311,7 +302,7 @@ The list includes revoked and expired keys.
 ### POST /api/auth/api-keys
 
 Creates a named API key. Requires `admin`. Returns `201`. The raw `key` is in
-this response only; the daemon stores a hash.
+this response only.
 
 **Request body**
 

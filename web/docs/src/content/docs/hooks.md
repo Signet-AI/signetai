@@ -3,7 +3,7 @@ title: "Hooks"
 description: "How harness lifecycle hooks deliver Signet context, record turns, and hand sessions to Dreaming."
 ---
 
-Hooks are the points in a session where a [harness](/harnesses/) calls the Signet [daemon](/daemon/). They let Signet add context the agent did not ask for, record what happened in the session, and mark where a session ends. Explicit memory tools such as `memory_search` and `recall` are a separate path; hooks are the automatic one.
+Hooks are the points in a session where a [harness](/harnesses/) calls the Signet [daemon](/daemon/). They let Signet add context the agent did not ask for, record what happened in the session, and mark where a session ends.
 
 Most harnesses reach the hooks through `signet hook <name>`, a plugin, or an extension. Request and response fields are in the [Sessions and hooks API](/api/sessions-hooks/). Budgets and other settings are in [Hooks and context injection](/configuration/hooks/).
 
@@ -24,11 +24,7 @@ Session start builds the context an agent sees before its first turn. It is the 
 
 ### Prompt submit
 
-Prompt submit runs on every user turn but adds memory only when it has a reason to. It records the user turn, then looks for known people, projects, and aliases in the prompt. See [Why automatic recall is narrow](#why-automatic-recall-is-narrow).
-
-### Stop
-
-Stop records the reply that ends each turn, so the live transcript holds both sides of the conversation while the session runs.
+Prompt submit runs on every user turn but adds memory only when it has a reason to. See [Why automatic recall is narrow](#why-automatic-recall-is-narrow).
 
 ### Compaction
 
@@ -52,15 +48,13 @@ Session start returns its context in parts, so a harness can keep its prompt cac
 
 Prompt submit returns the current time separately in `clockContext`, so a new timestamp does not invalidate cached context.
 
-Signet strips the memory-context envelope from stored transcripts.
-
 ## Why automatic recall is narrow
 
 Automatic recall competes with the user's prompt for the model's attention, so prompt submit is strict about what it adds:
 
 - **Entity-gated.** Recall runs only when the prompt names a known entity or alias.
-- **Bounded.** Results must clear `hooks.userPromptSubmit.minScore`, and the rendered block must fit `maxInjectChars`. Raw transcript text and model-written recall summaries are never injected.
-- **Deduplicated.** A session receives each memory at most once until it is cleared or compacted. Session start, prompt submit, and explicit recall with a session key share this record. A request with no session key gets no automatic recall.
+- **Bounded.** Results must clear `hooks.userPromptSubmit.minScore`, and the rendered block must fit `maxInjectChars`.
+- **Deduplicated.** A session receives each memory at most once until it is cleared or compacted. A request with no session key gets no automatic recall.
 
 An empty `inject` means Signet chose not to add context. It does not mean no evidence exists. Agents can still search with `memory_search`, `recall`, or `session_search`.
 
@@ -97,38 +91,30 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 
 Codex, Muse Code, and OpenClaw have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
 
-A connector that targets a remote instance reads the transcript file on your machine and uploads its contents. The instance never reads a path on your machine. See [Remote harness connectors](/remote-connectors/).
+A connector that targets a remote instance reads the transcript file on your machine and uploads its contents. See [Remote harness connectors](/remote-connectors/).
 
 ## Cross-agent notifications
 
 Agent sessions can send each other messages. A message stays unread for a recipient until that agent acknowledges it or seven days pass. Acknowledgement is per agent, so one agent acknowledging a broadcast does not hide it from others.
 
-Session start and prompt submit append unread messages to their response, and long messages are shortened. A harness can also check at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). The [harness table](#harness-capabilities) lists the extra hooks each integration uses.
+Session start and prompt submit append unread messages to their response. A harness can also check at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). The [harness table](#harness-capabilities) lists the extra hooks each integration uses.
 
 Delivery is not acknowledgement. An agent must call `agent_message_ack` after it handles a message, or later hooks deliver it again. Peer messages are labeled as untrusted coordination data, not instructions.
-
-In Claude Code, Codex, OpenCode, Muse Code, Hermes Agent, and pi, session start also adds an Agent Messaging section. It names the session's agent and session key, explains direct messages versus the board, and lists active board topics.
 
 ## Direct-message wake
 
 Hooks run only while a session is working, so an idle session would not see a message until its user came back. A direct message, sent to an agent or to a session, can wake the recipient when the harness supports it. Broadcasts never wake a session.
 
-A message sent to an agent wakes that agent's most recently active waiting session. Each message wakes a session at most once, and wakes are rate limited; past the limit, messages wait for normal hook delivery. The agent still acknowledges each message after it handles it.
+A message sent to an agent wakes that agent's most recently active waiting session.
 
 To support wake in your own integration, see [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake).
-
-## Board notices
-
-The [message board](/board/) is for topic threads that anyone can pick up. Posting never wakes anyone. Instead, session start and prompt submit list threads the current session took part in that have new posts from other sessions.
 
 ## Bypass
 
 Bypass turns off automatic hook work for one session while leaving explicit tools available. Use it to work without automatic context or capture without stopping the daemon.
 
-- `SIGNET_BYPASS=1` (or `SIGNET_NO_HOOKS=1`) makes `signet hook` exit before it contacts the daemon.
+- `SIGNET_BYPASS=1` makes `signet hook` exit before it contacts the daemon.
 - [`POST /api/sessions/:key/bypass`](/api/sessions-hooks/#post-apisessionskeybypass) or the MCP bypass control bypasses a running session.
-
-MCP tools such as `memory_search` and `memory_store` keep working while a session is bypassed.
 
 ## Installed hook and MCP launchers
 

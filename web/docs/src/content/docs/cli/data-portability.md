@@ -1,6 +1,6 @@
 ---
 title: "Data and portability commands"
-description: "Export and import bundles and transcripts, migrate the database and vectors, take setup snapshots, and audit embeddings."
+description: "Export and import bundles and transcripts, migrate the database and vectors, and audit embeddings."
 ---
 
 ## Export and import a portable bundle
@@ -28,7 +28,6 @@ Exports identity files, `agent.yaml`, memories, entities, relations, and install
 - You do not need to stop the daemon.
 - Use a new output path or, without `--json`, an empty directory.
 - If export fails with `EXPORT_PUBLISH_UNSUPPORTED`, write to a filesystem that supports hard links.
-- Unreadable skill files are skipped with warnings.
 
 In a claimed organization, an export through the running daemon contains only what the signed-in owner can read, and its manifest has `audienceScoped: true`. Run it on the instance host as `signet export --local`, after the owner runs `signet login` there. It is not a full backup.
 
@@ -108,7 +107,7 @@ signet sources import ./conversations.jsonl --kind transcripts --schema signet -
 signet sources imports status <job-id> --agent <id> --watch
 ```
 
-`signet sources import` uploads files from `signet export transcripts` as a durable import job. `--agent` is the target agent; an `agent_id` inside the file does not change it.
+`signet sources import` uploads files from `signet export transcripts` as a durable import job. `--agent` is the target agent.
 
 | Command | What it does |
 |---|---|
@@ -151,11 +150,7 @@ While the daemon runs, `signet migrate-schema` only checks the schema, and exits
 | `--yes` | Run without the confirmation prompt. |
 | `--remove-zvec` | Delete the old `vectors.zvec` file after the rebuild is verified. |
 
-Stop the daemon first. If the command stops partway, run it again to continue. It does not run against a remote target.
-
-## Setup workspace snapshots
-
-When OpenClaw uses a workspace that has no Git `origin`, `signet setup --non-interactive --create-local-backup` copies it into a new directory under `~/.signet/backups`. See [Headless setup](/getting-started/setup/#headless-setup). If the snapshot fails, make a separate verified backup.
+Stop the daemon first. If the command stops partway, run it again to continue.
 
 ## Audit embedding coverage
 

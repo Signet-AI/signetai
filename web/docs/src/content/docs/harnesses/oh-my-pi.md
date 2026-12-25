@@ -12,8 +12,6 @@ The Signet connector for Oh My Pi installs one extension file into Oh My Pi's ex
 
 It adds no commands, tools, MCP server, identity files, or direct-message wake. For an integration with commands and tools, see [Pi](/harnesses/pi/).
 
-The extension captures transcripts and sends hook events. It does not write memories. [Dreaming](/pipeline/) does that later.
-
 ## Requirements
 
 - Oh My Pi installed.
@@ -36,8 +34,6 @@ The connector writes these files:
 
 The agent directory is `PI_CODING_AGENT_DIR` when set, then the directory recorded in `oh-my-pi.json`, then `~/.omp/agent`. Other extensions are left alone.
 
-`npx -y @signetai/connector-oh-my-pi install` installs the same extension without `signet connect`.
-
 Start a new Oh My Pi process after connecting.
 
 ## What happens during a session
@@ -54,7 +50,7 @@ Start a new Oh My Pi process after connecting.
 
 How these events count as turn and final boundaries is in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
-Signet's hidden messages are left out of transcripts. If a local daemon is offline or times out at session start, the extension adds the identity files from your workspace as context instead.
+If a local daemon is offline or times out at session start, the extension adds the identity files from your workspace as context instead.
 
 ## Configuration
 

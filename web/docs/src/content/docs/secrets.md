@@ -79,7 +79,7 @@ Secrets are stored in `$SIGNET_WORKSPACE/.secrets/`. Keep this directory private
 
 On a headless Linux host with no Secret Service, Signet derives the key from a machine ID saved in `.secrets/.machine-id`. This is much weaker than a keychain: anyone who copies the whole `.secrets/` directory can decrypt it. When a keychain becomes available, Signet moves the store to it the next time a secret is used or saved.
 
-To back up or move a workspace, take `.secrets/` and any `ai.signet.secrets` keychain entry. Without that entry, the secrets can't be decrypted. Do not delete it.
+To back up or move a workspace, take `.secrets/` and any `ai.signet.secrets` keychain entry. Without that entry, the secrets can't be decrypted.
 
 ## Use secrets over HTTP
 

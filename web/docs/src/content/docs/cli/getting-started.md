@@ -3,7 +3,7 @@ title: "Install and configure"
 description: "Install Signet, run setup, choose a workspace, and manage GraphIQ code retrieval."
 ---
 
-For a first local install, use [Quickstart](/quickstart/). This page is the command reference. For scripted setup, see [Headless setup](/getting-started/setup/#headless-setup).
+For a first local install, use [Quickstart](/quickstart/). For scripted setup, see [Headless setup](/getting-started/setup/#headless-setup).
 
 ## Installation
 

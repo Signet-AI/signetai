@@ -7,12 +7,6 @@ Team mode runs one Signet daemon in `team` auth mode without claiming it as an o
 
 **Use [organization mode](/organization/) instead for anything new.** It gives each person an account, connects harnesses with `signet connect`, and keeps sensitive material private with classifications.
 
-| | Teams (this page) | [Organization](/organization/) |
-|---|---|---|
-| Sign-in | One shared admin password, or an API key | One account per person |
-| Harnesses | Not supported by `signet connect` | `signet login` and `signet connect` |
-| Credentials | API keys you hand out by name | Per-person sessions, devices, and keys |
-
 Claiming the daemon turns it into an organization. See [Upgrade an existing team workspace](/organization/setup/#upgrade-an-existing-team-workspace).
 
 For modes, roles, token lifetimes, and rate limits, see [Authentication](/auth/).

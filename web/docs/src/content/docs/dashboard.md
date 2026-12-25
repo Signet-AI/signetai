@@ -23,7 +23,7 @@ A daemon in `local` mode needs no sign-in. In `team` mode, or in `hybrid` mode w
 - **Use an API key instead** exchanges an API key for a browser session. The dashboard does not store the key.
 - `signet dashboard` can sign you in with `SIGNET_API_KEY`.
 
-A browser session lasts for `auth.sessionTokenTtlSeconds`, and never longer than the API key it came from. It has the same role, scope, and permissions as that key. Shortly before it ends, a notice offers **Sign in again**. If the session ends while you work, the sign-in dialog opens over the current page, so you keep your place and unsaved input.
+A browser session lasts for `auth.sessionTokenTtlSeconds`, and never longer than the API key it came from. It has the same role, scope, and permissions as that key.
 
 When you are signed in, the top bar shows the mode and daemon address, for example `Team · signet.example.com`. Select it to see **Signed in as**, **Role**, **Expires**, and **Sign out of this browser**. Outside organization mode, revoking an API key stops new sign-ins with it, but sessions already started from it last until they expire.
 
@@ -66,7 +66,6 @@ The sidebar has five pages and **Settings**:
 | Settings | `#settings/<section>` | Workspace, network, inference, secrets, API keys, connectors, logs, advanced options, licenses |
 
 - **Expand sidebar** / **Collapse sidebar**, or Ctrl+B (⌘B on macOS), shows or hides page names.
-- The theme button cycles system, light, and dark.
 - Ctrl+, (⌘, on macOS) opens Settings.
 
 ## Home
@@ -83,18 +82,11 @@ Home has two columns, **Today** and **System**.
 
 ## Sources on Home
 
-Expand **Sources** and choose **Connect a source** to open **Add a source**. It offers **Files**, **Web page**, and **Agent transcripts** under **Import**, and **Obsidian**, **GitHub**, **Notion**, and **Discord** under **Connect**. [Connect sources and import documents](/getting-started/connect-sources/) walks through each form.
+Expand **Sources** and choose **Connect a source** to open **Add a source**. [Connect sources and import documents](/getting-started/connect-sources/) walks through each form.
 
-Expand a source row to see its path, health, artifact and chunk counts, last index time, and indexing progress. Each row has:
-
-- **Re-index**, which indexes the source again with its saved settings. Imported files don't have it.
-- **Snapshot**, which downloads the source's artifacts as a JSON file.
-- **Remove**, which asks you to confirm with **Remove source**, then deletes what Signet indexed from it. See [Removing a source](/sources/#removing-a-source).
-- **Copy path**, and for Obsidian, **Choose vault folder**, which moves the source to a different folder and indexes that folder under the same name and excludes.
+Expand a source row to see its path, health, artifact and chunk counts, last index time, and indexing progress. See [Re-index, move, or remove a source](/getting-started/connect-sources/#re-index-move-or-remove-a-source).
 
 The connect forms cover the common case. Set Discord filters, sync modes, cache paths, GitHub resource types, and item limits from the CLI or the API; see [Sources](/sources/) and the [Discord source API](/api/documents-sources/#post-api-sources-discord).
-
-Follow transcript import jobs under **Settings → Data & files → File imports**. To pause, resume, retry, or cancel one, use [`signet sources imports`](/sources/#transcript-imports).
 
 ## Memory graph
 

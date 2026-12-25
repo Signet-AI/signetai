@@ -5,7 +5,7 @@ description: "React hooks, Vercel AI SDK and OpenAI tool adapters, and lifecycle
 
 ## React
 
-`@signetai/sdk/react` exports `SignetProvider`, `useSignet`, `useMemorySearch`, and `useMemory`. It needs `react` 18 or later.
+`@signetai/sdk/react` exports `SignetProvider`, `useSignet`, `useMemorySearch`, and `useMemory`.
 
 ```tsx
 import { SignetProvider, useMemorySearch } from "@signetai/sdk/react";

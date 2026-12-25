@@ -3,7 +3,7 @@ title: "Sessions and hooks API"
 description: "Harness hook, session, cross-agent messaging, and board endpoints."
 ---
 
-Harness hook, session, cross-agent messaging, and board endpoints. For how
+For how
 the hooks fit into a harness session, see [Hooks](/hooks/).
 
 [Back to HTTP API overview](/api/).
@@ -178,7 +178,7 @@ transcripts, use `session_search` or
 | Field | Notes |
 |---|---|
 | `inject`, `dynamicContext` | Memory context, or `""`. |
-| `clockContext` | Current time in the daemon's timezone. It is not part of `contextHash`, so a clock-only change does not invalidate cached memory context. |
+| `clockContext` | Current time in the daemon's timezone. |
 | `memoryCount` | Number of injected memories. |
 | `engine`, `queryTerms` | Diagnostic. |
 | `sessionKnown` | Whether the daemon already tracked the session. |
@@ -369,10 +369,8 @@ Otherwise nothing is captured and the response has `queued: false`.
 
 #### Skill usage scans
 
-A transcript file or staged upload is also scanned for skill invocations,
-without double counting. Calls that queue no capture, and
-[pre-compaction](#post-apihookspre-compaction), scan in the background after
-the response. Inline transcripts on a final capture are not scanned.
+A transcript file or staged upload is also scanned for skill invocations.
+Inline transcripts on a final capture are not scanned.
 
 **Response**
 
@@ -517,8 +515,8 @@ with `reason` `busy` or `upload_unavailable`, both retryable.
 ### GET /api/hooks/session-end/uploads/:id
 
 Returns `200 { "uploadId": "<id>", "receivedBytes": 2097152, "chunkBytes":
-1048576 }`. Read the offset after a lost connection or client restart instead
-of assuming a lost acknowledgement means a lost write. Unknown or expired
+1048576 }`. Read the offset after a lost connection or client restart.
+Unknown or expired
 uploads return `404`.
 
 When every byte is uploaded, call
@@ -975,7 +973,7 @@ The response also echoes `project` when it was given.
 ### GET /api/sessions/:key/blackbox
 
 Returns a Black Box replay for one session: what evidence was visible to
-Signet at each point. It does not claim model causality. Requires `recall`
+Signet at each point. Requires `recall`
 permission.
 
 **Query:** `agent_id` / `agentId`, `project`, `at` (ISO timestamp for the
@@ -1014,8 +1012,7 @@ frame; invalid values return `400`), `limit` (1 to 500, default 500).
 
 ### POST /api/sessions/search
 
-Searches stored session transcripts. Powers the `session_search` MCP tool.
-Requires `recall` permission.
+Searches stored session transcripts. Requires `recall` permission.
 
 ```json
 {

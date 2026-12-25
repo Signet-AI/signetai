@@ -9,7 +9,7 @@ Two things keep a session's history available. Checkpoints are short snapshots u
 
 A checkpoint stores a digest of the session's current focus, its prompt count, and its recent memory queries and saves. Credentials in the digest and saves are redacted before storage. Signet records checkpoints periodically, before compaction, and when a session ends.
 
-Session start can add a recovery digest from an earlier checkpoint. The digest is historical background. Its prompts and instructions are not current user intent, and agents must not treat checkpoint text alone as authorization to act.
+Session start can add a recovery digest from an earlier checkpoint. The digest is historical background.
 
 ### Configuration
 
@@ -24,18 +24,10 @@ Checkpoints are configured under `memory.pipelineV2.continuity`. Values outside 
 | `retentionDays` | `7` | 1–90 | Days before old checkpoints are deleted |
 | `recoveryBudgetChars` | `2000` | 200–10000 | Character budget for the recovery digest |
 
-See [Pipeline configuration](/configuration/pipeline/) for the other pipeline controls.
-
 ## Session transcripts
 
-Session capture stores the conversation as JSONL and indexes it for the agent. When the session ends, the transcript is marked complete and becomes Dreaming's input for that session. Dreaming reads a sanitized view: tool calls become markers, tool outputs are omitted, and credentials are redacted. The stored transcript is not rewritten.
+Session capture stores the conversation as JSONL and indexes it for the agent. When the session ends, the transcript is marked complete and becomes Dreaming's input for that session. Dreaming reads a sanitized view: tool calls become markers, tool outputs are omitted, and credentials are redacted.
 
 To send a transcript along with a memory, use the `transcript` and `sourceId` fields of [`POST /api/memory/remember`](/api/memory/write-lifecycle/#post-apimemoryremember). Send the complete transcript.
 
 Recall can return short transcript excerpts as separate results. To read a whole conversation, use [`GET /api/sessions/:key/transcript`](/api/sessions-hooks/#get-apisessionskeytranscript).
-
-## MEMORY.md
-
-`MEMORY.md` is not canonical history. It is the current working-memory summary that Dreaming maintains, and it has no fixed set of sections. See [MEMORY.md](/pipeline/#memorymd).
-
-Markdown transcripts and summaries written by earlier versions of Signet remain readable.

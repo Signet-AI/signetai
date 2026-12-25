@@ -19,7 +19,7 @@ A future model may treat memories, transcripts, documents, and connected sources
 evidence artifact -> derived interpretation -> audited current view
 ```
 
-The proposed concepts are artifacts, observations, claim slots, claim values, reducers, current views, proposals, questions, actions, and policies. These names describe a target for design work, not a promise of shipped features.
+The proposed concepts are artifacts, observations, claim slots, claim values, reducers, current views, proposals, questions, actions, and policies.
 
 ## What exists today
 

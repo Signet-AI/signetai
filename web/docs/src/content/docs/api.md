@@ -4,17 +4,12 @@ description: "Signet daemon HTTP API overview: connection, conventions, errors, 
 ---
 
 The Signet [daemon](/daemon/) serves a JSON HTTP API at
-`http://localhost:3850` by default. The CLI, dashboard, SDK, MCP server, and
-harness connectors all use it.
+`http://localhost:3850` by default.
 
 > Path note: `$SIGNET_WORKSPACE` means your active Signet workspace path.
 > Default is `~/.agents`, configurable via `signet workspace set <path>`.
 
 ## Connection
-
-```
-Base URL: http://localhost:3850
-```
 
 The port, the host clients call, and the address the daemon binds are set by
 `SIGNET_PORT`, `SIGNET_HOST`, and `SIGNET_BIND`. See
@@ -45,16 +40,6 @@ credential returns `401`. See
 - Errors are `{ "error": "human-readable message" }`. Many routes add a
   machine-readable `reason` or `code`, and some add fields such as `status`,
   `required`, `retryable`, or `missingCapabilities`.
-- Many repair results, some hook results, and API key validation errors include
-  an `outcome` object that says what happened, such as `completed`, `refused`,
-  or `invalid`.
-  See [Repair](/api/operations/#repair).
-
-## Local workspace maintenance
-
-`POST /api/maintenance/core` inspects, snapshots, and exports the workspace
-database. It requires `admin` over a local connection. See
-[Local core maintenance](/api/operations/#local-core-maintenance).
 
 ## Authentication
 

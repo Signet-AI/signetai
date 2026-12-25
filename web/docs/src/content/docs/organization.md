@@ -53,7 +53,7 @@ Agents organize memory. A role says what someone can do; teams decide which shar
 |---|---|
 | Personal agent | One person's own memory. |
 | Team agent | Memory shared by one team. |
-| Agent for everyone | A team agent owned by Everyone, such as a support bot. Every active person can use it, including people who join later. |
+| Agent for everyone | A team agent owned by Everyone, such as a support bot. |
 | Organization agent | Reads across every agent your classifications allow. There is exactly one. |
 
 ### Who can use an agent
@@ -81,7 +81,7 @@ The default agent model is `personal`:
 
 With the `single` model, default writes go to the organization agent. Administrators choose the model under **Settings → General → Agent model**.
 
-A connector key is bound to one agent. A request that names a different agent is refused. Signet records the author from the credential.
+A connector key is bound to one agent. A request that names a different agent is refused.
 
 ## Classifications
 

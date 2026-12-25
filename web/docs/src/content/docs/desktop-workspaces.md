@@ -20,7 +20,7 @@ Until you do, the tray shows **Signed out: run signet login on this machine**.
 3. Choose **Sign in through your browser**. Check that the code on the workspace screen matches the code in your browser, then approve the device.
 4. Return to Signet and choose **Open organization dashboard**.
 
-The instance must run in `team` mode. In organization mode, the app never starts a local daemon.
+The instance must run in `team` mode.
 
 ## Where your login is stored
 
@@ -41,9 +41,7 @@ The workspace screen shows your organization name and when your session expires.
 | Access not permitted (403) | Get the access the message names, or ask an administrator what you need. Then choose **Retry connection**. |
 | Workspace unavailable | Check the instance URL and that the instance runs in `team` mode. |
 
-A network failure never switches you to local mode.
-
-**Sign out** revokes the session and removes the shared CLI and desktop login. If sign-out fails, try again.
+**Sign out** revokes the session and removes the shared CLI and desktop login.
 
 ## Return to local memory
 

@@ -5,8 +5,6 @@ description: "Install the Signet plugin and MCP server into OpenCode, and see wh
 
 The OpenCode connector installs a Signet plugin and Signet's MCP server. The plugin adds Signet context when a session starts, recall on each prompt, messages from other agents, compaction guidance, and memory tools, and it records each user turn. The connector also writes your identity into OpenCode's global `AGENTS.md`.
 
-The plugin captures transcripts and sends hook events. It does not write memories from them. [Dreaming](/pipeline/) does that later from completed transcripts.
-
 ## Requirements
 
 - OpenCode.
@@ -19,8 +17,6 @@ signet connect opencode
 ```
 
 Selecting OpenCode during `signet setup` installs the same files. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
-
-`npx -y @signetai/connector-opencode install` runs the same connector. It still needs the Signet CLI.
 
 The connector writes to `~/.config/opencode`:
 
@@ -58,8 +54,6 @@ The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun
 | `session.deleted` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session. The daemon queues capture of the turns it recorded |
 
 `session.idle` is a turn boundary, not a session end. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
-
-Stable context and agent messages go into the system prompt. Recall and other changing context are added to the user message sent to the model provider.
 
 The plugin adds these tools, separate from the [MCP tools](/mcp/): `memory_search`, `memory_store`, `session_search`, `memory_get`, `memory_list`, `memory_modify`, `memory_forget`, `remember` (same as `memory_store`), and `recall` (same as `memory_search`).
 

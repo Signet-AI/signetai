@@ -3,7 +3,7 @@ title: "Authentication"
 description: "Reference for daemon auth modes, the auth config keys, credentials, roles, permissions, and rate limits."
 ---
 
-The daemon decides who may call it from `auth.mode`, the credential on each request, and the role and scope of that credential. This page is the reference.
+The daemon decides who may call it from `auth.mode`, the credential on each request, and the role and scope of that credential.
 
 - To share one daemon between people, use [Organizations](/organization/): individual accounts, device sign-in, and revocable connector keys. [Set up an organization](/organization/setup/) has the steps.
 - [Teams](/teams/) covers the legacy path: a `team` daemon that nobody has claimed, with a shared admin password and API keys.
@@ -70,12 +70,10 @@ For a trusted proxy, the daemon takes the client address from `X-Forwarded-For` 
 
 ### Tailscale serve and network binding
 
-The recommended way to reach a Signet from your other devices is `signet remote enable`. The daemon stays on loopback and `tailscale serve` provides HTTPS in front of it. The command checks that the public URL answers, then saves it and trusts loopback as a proxy. If a step fails, it undoes its changes. See [A Signet for one person](/organization/setup/#a-signet-for-one-person).
+The recommended way to reach a Signet from your other devices is `signet remote enable`. The daemon stays on loopback and `tailscale serve` provides HTTPS in front of it. The command checks that the public URL answers, then saves it and trusts loopback as a proxy. See [A Signet for one person](/organization/setup/#a-signet-for-one-person).
 
-- Do not use `tailscale funnel`, which publishes the instance to the internet. Remote access refuses to turn on while Funnel forwards to Signet.
-- Never point a proxy at the private local socket.
+- Do not use `tailscale funnel`, which publishes the instance to the internet.
 - A `local` daemon refuses proxied and non-loopback requests with `403 local_mode_loopback_only`.
-- Switching to `local` mode first removes the remote access Signet set up. If that fails, the daemon keeps its current mode.
 
 `network.mode: tailscale` and a non-loopback `SIGNET_BIND` work only in `team` mode. In other modes the daemon listens on `127.0.0.1` and logs a warning. A direct bind has no HTTPS: use it for the CLI and connectors, and `tailscale serve` for browsers and the desktop app. See [Network binding](/daemon/#network-binding) to check which addresses are bound.
 
@@ -176,8 +174,6 @@ A scope restricts a credential to one `agent`, `project`, or `user`. A request t
 
 - `admin` credentials ignore scope.
 - In `team` mode, a non-admin credential needs a scope. Without one, requests get `401 empty_scope`.
-
-For who may delete a session transcript, see [`DELETE /api/sessions/:key/transcript`](/api/sessions-hooks/#delete-apisessionskeytranscript).
 
 ## Rate limits
 

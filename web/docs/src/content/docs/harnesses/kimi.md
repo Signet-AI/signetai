@@ -5,8 +5,6 @@ description: "Connect Signet to Kimi Code with hook entries in config.toml and a
 
 The Kimi connector registers the Signet MCP server in Kimi's `mcp.json`, adds Signet hooks to Kimi's `config.toml`, and links your workspace skills. The MCP tools let the agent search and save memory when it decides to.
 
-The hooks send hook events. They do not write memories. [Dreaming](/pipeline/) decides later what becomes memory.
-
 ## Requirements
 
 - Kimi Code is installed.

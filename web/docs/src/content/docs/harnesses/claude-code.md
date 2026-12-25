@@ -5,8 +5,6 @@ description: "Connect Signet to Claude Code with command hooks in ~/.claude/sett
 
 The Claude Code connector installs command hooks and an MCP server. Each Claude Code session gets Signet identity and memory context at session start, recall on each prompt, messages from other agents, and summary instructions before compaction. The MCP tools let the agent search and save memory when it decides to.
 
-The hooks capture transcripts and send hook events. They do not write memories. [Dreaming](/pipeline/) reads captured transcripts later and decides what becomes memory.
-
 ## Requirements
 
 - Claude Code is installed.
@@ -28,8 +26,6 @@ The command changes these files:
 | `~/.claude.json` | Sets `mcpServers.signet`. Other servers are kept. |
 | `~/.claude/skills/<name>` | Adds one symlink for each skill directory in `<workspace>/skills`. A real directory with the same name is left alone. |
 | `~/.claude/CLAUDE.md` | Deleted only if an older Signet version generated it. A file you wrote is not touched. |
-
-Signet does not write `CLAUDE.md`. Identity and memory arrive through the session-start hook.
 
 The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
 
@@ -62,9 +58,7 @@ See the [MCP server reference](/mcp/) for the tools.
 
 `Stop` is a turn boundary and `SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
-The `Stop` hook runs in the background and never delays a turn. In print mode (`claude -p`), Claude Code can exit before it finishes, so the last reply can be missing. Subagent replies are not recorded as turns of the main session.
-
-The daemon also indexes Claude Code's own memory files under `~/.claude` as a source, so recall can return them. Signet does not change these files.
+The `Stop` hook runs in the background. In print mode (`claude -p`), Claude Code can exit before it finishes, so the last reply can be missing.
 
 ## Configuration
 

@@ -5,8 +5,6 @@ description: "Reference for SDK helper methods, error classes, exported types, a
 
 ## Helper methods
 
-These methods are built on the core client methods.
-
 | Method | Behavior |
 |---|---|
 | `waitForJob(jobId, { timeout?, interval? })` | Polls `GET /api/memory/jobs/:id` until `status` is `completed`, `failed`, `done`, or `dead`, and returns the last `JobStatus`. |
@@ -76,8 +74,6 @@ Check the subclasses before `SignetApiError` and `SignetNetworkError`, because `
 
 The root entry exports the client, transport, request, and response types, such as `SignetClientConfig`, `RequestControl`, `MemoryRecord`, `RecallResponse`, and `SecretExecJob`. `@signetai/sdk/node` exports the target, login, outbox, and transport types, such as `ResolvedTarget`, `NodeTransportOptions`, and `OutboxStatus`. The declaration files in the installed package are the complete reference for that version.
 
-Some methods declare their result inline instead of with a named type. To name one of those, derive it from the method: `Awaited<ReturnType<SignetClient["whoami"]>>`.
-
 ## Migration
 
 Client construction:
@@ -105,5 +101,3 @@ Names that are not SDK methods, and their replacements:
 | `listEntities`, `getEntity`, `listPinnedEntities` | `listKnowledgeEntities`, `getKnowledgeEntity`, `getPinnedEntities` |
 | `checkFtsConsistency` | `checkFts({ repair? })` |
 | `getConfig`, `setConfig` | `listConfig`, `writeConfig(file, content)` |
-
-The predictor methods always reject. See [Predictor methods](/sdk/knowledge-agents/#predictor-methods).

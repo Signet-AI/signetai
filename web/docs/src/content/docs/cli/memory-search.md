@@ -3,7 +3,7 @@ title: "Memory and search commands"
 description: "Save, recall, search, and list memories, search transcripts, and speed up recall from the Signet CLI."
 ---
 
-These commands need the daemon, except `signet accelerate` (see below). When the daemon is down, `remember`, `recall`, `search`, and `memory` print "Daemon is not running" and exit `5`; `session` exits `1`. See [Exit codes](/cli/environment/#daemon-not-running).
+These commands need the daemon, except `signet accelerate`. See [Exit codes](/cli/environment/#daemon-not-running).
 
 Against a signed-in organization, they act on the organization's memory.
 
@@ -35,14 +35,7 @@ signet remember "the incident started before it was reported" --occurred-at 2026
 | `--valid-from <iso>`, `--valid-until <iso>` | | When the fact is true. |
 | `--review-after <iso>` | | When to review the claim again. |
 
-Output:
-
-```
-✔ Saved memory: mem_abc123 (embedded)
-  Tags: devops,deploy
-```
-
-A long memory is saved in chunks, and the command prints each chunk's ID. A duplicate prints `Already saved`. A rejected save exits `1`.
+A long memory is saved in chunks, and the command prints each chunk's ID. A duplicate prints `Already saved`.
 
 ## `signet recall`
 

@@ -3,8 +3,7 @@ title: "Documents and sources API"
 description: "Document ingestion, source connections, file imports, and durable transcript imports."
 ---
 
-Request and response reference for documents, sources, file imports, and
-durable transcript imports. For connecting sources from the dashboard, see
+For connecting sources from the dashboard, see
 [Connect sources](/getting-started/connect-sources/) and [Sources](/sources/).
 
 [Back to HTTP API overview](/api/).
@@ -168,9 +167,7 @@ without turning it into saved memories. Source kinds are `obsidian`,
 An Obsidian root, a Discord `desktopCachePath`, or an import `paths` entry is
 refused with `400` when it is inside Signet's private workspace data (runtime,
 secrets, database, or transcript directories). An Obsidian or Discord root
-that contains one of those directories is also refused. An Obsidian vault
-rooted at `~` still works with the workspace at `~/.agents`, because hidden
-directories are not indexed.
+that contains one of those directories is also refused.
 
 **Concurrent changes**
 
@@ -437,13 +434,11 @@ rejected.
 
 **Response**: `202`, see [Add-source response](#add-source-response).
 
-Each page is indexed with its database-entry properties above the page
-Markdown. A page that is no longer shared is removed on a later sync.
+A page that is no longer shared is removed on a later sync.
 
 ### POST /api/sources/web
 
-Add or update a single public web page as a source. The page is fetched and
-indexed by the index job after the response.
+Add or update a single public web page as a source.
 
 **Request body**
 
@@ -680,7 +675,7 @@ or `null`.
 ## Durable transcript imports
 
 Durable transcript imports load Signet transcript export JSONL files as
-`import` sources. They are separate from `POST /api/sources/import`. The flow
+`import` sources. The flow
 is:
 
 1. `POST /api/sources/imports` creates a job and returns a `fileId` for each

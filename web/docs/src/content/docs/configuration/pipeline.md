@@ -50,7 +50,7 @@ memory:
 
 ## Maintenance
 
-The maintenance worker runs diagnostics on a timer and repairs what it finds. [Workers and maintenance](/pipeline/workers-maintenance/#maintenance) describes a cycle. [Diagnostics](/diagnostics/) covers running repairs by hand.
+The maintenance worker runs diagnostics on a timer and repairs what it finds. [Diagnostics](/diagnostics/) covers running repairs by hand.
 
 ### `autonomous`
 
@@ -89,7 +89,7 @@ See [Documents](/documents/) and [Sources](/sources/) for ingest behavior.
 
 ## Embedding tracker
 
-The tracker keeps memory embeddings current. It does not run when `embedding.provider` is `none`. [Workers and maintenance](/pipeline/workers-maintenance/#embedding-tracker) describes a cycle.
+The tracker keeps memory embeddings current. It does not run when `embedding.provider` is `none`.
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|

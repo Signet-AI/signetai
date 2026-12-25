@@ -5,7 +5,7 @@ description: "How Signet separates evidence from current knowledge, who writes t
 
 Signet's knowledge architecture is the scoped, audited ontology that sits above raw memories, transcripts, and source artifacts. It gives recall and agents an inspectable structure built from user-owned evidence. It does not replace recall search.
 
-This page explains the model. Objects, operations, and settings are in the [Knowledge Graph reference](/knowledge-graph/). Routes are in the [knowledge and ontology API](/api/knowledge-ontology/).
+Objects, operations, and settings are in the [Knowledge Graph reference](/knowledge-graph/). Routes are in the [knowledge and ontology API](/api/knowledge-ontology/).
 
 ## Evidence and current truth
 
@@ -15,7 +15,7 @@ Evidence records what was said or seen: memories, session transcripts, artifacts
 
 Current truth is what Signet should act on now. It lives in the ontology as entities, aspects, values, and links.
 
-A transcript can show that someone said a thing. An assertion can record who said it, when, and with what confidence. A claim value is what Signet uses today. Provenance links them, but each has its own lifecycle.
+A transcript can show that someone said a thing. An assertion can record who said it, when, and with what confidence. A claim value is what Signet uses today.
 
 ## The ontology hierarchy
 
@@ -37,8 +37,6 @@ entity
 
 Links are directed, typed edges between entities, each with a strength and a confidence. A `related_to` link must state a reason, so loose links stay explainable.
 
-Tasks are entities with a status and an expiry, so finished work does not have to be modeled as permanent knowledge.
-
 ## Who writes the graph
 
 [Dreaming](/pipeline/extraction-decisions/) is the only automatic writer of semantic entities, aspects, claim values, and links. It reads evidence in passes and applies changes through the same audited operations that explicit edits use.
@@ -55,7 +53,7 @@ Small, explicit edits apply directly. Proposals are for broad refactors, duplica
 
 ## Epistemic assertions
 
-An assertion records that a speaker claimed, believed, observed, decided, preferred, denied, or questioned something about an entity. It does not change current truth. Assertions are created, linked to a claim value, archived, or superseded through their own endpoints, not through the three modes above.
+An assertion records that a speaker claimed, believed, observed, decided, preferred, denied, or questioned something about an entity. It does not change current truth.
 
 `speaker` is attribution, not identity: it says who made the statement, not which agent recorded it.
 
@@ -63,11 +61,11 @@ An assertion records that a speaker claimed, believed, observed, decided, prefer
 
 Every applied operation is recorded with its payload, rationale, evidence, actor, and result. Replaced values become `superseded` instead of being deleted, and entities, aspects, and links are archived, so their history stays reviewable.
 
-Signet also records detected conflicts between active values in the same claim slot. The record is an audit aid. It does not pick a winner or change which value is current.
+Signet also records detected conflicts between active values in the same claim slot. It does not pick a winner or change which value is current.
 
 ## How the graph shapes recall
 
-The graph is one source of candidates in recall, not the whole system. When traversal is enabled, recall picks the entities most relevant to the project or query. It collects constraints, memories behind the highest-weighted aspects, memories that mention those entities, and the same for closely linked entities. Those candidates are ranked together with keyword and vector results. Pinned entities are included by default.
+The graph is one source of candidates in recall, not the whole system. When traversal is enabled, recall picks the entities most relevant to the project or query. It collects constraints, memories behind the highest-weighted aspects, memories that mention those entities, and the same for closely linked entities. Those candidates are ranked together with keyword and vector results.
 
 For recall itself, see [Memory](/memory/). For traversal settings, see the [Knowledge Graph reference](/knowledge-graph/#traversal).
 

@@ -7,7 +7,7 @@ description: "How Signet keeps evidence separate from derived knowledge, and how
 
 Signet separates source evidence from the knowledge derived from it. A memory, transcript, document, or other source is stored as evidence first. It stays available for recall, provenance, and later processing.
 
-Dreaming is the background process that turns evidence into knowledge. It reads evidence with a model and submits audited changes: entities, aspects, claims, and links. It does not rewrite the evidence it used. The daemon, not the model, validates and applies every change.
+Dreaming is the background process that turns evidence into knowledge. It reads evidence with a model and submits audited changes: entities, aspects, claims, and links. It does not rewrite the evidence it used.
 
 For the graph model, see [Knowledge architecture](/knowledge-architecture/).
 
@@ -21,11 +21,11 @@ For the graph model, see [Knowledge architecture](/knowledge-architecture/).
 
 ## Dreaming passes
 
-A pass covers one or more agents. If nothing is waiting, a scheduled pass skips the model call. A pass you trigger with a request runs against evidence already recorded.
+If nothing is waiting, a scheduled pass skips the model call. A pass you trigger with a request runs against evidence already recorded.
 
 ### 1. Select evidence
 
-Dreaming reads explicit memories, source artifacts, and completed transcripts that it has not finished reviewing. New evidence goes first, but older sources that have been waiting get a share of every pass. Credentials are redacted before the model sees the evidence.
+Dreaming reads explicit memories, source artifacts, and completed transcripts that it has not finished reviewing. Credentials are redacted before the model sees the evidence.
 
 ### 2. Reason with bounded capabilities
 
@@ -71,12 +71,4 @@ If no inference provider is connected, the scheduler reports `blocked` with `rea
 
 ## Content normalization and deduplication
 
-Before storing content, Signet normalizes line endings and trims leading and trailing whitespace. Internal whitespace and casing are kept.
-
 When looking for duplicates, Signet ignores differences in case, spacing, and common trailing punctuation.
-
-## Source truth and semantic truth
-
-Evidence is kept for provenance and recovery. Claims and links are the current view derived from it, and Dreaming may revise them as new evidence arrives. A revision does not rewrite the evidence behind the earlier state.
-
-This separation makes the graph repairable. When a source is removed or new evidence contradicts a claim, Signet can review the derived knowledge without pretending the original source never existed.

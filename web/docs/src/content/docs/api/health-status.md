@@ -3,9 +3,6 @@ title: "Health and status API"
 description: "Health probes, daemon status, queue diagnostics, runtime features, and dashboard support endpoints."
 ---
 
-Health probes, daemon status, queue diagnostics, runtime features, and
-dashboard support endpoints.
-
 [Back to HTTP API overview](/api/).
 
 Other diagnostics routes (`GET /api/diagnostics`, workloads, transcripts,
@@ -284,7 +281,7 @@ for artifact and audit diagnostics.
 Embedding token usage recorded by the daemon: `total` and `today`
 (`{ requests, tokens }`), `bySource` (`memory-capture`, `artifact-index`,
 `recall`, `dreaming`, `other`), and `byProvider` (the provider that served the
-request). Token counts are Signet's own, not the provider's.
+request).
 
 **Organization mode**
 
@@ -298,8 +295,7 @@ status.
 
 ### GET /api/status/workspace
 
-Workspace statistics for the daemon's resolved agent. The caller cannot select
-another agent. Standard daemon authentication.
+Workspace statistics for the daemon's resolved agent. Standard daemon authentication.
 
 **Response**
 
@@ -469,5 +465,4 @@ GitHub repository and fall back to the installed copy; `source` is `github` or
 unavailable from both sources and `500` on other errors.
 
 To serve a different dashboard build, set `SIGNET_DASHBOARD_DIR` to a directory
-that contains its `index.html`. If no dashboard is available, `GET /` returns a
-minimal HTML page with links to key API endpoints.
+that contains its `index.html`.

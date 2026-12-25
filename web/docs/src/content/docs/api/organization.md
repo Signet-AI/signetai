@@ -55,8 +55,6 @@ session cookies. Returns `{ user, expiresAt, csrf }`.
 | `403` | `org_policy` | The daemon is not in `team` mode. |
 | `409` | `conversion_in_progress` | A conversion revert is unfinished. |
 
-A prepared but uncommitted conversion is cancelled by the claim.
-
 ### POST /api/org/bootstrap
 
 Prepares operator bootstrap on an unclaimed `team` instance. Takes the setup
@@ -368,8 +366,7 @@ apply to administrators. List totals count only readable items.
 
 Recall, search, MCP recall, and prompt context all take read access from the
 credential. A request body cannot widen it. Content you cannot read does not
-affect ranking. A memory you can read stays current when its successor is
-hidden from you.
+affect ranking.
 
 Memory, document, artifact, and transcript responses include `authorUserId`.
 Transcripts also include `speakerUserId`. These name the original contributor,

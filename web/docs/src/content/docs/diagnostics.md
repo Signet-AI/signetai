@@ -3,7 +3,7 @@ title: "Diagnostics"
 description: "Find out why a Signet daemon is down, not ready, or misbehaving, and run the narrowest repair that fixes it."
 ---
 
-Use this page when the daemon will not start, is not ready, or behaves wrongly. Start from the symptom, collect the evidence it names, then take the narrowest action. Request and response shapes are in [Health and status API](/api/health-status/) and [Operations API](/api/operations/).
+Use this page when the daemon will not start, is not ready, or behaves wrongly. Request and response shapes are in [Health and status API](/api/health-status/) and [Operations API](/api/operations/).
 
 Never delete the database, the auth secret, or the workspace to make a check pass. Back up the workspace before a broad repair, and restore from a verified backup if integrity is lost.
 
@@ -94,13 +94,7 @@ signet repair queue cancel --apply          # retire obsolete dead or completed 
 signet repair queue prune --apply           # delete old cancelled, dead, or completed jobs
 ```
 
-| Flag | Applies to | Meaning |
-|---|---|---|
-| `--ids <list>` | requeue, cancel, prune | Comma-separated job IDs. |
-| `--older-than <duration>` | requeue, cancel, prune | For example `7d`, `12h`, `30m`. Default `30d` for cancel, `90d` for prune. |
-| `--error-pattern <pattern>` | requeue, cancel | Only jobs whose error contains this text. |
-| `--max-batch <n>` | requeue, prune | Row cap. Default 50 for requeue, 1000 (maximum) for prune. |
-| `--apply` | all | Make the change. |
+Options and defaults are in the [CLI reference](/cli/operations/#signet-repair-queue).
 
 If a worker died while holding jobs, `POST /api/repair/release-leases` returns its stale jobs to the queue. To stop extraction while you investigate, run `signet daemon pause`; resume with `signet daemon resume`.
 
@@ -124,7 +118,7 @@ Most repair actions, including the `signet repair queue` actions, pass a gate be
 
 - `memory.pipelineV2.autonomous.frozen: true` refuses gated repairs for every caller.
 - Callers are operators by default. A request with `x-signet-actor-type: agent` is refused when `memory.pipelineV2.autonomous.enabled` is false, and otherwise is limited by the cooldowns and hourly budgets in [Pipeline configuration](/configuration/pipeline/#maintenance).
-- `x-signet-reason`, `x-signet-actor`, and `x-signet-request-id` set the audit details for most repairs. When the request has a credential, its subject is recorded instead of `x-signet-actor`.
+- `x-signet-reason`, `x-signet-actor`, and `x-signet-request-id` set the audit details for most repairs.
 
 A gated repair reports what happened in `outcome`. The status is 403 when policy refuses it, 429 for a cooldown or budget, 409 when another repair is running, and 500 when the repair failed. Read `outcome.reason` before you retry.
 
@@ -135,5 +129,3 @@ A gated repair reports what happened in `outcome`. The status is 403 when policy
 3. Restart only when the evidence points to a stuck process.
 4. Run one narrow repair whose precondition holds.
 5. Run the same checks again and record the result.
-
-Related: [Daemon](/daemon/), [Self-Hosting](/self-hosting/), [Telemetry](/analytics/), [Analytics and logs API](/api/telemetry-logs/).
