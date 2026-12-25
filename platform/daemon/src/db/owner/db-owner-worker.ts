@@ -158,6 +158,7 @@ export function runDbOwnerWorker(): void {
 	if (dbPath === undefined) throw new Error("DB owner requires SIGNET_DB_OWNER_DB_PATH");
 	const ownerDbPath = dbPath;
 	const cancellationRegistryPath = process.env.SIGNET_DB_OWNER_CANCEL_REGISTRY;
+	const retirementPath = process.env.SIGNET_DB_OWNER_RETIREMENT_PATH;
 	function cancellationRequested(jobId: string): boolean {
 		if (cancellationRegistryPath === undefined) return false;
 		try {
@@ -372,6 +373,7 @@ export function runDbOwnerWorker(): void {
 			now: new Date().toISOString(),
 			deferMigrations: true,
 			bindToParent: expectedParent,
+			retirementPath,
 		});
 		coreConnection = coreHandle.connection();
 		db = coreConnection;
@@ -1543,10 +1545,14 @@ export function runDbOwnerWorker(): void {
 		}
 	}
 
+	function ownerWritesRetired(): boolean {
+		return staleEpoch || (retirementPath !== undefined && existsSync(retirementPath));
+	}
+
 	function requireOwnerForExternalWrite(): void {
-		if (exiting) throw new DbOwnerError(RETIRING_ERROR.code, RETIRING_ERROR.message);
-		if (staleEpoch) throw new DbOwnerEpochRetiredError();
 		if (orphanedBy(undefined)) throw new DbOwnerError("OWNER_ORPHANED", "DB owner parent exited; write refused");
+		if (exiting) throw new DbOwnerError(RETIRING_ERROR.code, RETIRING_ERROR.message);
+		if (ownerWritesRetired()) throw new DbOwnerEpochRetiredError();
 	}
 
 	async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
@@ -1825,7 +1831,7 @@ export function runDbOwnerWorker(): void {
 			const { captureSessionTranscriptOwned } = await import("../../transcripts/store/session-transcripts");
 			requireOwnerForExternalWrite();
 			const root = bindTranscriptWorkspace(job.request.input.input.basePath);
-			const result = await captureSessionTranscriptOwned(db, job.request.input, root);
+			const result = await captureSessionTranscriptOwned(db, job.request.input, root, requireOwnerForExternalWrite);
 			context.committed = true;
 			return result;
 		}
@@ -2238,7 +2244,7 @@ export function runDbOwnerWorker(): void {
 						jobId: job.id,
 						outcome: "failed",
 						error:
-							staleEpoch && failure.code === RETIRING_ERROR.code
+							failure.code === RETIRING_ERROR.code && ownerWritesRetired()
 								? serializeError(new DbOwnerEpochRetiredError())
 								: failure,
 						metrics: { startedAt, finishedAt: Date.now() },

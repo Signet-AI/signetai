@@ -34,21 +34,25 @@ export interface TranscriptAuditWrite {
 	readonly latestPath: string;
 }
 
-export async function writeTranscriptAudit(params: {
-	readonly basePath?: string;
-	readonly agentId: string;
-	readonly sourceIdentity: string;
-	readonly sourcePath: string | null;
-	readonly sourceSha256: string | null;
-	readonly sourceSizeBytes: number | null;
-	readonly sourceFormat: string | null;
-	readonly sessionId: string;
-	readonly sessionKey: string | null;
-	readonly preview?: string;
-	readonly capturedAt?: string;
-}): Promise<TranscriptAuditWrite> {
+export async function writeTranscriptAudit(
+	params: {
+		readonly basePath?: string;
+		readonly agentId: string;
+		readonly sourceIdentity: string;
+		readonly sourcePath: string | null;
+		readonly sourceSha256: string | null;
+		readonly sourceSizeBytes: number | null;
+		readonly sourceFormat: string | null;
+		readonly sessionId: string;
+		readonly sessionKey: string | null;
+		readonly preview?: string;
+		readonly capturedAt?: string;
+	},
+	requireOwner?: () => void,
+): Promise<TranscriptAuditWrite> {
 	const basePath = params.basePath ?? resolveWorkspacePath().path;
 	const dir = getTranscriptAuditDir(basePath);
+	requireOwner?.();
 	await mkdir(dir, { recursive: true });
 	const fileName = `${auditToken(params.agentId, params.sourceIdentity, params.sourceSha256)}.json`;
 	if (!isSafeAuditName(fileName)) throw new Error("invalid transcript audit file name");
@@ -68,7 +72,9 @@ export async function writeTranscriptAudit(params: {
 		preview: boundedPreview(params.preview),
 	};
 	try {
+		requireOwner?.();
 		await writeFile(tempPath, `${JSON.stringify(record)}\n`, "utf8");
+		requireOwner?.();
 		await rename(tempPath, latestPath);
 	} finally {
 		await unlink(tempPath).catch(() => undefined);

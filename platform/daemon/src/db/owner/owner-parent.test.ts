@@ -7,7 +7,16 @@ import { localTestReadScope } from "../../recall/scope/test-support/local-read-s
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { pipeline } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +28,7 @@ describe("DB owner parent binding", () => {
 		["recall", "shutdown"],
 		["recall", "eof"],
 		["recall", "retire_writes"],
+		["recall", "rollback"],
 		["autocommit", "retire_writes"],
 		["vacuum", "retire_writes"],
 		["transcript", "retire_writes"],
@@ -49,7 +59,8 @@ describe("DB owner parent binding", () => {
 			const now = new Date().toISOString();
 			let worker: ReturnType<typeof launch> | undefined;
 			function launch() {
-				return spawn(process.execPath, [workerPath], {
+				const args = command === "rollback" ? ["--preload", fixture, workerPath] : [workerPath];
+				return spawn(process.execPath, args, {
 					stdio: ["pipe", "pipe", "inherit"],
 					env: {
 						...process.env,
@@ -89,7 +100,7 @@ describe("DB owner parent binding", () => {
 											loader: "ts",
 										};
 									});
-								} else {
+								} else if (command !== "rollback") {
 									build.onResolve({ filter: importFilter }, (args) =>
 										args.kind === "dynamic-import" ? { path: fixture } : undefined,
 									);
@@ -282,6 +293,22 @@ describe("DB owner parent binding", () => {
 						},
 					});
 				}
+				if (command === "rollback") {
+					await waitFor(() => resultFor("pending") !== undefined);
+					expect(resultFor("pending")).toMatchObject({
+						outcome: "failed",
+						error: { message: "injected access-tracking commit failure" },
+					});
+					await waitFor(() => child.exitCode !== null);
+					expect(child.exitCode).toBe(1);
+					const db = new Database(dbPath, { readonly: true });
+					try {
+						expect(db.query("SELECT access_count FROM memories WHERE id='fixture'").get()).toEqual({ access_count: 0 });
+					} finally {
+						db.close();
+					}
+					return;
+				}
 				await waitFor(() => existsSync(entered));
 				expect(existsSync(entered)).toBe(true);
 				if (command === "eof") child.stdin.end();
@@ -373,6 +400,7 @@ describe("DB owner parent binding", () => {
 			readonly holdWriteLock: boolean;
 			readonly pausedBacklog?: number;
 			readonly commitProbeTable?: string;
+			readonly rewrite?: "vacuum" | "vacuum-copyback" | "snapshot";
 		},
 	): Promise<{
 		readonly result: Record<string, unknown> | undefined;
@@ -383,6 +411,25 @@ describe("DB owner parent binding", () => {
 		const dbPath = join(directory, "memory.db");
 		const releaseFile = join(directory, "release-parent");
 		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
+		const destination = join(directory, "partial-snapshot.db");
+		const vacuumState = (db: Database) => ({
+			pages: db.query("PRAGMA page_count").get(),
+			mode: db.query("PRAGMA auto_vacuum").get(),
+		});
+		let beforeRewrite: ReturnType<typeof vacuumState> | undefined;
+		if (options.rewrite !== undefined) {
+			const seed = new Database(dbPath);
+			try {
+				seed.exec(`PRAGMA journal_mode=DELETE; PRAGMA auto_vacuum=NONE; VACUUM;
+					CREATE TABLE rewrite_fixture (data BLOB);
+					WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<40000)
+					INSERT INTO rewrite_fixture SELECT zeroblob(8192) FROM n;
+					DELETE FROM rewrite_fixture WHERE rowid % 4 = 0`);
+				beforeRewrite = vacuumState(seed);
+			} finally {
+				seed.close();
+			}
+		}
 		const pauseFile = join(directory, "pause-reader");
 		const parentArgs = [
 			join(import.meta.dir, "../../../test-support/orphan-parent.ts"),
@@ -424,9 +471,9 @@ describe("DB owner parent binding", () => {
 				newline = buffered.indexOf("\n");
 			}
 		});
-		const waitFor = async (predicate: () => boolean, timeoutMs: number): Promise<boolean> => {
+		const waitFor = async (predicate: () => boolean, timeoutMs: number, intervalMs = 10): Promise<boolean> => {
 			const deadline = Date.now() + timeoutMs;
-			while (!predicate() && Date.now() < deadline) await Bun.sleep(10);
+			while (!predicate() && Date.now() < deadline) await Bun.sleep(intervalMs);
 			return predicate();
 		};
 		const submit = (id: string, lane: string, body: unknown): void => {
@@ -484,8 +531,46 @@ describe("DB owner parent binding", () => {
 						transaction: { statements: [{ sql: "SELECT hex(zeroblob(120000)) AS v", result: "all" }] },
 					});
 			}
-			submit(jobId, "write", request);
-			if (options.commitProbeTable === undefined) {
+			const rewrite = options.rewrite;
+			if (rewrite !== undefined) {
+				const now = new Date().toISOString();
+				const bytesRead = () => Number(/^rchar:\s+(\d+)/m.exec(readFileSync(`/proc/${workerPid}/io`, "utf8"))?.[1]);
+				const bytes = (path: string) => statSync(path, { throwIfNoEntry: false })?.size ?? 0;
+				const initialRead = bytesRead();
+				const initialWal = bytes(`${dbPath}-wal`);
+				submit(
+					jobId,
+					"maintenance",
+					rewrite !== "snapshot"
+						? { kind: "vacuum_conversion" }
+						: {
+								kind: "storage_snapshot",
+								command: {
+									op: "storage.snapshot",
+									payload: {
+										destination,
+										now,
+										principal: { kind: "workspaceMaintenance", operatorId: "owner-parent-test", local: true },
+										freeBytes: 2_000_000_000,
+										budget: { deadlineMs: 30_000, maxWorkUnits: 50_000, maxBytes: 1_000_000_000, maxRows: 100_000 },
+									},
+								},
+							},
+				);
+				const copying = () => {
+					if (rewrite === "snapshot") return bytes(destination) > 0;
+					if (rewrite === "vacuum-copyback") return bytes(`${dbPath}-wal`) > initialWal + 4 * 1024 * 1024;
+					return bytesRead() > initialRead + 16 * 1024 * 1024;
+				};
+				expect(await waitFor(() => copying() || resultFor(jobId) !== undefined, 30_000, 1)).toBe(true);
+				expect(resultFor(jobId)).toBeUndefined();
+				expect(parent.kill("SIGKILL")).toBe(true);
+			} else {
+				submit(jobId, "write", request);
+			}
+			if (rewrite !== undefined) {
+				await parentExited;
+			} else if (options.commitProbeTable === undefined) {
 				await Bun.sleep(300);
 				writeFileSync(releaseFile, "");
 			} else {
@@ -504,6 +589,19 @@ describe("DB owner parent binding", () => {
 			}
 			await waitFor(() => resultFor(jobId) !== undefined, 30_000);
 			const workerExited = await waitFor(() => !alive(workerPid), 10_000);
+			if (rewrite === "snapshot") {
+				for (const suffix of ["", "-wal", "-shm", "-journal"]) expect(existsSync(destination + suffix)).toBe(false);
+			}
+			if (rewrite !== undefined && rewrite !== "snapshot") {
+				expect(workerExited).toBe(true);
+				if (beforeRewrite === undefined) throw new Error("Missing pre-VACUUM state");
+				const after = new Database(dbPath, { readonly: true });
+				try {
+					expect(vacuumState(after)).toEqual(beforeRewrite);
+				} finally {
+					after.close();
+				}
+			}
 			if (options.commitProbeTable !== undefined) {
 				expect(workerExited).toBe(true);
 				const after = new Database(dbPath, { readonly: true });
@@ -530,6 +628,18 @@ describe("DB owner parent binding", () => {
 			await waitFor(() => workerPid === 0 || !alive(workerPid), 10_000);
 			rmSync(directory, { recursive: true, force: true });
 		}
+	}
+
+	for (const rewrite of ["vacuum", "vacuum-copyback", "snapshot"] as const) {
+		test.skipIf(process.platform !== "linux")(
+			`parent death interrupts an in-flight ${rewrite} without publishing it`,
+			async () => {
+				const outcome = await orphanScenario(`orphaned-${rewrite}`, undefined, { holdWriteLock: false, rewrite });
+				expect(outcome.result).toMatchObject({ outcome: "failed", error: { code: "OWNER_ORPHANED" } });
+				expect(outcome.workerExited).toBe(true);
+			},
+			120_000,
+		);
 	}
 
 	test.skipIf(process.platform === "win32")(

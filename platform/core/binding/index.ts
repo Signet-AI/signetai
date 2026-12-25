@@ -49,6 +49,7 @@ export interface OpenOptions {
 	readonly joinEpoch?: number;
 	readonly maintenance?: boolean;
 	readonly bindToParent?: number;
+	readonly retirementPath?: string;
 	readonly strict?: boolean;
 	readonly safeIntegers?: boolean;
 	readonly create?: boolean;

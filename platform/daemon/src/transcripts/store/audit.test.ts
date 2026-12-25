@@ -56,6 +56,39 @@ describe("transcript audit references", () => {
 		}
 	});
 
+	it.each([2, 3])(
+		"keeps the previous audit and removes in-flight files when ownership is revoked at write %i",
+		async (stopAt) => {
+			const root = mkdtempSync(join(tmpdir(), "signet-audit-"));
+			try {
+				const input = {
+					basePath: root,
+					agentId: "default",
+					sourceIdentity: "audit-retired",
+					sourcePath: null,
+					sourceSha256: null,
+					sourceSizeBytes: null,
+					sourceFormat: null,
+					sessionId: "session",
+					sessionKey: "session",
+					preview: "original",
+				};
+				const { latestPath } = await writeTranscriptAudit(input);
+				const original = readFileSync(latestPath, "utf8");
+				let writes = 0;
+				await expect(
+					writeTranscriptAudit({ ...input, preview: "unowned" }, () => {
+						if (++writes === stopAt) throw new Error("owner retired");
+					}),
+				).rejects.toThrow("owner retired");
+				expect(readFileSync(latestPath, "utf8")).toBe(original);
+				expect(readdirSync(join(root, ".daemon", "logs", "transcripts"))).toHaveLength(1);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("provides bounded age/size cleanup", async () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-audit-"));
 		try {
