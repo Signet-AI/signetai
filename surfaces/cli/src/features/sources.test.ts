@@ -158,6 +158,26 @@ describe("sources CLI features", () => {
 		expect(process.exitCode).not.toBe(1);
 	});
 
+	it.each([
+		[
+			"GitHub",
+			() => addGitHubSourceFromCli({ repo: ["Signet-AI/signetai"], resourceType: ["issues"] }, { agentsDir: dir }),
+		],
+		["Notion", () => addNotionSourceFromCli({ tokenRef: "NOTION_TOKEN" }, { agentsDir: dir })],
+		[
+			"Discord",
+			() =>
+				addDiscordSourceFromCli({ guild: ["123456789012345678"], tokenRef: "DISCORD_BOT_TOKEN" }, { agentsDir: dir }),
+		],
+	])("says how to index a %s source saved while the daemon is off (#2551)", async (_provider, add) => {
+		await add();
+
+		const output = logs.join("\n");
+		expect(output).toContain("signet daemon start");
+		expect(output).toContain("run this command again");
+		expect(output).not.toContain("signet daemon restart");
+	});
+
 	it("rejects raw Notion tokens and malformed max-pages values", async () => {
 		await addNotionSourceFromCli({ tokenRef: "NOTION_TOKEN", maxPages: "40oops" }, { agentsDir: dir });
 		await addNotionSourceFromCli({ tokenRef: `ntn_${"a".repeat(46)}` }, { agentsDir: dir });
