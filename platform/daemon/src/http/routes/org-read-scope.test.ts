@@ -1190,6 +1190,29 @@ test.each(["organization", "local"])(
 	},
 );
 
+test.each(["inline", "owner"])("%s changed JSON preserves __proto__ keys", async (lane) => {
+	const { readPointerMiddleware } = await import("../../recall/scope/pointers");
+	const scoped = new Hono();
+	scoped.use("*", async (c, next) => {
+		c.set("readResponseReader", localReader);
+		c.set("organization", await readOrganization());
+		await next();
+	});
+	scoped.use("*", readPointerMiddleware);
+	const input =
+		lane === "inline"
+			? '{"__proto__":{"keep":1,"compartment_id":42},"__proto_":"literal"}'
+			: '{"__proto__":{"keep":1,"sessionId":"unreadable-session"},"__proto_":"literal"}';
+	scoped.get("/", (c) => c.body(input, 200, { "Content-Type": "application/json" }));
+	const response = await scoped.request("/");
+	expect(response.status).toBe(200);
+	expect(await response.text()).toBe(
+		lane === "inline"
+			? '{"__proto__":{"keep":1},"__proto_":"literal"}'
+			: '{"__proto__":{"keep":1,"sessionId":null},"__proto_":"literal"}',
+	);
+});
+
 test("scoped JSON without references does not submit a pointer redaction job", async () => {
 	const { readPointerMiddleware } = await import("../../recall/scope/pointers");
 	const scoped = new Hono();

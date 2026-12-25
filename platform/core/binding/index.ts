@@ -2,7 +2,7 @@ import type { MigrateResult } from "./generated/index.ts";
 export type * from "./generated/index.ts";
 import { ClassifiedDestinationError } from "./write-principal.ts";
 import { pack } from "msgpackr/pack";
-import { unpack } from "msgpackr/unpack";
+import { Unpackr, unpack } from "msgpackr/unpack";
 import {
 	invoke,
 	native,
@@ -147,14 +147,11 @@ function restorePointerText(value: object): void {
 		Object.defineProperty(value, key, { value: item, enumerable: true, writable: true, configurable: true });
 }
 
-function decodePointerResult<T>(bytes: Uint8Array, escaped: boolean): T {
-	const result = decode<T>(bytes);
-	if (escaped && typeof result === "object" && result !== null) restorePointerText(result);
-	return result;
-}
-
 export function pure<T>(op: string, payload: unknown): T {
-	return decode(invoke(() => native.pure(pack({ op, payload: wirePayload(payload) }))));
+	return decode(
+		invoke(() => native.pure(pack({ op, payload: wirePayload(payload) }))),
+		op === "content.redactUnreferencedJson",
+	);
 }
 
 export function coreOperationMutates(op: string): boolean {
@@ -184,11 +181,23 @@ function normalizeWireNumbers(value: object): void {
 		}
 	}
 }
-function decode<T>(bytes: Uint8Array): T {
+const projectionUnpack = new Unpackr({ mapsAsObjects: false });
+
+function projectionValue(value: unknown): unknown {
+	if (value instanceof Map) return Object.fromEntries(Array.from(value, ([key, item]) => [key, projectionValue(item)]));
+	if (Array.isArray(value)) return value.map(projectionValue);
+	return value;
+}
+
+function decode<T>(bytes: Uint8Array, projection = false): T {
+	const packet = projection ? projectionUnpack.unpack(bytes) : unpack(bytes);
 	const response: {
 		readonly ok: T;
 		readonly error?: { readonly code: string; readonly message: string; readonly errno?: number };
-	} = unpack(bytes);
+	} =
+		packet instanceof Map
+			? Object.fromEntries(Array.from(packet, ([key, item]) => [key, projectionValue(item)]))
+			: packet;
 	normalizeWireNumbers(response);
 	if (response.error !== undefined) {
 		if (response.error.code === "classified_destination") throw new ClassifiedDestinationError();
@@ -214,16 +223,18 @@ export class CoreHandle {
 		return this.sql;
 	}
 	call<T>(op: string, payload: unknown, requestId?: string): T {
-		const encoded =
-			op === "content.redactPointers" || op === "content.publicResponse"
-				? pointerWirePayload(payload, op === "content.redactPointers")
-				: { payload: wirePayload(payload), escaped: false };
-		return decodePointerResult(
+		const projection = op === "content.redactPointers" || op === "content.publicResponse";
+		const encoded = projection
+			? pointerWirePayload(payload, op === "content.redactPointers")
+			: { payload: wirePayload(payload), escaped: false };
+		const result = decode<T>(
 			invoke(() =>
 				this.native.call(pack({ op, payload: encoded.payload, ...(requestId === undefined ? {} : { requestId }) })),
 			),
-			encoded.escaped,
+			projection,
 		);
+		if (encoded.escaped && typeof result === "object" && result !== null) restorePointerText(result);
+		return result;
 	}
 	close(): void {
 		this.sql.close();

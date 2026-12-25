@@ -37,7 +37,7 @@ export function inOriginalOrder(original: JsonValue, projected: JsonValue): Json
 		Array.isArray(projected)
 	)
 		return projected;
-	const ordered: Record<string, JsonValue> = {};
+	const ordered: Record<string, JsonValue> = Object.create(null);
 	for (const key of Object.keys(original))
 		if (Object.hasOwn(projected, key)) ordered[key] = inOriginalOrder(original[key] ?? null, projected[key] ?? null);
 	for (const key of Object.keys(projected)) if (!Object.hasOwn(ordered, key)) ordered[key] = projected[key] ?? null;
