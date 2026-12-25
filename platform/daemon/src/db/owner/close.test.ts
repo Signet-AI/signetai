@@ -132,12 +132,17 @@ test("path close fences an explicit replacement after an owner failure", async (
 		const spawn = spyOn(core, "spawnHidden");
 		try {
 			const replacement = within(reason(startDbOwnerWithRole(dbPath, "generic", { workerPath })));
-			const [outcome] = await Promise.all([replacement, closeDbOwner(dbPath)]);
-			expect(outcome).toMatchObject({ code: "DB_OWNER_CLOSED" });
+			const closing = closeDbOwner(dbPath);
+			const duringClose = within(reason(startDbOwnerWithRole(dbPath, "generic", { workerPath })));
+			const [before, during] = await Promise.all([replacement, duringClose, closing]);
+			expect(before).toMatchObject({ code: "DB_OWNER_CLOSED" });
+			expect(during).toMatchObject({ code: "DB_OWNER_CLOSED" });
 			expect(spawn).not.toHaveBeenCalled();
 		} finally {
 			spawn.mockRestore();
 		}
+		const reopened = await startDbOwnerWithRole(dbPath, "generic", { workerPath });
+		expect(reopened.health().state).toBe("ready");
 	} finally {
 		await closeDbOwner(dbPath);
 		await rm(directory, { recursive: true, force: true });
