@@ -1,6 +1,7 @@
 import { cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
+import { buildKimiHookEntries } from "../../../integrations/kimi/connector/src/index";
 import { repo } from "../../integration/org-mode/daemon";
 
 export interface HostSetup {
@@ -49,11 +50,16 @@ function text(value: unknown): string {
 	return typeof value === "string" ? value : "";
 }
 
+const cli = join(repo, "surfaces/cli/src/cli.ts");
+
+type HookInvocation = readonly string[] | { readonly installed: string };
+
 interface CliEvents {
-	readonly prompt: readonly string[];
-	readonly reply?: readonly string[];
-	readonly compact?: readonly string[];
-	readonly exit?: { readonly args: readonly string[]; readonly payload: object };
+	readonly start?: HookInvocation;
+	readonly prompt: HookInvocation;
+	readonly reply?: HookInvocation;
+	readonly compact?: HookInvocation;
+	readonly exit?: { readonly args: HookInvocation; readonly payload: object };
 	readonly transcript: boolean;
 }
 
@@ -61,23 +67,24 @@ function cliHost(harness: string, events: CliEvents): HostFactory {
 	return async ({ env, origin, root, sessionKey }) => {
 		const file = join(root, `${sessionKey}.jsonl`);
 		const common = { session_id: sessionKey, cwd: root, ...(events.transcript ? { transcript_path: file } : {}) };
-		const hook = async (args: readonly string[], payload: object): Promise<string> => {
-			const child = Bun.spawn(
-				[process.execPath, join(repo, "surfaces/cli/src/cli.ts"), "hook", ...args, "-H", harness],
-				{
-					cwd: root,
-					env: { ...env, SIGNET_DAEMON_URL: origin },
-					stdin: new Blob([JSON.stringify({ ...common, ...payload })]),
-					stdout: "pipe",
-					stderr: "pipe",
-				},
-			);
+		const hook = async (invocation: HookInvocation, payload: object): Promise<string> => {
+			const command =
+				"installed" in invocation
+					? ["sh", "-c", invocation.installed]
+					: [process.execPath, cli, "hook", ...invocation, "-H", harness];
+			const child = Bun.spawn(command, {
+				cwd: root,
+				env: { ...env, SIGNET_DAEMON_URL: origin },
+				stdin: new Blob([JSON.stringify({ ...common, ...payload })]),
+				stdout: "pipe",
+				stderr: "pipe",
+			});
 			const [stdout, stderr, code] = await Promise.all([
 				new Response(child.stdout).text(),
 				new Response(child.stderr).text(),
 				child.exited,
 			]);
-			if (code !== 0) throw new Error(`${harness} ${args.join(" ")} exited ${code}: ${stderr}${stdout}`);
+			if (code !== 0) throw new Error(`${command.join(" ")} exited ${code}: ${stderr}${stdout}`);
 			return stdout.trim();
 		};
 		const append = async (role: "user" | "assistant", content: string): Promise<void> => {
@@ -87,12 +94,13 @@ function cliHost(harness: string, events: CliEvents): HostFactory {
 					`${JSON.stringify({ type: role, sessionId: sessionKey, cwd: root, message: { role, content } })}\n`,
 				);
 		};
+		if (events.start) await hook(events.start, { hook_event_name: "SessionStart", source: "startup" });
 		return {
 			agentId: "default",
 			prompt: async (prompt) => {
 				const context = await hook(events.prompt, { hook_event_name: "UserPromptSubmit", prompt });
 				await append("user", prompt);
-				if (!events.prompt.includes("--codex-json")) return context;
+				if ("installed" in events.prompt || !events.prompt.includes("--codex-json")) return context;
 				return text(field(JSON.parse(context), "hookSpecificOutput", "additionalContext"));
 			},
 			reply: async (reply) => {
@@ -325,6 +333,12 @@ const hermes: HostFactory = async ({ env, origin, root, sessionKey }) => {
 	};
 };
 
+function kimiHook(event: string): HookInvocation {
+	const entry = buildKimiHookEntries([process.execPath, cli]).find((entry) => entry.event === event);
+	if (!entry) throw new Error(`The Kimi connector installs no ${event} hook`);
+	return { installed: entry.command };
+}
+
 const turnStop = { prompt: ["user-prompt-submit", "--codex-json"], reply: ["session-end"], transcript: true };
 
 export const hosts: Readonly<Record<string, HostFactory>> = {
@@ -338,8 +352,9 @@ export const hosts: Readonly<Record<string, HostFactory>> = {
 	codex: cliHost("codex", turnStop),
 	"muse-code": cliHost("muse-code", { ...turnStop, transcript: false }),
 	kimi: cliHost("kimi", {
-		prompt: ["user-prompt-submit"],
-		exit: { args: ["session-end"], payload: { hook_event_name: "SessionEnd", reason: "exit" } },
+		start: kimiHook("SessionStart"),
+		prompt: kimiHook("UserPromptSubmit"),
+		exit: { args: kimiHook("SessionEnd"), payload: { hook_event_name: "SessionEnd", reason: "exit" } },
 		transcript: false,
 	}),
 	opencode,
