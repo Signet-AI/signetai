@@ -68,6 +68,15 @@ fn commit_error(error: rusqlite::Error, owner: &OwnerFence) -> Error {
     error
 }
 
+fn finish_rows(rows: &mut rusqlite::Rows<'_>, owner: &OwnerFence) -> Result<()> {
+    while rows
+        .next()
+        .map_err(|error| commit_error(error, owner))?
+        .is_some()
+    {}
+    Ok(())
+}
+
 struct Parameter<'a>(&'a Value);
 
 impl ToSql for Parameter<'_> {
@@ -592,11 +601,7 @@ impl Sqlite {
         bind(statement, params)?;
         let before = self.db.total_changes();
         let mut rows = statement.raw_query();
-        while rows
-            .next()
-            .map_err(|error| commit_error(error, &self.owner))?
-            .is_some()
-        {}
+        finish_rows(&mut rows, &self.owner)?;
         Ok(Changes {
             changes: if self.db.total_changes() == before {
                 0
@@ -618,12 +623,16 @@ impl Sqlite {
             .get_mut(&id)
             .ok_or_else(|| Error::Invalid("Statement has finalized".into()))?;
         bind(statement, params)?;
+        let readonly = statement.readonly();
         let mut rows = statement.raw_query();
         while let Some(row) = rows
             .next()
             .map_err(|error| commit_error(error, &self.owner))?
         {
             if !visit(RowView { row })? {
+                if !readonly {
+                    finish_rows(&mut rows, &self.owner)?;
+                }
                 break;
             }
         }
@@ -724,11 +733,7 @@ impl Connection for Sqlite {
         bind(&mut statement, params)?;
         let before = self.db.total_changes();
         let mut rows = statement.raw_query();
-        while rows
-            .next()
-            .map_err(|error| commit_error(error, &self.owner))?
-            .is_some()
-        {}
+        finish_rows(&mut rows, &self.owner)?;
         Ok(Changes {
             changes: if self.db.total_changes() == before {
                 0
@@ -785,6 +790,7 @@ impl Connection for Sqlite {
         if exact_limit.is_some() {
             statement.reset_status(StatementStatus::VmStep);
         }
+        let readonly = statement.readonly();
         let mut rows = statement.raw_query();
         while let Some(row) = rows
             .next()
@@ -811,6 +817,9 @@ impl Connection for Sqlite {
                 })
                 .collect::<Result<Vec<_>>>()?;
             if !visit(&columns, &values)? {
+                if !readonly {
+                    finish_rows(&mut rows, &self.owner)?;
+                }
                 break;
             }
         }
