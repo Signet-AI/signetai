@@ -44,14 +44,14 @@ export function inOriginalOrder(original: JsonValue, projected: JsonValue): Json
 	return ordered;
 }
 
-export function pointerRedactionCommand(value: JsonValue, redaction: PointerRedaction) {
+function pointerRedactionCommand(value: JsonValue, redaction: PointerRedaction) {
 	return {
 		op: "content.redactPointers" as const,
 		payload: { reader: redaction.reader, value, organizationMode: redaction.organizationMode },
 	};
 }
 
-export function redactedResponse(input: JsonValue, projected: unknown): JsonValue {
+function redactedResponse(input: JsonValue, projected: unknown): JsonValue {
 	if (typeof projected !== "object" || projected === null || !Object.hasOwn(projected, "complete"))
 		throw new Error("Invalid pointer redaction response");
 	return Object.hasOwn(projected, "value") ? inOriginalOrder(input, json(Reflect.get(projected, "value"))) : input;

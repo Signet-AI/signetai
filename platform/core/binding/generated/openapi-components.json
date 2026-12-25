@@ -5109,13 +5109,6 @@
     "ContentRedactPointersRequest": {
       "additionalProperties": false,
       "properties": {
-        "escapedUtf16": {
-          "default": null,
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
         "organizationMode": {
           "type": "boolean"
         },

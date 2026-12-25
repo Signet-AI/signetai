@@ -628,10 +628,6 @@ pub(crate) fn projection_ready(tx: &mut Tx<'_>, base: &str, store: &str) -> Resu
     if state.first("phase").and_then(Value::as_str) != Some("ready")
         || state.first("job_id") != Some(&Value::Null)
         || state.first("store").and_then(Value::as_str) != Some(store)
-        || !matches!(
-            state.first("active_slot").and_then(Value::as_i64),
-            Some(0 | 1)
-        )
         || !state
             .first("active_generation")
             .and_then(Value::as_i64)

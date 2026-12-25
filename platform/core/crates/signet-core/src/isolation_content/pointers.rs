@@ -352,17 +352,17 @@ fn readable_reference(
         return pointer_readable(tx, &reader.scope, reference);
     }
     let mut id = String::with_capacity(reference.id.len());
-    let mut chars = reference.id.chars();
+    let mut chars = reference.id.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch != ESCAPE {
-            id.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some(ESCAPE) => id.push(ESCAPE),
-            Some('\u{e000}'..='\u{e7ff}') => id.push(char::REPLACEMENT_CHARACTER),
-            _ => return Ok(false),
-        }
+        let ch = if ch == ESCAPE {
+            chars
+                .next_if(|next| matches!(*next, ESCAPE | '\u{e000}'..='\u{e7ff}'))
+                .filter(|next| *next != ESCAPE)
+                .map_or(ESCAPE, |_| char::REPLACEMENT_CHARACTER)
+        } else {
+            ch
+        };
+        id.push(ch);
     }
     pointer_readable(
         tx,
@@ -374,7 +374,11 @@ fn readable_reference(
     )
 }
 
-pub fn redact(tx: &mut Tx<'_>, request: &ContentRedactPointersRequest) -> Result<RedactedValue> {
+pub fn redact(
+    tx: &mut Tx<'_>,
+    request: &ContentRedactPointersRequest,
+    escaped_utf16: bool,
+) -> Result<RedactedValue> {
     let value = &request.value;
     let organization_mode = request.organization_mode;
     let found = collected(value, organization_mode)?;
@@ -390,7 +394,7 @@ pub fn redact(tx: &mut Tx<'_>, request: &ContentRedactPointersRequest) -> Result
     let mut allowed = BTreeSet::new();
     for key in &found.order {
         if let Some(reference) = found.refs.get(key)
-            && readable_reference(tx, &reader, reference, request.escaped_utf16 == Some(true))?
+            && readable_reference(tx, &reader, reference, escaped_utf16)?
         {
             allowed.insert(key.clone());
         }

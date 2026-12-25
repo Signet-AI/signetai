@@ -2201,9 +2201,6 @@ pub struct ContentRedactPointersRequest {
     pub reader: ReaderInput,
     pub value: JsonValue,
     pub organization_mode: bool,
-    #[serde(default)]
-    #[cfg_attr(feature = "typegen", ts(optional))]
-    pub escaped_utf16: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2947,7 +2944,7 @@ pub enum IsolationRequest {
     ScopeResolveWrite(ScopeResolveWriteRequest),
     ContentRead(ContentReadRequest),
     ContentPublicResponse(ContentPublicResponseRequest),
-    ContentRedactPointers(ContentRedactPointersRequest),
+    ContentRedactPointers(ContentRedactPointersRequest, bool),
     ClassificationRead(ClassificationReadRequest),
     ClassificationMutate(ClassificationMutateRequest),
     ClassificationImport(ClassificationImportRequest),
@@ -3025,6 +3022,7 @@ impl IsolationRequest {
         operation: IsolationOperation,
         payload: serde_json::Value,
         envelope_request_id: Option<&str>,
+        escaped_utf16: bool,
     ) -> Result<Self> {
         let request = match operation {
             IsolationOperation::ScopeResolveWrite => Self::ScopeResolveWrite(typed(payload)?),
@@ -3033,7 +3031,7 @@ impl IsolationRequest {
                 Self::ContentPublicResponse(typed(payload)?)
             }
             IsolationOperation::ContentRedactPointers => {
-                Self::ContentRedactPointers(typed(payload)?)
+                Self::ContentRedactPointers(typed(payload)?, escaped_utf16)
             }
             IsolationOperation::ClassificationRead => Self::ClassificationRead(typed(payload)?),
             IsolationOperation::ClassificationMutate => Self::ClassificationMutate(typed(payload)?),
@@ -3073,7 +3071,7 @@ impl IsolationRequest {
             Self::ScopeResolveWrite(_) => IsolationOperation::ScopeResolveWrite,
             Self::ContentRead(_) => IsolationOperation::ContentRead,
             Self::ContentPublicResponse(_) => IsolationOperation::ContentPublicResponse,
-            Self::ContentRedactPointers(_) => IsolationOperation::ContentRedactPointers,
+            Self::ContentRedactPointers(..) => IsolationOperation::ContentRedactPointers,
             Self::ClassificationRead(_) => IsolationOperation::ClassificationRead,
             Self::ClassificationMutate(_) => IsolationOperation::ClassificationMutate,
             Self::ClassificationImport(_) => IsolationOperation::ClassificationImport,
@@ -3244,8 +3242,8 @@ pub fn execute(tx: &mut Tx<'_>, request: &IsolationRequest) -> Result<serde_json
         IsolationRequest::ContentPublicResponse(request) => encode(
             crate::isolation_content::content_public_response(tx, request)?,
         ),
-        IsolationRequest::ContentRedactPointers(request) => encode(
-            crate::isolation_content::content_redact_pointers(tx, request)?,
+        IsolationRequest::ContentRedactPointers(request, escaped_utf16) => encode(
+            crate::isolation_content::content_redact_pointers(tx, request, *escaped_utf16)?,
         ),
         IsolationRequest::ClassificationRead(request) => encode(
             crate::isolation_classifications::classification_read(tx, request)?,

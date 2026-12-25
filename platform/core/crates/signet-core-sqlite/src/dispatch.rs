@@ -15,6 +15,8 @@ struct Envelope {
     op: String,
     request_id: Option<String>,
     payload: rmpv::Value,
+    #[serde(default)]
+    escaped_utf16: bool,
 }
 
 #[derive(Serialize)]
@@ -374,6 +376,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                 operation,
                 payload,
                 envelope.request_id.as_deref(),
+                envelope.escaped_utf16,
             )?;
             return crate::helpers::value(
                 instance.isolation_call(&request, fingerprint.as_deref())?,

@@ -225,6 +225,7 @@ pub fn content_redact_unreferenced(
 pub fn content_redact_pointers(
     tx: &mut Tx<'_>,
     request: &ContentRedactPointersRequest,
+    escaped_utf16: bool,
 ) -> Result<RedactedValue> {
-    pointers::redact(tx, request)
+    pointers::redact(tx, request, escaped_utf16)
 }

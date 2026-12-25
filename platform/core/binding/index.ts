@@ -110,7 +110,7 @@ function wirePayload(value: unknown, encodeText?: (text: string) => string): unk
 }
 
 const utf16Escape = "\u{10ffff}";
-function pointerWirePayload(payload: unknown, authorize = false): { payload: unknown; escaped: boolean } {
+function pointerWirePayload(payload: unknown): { payload: unknown; escaped: boolean } {
 	if (typeof payload !== "object" || payload === null || !("value" in payload))
 		return { payload: wirePayload(payload), escaped: false };
 	const { value, ...rest } = payload;
@@ -122,7 +122,7 @@ function pointerWirePayload(payload: unknown, authorize = false): { payload: unk
 		}),
 	);
 	const fields = Object.fromEntries(Object.entries(rest).map(([key, item]) => [key, wirePayload(item)]));
-	return { payload: { ...fields, value: encoded, ...(authorize && escaped ? { escapedUtf16: true } : {}) }, escaped };
+	return { payload: { ...fields, value: encoded }, escaped };
 }
 
 function decodePointerText(text: string): string {
@@ -224,12 +224,17 @@ export class CoreHandle {
 	}
 	call<T>(op: string, payload: unknown, requestId?: string): T {
 		const projection = op === "content.redactPointers" || op === "content.publicResponse";
-		const encoded = projection
-			? pointerWirePayload(payload, op === "content.redactPointers")
-			: { payload: wirePayload(payload), escaped: false };
+		const encoded = projection ? pointerWirePayload(payload) : { payload: wirePayload(payload), escaped: false };
 		const result = decode<T>(
 			invoke(() =>
-				this.native.call(pack({ op, payload: encoded.payload, ...(requestId === undefined ? {} : { requestId }) })),
+				this.native.call(
+					pack({
+						op,
+						payload: encoded.payload,
+						...(requestId === undefined ? {} : { requestId }),
+						...(encoded.escaped && op === "content.redactPointers" ? { escapedUtf16: true } : {}),
+					}),
+				),
 			),
 			projection,
 		);
