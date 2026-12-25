@@ -10,6 +10,16 @@ Trap: a `SEARCH` plan is not proof of a bounded page. SQLite can seek from a con
 
 Owner: `platform/core/crates/signet-core/src/integrity_index.rs`, `platform/core/crates/signet-core/src/integrity_ops.rs`.
 
+## A slice ends at its deadline, even inside one row
+
+Maintenance reads run behind a fence on the database and WAL file handles. Once the slice deadline passes, the next page read fails with `SQLITE_INTERRUPT`, and the step checkpoints. Scan and commit share one deadline, and the owner worker lowers it by the time the job spent queued. A step that lost more than half of its deadline to the queue is refused without touching the checkpoint. A row chunk keeps the rows it read before the deadline. A row or index page that cannot finish in 16 attempts is recorded as unverified, so the sweep still reaches the end.
+
+Why: a slice that outlives the owner's hard deadline retires the owner, and every queued foreground job fails with it.
+
+Trap: SQLite's progress handler does not bound `PRAGMA integrity_check`. It counts B-tree pages, not the overflow pages behind them, so one row with a long overflow chain is read to the end without a callback. `sqlite3_interrupt` is polled at the same points. The fence is not installed inside a write transaction, except around the integrity `PRAGMA`, because a failed read there can roll the transaction back.
+
+Owner: `platform/core/crates/signet-core-sqlite/src/read_fence.rs`, `platform/core/crates/signet-core/src/integrity_ops.rs`, `platform/daemon/src/db/owner/db-owner-worker.ts`.
+
 ## Only the owner's own check releases a parked backup
 
 A parked migration verification leaves that state only through `integrity.checkpointResolveParked`, which runs the full check, changes the checkpoint, and writes the audit event in one owner job. No caller supplies a verdict. A deadline leaves the checkpoint parked. When the daemon refuses to start because of the parked backup, the CLI runs the same operation through its offline core host under the workspace lock. The daemon writes the parked verdict file before the checkpoint, so the CLI first parks a checkpoint that an interruption left running. The verdict file never releases a backup.
