@@ -1999,11 +1999,12 @@ function createAccessor(
 		return session.conn;
 	}
 
-	function endSessionTransaction(): void {
+	function endSessionTransaction(failure?: { readonly error: unknown }): void {
 		if (readSession === null || readSession.forget === null) return;
 		readSession.forget();
 		readSession.forget = null;
-		if (readSession.conn.inTransaction) readSession.conn.exec("COMMIT");
+		if (failure !== undefined) rollbackActiveTransaction(readSession.conn, failure.error);
+		else if (readSession.conn.inTransaction) readSession.conn.exec("COMMIT");
 	}
 
 	function updateQueueTelemetry(): void {
@@ -2669,12 +2670,19 @@ function createAccessor(
 			if (readSession !== null) throw new Error("A scoped read session is already open");
 			const { conn } = await acquireRead(options);
 			readSession = { conn, forget: null, externalWaits: 0 };
+			let failure: { readonly error: unknown } | undefined;
 			try {
 				return await fn();
+			} catch (error) {
+				failure = { error };
+				throw error;
 			} finally {
-				endSessionTransaction();
-				readSession = null;
-				releaseRead(conn);
+				try {
+					endSessionTransaction(failure);
+				} finally {
+					readSession = null;
+					releaseRead(conn);
+				}
 			}
 		},
 
