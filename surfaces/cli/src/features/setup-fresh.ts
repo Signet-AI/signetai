@@ -437,7 +437,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		}
 		if (failedHarnesses.length)
 			throw new Error(
-				`Workspace saved, but these agent integrations failed: ${failedHarnesses.join(", ")}. Run signet sync to retry, then signet setup.`,
+				`Workspace saved, but these agent integrations failed: ${failedHarnesses.join(", ")}. Run signet connect <harness> for each, then signet setup.`,
 			);
 
 		console.log();
