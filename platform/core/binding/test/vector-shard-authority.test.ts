@@ -907,8 +907,9 @@ test.each(
 test("a classification turn bounds vector preparation and preserves old admission", () => {
 	const db = fixture();
 	try {
+		const rows = 260;
 		db.exec("BEGIN IMMEDIATE");
-		for (let i = 0; i < 260; i++) add(db, `turn-${i}`, "default", i / 1000);
+		for (let i = 0; i < rows; i++) add(db, `turn-${i}`, "default", i / 1000);
 		db.exec("COMMIT");
 		while (repair(db).phase !== "ready") {}
 		const before = recall(db);
@@ -920,12 +921,18 @@ test("a classification turn bounds vector preparation and preserves old admissio
 				)
 				.get();
 		const dirty = () => db.query<{ n: number }, []>("SELECT count(*) n FROM vector_shard_dirty").get()?.n ?? 0;
+		const checkpoint = db.query(`SELECT
+			(SELECT progress_json FROM org_jobs WHERE id=?) job,
+			(SELECT json_group_array(json_array(projection,phase,cursor) ORDER BY projection) FROM vector_shard_repairs) vectors,
+			(SELECT json_group_array(json_array(base,phase,cursor,partition_cursor) ORDER BY base) FROM fts_shard_repairs) fts,
+			(SELECT count(*) FROM vector_shard_dirty) dirty`);
 		const phases: string[] = [];
 		let progress = executeTurn(db, jobId);
 		let turns = 1;
+		let stalls = 0;
 		let queued = false;
 		let drained = 0;
-		while (progress.phase === "preparing-shards" && turns < 60) {
+		while (progress.phase === "preparing-shards" && turns < 8 * rows) {
 			const phase = state()?.phase ?? "";
 			if (phases.at(-1) !== phase) phases.push(phase);
 			expect(jobKind(db, jobId)).toBe("classify-preparing");
@@ -937,13 +944,16 @@ test("a classification turn bounds vector preparation and preserves old admissio
 				db.exec(
 					"INSERT OR IGNORE INTO vector_shard_dirty SELECT 'vec_embeddings',r.building_generation,e.id FROM vector_shard_repairs r CROSS JOIN embeddings e WHERE r.projection='vec_embeddings'",
 				);
-				expect(dirty()).toBe(260);
+				expect(dirty()).toBe(rows);
 				queued = true;
 			}
+			const previous = JSON.stringify(checkpoint.get(jobId));
 			const pending = dirty();
 			progress = executeTurn(db, jobId);
+			stalls = JSON.stringify(checkpoint.get(jobId)) === previous ? stalls + 1 : 0;
+			expect(stalls).toBeLessThan(60);
 			if (queued) {
-				if (pending === 260) expect(recall(db)).toEqual(before);
+				if (pending === rows) expect(recall(db)).toEqual(before);
 				const updated = pending - dirty();
 				expect(updated).toBeGreaterThanOrEqual(0);
 				expect(updated).toBeLessThanOrEqual(100);
@@ -953,9 +963,9 @@ test("a classification turn bounds vector preparation and preserves old admissio
 		}
 		expect(phases).toEqual(["pending", "copying", "verify", "prepared"]);
 		expect(turns).toBeGreaterThanOrEqual(6);
-		expect(drained).toBe(260);
+		expect(drained).toBe(rows);
 		expect(dirty()).toBe(0);
-		expect(jobKind(db, jobId)).toBe("classify");
+		expect(jobKind(db, jobId), `fence did not publish after ${turns} turns`).toBe("classify");
 		expect(deniedCode(() => recall(db))).toBe("not_found");
 	} finally {
 		db.close();
