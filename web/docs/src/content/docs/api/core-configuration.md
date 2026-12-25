@@ -37,18 +37,12 @@ and send them as `Authorization: Bearer <token>`.
 
 Routes that take `admin` count against the `admin` rate limiter. Login and
 handoff redemption count against the `login` limiter. See
-[Rate limits](/auth/#rate-limits). `POST /api/auth/login`,
-`POST /api/auth/session`, and `POST /api/auth/handoff/redeem` are also limited
-to 20 requests per minute for each route and client address. A limited request
-gets `429` with `Retry-After`.
+[Rate limits](/auth/#rate-limits). A limited request gets `429` with
+`Retry-After`.
 
 ### GET /api/auth/whoami
 
-Returns the identity of the request's credential and what it may do. The route
-is open. When an `Authorization` header is present and the mode is not `local`,
-the daemon verifies the signed token or API key the same way protected routes
-do. Other open routes, such as `/health` and `/api/mode`, do not look up API
-keys.
+Open. Returns the identity of the request's credential and what it may do.
 
 **Response fields**
 
@@ -60,7 +54,7 @@ keys.
 | `accessMode` | string | `open` (`local` mode or trusted loopback), `authenticated`, or `none`. |
 | `claims` | object or `null` | The accepted credential's `sub`, `name` (when set), `role`, `scope`, `iat`, `exp`, and `permissions` (when the credential carries a list). `null` in `local` mode or without an accepted credential. |
 | `error` | string or `null` | Why a presented credential was rejected, for example `token expired`, `invalid api key`, `api key revoked`, `api key expired`, or `credential could not be verified`. `null` when none was presented, it was accepted, or `trustedLocal` is `true`. |
-| `permissions` | string[] | Permissions the daemon's policy grants this request: every permission in `local` mode or for a trusted loopback request, otherwise those that both the role and the credential's permission list allow. The daemon still checks each route. |
+| `permissions` | string[] | Permissions the daemon's policy grants this request: every permission in `local` mode or for a trusted loopback request, otherwise those that both the role and the credential's permission list allow. |
 | `mode` | string | `local`, `hybrid`, or `team`. |
 | `providers` | object[] | The `providers` list from [`GET /api/auth/methods`](#get-apiauthmethods) in `local` and `hybrid` mode. |
 | `organization`, `user` | `null` | Present outside `local` mode. Filled only after an organization is claimed. |
@@ -101,8 +95,7 @@ keys.
 ```
 
 On an unclaimed `team` daemon, a non-admin credential without a scope gets
-`401 empty_scope` here too, unless it is an API key that existed before the
-organization upgrade. See [`POST /api/auth/api-keys`](#post-apiauthapi-keys).
+`401 empty_scope`. See [`POST /api/auth/api-keys`](#post-apiauthapi-keys).
 
 Profile, preference, connector key, device, session-list, and invitation
 routes exist only in an organization. See
@@ -167,7 +160,7 @@ The token has role `admin`, subject `dashboard:admin`, no scope, and lasts
 |---|---|
 | `400` | The body is not a JSON object; `username` or `password` is missing, empty, or too long; or the daemon is in `local` mode (`auth secret not available`). |
 | `401` | Wrong username or password. |
-| `429` | Rate limited. Attempts count per username and client address, including failed ones. |
+| `429` | Rate limited. |
 | `503` | Password login is not configured. |
 
 ### POST /api/auth/session
@@ -175,9 +168,7 @@ The token has role `admin`, subject `dashboard:admin`, no scope, and lasts
 Exchanges the request's credential, a signed token or an API key, for a
 session token. The session copies the credential's `sub`, `name`, `role`,
 `scope`, and `permissions`. It expires after `auth.sessionTokenTtlSeconds` or
-when the presented credential expires, whichever is first. The dashboard uses
-this route so the browser holds a session instead of an API key. The body is
-ignored.
+when the presented credential expires, whichever is first.
 
 **Response**
 
@@ -197,15 +188,12 @@ Returns `401` when no accepted credential is presented (including in `local`
 mode and for trusted loopback requests in `hybrid` mode) or the credential has
 expired.
 
-The daemon does not track session tokens.
-
 ### POST /api/auth/handoff
 
 Makes a session as [`POST /api/auth/session`](#post-apiauthsession) does and
 holds it behind a single-use code that expires after 60 seconds.
 `signet dashboard` uses this route to open the dashboard signed in without
-putting a credential in the URL. Codes live in daemon memory and do not survive
-a restart.
+putting a credential in the URL.
 
 **Response**
 
@@ -218,7 +206,7 @@ a restart.
 | Status | When |
 |---|---|
 | `401` | No accepted credential, or the credential has expired. |
-| `429` | 32 codes are already pending, or 4 for the same credential subject. |
+| `429` | Too many codes are pending. |
 
 ### POST /api/auth/handoff/redeem
 
@@ -248,7 +236,7 @@ as [`POST /api/auth/session`](#post-apiauthsession).
 
 | Status | When |
 |---|---|
-| `400` | `code` is missing, not a string, empty, or too long; or, for a valid code, `confirm` is present and not `true`. |
+| `400` | `code` is missing or invalid, or `confirm` is present and not `true`. |
 | `401` | The code is unknown, expired, or already redeemed. |
 | `429` | Rate limited. |
 
@@ -282,8 +270,7 @@ always returns `403 org_policy`.
 }
 ```
 
-The token's subject is `token:<role>`, so all tokens with the same role share
-one rate-limit budget. On an unclaimed `team` daemon, a non-admin token without
+On an unclaimed `team` daemon, a non-admin token without
 a scope is rejected with `401 empty_scope` when used.
 
 | Status | When |
@@ -322,8 +309,7 @@ in the create response.
 }
 ```
 
-The list includes revoked and expired keys. `lastUsedAt` is updated at most
-once a minute per key.
+The list includes revoked and expired keys.
 
 ### POST /api/auth/api-keys
 
@@ -337,7 +323,7 @@ this response only; the daemon stores a hash.
 | `name` | string | yes | Trimmed, 1 to 128 characters. |
 | `role` | string | no | `admin`, `operator`, `agent`, or `readonly`. Default `agent`. |
 | `scope` | object | no | `{ project?, agent?, user? }`. Default `{}`. |
-| `permissions` | string[] | no | Permission names. An unknown name returns `400`. An empty array counts as omitted. |
+| `permissions` | string[] | no | Permission names. See [Roles and scopes](/auth/#roles-and-scopes). |
 | `connector` | string | no | Connector name, for example `pi`. |
 | `harness` | string | no | Defaults to `connector`. |
 | `agentId` | string | no | Stored on the key and returned in listings. |
@@ -383,19 +369,12 @@ alone applies.
 ```
 
 On an unclaimed `team` daemon, a key with any role other than `admin` needs a
-scope with `agent`, `project`, or `user`. Without one, every request with the
-key is rejected with `401 empty_scope`
-([#2400](https://github.com/Signet-AI/signetai/issues/2400)); keys that existed
-before the organization upgrade are exempt. Run without an
-environment credential, `signet api-key create --name <name> --agent-id <id>`
-sets `scope.agent` for you; with `SIGNET_API_KEY` set it does not
-([#2399](https://github.com/Signet-AI/signetai/issues/2399)). Keys created on an
-unclaimed `team` daemon stop working when the organization is claimed
-([#2398](https://github.com/Signet-AI/signetai/issues/2398)).
+`scope` with `agent`, `project`, or `user`. Without one, requests with the key
+get `401 empty_scope`.
 
 | Status | When |
 |---|---|
-| `400` | The body is not a JSON object, has an unknown field, `name` is empty or too long, `role` or a permission is invalid, or `expiresAt` is not an ISO date-time string with a time zone (a date alone, a number, and an empty string are rejected). Omit `expiresAt` or send `null` for a key that does not expire. An unknown field or an invalid value also returns `outcome: { "status": "invalid", "field", "reason" }`; a blank or too-long `name` returns only `error`. |
+| `400` | The body has an unknown field, an empty or too-long `name`, an invalid `role` or permission, or an `expiresAt` that is not an ISO date-time with a time zone. |
 | `403` | The credential lacks `admin`. |
 | `429` | Rate limited. |
 
@@ -432,9 +411,6 @@ directory. Needs a credential in `team` mode and for non-loopback requests in
 `hybrid` mode. In an organization it returns `403` with
 `reason: "org_policy"`.
 
-Files are ordered `agent.yaml`, `AGENTS.md`, `SOUL.md`, `IDENTITY.md`,
-`USER.md`, then the rest by name.
-
 **Response**
 
 ```json
@@ -463,28 +439,19 @@ Writes one workspace file. Requires `admin`.
 **Response**: `{ "success": true }`
 
 Saving `agent.yaml` or `config.yaml` also validates the memory pipeline config
-in `content`. The name match ignores letter case, but the `.yaml` extension
-must be lowercase. A save of any `agent.yaml` name, or of `config.yaml` when
-no `agent.yaml` or `AGENT.yaml` exists, must not change
-`memory.pipelineV2.paused`, even when the daemon reads the other agent file
-([#2469](https://github.com/Signet-AI/signetai/issues/2469)).
-Use [`POST /api/pipeline/pause`](/api/operations/#post-apipipelinepause) or
+in `content`. To change `memory.pipelineV2.paused`, use
+[`POST /api/pipeline/pause`](/api/operations/#post-apipipelinepause) or
 [`POST /api/pipeline/resume`](/api/operations/#post-apipipelineresume), then
-reload the file and retry. Retired `memory.pipelineV2` provider, model, and
-endpoint fields are rejected; see [Upgrading](/upgrading/).
-
-In `hybrid` mode, a loopback request without a credential can save other files
-but gets `403` for `agent.yaml` and `config.yaml`, even though
-[`GET /api/auth/whoami`](#get-apiauthwhoami) reports `admin` for it
-([#2446](https://github.com/Signet-AI/signetai/issues/2446)). Send an admin credential to save those files.
+reload the file. Retired `memory.pipelineV2` provider, model, and endpoint
+fields are rejected; see [Upgrading](/upgrading/).
 
 | Status | When |
 |---|---|
 | `400` | `file` or `content` is missing or not a string, the file name or extension is invalid, or `agent.yaml` or `config.yaml` has an invalid pipeline config. |
 | `403` | The credential lacks `admin`. |
 | `409` | The save would change `memory.pipelineV2.paused`. |
-| `413` | `Content-Length` or `content` exceeds 1,048,576. |
-| `500` | The file could not be written, or the body could not be read (for example, JSON `null`). |
+| `413` | The content is too large. |
+| `500` | The body could not be read or the file could not be written. |
 
 In an organization, a request that does not come through the daemon's local
 socket accepts only operator settings, not raw files. See
@@ -513,6 +480,3 @@ it returns `403` with `reason: "org_policy"`.
 | `name` | `agent.name` in `agent.yaml`, else the `name:` line in `IDENTITY.md`, else `Unknown`. |
 | `creature` | `agent.description` in `agent.yaml`, else the `creature:` or `role:` line in `IDENTITY.md`, else `""`. |
 | `vibe` | The `vibe:` line in `IDENTITY.md`, else `""`. |
-
-Missing or unreadable files fall back to these defaults; the route does not
-return an error for them.

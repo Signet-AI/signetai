@@ -3,13 +3,11 @@ title: "Documents"
 description: "Ingest documents into linked, searchable memory chunks."
 ---
 
-The documents API ingests text and web pages in the background. A document is stored first, then split into linked `document_chunk` memories that participate in recall. To import files such as PDFs or Word documents, use [file imports](/getting-started/connect-sources/#import-local-documents) instead; they keep the original and index it as a source. For exact HTTP shapes, see [Documents and sources API](/api/documents-sources/).
+The documents API ingests text and web pages in the background and splits them into linked memories that recall can find. To import files such as PDFs or Word documents, use [file imports](/getting-started/connect-sources/#import-local-documents) instead. For permissions and every field, see the [Documents and sources API](/api/documents-sources/#documents).
 
 ## Submit a document
 
-`POST /api/documents` takes a `source_type`. Use `text` with `content`, or `url` with `url`; the worker fetches the URL. The API also accepts `file`, but the worker never reads a file or fetches its `url`, and ignores any `content`: a `file` document always fails with "Empty content" ([#2332](https://github.com/Signet-AI/signetai/issues/2332)).
-
-A successful new request returns `201 Created` after the document and its queued job have been recorded:
+Send `POST /api/documents` with `source_type: "text"` and `content`, or with `source_type: "url"` and `url`. A new document returns `201 Created`:
 
 ```json
 {
@@ -19,50 +17,40 @@ A successful new request returns `201 Created` after the document and its queued
 }
 ```
 
-The worker owns later processing. Poll `GET /api/documents/:id` for the document record, or use the job ID with `GET /api/memory/jobs/:id` when you need job-level state.
+If the URL was already submitted for the same agent and project, the response is `200` with the existing document's ID and status, and `deduplicated: true`.
 
-URL submissions deduplicate by source URL within the same agent and project scope while the existing document is not `failed` or `deleted`. A deduplicated request returns `200` with the existing document ID, its real current status, and `deduplicated: true`; it does not pretend the document is in a generic `processing` state.
+## Follow its progress
 
-## Lifecycle
-
-A document moves through these states:
+Poll `GET /api/documents/:id`. The status moves through:
 
 ```text
 queued → extracting → chunking → embedding → indexing → done
 ```
 
-`extracting` is the step where the worker reads the content, fetching it first for a URL. The worker can end the document in `failed`; deletion marks it `deleted`. There is no document status named `processing`.
+A document that can't be processed ends as `failed`.
 
-Each completed chunk is a memory with `type: "document_chunk"`, connected through `document_memories` with a sequential `chunk_index`. `GET /api/documents/:id/chunks` returns active linked chunks in chunk-index order.
-
-## Chunking
-
-The worker splits content by characters with overlap. Whitespace-only chunks are skipped. The defaults are:
-
-| Setting | Default | Accepted range |
-|---|---:|---:|
-| Chunk size | 2,000 characters | 200–50,000 |
-| Chunk overlap | 200 characters | 0–10,000 |
-| Worker interval | 10,000 ms | 1,000–300,000 ms |
-| Maximum fetched URL size | 10 MiB | 1 KiB–100 MiB |
-
-Keep the overlap smaller than the chunk size. If `chunkOverlap` is equal to or larger than `chunkSize`, the worker keeps only the first chunk of a long document and drops the rest ([#2333](https://github.com/Signet-AI/signetai/issues/2333)). The maximum size applies to fetched URLs only; `text` content is not checked against it.
-
-Identical chunk content can be shared by more than one document in the same scope. The relationship is represented by multiple document-to-memory links, not by duplicating a memory record.
+Each chunk is a memory with `type: "document_chunk"`. `GET /api/documents/:id/chunks` returns them in order.
 
 ## Delete a document
 
-`DELETE /api/documents/:id?reason=<reason>` marks the document `deleted`, completes any still-pending document-ingest job, and returns:
+`DELETE /api/documents/:id?reason=<reason>` deletes the document and its chunks, and returns:
 
 ```json
 { "deleted": true, "memoriesRemoved": 3 }
 ```
 
-`memoriesRemoved` is the number of linked memories that this deletion actually soft-deleted. It is not the document’s chunk count. A linked memory is preserved when another non-deleted document still references it, so deleting one document never destroys a shared chunk that another active document needs.
+A chunk that another document also uses is kept, so `memoriesRemoved` can be lower than the number of chunks.
 
 ## Configuration
 
-Document settings belong under `memory.pipelineV2.documents` in `agent.yaml`:
+Document settings are under `memory.pipelineV2.documents` in `agent.yaml`:
+
+| Key | Default | Range | Meaning |
+|---|---:|---:|---|
+| `chunkSize` | `2000` | 200–50000 | Characters per chunk |
+| `chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks. Keep it smaller than `chunkSize`. |
+| `workerIntervalMs` | `10000` | 1000–300000 | Time between checks for new documents |
+| `maxContentBytes` | `10485760` | 1024–104857600 | Largest page accepted from a URL |
 
 ```yaml
 memory:
@@ -70,16 +58,6 @@ memory:
     documents:
       chunkSize: 2000
       chunkOverlap: 200
-      workerIntervalMs: 10000
-      maxContentBytes: 10485760
 ```
 
-The daemon validates and clamps these values when it loads configuration. The legacy flat document keys, if used, are still inside `memory.pipelineV2`; there is no supported top-level `pipeline` document configuration.
-
-Changing chunk settings affects future ingestion only. To apply new chunking to an existing document, delete it and submit it again.
-
-## Worker behavior
-
-The document worker polls `memory_jobs` for `document_ingest` work. It claims a job, updates document lifecycle state as it processes the content, writes chunks and their embeddings, then marks the document complete. Network embedding calls happen outside write transactions, while each memory write remains a short transaction.
-
-For endpoint permissions, request fields, list pagination, source types, and response fields, use the [Documents and sources API](/api/documents-sources/).
+Chunk settings affect new documents only. To apply them to an existing document, delete it and submit it again.

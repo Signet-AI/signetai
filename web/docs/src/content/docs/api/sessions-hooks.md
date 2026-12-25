@@ -15,22 +15,18 @@ memory context and record session evidence.
 
 ### Common rules
 
-**Runtime path.** The `x-signet-runtime-path` header names the caller as
-`plugin` or `legacy`; the `runtimePath` body field is used only when the
-header is absent or empty. Any other value means the request names no runtime
-path. Once a path claims a session, calls from the other path are
-rejected (`409` on session start) or skipped with `skipped: true`,
-`duplicateRuntimePath: true`, and `claimedBy` (other lifecycle hooks).
+**Runtime path.** Send `x-signet-runtime-path: plugin` or `legacy` to name the
+caller, or `runtimePath` in the body when the header is absent. Once a path
+claims a session, calls from the other path are rejected (`409` on session
+start) or skipped with `skipped: true`, `duplicateRuntimePath: true`, and
+`claimedBy` (other lifecycle hooks).
 
 **Transcript paths.** A hook request may name a file on the daemon host with
 `transcriptPath` or `transcript_path` only when the daemon's
-[auth mode](/auth/#modes) is `local`. In `hybrid` and `team` modes, a request
-that names a transcript path gets `403` with
-`reason: "host_operation_local_only"` before the hook runs, whatever its
-transport or credential. Authentication runs first, so an unauthenticated
-request gets `401` instead. Send the transcript inline in `transcript`, or
-stage it with an [upload](#post-apihookssession-enduploads) for
-`session-end`, `pre-compaction`, or `session-checkpoint-extract`. The file
+[auth mode](/auth/#modes) is `local`. In `hybrid` and `team` modes it gets
+`403` with `reason: "host_operation_local_only"`. Send the transcript inline in
+`transcript`, or stage it with an [upload](#post-apihookssession-enduploads)
+for `session-end`, `pre-compaction`, or `session-checkpoint-extract`. The file
 rules are under [Transcript paths](#transcript-paths).
 
 **Permissions.**
@@ -57,16 +53,12 @@ response when the request has `x-signet-no-hooks: 1`. Other hook routes ignore
 the header.
 
 **Stale database owner.** `session-start`, `stop`, and `session-end` return
-`503` with `{ "error": "another owner took over this workspace", "code":
-"STALE_EPOCH" }` when another daemon took over the workspace database. The
-response has no `retryable` flag; retrying against the same daemon does not
-help.
+`503` with `code: "STALE_EPOCH"` when another daemon took over the workspace
+database. Retrying against the same daemon does not help.
 
 **Write pressure.** `session-start`, `stop`, and `session-end` return `503`
-with `retryable: true` and `Retry-After: 1` when the database owner is busy or
-the transcript capture queue is full. `reason` is
-`transcript_capture_queue_full` or `transcript_capture_queue_deadline` when
-the capture queue caused it. Retry the same request.
+with `retryable: true` and `Retry-After: 1` when the daemon is too busy to
+record the session. Retry the same request.
 
 ### POST /api/hooks/session-start
 
@@ -98,15 +90,12 @@ Continuity memories, and context for the harness system prompt.
 | `parentSessionKey` | string | Explicit parent session. `parentKey`, `parentId`, and `parentID` are accepted aliases. |
 | `project`, `cwd` | string | Project for context selection and presence. |
 | `source` | string | `clear` resets the session's startup dedupe, recall epoch, and continuity state before building context. |
-| `context` | object | Presence context; see [`POST /api/cross-agent/presence`](#post-apicross-agentpresence). A string value is ignored. |
+| `context` | object | Presence context; see [`POST /api/cross-agent/presence`](#post-apicross-agentpresence). |
 | `claimOnly` | boolean | See below. |
 
 `claimOnly: true` is for recovering an already-running harness session after
-a daemon restart. It requires a runtime path (`400` otherwise) and a
-`sessionKey`, renews the claim, and returns only `{ "sessionKnown": true }`
-(a bypassed session gets the `bypassed` response instead).
-Without `sessionKey` it returns `400` with
-`outcome: { "status": "invalid", "field": "sessionKey" }`. Do not inject startup
+a daemon restart. It requires a runtime path and a `sessionKey`, renews the
+claim, and returns only `{ "sessionKnown": true }`. Do not inject startup
 memory into an existing conversation: its original context is already in the
 system prompt, and changing it mid-conversation invalidates prompt caching.
 
@@ -133,12 +122,10 @@ key returns a minimal response with the stable prefix and no memories. A
 `clear`, a successful compaction for the same project, or a daemon restart
 resets this.
 
-When `notifications` is present, its text is appended to `inject` and
-`dynamicContext` and `contextHash` is recomputed. See
+When `notifications` is present, its text is also appended to `inject` and
+`dynamicContext`. See
 [`POST /api/hooks/notifications`](#post-apihooksnotifications) for the
-block's shape. `hooks.sessionStart.maxInjectTokens` is applied before this
-step, so the final `inject` can exceed it
-([#2348](https://github.com/Signet-AI/signetai/issues/2348)).
+block's shape.
 
 **Errors:** `400` missing `harness`, or `claimOnly` without a runtime path or
 `sessionKey`; `403` scope or session-binding violation; `409` session claimed by the other
@@ -162,20 +149,19 @@ returns memory context only when the prompt names a known entity.
 }
 ```
 
-`harness` and at least one nonblank `userMessage` or `userPrompt` are
-required (`400` otherwise). Prefer `userMessage` when the harness can provide a
-cleaned user turn. `lastAssistantMessage`, `project`, `agentId`, and
-`context` are optional. This hook does not read transcripts; checkpoint and
-session end own transcript capture.
+`harness` and a nonblank `userMessage` or `userPrompt` are required (`400`
+otherwise). Prefer `userMessage` when the harness can provide a cleaned user
+turn. `lastAssistantMessage`, `project`, `agentId`, and `context` are
+optional.
 
 **Recall.** A prompt that names a known person or project, or an active
 alias, runs normal recall with the prompt as the query. Results that clear
-`hooks.userPromptSubmit.minScore` and fit `maxInjectChars` are injected once
-per session context epoch; repeats are not re-injected. A request without a
-`sessionKey` injects nothing. Prompts with no entity hit, and low-signal
-prompts, return `inject: ""`. With a project-scoped token, recall is limited
-to that project. Raw transcript search is never injected here; use
-`session_search` or [`POST /api/sessions/search`](#post-apisessionssearch).
+`hooks.userPromptSubmit.minScore` and fit `maxInjectChars` are injected, each
+once per session until compaction or a clear. A request without a `sessionKey`
+injects nothing, and a prompt with no entity hit returns `inject: ""`. With a
+project-scoped token, recall is limited to that project. To search
+transcripts, use `session_search` or
+[`POST /api/sessions/search`](#post-apisessionssearch).
 
 **Response**
 
@@ -193,21 +179,17 @@ to that project. Raw transcript search is never injected here; use
 | Field | Notes |
 |---|---|
 | `inject`, `dynamicContext` | Memory context, or `""`. |
-| `clockContext` | Current time in the daemon's IANA timezone with an explicit offset. It is not part of `contextHash`, so a clock-only change does not invalidate cached memory context. Omitted from no-op responses. |
+| `clockContext` | Current time in the daemon's timezone. It is not part of `contextHash`, so a clock-only change does not invalidate cached memory context. |
 | `memoryCount` | Number of injected memories. |
 | `engine`, `queryTerms` | Diagnostic. |
 | `sessionKnown` | Whether the daemon already tracked the session. |
-| `warnings` | Present when recall ran degraded (for example an incomplete keyword index) or the turn was not captured. |
-| `captured`, `captureReason` | `captured: "dropped"` with `captureReason: "backlog_full"` means the agent's capture backlog was full and the turn was not recorded; a gap record marks its place. `captureReason: "admission_failed"` means the turn could not be recorded at all. The response is still `200`. |
+| `warnings` | Present when recall ran degraded or the turn was not captured. |
+| `captured`, `captureReason` | `captured: "dropped"` means the turn was not recorded; `captureReason` says why (`backlog_full` or `admission_failed`). The response is still `200`. |
 | `notifications` | As for session start. |
 | `bypassed` | `true` when the session is bypassed. |
 
-**Errors:** `400`, `403`, as above; `503` with `reason: "admission"` and a
-`Retry-After` header (1 to 30 seconds) when 8 submissions are in flight and
-the request cannot wait for a slot: the 64-place wait queue is full, or no
-slot frees within 2 seconds. Treat it as
-backpressure and retry with backoff. Harnesses do not retry prompt hooks;
-`signet hook user-prompt-submit` prints a notice on stderr instead.
+**Errors:** `400`, `403`, as above; `503` with `reason: "admission"` and
+`Retry-After` when too many submissions are in flight. Retry with backoff.
 
 ### POST /api/hooks/notifications
 
@@ -227,8 +209,7 @@ not otherwise call Signet. Runs no recall and no transcript work.
 ```
 
 `harness` and `hook` are required. `SessionStart` and `UserPromptSubmit` are
-accepted for every harness. Other accepted `hook` values, matched without case
-or punctuation:
+accepted for every harness. Other accepted `hook` values:
 
 | Harness | Hooks |
 |---|---|
@@ -312,14 +293,14 @@ omitted `cwd` uses the credential's project.
 | Status | Body | Meaning |
 |---|---|---|
 | `200` | `{ "recorded": true }` | The reply is recorded. |
-| `202` | `{ "recorded": true, "captured": "pending" }` | The reply is durable in the canonical transcript; indexing finishes later, in order. Do not retry. |
-| `200` | `{ "recorded": false, "captured": "dropped", "captureReason": "backlog_full" }` | The agent's capture backlog was full; the reply was not captured and a gap record marks its place. `captureReason: "speaker_conflict"` means the session belongs to another person. |
+| `202` | `{ "recorded": true, "captured": "pending" }` | The reply is saved; indexing finishes later. Do not retry. |
+| `200` | `{ "recorded": false, "captured": "dropped", "captureReason": "backlog_full" }` | The reply was not captured. `captureReason: "speaker_conflict"` means the session belongs to another person. |
 | `200` | `{ "recorded": false, "skipped": true, "duplicateRuntimePath": true, "claimedBy": "plugin" }` | The session is claimed by another runtime path, or the request named none. |
 | `200` | `{ "recorded": false, "skipped": true, "sessionEnded": true }` | The session already ended. |
 | `200` | `{ "recorded": false, "bypassed": true }` | The session is bypassed. |
 
-Retries are deduplicated against recent transcript records, but this is not
-an exactly-once API: a retry after a new turn can append a duplicate.
+Retries are deduplicated, but a retry sent after a new turn can append a
+duplicate.
 
 **Errors**
 
@@ -327,9 +308,8 @@ an exactly-once API: a retry after a new turn can append a duplicate.
 - `403`: agent scope, project scope, or session-binding violation.
 - `413`: `lastAssistantMessage` longer than 262,144 characters, or a request
   body larger than 2 MiB.
-- `503`: more than 8 stop calls in flight (`reason: "admission"`,
-  `Retry-After`), write pressure, or `STALE_EPOCH` (see
-  [Common rules](#common-rules)).
+- `503`: too many stop calls in flight (`reason: "admission"`, `Retry-After`),
+  write pressure, or `STALE_EPOCH` (see [Common rules](#common-rules)).
 
 ### POST /api/hooks/session-end
 
@@ -364,75 +344,36 @@ write a summary.
 | `lastAssistantMessage` | string | Appended to the live transcript only when the request has no transcript, path, or upload. Non-strings return `400`. |
 | `cwd` | string | Project. With a project-scoped credential an omitted `cwd` uses the credential's project; a mismatch returns `403`. |
 
-**Reasons.** Recognized values, matched after trimming and lowercasing:
-`clear`, `session.deleted`, `session_branch`, `session_fork`,
-`session_shutdown`, `session_switch`, and `stale-session-sweep` (used by the
-daemon's own sweep of abandoned sessions).
+**Reasons.** Recognized values: `clear`, `session.deleted`, `session_branch`,
+`session_fork`, `session_shutdown`, `session_switch`, and
+`stale-session-sweep` (used by the daemon).
 
 - `clear` resets the session's startup dedupe, recall epoch, and continuity
   state, captures nothing, and returns `{ "memoriesSaved": 0 }`.
-- Any other recognized reason queues capture. Retryable write pressure
-  returns `503`. Without `transcriptUpload`, other enqueue failures still
-  return `200` with `queued: false`; check `queued`.
+- Any other recognized reason queues capture. Without `transcriptUpload`, a
+  capture that could not be queued can still return `200` with
+  `queued: false`; check `queued`.
 - A missing or unrecognized reason (for example OpenCode's `session.idle`)
   captures nothing and returns `{ "memoriesSaved": 0, "queued": false }`.
 - A request with `transcriptUpload` is treated as `session_shutdown`, or as a
   turn boundary when the upload was declared with `boundary: "turn"`.
 
-A local `transcriptPath` on a call that queues no capture (`clear`, a missing
-or unrecognized reason, or a failed enqueue) still refreshes
-[skill usage](#skill-usage-scans) in the background after the response.
-
 #### Transcript paths
 
-`transcriptPath` must be an absolute path to a regular `.jsonl` file whose
-first non-empty line, if it has one, is a JSON object that ends within the
-first 50 MiB. A last line without a trailing newline counts when it is a
-complete JSON object; a blank-only file larger than 50 MiB is refused. The
-file must be outside the Signet workspace and every
-workspace layout directory (data, cache, files, imports, skills, secrets,
-runtime, and transcript directories, including ones moved outside the
-workspace). The daemon resolves symlinks first, and the resolved file must
-pass the same checks. A file that does not exist counts as missing; a file
-the daemon cannot open as a regular file, such as one it lacks permission to
-read, is refused.
+`transcriptPath` must be an absolute path to a readable, regular `.jsonl` file
+whose first non-empty line is a JSON object. The file, after symlinks are
+resolved, must be outside the Signet workspace and its data directories.
 
-The daemon checks the file when it accepts the request:
-
-- If the file is missing or refused and the request has a `sessionKey` or
-  `sessionId`, the daemon captures the session's stored transcript instead, if
-  one exists. A non-empty `sessionKey` takes precedence over `sessionId`; a
-  whitespace-only `sessionKey` disables this fallback. Without either, nothing
-  is captured and the response has `queued: false`.
-- A transient error while checking, such as an I/O failure on a workspace
-  directory or a file that changes while it is checked, is not a refusal:
-  nothing is queued, the daemon logs the failure, and the response has
-  `queued: false`.
-
-The capture worker reads the file later. If it is refused then, the capture
-stops without falling back to the stored transcript; if it is missing, the
-worker retries. Session-end capture has no overall file size limit; skill
-usage scans skip files larger than 50 MiB.
+If the file is missing or refused and the request has a `sessionKey`, the
+daemon captures the session's stored transcript instead, if one exists.
+Otherwise nothing is captured and the response has `queued: false`.
 
 #### Skill usage scans
 
-A transcript file or staged upload is also scanned for skill invocations.
-Final captures scan as part of the capture job, which retries transient
-failures. Background scans (the session-end cases above and
-[pre-compaction](#post-apihookspre-compaction)) run after the hook responds:
-
-- One background scan runs at a time, with a 30-second deadline. Requests for
-  the same agent, session, and transcript coalesce into one running scan plus
-  one pending refresh. At most 32 such keys are held; more are dropped with a
-  logged warning, and the hook still returns normally.
-- A failed background scan logs a warning with the agent, session, and reason
-  and is not retried; a later hook or final capture rescans the file without
-  double counting. Daemon shutdown stops a running scan and drops pending
-  ones.
-- A scan started before the session's transcript was
-  [deleted](#delete-apisessionskeytranscript) cannot restore its rows.
-- Without a session key, each record's own session identity is used. Inline
-  transcripts on a final capture are not scanned.
+A transcript file or staged upload is also scanned for skill invocations,
+without double counting. Calls that queue no capture, and
+[pre-compaction](#post-apihookspre-compaction), scan in the background after
+the response. Inline transcripts on a final capture are not scanned.
 
 **Response**
 
@@ -453,12 +394,10 @@ session (the claim is still released); `skipped: true` with
 `duplicateRuntimePath` and `claimedBy`, or with `duplicateSessionEnd` and
 `endedBy`, when another runtime path holds or already ended the session.
 
-A turn-boundary upload records the snapshot and keeps the session open.
-Otherwise a call that is not skipped ends the session even when it queued no
-capture, including `clear` and a missing or unrecognized reason: presence is
-removed and later `stop` calls return `sessionEnded` without recording the
-reply. A session that a direct message woke around the time of the request is
-not marked ended.
+A turn-boundary upload records the snapshot and keeps the session open. Any
+other call that is not skipped ends the session, even when it queued no
+capture: presence is removed and later `stop` calls return `sessionEnded`
+without recording the reply.
 
 **Errors**
 
@@ -467,14 +406,15 @@ not marked ended.
 | `400` | Missing `harness`, invalid `capturedAt` or `lastAssistantMessage`, `transcriptUpload` combined with `transcript` or `transcriptPath`, or invalid upload bounds. |
 | `403` | Scope or session-binding violation; `reason: "classified_destination"` when the principal is outside the destination's classification audience. |
 | `404` | `transcriptUpload` not found, expired, or bound to another principal, agent, harness, or session. |
-| `409` | Upload refusals: `transcript_base_mismatch` (the upload's base does not match the session's stored snapshot), `session_closed` (a turn upload for a closed session), `transcript_rewrite_on_closed_session` (a full snapshot that rewrites finalized evidence), `transcript_comparison_unavailable` (the comparison with stored evidence could not finish after three attempts), `upload_offset_conflict`, `upload_incomplete`. |
+| `409` | Upload refusals: `transcript_base_mismatch` (the upload's base does not match the session's stored snapshot), `session_closed` (a turn upload for a closed session), `transcript_rewrite_on_closed_session` (a full snapshot that rewrites finalized evidence), `transcript_comparison_unavailable` (the comparison with stored evidence could not finish), `upload_offset_conflict`, `upload_incomplete`. |
 | `413` | `transcript_record_too_large`: one JSON record is too large to compare. |
 | `422` | `upload_checksum_mismatch`: the uploaded bytes do not match the declared `sha256`. |
-| `503` | Write pressure, capture queue full, comparison busy, or `STALE_EPOCH` (see [Common rules](#common-rules)). |
+| `503` | Write pressure, upload `busy`, or `STALE_EPOCH` (see [Common rules](#common-rules)). |
 
 Refusals carry `reason` and, for most `409` and `413` cases,
-`retryable: false`. Repeating session-end with the same upload replays the
-original result, including a refusal, also after a daemon restart.
+`retryable: false`. Repeating session-end with the same upload, including
+while the first delivery is still running, returns the original result or a
+retryable `503`.
 
 ### GET /api/hooks/transcript-capture/:jobId
 
@@ -488,21 +428,12 @@ transcript content.
 
 `status` is `pending`, `processing`, `completed`, `failed` (will retry),
 `dead` (attempts exhausted), `quarantined`, `deferred`, or `dropped`. A
-quarantined capture was running when the daemon crashed twice in a row; it is
-not retried automatically and `error` starts with `crashed_daemon`. An
-administrator can retry it with the queue `requeue` action and
-`tables: ["capture"]`.
+quarantined capture was interrupted by repeated daemon crashes and is not
+retried automatically. An administrator can retry it with the queue `requeue`
+action and `tables: ["capture"]`.
 
 Returns `404` when the job does not exist or the caller cannot read its
 session.
-
-A live prompt or stop turn whose capture is quarantined, exhausted, or
-dropped does not block later turns. The canonical transcript records a gap in
-its place (`"synthetic": "capture_gap"`, content such as
-`[signet: turn not captured (backlog full)]`). A gap is not evidence: it never
-reaches search, recall, or Dreaming, and a later session-end snapshot replaces
-it. Sessions with 32 or more stuck turns are reported as `stuckSessions` in
-`GET /api/status` and `GET /api/diagnostics/transcripts`.
 
 ### POST /api/hooks/session-end/uploads
 
@@ -510,7 +441,8 @@ Declares a transcript snapshot to upload in chunks, for evidence larger than
 the 4 MiB inline limit or for remote connectors that cannot share a path with
 the daemon. A completed upload is delivered by `session-end`,
 `pre-compaction`, or `session-checkpoint-extract`. The Node SDK and the Hermes
-Python transport use this automatically for remote transcript-file capture.
+connector do this automatically; other HTTP clients need their own retry
+storage.
 
 **Request body**
 
@@ -541,18 +473,13 @@ To upload only new bytes after a turn, set `baseOffset` and `baseSha256` to
 the `transcriptOffset` and `transcriptSha256` returned by the previous
 session-end. A base that does not match the session's stored snapshot, or a
 session whose snapshots came from another principal or harness, returns
-`409 transcript_base_mismatch`. A `turn` upload for a session that is already
-closed returns `409 session_closed`, except a full snapshot of a session with
-stored snapshots, which is compared with the finalized evidence when it is
-delivered.
+`409 transcript_base_mismatch`. A `turn` upload for a closed session returns
+`409 session_closed`.
 
-An open turn-boundary session closes on its own after its last snapshot has
-been idle for `SIGNET_HOOK_HEAD_IDLE_TTL_MS` (default 12 hours, allowed range
-1 to 604,800,000 ms; the daemon refuses to start with an invalid value).
+An open turn-boundary session closes on its own after 12 hours without a new
+snapshot; `SIGNET_HOOK_HEAD_IDLE_TTL_MS` changes the time.
 
-Creation runs the same session-control checks as session-end. Repeating a
-declaration with the same principal, harness, session, digest, boundary, and
-base returns the same upload.
+Repeating a declaration returns the same upload.
 
 **Response: `201`**
 
@@ -563,22 +490,8 @@ base returns the same upload.
 **Errors:** `400` malformed declaration or snapshot fields; `403` scope,
 harness binding, or `classified_destination`; `409` base mismatch or closed
 session; `413` too large; `503 busy` when the principal or daemon has no
-upload capacity (retry later and keep the evidence).
-
-**Limits.** A principal can hold at most eight open uploads; the daemon holds
-at most 256. Each open upload reserves its declared size plus 4 KiB per 64 KiB
-chunk, and a principal's uploads that are still uploading or purging can
-together reserve at most one 256 MiB snapshot plus that overhead.
-
-**Clients.** When the Node SDK delivers a transcript to a remote daemon, it
-uploads session-end transcripts at any size. For pre-compaction and
-checkpoints it keeps up to 4 MiB of UTF-8 inline and uploads anything larger
-with `boundary: "turn"`. Its durable outbox
-retries session-end, checkpoint, and pre-compaction deliveries: `401`, `408`,
-and `429` stay retryable, most other `4xx` responses drop the delivery, and
-entries are quarantined after 20 attempts or seven days. An outbox entry over
-64 MiB fails before upload. The Hermes Python connector retries session-end
-and checkpoint deliveries. Other HTTP clients need their own retry storage.
+upload capacity (retry later and keep the evidence). A principal can hold at
+most eight open uploads.
 
 ### PATCH /api/hooks/session-end/uploads/:id
 
@@ -591,8 +504,7 @@ Appends raw bytes (not JSON) to an upload.
 | `upload-checksum` | Lowercase hex SHA-256 of this chunk (required) |
 
 Send at most `chunkBytes` (1 MiB) per request. Offsets and non-final chunk
-lengths must be multiples of 64 KiB; the final chunk may be shorter. The body
-must arrive within 10 seconds.
+lengths must be multiples of 64 KiB; the final chunk may be shorter.
 
 **Response:** `200 { "uploadId": "<id>", "receivedBytes": 1048576 }`. The
 offset advances only after the bytes are durable. Replaying a stored range
@@ -600,9 +512,8 @@ with the same bytes is safe; continue from the returned offset.
 
 **Errors:** `400` missing headers, bad bounds, or bad chunk checksum; `404`
 unknown or expired upload; `409 upload_offset_conflict` with the durable
-`receivedBytes` for gaps, overlaps, or replays with different bytes; `503
-busy` when the principal has four PATCHes in flight or the daemon sixteen;
-`503 upload_unavailable` for other upload-service failures.
+`receivedBytes` for gaps, overlaps, or replays with different bytes; `503`
+with `reason` `busy` or `upload_unavailable`, both retryable.
 
 ### GET /api/hooks/session-end/uploads/:id
 
@@ -619,8 +530,7 @@ The daemon verifies the whole-file digest; a mismatch returns
 bytes arrive returns `409 upload_incomplete`.
 
 **Expiry.** An upload expires two minutes after its last declaration or chunk
-while still uploading, and 24 hours after its last update otherwise. A
-delivered upload's replay receipt is kept for seven days.
+while still uploading, and 24 hours after its last update otherwise.
 
 ### DELETE /api/hooks/session-end/uploads/:id
 
@@ -652,16 +562,12 @@ integer, default 0), `success` (default `true`), `errorText`, `toolUseId`,
 reserved for transcript scans and returns `400`.
 
 **Response:** `{ "recorded": true }`, also when the invocation was already
-recorded. Retries are deduplicated by agent, harness, session, and
-`toolUseId` only when both the session and `toolUseId` are present (`S` and
-`session:S` are the same session); without either, each retry records another
-invocation.
+recorded. Send both `sessionKey` and `toolUseId` to make retries safe;
+otherwise each retry records another invocation.
 
-**Errors:** `400` missing fields, invalid `createdAt` or `latencyMs`, or
-`origin: "scan"`; `403` scope; `409` session claimed by the other runtime
-path, or `code: "AGENT_UNAVAILABLE"` when the agent is missing or archived
-(nothing is recorded, and this route does not register the agent); `500`
-database failure, safe to retry.
+**Errors:** `400` missing or invalid fields; `403` scope; `409` session
+claimed by the other runtime path, or `code: "AGENT_UNAVAILABLE"` when the
+agent is missing or archived; `500` database failure, safe to retry.
 
 ### POST /api/hooks/remember
 
@@ -714,18 +620,15 @@ with a narrower request and hook session checks.
 ```
 
 `harness` and `query` are required. Also accepted: `time`
-(`{ start, end, facets, mode }`), `expand`, and `aggregate_budget` /
-`save_aggregate` as aliases. `project` is forwarded as the memory `project`
-filter, not as recall `scope`. With `sessionKey`, results take part in the
-same session dedupe ledger as `POST /api/memory/recall`. `agentId` may also be
-sent as `x-signet-agent-id`.
+(`{ start, end, facets, mode }`) and `expand`. `project` is forwarded as the
+memory `project` filter, not as recall `scope`. With `sessionKey`, results take
+part in the same session dedupe ledger as `POST /api/memory/recall`. `agentId`
+may also be sent as `x-signet-agent-id`.
 
-Saving an aggregate (`aggregate: true` unless `saveAggregate` or
-`save_aggregate` is `false`) requires `remember` permission and, for a
-project-scoped token, a matching `project`. Outside local mode, aggregate
-recall is rate limited per credential subject (`sub`), by default to 60 calls
-per minute (`auth.rateLimits.recallLlm`; `429` with `Retry-After`). Tokens
-minted for the same role share a subject.
+Saving an aggregate (`aggregate: true` unless `saveAggregate` is `false`)
+requires `remember` permission and, for a project-scoped token, a matching
+`project`. Outside local mode, aggregate recall is rate limited, by default to
+60 calls per minute (`auth.rateLimits.recallLlm`; `429` with `Retry-After`).
 
 **Response**
 
@@ -750,15 +653,13 @@ show as is. A bypassed session adds `bypassed: true`; an internal call adds
 
 **Errors:** `400` missing fields, invalid `aggregateBudget` (`small`,
 `medium`, `large`), or invalid `time`; `403`; `409` runtime-path conflict;
-`503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, empty
-`results`, and `Retry-After: 1` while keyword index shards are being repaired
-(no stale keyword results are returned).
+`503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, and
+`Retry-After: 1` while the keyword index is being repaired.
 
 ### POST /api/hooks/pre-compaction
 
 Called before context compaction. Returns instructions for the harness's
-compaction prompt. It does not advance the recall context epoch; only
-[`compaction-complete`](#post-apihookscompaction-complete) does.
+compaction prompt.
 
 ```json
 {
@@ -774,22 +675,13 @@ compaction prompt. It does not advance the recall context epoch; only
 
 - With `transcriptUpload` (a completed `turn` [upload](#post-apihookssession-enduploads)
   for the same agent, harness, and session; cannot be combined with
-  `transcript` or a path), the daemon admits the full snapshot to the same
-  durable capture worker as session end and adds `transcriptCaptureJobId` to
-  the response. That means accepted for capture, not indexed; poll
-  [`GET /api/hooks/transcript-capture/:jobId`](#get-apihookstranscript-capturejobid).
-  A delivery failure fails the hook rather than falling back to an older
-  stored transcript. A replayed terminal capture failure returns empty
-  `summaryPrompt` and `guidelines` with `queued: false` and
-  `captureFailed: true`.
+  `transcript` or a path), the daemon queues the snapshot for capture and adds
+  `transcriptCaptureJobId` to the response. Poll
+  [`GET /api/hooks/transcript-capture/:jobId`](#get-apihookstranscript-capturejobid)
+  for completion. A replayed capture failure returns empty `summaryPrompt` and
+  `guidelines` with `queued: false` and `captureFailed: true`.
 - Without an upload, a local `transcriptPath`, or an inline `transcript` with a
-  `sessionKey`, only refreshes [skill usage](#skill-usage-scans) in the
-  background after the response; in `local` mode the daemon first registers a
-  new agent ID (it does not reactivate an archived agent). A refused file or a
-  failed scan does not change the response.
-
-A call from the other runtime path is skipped even when it carries an upload;
-the upload stays available to its owner.
+  `sessionKey`, only refreshes [skill usage](#skill-usage-scans).
 
 **Response**
 
@@ -808,9 +700,9 @@ clamped to 0–50). A bypassed session returns
 
 ### POST /api/hooks/compaction-complete
 
-Saves a compaction summary as a memory, a temporal summary node, and a
-compaction artifact linked to the session, and advances the session's recall
-context epoch so memories recalled before compaction can be recalled again.
+Saves a compaction summary as a memory linked to the session, and advances the
+session's recall context epoch so memories recalled before compaction can be
+recalled again.
 
 ```json
 {
@@ -827,19 +719,11 @@ ISO timestamp; malformed values return `400`. `agentId` and `cwd` are
 optional.
 
 The project comes from the session's stored transcript when one exists, then
-from `project`. `cwd` is not used as a project fallback, so a summary sent
-before the transcript exists with only `cwd` is saved without a project
-([#2346](https://github.com/Signet-AI/signetai/issues/2346)). Send `project`
-when compaction can precede transcript capture.
+from `project`. Send `project` when compaction can precede transcript capture.
 
-After a session key's transcript was deleted and the key reused, summaries
-must be dated after the deletion and at or after the new generation opened;
-old or undated summaries for such a key are not saved and the response is
-`200 { "success": false, "saved": false, "outcome": { "status": "skipped", "reason": "..." } }`.
-Such a call does not advance the recall context epoch.
-
-A successful call also clears the session-start dedupe entry for the project
-it resolves to.
+After a session key's transcript was deleted and the key reused, a summary
+that is undated or dated before the new session is not saved, and the response
+is `200` with `success: false` and `saved: false`.
 
 **Response**
 
@@ -869,39 +753,28 @@ Records a mid-session checkpoint for long-lived sessions that never call
 ```
 
 `harness` and `sessionKey` are required. Inline `transcript` takes precedence
-over `transcriptPath`; without either, the stored session transcript is used.
-The daemon reads `transcriptPath` only when it passes the
-[transcript path](#transcript-paths) rules and is at most 50 MiB; any other
-path is ignored and the stored transcript is used.
-A supplied transcript at least as long as the stored one replaces it. A
-`transcriptUpload` (a completed `turn` upload, handled as described for
-[pre-compaction](#post-apihookspre-compaction)) replaces the stored copy even
-when it is shorter, because compaction rewrites transcripts; the response then
-adds `transcriptCaptureJobId`. The daemon then writes a continuity checkpoint
-and resets the live continuity window. When `memory.pipelineV2.enabled` and
-`shadowMode` are both `false`, nothing is written.
+over `transcriptPath`; without either, or when the path breaks the
+[transcript path](#transcript-paths) rules or is over 50 MiB, the stored
+session transcript is used. A `transcriptUpload` (a completed `turn` upload,
+handled as described for [pre-compaction](#post-apihookspre-compaction)) adds
+`transcriptCaptureJobId` to the response, or `captureFailed: true` when a
+replayed capture had failed.
 
-The response always includes `skipped: true` (see
-[Common rules](#common-rules) for the duplicate-path fields), so it does not
-confirm that anything was saved. A replayed terminal upload capture failure
-adds `queued: false` and `captureFailed: true` and writes no checkpoint. No extraction job is created.
-Checkpoints reach Dreaming only after the transcript is completed by a session
-end.
+The response always includes `skipped: true`, so it does not confirm that
+anything was saved. Checkpoints reach Dreaming only after a session end
+completes the transcript.
 
 ### GET /api/hooks/synthesis/config
 
-Returns the legacy synthesis worker's fixed defaults:
-`{ "timeout": 120000, "maxTokens": 8000, "idleGapMinutes": 15 }`. They are not
-configurable. `memory.synthesis` is retired: the configuration loader rejects
-that block and configuration migration removes it.
+Returns the synthesis worker's fixed settings:
+`{ "timeout": 120000, "maxTokens": 8000, "idleGapMinutes": 15 }`.
 
 ### POST /api/hooks/synthesis
 
 Renders the current `MEMORY.md` projection for an agent and returns it. It
-does not call a model, write `MEMORY.md`, or request Dreaming. Optional
-`agentId` and `sessionKey` (or the `x-signet-agent-id` and
-`x-signet-session-key` headers) select the agent; `trigger` is accepted for
-logging.
+does not write `MEMORY.md`, which Dreaming publishes. Optional `agentId` and
+`sessionKey` (or the `x-signet-agent-id` and `x-signet-session-key` headers)
+select the agent.
 
 ```json
 {
@@ -913,36 +786,18 @@ logging.
 }
 ```
 
-`prompt` holds the rendered markdown (the name is kept for compatibility; it
-is not a model prompt). `fileCount` counts the selected memories, thread
-heads, ledger entries, and loaded temporal nodes. `indexBlock` repeats the
-`## Temporal Index` block from `prompt`. The rendered file contains the
-sections `## Global Head (Tier 1)`, `## Thread Heads (Tier 2)`,
-`## Session Ledger (Last 30 Days)`, `## Open Threads`,
-`## Durable Notes & Constraints`, and `## Temporal Index`. Dreaming owns
-`MEMORY.md` publication; do not submit this output anywhere.
+`prompt` holds the rendered markdown; it is not a model prompt. `indexBlock`
+repeats the `## Temporal Index` block from `prompt`.
 
 ### POST /api/hooks/synthesis/complete
 
-Retired. Returns `410` and writes nothing:
-
-```json
-{
-  "error": "Synthesis completion route retired; use Dreaming",
-  "code": "SYNTHESIS_COMPLETION_RETIRED",
-  "version": 1,
-  "deprecatedRoute": "/api/hooks/synthesis/complete",
-  "replacement": { "method": "POST", "path": "/api/dream/trigger" },
-  "migration": "Dreaming owns manifest-gated MEMORY.md head publication; do not submit content directly."
-}
-```
+Retired. Returns `410` with `code: "SYNTHESIS_COMPLETION_RETIRED"` and writes
+nothing. Use [`POST /api/dream/trigger`](/api/knowledge-ontology/#post-apidreamtrigger).
 
 ### POST /api/synthesis/trigger
 
-Retired. Returns `410` with `code: "SYNTHESIS_TRIGGER_RETIRED"`,
-`replacement: { "method": "POST", "path": "/api/dream/trigger" }`, and
-`outcome: { "status": "refused", "kind": "retired" }`. Dreaming publishes
-`MEMORY.md`.
+Retired. Returns `410` with `code: "SYNTHESIS_TRIGGER_RETIRED"`. Use
+[`POST /api/dream/trigger`](/api/knowledge-ontology/#post-apidreamtrigger).
 
 ### GET /api/synthesis/status
 
@@ -965,9 +820,7 @@ affected.
 
 ### GET /api/sessions
 
-Lists the requesting agent's sessions with their bypass status. Live tracker
-claims are merged with live cross-agent presence, so a session appears as soon
-as either surface knows it.
+Lists the requesting agent's live sessions with their bypass status.
 
 ```json
 {
@@ -1067,37 +920,25 @@ Counts are cumulative for this deletion generation; omitted categories are
 zero. Other categories include `artifacts`, `summaries`, `captureJobs`,
 `sourceEdges`, `embeddings`, `skillInvocations`, and `uploadedBytes`.
 
-- `x` and `session:x` name the same session. Deletion covers capture jobs,
-  artifacts, summaries, memories, cold evidence, staged uploads and their
-  upload state, and canonical transcript records stored under either form.
-  Every stored row must fall within the caller's scope and any `project`
-  restriction, and non-null projects on the two forms must agree; otherwise
-  the route returns `404` and changes nothing. Other sessions and agents are
-  kept.
-- Skill invocations found by transcript scans for this agent and session are
-  deleted and usage counts are reconciled. Invocations reported through
+- Skill invocations found by transcript scans for this session are deleted.
+  Invocations reported through
   [`skill-invocation`](#post-apihooksskill-invocation) stay.
 - A memory is deleted only when all its evidence comes from this session.
-  Memories with other sources lose only this session's links, are marked
-  stale, and are queued for Dreaming re-evaluation (`retainedMixed`).
+  Memories with other sources lose only this session's links and are queued
+  for Dreaming re-evaluation (`retainedMixed`).
 - Pinned memories keep their content and recall visibility in both modes;
   only their links to the removed evidence are removed (`retainedPinned`).
-- `bypassed: true` means the session is live and stays bypassed until it ends,
-  including across daemon restarts. Disabling that bypass returns `409`.
+- `bypassed: true` means the session is live and stays bypassed until it ends.
 - A later session start with the same key opens a new generation for new
   records.
 - Harness source files and user backups are not touched. Hard purge does not
   securely erase SQLite free pages or storage media.
 
 **`pending`.** `{ "status": "pending", "pendingReason": "..." }` means the
-deletion has not finished, for example because a writer still holds the
-session or the operation ran out of its time budget. It is not completion.
-Retry the same request with the returned `generation` to resume; staged
-upload bytes are purged in bounded batches, and cleanup progress survives a
-daemon restart. A retry after
-completion returns `200` with the same receipt while the generation is
-unchanged. An admin can retry a completed soft deletion with `purge=hard` to
-purge its eligible soft-deleted memories.
+deletion has not finished. Retry the same request with the returned
+`generation` to resume. A retry after completion returns the same receipt. An
+admin can retry a completed soft deletion with `purge=hard` to purge its
+eligible soft-deleted memories.
 
 **Errors:** `400` invalid parameters or session key (empty or over 512
 characters); `403` hard purge without an admin credential; `404` unknown key,
@@ -1191,9 +1032,6 @@ Requires `recall` permission.
 `session_key` and `agent_id` are aliases. A query equal to a session key
 returns that session with the first 1,000 characters as `excerpt`; otherwise
 the query words are matched against the transcript keyword index.
-`currentSessionKey`, which the `session_search` MCP tool sends for sub-agent
-parent lineage, is ignored: it neither selects the parent session nor
-excludes the current one ([#2437](https://github.com/Signet-AI/signetai/issues/2437)).
 
 ```json
 {
@@ -1357,8 +1195,7 @@ empty array clears a field.
 | `resources` | 20 entries of 160 characters |
 
 Wrong types, unknown fields, or over-limit values return `400` and change
-nothing. Control and bidi characters are removed. A session owned by another
-agent returns `403`.
+nothing. A session owned by another agent returns `403`.
 
 The same `context` object is accepted by
 [`session-start`](#post-apihookssession-start),
@@ -1404,10 +1241,8 @@ Lists active sessions the caller may read, with their `context` and
 ### DELETE /api/cross-agent/presence/:sessionKey
 
 Removes a session's presence. Query `agent_id` or header `x-signet-agent-id`
-names the owning agent; it is required in organization mode (`400`). Without
-an agent and without enforced auth scope, presence for that key is removed for
-every agent. **Response:** `{ "removed": true }` (`false` when nothing was
-removed).
+names the owning agent; it is required in organization mode (`400`).
+**Response:** `{ "removed": true }` (`false` when nothing was removed).
 
 ### GET /api/cross-agent/sessions/:sessionKey/context
 
@@ -1435,11 +1270,10 @@ values return `400`), and `scope=all` (local mode or an admin token only).
 ```
 
 `recentMessages` holds user and assistant turns from the transcript Signet
-already captured: at most `max_messages` messages, about 4,000 characters in
-total, read from the last 32 KiB of the transcript. `truncated` is `true` when
-older or longer content was left out. `transcript` is `unavailable` when
-nothing has been captured yet. A session the route cannot resolve returns
-`404`.
+already captured: at most `max_messages` messages and about 4,000 characters
+in total. `truncated` is `true` when older or longer content was left out.
+`transcript` is `unavailable` when nothing has been captured yet. A session
+the route cannot resolve returns `404`.
 
 ### GET /api/cross-agent/stream
 
@@ -1454,19 +1288,15 @@ Events, as `data:` JSON lines:
 |---|---|
 | `connected` | `agentId`, `sessionKey`, `project`, `timestamp`. |
 | `snapshot` | `presence` (up to 50 visible sessions), `messages` (up to 20 recent messages), `timestamp`. |
-| `presence` | `action` (`upsert` or `remove`), `presence`, `timestamp`. `activeCount` is included only when auth scope is not enforced. |
+| `presence` | `action` (`upsert` or `remove`), `presence`, `timestamp`. |
 | `message` | `message`, `timestamp`; only messages the caller can read. |
-
-A keepalive comment is sent every 15 seconds. Slow consumers are
-disconnected rather than buffered without bound.
 
 ## Cross-agent message delivery
 
 `POST /api/cross-agent/messages` is rate limited outside local mode to 120
-requests per minute per credential subject (`sub`; `429` with `Retry-After`).
-Agent and session scope follow the hook rules: a scoped token cannot act for
-another agent, and a session key held by another agent returns `403`. The MCP
-tools that wrap these routes are described in [MCP](/mcp/).
+requests per minute per credential (`429` with `Retry-After`). A scoped token
+cannot act for another agent, and a session key held by another agent returns
+`403`. The MCP tools that wrap these routes are described in [MCP](/mcp/).
 
 ### GET /api/cross-agent/messages
 
@@ -1601,13 +1431,11 @@ call it in a loop.
 updates the session's presence; `project` is used only when the request
 creates the presence record.
 
-The daemon claims unexpired, unacknowledged local direct messages that no
-session has claimed and that were not sent from this session. A
-session-addressed message is claimed only by that session; an agent-addressed
-message goes to the agent's most recently active waiting session. Each claim
-takes at most 10 messages, oldest first, and is stored durably, so a message
-wakes a session at most once, including across restarts. A newer request for
-the same agent and session supersedes the older one.
+A session-addressed message wakes only that session; an agent-addressed
+message goes to the agent's most recently active waiting session. Each
+response carries at most 10 messages, oldest first, and a message wakes a
+session at most once. A newer request for the same agent and session
+supersedes the older one.
 
 **Response**
 
@@ -1629,11 +1457,9 @@ Otherwise `{ "wake": false, "reason": "timeout" }`, where `reason` is:
 - `timeout`: no message arrived within `waitMs`.
 - `superseded`: a newer request for the same session replaced this one.
 - `rate_limited`: the session was woken 30 times in the past hour, or the
-  daemon's waiter or wake-history capacity is full. `retryAfterMs` says when
-  to retry.
-  Messages still arrive through normal hooks.
-- `aborted`: the client disconnected while waiting. Claimed messages are
-  released when possible; otherwise they arrive through normal hooks.
+  daemon is at capacity. `retryAfterMs` says when to retry. Messages still
+  arrive through normal hooks.
+- `aborted`: the client disconnected while waiting.
 - `closed`: the daemon is shutting down.
 - `bypassed`: the session is bypassed; `retryAfterMs` is `300000`.
 
@@ -1649,16 +1475,15 @@ a session again.
 ```
 
 `sessionKey` and a nonempty `messageIds` array are required; at most 10 IDs
-(`400` otherwise). **Response:** `{ "released": 1 }`, the number of claims
-removed for this agent and session. A wake batch's hourly quota charge is
-refunded only when all of that batch's messages are released.
+(`400` otherwise). **Response:** `{ "released": 1 }`, the number of messages
+released for this agent and session.
 
 ## Board
 
 The [message board](/board/) holds topic threads that any permitted agent can
 read and reply to. `GET` routes require `recall` permission; other methods
 require `remember`. Outside local mode, writes are rate limited to 120
-requests per minute per credential subject (`sub`; `429` with `Retry-After`).
+requests per minute per credential (`429` with `Retry-After`).
 
 **Identity.** The acting agent comes from `agentId` (body), `agent_id`
 (query), or `x-signet-agent-id`; the session from `sessionKey`,
@@ -1810,6 +1635,4 @@ are:
 ```
 
 `action` is `thread_created`, `post_created`, `thread_updated`, or
-`thread_deleted`. Events carry IDs only; fetch the thread for content. A
-keepalive comment is sent every 15 seconds. Visibility is re-evaluated about
-every 30 seconds.
+`thread_deleted`. Events carry IDs only; fetch the thread for content.

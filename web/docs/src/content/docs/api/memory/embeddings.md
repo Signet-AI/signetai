@@ -57,7 +57,7 @@ for [`GET /api/memories`](/api/memory/write-lifecycle/#get-apimemories);
 ```
 
 - `content` and `text` are the same memory content.
-- `tags` is an array. `who` defaults to `unknown`, `importance` to `0.5`, `sourceType` to `memory`, and `sourceId` to the memory ID.
+- `tags` is an array.
 - `vector` is present only with `vectors=true`.
 - On a read failure the route still returns `200`, with `error` set and an empty page.
 
@@ -95,13 +95,13 @@ worker, and the embedding index state.
 
 | Field | Description |
 |---|---|
-| `available` | Whether the provider availability check succeeded. Depending on the provider, this can be a model-discovery check rather than a test embedding. When `false`, `error` describes why. `error` can also be set when a fallback provider is in use. |
+| `available` | Whether the provider availability check succeeded. When `false`, `error` describes why. `error` can also be set when a fallback provider is in use. |
 | `dimensions` | Vector size reported by the provider, when available. |
 | `modelCached` | Native provider only: whether the model is already downloaded. |
-| `checkedAt` | When the provider was last probed. Provider results are cached for 30 seconds. |
+| `checkedAt` | When the provider was last probed. |
 | `tracker` | Background embedding worker counters, or `null` when the worker was not started. |
 | `index` | Embedding index state, or `null`. `state` is `ready`, `building`, or `failed`. `active` and `staging` are the embedding profiles in use and being built. |
-| `index.coverage` | Present while a staging index exists: `active` (rows in the active index), `staged` (rows in the staging index), `missing` (active rows with no staged row), `wrongDimensions`, `quarantined` (rows the target provider rejected permanently; they count toward `ready`), and `ready`. |
+| `index.coverage` | Present while a new index is being built: `active` (rows in the active index), `staged` (rows built so far), `missing`, `wrongDimensions`, `quarantined` (rows the provider rejected permanently), and `ready`. |
 
 ### GET /api/embeddings/health
 
@@ -180,6 +180,5 @@ embedding view. Requires `admin` permission, which
 ```
 
 - 3D nodes also have `z`. `edges` are pairs of indexes into `nodes`.
-- Identical requests over unchanged data reuse the computed projection for 30 seconds.
-- On failure, including inputs too large to project, the route returns `500` with `{ "status": "error", "message": "..." }`.
+- On failure, the route returns `500` with `{ "status": "error", "message": "..." }`.
 - `403` without `admin` permission; `400` for `agentId=all`.

@@ -29,9 +29,7 @@ permissions, and rate limits, see [Authentication](/auth/).
 ### Open routes
 
 These routes need no existing session. `POST /api/auth/session` takes an API
-key instead. Each is limited to 20 requests per minute per
-client address. `POST /api/auth/device/start` is also limited to 100 per minute
-across the instance.
+key instead. Each is [rate limited](/auth/#rate-limits) per client address.
 
 `POST /api/auth/login`, `POST /api/auth/session`, `POST /api/auth/handoff/redeem`,
 `POST /api/auth/refresh`, `POST /api/auth/device/start`,
@@ -104,8 +102,8 @@ been, and labeling is done. Otherwise it returns `409 conversion_has_members` or
 | Status | Reason | Meaning |
 |---|---|---|
 | `503` | `remote_teardown_failed` | Signet could not remove its remote access. Nothing changed. |
-| `503` | `conversion_unlabeling` | Removing private labels did not finish. Any remote access is already removed and some labels may be gone, but the mode has not switched. Run revert again. If a removal job failed, running revert again does not retry it and this error repeats ([#2421](https://github.com/Signet-AI/signetai/issues/2421)). |
-| `503` | `revert_incomplete` | Revert did not finish. The message gives the reason, for example `authority_busy` when harness turns were still running after 30 seconds. Remote access and private labels may already be removed, and the mode may or may not have switched. Fix the cause and run revert again. |
+| `503` | `conversion_unlabeling` | Removing private labels did not finish. The mode has not switched. |
+| `503` | `revert_incomplete` | Revert did not finish. The message gives the reason. Fix the cause and run revert again. |
 
 A successful revert returns `{ phase, mode, modeApplied, changedFiles }`.
 
@@ -127,15 +125,15 @@ behave as described here.
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | GET | `/api/auth/methods` | Open | `{ mode, organization: { name, claimed }, providers }`. |
-| GET | `/api/auth/whoami` | Open | Organization (with `solo: true` while one active user exists and no invitation is pending), user, groups, credential, permissions, default read and write agents, providers, `hybridProxyDetected`, and `accessMode` (`open`, `authenticated`, or `none`). |
+| GET | `/api/auth/whoami` | Open | Organization (with `solo: true` for a single-person organization), user (with `ssoManaged`), groups (each with `managedBy`: `idp` or `signet`), credential, permissions, default read and write agents, providers, `hybridProxyDetected`, and `accessMode` (`open`, `authenticated`, or `none`). |
 | POST | `/api/auth/login` | Open | `{ username, password, client?: "browser" }`. Sets session cookies. Returns `{ user, expiresAt, csrf }`. |
 | GET | `/api/auth/sso/start` | Open | Redirects to the OIDC provider. Optional `continuation` code from an invitation; never an invitation token. |
 | GET | `/api/auth/sso/callback` | Open | Completes OIDC sign-in and redirects to `/`. |
 | POST | `/api/auth/logout` | User | `{ all?: boolean }`. Revokes this session, or all of your sessions. Connector keys stay. |
 | GET | `/api/auth/sessions` | User | Your sessions. |
 | DELETE | `/api/auth/sessions/:id` | User session, or admin | Revoke your session. An admin can revoke anyone's. API keys and sessions made from one need the `admin` permission. |
-| POST | `/api/auth/session` | Personal API key | Empty body. Exchanges a personal API key sent as a bearer token for a browser session with the key's limits. Shared, connector, and legacy keys are refused. |
-| POST | `/api/auth/handoff` | User session | Issues a one-use code valid for 60 seconds. |
+| POST | `/api/auth/session` | Personal API key | Empty body. Exchanges a personal API key sent as a bearer token for a browser session with the key's limits. Shared, connector, and legacy keys are refused. `429` with `Retry-After` when too many sessions are active. |
+| POST | `/api/auth/handoff` | User session | Returns `{ code, expiresAt }`. The code works once and lasts 60 seconds. `429` with `Retry-After` when too many are pending. |
 | POST | `/api/auth/handoff/redeem` | Open | `{ code }` returns `{ confirmationRequired: true, user, organization }`. `{ code, confirm: true }` sets session cookies and returns `{ user, expiresAt, csrf }`. |
 | POST | `/api/auth/refresh` | Open | `{ refreshToken }`. Returns a new access and refresh token pair. |
 | POST | `/api/auth/token` | | Always `403 org_policy` after claim. |
@@ -148,19 +146,18 @@ behave as described here.
 | GET | `/api/auth/profile` | User | Your user record, `identityProvider`, and `editableFields`. |
 | PATCH | `/api/auth/profile` | User session | `{ displayName? }`. Any `email` field returns `403 email_change_requires_admin`. Names managed by SSO return `403 org_policy`. |
 | PATCH | `/api/auth/preferences` | User session | `{ defaultReadAgentId }`. Changes only your default read agent. |
-| GET | `/api/auth/onboarding` | Unrestricted user session | `{ version, acknowledged, complete }`. Takes no query parameters. |
+| GET | `/api/auth/onboarding` | Unrestricted user session | `{ version, acknowledged, complete }`. |
 | POST | `/api/auth/onboarding` | Unrestricted user session | `{ action: "acknowledge", version: "organization-visibility-v1" }`, then `{ action: "complete" }`. Completing first returns `409 visibility_acknowledgement_required`. |
 
 ### Password reset by email
 
 | Method | Path | Who | Notes |
 |---|---|---|---|
-| POST | `/api/auth/password-reset/request` | Open | `{ email }`. Returns `202 { accepted: true }` whether or not an account matches. `404 password_reset_unavailable` when email, reset by email, password sign-in, or the public URL is off. `429` after 10 requests per client in 15 minutes. |
+| POST | `/api/auth/password-reset/request` | Open | `{ email }`. Returns `202 { accepted: true }` whether or not an account matches. `404 password_reset_unavailable` when email, reset by email, password sign-in, or the public URL is off. `429` when rate limited. |
 | POST | `/api/auth/password-reset/complete` | Open | `{ token, password }`. Sets the password and revokes every session. Returns `{ reset: true, revokedSessions }`. `400 invalid_reset_token` for an unknown, used, or expired link. |
 
 Reset links are single-use, last 30 minutes, and point to `/auth/reset/<token>`
-on the public URL. An account has at most three live links; a fourth retires
-the oldest.
+on the public URL.
 
 ### Devices and connector keys
 
@@ -168,7 +165,7 @@ The CLI and desktop app sign in with a device code.
 
 | Method | Path | Who | Notes |
 |---|---|---|---|
-| POST | `/api/auth/device/start` | Open | `{ client: "cli" \| "desktop", deviceName, platform? }`. Returns device and user codes, verification URLs, a 2-second poll interval, and a 600-second expiry. |
+| POST | `/api/auth/device/start` | Open | `{ client: "cli" \| "desktop", deviceName, platform? }`. Returns device and user codes, verification URLs, a poll interval, and an expiry. |
 | GET | `/api/auth/device/:userCode` | User | Shows the device asking for approval. |
 | POST | `/api/auth/device/approve` | User session | `{ userCode, decision: "approve" \| "deny" }`. `409 already_decided`. |
 | POST | `/api/auth/device/token` | Open | `{ deviceCode }`. Returns tokens, or `428 authorization_pending`, `429 slow_down`, `403 denied`, `410 expired`. |
@@ -229,7 +226,7 @@ returns `409 username_taken` and the invitation stays usable.
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | GET | `/api/org/users` | Admin | Filters: `status`, `role`, `group`, `q`. |
-| GET | `/api/org/users/lookup` | Admin or compliance, unrestricted | Required `q`, 2 to 128 characters, matched against active names and emails. Optional `limit` (1 to 50, default 20) and `cursor`. Returns `{ users: [{ id, displayName, email }], nextCursor }`. 30 queries per minute, then `429` with `Retry-After`. |
+| GET | `/api/org/users/lookup` | Admin or compliance, unrestricted | Required `q`, 2 to 128 characters, matched against active names and emails. Optional `limit` (1 to 50, default 20) and `cursor`. Returns `{ users: [{ id, displayName, email }], nextCursor }`. `429` with `Retry-After` when rate limited. |
 | PATCH | `/api/org/users/:id` | Admin | `{ role?, compliance?, displayName?, email? }`. An address another account uses returns `409 email_in_use`. You cannot demote yourself. |
 | POST | `/api/org/users/:id/deactivate` | Admin | `{ mode: "keep" \| "transfer" \| "purge", transferTo?, dryRun? }`. `dryRun` defaults to `true` and returns the plan. `dryRun: false` returns `202 { jobId }`. You cannot deactivate yourself. |
 | POST | `/api/org/users/:id/reactivate` | Admin | Revoked credentials stay revoked. |
@@ -356,11 +353,9 @@ classification. `POST /api/memories/:id/supersede` and
 `POST /api/memory/remember` with `supersedes` refuse a narrower successor with
 `409` and `status: "supersede_narrows_audience"`.
 
-If a classification later narrows a successor, Signet detaches the link and the
-old memory becomes current again. The successor's history gets a
-`supersede_detached` event. Removing the classification restores the link and
-adds `supersede_restored`. Readers of the successor who cannot read the
-predecessor see its fields as `null`.
+If a classification later narrows a successor, the old memory becomes current
+again until that classification is removed. Readers of the successor who cannot
+read the predecessor see its fields as `null`.
 
 An ontology proposal whose replacement would be narrower is rejected on apply
 with `409` and `result: {"reason":"supersede_narrows_audience"}`.
@@ -412,10 +407,10 @@ compliance officer. Missing and unreadable IDs look the same.
 | POST | `/api/org/sso` | Unrestricted admin session | Issuer, client ID, and exactly one of `clientSecretRef` or `clientSecret`. Never returns the secret. |
 
 `publicUrl` must be an `https://` origin, or `http://` on a loopback host, with
-no credentials, path, query, or fragment (`400 invalid_public_url`). A trailing
-slash is removed. A stored URL that fails this rule reads back as
-`publicUrl: null` with `publicUrlInvalid: true`. Clearing or changing the
-public URL voids password reset links; clearing it also cancels waiting mail.
+no credentials, path, query, or fragment (`400 invalid_public_url`). A stored
+URL that fails this rule reads back as `publicUrl: null` with
+`publicUrlInvalid: true`. Changing the public URL voids password reset links;
+clearing it also cancels waiting mail.
 
 ### Email
 
@@ -435,8 +430,8 @@ Saving email settings:
 - `503 secret_store_unavailable` when Secrets cannot store it.
 
 Test errors: `502 email_send_failed` with the server's answer, `409
-email_address_missing`, `409 email_not_configured`, and `429` after five tests
-a minute.
+email_address_missing`, `409 email_not_configured`, and `429` when
+rate limited.
 
 ### Operator settings
 
@@ -445,9 +440,8 @@ a minute.
 | GET | `/api/org/operator/settings` | Read the operator settings. |
 | PATCH | `/api/org/operator/settings` | Change one section. |
 
-Both need an unrestricted admin
-session. API keys, sessions made from keys, compliance-only callers, and
-requests with query parameters or `x-signet-agent-id` get `403`.
+Both need an unrestricted admin session. API keys and sessions made from keys
+get `403`.
 
 GET returns `{ inference, embedding, sourcesDefaults, instructions, complete,
 trustedProxies }`. PATCH changes one section per request. The body is
@@ -475,9 +469,7 @@ Sections and their `value`:
 
 - `instructions` string
 
-  Up to 65,536 bytes of UTF-8, saved as the instance's `AGENTS.md`. A value
-  over 65,536 characters returns `400 invalid_request`; a shorter value over
-  65,536 bytes returns `413 instructions_too_large`.
+  Up to 65,536 bytes of UTF-8, saved as the instance's `AGENTS.md`.
 
 - `complete` `true`
 
@@ -528,10 +520,9 @@ address on the host. Other callers get `403 host_operation_local_only`.
 | POST | `/api/org/remote/disable` | Also works in local mode. Removes Signet's Serve handler and clears the public URL. Returns `{ enabled: false, serve, publicUrl: null }`. Safe to repeat. |
 | POST | `/api/org/remote/probe` | Open. Used by enable to check the public URL. Do not call it yourself. |
 
-Without `publicUrl`, enable runs `tailscale serve --bg --https=443
-http://127.0.0.1:<port>`. It then checks that the public URL answers over HTTPS
-and sets `auth.trustedProxies` to loopback. If any step fails, it undoes its
-changes.
+Without `publicUrl`, enable sets up `tailscale serve`. It checks that the public
+URL answers over HTTPS and trusts loopback as a proxy. If any step fails, it
+undoes its changes.
 
 | Status | Reason | Meaning |
 |---|---|---|

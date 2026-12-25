@@ -5,7 +5,7 @@ description: "Save, recall, search, and list memories, search transcripts, and s
 
 These commands need the daemon, except `signet accelerate` (see below). When the daemon is down, `remember`, `recall`, `search`, and `memory` print "Daemon is not running" and exit `5`; `session` exits `1`. See [Exit codes](/cli/environment/#daemon-not-running).
 
-Against a signed-in organization, they act on the organization's memory. `remember`, `recall`, `search`, and `memory` can still exit `5` when no daemon runs on your own machine ([#2560](https://github.com/Signet-AI/signetai/issues/2560)). Set `SIGNET_DAEMON_URL` to the organization's address to avoid this.
+Against a signed-in organization, they act on the organization's memory.
 
 ## `signet remember`
 
@@ -26,7 +26,7 @@ signet remember "the incident started before it was reported" --occurred-at 2026
 | `--critical` | off | Pin the memory. |
 | `--private` | off | Make the memory private. |
 | `--agent <name>` | | Agent to save it for. |
-| `--project <project>` | | Project. Signet does not guess a project from the content or the current directory. |
+| `--project <project>` | | Project. Not inferred from the current directory. |
 | `--hint <hint>` | | A question this memory should answer later. Repeatable. |
 | `--supersedes <id>` | | ID of the memory this one replaces. |
 | `--occurred-at <iso>` | | When the event happened. |
@@ -42,10 +42,7 @@ Output:
   Tags: devops,deploy
 ```
 
-- A long memory is saved in chunks; the command prints the group ID and each chunk ID.
-- A duplicate prints `Already saved`.
-- `(embedded)` or `(no embedding)` appears only when the daemon reports it.
-- A rejected save exits `1`.
+A long memory is saved in chunks, and the command prints each chunk's ID. A duplicate prints `Already saved`. A rejected save exits `1`.
 
 ## `signet recall`
 
@@ -82,7 +79,7 @@ Time options:
 | `--time-facets <facets>` | | Which times to match: `session`, `source`, `captured`, `observed`, `occurred`, `valid`. |
 | `--time-mode <mode>` | `auto` | `auto`, `timeline`, or `filter`. |
 
-A query that is a date, such as `2026/05/13`, `2026-05-13`, or `May 13 2026`, turns on time search. A date alone returns a timeline. A date with a topic filters to that time. Ranges such as `2026-05-13/2026-05-20`, `2026-05-13/20`, and `July 25/26 2026` also work.
+A date in the query, such as `2026-05-13`, `May 13 2026`, or the range `2026-05-13/2026-05-20`, turns on time search. A date alone returns a timeline. A date with a topic filters to that time.
 
 Aggregate options:
 
@@ -126,8 +123,6 @@ Each memory prints with who it is attributed to. `--agent <id>` selects the agen
 | `signet session list [--json]` | List active sessions. |
 | `signet session search <query>` | Search session transcripts. |
 
-`signet session search` searches transcripts, not memories.
-
 ```bash
 signet session search "Juniper trunk ports"
 signet session search "handoff notes" --session-key parent-session --limit 5
@@ -136,7 +131,7 @@ signet session search "handoff notes" --session-key parent-session --limit 5
 | Option | Default | Meaning |
 |---|---|---|
 | `--session-key <key>` | | Search one session. |
-| `--current-session-key <key>` | | Your current session. A sub-agent session may resolve to its parent. |
+| `--current-session-key <key>` | | Your current session. |
 | `--agent <name>` | | Agent scope. |
 | `--project <project>` | | Only this project. |
 | `-l, --limit <n>` | `10` | Results, at most 20. |
@@ -155,6 +150,6 @@ These commands work on the machine you run them on and do not need the daemon, e
 | `signet accelerate cuda` | Run the reranker on an NVIDIA GPU. Installs ONNX Runtime CUDA and CUDA 12 libraries. |
 | `signet accelerate metal` | Run the reranker on an Apple silicon GPU. |
 | `signet accelerate off` | Go back to the default WebAssembly runtime. Downloaded files stay. |
-| `signet accelerate verify [--timeout <seconds>]` | Check that the running daemon reranks on the chosen device. Waits up to 120 seconds by default. |
+| `signet accelerate verify [--timeout <seconds>]` | Check that the running daemon reranks on the chosen device. The timeout defaults to 120. |
 
 After `cpu`, `cuda`, `metal`, or `off`, restart the daemon with `signet restart`, then run `signet accelerate verify`.

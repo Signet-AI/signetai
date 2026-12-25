@@ -3,9 +3,6 @@ title: "Runtime extensions API"
 description: "Retired connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and secret endpoints."
 ---
 
-Connector, agent, skill, marketplace review, harness, GraphIQ, plugin, and
-secret endpoints.
-
 [Back to HTTP API overview](/api/).
 
 ## Permissions on this page
@@ -29,8 +26,7 @@ with `reason: "host_operation_local_only"`. See
 ### ALL /api/connectors/*
 
 The filesystem document connector routes were retired. Every `/api/connectors`
-route returns `410` with `code: "CONNECTORS_RETIRED"` and a `replacement` that
-names `POST /api/sources/obsidian`. Use the
+route returns `410` with `code: "CONNECTORS_RETIRED"`. Use the
 [Sources API](/api/documents-sources/) to index folders.
 
 ## Agents
@@ -93,8 +89,8 @@ cannot be changed (`400`).
 
 | Field | Type | Notes |
 |---|---|---|
-| `memory` or `read_policy` | string | New read policy. `memory` wins if both are sent. Defaults to the current value. |
-| `group` or `policy_group` | string or null | New group. `group` wins if both are sent. Defaults to the current value. |
+| `memory` or `read_policy` | string | New read policy. Defaults to the current value. |
+| `group` or `policy_group` | string or null | New group. Defaults to the current value. |
 
 Changing from `group` to another policy requires sending `group: null`, because
 the current group is kept otherwise.
@@ -106,12 +102,11 @@ the current group is kept otherwise.
 
 ### DELETE /api/agents/:name
 
-Remove an agent in one database transaction. Requires `admin`. The `default`
-agent cannot be removed (`400`).
+Remove an agent. Requires `admin`. The `default` agent cannot be removed
+(`400`).
 
 By default the agent is archived: its memories and graph records are marked
-archived and kept. With `purge=true`, the agent's rows are deleted; each purged
-memory keeps a content-free `purged` history event.
+archived and kept. With `purge=true`, the agent's rows are deleted.
 
 | Query | Description |
 |---|---|
@@ -124,7 +119,7 @@ memory keeps a content-free `purged` history event.
   "success": true,
   "purged": true,
   "mode": "purge",
-  "rows": { "memories": 12, "embeddings": 12, "entities": 4, "memory_history.purged": 12, "agents": 1 }
+  "rows": { "memories": 12, "embeddings": 12, "entities": 4, "agents": 1 }
 }
 ```
 
@@ -145,14 +140,12 @@ List installed skills.
 **Response:** `{ "skills": [Skill], "count": number }`. Each skill has `name`,
 `path`, and the frontmatter fields `description`, `version`, `author`,
 `maintainer`, `license`, `user_invocable`, `arg_hint`, `verified`, and
-`permissions` when present. On a read failure the route returns `200` with
-empty `skills` and an `error` field.
+`permissions` when present.
 
 ### GET /api/skills/browse
 
 List installable skills from the bundled Signet skills, the skills.sh catalog,
-and the ClawHub catalog. Remote catalogs are cached for 10 minutes; a catalog
-that cannot be fetched contributes its cached entries or none.
+and the ClawHub catalog.
 
 **Response:** `{ "results": [BrowseResult], "total": number }`, sorted by
 `popularityScore` descending. Each result has `name`, `fullName`, `catalogKey`,
@@ -165,7 +158,7 @@ Pass `fullName` as `source` to `POST /api/skills/install`.
 
 ### GET /api/skills/search
 
-Search the bundled Signet skills, skills.sh, and the cached ClawHub catalog.
+Search the bundled Signet skills, skills.sh, and ClawHub.
 
 | Query | Required | Description |
 |---|---|---|
@@ -199,10 +192,9 @@ Usage analytics for recorded skill invocations. Requires `analytics`.
 
 ### GET /api/skills/:name
 
-Return one skill's metadata and full `SKILL.md`. The daemon looks in the
-workspace, then in the bundled Signet skills, then on GitHub (`main` branch)
-for the repository given by the `source` query (`owner/repo@skill`) or the
-cached skills.sh entry.
+Return one skill's metadata and full `SKILL.md`, from the workspace, the
+bundled Signet skills, or GitHub. To read a skill that is neither installed nor bundled, name
+its repository in the `source` query (`owner/repo@skill`).
 
 **Response:** `name`, frontmatter fields, and `content`. Installed skills add
 `path`; bundled skills add `official: true`.
@@ -217,10 +209,6 @@ Install a skill.
 |---|---|---|---|
 | `name` | string | yes | Letters, digits, `_`, `-`, `.`, and `/`. |
 | `source` | string | no | Package to install, for example a `fullName` from browse. `clawhub@<slug>` installs from ClawHub. |
-
-Non-ClawHub installs run `skills add <source or name> --global --yes` through
-the configured package manager, with a 60-second timeout. When `source` is
-`owner/repo` and differs from `name`, `--skill <name>` is added.
 
 **Response:** `{ "success": true, "name": "...", "output": "..." }`.
 
@@ -262,8 +250,8 @@ List reviews, most recently updated first.
 ### POST /api/marketplace/reviews
 
 Create a review. All fields are required: `targetType` (`skill`), `targetId`,
-`displayName`, `rating` (number, rounded, 1 to 5), `title`, `body`. Strings
-are trimmed and must not be empty.
+`displayName`, `rating` (1 to 5), `title`, `body`. Strings must not
+be empty.
 
 **Response:** `{ "success": true, "review": Review }`. `400` for invalid input.
 
@@ -300,18 +288,17 @@ not found.
 
 ### PATCH /api/marketplace/reviews/config
 
-Update sync settings. `enabled` (boolean) and `endpointUrl` (string, trimmed)
-are optional; omitted or wrongly typed fields keep their values.
+Update sync settings. `enabled` (boolean) and `endpointUrl` (string)
+are optional; omitted fields keep their values.
 
 **Response:** `{ "success": true, "config": ReviewsConfig }` (without
 `pending`).
 
 ### POST /api/marketplace/reviews/sync
 
-Send pending reviews to `endpointUrl` as one JSON `POST`. Syncs run one at a
-time per workspace. The request times out after 15 seconds. Do not create,
-edit, or delete reviews while a sync runs: a successful sync writes back the
-review list it read at the start, overwriting those changes ([#2456](https://github.com/Signet-AI/signetai/issues/2456)).
+Send pending reviews to `endpointUrl`. Do not create, edit, or delete reviews
+until the sync finishes, or those changes can be lost
+([#2456](https://github.com/Signet-AI/signetai/issues/2456)).
 
 **Response:** `{ "success": true, "sent": n, "synced": n, "syncedAt": "..." }`,
 or `{ "success": true, "sent": 0, "synced": 0, "message": "No pending reviews" }`.
@@ -344,11 +331,8 @@ A connector status has:
 | `configPath` | Harness config path, or `null`. |
 | `lastSeen` | Last time the daemon saw this harness, or `null`. |
 | `capabilities` | `{ repair, reinitialize, reinitializeRequiresConfirmation }`. |
-| `inspectionStatus` | `complete`, or `unavailable` when inspection failed, timed out, or was cancelled. |
+| `inspectionStatus` | `complete`, or `unavailable` when the check did not finish. `health` is then `unknown`. |
 | `health` | `{ status, message, checkedAt }`. `status` is `healthy`, `degraded`, `unhealthy`, `needs-auth`, or `unknown`. |
-
-Each inspection has a 5-second limit. Timeouts and failed checks report
-`inspectionStatus: "unavailable"` and health `unknown`, not `unhealthy`.
 
 ### GET /api/harnesses
 
@@ -370,8 +354,8 @@ One connector status. `404` for an unsupported id.
 
 ### POST /api/harnesses/:id/connect
 
-Install Signet's integration for a harness, using the same connector code as
-the CLI. Requires `admin`. Takes no body. One harness action runs at a time.
+Install Signet's integration for a harness. Requires `admin`. Takes no body.
+One harness action runs at a time.
 
 **Response:** `{ "success": true, "id", "action": "connect", "message" }`.
 
@@ -379,7 +363,7 @@ the CLI. Requires `admin`. Takes no body. One harness action runs at a time.
 |---|---|
 | `400` | Unsupported id. Use the CLI for that integration. |
 | `409` | Another harness action is running. |
-| `500` | The action failed, timed out after 30 seconds, or was cancelled. Partial files may remain; run the same action again. |
+| `500` | The action failed or timed out. Partial files may remain; run the same action again. |
 
 ### POST /api/harnesses/:id/disconnect
 
@@ -403,13 +387,13 @@ needs the body `{ "confirm": true }`; otherwise it returns `400` with
 |---|---|
 | `400` | Unsupported id, the connector does not support the action, or confirmation is missing. |
 | `409` | Another harness action is running. |
-| `500` | `{ "success": false, "id", "action", "error" }`. The action failed, timed out after 30 seconds, or was cancelled. |
+| `500` | `{ "success": false, "id", "action", "error" }`. The action failed or timed out. |
 | `503` | The connector is unavailable. |
 
 ### POST /api/harnesses/regenerate
 
 Run `$SIGNET_WORKSPACE/scripts/generate-harness-configs.py` with Python 3 to
-rebuild harness config files. Times out after 10 seconds.
+rebuild harness config files.
 
 **Response:** `{ "success": true, "message": "Configs regenerated successfully", "output": "..." }`.
 
@@ -445,19 +429,16 @@ may be absent.
 
 ### POST /api/graphiq/install
 
-Install GraphIQ with the bundled install script (2-minute timeout) and enable
-the plugin. If the binary is already present, the route only enables the
-plugin.
+Install GraphIQ if it is not present, and enable the plugin.
 
 **Response:** `{ "success": true, "message", "source" }`; `source` is absent
 when GraphIQ was already installed.
 
-**Errors:** `500` with `{ "success": false, "error" }` if the script is missing
-or fails.
+**Errors:** `500` with `{ "success": false, "error" }` if the install fails.
 
 ### POST /api/graphiq/update
 
-Run the install script again to update GraphIQ.
+Update GraphIQ.
 
 **Response:** `{ "success": true, "message": "GraphIQ updated via script" }`.
 `500` with `error` on failure.
@@ -472,14 +453,13 @@ Disable the GraphIQ plugin. The binary and indexes stay on disk.
 
 Index a project directory and make it the active project. Installs GraphIQ
 first if needed. The index is written to `<path>/.graphiq/graphiq.db`.
-Indexing times out after 5 minutes.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `path` | string | yes | An existing, readable directory on the daemon's machine. |
 
 **Response:** `{ "success": true, "project": "/abs/path", "stats": { "files", "symbols", "edges" } }`.
-`stats` may be empty if the counts could not be read from GraphIQ's output.
+`stats` may be empty.
 
 **Errors:** `400` if `path` is missing, does not exist, is not a directory, or
 is not readable. `500` if installation or indexing fails.
@@ -546,7 +526,7 @@ Plugin audit events, newest first.
 |---|---|
 | `pluginId` | Exact plugin id. |
 | `event` | Exact event name, for example `plugin.enabled`. |
-| `since`, `until` | Timestamps. Unparseable values are ignored. |
+| `since`, `until` | Timestamps. |
 | `limit` | Default `100`, clamped to `1`-`500`. |
 
 **Response:** `{ "events": [{ "id", "timestamp", "event", "pluginId", "result", "source", "data" }], "count": number }`.
@@ -557,7 +537,7 @@ Enable or disable a plugin.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `enabled` | boolean | yes | Also accepts `1`/`0` and `"true"`/`"false"`. |
+| `enabled` | boolean | yes | |
 
 Disabling `signet.secrets` stops its routes and prompt contribution. It does
 not delete stored secrets.
@@ -586,7 +566,7 @@ missing, disabled, or lacks the capability, the route returns `404`, `403`, or
 data is not changed.
 
 Secret names use letters, digits, and underscores, and must not start with a
-digit. `local://NAME` is accepted as an alias for `NAME`.
+digit.
 
 ### GET /api/secrets
 
@@ -632,13 +612,8 @@ returns `202` at once; poll `GET /api/secrets/exec/:jobId` for the result.
 The command is not run through a shell. It is split into arguments on
 whitespace, with single or double quotes grouping an argument. Commands that
 contain any of `` ; & | ` $ ( ) { } [ ] < > ! \ `` are not run; the job
-completes with code `1` and an error in `stderr`. Because there is no shell,
-`$VAR` is not expanded; the program must read the variable from its
-environment.
-
-Secrets are resolved from the local store only. Bitwarden (`bw://`) and
-1Password (`op://`) references, and secrets that exist only in Bitwarden, make
-the job fail ([#2445](https://github.com/Signet-AI/signetai/issues/2445)).
+completes with code `1` and an error in `stderr`. `$VAR` is not
+expanded; the program must read the variable from its environment.
 
 ```json
 {
@@ -654,7 +629,7 @@ the job fail ([#2445](https://github.com/Signet-AI/signetai/issues/2445)).
 ```
 
 **Errors:** `400` for a missing `command` or an empty or invalid `secrets` map.
-`429` when the queue is full (4 running and 64 queued jobs).
+`429` when the queue is full.
 
 ### GET /api/secrets/exec/:jobId
 
@@ -668,20 +643,18 @@ Return a queued job.
 | `result` | On `completed`: `{ stdout, stderr, code, timedOut }`. |
 | `error` | On `failed`: why the job could not run, for example a missing secret. |
 
-`stdout` and `stderr` each keep at most 1 MiB and end with a
-`[signet secret exec: stdout truncated]` or `stderr truncated` marker when cut.
+`stdout` and `stderr` are each cut at 1 MiB, with a marker at the end.
 A timed-out command is stopped and finishes with `code: 124` and
 `timedOut: true`.
 
-Jobs are kept in daemon memory for up to one hour after they finish; older
-finished jobs can be dropped sooner when too many are retained. All jobs are
-lost on restart. `404` if the job is unknown or expired.
+Results are kept for up to one hour after a job finishes and are lost when the
+daemon restarts. `404` if the job is unknown or expired.
 
 ### POST /api/secrets/:name/exec
 
-Legacy single-secret form of `POST /api/secrets/exec`. Same body, rules, and
-`202` response, except `secrets` is optional: when omitted, the secret `name`
-is injected under its own name. Prefer `POST /api/secrets/exec`.
+Legacy single-secret form of `POST /api/secrets/exec`; prefer that route.
+`secrets` is optional here: when omitted, the secret `name` is injected under
+its own name.
 
 ### GET /api/secrets/bitwarden/status
 
@@ -698,7 +671,7 @@ Validate and store a Bitwarden CLI session token (from `bw unlock --raw`).
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `session` | string | yes | `token` is accepted as an alias. |
+| `session` | string | yes | |
 | `activate` | boolean | no | `true` makes Bitwarden the active provider for new secret writes. Default `false`. |
 | `folderId` | string | no | Bitwarden folder for Signet-managed items. Omitting it clears a stored folder. |
 
