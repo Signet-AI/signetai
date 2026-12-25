@@ -2376,8 +2376,8 @@ process.stdin.on("data", (chunk) => {
 		const timedOut = [];
 		for (let index = 0; index < MAX_DB_OWNER_PENDING_JOBS; index += 1) {
 			const handle = client.submit(
-				{ kind: "sleep", durationMs: 250 },
-				{ operation: "maintenance.queue-admission-timeout", lane: "maintenance", deadlineMs: 50 },
+				{ kind: "sleep", durationMs: 1_750 },
+				{ operation: "maintenance.queue-admission-timeout", lane: "maintenance", deadlineMs: 1_000 },
 			);
 			timedOut.push(
 				handle.result.then(
@@ -2385,8 +2385,8 @@ process.stdin.on("data", (chunk) => {
 					(error: unknown) => error,
 				),
 			);
+			if (index === 0) await waitFor(() => client?.health().activeJobId === handle.job.id);
 		}
-		await waitFor(() => client?.health().activeJobId !== null);
 		const timeoutErrors = await Promise.all(timedOut);
 		expect(timeoutErrors.every((error) => error instanceof DbOwnerDeadlineError)).toBe(true);
 
