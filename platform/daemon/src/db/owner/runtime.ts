@@ -482,11 +482,18 @@ function inlineOwner(accessor: DbAccessor): DbOwnerClient {
 
 const clients = new Map<string, { owner: DbOwnerClient; identity: string }>();
 const retiredClientClosures = new Map<string, Promise<void>>();
+const closingOwners = new Map<string | undefined, Promise<void>>();
 const lifetimes = new Map<string, AbortController>();
 const closedAccessors = new WeakSet<DbAccessor>();
 
+function assertOwnerAdmissionOpen(dbPath?: string): void {
+	if (isDbAccessorClosing() || closingOwners.has(undefined) || closingOwners.has(dbPath)) {
+		throw new DbOwnerClosedError();
+	}
+}
+
 function dbOwnerLifetime(dbPath: string): AbortSignal {
-	if (isDbAccessorClosing()) throw new DbOwnerClosedError();
+	assertOwnerAdmissionOpen(dbPath);
 	let lifetime = lifetimes.get(dbPath);
 	if (lifetime === undefined) {
 		lifetime = new AbortController();
@@ -650,7 +657,8 @@ function registeredOwnerProxy(owner: DbOwnerClient): DbOwnerClient {
 }
 export async function getDbOwner(dbPath?: string): Promise<DbOwnerClient> {
 	if (process.env.SIGNET_DB_OWNER_WORKER === "1") return await getCurrentProcessOwner();
-	if (isDbAccessorClosing() || isDbOwnerMaintenanceClosing()) throw new DbOwnerClosedError();
+	assertOwnerAdmissionOpen(dbPath);
+	if (isDbOwnerMaintenanceClosing()) throw new DbOwnerClosedError();
 	const registered = getDbOwnerMaintenance()?.owner;
 	if (registered !== undefined) return registeredOwnerProxy(registered);
 	if (hasDbAccessor()) {
@@ -1214,7 +1222,9 @@ function retireClient(dbPath: string, owner: DbOwnerClient): Promise<void> {
 	return closing;
 }
 
-export async function closeDbOwner(dbPath?: string): Promise<void> {
+export function closeDbOwner(dbPath?: string): Promise<void> {
+	const current = closingOwners.get(dbPath);
+	if (current !== undefined) return current;
 	if (hasDbAccessor() && (dbPath === undefined || getDbAccessorPath() === dbPath)) closedAccessors.add(getDbAccessor());
 	if (dbPath === undefined) isolatedTestAccessor = null;
 	const paths = dbPath === undefined ? new Set([...lifetimes.keys(), ...retiredClientClosures.keys()]) : [dbPath];
@@ -1227,7 +1237,11 @@ export async function closeDbOwner(dbPath?: string): Promise<void> {
 		const pending = entry === undefined ? retiredClientClosures.get(path) : retireClient(path, entry.owner);
 		if (pending !== undefined) closing.push(pending);
 	}
-	await Promise.all(closing);
+	const completion = Promise.all(closing)
+		.then(() => undefined)
+		.finally(() => closingOwners.delete(dbPath));
+	closingOwners.set(dbPath, completion);
+	return completion;
 }
 
 registerDbAccessorCloseParticipant({
