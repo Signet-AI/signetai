@@ -110,7 +110,7 @@ What each integration handles during a session:
 
 - Claude Code and Muse Code give their hooks only the final message of a turn. The others marked "Turn end" record everything the assistant wrote since your last message.
 - Signet reads Codex replies from Codex's own session files.
-- The hooks installed in Kimi carry no replies, and Kimi does not use all the context its hooks return; see [Kimi Code](/harnesses/kimi/#what-happens-during-a-session).
+- The hooks installed in Kimi carry no replies. Older Kimi versions ignore some of the context; see [Kimi Code](/harnesses/kimi/#what-happens-during-a-session).
 - Where the last column says "None", Signet saves no compaction summary.
 
 A connector that targets a remote instance reads the transcript file on your machine and uploads its contents. See [Remote harness connectors](/remote-connectors/).

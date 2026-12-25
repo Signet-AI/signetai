@@ -18,7 +18,7 @@ Connect a harness with `signet connect <id>`, or select harnesses during `signet
 | [Hermes Agent](/harnesses/hermes-agent/) | `hermes-agent` | Yes | Yes | Yes | No; the memory provider adds its own tools | None |
 | [Pi](/harnesses/pi/) | `pi` | Yes | Yes | Yes | No; the extension adds its own tools | None |
 | [Oh My Pi](/harnesses/oh-my-pi/) | `oh-my-pi` | Yes | Yes | Yes | No | None |
-| [Kimi Code](/harnesses/kimi/) | `kimi` | No; see [Kimi Code](/harnesses/kimi/#what-happens-during-a-session) | No | No | Yes | None |
+| [Kimi Code](/harnesses/kimi/) | `kimi` | Yes | Yes | [Prompts only](/harnesses/kimi/#what-happens-during-a-session) | Yes | None |
 | [Muse Code](/harnesses/muse-code/) | `muse-code` | Yes | Yes | Yes | Yes | None |
 | [ForgeCode](/harnesses/forge/) | `forge` | No | No | No | Yes | `AGENTS.md` in the Forge config directory |
 | [Gemini CLI](/harnesses/gemini/) | `gemini` | No | No | No | Yes | `~/.gemini/GEMINI.md` |
