@@ -89,29 +89,78 @@ export function hasPendingMigrations(connection: Connection): boolean {
 	return connection.hasPendingMigrations();
 }
 
-function wirePayload(value: unknown): unknown {
+function wirePayload(value: unknown, encodeText?: (text: string) => string): unknown {
+	if (typeof value === "string" && encodeText) return encodeText(value);
 	if (typeof value === "number")
 		return Number.isSafeInteger(value) && (value > 0xffff_ffff || value < -0x8000_0000) ? BigInt(value) : value;
 	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
 		return value;
-	if (Array.isArray(value)) return value.map(wirePayload);
+	if (Array.isArray(value)) return value.map((item) => wirePayload(item, encodeText));
 	const wired: Record<string, unknown> = {};
 	for (const key of Object.keys(value)) {
 		const item: unknown = Reflect.get(value, key);
 		if (item === undefined) continue;
-		if (key === "__proto__")
-			Object.defineProperty(wired, key, {
-				value: wirePayload(item),
-				enumerable: true,
-				writable: true,
-				configurable: true,
-			});
-		else wired[key] = wirePayload(item);
+		const name = encodeText ? encodeText(key) : key;
+		const entry = wirePayload(item, encodeText);
+		if (name === "__proto__")
+			Object.defineProperty(wired, name, { value: entry, enumerable: true, writable: true, configurable: true });
+		else wired[name] = entry;
 	}
 	return wired;
 }
 
+const utf16Escape = "\u{10ffff}";
+function pointerWirePayload(payload: unknown, authorize = false): { payload: unknown; escaped: boolean } {
+	if (typeof payload !== "object" || payload === null || !("value" in payload))
+		return { payload: wirePayload(payload), escaped: false };
+	const { value, ...rest } = payload;
+	let escaped = false;
+	const encoded = wirePayload(value, (text) =>
+		text.replace(/[\ud800-\udfff]|\u{10ffff}/gu, (match) => {
+			escaped = true;
+			return utf16Escape + (match === utf16Escape ? match : String.fromCharCode(match.charCodeAt(0) + 0x800));
+		}),
+	);
+	const fields = Object.fromEntries(Object.entries(rest).map(([key, item]) => [key, wirePayload(item)]));
+	return { payload: { ...fields, value: encoded, ...(authorize && escaped ? { escapedUtf16: true } : {}) }, escaped };
+}
+
+function decodePointerText(text: string): string {
+	return text.replace(/\u{10ffff}(\u{10ffff}|[\ue000-\ue7ff])/gu, (_, match: string) =>
+		match === utf16Escape ? match : String.fromCharCode(match.charCodeAt(0) - 0x800),
+	);
+}
+
+function restorePointerText(value: object): void {
+	const renamed: [string, unknown][] = [];
+	for (const key of Object.keys(value)) {
+		const item: unknown = Reflect.get(value, key);
+		const decoded = typeof item === "string" ? decodePointerText(item) : item;
+		if (typeof decoded === "object" && decoded !== null) restorePointerText(decoded);
+		const name = decodePointerText(key);
+		if (name !== key) {
+			Reflect.deleteProperty(value, key);
+			renamed.push([name, decoded]);
+		} else if (decoded !== item) Reflect.set(value, key, decoded);
+	}
+	for (const [key, item] of renamed)
+		Object.defineProperty(value, key, { value: item, enumerable: true, writable: true, configurable: true });
+}
+
+function decodePointerResult<T>(bytes: Uint8Array, escaped: boolean): T {
+	const result = decode<T>(bytes);
+	if (escaped && typeof result === "object" && result !== null) restorePointerText(result);
+	return result;
+}
+
 export function pure<T>(op: string, payload: unknown): T {
+	if (op === "content.redactUnreferenced") {
+		const encoded = pointerWirePayload(payload);
+		return decodePointerResult(
+			invoke(() => native.pure(pack({ op, payload: encoded.payload }))),
+			encoded.escaped,
+		);
+	}
 	return decode(invoke(() => native.pure(pack({ op, payload: wirePayload(payload) }))));
 }
 
@@ -172,12 +221,15 @@ export class CoreHandle {
 		return this.sql;
 	}
 	call<T>(op: string, payload: unknown, requestId?: string): T {
-		return decode(
+		const encoded =
+			op === "content.redactPointers"
+				? pointerWirePayload(payload, true)
+				: { payload: wirePayload(payload), escaped: false };
+		return decodePointerResult(
 			invoke(() =>
-				this.native.call(
-					pack({ op, payload: wirePayload(payload), ...(requestId === undefined ? {} : { requestId }) }),
-				),
+				this.native.call(pack({ op, payload: encoded.payload, ...(requestId === undefined ? {} : { requestId }) })),
 			),
+			encoded.escaped,
 		);
 	}
 	close(): void {

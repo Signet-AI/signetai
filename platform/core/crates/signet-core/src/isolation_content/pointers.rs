@@ -4,8 +4,8 @@ use super::Reader;
 use super::memory::{pointer_key, pointer_readable};
 use crate::executor::Tx;
 use crate::isolation_contract::{
-    JsonValue, MAX_POINTER_DEPTH, MAX_POINTER_REFERENCES, PointerKind, PointerReference,
-    ProjectedValue, RedactedValue,
+    ContentRedactPointersRequest, JsonValue, MAX_POINTER_DEPTH, MAX_POINTER_REFERENCES,
+    PointerKind, PointerReference, ProjectedValue, RedactedValue,
 };
 use crate::{Error, Result};
 
@@ -318,12 +318,46 @@ pub fn redact_unreferenced(
     )))
 }
 
+fn readable_reference(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    reference: &PointerReference,
+    escaped: bool,
+) -> Result<bool> {
+    const ESCAPE: char = '\u{10ffff}';
+    if !escaped || !reference.id.contains(ESCAPE) {
+        return pointer_readable(tx, &reader.scope, reference);
+    }
+    let mut id = String::with_capacity(reference.id.len());
+    let mut chars = reference.id.chars();
+    while let Some(ch) = chars.next() {
+        if ch != ESCAPE {
+            id.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some(ESCAPE) => id.push(ESCAPE),
+            Some('\u{e000}'..='\u{e7ff}') => id.push(char::REPLACEMENT_CHARACTER),
+            _ => return Ok(false),
+        }
+    }
+    pointer_readable(
+        tx,
+        &reader.scope,
+        &PointerReference {
+            kind: reference.kind,
+            id,
+        },
+    )
+}
+
 pub fn redact(
     tx: &mut Tx<'_>,
     reader: &Reader,
-    value: &JsonValue,
-    organization_mode: bool,
+    request: &ContentRedactPointersRequest,
 ) -> Result<RedactedValue> {
+    let value = &request.value;
+    let organization_mode = request.organization_mode;
     let found = collected(value)?;
     if found.order.len() > MAX_POINTER_REFERENCES {
         return Err(Error::LimitExceeded(
@@ -333,7 +367,7 @@ pub fn redact(
     let mut allowed = BTreeSet::new();
     for key in &found.order {
         if let Some(reference) = found.refs.get(key)
-            && pointer_readable(tx, &reader.scope, reference)?
+            && readable_reference(tx, reader, reference, request.escaped_utf16 == Some(true))?
         {
             allowed.insert(key.clone());
         }

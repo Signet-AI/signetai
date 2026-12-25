@@ -2197,6 +2197,9 @@ pub struct ContentRedactPointersRequest {
     pub reader: ReaderInput,
     pub value: JsonValue,
     pub organization_mode: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub escaped_utf16: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

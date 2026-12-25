@@ -772,6 +772,30 @@ describe("content.redactPointers and content.publicResponse", () => {
 		}
 	});
 
+	test("redaction round-trips UTF-16 code units without aliasing readable references", () => {
+		const { handle, db } = workspace({ claimed: false });
+		const marker = "\u{10ffff}";
+		const id = `real${marker}`;
+		memory(db, id, "agent-a", "marker", null);
+		memory(db, `${marker}\ue000`, "agent-a", "not the surrogate", null);
+		const value = {
+			"lone\ud800": "tail\udfff🙂",
+			[marker]: marker,
+			rowid: 7,
+		};
+		const expected = { "lone\ud800": "tail\udfff🙂", [marker]: marker };
+		expect(redactUnreferencedPointers(value, true)).toEqual({ complete: true, value: expected });
+		const result = isolationCall(handle, "content.redactPointers", {
+			reader: own(local),
+			value: { ...value, memoryId: id, parentId: "\ud800", metadata: [id, "\udfff"] },
+			organizationMode: true,
+		});
+		expect(result).toEqual({
+			complete: false,
+			value: { ...expected, memoryId: id, parentId: null, metadata: [id, "\udfff"] },
+		});
+	});
+
 	test("the pure projection enforces the pointer depth limit even after finding a reference", () => {
 		let value: JsonValue = { sessionId: "hidden" };
 		for (let depth = 0; depth < 31; depth++) value = [value];

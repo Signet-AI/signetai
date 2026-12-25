@@ -1132,6 +1132,39 @@ test("large scoped JSON transcript exports preserve content and hide internal fi
 	}
 }, 60000);
 
+test.each(["organization", "local"])(
+	"%s memory history preserves lone surrogates while hiding pointers",
+	async (mode) => {
+		const metadata = { "tail\ud800": 7, invalid: "\udfff" };
+		seed("ptr2-surrogate", null);
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					"INSERT OR REPLACE INTO memory_history(id,memory_id,event,changed_by,metadata,session_id,created_at) VALUES ('ptr2-surrogate-history','ptr2-surrogate','DEDUP','fixture',?,'ptr2-unreadable',?)",
+				)
+				.run(JSON.stringify(metadata), at),
+		);
+		try {
+			const response = await app.request("http://localhost/api/memory/ptr2-surrogate/history?agentId=beta", {
+				headers: mode === "local" ? { "x-test-local": "1" } : { "x-test-user": "bob" },
+			});
+			expect(response.status).toBe(200);
+			const body = await response.text();
+			expect(body).toContain('"tail\\ud800":7');
+			expect(body).toContain('"invalid":"\\udfff"');
+			expect(JSON.parse(body)).toMatchObject({
+				history: [{ metadata, sessionId: null }],
+			});
+			expect(body).not.toContain("ptr2-unreadable");
+		} finally {
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare("DELETE FROM memory_history WHERE memory_id='ptr2-surrogate'").run();
+				db.prepare("DELETE FROM memories WHERE id='ptr2-surrogate'").run();
+			});
+		}
+	},
+);
+
 test("scoped JSON without references does not submit a pointer redaction job", async () => {
 	const { readPointerMiddleware } = await import("../../recall/scope/pointers");
 	const scoped = new Hono();
