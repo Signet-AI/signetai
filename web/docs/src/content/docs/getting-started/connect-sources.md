@@ -127,7 +127,7 @@ The job line shows one of:
 | `queued…` | The job is waiting to start. |
 | A percentage, then a path or `scanning` | The job is running. |
 | `indexed N` | The last job finished. |
-| `paused · …` | The job stopped partway and will resume by itself. The text says why, for example `provider down` when the embedding provider is unavailable. |
+| `paused · …` | The last vault scan was incomplete, and Signet scans again on its own. The text says why, for example `provider down` when the embedding provider is unavailable. |
 | `error` | The last job failed, or finished with items it could not fetch. |
 | `no job` | The dashboard has no job status to show. This is normal after a restart, for imported files, and in an organization. |
 
@@ -138,8 +138,9 @@ with **Re-index** or **Details**. [Health](/sources/#health) explains each statu
 
 ## Re-index, move, or remove a source
 
-Signet picks up changes in a connected Obsidian vault on its own. Use **Re-index**
-to refresh a GitHub, Notion, Discord, or web source added from the dashboard.
+Signet picks up changes in a connected Obsidian vault or Notion workspace on its
+own. Use **Re-index** to refresh a GitHub, Discord, or web source added from the
+dashboard.
 
 - **Re-index** queues a new index job with the source's saved settings. Imported
   files and transcripts don't have this button.
