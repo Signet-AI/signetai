@@ -9,7 +9,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
-import { type RoutingConfig, parseRoutingConfig } from "../platform/core/src/routing";
+import {
+	type RoutingConfig,
+	allTargetRefs,
+	parseRoutingConfig,
+	resolveRoutingDecision,
+} from "../platform/core/src/routing";
 import { printableUrl } from "../memorybench/src/utils/url";
 
 const repoRoot = resolve(join(dirname(fileURLToPath(import.meta.url)), ".."));
@@ -275,7 +280,7 @@ export function isLocalEndpoint(value: string): boolean {
 	return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
 }
 
-const SUBSCRIPTION_PROVIDER_FAMILIES: ReadonlySet<string> = new Set(["openai-codex"]);
+const SUBSCRIPTION_PROVIDER_FAMILIES: ReadonlySet<string> = new Set(["openai-codex", "acpx"]);
 
 export function benchUsesSubscription(providerFamily: string): boolean {
 	return SUBSCRIPTION_PROVIDER_FAMILIES.has(providerFamily);
@@ -849,18 +854,31 @@ interface BenchRouting {
 	readonly otherTargets: RoutingConfig["targets"];
 }
 
+const HEALTHY = { available: true, health: "healthy", circuitOpen: false, accountState: "ready" } as const;
+
+function benchAgentId(): string {
+	return process.env.SIGNET_BENCH_AGENT_ID || "memorybench";
+}
+
 function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSchema> & BenchRouting) | null {
 	if (!isSetUp(agentsDir)) return null;
 	const config: unknown = parseYaml(readFileSync(join(agentsDir, "agent.yaml"), "utf8"));
 	const routing = parseRoutingConfig(config);
 	if (!routing.ok) throw new Error(routing.error.message);
-	const { background, ...otherTargets } = routing.value.targets;
-	const model = background?.models.default?.model;
-	if (!background || !model) throw new Error("The workspace has no background inference target with a default model");
+	const route = resolveRoutingDecision(
+		routing.value,
+		{ agentId: benchAgentId(), operation: "memory_extraction" },
+		{ targets: Object.fromEntries(allTargetRefs(routing.value).map((ref) => [ref, HEALTHY])) },
+	);
+	if (!route.ok) throw new Error(`The workspace has no model for Dreaming: ${route.error.message}`);
+	const { targetId, modelId } = route.value;
+	const { [targetId]: target, ...otherTargets } = routing.value.targets;
+	const model = target?.models[modelId]?.model;
+	if (!target || !model) throw new Error(`The workspace has no inference target ${targetId}/${modelId} for Dreaming`);
 	const dreaming: BenchModelConfig = {
 		model,
-		endpoint: background.endpoint ?? "",
-		providerFamily: background.executor,
+		endpoint: target.endpoint ?? "",
+		providerFamily: target.executor,
 	};
 	return { ...workspaceAgentSchema.parse(config), dreaming, otherTargets };
 }
@@ -874,7 +892,7 @@ function workspaceEmbedding(workspace: ReturnType<typeof readBenchWorkspace>): {
 
 function isLocalEmbedding({ provider, endpoint }: { provider: string; endpoint?: string }): boolean {
 	if (provider === "none") return true;
-	return endpoint ? isLocalEndpoint(endpoint) : ["native", "local"].includes(provider);
+	return endpoint ? isLocalEndpoint(endpoint) : ["native", "local", "ollama", "llama-cpp"].includes(provider);
 }
 
 function remoteOllamaHost(env: NodeJS.ProcessEnv): string | null {
@@ -954,7 +972,7 @@ async function main(): Promise<void> {
 		SIGNET_BIND: "127.0.0.1",
 		[BENCH_CREDENTIAL_ENV]: apiKey,
 		SIGNET_BENCH_DAEMON_URL: baseUrl,
-		SIGNET_BENCH_AGENT_ID: process.env.SIGNET_BENCH_AGENT_ID || "memorybench",
+		SIGNET_BENCH_AGENT_ID: benchAgentId(),
 		SIGNET_BENCH_PROFILE: parsed.profile,
 		SIGNET_BENCH_PROJECT: process.env.SIGNET_BENCH_PROJECT || "memorybench",
 		...(parsed.localOnly ? { SIGNET_TELEMETRY_OPTOUT: "1" } : {}),

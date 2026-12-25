@@ -442,6 +442,38 @@ ${extraTarget}`,
 		return join(root, "local");
 	}
 
+	const POLICY = "  policies:\n    auto:\n      mode: strict\n      defaultTargets: [background/default]\n";
+
+	test.each([
+		["its workload", `${POLICY}  workloads:\n    memoryExtraction:\n      target: agent/default\n`],
+		["its default policy", POLICY.replace("[background/default]", "[agent/default]")],
+		["the policy for this task", `${POLICY}      taskTargets:\n        memory_extraction: [agent/default]\n`],
+		[
+			"the benchmark agent",
+			`${POLICY}  agents:\n    memorybench:\n      pinnedTargets:\n        memory_extraction: agent/default\n`,
+		],
+	])(
+		"a reused workspace plans the model named by %s",
+		(_, routing) => {
+			const agent = "    agent:\n      executor: acpx\n      acpx:\n        agent: codex\n        bin: /usr/bin/acpx\n";
+			const models = "      models:\n        default:\n          model: agent-model\n";
+			const workspace = localWorkspace("", `${agent}${models}${routing}`);
+
+			const result = wrapper(["ingest", "--dry-run", "--workspace", workspace], {
+				OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
+			});
+
+			expect(result.status, result.output).toBe(0);
+			expect(plans(result.output)[0]).toMatchObject({
+				dreaming: { model: "agent-model", provider: "acpx", endpoint: null },
+			});
+			const local = localOnly(workspace);
+			expect(local.status).not.toBe(0);
+			expect(local.output).toContain("a remote model: dreaming agent-model");
+		},
+		60_000,
+	);
+
 	const localOnly = (
 		workspace: string,
 		args: string[] = [],
@@ -509,6 +541,8 @@ ${extraTarget}`,
 		["embedding:\n  provider: none\n"],
 		['embedding:\n  provider: native\n  base_url: "   "\n'],
 		["embedding:\n  provider: ollama\n  base_url: http://127.0.0.1:11434\n"],
+		["embedding:\n  provider: ollama\n"],
+		["embedding:\n  provider: llama-cpp\n"],
 	])(
 		"--local-only accepts %j",
 		(embedding) => {
