@@ -244,6 +244,14 @@ describe("fetchTraversalCandidates (#1250)", () => {
 		expect(rows.map((row) => row.id)).toEqual(["memory-large"]);
 	});
 
+	test("predicts context from transcript text after a NUL character", async () => {
+		insertTranscript("session-nul-a", "/repo", "agent-a", "User: \0The phoenix deployment uses a stable editor.");
+		insertTranscript("session-nul-b", "/repo", "agent-a", "User: \0The phoenix deployment requires an editor.");
+		insertProjectMemory("memory-nul", "agent-a", "/repo", "The phoenix deployment needs the editor workflow.");
+		const rows = await getPredictedContextMemories(dbPath, "/repo", 10, 600, new Set(), own("agent-a"));
+		expect(rows.map((row) => row.id)).toEqual(["memory-nul"]);
+	});
+
 	test("returns predicted context through the DB owner, not the parent sync DB seam", async () => {
 		insertTranscript(
 			"session-predicted-a",

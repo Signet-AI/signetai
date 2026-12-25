@@ -285,7 +285,7 @@ export async function getPredictedContextMemories(
 			readonly transcript: string;
 		}>(
 			owner,
-			`SELECT st.session_key, substr(st.content, 1, ${PREDICTED_CONTEXT_TRANSCRIPT_CHARS}) AS transcript
+			`SELECT st.session_key, CAST(substr(CAST(st.content AS BLOB), 1, ${PREDICTED_CONTEXT_TRANSCRIPT_CHARS * 3}) AS TEXT) AS transcript
 			 FROM session_transcripts st
 			 WHERE st.project = ? AND st.completed_at IS NOT NULL${transcriptScope.sql}
 			 ORDER BY COALESCE(st.updated_at, st.created_at) DESC LIMIT 5`,
