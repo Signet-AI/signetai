@@ -2881,23 +2881,6 @@
         {
           "additionalProperties": false,
           "properties": {
-            "destination": {
-              "$ref": "#/components/schemas/DedupeDestination"
-            },
-            "op": {
-              "const": "dedupe_compartment",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op",
-            "destination"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
             "ids": {
               "items": {
                 "type": "string"
@@ -4297,22 +4280,6 @@
         {
           "properties": {
             "op": {
-              "const": "dedupe_compartment",
-              "type": "string"
-            },
-            "result": {
-              "$ref": "#/components/schemas/DedupeCompartmentResponse"
-            }
-          },
-          "required": [
-            "op",
-            "result"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "op": {
               "const": "forget_candidates",
               "type": "string"
             },
@@ -5290,67 +5257,6 @@
         }
       },
       "title": "DeadlineUpdate",
-      "type": "object"
-    },
-    "DedupeCompartmentResponse": {
-      "properties": {
-        "exists": {
-          "type": "boolean"
-        },
-        "id": {
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "key": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "exists",
-        "key"
-      ],
-      "title": "DedupeCompartmentResponse",
-      "type": "object"
-    },
-    "DedupeDestination": {
-      "additionalProperties": false,
-      "properties": {
-        "agentId": {
-          "type": "string"
-        },
-        "memoryId": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "parentCompartment": {
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "sessionKey": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sourceId": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "agentId"
-      ],
-      "title": "DedupeDestination",
       "type": "object"
     },
     "DeduplicateBody": {
