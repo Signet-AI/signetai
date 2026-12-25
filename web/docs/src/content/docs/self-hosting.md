@@ -49,7 +49,7 @@ curl -fsSk https://localhost/health/ready
 
 With the default `SIGNET_DOMAIN=localhost`, Caddy serves HTTPS with its own local certificate authority. Use `-k` for `localhost`, or trust Caddy's root certificate. A real public domain gets a publicly trusted certificate.
 
-- `/health` answers HTTP 200 even when degraded. Read its `status` field: `healthy`, `degraded`, or `shutting_down`.
+- `/health` answers HTTP 200 even when degraded. Read its `status` field.
 - `/health/ready` answers HTTP 503 until the daemon is ready.
 - A healthy container means the daemon answers; it does not mean it is ready.
 

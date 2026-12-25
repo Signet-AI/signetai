@@ -160,7 +160,7 @@ The transport writes the request to the outbox, sends it, and removes the entry 
 - If the request cannot be queued, the call rejects with `SignetOutboxAdmissionError`. It may still be delivered later, so a retry can create a duplicate.
 - Put scope such as the agent and session in the JSON body. Query parameters and most per-call headers reject with `TypeError`.
 
-On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hook calls.
+On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hooks that accept transcripts.
 
 ### Outbox rules
 

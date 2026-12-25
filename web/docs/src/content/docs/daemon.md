@@ -86,7 +86,7 @@ Restart after changing anything else, such as `network.mode` or pipeline worker 
 
 ## Workspace state
 
-If the workspace directory, its configuration file, or its database is missing, the daemon prints the reason and exits. Run `signet workspace status` to see which workspace is selected and why, then restore the path or run setup explicitly.
+If the configured workspace is missing or incomplete, the daemon prints the reason and exits. Run `signet workspace status` to see which workspace is selected and why, then restore the path or run setup explicitly.
 
 ## Logs and local state
 

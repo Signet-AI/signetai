@@ -28,6 +28,4 @@ Checkpoints are configured under `memory.pipelineV2.continuity`. Values outside 
 
 Session capture stores the conversation as JSONL and indexes it for the agent. When the session ends, the transcript is marked complete and becomes Dreaming's input for that session. Dreaming reads a sanitized view: tool calls become markers, tool outputs are omitted, and credentials are redacted.
 
-To send a transcript along with a memory, use the `transcript` and `sourceId` fields of [`POST /api/memory/remember`](/api/memory/write-lifecycle/#post-apimemoryremember). Send the complete transcript.
-
 Recall can return short transcript excerpts as separate results. To read a whole conversation, use [`GET /api/sessions/:key/transcript`](/api/sessions-hooks/#get-apisessionskeytranscript).

@@ -14,7 +14,7 @@ This guide covers every way to start using [organization mode](/organization/). 
 | A `team` or `hybrid` daemon with API keys, from before organizations | [Upgrade an existing team workspace](#upgrade-an-existing-team-workspace) |
 | An invitation, or the URL of your organization | [Join an organization](#join-an-organization) |
 
-Running `signet setup` without options asks the same question: personal workspace, host an organization, or join one. Headless setup is described in [Headless setup](/getting-started/setup/#headless-setup).
+For scripted installs, see [Headless setup](/getting-started/setup/#headless-setup).
 
 ## Host a new organization
 
@@ -125,7 +125,7 @@ Revert refuses with:
 
 - `conversion_has_members`: someone else has joined. Export your material or transfer the administrator role instead.
 - `conversion_labeling`: private labeling has not finished yet. Wait, then try again.
-- `503 conversion_unlabeling` or `503 revert_incomplete`: revert stopped partway. Remote access may already be removed. Check `signet org convert --status`.
+- `503 conversion_unlabeling` or `503 revert_incomplete`: revert stopped partway. Remote access may already be removed. Check `signet org convert --status`, fix the reported cause, then run `signet org convert --revert` again.
 
 A claimed or converted organization cannot drop back to `local` or `hybrid` by editing `agent.yaml`. See [Modes](/auth/#modes).
 
