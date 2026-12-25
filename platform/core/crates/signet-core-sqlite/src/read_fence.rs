@@ -15,9 +15,15 @@ struct FencedMethods {
     scopes: Vec<Arc<MaintenanceScope>>,
 }
 
+#[derive(Clone, Copy)]
+struct FencedFile {
+    file: *mut ffi::sqlite3_file,
+    methods: *mut FencedMethods,
+}
+
 pub(crate) struct ReadFence {
     db: *mut ffi::sqlite3,
-    installed: [Option<*mut FencedMethods>; 2],
+    installed: [Option<FencedFile>; 2],
 }
 
 unsafe extern "C" fn read(
@@ -36,7 +42,7 @@ unsafe extern "C" fn read(
     }
 }
 
-fn file(db: *mut ffi::sqlite3, pointer: c_int) -> Option<*mut ffi::sqlite3_file> {
+fn current(db: *mut ffi::sqlite3, pointer: c_int) -> Option<*mut ffi::sqlite3_file> {
     let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
     let code = unsafe {
         ffi::sqlite3_file_control(
@@ -46,24 +52,26 @@ fn file(db: *mut ffi::sqlite3, pointer: c_int) -> Option<*mut ffi::sqlite3_file>
             std::ptr::from_mut(&mut file).cast(),
         )
     };
-    (code == ffi::SQLITE_OK && !file.is_null() && !unsafe { (*file).pMethods }.is_null())
-        .then_some(file)
+    (code == ffi::SQLITE_OK && !file.is_null()).then_some(file)
 }
 
 impl ReadFence {
     pub(crate) fn install(db: *mut ffi::sqlite3, scopes: &[Arc<MaintenanceScope>]) -> Self {
         let installed = POINTERS.map(|pointer| {
-            let file = file(db, pointer)?;
+            let file = current(db, pointer)?;
             let original = unsafe { (*file).pMethods };
-            let mut methods = unsafe { *original };
-            methods.xRead = Some(read);
-            let fenced = Box::into_raw(Box::new(FencedMethods {
-                methods,
+            if original.is_null() {
+                return None;
+            }
+            let mut fenced = unsafe { *original };
+            fenced.xRead = Some(read);
+            let methods = Box::into_raw(Box::new(FencedMethods {
+                methods: fenced,
                 original,
                 scopes: scopes.to_vec(),
             }));
-            unsafe { (*file).pMethods = fenced.cast() };
-            Some(fenced)
+            unsafe { (*file).pMethods = methods.cast() };
+            Some(FencedFile { file, methods })
         });
         Self { db, installed }
     }
@@ -72,13 +80,18 @@ impl ReadFence {
 impl Drop for ReadFence {
     fn drop(&mut self) {
         for (pointer, fenced) in POINTERS.into_iter().zip(self.installed) {
-            let Some(fenced) = fenced else { continue };
-            if let Some(file) = file(self.db, pointer)
-                && std::ptr::addr_eq(unsafe { (*file).pMethods }, fenced)
-            {
-                unsafe { (*file).pMethods = (*fenced).original };
+            let Some(FencedFile { file, methods }) = fenced else {
+                continue;
+            };
+            if current(self.db, pointer) != Some(file) {
+                continue;
             }
-            drop(unsafe { Box::from_raw(fenced) });
+            unsafe {
+                if std::ptr::addr_eq((*file).pMethods, methods) {
+                    (*file).pMethods = (*methods).original;
+                }
+                drop(Box::from_raw(methods));
+            }
         }
     }
 }

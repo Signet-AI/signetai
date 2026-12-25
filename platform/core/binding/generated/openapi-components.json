@@ -7243,6 +7243,14 @@
         "limits": {
           "$ref": "#/components/schemas/MaintenanceBudget"
         },
+        "nominalDeadlineMs": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "now": {
           "type": "string"
         },

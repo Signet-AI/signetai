@@ -1,7 +1,7 @@
 use crate::{
     Error, Params, Result, Rows, Value,
     executor::Tx,
-    integrity_index::{self, ChunkState},
+    integrity_index::{self, ChunkState, IndexRepair},
     maintenance_contract::*,
 };
 
@@ -300,7 +300,7 @@ fn share(limits: &MaintenanceBudget, parts: u64) -> MaintenanceBudget {
     }
 }
 
-fn paused(error: &Error) -> bool {
+pub fn paused(error: &Error) -> bool {
     match error {
         Error::Deadline => true,
         Error::LimitExceeded(reason) => reason == crate::storage::MAINTENANCE_WORK_EXCEEDED,
@@ -328,6 +328,42 @@ pub fn telemetry_repair(
         ));
     }
     repair_telemetry_indexes(tx, request)
+}
+
+fn telemetry_indexes(tx: &mut Tx<'_>) -> Result<Option<Vec<String>>> {
+    let rows = tx.query("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='telemetry_events' AND sql IS NOT NULL ORDER BY name LIMIT 65", Params::None)?;
+    if rows.is_empty() || rows.len() > 64 {
+        return Ok(None);
+    }
+    (0..rows.len())
+        .map(|i| {
+            rows.value(i, "name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Invalid("Invalid telemetry index".into()))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Some)
+}
+
+struct Reindex<'a> {
+    request_id: &'a str,
+    now: &'a str,
+    actor: &'a str,
+    reason: &'a str,
+    indexes: &'a [String],
+    messages: &'a [String],
+    schema_version: u32,
+}
+
+fn reindex(tx: &mut Tx<'_>, repair: &Reindex<'_>) -> Result<String> {
+    for name in repair.indexes {
+        tx.execute(&format!("REINDEX {}", identifier(name)), Params::None)?;
+    }
+    let audit_id = format!("integrity:{}", repair.request_id);
+    let detail = serde_json::json!({ "indexes": repair.indexes, "detectionMessages": repair.messages, "reason": repair.reason, "schemaVersion": repair.schema_version });
+    tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.telemetry_indexes.repair','database','telemetry_events','ok',?)", Params::Positional(&[audit_id.as_str().into(), repair.now.into(), repair.actor.into(), detail.to_string().into()]))?;
+    Ok(audit_id)
 }
 
 fn repair_telemetry_indexes(
@@ -373,24 +409,20 @@ fn repair_telemetry_indexes(
     {
         return Err(Error::Invalid("Telemetry repair detection conflict".into()));
     }
-    let rows = tx.query("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='telemetry_events' AND sql IS NOT NULL ORDER BY name LIMIT 65", Params::None)?;
-    if rows.is_empty() || rows.len() > 64 {
-        return Err(Error::Invalid(
-            "Telemetry repair index admission failed".into(),
-        ));
-    }
-    let mut reindexed = Vec::new();
-    for i in 0..rows.len() {
-        let name = rows
-            .value(i, "name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Invalid("Invalid telemetry index".into()))?;
-        tx.execute(&format!("REINDEX {}", identifier(name)), Params::None)?;
-        reindexed.push(name.to_owned());
-    }
-    let audit_id = format!("integrity:{}", request.request_id);
-    let detail = serde_json::json!({ "indexes": reindexed, "detectionMessages": current.messages, "reason": request.reason, "schemaVersion": request.expected_schema_version });
-    tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.telemetry_indexes.repair','database','telemetry_events','ok',?)", Params::Positional(&[audit_id.as_str().into(),request.now.as_str().into(),request.actor.as_str().into(),detail.to_string().into()]))?;
+    let reindexed = telemetry_indexes(tx)?
+        .ok_or_else(|| Error::Invalid("Telemetry repair index admission failed".into()))?;
+    let audit_id = reindex(
+        tx,
+        &Reindex {
+            request_id: &request.request_id,
+            now: &request.now,
+            actor: &request.actor,
+            reason: &request.reason,
+            indexes: &reindexed,
+            messages: &current.messages,
+            schema_version: request.expected_schema_version,
+        },
+    )?;
     Ok(IntegrityTelemetryRepairResponse {
         reindexed,
         audit_id,
@@ -398,14 +430,47 @@ fn repair_telemetry_indexes(
     })
 }
 
+struct StepRepair {
+    index: String,
+    messages: Vec<String>,
+    deferred_cursor: String,
+    skipped_cursor: String,
+}
+
 pub struct StepScan {
     expected: Rows,
     response: IntegrityStepResponse,
-    repair: Option<IntegrityTelemetryRepairRequest>,
+    repair: Option<StepRepair>,
     read_error: Option<(i32, String)>,
 }
 
 impl StepScan {
+    pub fn repairs(&self) -> bool {
+        self.repair.is_some()
+    }
+
+    pub fn without_repair(&self, error: &Error) -> Option<Self> {
+        let repair = self.repair.as_ref()?;
+        let (cursor, phase) = match error {
+            error if paused(error) => (&repair.deferred_cursor, IntegrityPhase::TimedOut),
+            Error::Sqlite { code, .. }
+                if matches!(code & 255, 11 | 26) || matches!(code, 1555 | 2067) =>
+            {
+                (&repair.skipped_cursor, IntegrityPhase::Running)
+            }
+            _ => return None,
+        };
+        let mut response = self.response.clone();
+        response.checkpoint.object_cursor.clone_from(cursor);
+        response.phase = phase;
+        Some(Self {
+            expected: self.expected.clone(),
+            response,
+            repair: None,
+            read_error: None,
+        })
+    }
+
     pub fn read_result(&self) -> Result<()> {
         match &self.read_error {
             Some((code, message)) => Err(Error::Sqlite {
@@ -546,6 +611,10 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
     let mut scanned_rows = 0;
     let mut scanned_bytes = 0;
     let mut unverified_indexes: Vec<String> = Vec::new();
+    let mut reindexed = None;
+    let full_slice = request.nominal_deadline_ms.is_none_or(|nominal| {
+        request.limits.deadline_ms.saturating_mul(10) >= u64::from(nominal) * 9
+    });
     if !rows.is_empty() {
         let name = text(&rows, "name")?;
         let kind = text(&rows, "type")?;
@@ -562,12 +631,56 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
         let chunkable = kind == "table"
             && !sql.contains("CREATE VIRTUAL TABLE")
             && name != "core_request_results";
+        let resumed = ChunkState::decode(&cp.object_cursor, &cursor);
+        let prior_repair = resumed.as_ref().and_then(|state| state.repair.clone());
         let checked = (|| -> Result<()> {
+            if let Some(state) = &resumed
+                && let Some(plan) = &state.repair
+                && let Some(index) = &plan.next
+            {
+                let following = telemetry_indexes(tx)?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|name| name > index);
+                let advance = |reindexed| {
+                    ChunkState::repairing(Some(IndexRepair {
+                        next: following.clone(),
+                        reindexed,
+                        ..plan.clone()
+                    }))
+                    .encode(&cursor)
+                };
+                let skipped_cursor = advance(plan.reindexed.clone())?;
+                let mut retry = state.clone();
+                let deferred_cursor = if full_slice && retry.stalled_out() {
+                    skipped_cursor.clone()
+                } else {
+                    retry.encode(&cursor)?
+                };
+                let mut done = plan.reindexed.clone();
+                done.push(index.clone());
+                cp.object_cursor = advance(done)?;
+                repair = Some(StepRepair {
+                    index: index.clone(),
+                    messages: plan.messages.clone(),
+                    deferred_cursor,
+                    skipped_cursor,
+                });
+                finished = false;
+                return Ok(());
+            }
+            let resumed =
+                resumed.filter(|state| state.repair.as_ref().is_none_or(|repair| repair.chunked));
+            let chunked_cursor =
+                ChunkState::repairing(prior_repair.clone().map(|repair| IndexRepair {
+                    chunked: true,
+                    ..repair
+                }))
+                .encode(&cursor)?;
             let mut full = false;
             if kind == "table" && sql.contains("USING FTS5") {
                 skipped = true;
             } else if chunkable {
-                let resumed = ChunkState::decode(&cp.object_cursor, &cursor);
                 let read_parts = if resumed.is_some() { 2 } else { 6 };
                 let large = if resumed.is_some() {
                     true
@@ -584,7 +697,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                     let count = match count {
                         Ok(count) => count,
                         Err(Error::Deadline | Error::LimitExceeded(_)) => {
-                            cp.object_cursor = cursor.clone();
+                            cp.object_cursor.clone_from(&chunked_cursor);
                             cp.object_rowid = None;
                             phase = IntegrityPhase::TimedOut;
                             finished = false;
@@ -617,32 +730,45 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                             let plan = plans.get(index).ok_or_else(|| {
                                 Error::Invalid("Integrity index cursor is out of range".into())
                             })?;
-                            let page = scan_chunk_rows.min(request.limits.max_rows);
+                            let normal_page = scan_chunk_rows.min(request.limits.max_rows);
+                            let page = normal_page.min(state.chunk.unwrap_or(u32::MAX));
+                            let smallest_page = page <= integrity_index::MIN_INDEX_PAGE;
                             let mut retry = state.clone();
                             let page_budget = MaintenanceBudget {
                                 deadline_ms: (request.limits.deadline_ms * 3 / 4).max(1),
                                 ..request.limits.clone()
                             };
                             let paged = tx.with_maintenance_budget(&page_budget, |tx| {
-                                integrity_index::page_index(
+                                let outcome = integrity_index::page_index(
                                     tx,
                                     plan,
                                     page,
                                     request.limits.max_work_units,
                                     &mut state,
-                                )
+                                )?;
+                                if tx.has_maintenance_headroom() {
+                                    state.grow_chunk(normal_page);
+                                }
+                                Ok(outcome)
                             });
                             let outcome = match paged {
                                 Ok(outcome) => {
                                     state.stalls = None;
                                     outcome
                                 }
-                                Err(Error::Deadline) if retry.stalled_out() => {
+                                Err(Error::Deadline)
+                                    if smallest_page && full_slice && retry.stalled_out() =>
+                                {
                                     state = retry;
                                     integrity_index::PageOutcome::Unverified
                                 }
                                 Err(error @ (Error::Deadline | Error::LimitExceeded(_))) => {
                                     if matches!(error, Error::Deadline) {
+                                        if !smallest_page {
+                                            retry.chunk = Some(
+                                                (page / 2).max(integrity_index::MIN_INDEX_PAGE),
+                                            );
+                                        }
                                         cp.object_cursor = retry.encode(&cursor)?;
                                     }
                                     phase = IntegrityPhase::TimedOut;
@@ -669,10 +795,10 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                             }
                             return Ok(());
                         }
-                        let chunk_limit = (scan_chunk_rows.min(request.limits.max_rows)
+                        let normal_chunk = (scan_chunk_rows.min(request.limits.max_rows)
                             / u32::try_from(plans.len() + 1).unwrap_or(u32::MAX))
-                        .min(state.chunk.unwrap_or(u32::MAX))
                         .max(1);
+                        let chunk_limit = normal_chunk.min(state.chunk.unwrap_or(u32::MAX));
                         let width = declared
                             .iter()
                             .map(|c| format!("coalesce(length(CAST({} AS BLOB)),0)", identifier(c)))
@@ -720,22 +846,33 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                             )
                         });
                         let read = match read {
-                            Err(error) if paused(&error) => {
-                                if scanned_rows == 0 {
-                                    if state.stalled_out() {
-                                        let row = tx.query(&format!("SELECT CAST({alias} AS TEXT) AS r FROM {} {where_clause} ORDER BY {alias} LIMIT 1", identifier(&name)), Params::Positional(&values[..values.len() - 1]))?;
-                                        let rowid = text(&row, "r")?;
-                                        state.over_budget.push(format!("{name} row {rowid}"));
-                                        last = Some(rowid);
-                                    }
-                                    cp.object_cursor = state.encode(&cursor)?;
-                                    cp.object_rowid = last;
-                                    phase = IntegrityPhase::TimedOut;
-                                    finished = false;
-                                    return Ok(());
-                                }
+                            Err(error) if paused(&error) && scanned_rows > 0 => {
                                 stopped = true;
                                 Ok(())
+                            }
+                            Err(error) if paused(&error) => {
+                                let next = tx.with_maintenance_budget(&share(&request.limits, 8), |tx| {
+                                    tx.query(&format!("SELECT CAST({alias} AS TEXT) AS r FROM {} {where_clause} ORDER BY {alias} LIMIT 1", identifier(&name)), Params::Positional(&values[..values.len() - 1]))
+                                });
+                                match next {
+                                    Ok(row) if row.is_empty() => Ok(()),
+                                    Err(error) if !paused(&error) => Err(error),
+                                    next => {
+                                        if let Ok(row) = next
+                                            && full_slice
+                                            && state.stalled_out()
+                                        {
+                                            let rowid = text(&row, "r")?;
+                                            state.over_budget.push(format!("{name} row {rowid}"));
+                                            last = Some(rowid);
+                                        }
+                                        cp.object_cursor = state.encode(&cursor)?;
+                                        cp.object_rowid = last;
+                                        phase = IntegrityPhase::TimedOut;
+                                        finished = false;
+                                        return Ok(());
+                                    }
+                                }
                             }
                             read => read,
                         };
@@ -750,7 +887,11 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                                         |tx| {
                                             integrity_index::probe_rows(
                                                 tx, &plans, after, last, &mut state,
-                                            )
+                                            )?;
+                                            if !stopped && tx.has_maintenance_headroom() {
+                                                state.grow_chunk(normal_chunk);
+                                            }
+                                            Ok(())
                                         },
                                     );
                                     match probed {
@@ -761,7 +902,10 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                                                     .max(1),
                                             );
                                             cp.object_rowid = after.map(str::to_owned);
-                                            if scanned_rows == 1 && retry.stalled_out() {
+                                            if scanned_rows == 1
+                                                && full_slice
+                                                && retry.stalled_out()
+                                            {
                                                 retry
                                                     .over_budget
                                                     .push(format!("{name} row {last}"));
@@ -782,6 +926,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                                 let rows_done = !stopped && scanned_rows < u64::from(chunk_limit);
                                 if rows_done && !plans.is_empty() {
                                     state.index = Some(0);
+                                    state.chunk = None;
                                     state.key = None;
                                 }
                                 finished = rows_done && plans.is_empty();
@@ -823,7 +968,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                     match tx.integrity_check(&IntegrityCheckMode::Table, Some(&name), &budget) {
                         Ok(result) => result,
                         Err(Error::Deadline | Error::LimitExceeded(_)) if chunkable => {
-                            cp.object_cursor = cursor.clone();
+                            cp.object_cursor.clone_from(&chunked_cursor);
                             cp.object_rowid = None;
                             phase = IntegrityPhase::TimedOut;
                             finished = false;
@@ -839,16 +984,19 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                         .filter(|message| message.as_str() != "ok")
                         .cloned(),
                 );
-                if failed && name == "telemetry_events" {
-                    repair = Some(IntegrityTelemetryRepairRequest {
-                        request_id: request.request_id.clone(),
-                        now: request.now.clone(),
-                        principal: request.principal.clone(),
-                        actor: "integrity.sweep".into(),
-                        reason: "Targeted telemetry integrity check failed".into(),
-                        expected_check: result,
-                        expected_schema_version: schema_version,
-                    });
+                if failed
+                    && name == "telemetry_events"
+                    && prior_repair.is_none()
+                    && let Some(indexes) = telemetry_indexes(tx)?
+                {
+                    cp.object_cursor = ChunkState::repairing(Some(IndexRepair {
+                        messages: messages.drain(..).take(16).collect(),
+                        next: indexes.into_iter().next(),
+                        ..IndexRepair::default()
+                    }))
+                    .encode(&cursor)?;
+                    failed = false;
+                    finished = false;
                 }
             }
             Ok(())
@@ -865,6 +1013,9 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
             }
         }
         if finished {
+            if !failed {
+                reindexed = prior_repair.map(|repair| repair.reindexed);
+            }
             remaining -= 1;
             cp.cursor = cursor;
             cp.object_cursor.clear();
@@ -890,7 +1041,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
     cp.bytes_checked = bytes;
     let response = IntegrityStepResponse {
         checkpoint: cp.clone(),
-        reindexed: None,
+        reindexed,
         messages,
         phase: if remaining == 0 {
             IntegrityPhase::Complete
@@ -919,32 +1070,32 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
 pub fn step_commit(
     tx: &mut Tx<'_>,
     request: &IntegrityStepRequest,
-    scan: Option<StepScan>,
+    scan: Option<&StepScan>,
 ) -> Result<IntegrityStepResponse> {
     let conflict = || Error::Conflict("Integrity checkpoint conflict".into());
-    let mut scan = scan.ok_or_else(conflict)?;
+    let scan = scan.ok_or_else(conflict)?;
     if checkpoint_row(tx, &request.checkpoint_key)? != scan.expected
         || tx.schema_version()? != i64::from(scan.response.schema_version)
     {
         return Err(conflict());
     }
-    if let Some(repair) = scan.repair {
-        let repaired = repair_telemetry_indexes(tx, &repair)?;
-        let verification = tx.integrity_check(
-            &IntegrityCheckMode::Table,
-            Some("telemetry_events"),
-            &request.limits,
+    if let Some(repair) = &scan.repair {
+        reindex(
+            tx,
+            &Reindex {
+                request_id: &request.request_id,
+                now: &request.now,
+                actor: "integrity.sweep",
+                reason: "Targeted telemetry integrity check failed",
+                indexes: std::slice::from_ref(&repair.index),
+                messages: &repair.messages,
+                schema_version: scan.response.schema_version,
+            },
         )?;
-        scan.response.messages = verification.messages;
-        if verification.ok && matches!(verification.phase, IntegrityPhase::Complete) {
-            scan.response.messages.clear();
-            scan.response.checkpoint.failed_tables -= 1;
-            scan.response.failed_tables -= 1;
-            scan.response.reindexed = Some(repaired.reindexed);
-        }
     }
+    let mut response = scan.response.clone();
     ensure(tx, &request.checkpoint_key, &request.now)?;
-    persist(tx, &mut scan.response.checkpoint, &request.now)
+    persist(tx, &mut response.checkpoint, &request.now)
         .map_err(|error| stage(error, "checkpoint commit"))?;
-    Ok(scan.response)
+    Ok(response)
 }

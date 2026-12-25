@@ -196,6 +196,15 @@ impl MaintenanceScope {
     }
 }
 
+fn admit(fence: Option<&ReadFence>, statement: &Statement<'_>) -> Result<()> {
+    if fence.is_some() && !statement.readonly() {
+        return Err(Error::Invalid(
+            "Write statement refused inside a fenced maintenance read".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub struct Sqlite {
     cursors: HashMap<u64, Cursor>,
     retained: HashMap<u64, Statement<'static>>,
@@ -661,6 +670,7 @@ impl Sqlite {
             .retained
             .get_mut(&id)
             .ok_or_else(|| Error::Invalid("Statement has finalized".into()))?;
+        admit(self.fence.as_ref(), statement)?;
         bind(statement, params)?;
         let before = self.db.total_changes();
         let mut rows = statement.raw_query();
@@ -685,6 +695,7 @@ impl Sqlite {
             .retained
             .get_mut(&id)
             .ok_or_else(|| Error::Invalid("Statement has finalized".into()))?;
+        admit(self.fence.as_ref(), statement)?;
         bind(statement, params)?;
         let readonly = statement.readonly();
         let mut rows = statement.raw_query();
@@ -786,13 +797,24 @@ impl Sqlite {
 
 impl Connection for Sqlite {
     fn execute_batch(&mut self, sql: &str) -> Result<()> {
-        self.db
-            .execute_batch(sql)
-            .map_err(|error| commit_error(error, &self.owner))
+        if self.fence.is_none() {
+            return self
+                .db
+                .execute_batch(sql)
+                .map_err(|error| commit_error(error, &self.owner));
+        }
+        use rusqlite::fallible_iterator::FallibleIterator;
+        let mut batch = rusqlite::Batch::new(&self.db, sql);
+        while let Some(mut statement) = batch.next().map_err(sqlite_error)? {
+            admit(self.fence.as_ref(), &statement)?;
+            finish_rows(&mut statement.raw_query(), &self.owner)?;
+        }
+        Ok(())
     }
 
     fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
         let mut statement = self.db.prepare_cached(sql).map_err(sqlite_error)?;
+        admit(self.fence.as_ref(), &statement)?;
         bind(&mut statement, params)?;
         let before = self.db.total_changes();
         let mut rows = statement.raw_query();
@@ -836,6 +858,7 @@ impl Connection for Sqlite {
         visit: &mut RowVisitor<'_>,
     ) -> Result<()> {
         let mut statement = self.db.prepare_cached(sql).map_err(sqlite_error)?;
+        admit(self.fence.as_ref(), &statement)?;
         bind(&mut statement, params)?;
         let columns: Vec<String> = statement
             .column_names()
@@ -1006,6 +1029,13 @@ impl Connection for Sqlite {
         self.fence_reads();
         self.install_progress_handler()?;
         scope.check()
+    }
+
+    fn has_maintenance_headroom(&self) -> bool {
+        self.budgets.last().is_none_or(|scope| {
+            scope.started.elapsed().as_millis() * 2 < u128::from(scope.budget.deadline_ms)
+                && scope.work.load(Relaxed).saturating_mul(2) < scope.budget.max_work_units
+        })
     }
 
     fn is_autocommit(&self) -> bool {

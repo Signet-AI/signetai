@@ -12,11 +12,17 @@ Owner: `platform/core/crates/signet-core/src/integrity_index.rs`, `platform/core
 
 ## A slice ends at its deadline, even inside one row
 
-Maintenance reads run behind a fence on the database and WAL file handles. Once the slice deadline passes, the next page read fails with `SQLITE_INTERRUPT`, and the step checkpoints. Scan and commit share one deadline, and the owner worker lowers it by the time the job spent queued. A step that lost more than half of its deadline to the queue is refused without touching the checkpoint. A row chunk keeps the rows it read before the deadline. A row or index page that cannot finish in 16 attempts is recorded as unverified, so the sweep still reaches the end.
+Maintenance reads run behind a fence on the database and WAL file handles. Once the slice deadline passes, the next page read fails with `SQLITE_INTERRUPT`, and the step checkpoints. Scan and commit share one deadline with an eighth reserved for the commit, and the owner worker lowers it by the time the job spent queued. A step that lost more than half of its deadline to the queue is refused without touching the checkpoint.
+
+A row chunk keeps the rows it read before the deadline. Row chunks and index pages that time out are halved, then doubled after each slice that used less than half its budget. A single row, or the smallest index page, that cannot finish in 16 attempts is recorded as unverified, so the sweep still reaches the end. An attempt counts only if the slice ran with at least 90% of `nominalDeadlineMs`; load on the owner must not degrade a healthy table.
+
+The sweep repairs telemetry indexes one per slice: the slice that finds the damage only records it, each later slice runs one `REINDEX` with its audit event, and a last slice checks the table again. A `REINDEX` that does not fit rolls back and is retried under the same 16-attempt limit, then skipped, and the last check reports the table as failed.
 
 Why: a slice that outlives the owner's hard deadline retires the owner, and every queued foreground job fails with it.
 
-Trap: SQLite's progress handler does not bound `PRAGMA integrity_check`. It counts B-tree pages, not the overflow pages behind them, so one row with a long overflow chain is read to the end without a callback. `sqlite3_interrupt` is polled at the same points. The fence is not installed inside a write transaction, except around the integrity `PRAGMA`, because a failed read there can roll the transaction back.
+Trap: SQLite's progress handler does not bound `PRAGMA integrity_check`. It counts B-tree pages, not the overflow pages behind them, so one row with a long overflow chain is read to the end without a callback. `sqlite3_interrupt` is polled at the same points.
+
+Trap: the fence is not installed inside a write transaction, except around the integrity `PRAGMA`, because a failed read there can roll the transaction back. A fenced connection refuses every statement that SQLite does not report as read-only. That covers `BEGIN IMMEDIATE` and any `PRAGMA journal_mode`, even a query: leaving WAL frees the file handle that the fence must restore. Read the journal mode before opening a maintenance budget.
 
 Owner: `platform/core/crates/signet-core-sqlite/src/read_fence.rs`, `platform/core/crates/signet-core/src/integrity_ops.rs`, `platform/daemon/src/db/owner/db-owner-worker.ts`.
 
