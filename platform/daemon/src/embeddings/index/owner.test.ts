@@ -632,7 +632,12 @@ runDbOwnerWorker();
 			...realOwner,
 			submit: <Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions): DbOwnerJobHandle<Result> => {
 				const handle = realOwner.submit<Result>(request, options);
-				if (request.kind !== "embedding_projection" || request.command.payload.mode.kind !== "reset") return handle;
+				if (
+					request.kind !== "embedding_projection" ||
+					request.command.op !== "index.project" ||
+					request.command.payload.mode.kind !== "reset"
+				)
+					return handle;
 				return {
 					...handle,
 					result: handle.result.then(async (value) => {
@@ -673,12 +678,16 @@ runDbOwnerWorker();
 			rebuildConfig,
 			owner: realOwner,
 		} = await resumedProjectionRebuild("signet-embedding-owner-resumed-rebuild-", "embedding-0");
-		const pages: (number | undefined)[] = [];
+		const pages: (number | null | undefined)[] = [];
 		let moved = false;
 		const movingOwner: DbOwnerClient = {
 			...realOwner,
 			submit: <Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions): DbOwnerJobHandle<Result> => {
-				if (request.kind !== "embedding_projection" || request.command.payload.mode.kind !== "sync")
+				if (
+					request.kind !== "embedding_projection" ||
+					request.command.op !== "index.project" ||
+					request.command.payload.mode.kind !== "sync"
+				)
 					return realOwner.submit<Result>(request, options);
 				const { mode, expectedGeneration } = request.command.payload;
 				if (mode.ids.length > 0) pages.push(expectedGeneration);
