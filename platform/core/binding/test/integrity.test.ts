@@ -1385,18 +1385,19 @@ describe("Rust integrity operation owner", () => {
 				now,
 			);
 			const seen = new Map<number, { readonly key: string; readonly pages: number }>();
+			let index = 0;
 			let step: IntegrityStepResponse | undefined;
 			for (let i = 0; i < (indexes + 1) * (2 * rows + 4) && step?.cursor !== cursor; i++) {
 				step = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
 					checkpointKey: key,
 					scope,
 					limits: budget,
-					scanChunkRows: 1,
+					scanChunkRows: (seen.get(index)?.pages ?? 0) >= 2 ? rows + 1 : 1,
 				});
-				const state = step.checkpoint.objectCursor;
-				const page = /"index":(\d+),"key":(\[[^\]]*\])/.exec(state);
-				if (page?.[2] !== undefined) {
-					const index = Number(page[1]);
+				const page = /"index":(\d+)(?:,"key":(\[[^\]]*\]))?/.exec(step.checkpoint.objectCursor);
+				if (page === null) continue;
+				index = Number(page[1]);
+				if (page[2] !== undefined) {
 					const prior = seen.get(index);
 					if (prior?.key !== page[2]) seen.set(index, { key: page[2], pages: (prior?.pages ?? 0) + 1 });
 				}
