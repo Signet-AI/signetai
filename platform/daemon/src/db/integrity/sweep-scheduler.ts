@@ -12,11 +12,11 @@ export interface IntegritySweepSchedulerOptions {
 export function createIntegritySweepScheduler(options: IntegritySweepSchedulerOptions): IntegritySweepScheduler {
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let running = false;
-	let pending = false;
+	let dueAt: number | null = null;
 
 	const runNext = async (): Promise<void> => {
 		if (options.stopped() || options.paused()) return;
-		pending = false;
+		dueAt = null;
 		running = true;
 		let retryDelayMs: number | null = null;
 		try {
@@ -27,18 +27,20 @@ export function createIntegritySweepScheduler(options: IntegritySweepSchedulerOp
 			else resume();
 		}
 	};
-	const request = (delayMs = 0): void => {
-		if (options.stopped()) return;
-		pending = true;
-		if (running || timer !== null || options.paused()) return;
-		timer = setTimeout(() => {
-			timer = null;
-			void runNext();
-		}, delayMs);
+	const resume = (): void => {
+		if (dueAt === null || running || timer !== null || options.stopped() || options.paused()) return;
+		timer = setTimeout(
+			() => {
+				timer = null;
+				void runNext();
+			},
+			Math.max(0, dueAt - performance.now()),
+		);
 		timer.unref?.();
 	};
-	const resume = (): void => {
-		if (pending) request();
+	const request = (delayMs = 0): void => {
+		dueAt = Math.max(dueAt ?? 0, performance.now() + delayMs);
+		resume();
 	};
 	return { request, resume };
 }

@@ -67,6 +67,21 @@ describe("integrity sweep scheduler", () => {
 		expect(state).toMatchObject({ started: 2, active: 1, peak: 1 });
 	});
 
+	it("keeps the retry delay of a batch that ended during a manual check", async () => {
+		const { state, finish, sweep } = harness();
+		sweep.request();
+		await settle();
+		state.paused = true;
+		const ended = performance.now();
+		finish[0]?.(300);
+		await settle();
+		sweep.request();
+		state.paused = false;
+		sweep.resume();
+		while (state.started < 2) await Bun.sleep(5);
+		expect(performance.now() - ended).toBeGreaterThanOrEqual(299);
+	});
+
 	it("starts nothing without a request or after shutdown", async () => {
 		const { state, sweep } = harness();
 		sweep.resume();
