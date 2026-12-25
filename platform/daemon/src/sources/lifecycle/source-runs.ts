@@ -39,7 +39,7 @@ export type SourceRunResult =
 			readonly scanned: number;
 			readonly indexed: number;
 	  }
-	| { readonly status: "error"; readonly error: string }
+	| { readonly status: "error"; readonly error: string; readonly indexed?: number }
 	| { readonly status: "cancelled" };
 
 export interface SourceRunOutcome {
@@ -245,7 +245,8 @@ function settle(slot: SourceSlot, run: AdmittedRun, result: SourceRunResult): bo
 function repeats(job: SourceIndexJob, result: SourceRunResult): boolean {
 	if (job.status !== result.status) return false;
 	if (result.status === "paused" && job.pauseReason !== result.pauseReason) return false;
-	return result.status === "error" ? job.error === result.error : "indexed" in result && result.indexed === 0;
+	if (result.status === "error") return job.error === result.error && !result.indexed;
+	return "indexed" in result && result.indexed === 0;
 }
 
 function show(slot: SourceSlot, run: AdmittedRun): void {

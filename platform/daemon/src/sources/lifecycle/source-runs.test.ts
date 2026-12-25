@@ -169,6 +169,18 @@ describe("source run admission", () => {
 		expect(reported).toEqual(["complete"]);
 	});
 
+	test("a background run that indexed something is reported even if it fails the same way again", async () => {
+		const { started, admit, runs, reported } = harness();
+		for (const [index, indexed] of [0, 0, 3].entries()) {
+			admit(source(), true);
+			await flush();
+			started[index]?.finish({ status: "error", error: "1 failure(s)", indexed });
+			await flush();
+		}
+		expect(reported).toEqual(["error", "error"]);
+		expect(runs.job(AGENT, "obsidian:one")).toMatchObject({ status: "error", indexed: 3 });
+	});
+
 	test("a request that joins a background run makes its job visible", async () => {
 		const { started, admit, runs } = harness();
 		admit();
