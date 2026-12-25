@@ -18,7 +18,7 @@ import { hybridProxyDetected } from "../../auth/middleware";
 import { auditRuntimeStatus } from "../../auth/organization-runtime";
 import type { ReadDb } from "../../db/owner/accessor";
 import { getDbAccessor } from "../../db/owner/accessor.js";
-import { DbOwnerCancelledError, DbOwnerDeadlineError, isDbOwnerUnavailable } from "../../db/owner/client";
+import { DbOwnerCancelledError, isDbOwnerUnavailable } from "../../db/owner/client";
 import {
 	getDbOwnerMaintenanceState,
 	ownerQueryAll,
@@ -386,7 +386,7 @@ async function ownCaptureHealth(author: CaptureAuthor): Promise<object | null> {
 		const health = await getTranscriptCaptureHealth(getDbAccessor(), null, undefined, author, { deadlineMs: 100 });
 		return { scope: "own", ...health };
 	} catch (error) {
-		if (error instanceof DbOwnerDeadlineError) return null;
+		if (isDbOwnerUnavailable(error)) return null;
 		throw error;
 	}
 }
