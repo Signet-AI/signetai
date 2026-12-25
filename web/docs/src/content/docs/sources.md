@@ -11,6 +11,8 @@ Signet also indexes some harnesses' own memory files without any setup: Codex's 
 
 To add a source from the dashboard, follow [Connect sources and import documents](/getting-started/connect-sources/). This page covers what each kind of source indexes, the CLI commands, and how updates and removal work. For every flag, see [`signet sources`](/cli/integrations-security/#signet-sources); for HTTP requests, see the [Documents and sources API](/api/documents-sources/).
 
+Add GitHub, Notion, and Discord sources while the daemon is running. If it was off, the CLI only saves the settings: start the daemon, then run the same command again.
+
 ## Obsidian
 
 ```bash
