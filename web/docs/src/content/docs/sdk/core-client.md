@@ -150,8 +150,8 @@ const status = await transport.outbox.status();
 
 `createNodeClient(target, options)` builds the transport and client in one call. `NodeTransportOptions` accepts `env`, `fetch`, `timeoutMs`, `retries`, `retryDelayMs`, `headers`, `deliveryPaths` (extra POST paths to deliver durably), `hookLifecycle`, and `onTranscriptFailure`.
 
-- `onTranscriptFailure(message, details)` is called when a hook call that carries a transcript fails, including during a later flush. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs a warning.
-- `hookLifecycle` maps native hook event names to a `turn` or `final` capture boundary for remote session-end calls. `nativeHookBoundary(mapping, event)` returns the boundary for an event.
+- `onTranscriptFailure(message, details)` is called when a hook call that carries a transcript fails, including during a later flush, or when its transcript file is gone or empty. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs a warning.
+- `hookLifecycle` maps native hook event names to a `turn` or `final` boundary for session-end calls. A `final` call closes the session. A `turn` call keeps it open: it uploads the transcript to a remote daemon, or sends `lastAssistantMessage` to `/api/hooks/stop`. With neither, nothing is sent. If the mapping sets `sessionExit: null`, local `turn` calls go to session-end unchanged. `nativeHookBoundary(mapping, event)` returns the boundary for an event.
 
 ### Delivery
 
@@ -160,7 +160,7 @@ The transport writes the request to the outbox, sends it, and removes the entry 
 - If the request cannot be queued, the call rejects with `SignetOutboxAdmissionError`. It may still be delivered later, so a retry can create a duplicate.
 - Put scope such as the agent and session in the JSON body. Query parameters and most per-call headers reject with `TypeError`.
 
-On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hooks that accept transcripts.
+On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hooks that accept transcripts. If the file is gone or empty, the hook is sent without it, so `sessionEnd` still closes the session. A file that cannot be read, or that changed during an upload, is an error.
 
 ### Outbox rules
 

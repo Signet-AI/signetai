@@ -324,13 +324,13 @@ codex-cli:
 |-------|---------|---------|
 | `agent` | required | ACPX agent name, for example `claude`, `codex`, `opencode`, `gemini`, `pi`, `openclaw`, or `kimi`. |
 | `version` | `0.12.0` | ACPX package version. Used only when `bin` is unset. |
-| `bin` | `npx` | Launcher. Set it to an installed `acpx` binary to skip the package fetch. |
+| `bin` | `npx` | Launcher. Set it to an installed `acpx` binary to skip the package fetch. A relative path starts at the daemon's working directory, not at `cwd`. |
 | `package` | `acpx@<version>` | Package ref passed to the launcher. |
 | `mode` | `exec` | `exec` or `session`. |
 | `session` | | ACPX session name for `mode: session`. |
-| `cwd` | | Working directory. With `hooks: disabled` and no `cwd`, Signet uses an `acpx-background` directory in the workspace runtime directory. |
+| `cwd` | | Working directory. Without one, and with `hooks` unset or `disabled`, Signet uses an `acpx-background` directory in the workspace runtime directory. |
 | `permissions` | not passed | `inherit`, `deny-all`, `approve-reads`, or `approve-all`. |
-| `hooks` | `inherit` | `inherit`, `enabled`, or `disabled`. `disabled` turns off Signet hooks in the harness and defaults `allowedTools` to an empty list. |
+| `hooks` | not set | `inherit`, `enabled`, or `disabled`. Unset and `disabled` turn off Signet hooks in the harness. `disabled` also defaults `allowedTools` to an empty list. |
 | `terminal` | `inherit` | `inherit`, `true`, or `false`. `false` turns off terminal access. |
 | `allowedTools` | | List of tools the agent may use, passed to ACPX as given. |
 | `format` | depends on the target | `quiet` or `json`. |
@@ -339,7 +339,10 @@ codex-cli:
 | `timeoutMs` | `60000` | Deadline per call when the caller sets none. A caller deadline, such as the Dreaming pass timeout, takes precedence. |
 | `extraArgs` | | Extra ACPX arguments, placed after Signet's flags and before the agent name. |
 
-An ACPX target is available only when its launcher (`npx` or `bin`) is on the daemon's `PATH`.
+An ACPX target is available only when its launcher (`npx` or `bin`) is on the daemon's `PATH` or at the path `bin` names.
+
+Signet recognizes its own runs only by the `acpx-background` directory. With a `cwd`, `hooks: inherit`, or
+`hooks: enabled`, a run can be captured as one of your sessions.
 
 ### Sterile ACPX target
 

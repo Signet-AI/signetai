@@ -840,6 +840,25 @@ While it is `false`, send `details.cursor` back to continue. `reason` says why
 the request stopped: `candidate_limit`, `inspection_limit`, `deadline`,
 `cancelled`, `pressure`, or `changed`.
 
+### POST /api/repair/background-sessions
+
+Purge one agent's captured sessions that came from Signet's own background
+agent runs. A session matches only when its stored project is exactly one of
+these directories:
+
+- `acpx-background` in the workspace runtime directory
+- the older `.daemon/acpx-background` in the workspace
+- the directory either one resolves to through symlinks
+
+If a symlink points to a directory you also work in, your sessions there match
+too.
+
+**Request body** (optional): `agentId`, `batchSize` (1–500, default 50),
+`dryRun` (default `true`). A dry run lists up to `batchSize` session keys in
+`preview` and the full count in `totalMatching`. A live run stops after about
+60 seconds and returns `partial` while sessions remain, including unfinished
+purges. Repeat it to continue.
+
 ### POST /api/repair/prune-chunk-groups
 
 Delete one agent's unpinned entities of type `chunk_group`.

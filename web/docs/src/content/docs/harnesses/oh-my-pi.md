@@ -8,7 +8,7 @@ The Signet connector for Oh My Pi installs one extension file into Oh My Pi's ex
 - Adds Signet context at session start and recall on each prompt, as a hidden message the model sees.
 - Adds unread agent messages to the same hidden message.
 - Captures the transcript when a session ends, switches, or branches.
-- Adds Signet's compaction guidance when Oh My Pi compacts a session.
+- Records a checkpoint and saves the summary when Oh My Pi compacts a session.
 
 It adds no commands, tools, MCP server, identity files, or direct-message wake. For an integration with commands and tools, see [Pi](/harnesses/pi/).
 
@@ -43,7 +43,8 @@ Start a new Oh My Pi process after connecting.
 | `session_start` | Requests session context. | [`session-start`](/api/sessions-hooks/#post-apihookssession-start) |
 | `input` | Sends the prompt and requests recall. | [`user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) |
 | `before_agent_start` | Checks for agent messages, then adds one hidden message with any session context, recall, messages, and the current time. | [`notifications`](/api/sessions-hooks/#post-apihooksnotifications) |
-| `session.compacting` | Reports the compaction and adds Signet's guidelines to it. | [`pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) |
+| `agent_end` | Records everything the assistant wrote since your last message. | [`stop`](/api/sessions-hooks/#post-apihooksstop) |
+| `session.compacting` | Records a checkpoint. Oh My Pi compacts with its own prompt. | [`pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) |
 | `session_compact` | Sends the compaction summary. | [`compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) |
 | `session_switch`, `session_branch` | Ends the previous session with its transcript, then starts the new one. | [`session-end`](/api/sessions-hooks/#post-apihookssession-end), `session-start` |
 | `session_shutdown` | Ends the current session with its transcript. | `session-end` |
