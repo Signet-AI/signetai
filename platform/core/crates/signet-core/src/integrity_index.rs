@@ -16,6 +16,12 @@ pub(crate) struct IndexRepair {
     pub(crate) chunked: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Stall {
+    size: u32,
+    count: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChunkState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -23,7 +29,7 @@ pub(crate) struct ChunkState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) chunk: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) stalls: Option<u32>,
+    pub(crate) stall: Option<Stall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) repair: Option<IndexRepair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,10 +119,14 @@ impl ChunkState {
             .filter(|chunk| *chunk < normal);
     }
 
-    pub(crate) fn stalled_out(&mut self) -> bool {
-        let stalls = self.stalls.unwrap_or(0) + 1;
-        self.stalls = (stalls < MAX_STALLS).then_some(stalls);
-        self.stalls.is_none()
+    pub(crate) fn stalled_out(&mut self, size: u32) -> bool {
+        let count = self
+            .stall
+            .filter(|stall| stall.size == size)
+            .map_or(0, |stall| stall.count)
+            + 1;
+        self.stall = (count < MAX_STALLS).then_some(Stall { size, count });
+        self.stall.is_none()
     }
 
     pub(crate) fn problems(&self) -> u64 {
@@ -155,6 +165,13 @@ pub(crate) struct IndexPlan {
     partial: Option<String>,
     unique: bool,
     prefix_orders: Vec<(PageShape, usize)>,
+}
+
+impl IndexPlan {
+    pub(crate) fn admitted_rows(&self, page: u32, max_work_units: u64) -> u32 {
+        let affordable = (max_work_units / (self.terms.len() as u64 + 1)).max(1);
+        page.min(u32::try_from(affordable).unwrap_or(u32::MAX))
+    }
 }
 
 type PageShape = (usize, Option<After>, bool);
@@ -1130,12 +1147,9 @@ pub(crate) fn page_index(
     tx: &mut Tx<'_>,
     plan: &IndexPlan,
     page: u32,
-    max_work_units: u64,
     state: &mut ChunkState,
 ) -> Result<PageOutcome> {
     let n = plan.terms.len();
-    let work_limited_rows = max_work_units / (n as u64 + 1);
-    let page = page.min(u32::try_from(work_limited_rows.max(1)).unwrap_or(u32::MAX));
     let cursor = state
         .key
         .as_ref()

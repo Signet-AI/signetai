@@ -76,7 +76,7 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 | Also in `databaseIntegrity` | Action |
 | --- | --- |
 | `repairGuidance` names `signet repair migration-verify` | Run [that command](/cli/operations/#signet-repair-migration-verify). |
-| `incrementalProgress.unverifiedIndexes` lists indexes, or rows too large to read in one slice | Run `GET /api/repair/integrity-check` at a quiet time to check the whole database. It can be slow on a large one. |
+| `incrementalProgress.unverifiedIndexes` lists indexes, rows too large to read in one slice, or a repaired table that could not be checked again | Run `GET /api/repair/integrity-check` at a quiet time to check the whole database. It can be slow on a large one. |
 | Neither | The check is still running or stopped early. Look at `phase`, `incrementalProgress`, and the daemon log. |
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If that check finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
