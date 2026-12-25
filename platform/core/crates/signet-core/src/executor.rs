@@ -60,6 +60,10 @@ impl Tx<'_> {
         }
     }
 
+    pub(crate) fn has_maintenance_headroom(&self) -> bool {
+        self.conn.has_maintenance_headroom()
+    }
+
     pub fn database_metrics(&mut self) -> Result<(u64, u64)> {
         let mut metric = |name: &str| -> Result<u64> {
             self.conn

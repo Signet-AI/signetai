@@ -223,18 +223,18 @@ impl Exports {
         conn.execute_batch(
             "PRAGMA query_only=ON; PRAGMA busy_timeout=0; PRAGMA temp_store=MEMORY",
         )?;
+        if !self.allow_rollback
+            && conn
+                .query("PRAGMA journal_mode", Params::None)?
+                .first("journal_mode")
+                .and_then(Value::as_str)
+                != Some("wal")
+        {
+            return Err(Error::Invalid(
+                "Export requires WAL snapshot isolation".into(),
+            ));
+        }
         let schema_version = conn.with_maintenance_budget(&request.budget, |conn| {
-            if !self.allow_rollback
-                && conn
-                    .query("PRAGMA journal_mode", Params::None)?
-                    .first("journal_mode")
-                    .and_then(Value::as_str)
-                    != Some("wal")
-            {
-                return Err(Error::Invalid(
-                    "Export requires WAL snapshot isolation".into(),
-                ));
-            }
             conn.execute_batch("BEGIN")?;
             conn.query("SELECT rootpage FROM sqlite_schema LIMIT 1", Params::None)?;
             conn.query("PRAGMA user_version", Params::None)?

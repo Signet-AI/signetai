@@ -3,6 +3,18 @@ use crate::{Error, Params, Result, Rows, Value, executor::Tx};
 const STATE_SEPARATOR: char = '\u{1f}';
 const MAX_FINDINGS: usize = 16;
 const MAX_STALLS: u32 = 16;
+pub(crate) const MIN_INDEX_PAGE: u32 = 64;
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct IndexRepair {
+    pub(crate) messages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next: Option<String>,
+    #[serde(default)]
+    pub(crate) reindexed: Vec<String>,
+    #[serde(default)]
+    pub(crate) chunked: bool,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChunkState {
@@ -12,6 +24,8 @@ pub(crate) struct ChunkState {
     pub(crate) chunk: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) stalls: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) repair: Option<IndexRepair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,6 +45,13 @@ pub(crate) struct ChunkState {
 }
 
 impl ChunkState {
+    pub(crate) fn repairing(repair: Option<IndexRepair>) -> Self {
+        Self {
+            repair,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn decode(object_cursor: &str, cursor: &str) -> Option<Self> {
         if object_cursor == cursor {
             return Some(Self::default());
@@ -60,6 +81,7 @@ impl ChunkState {
         }
         *self = Self {
             coverage: Some(names.cloned().collect()),
+            repair: self.repair.take(),
             ..Self::default()
         };
         false
@@ -79,8 +101,16 @@ impl ChunkState {
                 .push(format!("{}.{}", plan.table, plan.name));
         }
         self.index = next;
+        self.chunk = None;
         self.key = None;
         self.pending_key = None;
+    }
+
+    pub(crate) fn grow_chunk(&mut self, normal: u32) {
+        self.chunk = self
+            .chunk
+            .map(|chunk| chunk.saturating_mul(2))
+            .filter(|chunk| *chunk < normal);
     }
 
     pub(crate) fn stalled_out(&mut self) -> bool {
