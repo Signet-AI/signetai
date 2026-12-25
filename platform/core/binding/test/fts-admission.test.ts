@@ -911,33 +911,54 @@ test("migration 189 converts a legacy base marker with active shards", () => {
 	}
 });
 test("a fence does identical work regardless of another agent's retired partitions", () => {
-	const now = performance.now;
-	const frozen = now.call(performance);
-	performance.now = () => frozen;
 	const run = (bobJob: boolean) => {
 		const { raw, db } = fixture();
 		try {
 			db.prepare(
 				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha alice','alice','global','2026-12-09','2026-12-09')",
 			).run();
-			db.prepare(
-				"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<800) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'B'||i,'alpha bob','bob','private','2026-12-09','2026-12-09' FROM n",
-			).run();
+			bulk(raw, "alice-", "alice", 120);
+			bulk(raw, "bob-", "bob", 800);
 			drainAdmission(raw);
 			if (bobJob)
 				runJob(raw, stageClassification(raw, "cls_shared", { kind: "agent", id: "bob", agentId: "bob" }), "bob");
+			const bobMembers = raw.query(`SELECT k.id,k.retired_generation,m.rowid FROM fts_shard_keys k
+				 JOIN fts_shard_members m ON m.partition_id=k.id WHERE k.base='memories_fts' AND k.agent_id='bob'
+				 ORDER BY k.id,m.rowid`);
+			const bobBefore = bobMembers.all();
+			expect(bobBefore.filter((row) => row.retired_generation !== null)).toHaveLength(bobJob ? 800 : 0);
 			const jobId = stageClassification(raw, "cls_shared", { kind: "agent", id: "alice", agentId: "alice" });
-			const work: string[] = [];
-			let fenced = false;
-			runJob(raw, jobId, "alice", () => {
-				work.push(
-					JSON.stringify(raw.query("SELECT base,phase FROM fts_shard_repairs WHERE job_id=? ORDER BY base").all(jobId)),
-				);
-				if (fence(raw, jobId) !== "prepared" || fenced) return;
-				fenced = true;
-				expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "alice")).toBe(false);
-			});
-			expect(fenced).toBe(true);
+			raw.exec(`CREATE TEMP TABLE fence_work(operation TEXT, base TEXT, unit INTEGER);
+				 CREATE TEMP TRIGGER fence_cursor AFTER UPDATE ON fts_shard_repairs
+				 WHEN (old.job_id IS NOT NULL OR new.job_id IS NOT NULL) AND
+				 (old.phase IS NOT new.phase OR old.cursor IS NOT new.cursor OR old.partition_cursor IS NOT new.partition_cursor)
+				 BEGIN INSERT INTO fence_work VALUES(new.phase,new.base,new.cursor); END;
+				 CREATE TEMP TRIGGER fence_insert AFTER INSERT ON fts_shard_members
+				 BEGIN INSERT INTO fence_work VALUES(CASE WHEN EXISTS(
+				 SELECT 1 FROM fts_shard_repairs WHERE base=new.base AND building_generation=new.generation AND job_id IS NOT NULL
+				 ) THEN 'copy' ELSE 'insert' END,new.base,new.rowid); END;
+				 CREATE TEMP TRIGGER fence_delete AFTER DELETE ON fts_shard_members
+				 BEGIN INSERT INTO fence_work VALUES('delete',old.base,old.rowid); END;`);
+			runJob(raw, jobId, "alice");
+			const work = raw
+				.query<{ operation: string; base: string; unit: number }, []>(
+					"SELECT operation,base,unit FROM fence_work ORDER BY rowid",
+				)
+				.all();
+			const memoryWork = work.filter((row) => row.base === "memories_fts");
+			expect(memoryWork.filter((row) => row.operation === "copy")).toHaveLength(121);
+			expect(memoryWork.filter((row) => row.operation === "verify" && row.unit > 0)).toHaveLength(121);
+			expect(memoryWork.filter((row) => row.operation === "prepared")).toHaveLength(1);
+			expect(bobMembers.all()).toEqual(bobBefore);
+			expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "bob")).toBe(bobJob);
+			const members = raw
+				.query(`SELECT m.id,k.visibility,k.project FROM fts_shard_members f
+				 JOIN fts_shard_keys k ON k.id=f.partition_id JOIN memories m ON m.rowid=f.rowid
+				 WHERE f.base='memories_fts' AND k.agent_id='alice' AND k.retired_generation IS NULL ORDER BY m.id`)
+				.all();
+			expect(members).toEqual(
+				raw.query("SELECT id,visibility,project FROM memories WHERE agent_id='alice' ORDER BY id").all(),
+			);
 			const plans = raw
 				.prepare<{ detail: string }, [string, string]>(
 					"EXPLAIN QUERY PLAN SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL AND agent_id=? ORDER BY id LIMIT 1",
@@ -946,17 +967,12 @@ test("a fence does identical work regardless of another agent's retired partitio
 				.map((row) => row.detail);
 			expect(plans.length).toBeGreaterThan(0);
 			expect(plans.every((detail) => detail.includes("base=? AND agent_id=?"))).toBe(true);
-			if (bobJob) expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "bob")).toBe(true);
-			return work;
+			return { work, members };
 		} finally {
 			raw.close();
 		}
 	};
-	try {
-		expect(run(true)).toEqual(run(false));
-	} finally {
-		performance.now = now;
-	}
+	expect(run(true)).toEqual(run(false));
 });
 
 test("a keyword fence leaves another agent's deferred backlog to the repair worker", () => {
