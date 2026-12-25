@@ -317,24 +317,28 @@ fn redacted(input: &JsonValue, (value, redacted): (JsonValue, bool)) -> Redacted
     }
 }
 
+fn project_unreferenced(value: &JsonValue, found: &Collected) -> RedactedValue {
+    if !found.needs_projection {
+        return RedactedValue {
+            value: None,
+            complete: true,
+        };
+    }
+    redacted(
+        value,
+        apply(value, false, &BTreeSet::new(), found.organization_mode),
+    )
+}
+
 pub fn redact_unreferenced(
     value: &JsonValue,
     organization_mode: bool,
 ) -> Result<Option<RedactedValue>> {
     let found = collected(value, organization_mode)?;
-    if !found.order.is_empty() {
-        return Ok(None);
-    }
-    if !found.needs_projection {
-        return Ok(Some(RedactedValue {
-            value: None,
-            complete: true,
-        }));
-    }
-    Ok(Some(redacted(
-        value,
-        apply(value, false, &BTreeSet::new(), organization_mode),
-    )))
+    Ok(found
+        .order
+        .is_empty()
+        .then(|| project_unreferenced(value, &found)))
 }
 
 fn readable_reference(
@@ -370,29 +374,23 @@ fn readable_reference(
     )
 }
 
-pub fn redact(
-    tx: &mut Tx<'_>,
-    reader: &Reader,
-    request: &ContentRedactPointersRequest,
-) -> Result<RedactedValue> {
+pub fn redact(tx: &mut Tx<'_>, request: &ContentRedactPointersRequest) -> Result<RedactedValue> {
     let value = &request.value;
     let organization_mode = request.organization_mode;
     let found = collected(value, organization_mode)?;
-    if found.order.is_empty() && !found.needs_projection {
-        return Ok(RedactedValue {
-            value: None,
-            complete: true,
-        });
+    if found.order.is_empty() {
+        return Ok(project_unreferenced(value, &found));
     }
     if found.order.len() > MAX_POINTER_REFERENCES {
         return Err(Error::LimitExceeded(
             "Pointer admission limit exceeded".into(),
         ));
     }
+    let reader = Reader::resolve(tx, &request.reader)?;
     let mut allowed = BTreeSet::new();
     for key in &found.order {
         if let Some(reference) = found.refs.get(key)
-            && readable_reference(tx, reader, reference, request.escaped_utf16 == Some(true))?
+            && readable_reference(tx, &reader, reference, request.escaped_utf16 == Some(true))?
         {
             allowed.insert(key.clone());
         }

@@ -226,6 +226,5 @@ pub fn content_redact_pointers(
     tx: &mut Tx<'_>,
     request: &ContentRedactPointersRequest,
 ) -> Result<RedactedValue> {
-    let reader = Reader::resolve(tx, &request.reader)?;
-    pointers::redact(tx, &reader, request)
+    pointers::redact(tx, request)
 }
