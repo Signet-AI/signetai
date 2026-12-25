@@ -75,7 +75,7 @@ signet org convert --revert
 | `--legacy-keys <action>` | `assign` | `assign` or `revoke` existing API keys. |
 | `--host-feature <features...>` | none | Host features to keep available in the dashboard. |
 | `--backup-root <path>` | daemon default | Where the daemon writes the snapshot taken before conversion. |
-| `--path <path>` | active workspace | Workspace to convert. |
+| `--path <path>` | active workspace | Workspace to convert. Its daemon must be running. |
 | `--status` | | Show conversion and labeling progress, then exit. |
 | `--revert` | | Return to personal mode while you are the only user. |
 | `--no-wait` | | Return when the mode switches, without waiting for private labeling. |

@@ -25,6 +25,7 @@ import {
 	writeKeyFile,
 } from "../../../../libs/sdk/src/node.js";
 import { connectorRegistryKey } from "@signet/connector-base";
+import { sameWorkspace } from "../lib/host-target.js";
 import { cliTransportContext, resolveCliTarget } from "../lib/organization-target.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
 import { readSecretFromStdin } from "../lib/stdin-secret.js";
@@ -178,10 +179,6 @@ async function configuredHarnesses(workspace: string): Promise<string[]> {
 	return Array.isArray(list)
 		? list.filter((item): item is string => typeof item === "string" && item in HARNESS_NAMES)
 		: [];
-}
-
-function localOrigin(env: NodeJS.ProcessEnv): string {
-	return new URL(resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: env.SIGNET_PORT } })).origin;
 }
 
 async function socketTransport(workspace: string, token?: string): Promise<NodeTransport> {
@@ -347,14 +344,23 @@ function printModeSwitch(view: ConversionView, print: (line: string) => void): v
 	);
 }
 
+export async function workspaceDaemonUrl(host: Pick<NodeTransport, "get">, workspace: string): Promise<string> {
+	const daemon = await host.get<{ agentsDir: string; port: number }>("/health");
+	if (!sameWorkspace(daemon.agentsDir, workspace))
+		throw new SignetError(
+			`This connection reaches ${daemon.agentsDir}, not ${workspace}. Start the daemon for ${workspace}, or check --path, --socket and SIGNET_PORT.`,
+			"wrong_daemon",
+		);
+	return resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: String(daemon.port) } });
+}
+
 export async function convertWorkspace(options: ConvertOptions, deps: ConvertDeps = {}): Promise<unknown> {
 	const env = deps.env ?? process.env;
 	const print = deps.print ?? console.log;
 	const workspace = options.path ?? resolveWorkspacePath().path;
-	const origin = localOrigin(env);
-	const url = resolveSignetDaemonUrl({ env: { SIGNET_HOST: "127.0.0.1", SIGNET_PORT: env.SIGNET_PORT } });
 	const state = await readState(workspace);
 	const host = await socketTransport(workspace, state?.controlToken);
+	const url = await workspaceDaemonUrl(host, workspace);
 	const current = (await host.get<{ conversion: ConversionView | null }>("/api/org/convert")).conversion;
 	if (options.status) {
 		if (!options.json) {
@@ -439,7 +445,7 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 		});
 		let stored: Awaited<ReturnType<typeof storeCredentials>>;
 		try {
-			stored = await storeCredentials(workspace, origin, url, result, env);
+			stored = await storeCredentials(workspace, new URL(url).origin, url, result, env);
 		} catch (error) {
 			const revoked = await attemptAsync(() =>
 				host.post(`/api/org/convert/${encodeURIComponent(jobId)}/ack`, { keyIds: [], sessionStored: false }),
