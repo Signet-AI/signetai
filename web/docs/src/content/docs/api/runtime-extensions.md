@@ -402,8 +402,8 @@ those files instead. Files Signet did not generate are left unchanged.
 `output` lists the files written or removed, one per line. `omitted` names
 identity files that could not be read or checked and were left out.
 
-**Errors:** `404` if the workspace has no `AGENTS.md`. `500` if a file could not
-be updated; `error` names it.
+**Errors:** `404` if the workspace has no `AGENTS.md`. `409` if `agent.yaml` is
+invalid; no file changes. `500` if a file could not be updated; `error` names it.
 
 ## GraphIQ
 
