@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=a25feef378ca490fa9f59769bb03fdfa97c032c1 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **Betrugswarnung: Signet hat keinen Token oder Coin.** Jeder Token oder Coin, der den Namen Signet trägt, hat nichts mit diesem Projekt zu tun. Kauf ihn nicht in dem Glauben, damit Signet zu unterstützen.
 
@@ -97,7 +97,7 @@ Mehr dazu: [Quellen](https://docs.signetai.sh/sources/) · [Datenportabilität](
 
 ## Harnesses
 
-Ein Harness ist die App oder Umgebung, in der dein Agent läuft. Signet verbindet sich über die eigenen Hooks, Plugins oder Erweiterungen des jeweiligen Harness. Wo ein Harness Lifecycle-Hooks hat, stellt Signet im Hintergrund Gedächtnis bereit, erfasst Transkripte und sendet Hook-Ereignisse, während du arbeitest – so fängst du beim Wechsel des Agenten nicht von vorn an. Gemini CLI verbindet sich nur über MCP, daher erreicht der Agent das Gedächtnis nur, wenn er ein Signet-Tool aufruft. Die Session- und Prompt-Hooks von Kimi Code schlagen derzeit fehl ([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
+Ein Harness ist die App oder Umgebung, in der dein Agent läuft. Signet verbindet sich über die eigenen Hooks, Plugins oder Erweiterungen des jeweiligen Harness. Wo ein Harness Lifecycle-Hooks hat, stellt Signet im Hintergrund Gedächtnis bereit, erfasst Transkripte und sendet Hook-Ereignisse, während du arbeitest – so fängst du beim Wechsel des Agenten nicht von vorn an. Gemini CLI verbindet sich nur über MCP, daher erreicht der Agent das Gedächtnis nur, wenn er ein Signet-Tool aufruft.
 
 |Harness|Integration|
 |---|---|

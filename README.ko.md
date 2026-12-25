@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=a25feef378ca490fa9f59769bb03fdfa97c032c1 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **사기 경고: Signet에는 토큰이나 코인이 없습니다.** Signet이라는 이름을 사용하는 모든 토큰과 코인은 이 프로젝트와 아무런 관련이 없습니다. Signet을 지원한다고 여기고 구매하지 마세요.
 
@@ -97,7 +97,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## Harnesses
 
-Harness는 에이전트가 실행되는 앱 또는 환경입니다. Signet은 각 harness 고유의 훅, 플러그인, 확장을 통해 연결됩니다. 라이프사이클 훅이 있는 harness에서는 작업하는 동안 백그라운드에서 메모리를 공급하고, 대화 기록을 수집하고, 훅 이벤트를 보내므로 에이전트를 바꿔도 처음부터 다시 시작할 필요가 없습니다. Gemini CLI는 MCP로만 연결되므로, 에이전트는 Signet 도구를 호출할 때만 메모리에 접근합니다. Kimi Code의 세션 훅과 프롬프트 훅은 현재 실패합니다([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
+Harness는 에이전트가 실행되는 앱 또는 환경입니다. Signet은 각 harness 고유의 훅, 플러그인, 확장을 통해 연결됩니다. 라이프사이클 훅이 있는 harness에서는 작업하는 동안 백그라운드에서 메모리를 공급하고, 대화 기록을 수집하고, 훅 이벤트를 보내므로 에이전트를 바꿔도 처음부터 다시 시작할 필요가 없습니다. Gemini CLI는 MCP로만 연결되므로, 에이전트는 Signet 도구를 호출할 때만 메모리에 접근합니다.
 
 |Harness|통합 방식|
 |---|---|

@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=a25feef378ca490fa9f59769bb03fdfa97c032c1 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **防骗警示：Signet 没有任何代币或加密货币。** 任何使用 Signet 之名的代币或加密货币都与本项目无关。请不要以为购买它们就是在支持 Signet。
 
@@ -97,7 +97,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## Harnesses
 
-harness 是你的智能体运行所在的应用或环境。Signet 通过各 harness 自带的 hooks、插件或扩展接入。对于具备生命周期 hooks 的 harness，你工作时，它会在后台提供记忆、采集对话记录并发送 hook 事件，因此更换智能体时不必从零开始。Gemini CLI 只通过 MCP 接入，因此智能体只有在调用 Signet 工具时才会访问记忆。Kimi Code 的会话和提示 hooks 目前会失败（[#2350](https://github.com/Signet-AI/signetai/issues/2350)）。
+harness 是你的智能体运行所在的应用或环境。Signet 通过各 harness 自带的 hooks、插件或扩展接入。对于具备生命周期 hooks 的 harness，你工作时，它会在后台提供记忆、采集对话记录并发送 hook 事件，因此更换智能体时不必从零开始。Gemini CLI 只通过 MCP 接入，因此智能体只有在调用 Signet 工具时才会访问记忆。
 
 |Harness|集成方式|
 |---|---|
