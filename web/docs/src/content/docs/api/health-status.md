@@ -289,7 +289,8 @@ The response contains only `supervisor`, `restart`, `status`, `version`,
 `port`, `runtime`, `auth`, `audit` (`{ dropped }`), `content`
 (`{ status: "unavailable", reason: "scoped_totals_omitted" }`), and, when the
 caller is a signed-in user, `transcripts.capture` with `scope: "own"` and the
-`quarantined`, `stuckSessions`, `waiting`, and `dropped` counts. Use
+`quarantined`, `stuckSessions`, `waiting`, and `dropped` counts. It is
+omitted when the counts are not available. Use
 `GET /health` for `binding` and `GET /api/inference/status` for inference
 status.
 
