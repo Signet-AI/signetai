@@ -1,5 +1,5 @@
 use crate::compartments::{self as c, query, run};
-use crate::executor::Tx;
+use crate::executor::{RepairTurn, Tx};
 use crate::shard_ops::Step;
 use crate::{Error, Result, Rows, Value};
 
@@ -999,12 +999,23 @@ fn purge_agent(tx: &mut Tx<'_>, agent: &str) -> Result<usize> {
     Ok(keys.len())
 }
 
-fn prepare_fence(tx: &mut Tx<'_>, job: &str, limit: i64) -> Result<(bool, i64)> {
-    let mut updated = 0_i64;
+fn fts_turn(
+    turn: &mut RepairTurn,
+    mut next: impl FnMut(i64) -> Result<Step>,
+) -> Result<Option<Step>> {
+    Ok(turn
+        .run(|page| {
+            let result = next(page)?;
+            Ok((result.phase, result.updated))
+        })?
+        .map(|(phase, updated)| Step { phase, updated }))
+}
+
+fn prepare_fence(tx: &mut Tx<'_>, job: &str, turn: &mut RepairTurn) -> Result<bool> {
     let mut agent = None;
     for base in c::FTS_BASES {
-        if updated >= limit {
-            return Ok((false, updated));
+        if !turn.has_work() {
+            return Ok(false);
         }
         let mut state = query(
             &mut *tx.conn,
@@ -1022,10 +1033,11 @@ fn prepare_fence(tx: &mut Tx<'_>, job: &str, limit: i64) -> Result<(bool, i64)> 
             && (state.first("phase").and_then(Value::as_str) != Some("ready")
                 || has_pending(tx, base, owner)?)
         {
-            let result = repair_step(tx, base, limit - updated, owner)?;
-            updated += i64::try_from(result.updated).map_err(|e| Error::Invalid(e.to_string()))?;
-            if result.phase != "ready" || has_pending(tx, base, owner)? {
-                return Ok((false, updated));
+            let result = fts_turn(turn, |page| repair_step(tx, base, page, owner))?;
+            if !matches!(result, Some(step) if step.phase == "ready")
+                || has_pending(tx, base, owner)?
+            {
+                return Ok(false);
             }
             state = query(
                 &mut *tx.conn,
@@ -1034,28 +1046,20 @@ fn prepare_fence(tx: &mut Tx<'_>, job: &str, limit: i64) -> Result<(bool, i64)> 
             )?;
         }
         if state.first("phase").and_then(Value::as_str) == Some("ready") {
-            if updated >= limit {
-                return Ok((false, updated));
-            }
-            let cleaned = cleanup(tx, base, limit - updated, owner)?;
-            updated += i64::try_from(cleaned).map_err(|e| Error::Invalid(e.to_string()))?;
-            if cleaned > 0 {
-                return Ok((false, updated));
+            let cleaned = turn.run(|page| Ok(((), cleanup(tx, base, page, owner)?)))?;
+            if !matches!(cleaned, Some(((), 0))) || !turn.has_work() {
+                return Ok(false);
             }
             begin(tx, base, Some(job))?;
         } else if state.first("job_id").and_then(Value::as_str) != Some(job) {
-            return Ok((false, updated));
+            return Ok(false);
         }
-        if updated >= limit {
-            return Ok((false, updated));
-        }
-        let result = advance(tx, base, limit - updated)?;
-        updated += i64::try_from(result.updated).map_err(|e| Error::Invalid(e.to_string()))?;
-        if result.phase != "prepared" {
-            return Ok((false, updated));
+        let result = fts_turn(turn, |page| advance(tx, base, page))?;
+        if !matches!(result, Some(step) if step.phase == "prepared") {
+            return Ok(false);
         }
     }
-    Ok((true, updated))
+    Ok(true)
 }
 
 fn publish_fence(tx: &mut Tx<'_>, job: &str) -> Result<()> {
@@ -1206,6 +1210,31 @@ impl Tx<'_> {
         repair_step(self, base, limit, agent)
     }
 
+    pub(crate) fn fts_repair_turn(
+        &mut self,
+        base: &str,
+        limit: i64,
+        agent: Option<&str>,
+        budget: std::time::Duration,
+    ) -> Result<Step> {
+        let rows = usize::try_from(limit)
+            .ok()
+            .filter(|_| (1..=PAGE).contains(&limit))
+            .ok_or_else(|| invalid("fts_repair_admission_limit"))?;
+        let mut turn = RepairTurn::new(self, rows, budget)?;
+        if let Some(result) = fts_turn(&mut turn, |page| repair_step(self, base, page, agent))? {
+            return Ok(result);
+        }
+        Ok(step(
+            if has_pending(self, base, agent)? {
+                "copying"
+            } else {
+                "ready"
+            },
+            0,
+        ))
+    }
+
     pub(crate) fn fts_synchronize_writes(&mut self) -> Result<usize> {
         if !exists(self, "fts_shard_repairs")? || !exists(self, "fts_shard_pending")? {
             return Ok(0);
@@ -1217,8 +1246,8 @@ impl Tx<'_> {
         purge_agent(self, agent)
     }
 
-    pub(crate) fn fts_prepare_fence(&mut self, job: &str, limit: i64) -> Result<(bool, i64)> {
-        prepare_fence(self, job, limit)
+    pub(crate) fn fts_prepare_fence(&mut self, job: &str, turn: &mut RepairTurn) -> Result<bool> {
+        prepare_fence(self, job, turn)
     }
 
     pub(crate) fn fts_publish_fence(&mut self, job: &str) -> Result<()> {

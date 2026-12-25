@@ -373,6 +373,45 @@ test("startup duplicate scanning does not schedule work while a fence owns the b
 	}
 });
 
+test("background repair commits a deadline-shortened turn and resumes on the next owner", () => {
+	const dir = mkdtempSync(join(tmpdir(), "fts-deadline-"));
+	const path = join(dir, "index.db");
+	const { raw } = fixture(path);
+	const turn = (owner: Database) => {
+		owner.exec("BEGIN IMMEDIATE");
+		const result = repairFtsAdmissionStepInTx(owner, "memories_fts", 100, performance.now() + 20);
+		owner.exec("COMMIT");
+		return result;
+	};
+	const admitted = (owner: Database) =>
+		owner.prepare("SELECT count(*) n FROM fts_shard_members WHERE base='memories_fts'").get()?.n;
+	try {
+		bulk(raw, "deadline-", "alice", 100);
+		raw.exec(`CREATE TEMP TRIGGER slow_repair BEFORE INSERT ON fts_shard_members
+			 WHEN new.base='memories_fts' BEGIN SELECT length(hex(randomblob(1048576))); END`);
+		const partial = turn(raw);
+		expect(partial.phase).toBe("copying");
+		expect(partial.updated).toBeGreaterThan(0);
+		expect(partial.updated).toBeLessThan(100);
+		expect(admitted(raw)).toBe(partial.updated);
+		raw.close();
+		const restarted = connect(path);
+		try {
+			expect(admitted(restarted)).toBe(partial.updated);
+			expect(turn(restarted).updated).toBeGreaterThan(0);
+			drainAdmission(restarted);
+			expect(hasPendingFtsAdmissionRepair(restarted, "memories_fts")).toBe(false);
+			expect(admitted(restarted)).toBe(100);
+			expect(keywordSearch(restarted, "filler", 100)).toHaveLength(100);
+		} finally {
+			restarted.close();
+		}
+	} finally {
+		raw.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("opening a writer repairs duplicate live partitions persisted by an earlier owner", () => {
 	const dir = mkdtempSync(join(tmpdir(), "fts-duplicate-"));
 	const path = join(dir, "index.db");

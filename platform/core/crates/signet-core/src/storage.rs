@@ -128,6 +128,10 @@ pub(crate) fn with_index_page_scope<T>(run: impl FnOnce() -> T) -> T {
 pub type RowVisitor<'f> = dyn FnMut(&[String], &[Value]) -> Result<bool> + 'f;
 
 pub trait Connection {
+    fn deadline(&self, _budget: std::time::Duration) -> Result<Box<dyn Fn() -> bool>> {
+        Err(crate::Error::Unsupported("cooperative deadlines".into()))
+    }
+
     fn execute_batch(&mut self, sql: &str) -> Result<()>;
 
     fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes>;

@@ -6,6 +6,46 @@ use crate::{Changes, Connection, Error, Params, Result, Rows, Value};
 #[path = "fts_writer.rs"]
 mod fts_writer;
 
+pub(crate) struct RepairTurn {
+    remaining: usize,
+    expired: Box<dyn Fn() -> bool>,
+}
+
+impl RepairTurn {
+    pub(crate) fn new(tx: &Tx<'_>, rows: usize, budget: std::time::Duration) -> Result<Self> {
+        Ok(Self {
+            remaining: rows,
+            expired: tx.conn.deadline(budget)?,
+        })
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        (self.expired)()
+    }
+
+    pub(crate) fn has_work(&self) -> bool {
+        self.remaining > 0 && !self.expired()
+    }
+
+    pub(crate) fn run<T>(
+        &mut self,
+        mut step: impl FnMut(i64) -> Result<(T, usize)>,
+    ) -> Result<Option<(T, usize)>> {
+        let mut result = None;
+        let mut total = 0;
+        while self.has_work() {
+            let (phase, updated) = step(1)?;
+            total += updated;
+            self.remaining = self.remaining.saturating_sub(updated);
+            result = Some((phase, total));
+            if updated == 0 {
+                break;
+            }
+        }
+        Ok(result)
+    }
+}
+
 pub struct Tx<'c> {
     conn: &'c mut dyn Connection,
     validity: Option<crate::scope_cache::Validity>,

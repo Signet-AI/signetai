@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compartments::FTS_BASES;
-use crate::executor::Tx;
+use crate::executor::{RepairTurn, Tx};
 use crate::isolation_contract::{
     FtsBase, FtsPartitionAction, FtsPartitionRequest, FtsPartitionResponse, IndexProjectMode,
     IndexProjectRequest, IndexProjectResponse, IsolationErrorCode, IsolationPrincipal,
@@ -388,7 +388,11 @@ fn vector_roots(tx: &mut Tx<'_>) -> Result<Vec<(MaintenanceProjection, &'static 
     Ok(roots)
 }
 
-pub fn prepare_fence_in_tx(tx: &mut Tx<'_>, fence: &JobFence, rows: u32) -> Result<FencePhase> {
+pub(crate) fn prepare_fence_in_tx(
+    tx: &mut Tx<'_>,
+    fence: &JobFence,
+    turn: &mut RepairTurn,
+) -> Result<FencePhase> {
     let job = fence.job_id();
     let roots = vector_roots(tx)?;
     for (projection, store) in &roots {
@@ -407,11 +411,10 @@ pub fn prepare_fence_in_tx(tx: &mut Tx<'_>, fence: &JobFence, rows: u32) -> Resu
             return Ok(FencePhase::WaitingVectorProjection);
         }
     }
-    let mut remaining = i64::from(rows.min(100));
     for _ in 0..3 {
         let mut prepared = true;
         for (projection, store) in &roots {
-            if remaining == 0 {
+            if !turn.has_work() {
                 return Ok(FencePhase::Preparing);
             }
             let base = projection_name(projection);
@@ -427,19 +430,16 @@ pub fn prepare_fence_in_tx(tx: &mut Tx<'_>, fence: &JobFence, rows: u32) -> Resu
                 .and_then(Value::as_str)
                 != Some("prepared")
             {
-                let (phase, updated) = vectors::step_job(tx, base, remaining)?;
-                remaining -= i64::try_from(updated).map_err(|e| Error::Invalid(e.to_string()))?;
-                if !matches!(phase, VectorRepairPhase::Prepared) {
-                    prepared = false;
-                }
+                let result = turn.run(|page| {
+                    let (phase, updated) = vectors::step_job(tx, base, page)?;
+                    let updated =
+                        usize::try_from(updated).map_err(|e| Error::Invalid(e.to_string()))?;
+                    Ok((phase, updated))
+                })?;
+                prepared &= matches!(result, Some((VectorRepairPhase::Prepared, _)));
             }
         }
-        if !prepared {
-            continue;
-        }
-        let (fts_prepared, updated) = tx.fts_prepare_fence(job, remaining)?;
-        remaining -= updated;
-        if fts_prepared {
+        if prepared && tx.fts_prepare_fence(job, turn)? {
             return Ok(FencePhase::Prepared);
         }
     }
@@ -882,6 +882,7 @@ struct BridgeFts {
     base: FtsBase,
     limit: Option<i64>,
     agent_id: Option<String>,
+    budget_micros: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -940,11 +941,18 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
         }
         "shards.fts_repair_step" => {
             let input: BridgeFts = decode(payload)?;
-            encode(tx.fts_repair_step(
-                fts_base_name(input.base),
-                input.limit.unwrap_or(PAGE),
-                input.agent_id.as_deref(),
-            )?)
+            let base = fts_base_name(input.base);
+            let limit = input.limit.unwrap_or(PAGE);
+            let agent = input.agent_id.as_deref();
+            encode(match input.budget_micros {
+                Some(micros) => tx.fts_repair_turn(
+                    base,
+                    limit,
+                    agent,
+                    std::time::Duration::from_micros(micros),
+                )?,
+                None => tx.fts_repair_step(base, limit, agent)?,
+            })
         }
         "shards.fts_has_pending" => {
             let input: BridgeFts = decode(payload)?;

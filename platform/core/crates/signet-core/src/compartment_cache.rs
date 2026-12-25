@@ -78,6 +78,10 @@ fn transaction_control(sql: &str) -> bool {
 }
 
 impl<C: Connection> Connection for CompartmentConnection<C> {
+    fn deadline(&self, budget: std::time::Duration) -> Result<Box<dyn Fn() -> bool>> {
+        self.connection.deadline(budget)
+    }
+
     fn execute_batch(&mut self, sql: &str) -> Result<()> {
         if !transaction_control(sql) {
             self.entries.clear();

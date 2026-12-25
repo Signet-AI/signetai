@@ -223,6 +223,55 @@ function count(db: Db, sql: string, ...args: string[]): number {
 const memory = (id: string, agentId: string): ClassificationTarget => ({ kind: "memory", id, agentId });
 
 describe("classification transitions", () => {
+	test("a costly classification fence yields before its row cap and resumes from committed progress", () => {
+		const { handle, db } = workspace();
+		db.prepare(
+			`WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<300)
+			 INSERT INTO memories(id,content,agent_id,visibility,type,created_at,updated_at,author_user_id)
+			 SELECT 'fence-'||n,'fence content','agent-a','global','fact',?,?,'alice' FROM rows`,
+		).run(now, now);
+		db.exec("CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3])");
+		const repair = isolationCall(handle, "index.project", {
+			requestId: `r-${request++}`,
+			now,
+			principal: local,
+			mode: { kind: "repair", ftsBase: null },
+			store: "embeddings",
+			projection: "vec_embeddings",
+		});
+		expect(repair.phase).toBe("ready");
+		const id = create(handle);
+		const jobId = enqueue(handle, alice, id, memory("m-a", "agent-a"));
+		const principal: IsolationPrincipal = { kind: "systemJob", jobId, agentId: "agent-a" };
+		db.exec(`CREATE TEMP TRIGGER slow_fence_copy BEFORE INSERT ON fts_shard_members
+			 WHEN EXISTS(SELECT 1 FROM fts_shard_repairs WHERE base=new.base AND job_id IS NOT NULL)
+			 BEGIN SELECT length(hex(randomblob(1048576))); END`);
+		const copied = () =>
+			count(
+				db,
+				`SELECT count(*) n FROM fts_shard_members m JOIN fts_shard_repairs r
+			 ON r.base=m.base AND r.building_generation=m.generation WHERE r.job_id=?`,
+				jobId,
+			);
+		let elapsed = 0;
+		for (let turn = 0; turn < 50 && copied() === 0; turn++) {
+			const start = performance.now();
+			const result = mutate(handle, { op: "execute", principal, jobId });
+			elapsed = performance.now() - start;
+			expect(result.op === "execute" && result.result.phase).toBe("preparing-shards");
+		}
+		const partial = copied();
+		expect(partial).toBeGreaterThan(0);
+		expect(partial, `copied ${partial} rows in ${elapsed.toFixed(1)} ms`).toBeLessThan(100);
+		expect(labels(db, "memories", "m-a")).toEqual([]);
+		db.exec("DROP TRIGGER slow_fence_copy");
+		mutate(handle, { op: "execute", principal, jobId });
+		expect(copied()).toBeGreaterThan(partial);
+		expect(drive(handle, jobId, "agent-a")).toBe("complete");
+		expect(labels(db, "memories", "m-a")).toEqual([id]);
+		expect(copied()).toBe(0);
+	});
+
 	test("an owner applies a label that only its audience can see, and the system job publishes it", () => {
 		const { handle, db } = workspace();
 		const id = create(handle);
