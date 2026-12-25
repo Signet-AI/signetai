@@ -2031,6 +2031,11 @@ export function isLaunchdDaemonLoaded(
 	return getLaunchdDaemonLoadState(launchdDaemonLabel(agentsDir), deps) === "loaded";
 }
 
+export function hasLaunchdDaemonJob(agentsDir: string, deps: LaunchdDaemonLoadDeps = {}, home?: string): boolean {
+	if ((deps.platform ?? process.platform) !== "darwin") return false;
+	return isLaunchdDaemonLoaded(agentsDir, deps) || existsSync(launchdDaemonPlistPath(agentsDir, home));
+}
+
 export function didSystemdDaemonStart(result: Pick<SpawnSyncReturns<Buffer>, "status" | "signal" | "error">): boolean {
 	return result.status === 0 && result.signal === null && result.error === undefined;
 }

@@ -73,7 +73,7 @@ interface Deps {
 	readonly resolveDaemonLaunchSpec: (request: DaemonLaunchRequest) => DaemonLaunchSpec;
 	readonly setupUnconfiguredWorkspace?: (agentsDir: string) => Promise<boolean>;
 	readonly stopDaemon: (agentsDir?: string) => Promise<boolean>;
-	readonly isLaunchdDaemonLoaded?: (agentsDir?: string) => Promise<boolean>;
+	readonly hasLaunchdDaemonJob?: (agentsDir?: string) => Promise<boolean>;
 	readonly confirmRestartSync?: () => Promise<boolean>;
 	readonly fetch?: FetchLike;
 	readonly isInteractive?: () => boolean;
@@ -271,7 +271,7 @@ export async function doStop(options: PathOptions, deps: Deps): Promise<void> {
 	const basePath = readPath(options, deps);
 	const running = await deps.isDaemonRunning();
 	const stale = running ? false : await deps.hasDaemonProcess(basePath);
-	const launchdManaged = running ? false : await (deps.isLaunchdDaemonLoaded?.(basePath) ?? Promise.resolve(false));
+	const launchdManaged = running ? false : await (deps.hasLaunchdDaemonJob?.(basePath) ?? Promise.resolve(false));
 	if (!running && !stale && !launchdManaged) {
 		console.log(chalk.yellow("  Daemon is not running"));
 		return;
