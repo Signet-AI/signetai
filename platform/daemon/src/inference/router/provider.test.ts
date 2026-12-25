@@ -1996,10 +1996,8 @@ wait
 
 			let pid = 0;
 			for (let i = 0; i < 20; i += 1) {
-				if (existsSync(childPidPath)) {
-					pid = Number(readFileSync(childPidPath, "utf-8"));
-					break;
-				}
+				if (existsSync(childPidPath)) pid = Number(readFileSync(childPidPath, "utf-8"));
+				if (pid > 0) break;
 				await new Promise((resolve) => setTimeout(resolve, 25));
 			}
 			expect(pid).toBeGreaterThan(0);

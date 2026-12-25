@@ -45,6 +45,15 @@ function writeSettled(path: string, content: string): void {
 	utimesSync(path, settled, settled);
 }
 
+async function readPid(path: string): Promise<number> {
+	for (let attempt = 0; attempt < 1000; attempt++) {
+		const pid = existsSync(path) ? Number(readFileSync(path, "utf8")) : 0;
+		if (pid > 0) return pid;
+		await Bun.sleep(5);
+	}
+	throw new Error(`No process id was written to ${path}`);
+}
+
 async function exited(pid: number): Promise<boolean> {
 	for (let attempt = 0; attempt < 200; attempt++) {
 		try {
@@ -724,14 +733,38 @@ describe("transcript recovery worker", () => {
 			intervalMs: 60_000,
 			childPath,
 		});
-		for (let attempt = 0; attempt < 1000 && !existsSync(pidPath); attempt++) await Bun.sleep(5);
-		expect(existsSync(pidPath)).toBe(true);
-		const targetPid = Number(readFileSync(pidPath, "utf8"));
-		expect(Number.isInteger(targetPid)).toBe(true);
+		const targetPid = await readPid(pidPath);
 		await handle.stop();
 		expect(handle.running).toBe(false);
 		expect(await exited(targetPid)).toBe(true);
 	}, 10_000);
+
+	it("kills the recovery target when the supervisor is stopped right after starting it", async () => {
+		const childPath = join(dir, "early-stop-child.js");
+		const supervisorPath = join(dir, "early-stop-supervisor.js");
+		const pidPath = join(dir, "early-stop-child.pid");
+		const productionSupervisorPath = join(dirname(fileURLToPath(import.meta.url)), "transcript-recovery-supervisor.ts");
+		writeFileSync(childPath, `process.on("SIGTERM", () => {}); setInterval(() => {}, 1_000);`);
+		writeFileSync(
+			supervisorPath,
+			`const originalWrite = process.stdout.write.bind(process.stdout); process.stdout.write = (chunk) => { if (String(chunk).includes('"type":"started"')) { require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(JSON.parse(String(chunk)).pid)); process.kill(process.pid, "SIGTERM"); } return originalWrite(chunk); }; require(${JSON.stringify(productionSupervisorPath)});`,
+		);
+		const handle = startTranscriptRecoveryWorker(getDbAccessor(), dir, "agent-a", {
+			roots: { claudeCode: claudeRoot, codex: codexRoot },
+			intervalMs: 60_000,
+			childPath,
+			supervisorPath,
+		});
+		const targetPid = await readPid(pidPath);
+		try {
+			await handle.stop();
+			expect(await exited(targetPid)).toBe(true);
+		} finally {
+			try {
+				process.kill(targetPid, "SIGKILL");
+			} catch {}
+		}
+	}, 20_000);
 
 	it("kills the recovery target when its PID handshake is delayed", async () => {
 		const childPath = join(dir, "delayed-pid-child.js");
@@ -752,13 +785,7 @@ describe("transcript recovery worker", () => {
 			childPath,
 			supervisorPath,
 		});
-		let targetPid = 0;
-		for (let attempt = 0; attempt < 1000 && targetPid === 0; attempt++) {
-			if (existsSync(pidPath)) targetPid = Number(readFileSync(pidPath, "utf8"));
-			if (targetPid === 0) await Bun.sleep(5);
-		}
-		expect(Number.isInteger(targetPid)).toBe(true);
-		expect(targetPid).toBeGreaterThan(0);
+		const targetPid = await readPid(pidPath);
 		try {
 			await handle.stop();
 			expect(await exited(targetPid)).toBe(true);
@@ -802,7 +829,7 @@ describe("transcript recovery worker", () => {
 			childPath,
 		});
 		try {
-			for (let attempt = 0; attempt < 200; attempt++) {
+			for (let attempt = 0; attempt < 1000; attempt++) {
 				if (infoMessages.includes("transcripts:Transcript recovery scan complete")) break;
 				await Bun.sleep(5);
 			}
@@ -1101,11 +1128,11 @@ describe("transcript recovery worker", () => {
 		);
 		const parent = spawn(process.execPath, [harnessPath], { stdio: "ignore" });
 		try {
-			for (let attempt = 0; attempt < 200 && !existsSync(childPidPath); attempt++) await Bun.sleep(5);
-			expect(existsSync(childPidPath)).toBe(true);
+			const childPid = await readPid(childPidPath);
+			const supervisorPid = await readPid(supervisorPidPath);
 			parent.kill("SIGKILL");
-			expect(await exited(Number(readFileSync(childPidPath, "utf8")))).toBe(true);
-			expect(await exited(Number(readFileSync(supervisorPidPath, "utf8")))).toBe(true);
+			expect(await exited(childPid)).toBe(true);
+			expect(await exited(supervisorPid)).toBe(true);
 			const database = new Database(databasePath);
 			try {
 				database.exec("PRAGMA busy_timeout = 1000");
