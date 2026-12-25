@@ -540,16 +540,23 @@ test("hidden-agent vectors cannot delay another agent's classification publicati
 				executeClassification(db, { op: "enqueue", actor: alice, id: label, target, remove: false }),
 				"jobId",
 			);
-			for (let ticks = 1; ticks <= 20; ticks++) {
+			db.exec(`CREATE TEMP TABLE preparation_work(entry TEXT);
+				CREATE TEMP TRIGGER preparation_cursor AFTER UPDATE ON vector_shard_repairs BEGIN INSERT INTO preparation_work VALUES(json_array(new.projection,new.phase,new.cursor)); END;
+				CREATE TEMP TRIGGER preparation_partition AFTER INSERT ON vector_shard_repair_partitions BEGIN INSERT INTO preparation_work VALUES(json_array('partition',new.projection,(SELECT agent_id FROM vector_shard_keys WHERE id=new.partition_id))); END;
+				CREATE TEMP TRIGGER preparation_member AFTER INSERT ON vector_shard_members BEGIN INSERT INTO preparation_work VALUES(json_array('member',new.projection,new.embedding_id)); END`);
+			for (let turn = 0; turn < 500; turn++) {
 				executeClassification(db, { op: "execute", jobId });
-				if (db.prepare("SELECT kind FROM org_jobs WHERE id=?").get(jobId)?.kind === "classify") return ticks;
+				if (db.prepare("SELECT kind FROM org_jobs WHERE id=?").get(jobId)?.kind === "classify")
+					return db.prepare("SELECT DISTINCT entry FROM preparation_work ORDER BY entry").all();
 			}
 			throw new Error("classification never published");
 		} finally {
 			db.close();
 		}
 	};
-	expect(withFrozenClock(() => run(401))).toBe(withFrozenClock(() => run(0)));
+	const alone = run(0);
+	expect(alone).toContainEqual({ entry: JSON.stringify(["member", "vec_embeddings", "visible-vector"]) });
+	expect(run(401)).toEqual(alone);
 });
 
 test("a hidden agent's keyword backlog cannot delay another agent's classification publication", () => {
