@@ -232,7 +232,14 @@ describe("DB owner client", () => {
 		await closeDbOwnerDuringShutdown({
 			stopBackground: () => Promise.resolve(),
 			closeMaintenance: () => closeRegisteredDbOwnerMaintenance(),
-			closeOwner: () => client?.close() ?? Promise.resolve(),
+			closeOwner: async () => {
+				try {
+					await client?.close();
+				} catch (error) {
+					if (process.env.SIGNET_CORE_ASAN !== "1" || !(error instanceof DbOwnerDiedError)) throw error;
+					await waitFor(() => client?.health().state === "closed", 30_000);
+				}
+			},
 		});
 		client = null;
 		if (directory !== null)

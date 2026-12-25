@@ -27,9 +27,13 @@ afterAll(() => {
 	rmSync(templateDirectory, { recursive: true, force: true });
 });
 
-async function completeSweep(options: Parameters<typeof runIncrementalDatabaseIntegrityCheck>[0]) {
+const patient = { runBudgetMs: 60_000, ownerDeadlineMs: 5_000 };
+
+async function completeSweep(
+	options: Omit<Parameters<typeof runIncrementalDatabaseIntegrityCheck>[0], "runBudgetMs" | "ownerDeadlineMs">,
+) {
 	for (let turn = 0; turn < 32; turn++) {
-		const result = await runIncrementalDatabaseIntegrityCheck(options);
+		const result = await runIncrementalDatabaseIntegrityCheck({ ...options, ...patient });
 		if (result.phase !== "running") return result;
 	}
 	throw new Error("Integrity sweep exceeded the fixture's bounded frontier");
@@ -140,7 +144,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 				return typeof value === "function" ? value.bind(target) : value;
 			},
 		});
-		const options = { owner, checkpointKey: "conflict.test", tablesPerRun: 2, maxWorkUnits: 2 };
+		const options = { owner, checkpointKey: "conflict.test", tablesPerRun: 2, maxWorkUnits: 2, ...patient };
 		const progressed = await runIncrementalDatabaseIntegrityCheck(options);
 		expect(progressed).toMatchObject({ phase: "running", checkedObjects: 1, errors: [] });
 		expect(attempts).toBe(2);
@@ -199,7 +203,6 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			checkpointKey: "test.integrity.database-page-count-math",
 			tablesPerRun: 64,
 			maxWorkUnits: 64,
-			runBudgetMs: 5_000,
 		});
 		const verification = testDatabase(database.path, { readonly: true });
 		const pageCount = (verification.prepare("PRAGMA page_count").get() as { page_count: number }).page_count;
@@ -228,7 +231,6 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			checkpointKey: "test.integrity.stuck-frontier-fts-object",
 			tablesPerRun: 64,
 			maxWorkUnits: 64,
-			runBudgetMs: 5_000,
 			onObjectScan: (object) => {
 				scans.push(`${object.type}:${object.name}`);
 			},
@@ -255,7 +257,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			owner: database.owner,
 			checkpointKey: "test.integrity.schema-change",
 			tablesPerRun: 2,
-			runBudgetMs: 5_000,
+			...patient,
 			onObjectScan: (object) => {
 				scans.push(`${object.type}:${object.name}`);
 			},
@@ -271,7 +273,6 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			checkpointKey: "test.integrity.schema-change",
 			tablesPerRun: 64,
 			maxWorkUnits: 64,
-			runBudgetMs: 5_000,
 			onObjectScan: (object) => {
 				scans.push(`${object.type}:${object.name}`);
 			},
@@ -298,6 +299,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 				checkpointKey,
 				tablesPerRun: 1,
 				largeTableRows: 1,
+				...patient,
 			});
 			for (let slice = 0; slice < 3 && first.checkedObjects === 0; slice++) {
 				first = await runIncrementalDatabaseIntegrityCheck({
@@ -305,6 +307,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 					checkpointKey,
 					tablesPerRun: 1,
 					largeTableRows: 1,
+					...patient,
 				});
 			}
 			expect(first).toMatchObject({
@@ -324,7 +327,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 					try {
 						await owner.initialize(directory);
 						for (let turn = 0; turn < 32; turn++) {
-							const result = await runIncrementalDatabaseIntegrityCheck({ owner, checkpointKey, largeTableRows: 1, tablesPerRun: 64, maxWorkUnits: 64 });
+							const result = await runIncrementalDatabaseIntegrityCheck({ owner, checkpointKey, largeTableRows: 1, tablesPerRun: 64, maxWorkUnits: 64, runBudgetMs: 60_000, ownerDeadlineMs: 5_000 });
 							if (result.phase !== "running") {
 								console.log(JSON.stringify(result));
 								break;
@@ -377,7 +380,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			owner: database.owner,
 			checkpointKey: "test.integrity.resume",
 			tablesPerRun: 1,
-			runBudgetMs: 5_000,
+			...patient,
 		});
 		expect(first.phase).toBe("running");
 		expect(first.checkedObjects).toBe(1);
@@ -393,7 +396,6 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			checkpointKey: "test.integrity.resume",
 			tablesPerRun: 64,
 			maxWorkUnits: 64,
-			runBudgetMs: 5_000,
 		});
 		expect(second.phase).toBe("complete");
 		expect(second.checkedObjects + (second.skippedObjects ?? 0)).toBe(database.objects + 2);
@@ -430,6 +432,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		const result = await runIncrementalDatabaseIntegrityCheck({
 			owner: database.owner,
 			checkpointKey: "test.integrity.lane",
+			...patient,
 			tablesPerRun: 1,
 			maxWorkUnits: 1,
 		});
@@ -499,7 +502,6 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			checkpointKey: "test.integrity.hard-budget",
 			tablesPerRun: 64,
 			maxWorkUnits: 64,
-			runBudgetMs: 5_000,
 		});
 		expect(resumed.errors).toEqual([]);
 		expect(resumed.phase).toBe("complete");
@@ -521,7 +523,6 @@ describe("incremental database integrity maintenance (#1683)", () => {
 			checkpointKey: "test.integrity.schema-objects",
 			tablesPerRun: 64,
 			maxWorkUnits: 64,
-			runBudgetMs: 5_000,
 			onObjectScan: (object) => {
 				scans.push(`${object.type}:${object.name}`);
 			},

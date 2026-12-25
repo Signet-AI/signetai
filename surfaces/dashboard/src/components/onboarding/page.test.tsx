@@ -645,7 +645,11 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 					option.click();
 				});
 				await view.click("Import & index");
-				expect(calls).toContain("POST /api/sources/imports/import-job/start?agentId=alice");
+				const started = "POST /api/sources/imports/import-job/start?agentId=alice";
+				await act(async () => {
+					for (let attempt = 0; attempt < 1000 && !calls.includes(started); attempt++) await Bun.sleep(5);
+				});
+				expect(calls).toContain(started);
 				await view.click("Continue");
 				await view.click("Keep current settings");
 				await view.click("How I like answers");
