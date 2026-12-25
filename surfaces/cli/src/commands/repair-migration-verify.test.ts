@@ -153,6 +153,39 @@ describe("signet repair migration-verify", () => {
 		expect(lines.join("\n")).toContain("Start the daemon");
 	});
 
+	it("prints an offline refusal as JSON and exits 1", async () => {
+		const program = new Command();
+		const repair = registerRepairQueueCommands(program, {
+			baseUrl: "http://localhost:3850",
+			apiCall: async () => {
+				throw new Error("Unexpected queue call");
+			},
+		});
+		const refusal = {
+			success: false,
+			error: "No migration rollback backup is awaiting verification",
+			reason: "no_backup",
+			outcome: {
+				status: "refused",
+				kind: "conflict",
+				reason: "No migration rollback backup is awaiting verification",
+			},
+		};
+		const notice = spyOn(console, "error").mockImplementation(() => {});
+		registerRepairMigrationVerifyCommand(
+			repair,
+			async () => ({ ok: false, reason: "offline" }),
+			async () => refusal,
+		);
+		try {
+			await program.parseAsync(["node", "test", "repair", "migration-verify", "--json"]);
+		} finally {
+			notice.mockRestore();
+		}
+		expect(JSON.parse(lines.join("\n"))).toEqual(refusal);
+		expect(process.exitCode).toBe(1);
+	});
+
 	it("reports exit 5 through the command error reporter when the daemon is offline", async () => {
 		await run({ ok: false, reason: "offline" }).catch((error: unknown) => reportCommandError(error, true));
 		expect(process.exitCode).toBe(5);
