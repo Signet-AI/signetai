@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import {
 	claimantIdentity,
+	convertWorkspace,
 	describeLabeling,
 	harnessRegistryKey,
 	parseHarnessBindings,
+	workspaceDaemonUrl,
 } from "./organization-convert.js";
 
 test("a harness bound to one agent keeps the registry key its runtime reads", () => {
@@ -63,4 +65,35 @@ test("labeling progress names each agent and its state", () => {
 			"  scratch: failed (disk full), 0 rows labeled",
 		].join("\n"),
 	);
+});
+
+test("a conversion uses the address of the daemon it is connected to, and only for the chosen workspace", async () => {
+	const host = { get: async <T>(): Promise<T> => JSON.parse('{"agentsDir":"/tmp/workspace-a","port":4871}') };
+	expect(await workspaceDaemonUrl(host, "/tmp/workspace-a/")).toBe("http://127.0.0.1:4871");
+	await expect(workspaceDaemonUrl(host, "/tmp/workspace-b")).rejects.toThrow("reaches /tmp/workspace-a");
+});
+
+test("status, revert and conversion send nothing else to a daemon of another workspace", async () => {
+	const requests: string[] = [];
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: (request) => {
+			requests.push(`${request.method} ${new URL(request.url).pathname}`);
+			return Response.json({ agentsDir: "/tmp/workspace-a", port: server.port });
+		},
+	});
+	const port = process.env.SIGNET_PORT;
+	process.env.SIGNET_PORT = String(server.port);
+	try {
+		for (const options of [{ status: true }, { revert: true }, { nonInteractive: true }])
+			await expect(convertWorkspace({ ...options, path: "/tmp/signet-workspace-b" })).rejects.toThrow(
+				"not /tmp/signet-workspace-b",
+			);
+		expect(requests).toEqual(["GET /health", "GET /health", "GET /health"]);
+	} finally {
+		if (port === undefined) Reflect.deleteProperty(process.env, "SIGNET_PORT");
+		else process.env.SIGNET_PORT = port;
+		await server.stop(true);
+	}
 });

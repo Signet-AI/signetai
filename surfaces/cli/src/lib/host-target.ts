@@ -45,10 +45,14 @@ function canonicalWorkspace(path: string): string {
 	return attempt(() => realpathSync(normalized)) ?? normalized;
 }
 
+export function sameWorkspace(left: string, right: string): boolean {
+	return canonicalWorkspace(left) === canonicalWorkspace(right);
+}
+
 function isOwnedBy(state: LiveDaemonHealthState, owner: DaemonOwner): boolean {
 	if (owner.pid !== undefined && state.pid !== owner.pid) return false;
 	if (state.agentsDir === null) return state.kind !== "ready";
-	return canonicalWorkspace(state.agentsDir) === canonicalWorkspace(owner.agentsDir);
+	return sameWorkspace(state.agentsDir, owner.agentsDir);
 }
 
 function databasePhase(state: LiveDaemonHealthState): LiveDaemonHealthState {
