@@ -638,6 +638,40 @@ describe("Rust integrity operation owner", () => {
 		}
 	});
 
+	it.each([
+		["epoch-owning", { lock: "external" }],
+		["autocommit", { repair: true }],
+	] as const)("reports a refused RETURNING commit instead of its rows on an %s connection", (_name, options) => {
+		const root = mkdtempSync(join(tmpdir(), "integrity-returning-"));
+		const path = join(root, "signet.db");
+		open(path, { networkFilesystem: false, now }).close();
+		const owner = open(path, { networkFilesystem: false, now, ...options });
+		const db = owner.connection();
+		try {
+			db.exec("CREATE TABLE returning_fixture (n INTEGER); CREATE TEMP TABLE returning_cache (n INTEGER)");
+			const insert = db.prepare("INSERT INTO returning_fixture VALUES (7), (8) RETURNING n");
+			expect(insert.get()).toEqual({ n: 7 });
+			owner.retireWrites();
+			const retired = expect.objectContaining({ code: "DB_OWNER_RETIRING" });
+			for (const read of [
+				() => insert.get(),
+				() => insert.all(),
+				() => insert.values(),
+				() => insert.iterate().next(),
+				() => db.prepare("UPDATE returning_fixture SET n = 9 RETURNING n").get(),
+				() => db.prepare("DELETE FROM returning_fixture RETURNING n").get(),
+			])
+				expect(read).toThrow(retired);
+			expect(db.inTransaction).toBe(false);
+			expect(db.query("SELECT n FROM returning_fixture ORDER BY n").all()).toEqual([{ n: 7 }, { n: 8 }]);
+			expect(db.prepare("INSERT INTO temp.returning_cache VALUES (1), (2) RETURNING n").get()).toEqual({ n: 1 });
+			expect(db.query("SELECT n FROM temp.returning_cache ORDER BY n").all()).toEqual([{ n: 1 }, { n: 2 }]);
+		} finally {
+			owner.close();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("refuses native maintenance writes and snapshot publication after retirement", () => {
 		const root = mkdtempSync(join(tmpdir(), "integrity-retired-maintenance-"));
 		const owner = open(join(root, "signet.db"), { networkFilesystem: false, now, deferMigrations: true });
