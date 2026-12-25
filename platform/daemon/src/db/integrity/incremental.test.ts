@@ -522,16 +522,19 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		const first = await runIncrementalDatabaseIntegrityCheck({ ...sweep, ...patient });
 		expect(first.checkedObjects + first.skippedObjects).toBe(1);
 		const steps: IntegrityStepResponse[] = [];
+		const nominal: unknown[] = [];
 		let blocked: Promise<unknown> | undefined;
 		const owner = new Proxy(recordingOwner(database.owner, steps), {
 			get(target, property) {
 				if (property === "submit")
 					return (request: Parameters<DbOwnerClient["submit"]>[0], options: Parameters<DbOwnerClient["submit"]>[1]) => {
-						if (request.kind === "integrity" && request.command.op === "integrity.step")
+						if (request.kind === "integrity" && request.command.op === "integrity.step") {
+							nominal.push(request.command.payload.nominalDeadlineMs);
 							blocked = target.submit(
 								{ kind: "sleep", durationMs: 1_200 },
 								{ operation: "test.queue-blocker", lane: "maintenance", deadlineMs: 5_000 },
 							).result;
+						}
 						return target.submit(request, options);
 					};
 				const value = Reflect.get(target, property, target);
@@ -547,6 +550,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		await blocked;
 		expect(queued.phase).toBe("timed_out");
 		expect(steps).toEqual([]);
+		expect(nominal).toEqual([2_000]);
 		expect(queued.lastObject).toBe(first.lastObject);
 		const resumed = await runIncrementalDatabaseIntegrityCheck({ ...sweep, ...patient });
 		expect(resumed.checkedObjects + resumed.skippedObjects).toBe(2);
