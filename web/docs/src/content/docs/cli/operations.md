@@ -251,9 +251,10 @@ If an update needs a migration while such a backup is waiting, the daemon refuse
 
 While the daemon runs the check, other database work waits, up to 15 minutes on a large database. With the daemon stopped, other local commands that need the database fail with `Workspace startup lock is owned or unavailable`. Run them again after the check finishes. Run this command on the instance host, with `--local` if the CLI there targets a remote instance.
 
-On Linux and macOS, if the daemon exits before the check commits, the owner rolls it back and
-keeps the checkpoint parked and the backup intact. On Windows, the owner can finish after daemon exit, but the backup is kept. Run the command again
-after restarting the daemon.
+On Linux and macOS, if the daemon exits before the check commits, the owner
+rolls it back and keeps the checkpoint parked and the backup intact. On
+Windows, the owner can finish after the daemon exits, but the backup is kept.
+Run the command again after restarting the daemon.
 
 ```bash
 signet repair migration-verify

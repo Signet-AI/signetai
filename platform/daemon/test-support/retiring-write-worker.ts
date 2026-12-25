@@ -14,7 +14,6 @@ const deadline = Date.now() + 10_000;
 while (!existsSync(release) && Date.now() < deadline) await Bun.sleep(5);
 if (!existsSync(release)) throw new Error("Owner import was not released");
 
-export { executeEmbeddingProjection } from "../src/embeddings/vectors/projection-owner";
 export { activeMemoryStateSql, hybridRecall } from "../src/recall/search/memory-search";
 export { connectorErrorsInOwner } from "../src/auth/audit-owner";
 export { convertToIncrementalVacuum } from "../src/db/maintenance/vacuum";
