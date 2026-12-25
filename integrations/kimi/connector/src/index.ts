@@ -85,7 +85,7 @@ export function buildKimiHookEntries(signetArgs: readonly string[]): KimiHookEnt
 	return [
 		{
 			event: "SessionStart",
-			command: buildHookCommand(launcher, "session-start", "kimi"),
+			command: buildHookCommand(launcher, "session-start", "kimi", { output: "codex-json" }),
 			timeout: resolveKimiSessionStartTimeoutSeconds(),
 		},
 		{
