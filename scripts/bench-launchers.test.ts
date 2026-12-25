@@ -353,6 +353,20 @@ inference:
 		expect(existsSync(join(pod, "evidence/again.kind"))).toBe(false);
 	}, 60_000);
 
+	test("a refused resume keeps the command of the earlier attempt", () => {
+		write(join(pod, "runs/kept-ws/agents/data/signet.db"), "");
+		write(join(pod, "runs/kept-ws/agents/agent.yaml"), "inference:\n  targets: {}\n");
+		write(join(pod, "runs/kept.cmd.sh"), "echo earlier\n");
+		checkpoint("kept", ["q1"]);
+
+		const result = exec("bash", [join(pod, "kit/pod/start_run.sh"), "kept", "--resume"]);
+
+		expect(result.status).not.toBe(0);
+		expect(result.output).toContain("could not resolve the run plan for kept");
+		expect(readFileSync(join(pod, "runs/kept.cmd.sh"), "utf8")).toBe("echo earlier\n");
+		expect(readdirSync(join(pod, "runs")).sort()).toEqual(["kept-ws", "kept.cmd.sh"]);
+	}, 60_000);
+
 	test("a pod checkout older than the kit is refused with how to update it", () => {
 		rmSync(join(repo, "memorybench/src/cli/commands/plan.ts"));
 
@@ -502,6 +516,15 @@ ${extraTarget}`,
 		expect(wrapper(["ingest", "--dry-run", "--local-only"], env).output).toContain("--local-only refuses");
 	}, 60_000);
 
+	test("a reused workspace with inference turned off plans no Dreaming model", () => {
+		const result = wrapper(["ingest", "--dry-run", "--workspace", localWorkspace("", "  enabled: false\n")], {
+			OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
+		});
+
+		expect(result.status, result.output).toBe(0);
+		expect(plans(result.output)[0]?.dreaming).toEqual([]);
+	}, 60_000);
+
 	test("a reused Ollama workspace on its default endpoint needs no key", () => {
 		const account =
 			"  accounts:\n    memorybench:\n      kind: api\n      providerFamily: ollama\n      credentialRef: SIGNET_BENCH_DREAMING_API_KEY\n";
@@ -534,16 +557,18 @@ ${extraTarget}`,
 	);
 
 	test.each([
-		["SIGNET_BENCH_DREAMING_API_KEY", "", false],
-		["SIGNET_BENCH_DREAMING_API_KEY", "test", true],
-		["TEAM_OPENROUTER_KEY", "", true],
+		["memorybench", "SIGNET_BENCH_DREAMING_API_KEY", "", false],
+		["memorybench", "SIGNET_BENCH_DREAMING_API_KEY", "test", true],
+		["team", "SIGNET_BENCH_DREAMING_API_KEY", "", false],
+		["team", "SIGNET_BENCH_DREAMING_API_KEY", "test", true],
+		["memorybench", "TEAM_OPENROUTER_KEY", "", true],
 	])(
-		"a reused workspace that reads its key from %s with OPENROUTER_API_KEY=%j: accepted %p",
-		(credentialRef, OPENROUTER_API_KEY, accepted) => {
-			const account = `  accounts:\n    memorybench:\n      kind: api\n      providerFamily: openrouter\n      credentialRef: ${credentialRef}\n`;
+		"a reused workspace whose %s account reads its key from %s with OPENROUTER_API_KEY=%j: accepted %p",
+		(name, credentialRef, OPENROUTER_API_KEY, accepted) => {
+			const account = `  accounts:\n    ${name}:\n      kind: api\n      providerFamily: openrouter\n      credentialRef: ${credentialRef}\n`;
 			const local = "      executor: ollama\n      endpoint: http://127.0.0.1:11434\n      account: other\n";
 			const other = `    other:\n      kind: api\n      providerFamily: zai-coding-cn\n      credentialRef: ${credentialRef}\n`;
-			const routed = `${target("first", local)}${target("routed", "      executor: openrouter\n      account: memorybench\n")}`;
+			const routed = `${target("first", local)}${target("routed", `      executor: openrouter\n      account: ${name}\n`)}`;
 
 			const result = wrapper(
 				["ingest", "--dry-run", "--workspace", localWorkspace("", `${routed}${account}${other}`)],
@@ -554,7 +579,10 @@ ${extraTarget}`,
 			);
 
 			expect(result.status === 0, result.output).toBe(accepted);
-			if (!accepted) expect(result.output).toContain("needs an API key for openrouter");
+			if (!accepted) {
+				expect(result.output).toContain("needs an API key for openrouter");
+				expect(result.output).toContain("or OPENROUTER_API_KEY");
+			}
 		},
 		60_000,
 	);

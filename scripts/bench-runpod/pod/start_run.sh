@@ -58,7 +58,7 @@ if [ $resume = 0 ]; then
 fi
 policy_file=$([ -f /workspace/runs/$run.policies.json ] && echo /workspace/runs/$run.policies.json)
 [ $resume = 1 ] && redir=">>" || redir=">"
-cat > /workspace/runs/$run.cmd.sh <<EOF
+cat > /workspace/runs/$run.cmd.sh.new <<EOF
 source /workspace/kit/pod/env.sh
 cd $SIGNET_DIR
 export SIGNET_BENCH_DREAMING_MODEL=$SERVED_NAME
@@ -91,12 +91,13 @@ echo "{\\"event\\":\\"exit\\",\\"t\\":\$(date +%s),\\"rc\\":\\"\$rc\\"}" >> /wor
 echo \$rc > /workspace/runs/$run.exit
 rm -f /workspace/runs/$run.active /workspace/kit/state/deadline.$run
 EOF
-planned=$(bash /workspace/runs/$run.cmd.sh plan 2>&1)
+planned=$(bash /workspace/runs/$run.cmd.sh.new plan 2>&1)
 plan=$(sed -n 's/^Run plan: //p' <<< "$planned")
-[ -n "$plan" ] || { echo "$planned"; echo "could not resolve the run plan for $run; not launched"; rm -f /workspace/runs/$run.cmd.sh; exit 2; }
+[ -n "$plan" ] || { echo "$planned"; echo "could not resolve the run plan for $run; not launched"; rm -f /workspace/runs/$run.cmd.sh.new; exit 2; }
 questions=$(python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin)['questions']['count']))" <<< "$plan")
 policy_sha=$(python3 -c "import json,sys; p=json.load(sys.stdin)['policies']; print(p if p == 'default' else p['sha256'][:12])" <<< "$plan")
 echo "Run plan: $plan"
+mv /workspace/runs/$run.cmd.sh.new /workspace/runs/$run.cmd.sh
 rm -f /workspace/runs/$run.exit /workspace/runs/$run.collected /workspace/runs/$run.pulled
 eval "cat $redir /workspace/runs/$run.meta" <<EOF
 {"run":"$run","system":"signet-dreaming","start":$(date +%s),"resume":$resume,"dream_conc":$conc,"policies":"$policy_sha","selection":"${sel[*]}","questions":$questions,"plan":$plan,"commit":"$(git -C $SIGNET_DIR rev-parse --short HEAD)","ref":"$SIGNET_REF","gpu":"$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)","cost_per_hr":$COST_PER_HR,"pod":"${RUNPOD_POD_ID:-}"}
