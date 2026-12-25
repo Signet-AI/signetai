@@ -49,6 +49,7 @@ import { registerRemoteCommands } from "./commands/remote.js";
 import { convertWorkspace, registerOrganizationConvert } from "./commands/organization-convert.js";
 import { registerOrganizationPassword } from "./commands/organization-password.js";
 import { registerOrganizationEmail } from "./commands/organization-email.js";
+import { SignetError } from "../../../libs/sdk/src/errors.js";
 import { cliTarget, cliTransport, registerOrganizationTarget } from "./lib/organization-target.js";
 import {
 	organizationDashboard,
@@ -1116,7 +1117,11 @@ const repair = registerRepairQueueCommands(program, {
 	baseUrl: `http://${LOOPBACK_HOST}:${DEFAULT_PORT}`,
 	apiCall: secretApiCall,
 });
-registerRepairMigrationVerifyCommand(repair, fetchDaemonResult);
+registerRepairMigrationVerifyCommand(repair, fetchDaemonResult, async (request) => {
+	if (cliTarget()?.remote === true) throw new SignetError("Could not reach Signet daemon", "daemon_unavailable");
+	const { verifyParkedMigrationOffline } = await import("./lib/offline-migration-verify.js");
+	return await verifyParkedMigrationOffline(AGENTS_DIR, request);
+});
 
 registerSecretCommands(program, {
 	requireDaemon: async () => {},

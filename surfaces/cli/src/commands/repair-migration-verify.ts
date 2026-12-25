@@ -14,14 +14,18 @@ interface MigrationVerifyResponse {
 	readonly error?: unknown;
 }
 
-function summarize(data: MigrationVerifyResponse, completed: boolean): string {
+function summarize(
+	data: MigrationVerifyResponse,
+	completed: boolean,
+	nextStep: "Restart" | "Start" = "Restart",
+): string {
 	const backup = typeof data.backup === "string" ? data.backup : "the rollback backup";
 	if (completed) {
 		const passed = `Migration verification passed; ${backup} was pruned.`;
 		if (data.migrationBackupPending === true)
 			return chalk.yellow(`${passed} Another migration backup is pending; FTS startup recovery remains blocked.`);
 		if (data.ftsStartupRecovery === "next_start")
-			return chalk.green(`${passed} Restart the daemon to run FTS startup recovery.`);
+			return chalk.green(`${passed} ${nextStep} the daemon to run FTS startup recovery.`);
 		return chalk.green(passed);
 	}
 	if (data.status === "failed")
@@ -38,6 +42,7 @@ function summarize(data: MigrationVerifyResponse, completed: boolean): string {
 export function registerRepairMigrationVerifyCommand(
 	repair: Command,
 	fetchResult: (path: string, opts: RequestInit & { timeout: number }) => Promise<DaemonFetchResult<unknown>>,
+	verifyOffline?: (request: { readonly actor: string; readonly reason: string }) => Promise<MigrationVerifyResponse>,
 ): void {
 	repair
 		.command("migration-verify")
@@ -58,7 +63,19 @@ export function registerRepairMigrationVerifyCommand(
 				throw error;
 			});
 			if (!response.ok) {
-				if (response.reason === "offline") throw new SignetError("Could not reach Signet daemon", "daemon_unavailable");
+				if (response.reason === "offline") {
+					if (verifyOffline === undefined) throw new SignetError("Could not reach Signet daemon", "daemon_unavailable");
+					console.error("The daemon is not running. Checking the database directly; this can take up to 15 minutes.");
+					const result = await verifyOffline({ actor: "operator", reason: opts.reason ?? "" });
+					const passed = result.status === "pass";
+					console.log(
+						opts.json === true
+							? JSON.stringify({ ...result, outcome: { status: passed ? "completed" : result.status } }, null, 2)
+							: summarize(result, passed, "Start"),
+					);
+					if (!passed) process.exitCode = 1;
+					return;
+				}
 				if (response.status === 401 || response.status === 403) throw apiError(response.status, response.body);
 				if (response.reason === "timeout") throw new Error("Migration verification request timed out");
 			}

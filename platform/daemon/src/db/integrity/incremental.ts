@@ -5,6 +5,7 @@ import type {
 	IntegrityCheckpointGetResponse,
 	IntegrityCheckpointAttemptResponse,
 	IntegrityCheckpointTerminalResponse,
+	IntegrityCheckpointResolveParkedRequest,
 	IntegrityCheckpointResolveParkedResponse,
 	IntegrityStepResponse,
 } from "@signet/core-binding";
@@ -303,33 +304,41 @@ export async function markMigrationVerifyTerminal(
 }
 export const PARKED_RESOLUTION_COMMIT_MS = 5_000;
 
+export interface ParkedMigrationResolution {
+	readonly requestId: string;
+	readonly actor: string;
+	readonly reason: string;
+	readonly deadlineMs: number;
+}
+
+export function parkedResolutionPayload(
+	key: string,
+	resolution: ParkedMigrationResolution,
+): IntegrityCheckpointResolveParkedRequest {
+	return {
+		requestId: resolution.requestId,
+		now: new Date().toISOString(),
+		principal: INTEGRITY_PRINCIPAL,
+		checkpointKey: checkpointKey(key),
+		actor: resolution.actor,
+		reason: resolution.reason,
+		budget: {
+			...fullIntegrityBudget(Math.max(1_000, resolution.deadlineMs - PARKED_RESOLUTION_COMMIT_MS)),
+			maxRows: MAINTENANCE_CAPS.maxBudgetRows,
+		},
+	};
+}
+
 export async function resolveParkedMigrationVerify(
 	owner: DbOwnerClient,
 	key: string,
-	request: {
-		readonly requestId: string;
-		readonly actor: string;
-		readonly reason: string;
-		readonly deadlineMs: number;
-		readonly signal?: AbortSignal;
-	},
+	request: ParkedMigrationResolution & { readonly signal?: AbortSignal },
 ): Promise<IntegrityCheckpointResolveParkedResponse> {
 	return await runOwnerJob<IntegrityCheckpointResolveParkedResponse>(
 		owner,
 		maintenanceOwnerRequest({
 			op: "integrity.checkpointResolveParked",
-			payload: {
-				requestId: request.requestId,
-				now: new Date().toISOString(),
-				principal: INTEGRITY_PRINCIPAL,
-				checkpointKey: checkpointKey(key),
-				actor: request.actor,
-				reason: request.reason,
-				budget: {
-					...fullIntegrityBudget(Math.max(1_000, request.deadlineMs - PARKED_RESOLUTION_COMMIT_MS)),
-					maxRows: MAINTENANCE_CAPS.maxBudgetRows,
-				},
-			},
+			payload: parkedResolutionPayload(key, request),
 		}),
 		"integrity.checkpointResolveParked",
 		"maintenance",
