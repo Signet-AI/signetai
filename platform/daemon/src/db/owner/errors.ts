@@ -14,6 +14,12 @@ export class DbOwnerError extends Error {
 	}
 }
 
+export class DbOwnerClosedError extends DbOwnerError {
+	constructor(message = "DB owner client is closed") {
+		super("DB_OWNER_CLOSED", message);
+	}
+}
+
 export class DbOwnerEpochRetiredError extends DbOwnerError {
 	constructor() {
 		super("STALE_EPOCH", "another owner took over this workspace");
