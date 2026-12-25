@@ -9,12 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
-import {
-	type RoutingConfig,
-	allTargetRefs,
-	parseRoutingConfig,
-	resolveRoutingDecision,
-} from "../platform/core/src/routing";
+import { parseRoutingConfig } from "../platform/core/src/routing";
 import { printableUrl } from "../memorybench/src/utils/url";
 
 const repoRoot = resolve(join(dirname(fileURLToPath(import.meta.url)), ".."));
@@ -280,7 +275,7 @@ export function isLocalEndpoint(value: string): boolean {
 	return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
 }
 
-const SUBSCRIPTION_PROVIDER_FAMILIES: ReadonlySet<string> = new Set(["openai-codex", "acpx"]);
+const SUBSCRIPTION_PROVIDER_FAMILIES: ReadonlySet<string> = new Set(["openai-codex"]);
 
 export function benchUsesSubscription(providerFamily: string): boolean {
 	return SUBSCRIPTION_PROVIDER_FAMILIES.has(providerFamily);
@@ -701,12 +696,11 @@ export function openRouterSnapshotApiKey(env: NodeJS.ProcessEnv): string {
 
 export function openRouterSnapshotModels(
 	env: NodeJS.ProcessEnv,
-	dreaming: Pick<BenchModelConfig, "model" | "providerFamily">,
+	dreaming: readonly Pick<PlannedModel, "model" | "provider">[],
 	args: readonly string[] = [],
 	planned?: MemoryBenchPlan,
 ): string[] {
-	const models = new Set<string>();
-	if (dreaming.providerFamily === "openrouter") models.add(dreaming.model);
+	const models = new Set(dreaming.filter(({ provider }) => provider === "openrouter").map(({ model }) => model));
 	if (planned) {
 		for (const role of [planned.extraction, planned.answering, planned.judge]) {
 			if (role?.provider === "openrouter") models.add(role.model);
@@ -849,38 +843,56 @@ const workspaceAgentSchema = z.object({
 		.optional(),
 });
 
-interface BenchRouting {
-	readonly dreaming: BenchModelConfig;
-	readonly otherTargets: RoutingConfig["targets"];
+interface DreamingModel extends PlannedModel {
+	readonly target: string;
 }
 
-const HEALTHY = { available: true, health: "healthy", circuitOpen: false, accountState: "ready" } as const;
-
-function benchAgentId(): string {
-	return process.env.SIGNET_BENCH_AGENT_ID || "memorybench";
+interface BenchModels {
+	readonly dreaming: readonly DreamingModel[];
+	readonly keyFor: string | null;
+	readonly providerFamily: string;
 }
 
-function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSchema> & BenchRouting) | null {
+const LOCAL_EXECUTORS: ReadonlySet<string> = new Set(["openai-compatible", "ollama", "llama-cpp"]);
+
+function newWorkspaceModels({ model, endpoint, providerFamily }: BenchModelConfig): BenchModels {
+	const keyless = isLocalEndpoint(endpoint) || benchUsesSubscription(providerFamily);
+	const kept = providerFamily === "openai-compatible" ? printableUrl(endpoint) : null;
+	return {
+		dreaming: [{ target: "background/default", model, provider: providerFamily, endpoint: kept }],
+		keyFor: keyless ? null : printableUrl(endpoint),
+		providerFamily,
+	};
+}
+
+function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSchema> & BenchModels) | null {
 	if (!isSetUp(agentsDir)) return null;
 	const config: unknown = parseYaml(readFileSync(join(agentsDir, "agent.yaml"), "utf8"));
 	const routing = parseRoutingConfig(config);
 	if (!routing.ok) throw new Error(routing.error.message);
-	const route = resolveRoutingDecision(
-		routing.value,
-		{ agentId: benchAgentId(), operation: "memory_extraction" },
-		{ targets: Object.fromEntries(allTargetRefs(routing.value).map((ref) => [ref, HEALTHY])) },
+	const { accounts, targets } = routing.value;
+	const account = accounts[BENCH_ACCOUNT];
+	const models = Object.entries(targets).flatMap(([targetId, target]) =>
+		Object.entries(target.models).map(([modelId, { model }]) => ({
+			target: `${targetId}/${modelId}`,
+			model,
+			provider: target.executor,
+			endpoint: target.endpoint && target.executor !== "acpx" ? printableUrl(target.endpoint) : null,
+		})),
 	);
-	if (!route.ok) throw new Error(`The workspace has no model for Dreaming: ${route.error.message}`);
-	const { targetId, modelId } = route.value;
-	const { [targetId]: target, ...otherTargets } = routing.value.targets;
-	const model = target?.models[modelId]?.model;
-	if (!target || !model) throw new Error(`The workspace has no inference target ${targetId}/${modelId} for Dreaming`);
-	const dreaming: BenchModelConfig = {
-		model,
-		endpoint: target.endpoint ?? "",
-		providerFamily: target.executor,
+	if (models.length === 0) throw new Error("The workspace has no inference target with a model");
+	const keyed = Object.values(targets).find(
+		(target) =>
+			target.account === BENCH_ACCOUNT &&
+			account?.credentialRef === BENCH_CREDENTIAL_ENV &&
+			!(target.endpoint ? isLocalEndpoint(target.endpoint) : LOCAL_EXECUTORS.has(target.executor)),
+	);
+	return {
+		...workspaceAgentSchema.parse(config),
+		dreaming: models,
+		keyFor: keyed ? (keyed.endpoint ? printableUrl(keyed.endpoint) : keyed.executor) : null,
+		providerFamily: account?.providerFamily ?? "",
 	};
-	return { ...workspaceAgentSchema.parse(config), dreaming, otherTargets };
 }
 
 function workspaceEmbedding(workspace: ReturnType<typeof readBenchWorkspace>): { provider: string; endpoint?: string } {
@@ -915,10 +927,12 @@ function describeBenchPolicies(
 	return { file: null, sha256: sha256(content), content };
 }
 
-function remoteModels(models: Record<string, PlannedModel | undefined>): string[] {
-	return Object.entries(models)
-		.filter(([, model]) => model && !(model.endpoint && isLocalEndpoint(model.endpoint)))
-		.map(([role, model]) => `${role} ${model?.model} (${model?.endpoint ?? `${model?.provider} default endpoint`})`);
+function isLocalModel({ endpoint }: PlannedModel): boolean {
+	return endpoint !== null && isLocalEndpoint(endpoint);
+}
+
+function describeModel({ model, provider, endpoint }: PlannedModel): string {
+	return `${model} (${provider} ${endpoint ?? "default endpoint"})`;
 }
 
 function buildOpenRouterIngestEnv(): NodeJS.ProcessEnv {
@@ -942,11 +956,12 @@ async function main(): Promise<void> {
 	const port = parsed.port ?? (await findFreePort());
 	const baseUrl = `http://127.0.0.1:${port}`;
 	const existing = parsed.workspace ? readBenchWorkspace(join(parsed.workspace, "agents")) : null;
-	const model = existing?.dreaming ?? resolveBenchModel();
-	const apiKey = resolveBenchApiKey(process.env, model.providerFamily);
-	if (!apiKey && !isLocalEndpoint(model.endpoint) && !benchUsesSubscription(model.providerFamily)) {
+	const model = resolveBenchModel();
+	const { dreaming, keyFor, providerFamily } = existing ?? newWorkspaceModels(model);
+	const apiKey = resolveBenchApiKey(process.env, providerFamily);
+	if (!apiKey && keyFor) {
 		throw new Error(
-			`The benchmark daemon needs an API key for ${model.endpoint ? printableUrl(model.endpoint) : model.providerFamily}; set ${BENCH_CREDENTIAL_ENV} or ${benchApiKeyEnv(model.providerFamily)} in memorybench/.env`,
+			`The benchmark daemon needs an API key for ${keyFor}; set ${BENCH_CREDENTIAL_ENV} or ${benchApiKeyEnv(providerFamily)} in memorybench/.env`,
 		);
 	}
 	if (!parsed.dryRun) {
@@ -972,7 +987,7 @@ async function main(): Promise<void> {
 		SIGNET_BIND: "127.0.0.1",
 		[BENCH_CREDENTIAL_ENV]: apiKey,
 		SIGNET_BENCH_DAEMON_URL: baseUrl,
-		SIGNET_BENCH_AGENT_ID: benchAgentId(),
+		SIGNET_BENCH_AGENT_ID: process.env.SIGNET_BENCH_AGENT_ID || "memorybench",
 		SIGNET_BENCH_PROFILE: parsed.profile,
 		SIGNET_BENCH_PROJECT: process.env.SIGNET_BENCH_PROJECT || "memorybench",
 		...(parsed.localOnly ? { SIGNET_TELEMETRY_OPTOUT: "1" } : {}),
@@ -988,32 +1003,17 @@ async function main(): Promise<void> {
 		const memorybench = resolvesPlan
 			? resolveMemoryBenchPlan(memorybenchArgs, { ...env, HOME: process.env.HOME })
 			: null;
-		snapshotModels = openRouterSnapshotModels(process.env, model, parsed.passthrough, memorybench ?? undefined);
+		snapshotModels = openRouterSnapshotModels(process.env, dreaming, parsed.passthrough, memorybench ?? undefined);
 		const snapshotNeeded = snapshotModels.length > 0;
 		const embeddings = workspaceEmbedding(existing);
-		const dreaming: PlannedModel = {
-			model: model.model,
-			provider: model.providerFamily,
-			endpoint: model.providerFamily === "openai-compatible" ? printableUrl(model.endpoint) : null,
-		};
 		if (parsed.localOnly) {
-			const otherTargets = Object.entries(existing?.otherTargets ?? {});
-			const refused = remoteModels({
-				dreaming,
-				...Object.fromEntries(
-					otherTargets.map(([name, other]) => [
-						`inference target ${name}`,
-						{
-							model: other.executor,
-							provider: other.executor,
-							endpoint: other.executor === "openai-compatible" && other.endpoint ? printableUrl(other.endpoint) : null,
-						},
-					]),
-				),
-				extraction: memorybench?.extraction,
-				answering: memorybench?.answering,
-				judge: memorybench?.judge,
-			}).map((model) => `a remote model: ${model}`);
+			const refused = dreaming
+				.filter((planned) => !(isLocalModel(planned) && LOCAL_EXECUTORS.has(planned.provider)))
+				.map((planned) => `a remote model: dreaming ${planned.target} ${describeModel(planned)}`);
+			for (const role of ["extraction", "answering", "judge"] as const) {
+				const planned = memorybench?.[role];
+				if (planned && !isLocalModel(planned)) refused.push(`a remote model: ${role} ${describeModel(planned)}`);
+			}
 			if (!SIGNET_PROVIDERS.has(memorybench?.provider ?? ""))
 				refused.push(`MemoryBench provider ${memorybench?.provider}`);
 			if (!isLocalEmbedding(embeddings)) {
@@ -1042,7 +1042,7 @@ async function main(): Promise<void> {
 		if (parsed.ingestOpenRouter && !useOpenRouterIngest) {
 			console.log("--ingest-openrouter only applies to bench:ingest; leaving current command model config unchanged.");
 		}
-		console.log(`Workspace setup: bun ${printableArgs(setupArgs)}`);
+		if (!existing) console.log(`Workspace setup: bun ${printableArgs(setupArgs)}`);
 		console.log(`MemoryBench command: bun src/index.ts ${memorybenchArgs.join(" ")}`);
 		if (parsed.dryRun) return;
 
