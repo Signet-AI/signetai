@@ -7,7 +7,7 @@ A harness is the tool you run agents in, such as Claude Code, Codex, or OpenCode
 
 ## Choose a harness
 
-Connect a harness with `signet connect <id>`, or select harnesses during `signet setup`. The Signet daemon must be running; see [Install](/getting-started/install/). Flags for `signet connect` are on [Integrations and security](/cli/integrations-security/). OpenClaw also needs a plugin package that `signet setup` installs; see [OpenClaw](/harnesses/openclaw/#connect).
+Connect a harness with `signet connect <id>`, or select harnesses during `signet setup`. The Signet daemon must be running; see [Install](/getting-started/install/). Flags for `signet connect` are on [Integrations and security](/cli/integrations-security/).
 
 | Harness | `<id>` | Session-start context | Prompt recall | Transcript capture | MCP server | Identity file |
 |---|---|---|---|---|---|---|
@@ -18,7 +18,7 @@ Connect a harness with `signet connect <id>`, or select harnesses during `signet
 | [Hermes Agent](/harnesses/hermes-agent/) | `hermes-agent` | Yes | Yes | Yes | No; the memory provider adds its own tools | None |
 | [Pi](/harnesses/pi/) | `pi` | Yes | Yes | Yes | No; the extension adds its own tools | None |
 | [Oh My Pi](/harnesses/oh-my-pi/) | `oh-my-pi` | Yes | Yes | Yes | No | None |
-| [Kimi Code](/harnesses/kimi/) | `kimi` | No | No | Remote daemon only | Yes | None |
+| [Kimi Code](/harnesses/kimi/) | `kimi` | Yes | Yes | Remote daemon only | Yes | None |
 | [Muse Code](/harnesses/muse-code/) | `muse-code` | Yes | Yes | Yes | Yes | None |
 | [ForgeCode](/harnesses/forge/) | `forge` | No | No | No | Yes | `AGENTS.md` in the Forge config directory |
 | [Gemini CLI](/harnesses/gemini/) | `gemini` | No | No | No | Yes | `~/.gemini/GEMINI.md` |
@@ -35,16 +35,14 @@ For a harness that is not listed, see [Develop a harness integration](/harnesses
 
 ## Identity file sync
 
-Your identity lives in the Signet workspace (`~/.agents` by default): `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, and `MEMORY.md`. The identity files for OpenCode, ForgeCode, and Gemini CLI are generated from them and start with a "DO NOT EDIT" header. Signet overwrites them, so edit the workspace files, not the generated copies.
+Your identity lives in the Signet workspace (`~/.agents` by default): `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, and `MEMORY.md`. The identity files for OpenCode, ForgeCode, and Gemini CLI are generated from them and start with a "DO NOT EDIT" header. Signet overwrites them, so edit the workspace files, not the generated copies. If you already have your own file at one of these paths, Signet leaves it unchanged.
 
-`signet connect` and `signet setup` write the identity file. While the daemon runs, it also updates `~/.config/opencode/AGENTS.md` when workspace files change, if `opencode` is in the `harnesses:` list in `agent.yaml`.
-
-For ForgeCode and Gemini CLI, regenerate the file after you edit your identity:
+`signet connect` and `signet setup` write the identity file. While the daemon runs, it updates the file for each connected harness a few seconds after you edit your identity. To refresh it yourself:
 
 ```bash
 signet sync
 ```
 
-`signet sync` runs the install again for every harness in the `harnesses:` list, which also refreshes hooks, built-in skills, and templates. A fresh `signet setup` writes that list; `signet connect` does not add to it. For a harness that is not in the list, run `signet connect <id>` again.
+`signet sync` runs the install again for every connected harness, which also refreshes hooks, built-in skills, and templates. A harness you disconnected stays disconnected.
 
 Signet writes identity files only when the identity mode is `managed`, the default. See [Workspace and identity](/configuration/workspace-identity/#identity-files).

@@ -88,7 +88,7 @@ signet disconnect codex
 | `signet connect <harness>` | Install the harness integration and, for an organization, its key. |
 | `signet connector install <harness>` | Same as `connect`. |
 | `signet connector rotate <harness>` | Replace the harness key, then request revocation of the old key. |
-| `signet disconnect <harness>` | Remove the integration and its stored credential, then request revocation of the key. Pass `--path` for a workspace other than the default; Signet refuses to disconnect another workspace's install. The output lists changed files it left in place under `kept`, along with the saved copy of any original it did not put back. If you edited a config and connected again, it also lists the folder with the older saved copies; delete that folder when you no longer need them. |
+| `signet disconnect <harness>` | Remove the integration and its stored credential, then request revocation of the key. |
 | `signet connector list [--json]` | List connected harnesses with key validity, expiry, and last use. |
 | `signet connector doctor [--json]` | Check keys, key files, harness config, and pending session uploads. |
 | `signet connector mcp <harness>` | Run the MCP server for a harness using its stored key. Harness configs call this. |
@@ -108,6 +108,8 @@ Options for `connect`, `install`, `rotate`, and `disconnect`:
 Against an organization, run `signet login` before `connect`. The connector key it issues is bound to one agent. If several agents share the name you pass to `--agent`, the command lists their IDs and changes nothing.
 
 The output of `connect`, `rotate`, and `disconnect` includes a `revocation` field: `revoked`, `pending`, or `none`. If it is `pending`, run `signet connector doctor` to retry. If a rotated key could not be installed, run `signet connect` again. Never put a key on the command line or in harness settings.
+
+`disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. Its output lists the files it left in place under `kept`, with the saved copies of originals it did not put back; delete those copies when you no longer need them. It refuses to disconnect a harness that is connected to another workspace; pass that workspace with `--path`.
 
 See [Remote connectors](/remote-connectors/) for supported harnesses and recovery.
 
@@ -152,7 +154,7 @@ Hooks read the harness payload from stdin. See [Exit codes](/cli/environment/#ex
 signet sync
 ```
 
-Reinstalls built-in hooks, extensions, templates, and skills into the workspace, and re-registers hooks for the harnesses listed in `agent.yaml`. Run it after an upgrade if skills or hooks look stale.
+Reinstalls built-in hooks, extensions, templates, and skills into the workspace, and re-registers hooks for every connected harness. Run it after an upgrade if skills or hooks look stale.
 
 ## `signet secret`
 

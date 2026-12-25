@@ -3,7 +3,7 @@ title: "Kimi Code (Kimi CLI)"
 description: "Connect Signet to Kimi Code with hook entries in config.toml and an MCP server in mcp.json."
 ---
 
-The Kimi connector registers the Signet MCP server in Kimi's `mcp.json`, adds Signet hooks to Kimi's `config.toml`, and links your workspace skills. The MCP tools let the agent search and save memory when it decides to.
+The Kimi connector adds Signet hooks to Kimi's `config.toml`, registers the Signet MCP server in Kimi's `mcp.json`, and links your workspace skills. Each Kimi session gets Signet identity and memory context at session start and recall on each prompt. The MCP tools let the agent search and save memory when it decides to.
 
 ## Requirements
 
@@ -57,9 +57,11 @@ See the [MCP server reference](/mcp/) for the tools.
 
 | Kimi event | Signet route | Effect |
 |---|---|---|
+| `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Adds identity and memory context. When a local daemon is offline or times out, the hook adds the workspace identity files instead. |
+| `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the prompt and adds recalled memory and the current time. |
 | `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Reports the end of the session. With a remote daemon, also uploads the transcript. |
 
-`SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries). During the session, the agent reaches Signet by calling MCP tools.
+`SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
 ## Configuration
 
@@ -79,14 +81,12 @@ Signet can also use Kimi for its own background model calls. See [ACPX targets](
 signet disconnect kimi
 ```
 
-If `kimi` is listed under `harnesses` in `agent.yaml`, remove it first, or `signet sync` installs the hooks again.
-
-Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill links that point into the workspace. Your own files in the Kimi home and captured session evidence stay. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
+Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill links it made. Your own files in the Kimi home and captured session evidence stay. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
 
 ## Troubleshooting
 
-**Kimi sessions start without Signet context or recall.** The session-start and prompt hooks fail before they reach the daemon. Ask the agent to search Signet memory with its MCP tools instead ([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
+**Connect or disconnect stops at `config.toml`.** You added your own settings to a Signet `[[hooks]]` table. Move them to a hook of your own and run the command again.
 
 **The hooks went to the wrong Kimi home.** Disconnect, set the [variable Kimi uses](#kimi-home), and connect again.
 
-**The `signet` MCP server is missing.** Check that `mcp.json` is valid JSON, then run `signet connect kimi` again.
+**Connect fails with "could not parse".** `mcp.json` is not valid JSON. Connect undoes its changes. Fix the file and connect again.

@@ -13,11 +13,10 @@ On the machine that runs the daemon, with Hermes Agent and OpenClaw installed:
 
 ```bash
 signet connect hermes-agent
-signet setup --non-interactive --harness openclaw
 signet connect openclaw
 ```
 
-The setup command installs the OpenClaw plugin package. `signet connect openclaw` also makes your Signet workspace OpenClaw's agent workspace.
+`signet connect openclaw` installs the OpenClaw plugin package and makes your Signet workspace OpenClaw's agent workspace.
 
 Restart both tools. The harness pages list the files each command writes and what each hook does:
 

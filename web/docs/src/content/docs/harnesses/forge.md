@@ -19,8 +19,6 @@ The connector installs no lifecycle hooks, so Forge gets no automatic context, r
 
 ## Connect
 
-Connect replaces an existing `AGENTS.md` in the Forge config directory, even one you wrote yourself. Back it up first ([#2495](https://github.com/Signet-AI/signetai/issues/2495)).
-
 ```bash
 signet connect forge
 ```
@@ -32,7 +30,7 @@ The connector writes into Forge's config directory: `FORGE_CONFIG` when set, oth
 | Path | What Signet writes |
 |---|---|
 | `<forge dir>/.mcp.json` | Adds or replaces the `mcpServers.signet` entry. Other servers and keys stay. |
-| `<forge dir>/AGENTS.md` | Your identity files, combined. See [Identity file sync](/harnesses/#identity-file-sync). |
+| `<forge dir>/AGENTS.md` | Your identity files, combined. If you already have your own file there, it stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync). |
 | `<forge dir>/skills/<name>` | A link to each directory in `<workspace>/skills`. Your own skills are kept. |
 
 Start a new Forge session after connecting so it loads the MCP server.
@@ -44,11 +42,11 @@ Start a new Forge session after connecting so it loads the MCP server.
 
 ## Configuration
 
-`FORGE_CONFIG` sets the Forge config directory. Use the same value for Forge and for `signet connect forge`. Other variables are in [Environment variables](/configuration/environment/). Which agent the MCP tools act for is in [Agent identity](/mcp/#agent-identity).
+`FORGE_CONFIG` sets the Forge config directory. Use the same value for Forge, `signet connect forge`, and the daemon. Other variables are in [Environment variables](/configuration/environment/). Which agent the MCP tools act for is in [Agent identity](/mcp/#agent-identity).
 
-After you change your identity files or skills, run `signet connect forge` again, or `signet sync` when `forge` is listed under `harnesses` in your `agent.yaml`.
+The daemon updates the generated `AGENTS.md` when your identity files change. After you add skills, run `signet sync`.
 
-To move to another workspace, run `signet disconnect forge` first, then connect with `--path`.
+To move to another workspace, connect again with `--path`.
 
 ## Check that it works
 
@@ -62,7 +60,7 @@ To move to another workspace, run `signet disconnect forge` first, then connect 
 signet disconnect forge
 ```
 
-Disconnect removes `mcpServers.signet`, the generated `AGENTS.md`, and the skill links that point into the workspace. It then deletes the saved connection and its key file, and requests revocation of the key.
+Disconnect removes `mcpServers.signet`, the generated `AGENTS.md`, and the skill links it made. It then deletes the saved connection and its key file, and requests revocation of the key.
 
 It leaves your other MCP servers, skills you added yourself, and everything stored in Signet.
 

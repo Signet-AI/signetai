@@ -44,7 +44,7 @@ args = ['connector', 'mcp', 'codex']
 
 `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
 
-Signet rewrites its own entries on every `signet connect codex`, and on `signet sync` when `codex` is listed under `harnesses` in `agent.yaml`.
+Signet rewrites its own entries on every `signet connect codex`, and on `signet sync`.
 
 ## What happens during a session
 

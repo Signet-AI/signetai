@@ -18,7 +18,7 @@ signet connect claude-code
 
 `signet setup` also installs the connector when you select Claude Code, and so does the dashboard under **Settings → Connectors**. Options are listed under [`signet connect`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
-The command changes these files:
+The command changes these files. When `CLAUDE_CONFIG_DIR` is set, they are all in that directory instead.
 
 | Path | Change |
 |---|---|
@@ -79,19 +79,15 @@ Set these in the environment Claude Code starts from. After you change a timeout
 
 ## Disconnect
 
-In the dashboard, open **Settings → Connectors** and disconnect Claude Code.
+```bash
+signet disconnect claude-code
+```
 
-If `claude-code` is listed under `harnesses` in `agent.yaml`, remove it first, or `signet sync` installs the hooks again.
-
-Disconnect removes the Signet hooks from `~/.claude/settings.json` and `mcpServers.signet` from `~/.claude.json`. It leaves your own hooks, the skill symlinks in `~/.claude/skills`, and captured session evidence.
+Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill symlinks it made. Your own hooks and skills and captured session evidence stay. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
 
 ## Troubleshooting
 
-**`signet disconnect claude-code` fails with "Harness integration removal could not be verified".** The hooks and MCP entry are gone, but the saved connection stays. To avoid this, disconnect Claude Code from **Settings → Connectors** in the dashboard ([#2481](https://github.com/Signet-AI/signetai/issues/2481)).
-
-**Signet hooks come back after an update.** `signet update install` installs the hooks again even if you disconnected Claude Code. Disconnect again after the update ([#2482](https://github.com/Signet-AI/signetai/issues/2482)).
-
-**The `signet` MCP server is missing.** Check that `~/.claude.json` is valid JSON, then run `signet connect claude-code` again.
+**Connect fails with "could not parse".** `~/.claude.json` is not valid JSON. Connect undoes its changes. Fix the file and run the command again.
 
 **A session opens with only your identity files.** The local daemon was offline or slow. Check `signet status`. If it is slow, raise `SIGNET_SESSION_START_TIMEOUT` as described under [Configuration](#configuration).
 
