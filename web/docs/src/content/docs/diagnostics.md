@@ -76,8 +76,10 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 | Also in `databaseIntegrity` | Action |
 | --- | --- |
 | `repairGuidance` names `signet repair migration-verify` | Run [that command](/cli/operations/#signet-repair-migration-verify). |
-| `incrementalProgress.unverifiedIndexes` lists indexes, rows too large to read in one slice, or a damaged or repaired table that could not be checked again | Run `GET /api/repair/integrity-check` at a quiet time to check the whole database. It can be slow on a large one. |
+| `incrementalProgress.unverifiedIndexes` lists indexes, rows too large to read in one slice, or a damaged or repaired table that could not be checked again | Run [`GET /api/repair/integrity-check`](/api/operations/#get-apirepairintegrity-check) at a quiet time to check the whole database. See below. |
 | Neither | The check is still running or stopped early. Look at `phase`, `incrementalProgress`, and the daemon log. |
+
+Signet remembers a table that failed a check until the table passes one. If the table has since grown too large for the background check, it stays listed even after you fix the data. Run the full check to clear it: `clearedFindings` in the response names the tables it cleared, and the daemon then starts a new background check to update `/health`. A table that still has a problem stays listed. While the full check runs, other database work waits, up to 15 minutes on a large database.
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If that check finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
 

@@ -529,7 +529,7 @@ async function runOwnerTypedIntegrityCheck(
 		{ deadlineMs, waitForOwnerCompletionOnDeadline: true },
 	);
 }
-function checkStatus(result: IntegrityCheckResponse): IntegrityCheckStatus {
+export function checkStatus(result: IntegrityCheckResponse): IntegrityCheckStatus {
 	return {
 		ok: result.ok && result.phase === "complete",
 		messages: result.ok && result.phase === "complete" ? [] : result.messages,
