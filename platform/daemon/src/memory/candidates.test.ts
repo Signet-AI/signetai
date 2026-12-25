@@ -235,6 +235,15 @@ describe("fetchTraversalCandidates (#1250)", () => {
 			accessor.withReadDbAsync = originalWithReadDbAsync;
 		}
 	});
+	test("predicts context from the start of transcripts larger than one owner result", async () => {
+		const filler = " x".repeat(400_000);
+		insertTranscript("session-large-a", "/repo", "agent-a", `The phoenix deployment uses a stable editor.${filler}`);
+		insertTranscript("session-large-b", "/repo", "agent-a", `The phoenix deployment requires an editor.${filler}`);
+		insertProjectMemory("memory-large", "agent-a", "/repo", "The phoenix deployment needs the editor workflow.");
+		const rows = await getPredictedContextMemories(dbPath, "/repo", 10, 600, new Set(), own("agent-a"));
+		expect(rows.map((row) => row.id)).toEqual(["memory-large"]);
+	});
+
 	test("returns predicted context through the DB owner, not the parent sync DB seam", async () => {
 		insertTranscript(
 			"session-predicted-a",

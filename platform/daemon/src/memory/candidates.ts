@@ -27,6 +27,7 @@ export interface ScoredMemory {
 }
 
 const PREDICTED_CONTEXT_TERM_LIMIT = 6;
+const PREDICTED_CONTEXT_TRANSCRIPT_CHARS = 3000;
 const PREDICTED_CONTEXT_STOPWORDS: ReadonlySet<string> = new Set([
 	"able",
 	"about",
@@ -284,7 +285,7 @@ export async function getPredictedContextMemories(
 			readonly transcript: string;
 		}>(
 			owner,
-			`SELECT st.session_key, st.content AS transcript
+			`SELECT st.session_key, substr(st.content, 1, ${PREDICTED_CONTEXT_TRANSCRIPT_CHARS}) AS transcript
 			 FROM session_transcripts st
 			 WHERE st.project = ? AND st.completed_at IS NOT NULL${transcriptScope.sql}
 			 ORDER BY COALESCE(st.updated_at, st.created_at) DESC LIMIT 5`,
@@ -295,7 +296,7 @@ export async function getPredictedContextMemories(
 		if (transcriptRows.length === 0) return [];
 		const termFreq = new Map<string, number>();
 		for (const row of transcriptRows) {
-			const text = row.transcript.slice(0, 3000);
+			const text = row.transcript.slice(0, PREDICTED_CONTEXT_TRANSCRIPT_CHARS);
 			const words = text
 				.toLowerCase()
 				.replace(/[^a-z0-9\s]/g, " ")
