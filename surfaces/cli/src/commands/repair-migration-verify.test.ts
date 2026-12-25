@@ -135,7 +135,12 @@ describe("signet repair migration-verify", () => {
 			async () => ({ ok: false, reason: "offline" }),
 			async (request) => {
 				requests.push(request);
-				return { status: "pass", backup: "signet.db.bak-v175-1", ftsStartupRecovery: "next_start" };
+				return {
+					status: "pass",
+					backup: "signet.db.bak-v175-1",
+					ftsStartupRecovery: "next_start",
+					outcome: { status: "completed" },
+				};
 			},
 		);
 		try {

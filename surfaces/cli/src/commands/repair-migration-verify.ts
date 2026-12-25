@@ -62,28 +62,25 @@ export function registerRepairMigrationVerifyCommand(
 					return { ok: false, reason: "offline" };
 				throw error;
 			});
-			if (!response.ok) {
-				if (response.reason === "offline") {
-					if (verifyOffline === undefined) throw new SignetError("Could not reach Signet daemon", "daemon_unavailable");
-					console.error("The daemon is not running. Checking the database directly; this can take up to 15 minutes.");
-					const result = await verifyOffline({ actor: "operator", reason: opts.reason ?? "" });
-					const passed = result.status === "pass";
-					console.log(
-						opts.json === true
-							? JSON.stringify({ ...result, outcome: { status: passed ? "completed" : result.status } }, null, 2)
-							: summarize(result, passed, "Start"),
-					);
-					if (!passed) process.exitCode = 1;
-					return;
-				}
+			const offline = !response.ok && response.reason === "offline";
+			if (!response.ok && !offline) {
 				if (response.status === 401 || response.status === 403) throw apiError(response.status, response.body);
 				if (response.reason === "timeout") throw new Error("Migration verification request timed out");
 			}
-			const raw = response.ok ? response.data : response.body;
+			if (offline && verifyOffline === undefined)
+				throw new SignetError("Could not reach Signet daemon", "daemon_unavailable");
+			if (offline)
+				console.error("The daemon is not running. Checking the database directly; this can take up to 15 minutes.");
+			const raw =
+				offline && verifyOffline !== undefined
+					? await verifyOffline({ actor: "operator", reason: opts.reason ?? "" })
+					: response.ok
+						? response.data
+						: response.body;
 			const data: MigrationVerifyResponse = raw !== null && typeof raw === "object" ? raw : {};
 			const outcome = data.outcome;
 			const completed =
-				response.ok &&
+				(response.ok || offline) &&
 				outcome !== null &&
 				typeof outcome === "object" &&
 				"status" in outcome &&
@@ -91,7 +88,7 @@ export function registerRepairMigrationVerifyCommand(
 			console.log(
 				opts.json === true
 					? JSON.stringify(raw ?? { error: "Migration verification returned no result" }, null, 2)
-					: summarize(data, completed),
+					: summarize(data, completed, offline ? "Start" : "Restart"),
 			);
 			if (!completed) process.exitCode = 1;
 		});

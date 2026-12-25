@@ -12,7 +12,7 @@ Owner: `platform/core/crates/signet-core/src/integrity_index.rs`, `platform/core
 
 ## Only the owner's own check releases a parked backup
 
-A parked migration verification leaves that state only through `integrity.checkpointResolveParked`, which runs the full check, changes the checkpoint, and writes the audit event in one owner job. No caller supplies a verdict. A deadline leaves the checkpoint parked. When the daemon refuses to start because of the parked backup, the CLI runs the same operation through its offline core host under the workspace lock.
+A parked migration verification leaves that state only through `integrity.checkpointResolveParked`, which runs the full check, changes the checkpoint, and writes the audit event in one owner job. No caller supplies a verdict. A deadline leaves the checkpoint parked. When the daemon refuses to start because of the parked backup, the CLI runs the same operation through its offline core host under the workspace lock. The daemon writes the parked verdict file before the checkpoint, so the CLI first parks a checkpoint that an interruption left running. The verdict file never releases a backup.
 
 Why: the retained backup is the rollback point for that migration, so a stale or caller-supplied pass must not be able to delete it.
 

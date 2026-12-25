@@ -24,7 +24,11 @@ import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "./migration-verify-command";
 import { runOwnerJob } from "../maintenance/maintenance";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
 import { INTEGRITY_PRINCIPAL, fullIntegrityBudget } from "./incremental";
-import type { IntegrityCheckpointResolveParkedResponse, IntegrityCheckResponse } from "@signet/core-binding";
+import type {
+	IntegrityCheckpointResolveParkedResponse,
+	IntegrityCheckResponse,
+	OperationOutcome,
+} from "@signet/core-binding";
 
 export const MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS = 300_000;
 export const MIGRATION_VERIFY_RETRY_INTERVAL_MS = 30 * 60_000;
@@ -459,6 +463,21 @@ export class ParkedMigrationReverifyRefused extends Error {
 		super(message);
 		this.name = "ParkedMigrationReverifyRefused";
 	}
+}
+
+export const MAX_REVERIFY_REASON_BYTES = 2000;
+
+export function parkedReverifyOutcome(result: ParkedMigrationReverifyResult): OperationOutcome {
+	if (result.status === "pass") return { status: "completed" };
+	const reason = result.messages.join("; ");
+	return result.status === "failed"
+		? { status: "failed", code: "integrity_failed", reason }
+		: { status: "unavailable", reason, retryAfterMs: 1000 };
+}
+
+export function parkedReverifyRefusal(error: ParkedMigrationReverifyRefused) {
+	const outcome: OperationOutcome = { status: "refused", kind: "conflict", reason: error.message };
+	return { error: error.message, reason: error.reason, outcome };
 }
 
 export interface ParkedMigrationVerification {
