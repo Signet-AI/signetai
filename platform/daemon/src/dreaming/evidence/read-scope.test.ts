@@ -15,6 +15,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { MAX_DB_OWNER_FOREGROUND_JOBS } from "../../db/owner/client";
 import { getDbOwner, getDbOwnerForAccessor } from "../../db/owner/runtime";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { memberPrincipal, readerScope, seedUserSession } from "../../../test-support/reader-scope";
@@ -270,20 +271,31 @@ test("organization diagnostic aggregates omit unscoped corpus state", async () =
 	expect(await snapshot()).toBe(before);
 });
 
-test("organization status answers without capture counts while the database is slow", async () => {
+test.each(["slow", "full"])("organization status leaves out capture counts while the database is %s", async (state) => {
 	const organization = await readOrganization();
 	const app = orgApp("outside", undefined, organization);
-	const pid = (await getDbOwner()).health().pid;
+	const owner = await getDbOwner();
+	const pid = owner.health().pid;
 	if (typeof pid !== "number" || pid === process.pid) throw new Error("the DB owner must run in its own process");
+	const queued: Promise<unknown>[] = [];
 	process.kill(pid, "SIGSTOP");
-	let slow: Response;
+	let response: Response;
 	try {
-		slow = await app.request("/api/status");
+		if (state === "full")
+			for (let job = 0; job < MAX_DB_OWNER_FOREGROUND_JOBS; job++) {
+				const { result } = owner.submit(
+					{ kind: "sleep", durationMs: 0 },
+					{ operation: "test.fill", lane: "write", workloadClass: "foreground", deadlineMs: 10_000 },
+				);
+				queued.push(result.catch(() => {}));
+			}
+		response = await app.request("/api/status");
 	} finally {
 		process.kill(pid, "SIGCONT");
 	}
-	expect(slow.status).toBe(200);
-	const status = await slow.json();
+	await Promise.all(queued);
+	expect(response.status).toBe(200);
+	const status = await response.json();
 	expect(status).toMatchObject({ status: "running" });
 	expect(status).not.toHaveProperty("transcripts");
 });
