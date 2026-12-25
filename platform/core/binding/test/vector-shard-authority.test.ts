@@ -907,8 +907,9 @@ test.each(
 test("a classification turn bounds vector preparation and preserves old admission", () => {
 	const db = fixture();
 	try {
+		const rows = 260;
 		db.exec("BEGIN IMMEDIATE");
-		for (let i = 0; i < 260; i++) add(db, `turn-${i}`, "default", i / 1000);
+		for (let i = 0; i < rows; i++) add(db, `turn-${i}`, "default", i / 1000);
 		db.exec("COMMIT");
 		while (repair(db).phase !== "ready") {}
 		const before = recall(db);
@@ -920,11 +921,18 @@ test("a classification turn bounds vector preparation and preserves old admissio
 				)
 				.get();
 		const dirty = () => db.query<{ n: number }, []>("SELECT count(*) n FROM vector_shard_dirty").get()?.n ?? 0;
+		const checkpoint = db.query(`SELECT
+			(SELECT progress_json FROM org_jobs WHERE id=?) job,
+			(SELECT json_group_array(json_array(projection,phase,cursor) ORDER BY projection) FROM vector_shard_repairs) vectors,
+			(SELECT json_group_array(json_array(base,phase,cursor,partition_cursor) ORDER BY base) FROM fts_shard_repairs) fts,
+			(SELECT count(*) FROM vector_shard_dirty) dirty`);
 		const phases: string[] = [];
 		let progress = executeTurn(db, jobId);
 		let turns = 1;
-		let drained: number | null = null;
-		while (progress.phase === "preparing-shards" && turns < 60) {
+		let stalls = 0;
+		let queued = false;
+		let drained = 0;
+		while (progress.phase === "preparing-shards" && turns < 8 * rows) {
 			const phase = state()?.phase ?? "";
 			if (phases.at(-1) !== phase) phases.push(phase);
 			expect(jobKind(db, jobId)).toBe("classify-preparing");
@@ -932,24 +940,31 @@ test("a classification turn bounds vector preparation and preserves old admissio
 				"turn-",
 			);
 			expect(recall(db)).toEqual(before);
-			if (phase === "verify" && drained === null) {
+			if (phase === "verify" && !queued) {
 				db.exec(
 					"INSERT OR IGNORE INTO vector_shard_dirty SELECT 'vec_embeddings',r.building_generation,e.id FROM vector_shard_repairs r CROSS JOIN embeddings e WHERE r.projection='vec_embeddings'",
 				);
-				const queued = dirty();
-				expect(queued).toBe(260);
-				progress = executeTurn(db, jobId);
-				drained = queued - dirty();
-				expect(recall(db)).toEqual(before);
-			} else {
-				progress = executeTurn(db, jobId);
+				expect(dirty()).toBe(rows);
+				queued = true;
+			}
+			const previous = JSON.stringify(checkpoint.get(jobId));
+			const pending = dirty();
+			progress = executeTurn(db, jobId);
+			stalls = JSON.stringify(checkpoint.get(jobId)) === previous ? stalls + 1 : 0;
+			expect(stalls).toBeLessThan(60);
+			if (queued) {
+				const updated = pending - dirty();
+				expect(updated).toBeGreaterThanOrEqual(0);
+				expect(updated).toBeLessThanOrEqual(100);
+				drained += updated;
 			}
 			turns++;
 		}
 		expect(phases).toEqual(["pending", "copying", "verify", "prepared"]);
 		expect(turns).toBeGreaterThanOrEqual(6);
-		expect(drained).toBe(100);
-		expect(jobKind(db, jobId)).toBe("classify");
+		expect(drained).toBe(rows);
+		expect(dirty()).toBe(0);
+		expect(jobKind(db, jobId), `fence did not publish after ${turns} turns`).toBe("classify");
 		expect(deniedCode(() => recall(db))).toBe("not_found");
 	} finally {
 		db.close();
@@ -975,6 +990,10 @@ test("vector preparation pages use an ordered range instead of a cohort sort", (
 	}
 });
 
+const publicationFault = `CREATE TRIGGER IF NOT EXISTS fail_publish BEFORE UPDATE OF active_generation ON fts_shard_repairs
+	WHEN old.job_id IS NOT NULL AND old.active_generation IS NOT new.active_generation
+	BEGIN SELECT RAISE(ABORT,'publish_failed'); END`;
+
 test("classification preparation preserves old admission until verified atomic publication", () => {
 	const db = fixture();
 	try {
@@ -986,9 +1005,7 @@ test("classification preparation preserves old admission until verified atomic p
 		const before = recall(db);
 		expect(before.response.results.map((r) => r.id)).toEqual(["visible-a", "visible-b"]);
 		const jobId = stageClassification(db, { kind: "memory", id: "visible-a", agentId: "default" });
-		db.exec(
-			"CREATE TRIGGER fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END",
-		);
+		db.exec(publicationFault);
 		let turns = 0;
 		let failure = "";
 		for (; turns < 60 && failure === ""; turns++) {
@@ -1001,8 +1018,8 @@ test("classification preparation preserves old admission until verified atomic p
 			expect(jobKind(db, jobId)).toBe("classify-preparing");
 		}
 		expect(turns).toBeGreaterThan(1);
-		expect(failure).toContain("apply_failed");
-		db.exec("DROP TRIGGER fail_apply");
+		expect(failure).toContain("publish_failed");
+		db.exec("DROP TRIGGER fail_publish");
 		executeTurn(db, jobId);
 		expect(recall(db).response.results.map((r) => r.id)).toEqual(["visible-b", "bulk-0"]);
 		expect(jobKind(db, jobId)).toBe("classify");
@@ -1073,24 +1090,24 @@ test("restarted connections preserve admission across preparation and publicatio
 		expect(inspect(["a", "b"])).toEqual({ phase: "pending", kind: "classify-preparing" });
 		expect(crash("db.prepare(\"UPDATE memories SET project='beta' WHERE id='b'\").run()")).toBe("ok");
 		expect(inspect(["a", "c"])).toEqual({ phase: "pending", kind: "classify-preparing" });
-		const failing =
-			"db.exec(\"CREATE TRIGGER IF NOT EXISTS fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END\");";
+		const phase = "db.query(\"SELECT phase FROM vector_shard_repairs WHERE projection='vec_embeddings'\").get()?.phase";
+		const checkpoint = `db.exec(${JSON.stringify(publicationFault)});const phase=()=>${phase};const initial=phase();for(let i=0;i<60;i++){${turn};if(phase()!==initial)break;if(i===59)throw new Error('fence checkpoint stalled');}`;
 		let outcome = "ok";
 		const phases: string[] = [];
-		for (let i = 0; i < 60 && outcome === "ok"; i++) {
-			outcome = crash(`${failing}${turn}`);
+		const order = ["pending", "copying", "verify", "prepared"];
+		for (let i = 0; i < order.length + 1 && outcome === "ok"; i++) {
+			outcome = crash(checkpoint);
 			const state = inspect(["a", "c"]);
 			expect(state?.kind).toBe("classify-preparing");
 			phases.push(state?.phase ?? "missing");
 		}
-		expect(outcome).toContain("apply_failed");
-		const order = ["pending", "copying", "verify", "prepared"];
+		expect(outcome).toContain("publish_failed");
 		expect(phases.map((phase) => order.indexOf(phase))).toEqual(
 			phases.map((phase) => order.indexOf(phase)).toSorted((left, right) => left - right),
 		);
 		expect(phases.filter((phase) => phase === "prepared").length).toBeGreaterThan(1);
 		expect(phases.at(-1)).toBe("prepared");
-		expect(crash(`db.exec("DROP TRIGGER fail_apply");${turn}`)).toBe("ok");
+		expect(crash(`db.exec("DROP TRIGGER fail_publish");${turn}`)).toBe("ok");
 		expect(inspect(["c"])).toEqual({ phase: "ready", kind: "classify" });
 	} finally {
 		rmSync(directory, { recursive: true, force: true });

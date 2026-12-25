@@ -1,5 +1,5 @@
 use crate::compartments::{self as c, query, run};
-use crate::executor::Tx;
+use crate::executor::{RepairTurn, Tx};
 use crate::shard_ops::Step;
 use crate::{Error, Result, Rows, Value};
 
@@ -259,9 +259,10 @@ fn dirty_for(tx: &mut Tx<'_>, base: &str, agent: Option<&str>) -> Result<bool> {
 fn synchronize(
     tx: &mut Tx<'_>,
     repair: Option<&str>,
-    limit: i64,
+    turn: &mut RepairTurn,
     agent: Option<&str>,
 ) -> Result<usize> {
+    let limit = turn.remaining();
     let rows = match (repair, agent) {
         (None, _) => query(
             &mut *tx.conn,
@@ -288,7 +289,8 @@ fn synchronize(
     if rows.len() > 100 {
         return Ok(0);
     }
-    for i in 0..rows.len() {
+    let mut updated = 0;
+    for i in (0..rows.len()).take_while(|_| turn.take()) {
         let base = base_name(
             rows.value(i, "base")
                 .and_then(Value::as_str)
@@ -299,8 +301,9 @@ fn synchronize(
             .and_then(Value::as_i64)
             .ok_or_else(|| invalid("invalid_fts_dirty_row"))?;
         synchronize_row(tx, base, rowid)?;
+        updated += 1;
     }
-    Ok(rows.len())
+    Ok(updated)
 }
 
 fn cohort(tx: &mut Tx<'_>, base: &str, building: Option<i64>, partition: i64) -> Result<bool> {
@@ -395,9 +398,14 @@ fn synchronize_row(tx: &mut Tx<'_>, base: &str, rowid: i64) -> Result<()> {
     )
 }
 
-fn cleanup(tx: &mut Tx<'_>, base: &str, limit: i64, agent: Option<&str>) -> Result<usize> {
-    let mut updated = 0_i64;
-    while updated < limit {
+fn cleanup(
+    tx: &mut Tx<'_>,
+    base: &str,
+    turn: &mut RepairTurn,
+    agent: Option<&str>,
+) -> Result<usize> {
+    let mut updated = 0;
+    while turn.has_work() {
         let key = match agent {
             None => query(
                 &mut *tx.conn,
@@ -417,13 +425,16 @@ fn cleanup(tx: &mut Tx<'_>, base: &str, limit: i64, agent: Option<&str>) -> Resu
         let members = query(
             &mut *tx.conn,
             "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=? ORDER BY rowid LIMIT ?",
-            &[id.into(), (limit - updated).into()],
+            &[id.into(), turn.remaining().into()],
         )?;
         if members.is_empty() {
+            if !turn.take() {
+                break;
+            }
             drop_partition(tx, base, id)?;
             updated += 1;
         }
-        for i in 0..members.len() {
+        for i in (0..members.len()).take_while(|_| turn.take()) {
             let generation = members
                 .value(i, "generation")
                 .and_then(Value::as_i64)
@@ -436,7 +447,7 @@ fn cleanup(tx: &mut Tx<'_>, base: &str, limit: i64, agent: Option<&str>) -> Resu
             updated += 1;
         }
     }
-    usize::try_from(updated).map_err(|e| Error::Invalid(e.to_string()))
+    Ok(updated)
 }
 
 fn drop_partition(tx: &mut Tx<'_>, base: &str, id: i64) -> Result<()> {
@@ -484,7 +495,8 @@ fn begin(tx: &mut Tx<'_>, base: &str, job: Option<&str>) -> Result<()> {
     )
 }
 
-fn enroll(tx: &mut Tx<'_>, base: &str, state: &Rows, limit: i64) -> Result<Step> {
+fn enroll(tx: &mut Tx<'_>, base: &str, state: &Rows, turn: &mut RepairTurn) -> Result<Step> {
+    let limit = turn.remaining();
     let job = state
         .first("job_id")
         .and_then(Value::as_str)
@@ -531,7 +543,7 @@ fn enroll(tx: &mut Tx<'_>, base: &str, state: &Rows, limit: i64) -> Result<Step>
     let mut cursor = start;
     let mut updated = 0;
     let mut affected = false;
-    for rowid in &rows {
+    for rowid in rows.iter().take_while(|_| turn.take()) {
         cursor = *rowid;
         updated += 1;
         if job_labels(tx, base, *rowid)?.contains(&job) {
@@ -618,10 +630,8 @@ fn verify_member(tx: &mut Tx<'_>, base: &str, building: i64, rowid: i64) -> Resu
     Ok(())
 }
 
-fn advance(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<Step> {
-    if !(1..=PAGE).contains(&limit) {
-        return Err(invalid("fts_repair_admission_limit"));
-    }
+fn advance(tx: &mut Tx<'_>, base: &str, turn: &mut RepairTurn) -> Result<Step> {
+    let limit = turn.remaining();
     let state = query(
         &mut *tx.conn,
         "SELECT * FROM fts_shard_repairs WHERE base=?",
@@ -651,7 +661,7 @@ fn advance(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<Step> {
         .map(str::to_owned);
     match phase.as_str() {
         "prepared" => return Ok(step("prepared", 0)),
-        "enroll" => return enroll(tx, base, &state, limit),
+        "enroll" => return enroll(tx, base, &state, turn),
         "copying" | "verify" => {}
         _ => return Err(invalid("invalid_fts_repair_phase")),
     }
@@ -695,15 +705,20 @@ fn advance(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<Step> {
         }
     };
     let mut cursor = cursor;
-    for rowid in &rows {
+    let mut updated = 0;
+    for rowid in rows.iter().take_while(|_| turn.take()) {
         cursor = *rowid;
         if phase == "copying" {
             move_member(tx, base, building, *rowid, true)?;
         } else {
             verify_member(tx, base, building, *rowid)?;
         }
+        updated += 1;
     }
-    let done = i64::try_from(rows.len()).unwrap_or(i64::MAX) < limit;
+    if updated == 0 && !rows.is_empty() {
+        return Ok(step(&phase, 0));
+    }
+    let done = updated == rows.len() && i64::try_from(updated).unwrap_or(i64::MAX) < limit;
     let mut next = phase.as_str();
     if job.is_some()
         && let Some(current) = partition
@@ -731,7 +746,7 @@ fn advance(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<Step> {
             base.into(),
         ],
     )?;
-    Ok(step(next, rows.len()))
+    Ok(step(next, updated))
 }
 
 fn publish(tx: &mut Tx<'_>, base: &str, job: Option<&str>) -> Result<()> {
@@ -772,7 +787,8 @@ fn publish(tx: &mut Tx<'_>, base: &str, job: Option<&str>) -> Result<()> {
     )
 }
 
-fn scan_duplicates(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<usize> {
+fn scan_duplicates(tx: &mut Tx<'_>, base: &str, turn: &mut RepairTurn) -> Result<usize> {
+    let limit = turn.remaining();
     let marker = format!("{base}:duplicate_scan");
     let scan = query(
         &mut *tx.conn,
@@ -796,7 +812,8 @@ fn scan_duplicates(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<usize> {
         "rowid",
         "invalid_fts_dirty_row",
     )?;
-    for rowid in &rows {
+    let mut updated = 0;
+    for rowid in rows.iter().take_while(|_| turn.take()) {
         let live = query(
             &mut *tx.conn,
             "SELECT m.partition_id FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id JOIN fts_shard_repairs r ON r.base=m.base WHERE m.base=? AND m.rowid=? AND k.retired_generation IS NULL AND m.generation<=r.active_generation LIMIT 2",
@@ -813,13 +830,14 @@ fn scan_duplicates(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<usize> {
             tx.conn.execute_batch(&pending)?;
         }
         cursor = *rowid;
+        updated += 1;
     }
     run(
         &mut *tx.conn,
         "INSERT INTO fts_shard_repairs(base,phase,cursor) VALUES(?,?,?) ON CONFLICT(base) DO UPDATE SET phase=excluded.phase,cursor=excluded.cursor",
         &[
             marker.into(),
-            if i64::try_from(rows.len()).unwrap_or(i64::MAX) < limit {
+            if updated == rows.len() && i64::try_from(updated).unwrap_or(i64::MAX) < limit {
                 "complete"
             } else {
                 "scanning"
@@ -828,7 +846,7 @@ fn scan_duplicates(tx: &mut Tx<'_>, base: &str, limit: i64) -> Result<usize> {
             cursor.into(),
         ],
     )?;
-    Ok(rows.len())
+    Ok(updated)
 }
 
 fn has_pending(tx: &mut Tx<'_>, base: &str, agent: Option<&str>) -> Result<bool> {
@@ -872,11 +890,14 @@ fn has_pending(tx: &mut Tx<'_>, base: &str, agent: Option<&str>) -> Result<bool>
     Ok(!retired.is_empty())
 }
 
-fn repair_step(tx: &mut Tx<'_>, base: &str, limit: i64, agent: Option<&str>) -> Result<Step> {
+fn repair_step(
+    tx: &mut Tx<'_>,
+    base: &str,
+    turn: &mut RepairTurn,
+    agent: Option<&str>,
+) -> Result<Step> {
     c::fts_source(base)?;
-    if !(1..=PAGE).contains(&limit) {
-        return Err(invalid("fts_repair_admission_limit"));
-    }
+    let limit = turn.remaining();
     let state = query(
         &mut *tx.conn,
         "SELECT phase,job_id,source_root,active_generation,building_generation FROM fts_shard_repairs WHERE base=?",
@@ -885,9 +906,12 @@ fn repair_step(tx: &mut Tx<'_>, base: &str, limit: i64, agent: Option<&str>) -> 
     if state.is_empty() || state.first("source_root") == Some(&Value::Null) {
         return Ok(step("unavailable", 0));
     }
-    let updated = synchronize(tx, Some(base), limit, agent)?;
+    let updated = synchronize(tx, Some(base), turn, agent)?;
     if updated > 0 {
         return Ok(step("copying", updated));
+    }
+    if !turn.has_work() {
+        return Ok(step("copying", 0));
     }
     if state.first("job_id") != Some(&Value::Null) {
         return Ok(step("busy", 0));
@@ -909,37 +933,39 @@ fn repair_step(tx: &mut Tx<'_>, base: &str, limit: i64, agent: Option<&str>) -> 
             "rowid",
             "invalid_fts_dirty_row",
         )?;
-        for rowid in &rows {
+        let mut updated = 0;
+        for rowid in rows.iter().take_while(|_| turn.take()) {
             move_member(tx, base, building, *rowid, true)?;
             run(
                 &mut *tx.conn,
                 "DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?",
                 &[base.into(), (*rowid).into()],
             )?;
+            updated += 1;
         }
-        if !rows.is_empty() {
+        if updated > 0 {
             if phase == "copying" {
-                return Ok(step("copying", rows.len()));
+                return Ok(step("copying", updated));
             }
             run(
                 &mut *tx.conn,
                 "UPDATE fts_shard_repairs SET phase='verify',cursor=0,partition_cursor=0 WHERE base=?",
                 &[base.into()],
             )?;
-            return Ok(step("verify", rows.len()));
+            return Ok(step("verify", updated));
         }
     }
     match phase.as_str() {
         "ready" => {
             let scanned = if agent.is_none() {
-                scan_duplicates(tx, base, limit)?
+                scan_duplicates(tx, base, turn)?
             } else {
                 0
             };
             if scanned > 0 {
                 return Ok(step("copying", scanned));
             }
-            let cleaned = cleanup(tx, base, limit, agent)?;
+            let cleaned = cleanup(tx, base, turn, agent)?;
             Ok(step(if cleaned > 0 { "copying" } else { "ready" }, cleaned))
         }
         "pending" => {
@@ -950,12 +976,12 @@ fn repair_step(tx: &mut Tx<'_>, base: &str, limit: i64, agent: Option<&str>) -> 
             publish(tx, base, None)?;
             Ok(step("copying", 0))
         }
-        _ => advance(tx, base, limit),
+        _ => advance(tx, base, turn),
     }
 }
 
 pub(super) fn repair(tx: &mut Tx<'_>, base: &str) -> Result<Step> {
-    repair_step(tx, base, PAGE, None)
+    repair_step(tx, base, &mut RepairTurn::rows(PAGE), None)
 }
 
 fn purge_agent(tx: &mut Tx<'_>, agent: &str) -> Result<usize> {
@@ -999,12 +1025,11 @@ fn purge_agent(tx: &mut Tx<'_>, agent: &str) -> Result<usize> {
     Ok(keys.len())
 }
 
-fn prepare_fence(tx: &mut Tx<'_>, job: &str, limit: i64) -> Result<(bool, i64)> {
-    let mut updated = 0_i64;
+fn prepare_fence(tx: &mut Tx<'_>, job: &str, turn: &mut RepairTurn) -> Result<bool> {
     let mut agent = None;
     for base in c::FTS_BASES {
-        if updated >= limit {
-            return Ok((false, updated));
+        if !turn.has_work() {
+            return Ok(false);
         }
         let mut state = query(
             &mut *tx.conn,
@@ -1022,10 +1047,9 @@ fn prepare_fence(tx: &mut Tx<'_>, job: &str, limit: i64) -> Result<(bool, i64)> 
             && (state.first("phase").and_then(Value::as_str) != Some("ready")
                 || has_pending(tx, base, owner)?)
         {
-            let result = repair_step(tx, base, limit - updated, owner)?;
-            updated += i64::try_from(result.updated).map_err(|e| Error::Invalid(e.to_string()))?;
+            let result = repair_step(tx, base, turn, owner)?;
             if result.phase != "ready" || has_pending(tx, base, owner)? {
-                return Ok((false, updated));
+                return Ok(false);
             }
             state = query(
                 &mut *tx.conn,
@@ -1034,28 +1058,21 @@ fn prepare_fence(tx: &mut Tx<'_>, job: &str, limit: i64) -> Result<(bool, i64)> 
             )?;
         }
         if state.first("phase").and_then(Value::as_str) == Some("ready") {
-            if updated >= limit {
-                return Ok((false, updated));
-            }
-            let cleaned = cleanup(tx, base, limit - updated, owner)?;
-            updated += i64::try_from(cleaned).map_err(|e| Error::Invalid(e.to_string()))?;
-            if cleaned > 0 {
-                return Ok((false, updated));
+            if cleanup(tx, base, turn, owner)? > 0 || !turn.has_work() {
+                return Ok(false);
             }
             begin(tx, base, Some(job))?;
-        } else if state.first("job_id").and_then(Value::as_str) != Some(job) {
-            return Ok((false, updated));
+        } else if state.first("job_id").and_then(Value::as_str) != Some(job)
+            || synchronize(tx, Some(base), turn, owner)? > 0
+            || !turn.has_work()
+        {
+            return Ok(false);
         }
-        if updated >= limit {
-            return Ok((false, updated));
-        }
-        let result = advance(tx, base, limit - updated)?;
-        updated += i64::try_from(result.updated).map_err(|e| Error::Invalid(e.to_string()))?;
-        if result.phase != "prepared" {
-            return Ok((false, updated));
+        if advance(tx, base, turn)?.phase != "prepared" {
+            return Ok(false);
         }
     }
-    Ok((true, updated))
+    Ok(true)
 }
 
 fn publish_fence(tx: &mut Tx<'_>, job: &str) -> Result<()> {
@@ -1120,7 +1137,7 @@ fn cancel_fence(tx: &mut Tx<'_>, job: &str) -> Result<bool> {
             &[building.into(), base.into(), building.into()],
         )?;
         let agent = job_agent(tx, job)?;
-        if cleanup(tx, base, PAGE, Some(&agent))? > 0 {
+        if cleanup(tx, base, &mut RepairTurn::rows(PAGE), Some(&agent))? > 0 {
             return Ok(false);
         }
         run(
@@ -1203,22 +1220,39 @@ impl Tx<'_> {
         limit: i64,
         agent: Option<&str>,
     ) -> Result<Step> {
-        repair_step(self, base, limit, agent)
+        if !(1..=PAGE).contains(&limit) {
+            return Err(invalid("fts_repair_admission_limit"));
+        }
+        repair_step(self, base, &mut RepairTurn::rows(limit), agent)
+    }
+
+    pub(crate) fn fts_repair_turn(
+        &mut self,
+        base: &str,
+        limit: i64,
+        agent: Option<&str>,
+        budget: std::time::Duration,
+    ) -> Result<Step> {
+        if !(1..=PAGE).contains(&limit) {
+            return Err(invalid("fts_repair_admission_limit"));
+        }
+        let mut turn = RepairTurn::new(self, limit, budget)?;
+        repair_step(self, base, &mut turn, agent)
     }
 
     pub(crate) fn fts_synchronize_writes(&mut self) -> Result<usize> {
         if !exists(self, "fts_shard_repairs")? || !exists(self, "fts_shard_pending")? {
             return Ok(0);
         }
-        synchronize(self, None, PAGE, None)
+        synchronize(self, None, &mut RepairTurn::rows(PAGE), None)
     }
 
     pub(crate) fn fts_purge_agent(&mut self, agent: &str) -> Result<usize> {
         purge_agent(self, agent)
     }
 
-    pub(crate) fn fts_prepare_fence(&mut self, job: &str, limit: i64) -> Result<(bool, i64)> {
-        prepare_fence(self, job, limit)
+    pub(crate) fn fts_prepare_fence(&mut self, job: &str, turn: &mut RepairTurn) -> Result<bool> {
+        prepare_fence(self, job, turn)
     }
 
     pub(crate) fn fts_publish_fence(&mut self, job: &str) -> Result<()> {

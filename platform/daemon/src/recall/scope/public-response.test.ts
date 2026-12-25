@@ -80,7 +80,7 @@ test("a response with no route-resolved reader is projected for the calling prin
 	expect(await written.json()).toEqual({ nested: [{ kept: "yes" }] });
 });
 
-test("organization projection keeps the route's field order", async () => {
+test("organization projection keeps field order and preserves __proto__ as JSON data", async () => {
 	const app = new Hono();
 	app.use("*", async (c, next) => {
 		c.set("organization", await readOrganization());
@@ -93,8 +93,12 @@ test("organization projection keeps the route's field order", async () => {
 		await next();
 	});
 	registerPublicReadResponse(app, "/ordered");
-	app.get("/ordered", (c) => c.json({ zeta: 1, rowid: 2, alpha: { second: 1, first: 2 } }));
-	expect(await (await app.request("/ordered")).text()).toBe('{"zeta":1,"alpha":{"second":1,"first":2}}');
+	app.get("/ordered", (c) =>
+		c.json({ zeta: 1, rowid: 2, alpha: { second: 1, ["__proto__"]: { kept: true }, __proto_: "distinct", first: 2 } }),
+	);
+	expect(await (await app.request("/ordered")).text()).toBe(
+		'{"zeta":1,"alpha":{"second":1,"__proto__":{"kept":true},"__proto_":"distinct","first":2}}',
+	);
 });
 
 test("public response values map non-JSON leaves to null in every mode", async () => {
