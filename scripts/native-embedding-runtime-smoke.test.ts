@@ -3,7 +3,7 @@ import { resolveWorkspaceLayout } from "../platform/core/src/workspace-layout";
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { type Server, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -300,29 +300,27 @@ describe("compiled native embedding runtime", () => {
 
 	workerThreadSmoke.each(["projection-worker", "export-worker"])(
 		"embeds the %s asset in the compiled daemon",
-		async (name) => {
-			const prefix = `name: "${name}", contentBase64: "`;
-			let pending = "";
-			let collecting = false;
-			let source: string | null = null;
-			for await (const chunk of createReadStream(nativeSmokeBinary(), { highWaterMark: 64 * 1024 })) {
-				pending += chunk.toString("latin1");
-				if (!collecting) {
-					const start = pending.indexOf(prefix);
-					if (start < 0) {
-						pending = pending.slice(-prefix.length);
-						continue;
-					}
-					pending = pending.slice(start + prefix.length);
-					collecting = true;
-				}
-				if (pending.length > 16 * 1024 * 1024) throw new Error(`Embedded ${name} exceeds smoke admission`);
-				const end = pending.indexOf('"');
-				if (end < 0) continue;
-				source = Buffer.from(pending.slice(0, end), "base64").toString("utf8");
-				break;
-			}
-			if (!source) throw new Error(`Compiled daemon is missing the ${name} asset`);
+		(name) => {
+			const temp = mkdtempSync(join(tmpdir(), "signet-embedded-worker-"));
+			tempDirs.push(temp);
+			const result = spawnSync(nativeSmokeBinary(), [], {
+				env: {
+					...process.env,
+					TMPDIR: temp,
+					TEMP: temp,
+					TMP: temp,
+					SIGNET_NATIVE_WORKER_THREAD_SMOKE: "1",
+					SIGNET_TELEMETRY_OPTOUT: "1",
+				},
+				encoding: "utf8",
+				timeout: 30_000,
+			});
+			if (result.error) throw result.error;
+			expect(result.status).toBe(0);
+			const event: { embeddedWorkers: Record<string, string | null> } = JSON.parse(result.stdout.trim());
+			const path = event.embeddedWorkers[name];
+			if (!path) throw new Error(`Compiled daemon is missing the ${name} asset`);
+			const source = readFileSync(path, "utf8");
 			expect(new Bun.Transpiler({ loader: "js" }).transformSync(source).length).toBeGreaterThan(0);
 		},
 		30_000,
