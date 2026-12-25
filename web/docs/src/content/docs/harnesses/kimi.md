@@ -3,7 +3,7 @@ title: "Kimi Code (Kimi CLI)"
 description: "Connect Signet to Kimi Code with hook entries in config.toml and an MCP server in mcp.json."
 ---
 
-The Kimi connector adds Signet hooks to Kimi's `config.toml`, registers the Signet MCP server in Kimi's `mcp.json`, and links your workspace skills. The MCP tools let the agent search and save memory when it decides to. In Kimi Code 2.11, the hooks do not add context or record prompts; see [What happens during a session](#what-happens-during-a-session).
+The Kimi connector adds Signet hooks to Kimi's `config.toml`, registers the Signet MCP server in Kimi's `mcp.json`, and links your workspace skills. The hooks give Kimi your context at session start and recalled memory on each prompt. The MCP tools let the agent search and save memory when it decides to.
 
 ## Requirements
 
@@ -57,16 +57,15 @@ See the [MCP server reference](/mcp/) for the tools.
 
 | Kimi event | Signet route | Effect |
 |---|---|---|
-| `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Prints identity and memory context. When a local daemon is offline or times out, the hook prints the workspace identity files instead. |
-| `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the prompt and prints recalled memory and the current time. |
+| `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Adds identity and memory context. When a local daemon is offline or times out, the hook adds the workspace identity files instead. |
+| `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the prompt and adds recalled memory and the current time. |
 | `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session. The installed hooks carry no replies and name no transcript file, so only recorded prompts are kept. |
 
-The hooks run, but Kimi does not use everything they print:
+What you get depends on the Kimi version:
 
-- **Kimi Code 2.11** ignores the printed session-start context. It sends prompts in a format Signet does not read, so the prompt hook adds no recall and records nothing. `kimi -p` does not run the `SessionEnd` hook.
-- **Kimi CLI 1.52**, the archived Python version, ignores what both hooks print. Signet records prompts passed on the command line, but not prompts typed in the interactive shell.
-
-To give Kimi your memory, ask it to use the Signet MCP tools.
+- **Kimi Code 2.11** uses both. It shows the recalled memory in the terminal. `kimi -p` does not run the `SessionEnd` hook.
+- **Kimi Code 2.8** uses recall and ignores the session-start context.
+- **Kimi CLI 1.52**, the archived Python version, ignores what both hooks print. Ask it to use the Signet MCP tools instead.
 
 `SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
@@ -79,7 +78,7 @@ Signet can also use Kimi for its own background model calls. See [ACPX targets](
 ## Check that it works
 
 1. Open `mcp.json` in the Kimi home and find `mcpServers.signet` with `connector mcp kimi` in its arguments.
-2. Start Kimi and ask it to search Signet memory. It should call `memory_search`.
+2. Run `signet connect kimi` again if you connected with an older Signet version, then start Kimi and send a prompt. Kimi Code shows a `UserPromptSubmit hook` block when Signet recalls something.
 3. Run `signet connector doctor`. It checks the saved connection and any session uploads still waiting.
 
 ## Disconnect
