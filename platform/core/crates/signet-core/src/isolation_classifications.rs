@@ -26,7 +26,7 @@ use crate::isolation_contract::{
     ClassificationTextUpdate, ClassificationVisibility, CompartmentSet, IdRow, IsolationErrorCode,
     IsolationPermission, IsolationPrincipal, IsolationRequest, IsolationRole, SupersedeOutcome,
 };
-use crate::isolation_scope::{Compartments, resolve_scope_in_tx};
+use crate::isolation_scope::{Compartments, require_relabel_settled, resolve_scope_in_tx};
 use crate::{Result, Value};
 
 fn compartment_set(compartments: &Compartments) -> CompartmentSet {
@@ -285,6 +285,11 @@ pub fn classification_read(
     Ok(match &request.read {
         ClassificationRead::Readable => {
             ClassificationReadResponse::Readable(compartment_set(&store.readable(&authority)?))
+        }
+        ClassificationRead::Settled => {
+            resolve_scope_in_tx(store.tx, &authority, &request.reader)?;
+            require_relabel_settled(store.tx, &authority, &request.reader.requested_reach)?;
+            ClassificationReadResponse::Settled(true)
         }
         ClassificationRead::Visibility => {
             ClassificationReadResponse::Visibility(match authority.kind() {

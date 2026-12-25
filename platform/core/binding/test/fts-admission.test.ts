@@ -4,9 +4,11 @@ import {
 	migrate,
 	open,
 	openConnection,
+	coreCall,
 	initializeFtsPartitionRepairs as partitionRepair,
 	type ClassificationJobProgress,
 	type ClassificationTarget,
+	type ContentRead,
 	type Connection as Database,
 	type CoreHandle,
 	type IsolationPrincipal,
@@ -129,10 +131,10 @@ const officer: IsolationPrincipal = {
 	boundAgentId: null,
 	allowedProjects: null,
 };
+const seedShared =
+	"INSERT OR IGNORE INTO users(id,username,display_name,role,compliance,status) VALUES('officer-user','officer','officer','admin',1,'active'); INSERT OR IGNORE INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('officer-session','officer-user','browser','h','2099-01-01T00:00:00.000Z'); INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_hidden','Hidden'),('cls_shared','Shared'); INSERT OR IGNORE INTO classification_audience VALUES('cls_shared','user','alice-user')";
 function stageClassification(db: Database, id: "cls_hidden" | "cls_shared", target: ClassificationTarget): string {
-	db.exec(
-		"INSERT OR IGNORE INTO users(id,username,display_name,role,compliance,status) VALUES('officer-user','officer','officer','admin',1,'active'); INSERT OR IGNORE INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('officer-session','officer-user','browser','h','2099-01-01T00:00:00.000Z'); INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_hidden','Hidden'),('cls_shared','Shared'); INSERT OR IGNORE INTO classification_audience VALUES('cls_shared','user','alice-user')",
-	);
+	db.exec(seedShared);
 	for (const [projection, store] of [
 		["vec_embeddings", "embeddings"],
 		["vec_embeddings_staging", "embeddings_staging"],
@@ -152,6 +154,9 @@ function stageClassification(db: Database, id: "cls_hidden" | "cls_shared", targ
 			}).phase;
 		expect(["ready", "unavailable"]).toContain(phase);
 	}
+	return enqueueClassification(db, id, target);
+}
+function enqueueClassification(db: Database, id: string, target: ClassificationTarget): string {
 	const queued = isolationCall(coreHandle(db), "classification.mutate", {
 		op: "enqueue",
 		requestId: crypto.randomUUID(),
@@ -1652,13 +1657,13 @@ function labeled(raw: Database): number {
 	);
 }
 
-function stageRemoval(db: Database, target: ClassificationTarget): string {
+function stageRemoval(db: Database, target: ClassificationTarget, id = "cls_hidden"): string {
 	const queued = isolationCall(coreHandle(db), "classification.mutate", {
 		op: "enqueue",
 		requestId: crypto.randomUUID(),
 		now: new Date().toISOString(),
 		principal: officer,
-		id: "cls_hidden",
+		id,
 		target,
 		remove: true,
 	});
@@ -1690,3 +1695,232 @@ test("an expired label turn commits exactly one row and resumes after it", () =>
 		raw.close();
 	}
 });
+
+const agentTarget: ClassificationTarget = { kind: "agent", id: "alice", agentId: "alice" };
+
+function outcome(work: () => unknown): string {
+	try {
+		work();
+		return "served";
+	} catch (error) {
+		return error instanceof Error && "code" in error ? String(error.code) : String(error);
+	}
+}
+
+function readPaths(db: object, agentId = "alice"): Record<string, string> {
+	const as = () => reader(agentId);
+	const content = (read: ContentRead) => outcome(() => contentRead(db, as(), read));
+	return {
+		keyword: outcome(() => keywordSearch(db, "filler", 10, agentId)),
+		vector: outcome(() =>
+			isolationCall(coreHandle(db), "search.vector", {
+				reader: as(),
+				queryEmbedding: Array.from({ length: 768 }, () => 1),
+				filters: {},
+				currentOnly: true,
+				limit: 5,
+				maxScanRows: 1000,
+			}),
+		),
+		hybrid: outcome(() =>
+			isolationCall(coreHandle(db), "search.hybrid", {
+				reader: as(),
+				query: "filler",
+				queryEmbedding: Array.from({ length: 768 }, () => 1),
+				filters: {},
+				alpha: 0.5,
+				minScore: 0,
+				topK: 5,
+				limit: 5,
+			}),
+		),
+		list: content({
+			op: "memory_list",
+			limit: 10,
+			offset: 0,
+			type: null,
+			author: null,
+			team: null,
+			classification: null,
+		}),
+		continuity: content({ op: "continuity", latest: false, project: null, limit: 5 }),
+		timeline: content({ op: "timeline", tzOffsetMin: 0, now: new Date().toISOString() }),
+		settled: outcome(() =>
+			isolationCall(coreHandle(db), "classification.read", { reader: as(), read: { op: "settled" } }),
+		),
+	};
+}
+
+function contentRead(db: object, as: ReaderInput, read: ContentRead) {
+	return isolationCall(coreHandle(db), "content.read", { reader: as, read });
+}
+
+const readPathNames = ["keyword", "vector", "hybrid", "list", "continuity", "timeline", "settled"] as const;
+const everyPath = (answer: string) => Object.fromEntries(readPathNames.map((path) => [path, answer]));
+
+function relabelFixture(path = ":memory:") {
+	const opened = fixture(path);
+	bulk(opened.db, "R", "alice", 3);
+	drainAdmission(opened.raw);
+	return opened;
+}
+
+function officerJob(db: object, jobId: string, op: "cancel" | "record-error"): void {
+	const stamp = { requestId: crypto.randomUUID(), now: new Date().toISOString() };
+	isolationCall(
+		coreHandle(db),
+		"classification.mutate",
+		op === "cancel"
+			? { op, ...stamp, principal: officer, jobId }
+			: { op, ...stamp, principal: { kind: "systemJob", jobId, agentId: "alice" }, jobId, error: "label_failed" },
+	);
+}
+
+function status(raw: Database, jobId: string): string | undefined {
+	return raw.query<{ status: string }, [string]>("SELECT status FROM org_jobs WHERE id=?").get(jobId)?.status;
+}
+
+test("every read path answers classification_pending until the last relabel commits", () => {
+	const { raw } = relabelFixture();
+	try {
+		const apply = stageClassification(raw, "cls_shared", agentTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, apply);
+		const untilComplete = (jobId: string) => {
+			let observed = 0;
+			for (let turn = 0; turn < 100 && status(raw, jobId) !== "complete"; turn++) {
+				executeTurn(raw, jobId, "alice");
+				if (status(raw, jobId) === "complete") break;
+				expect(readPaths(raw)).toEqual(everyPath("classification_pending"));
+				expect(readPaths(raw, "bob")).toEqual(everyPath("served"));
+				observed++;
+			}
+			drainAdmission(raw);
+			expect(readPaths(raw)).toEqual(everyPath("served"));
+			return observed;
+		};
+		expect(untilComplete(apply)).toBeGreaterThan(0);
+		const removal = stageRemoval(raw, agentTarget, "cls_shared");
+		expect(untilComplete(removal)).toBeGreaterThan(0);
+	} finally {
+		raw.close();
+	}
+});
+
+test("a reader outside the audience sees no sign of the running job", () => {
+	const { raw } = relabelFixture();
+	try {
+		const jobId = stageClassification(raw, "cls_hidden", agentTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, jobId);
+		expect(Object.values(readPaths(raw))).not.toContain("classification_pending");
+		expect(readPaths(raw).list).toBe("not_found");
+		expect(readPaths(raw, "bob")).toEqual(everyPath("served"));
+	} finally {
+		raw.close();
+	}
+});
+
+function durable(path: string): Database {
+	const handle = open(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
+	const raw = handle.connection();
+	handles.set(raw, handle);
+	coreCall(raw, "shards.bind_vector_writers", {});
+	fixtureConnections.push(raw);
+	return raw;
+}
+
+test("the relabel barrier survives a restart and clears when the resumed job completes", () => {
+	const root = mkdtempSync(join(tmpdir(), "relabel-restart-"));
+	const path = join(root, "memories.db");
+	try {
+		relabelFixture(path).raw.close();
+		const first = durable(path);
+		const jobId = stageClassification(first, "cls_shared", agentTarget);
+		first.exec(slowLabelRow);
+		admit(first, jobId);
+		expect(status(first, jobId)).toBe("running");
+		first.close();
+		const resumed = durable(path);
+		expect(readPaths(resumed)).toEqual(everyPath("classification_pending"));
+		runJob(resumed, jobId, "alice");
+		drainAdmission(resumed);
+		expect(readPaths(resumed)).toEqual(everyPath("served"));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("a failed job keeps the barrier until another job settles the same label", () => {
+	const { raw } = relabelFixture();
+	try {
+		const jobId = stageClassification(raw, "cls_shared", agentTarget);
+		raw.exec(
+			`${slowLabelRow}; CREATE TEMP TRIGGER fail_label BEFORE UPDATE OF compartment_id ON memories WHEN old.id='R2' BEGIN SELECT RAISE(ABORT,'label_failed'); END`,
+		);
+		admit(raw, jobId);
+		for (let failure = 0; failure < 5; failure++) {
+			expect(() => executeTurn(raw, jobId, "alice")).toThrow("label_failed");
+			officerJob(raw, jobId, "record-error");
+		}
+		expect(status(raw, jobId)).toBe("failed");
+		expect(readPaths(raw)).toEqual(everyPath("classification_pending"));
+		raw.exec("DROP TRIGGER fail_label");
+		runJob(raw, stageClassification(raw, "cls_shared", agentTarget), "alice");
+		drainAdmission(raw);
+		expect(readPaths(raw)).toEqual(everyPath("served"));
+	} finally {
+		raw.close();
+	}
+});
+
+test("a job that rolls back before admission leaves no barrier", () => {
+	const { raw } = relabelFixture();
+	try {
+		const jobId = stageClassification(raw, "cls_shared", agentTarget);
+		raw.exec(
+			"CREATE TEMP TRIGGER fail_label BEFORE UPDATE OF compartment_id ON memories BEGIN SELECT RAISE(ABORT,'label_failed'); END",
+		);
+		let failures = 0;
+		for (let turn = 0; turn < 30 && failures < 6; turn++) {
+			if (outcome(() => executeTurn(raw, jobId, "alice")) === "served") continue;
+			officerJob(raw, jobId, "record-error");
+			failures++;
+		}
+		expect(failures).toBe(6);
+		expect(status(raw, jobId)).toBe("pending");
+		expect(Object.values(readPaths(raw))).not.toContain("classification_pending");
+	} finally {
+		raw.close();
+	}
+});
+
+test("cancelling a running job keeps the barrier until the reversal commits", () => {
+	const { raw } = relabelFixture();
+	try {
+		const jobId = stageClassification(raw, "cls_shared", agentTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, jobId);
+		officerJob(raw, jobId, "cancel");
+		for (let turn = 0; turn < 100 && status(raw, jobId) !== "cancelled"; turn++) {
+			expect(readPaths(raw)).toEqual(everyPath("classification_pending"));
+			executeTurn(raw, jobId, "alice");
+		}
+		expect(status(raw, jobId)).toBe("cancelled");
+		expect(labeled(raw)).toBe(0);
+		drainAdmission(raw);
+		expect(readPaths(raw)).toEqual(everyPath("served"));
+	} finally {
+		raw.close();
+	}
+});
+
+function admit(raw: Database, jobId: string): void {
+	for (let turn = 0; turn < 100 && preparing(raw, jobId); turn++) executeTurn(raw, jobId, "alice");
+	expect(preparing(raw, jobId)).toBe(false);
+}

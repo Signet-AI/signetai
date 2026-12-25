@@ -2001,6 +2001,19 @@
         {
           "additionalProperties": false,
           "properties": {
+            "op": {
+              "const": "settled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "includePrincipals": {
               "type": "boolean"
             },
@@ -2143,6 +2156,22 @@
             },
             "result": {
               "$ref": "#/components/schemas/ClassificationVisibility"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "settled",
+              "type": "string"
+            },
+            "result": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -7570,7 +7599,8 @@
         "supersede_restore_failed",
         "compartment_mismatch",
         "person_identity_immutable",
-        "project_scope_unsupported"
+        "project_scope_unsupported",
+        "classification_pending"
       ],
       "title": "IsolationErrorCode",
       "type": "string"

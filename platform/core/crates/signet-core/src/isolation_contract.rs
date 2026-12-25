@@ -130,6 +130,7 @@ pub enum IsolationErrorCode {
     CompartmentMismatch,
     PersonIdentityImmutable,
     ProjectScopeUnsupported,
+    ClassificationPending,
 }
 
 impl IsolationErrorCode {
@@ -159,6 +160,7 @@ impl IsolationErrorCode {
             Self::CompartmentMismatch => "compartment_mismatch",
             Self::PersonIdentityImmutable => "person_identity_immutable",
             Self::ProjectScopeUnsupported => "project_scope_unsupported",
+            Self::ClassificationPending => "classification_pending",
         }
     }
 }
@@ -2262,6 +2264,7 @@ pub struct ClassificationPrincipalRef {
 pub enum ClassificationRead {
     Readable,
     Visibility,
+    Settled,
     #[serde(rename_all = "camelCase")]
     List {
         include_principals: bool,
@@ -2390,6 +2393,7 @@ pub struct ClassificationItemsPage {
 pub enum ClassificationReadResponse {
     Readable(CompartmentSet),
     Visibility(ClassificationVisibility),
+    Settled(bool),
     List(Vec<ClassificationDefinition>),
     Get(ClassificationDefinition),
     Preview(ClassificationPreview),
