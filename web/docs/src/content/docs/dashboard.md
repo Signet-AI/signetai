@@ -23,7 +23,7 @@ A daemon in `local` mode needs no sign-in. In `team` mode, or in `hybrid` mode w
 - **Use an API key instead** exchanges an API key for a browser session. The dashboard does not store the key.
 - `signet dashboard` can sign you in with `SIGNET_API_KEY`.
 
-Outside organization mode, a browser session lasts for `auth.sessionTokenTtlSeconds`, but never longer than its API key. It has the key's role, scope, and permissions.
+Outside organization mode, a session opened with an API key lasts for `auth.sessionTokenTtlSeconds`, but never longer than the key, and has the key's role, scope, and permissions.
 
 When you are signed in, the top bar shows the mode and daemon address, for example `Team · signet.example.com`. Select it to see **Signed in as**, **Role**, **Expires**, and **Sign out of this browser**. Outside organization mode, revoking an API key stops new sign-ins with it, but sessions already started from it last until they expire.
 

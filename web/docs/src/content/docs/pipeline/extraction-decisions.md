@@ -55,7 +55,7 @@ To submit operations yourself, see [`POST /api/dream/operations`](/api/knowledge
 
 Each pass records its status, tool calls, applied and failed changes, and a summary. [`GET /api/dream/status`](/api/knowledge-ontology/#get-apidreamstatus) returns recent passes.
 
-A successful content pass also updates the [working-memory summary](/pipeline/#memorymd). If the pass fails, the previous one stays current.
+A successful content pass also commits the updated working-memory summary. If the pass fails, the previous one stays current.
 
 ## When Dreaming runs
 

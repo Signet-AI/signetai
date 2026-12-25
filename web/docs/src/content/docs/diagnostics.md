@@ -24,7 +24,7 @@ curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" http://127.0.0.1:3850/api/d
 | `signet daemon status --json` | Process, probe, and last-exit state. | - |
 | `signet daemon logs` | Recent daemon log lines. `-n` (default 50), `-f`, `-l <level>`, `-c <category>`. | - |
 | `/health/live` | The process answers. | None |
-| `/health` | HTTP 200 once started, even when degraded. `status` is `healthy`, `degraded`, or `shutting_down`, with database, workspace, and integrity details. | None |
+| `/health` | HTTP 200 once started, even when degraded. Includes `status` and database, workspace, and integrity details. | None |
 | `/health/ready` | HTTP 200 when ready, or HTTP 503, usually with a `reasons` list. | None |
 | `/api/status` | Daemon, workspace, pipeline, and update state. | Any valid credential in `team` mode |
 | `/api/diagnostics` | Composite score and per-domain health, plus `sse` and `workloads` blocks. | `diagnostics` permission |

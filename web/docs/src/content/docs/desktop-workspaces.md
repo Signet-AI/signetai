@@ -41,7 +41,7 @@ The workspace screen shows your organization name and when your session expires.
 | Access not permitted (403) | Get the access the message names, or ask an administrator what you need. Then choose **Retry connection**. |
 | Workspace unavailable | Check the instance URL and that the instance runs in `team` mode. |
 
-**Sign out** revokes the session and removes the shared CLI and desktop login.
+**Sign out** removes the shared CLI and desktop login and revokes an active session.
 
 ## Return to local memory
 

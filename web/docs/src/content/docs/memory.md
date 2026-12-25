@@ -54,7 +54,7 @@ Recall gathers candidates from several channels at once:
 - **Meaning**, by comparing embeddings.
 - **The knowledge graph**, by matching entities named in the query and following their links.
 
-It merges these, keeps only what the caller may see, reranks the top candidates, and returns the best results. To make reranking faster, see [Speed up recall](/recall-acceleration/). For how ranking works, see [Pipeline and storage](/architecture/pipeline-storage/#knowledge-graph-and-retrieval).
+It merges these, keeps only what the caller may see, reranks the top candidates when reranking is on, and returns the best results. To make reranking faster, see [Speed up recall](/recall-acceleration/). For how ranking works, see [Pipeline and storage](/architecture/pipeline-storage/#knowledge-graph-and-retrieval).
 
 ### Who can see what
 
