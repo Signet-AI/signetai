@@ -2103,6 +2103,109 @@ describe("Rust integrity operation owner", () => {
 		expect(last.messages.join(" ")).toContain("CHECK constraint failed");
 	}, 60_000);
 
+	function sweepOnce(
+		handle: CoreHandle,
+		key: string,
+		skipTo: string,
+		payload: Readonly<Record<string, unknown>>,
+		afterStep?: (step: IntegrityStepResponse) => void,
+	): { readonly last: IntegrityStepResponse; readonly messages: string; readonly statuses: ReadonlySet<string> } {
+		const messages: string[] = [];
+		const statuses = new Set<string>();
+		for (let i = 0; i < 5_000; i++) {
+			const last = mutation<IntegrityStepResponse>(handle, "integrity.step", crypto.randomUUID(), {
+				checkpointKey: key,
+				scope,
+				limits: budget,
+				...payload,
+			});
+			messages.push(...last.messages);
+			statuses.add(last.status);
+			afterStep?.(last);
+			if (!last.hasMore) return { last, messages: messages.join(" "), statuses };
+			if (i === 0)
+				handle
+					.connection()
+					.prepare("UPDATE db_integrity_checkpoints SET cursor=? WHERE checkpoint_key=?")
+					.run(skipTo, key);
+		}
+		throw new Error("Integrity sweep did not finish");
+	}
+
+	it("carries an uncleared telemetry finding across sweeps until the check passes", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateTelemetryCheck(handle);
+		const key = "telemetry.rollover";
+		const tight = { largeTableRows: 1_000, limits: { ...budget, maxWorkUnits: 6_000 } };
+		let grown = false;
+		const first = sweepOnce(handle, key, "\ufffe", tight, (step) => {
+			if (grown || !step.checkpoint.objectCursor.includes('"repair"')) return;
+			grown = true;
+			db.exec(
+				"PRAGMA synchronous=OFF; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60000) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event',i,'{}','fixed' FROM n",
+			);
+		});
+		expect(grown).toBe(true);
+		const unverified = {
+			status: "degraded:integrity-unverified",
+			failedTables: 0,
+			checkpoint: { unverifiedIndexes: ["telemetry_events"] },
+		};
+		expect(first.last).toMatchObject(unverified);
+		const second = sweepOnce(handle, key, "\ufffe", tight);
+		expect(second.last).toMatchObject(unverified);
+		expect(second.messages).toContain("CHECK constraint failed");
+		expect([...second.statuses]).toEqual(["degraded:integrity-unverified"]);
+		expect(sweepOnce(handle, key, "\ufffe", { largeTableRows: 1_000 }).last).toMatchObject({ failedTables: 1 });
+		db.exec("DELETE FROM telemetry_events WHERE id='bad'");
+		const healthy = { status: "complete", failedTables: 0, checkpoint: { unverifiedIndexes: [] } };
+		expect(sweepOnce(handle, key, "\ufffe", { largeTableRows: 1_000 }).last).toMatchObject(healthy);
+		expect(sweepOnce(handle, key, "\ufffe", tight).last).toMatchObject(healthy);
+	}, 120_000);
+
+	it("keeps a finding in any table through growth and schema changes until the table is dropped", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(`CREATE TABLE zzzz_bounded(value INTEGER CHECK(value<5));
+		PRAGMA ignore_check_constraints=ON; INSERT INTO zzzz_bounded VALUES(9); PRAGMA ignore_check_constraints=OFF`);
+		const key = "table.rollover";
+		const payload = { largeTableRows: 10 };
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({ failedTables: 1 });
+		db.exec(
+			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO zzzz_bounded SELECT 1 FROM n",
+		);
+		const second = sweepOnce(handle, key, "zzzz", payload);
+		expect(second.last).toMatchObject({ failedTables: 1 });
+		expect(second.messages).toContain("CHECK constraint failed in zzzz_bounded");
+		db.exec("CREATE TABLE zzzz_unrelated(value)");
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({ failedTables: 1 });
+		db.exec("DROP TABLE zzzz_bounded");
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({
+			status: "complete",
+			failedTables: 0,
+			checkpoint: { unverifiedIndexes: [] },
+		});
+	}, 120_000);
+
+	it("keeps a telemetry finding when a schema change restarts the sweep during its repair", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateTelemetryCheck(handle);
+		const key = "telemetry.restart";
+		const payload = { largeTableRows: 10 };
+		let restarted = false;
+		const { last, messages } = sweepOnce(handle, key, "\ufffe", payload, (step) => {
+			if (restarted || !step.checkpoint.objectCursor.includes('"repair"')) return;
+			restarted = true;
+			db.exec(`CREATE TABLE zzzz_unrelated(value);
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event',i,'{}','fixed' FROM n`);
+		});
+		expect(restarted).toBe(true);
+		expect(last).toMatchObject({ failedTables: 1 });
+		expect(messages).toContain("CHECK constraint failed");
+	}, 120_000);
+
 	function wideIndexFixture(): {
 		readonly attempt: (
 			key: string,

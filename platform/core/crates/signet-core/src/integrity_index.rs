@@ -5,6 +5,12 @@ const MAX_FINDINGS: usize = 16;
 const MAX_STALLS: u32 = 16;
 pub(crate) const MIN_INDEX_PAGE: u32 = 64;
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct IntegrityFinding {
+    pub(crate) table: String,
+    pub(crate) messages: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct IndexRepair {
     pub(crate) messages: Vec<String>,
@@ -14,6 +20,8 @@ pub(crate) struct IndexRepair {
     pub(crate) reindexed: Vec<String>,
     #[serde(default)]
     pub(crate) chunked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) carried: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
