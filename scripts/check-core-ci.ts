@@ -61,6 +61,7 @@ export function auditCoreCi(sources: Readonly<Record<string, string>>): readonly
 				"LD_PRELOAD",
 				"platform/core/binding/test",
 				"platform/daemon/src/db/owner",
+				"--shard=${{ matrix.shard }}/${{ strategy.job-total }}",
 				"bun scripts/check-asan-reports.ts",
 			],
 			"core-ordering": ["tlc2.TLC", "WorkspaceOrdering.tla"],

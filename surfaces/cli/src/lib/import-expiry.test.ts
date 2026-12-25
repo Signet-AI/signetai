@@ -62,7 +62,33 @@ test("offline host timer clamps renewed import lifetime to the six-hour ceiling"
 	}
 });
 
+test("an offline import waits five idle minutes by default", async () => {
+	const root = mkdtempSync(join(tmpdir(), "import-default-expiry-"));
+	mkdirSync(join(root, "memory"));
+	const now = new Date().toISOString();
+	const host = await openOfflineCoreHost({
+		workspace: root,
+		now,
+		principal: portablePrincipal,
+		access: "write",
+		online: "refuse",
+		networkFilesystem: false,
+	});
+	const timers = spyOn(globalThis, "setTimeout");
+	try {
+		await host.initialize(now);
+		timers.mockClear();
+		await host.call("offline.importOpen", { now, principal: portablePrincipal });
+		expect(timers.mock.calls.map((call) => call[1])).toEqual([300000]);
+	} finally {
+		timers.mockRestore();
+		await host.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("an idle offline import expires, rolls back and releases its host locks", async () => {
+	const resourceIdleMs = 2000;
 	const root = mkdtempSync(join(tmpdir(), "import-expiry-"));
 	const now = new Date().toISOString();
 	mkdirSync(join(root, "memory"), { recursive: true });
@@ -73,6 +99,7 @@ test("an idle offline import expires, rolls back and releases its host locks", a
 		access: "write",
 		online: "refuse",
 		networkFilesystem: false,
+		resourceIdleMs,
 	});
 	try {
 		await host.initialize(now);
@@ -88,7 +115,7 @@ test("an idle offline import expires, rolls back and releases its host locks", a
 				relations: [],
 			},
 		});
-		await Bun.sleep(300750);
+		await Bun.sleep(resourceIdleMs + 750);
 		await expect(
 			host.call("offline.importCommit", {
 				now,
@@ -118,4 +145,4 @@ test("an idle offline import expires, rolls back and releases its host locks", a
 		await host.close();
 		rmSync(root, { recursive: true, force: true });
 	}
-}, 330000);
+}, 30000);

@@ -20,6 +20,7 @@ import {
 import { MAX_LLM_CONCURRENCY } from "./llm-concurrency-limits";
 import { logger } from "../../runtime/logging/logger";
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
+import { endStdin } from "../../runtime/service/child-stdin";
 import { which } from "../../runtime/service/which";
 
 const DEFAULT_MAX_LLM_CONCURRENCY = 2;
@@ -1634,7 +1635,7 @@ function runAcpxAttempt(
 					resolve({ text, usage: parsed ? parsed.tokens : acpxQuietUsage(stderr) });
 				}, "none"),
 		);
-		if (!terminationError) child.stdin?.end(prompt);
+		if (!terminationError) endStdin(child, prompt);
 	});
 }
 

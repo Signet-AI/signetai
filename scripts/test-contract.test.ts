@@ -23,10 +23,8 @@ const MAINTAINED_TEST_ROOTS = [
 ];
 
 const WORKSPACE_TEST_COMMAND = packageJson.scripts["test:workspace"];
-const DIRECTORY_TEST_COMMAND =
-	WORKSPACE_TEST_COMMAND.split(" && ").find((command) => command.startsWith("bun test ")) ?? "";
-const HERMETIC_TEST_COMMAND =
-	WORKSPACE_TEST_COMMAND.split(" && ").find((command) => command.startsWith("bun run test:hermetic ")) ?? "";
+const HERMETIC_TEST_COMMAND = packageJson.scripts["test:suite"];
+const PACKAGE_TEST_COMMAND = packageJson.scripts["test:packages"];
 const CLEARED_ENV_KEYS = [
 	"SIGNET_PATH",
 	"SIGNET_WORKSPACE",
@@ -90,10 +88,9 @@ test("the root test command covers every maintained test root", () => {
 	}
 
 	expect(HERMETIC_TEST_COMMAND).toContain("bun run test:hermetic ");
-	expect(DIRECTORY_TEST_COMMAND).toBe("");
 	expect(HERMETIC_TEST_COMMAND).not.toContain("--filter");
 	expect(HERMETIC_TEST_COMMAND).not.toContain("references");
-	expect(WORKSPACE_TEST_COMMAND).toContain("bun run --filter '@signet/docs' test:search");
+	expect(PACKAGE_TEST_COMMAND).toContain("bun run --filter '@signet/docs' test:search");
 });
 
 test("the hermetic test runner owns host-sensitive paths and overrides", () => {
@@ -201,11 +198,11 @@ test("hermetic environment", () => {
 });
 
 test("the root test command retains the Codex plugin package smoke test", () => {
-	expect(WORKSPACE_TEST_COMMAND).toContain("bun run --filter '@signet/codex-plugin' test");
+	expect(PACKAGE_TEST_COMMAND).toContain("bun run --filter '@signet/codex-plugin' test");
 });
 
 test("the root test command builds workspace runtime dependencies before hermetic test roots", () => {
-	expect(WORKSPACE_TEST_COMMAND).toContain("bun run build && bun run test:hermetic ");
+	expect(WORKSPACE_TEST_COMMAND).toBe("bun run build && bun run test:suite && bun run test:packages");
 });
 
 test("the root test contract installs OpenCode's runtime test dependency", () => {

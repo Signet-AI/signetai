@@ -32,12 +32,13 @@ test("PR baseline runs architecture audits, the complete workspace suite, and ty
 		"bun test scripts/strip-comments.test.ts scripts/check-production-comments.test.ts scripts/audit-database-ownership.test.ts scripts/audit-agent-identity.test.ts scripts/pr-baseline-workflow.test.ts",
 		"bun run typecheck",
 		"bun scripts/run-hermetic-tests.ts platform/core/binding/test/schema-parity.test.ts",
-		"run: bun run test",
+		"run: bun run build",
+		"run: bun run test:packages",
+		"run: bun run test:suite --shard=${{ matrix.shard }}/${{ strategy.job-total }}",
 	]) {
 		expect(source).toContain(command);
 	}
-	expect(source.indexOf("run: bun run test")).toBeLessThan(source.indexOf("bun run typecheck"));
-	expect(source).not.toContain("run: bun run build\n");
+	expect(source.indexOf("run: bun run build")).toBeLessThan(source.indexOf("bun run typecheck"));
 	expect(source).not.toContain("  typecheck:\n");
 });
 

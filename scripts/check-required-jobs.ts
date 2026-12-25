@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { finish } from "./core-guardrails.ts";
 
-export const requiredJobs = ["architecture", "build", "core-rust", "core-asan", "core-ordering"] as const;
+export const requiredJobs = ["architecture", "build", "test", "core-rust", "core-asan", "core-ordering"] as const;
 
 export function auditRequiredJobs(value: unknown): readonly string[] {
 	const results = z.record(z.string(), z.object({ result: z.string() })).parse(value);

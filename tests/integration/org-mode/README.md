@@ -2,7 +2,7 @@
 
 These tests check organization mode against real daemons: credential binding,
 classification and read isolation, Dreaming citation rules, attribution, and
-harness connection without leaked secrets. `acceptance.test.ts` holds the
+harness connection without leaked secrets. The `acceptance*.test.ts` files hold the
 AC1 to AC10 acceptance cases; `self.test.ts` checks the harness mechanics. The
 other `*.test.ts` files in this directory cover narrower organization-mode
 behavior with the same isolation.
@@ -24,7 +24,7 @@ BUN=$(command -v bun)
 (cd surfaces/cli && "$BUN" run build:workspace-deps)
 
 "$BUN" scripts/run-hermetic-tests.ts tests/integration/org-mode/self.test.ts
-"$BUN" scripts/run-hermetic-tests.ts tests/integration/org-mode/acceptance.test.ts
+"$BUN" scripts/run-hermetic-tests.ts tests/integration/org-mode/acceptance*.test.ts
 "$BUN" x tsc -p tests/integration/org-mode/tsconfig.json --noEmit
 "$BUN" x biome check tests/integration/org-mode evals/org-load
 ```
@@ -42,7 +42,7 @@ To test a compiled native binary:
 
 ```sh
 SIGNET_DAEMON_BIN=/absolute/path/to/signet-linux-x64 \
-  "$BUN" scripts/run-hermetic-tests.ts tests/integration/org-mode/acceptance.test.ts
+  "$BUN" scripts/run-hermetic-tests.ts tests/integration/org-mode/acceptance*.test.ts
 ```
 
 The binary runs directly with `SIGNET_DAEMON_ENTRYPOINT=1`, the same isolated

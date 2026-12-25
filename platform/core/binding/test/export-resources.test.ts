@@ -19,10 +19,10 @@ afterEach(() => {
 	for (const core of handles.splice(0)) core.close();
 });
 after(() => rmSync(root, { recursive: true, force: true }));
-function fixture() {
+function fixture(resourceIdleMs?: number) {
 	const path = join(root, `${sequence++}.db`);
 	copyFileSync(template, path);
-	const core = open(path, { now, networkFilesystem: false, requireWorkspaceLock: true });
+	const core = open(path, { now, networkFilesystem: false, requireWorkspaceLock: true, resourceIdleMs });
 	handles.push(core);
 	return { core, path, scratch: `${path}.core-exports` };
 }
@@ -408,18 +408,25 @@ test("export close releases its reader even when the obsolete scratch is inacces
 	maintenanceCall(core, "offline.exportClose", { scope, snapshotId: next.snapshotId });
 });
 
-test("export lifetime expires after five real monotonic minutes and releases the reader", {
-	timeout: 315000,
+test("a resource idle lifetime can only shorten the five-minute default", () => {
+	for (const resourceIdleMs of [0, 300001])
+		assert.throws(() => fixture(resourceIdleMs), { code: "INVALID_REQUEST", message: /resourceIdleMs/ });
+});
+
+test("export lifetime expires on the real monotonic clock and releases the reader", {
+	timeout: 30000,
 }, async () => {
-	const { core, scratch } = fixture();
+	const resourceIdleMs = 1500;
+	const { core, scratch } = fixture(resourceIdleMs);
 	const resource = begin(core);
+	assert.equal(Date.parse(resource.expiresAt) - Date.parse(now), resourceIdleMs);
 	core
 		.connection()
 		.exec(
 			"PRAGMA busy_timeout=0; INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('expiry','new','default','now','now')",
 		);
 	assert.equal(core.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number }>()?.busy, 1);
-	await new Promise((resolve) => setTimeout(resolve, 301100));
+	await new Promise((resolve) => setTimeout(resolve, resourceIdleMs + 1100));
 	assert.equal(core.connection().query("PRAGMA wal_checkpoint(TRUNCATE)").get<{ busy: number }>()?.busy, 0);
 	assert.equal(existsSync(scratch), false);
 	assert.throws(() => page(core, resource.snapshotId), { code: "SNAPSHOT_EXPIRED" });

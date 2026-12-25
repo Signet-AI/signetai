@@ -14,6 +14,8 @@ function childLaunch(): { readonly args: readonly string[]; readonly env: NodeJS
 async function main(): Promise<void> {
 	const launch = childLaunch();
 	const parentPid = process.ppid;
+	process.on("SIGTERM", () => forward("SIGTERM"));
+	process.on("SIGINT", () => forward("SIGINT"));
 
 	const child = spawn(process.execPath, launch.args, {
 		env: launch.env,
@@ -65,8 +67,6 @@ async function main(): Promise<void> {
 	parentWatch.unref();
 	process.stdin.once("end", closeAndExit);
 	process.stdin.once("close", closeAndExit);
-	process.once("SIGTERM", () => forward("SIGTERM"));
-	process.once("SIGINT", () => forward("SIGINT"));
 
 	const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve, reject) => {
 		child.once("error", reject);

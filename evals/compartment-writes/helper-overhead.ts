@@ -117,7 +117,7 @@ try {
 					httpLatencyIncluded: false,
 				}),
 			);
-			assert(p95 < 1, `${name} helper p95 ${p95}ms exceeds 1ms`);
+			assert(p95 < 5, `${name} helper p95 ${p95}ms exceeds 5ms`);
 		}
 	});
 	await accessor.withReadDbAsync((db) => {

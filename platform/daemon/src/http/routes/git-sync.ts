@@ -9,6 +9,7 @@ import {
 	inspectRootGit,
 } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
+import { endStdin } from "../../runtime/service/child-stdin";
 import { SecretKeyringError, getSecret, hasSecret } from "../../secrets/secrets.js";
 import { AGENTS_DIR } from "./state";
 import {
@@ -144,10 +145,7 @@ async function runBoundedCommand(cmd: string, args: string[], options?: CommandO
 		}, timeoutMs);
 		timer.unref?.();
 
-		if (options?.input) {
-			proc.stdin?.write(options.input);
-			proc.stdin?.end();
-		}
+		if (options?.input) endStdin(proc, options.input);
 
 		proc.stdout?.on("data", (d) => {
 			const chunk = d.toString();

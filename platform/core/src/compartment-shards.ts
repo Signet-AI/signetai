@@ -167,9 +167,9 @@ export function withFtsAdmissionWrites<T extends MigrationDb & { readonly inTran
 	};
 	const synchronized = <R>(run: () => R): R => {
 		if (inside) return run();
-		inside = true;
 		const nested = db.inTransaction;
 		db.exec(nested ? "SAVEPOINT fts_admission_write" : "BEGIN IMMEDIATE");
+		inside = true;
 		try {
 			bindVectorWriters();
 			const result = run();

@@ -169,11 +169,22 @@ export function runDbOwnerWorker(): void {
 	let coreConnection: Connection;
 	let coreHandle: CoreHandle;
 	const scopedHeads = new ScopedHeadCache((key) => {
-		withReadTransaction(() => {
+		writeTemporary(() => {
 			coreConnection.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
 			coreConnection.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
 		});
 	});
+	const writeTemporary = (run: () => void): void => {
+		coreConnection.exec("SAVEPOINT owner_temporary_write");
+		try {
+			run();
+		} catch (error) {
+			coreConnection.exec("ROLLBACK TO owner_temporary_write");
+			throw error;
+		} finally {
+			coreConnection.exec("RELEASE owner_temporary_write");
+		}
+	};
 	let headDataVersion: unknown;
 	const headClassificationScopes = new Map<string, string>();
 	let parentWatch: ReturnType<typeof setInterval> | undefined;
@@ -219,7 +230,7 @@ export function runDbOwnerWorker(): void {
 			authorityEpoch = BigInt(epoch);
 			const dirty = db.prepare("SELECT cache_key FROM temp.signet_head_dirty").all<{ cache_key: string }>();
 			for (const row of dirty) scopedHeads.invalidate(row.cache_key);
-			if (dirty.length > 0) withReadTransaction(() => coreConnection.exec("DELETE FROM temp.signet_head_dirty"));
+			if (dirty.length > 0) writeTemporary(() => coreConnection.exec("DELETE FROM temp.signet_head_dirty"));
 			if (activeJob?.id === event.jobId && activeJob.lane !== "read") flushFtsAdmissionWrites(db);
 		}
 		let frames: Iterable<string>;
@@ -1506,7 +1517,7 @@ export function runDbOwnerWorker(): void {
 			const value = await executeInitialization(job.request.agentsDir, context);
 			db = withFtsAdmissionWrites(db);
 			installAuthorityEpoch();
-			installHeadInvalidation();
+			writeTemporary(installHeadInvalidation);
 			return value;
 		}
 		if (job.request.kind === "auth_observations") {
@@ -1632,7 +1643,7 @@ export function runDbOwnerWorker(): void {
 				) {
 					scopedHeads.set(key, fence, { generated: true, status: result.status, content: result.content });
 					try {
-						withReadTransaction(() => {
+						writeTemporary(() => {
 							if (scopedHeads.get(key, fence) === undefined) return;
 							coreConnection
 								.prepare("INSERT INTO temp.signet_head_scopes(cache_key,agent_id,compartments_json) VALUES(?,?,?)")

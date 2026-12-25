@@ -15,7 +15,13 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { UnsafeAclError, windowsAcl, invalidatePrivate, rememberDirectoryMutation } from "./private-state/windows-acl";
+import {
+	AclChangedError,
+	UnsafeAclError,
+	windowsAcl,
+	invalidatePrivate,
+	rememberDirectoryMutation,
+} from "./private-state/windows-acl";
 import { parseOwner, ownerAlive, processOwner, processStart, type ProcessOwner } from "./private-state/process-owner";
 
 export { parseOwner, ownerAlive, processOwner, type ProcessOwner };
@@ -158,6 +164,15 @@ export async function privateDirectory(path: string): Promise<void> {
 	await protect(path, true);
 }
 export async function readPrivate(path: string, maxBytes = 1024 * 1024, allowSymlink = false): Promise<string | null> {
+	for (let retries = 3; ; retries--) {
+		try {
+			return await readPrivateOnce(path, maxBytes, allowSymlink);
+		} catch (error) {
+			if (!(error instanceof PrivateFileChangedError) || retries === 0) throw error;
+		}
+	}
+}
+async function readPrivateOnce(path: string, maxBytes: number, allowSymlink: boolean): Promise<string | null> {
 	let handle: FileHandle;
 	try {
 		if (!allowSymlink) await rejectDirectoryLinks(dirname(path));
@@ -192,6 +207,8 @@ export async function readPrivate(path: string, maxBytes = 1024 * 1024, allowSym
 			} catch (error) {
 				if (error instanceof UnsafeAclError)
 					throw new PrivateFileError("Unsafe permissions on credential file", { cause: error });
+				if (error instanceof AclChangedError)
+					throw new PrivateFileChangedError("Credential changed while verifying permissions", { cause: error });
 				throw error;
 			}
 			if (!allowSymlink && (await lstat(path)).isSymbolicLink())
@@ -232,11 +249,10 @@ interface LockParticipant extends ProcessOwner {
 	readonly choosing: boolean;
 	readonly ticket: number;
 }
-async function lockText(path: string, retries = 3): Promise<string | null> {
+async function lockText(path: string): Promise<string | null> {
 	try {
 		return await readPrivate(path, 4096);
 	} catch (error) {
-		if (error instanceof PrivateFileChangedError && retries > 0) return lockText(path, retries - 1);
 		if (!(error instanceof PrivateFileError)) throw error;
 		await rm(path, { force: true, recursive: true });
 		return null;

@@ -14,7 +14,8 @@ import {
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { join } from "node:path";
 import {
 	withFtsAdmissionWrites,
@@ -1413,5 +1414,35 @@ test("a flush publishes FTS admission an unwrapped statement on the writer left 
 		).toEqual([{ id: "native" }]);
 	} finally {
 		raw.close();
+	}
+});
+
+test("a standalone write waits for another process to release the write lock", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "fts-write-lock-"));
+	const path = join(directory, "owner.db");
+	const raw = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
+	try {
+		const db = withFtsAdmissionWrites(raw);
+		const holder = spawn(
+			process.execPath,
+			[
+				"-e",
+				`const { Database } = require("bun:sqlite");
+const db = new Database(${JSON.stringify(path)});
+db.exec("BEGIN IMMEDIATE");
+console.log("held");
+setTimeout(() => db.exec("COMMIT"), 300);`,
+			],
+			{ stdio: ["ignore", "pipe", "inherit"] },
+		);
+		const exited = once(holder, "exit");
+		await once(holder.stdout, "data");
+		db.prepare("INSERT INTO agents(id,created_at,updated_at) VALUES('waited','fixture','fixture')").run();
+		expect(raw.inTransaction).toBe(false);
+		expect(raw.prepare("SELECT id FROM agents WHERE id='waited'").get()).toEqual({ id: "waited" });
+		expect(await exited).toEqual([0, null]);
+	} finally {
+		raw.close();
+		rmSync(directory, { recursive: true, force: true });
 	}
 });

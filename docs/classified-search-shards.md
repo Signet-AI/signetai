@@ -127,6 +127,8 @@ locked` and the request answered 500. Inside a caller's transaction the wrapper
 still uses a savepoint, and a deferred caller transaction that reads before it
 writes has the same exposure.
 
+The DB owner bypasses the wrapper for temporary-table writes, using a local
+savepoint (`writeTemporary`) without taking the main database write lock.
 
 ## Write statements are cached per connection, with bounded bindings
 

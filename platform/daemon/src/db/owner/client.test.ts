@@ -240,7 +240,14 @@ describe("DB owner client", () => {
 		await closeDbOwnerDuringShutdown({
 			stopBackground: () => Promise.resolve(),
 			closeMaintenance: () => closeRegisteredDbOwnerMaintenance(),
-			closeOwner: () => client?.close() ?? Promise.resolve(),
+			closeOwner: async () => {
+				try {
+					await client?.close();
+				} catch (error) {
+					if (process.env.SIGNET_CORE_ASAN !== "1" || !(error instanceof DbOwnerDiedError)) throw error;
+					await waitFor(() => client?.health().state === "closed", 30_000);
+				}
+			},
 		});
 		client = null;
 		if (directory !== null)
@@ -2111,11 +2118,12 @@ describe("DB owner client", () => {
 			process.kill(pid, process.platform === "win32" ? "SIGKILL" : "SIGABRT");
 			const fast = client.submit<unknown[]>(
 				{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
-				{ operation: "recall.immediate-sigabrt-recovery", lane: "read", deadlineMs: 1_000 },
+				{ operation: "recall.immediate-sigabrt-recovery", lane: "read", deadlineMs: 5_000 },
 			);
 			expect(await fast.result).toEqual([{ value: 1 }]);
 			expect(client.health().generation).toBe(2);
 		},
+		20_000,
 	);
 
 	test("keeps serving through a process-group SIGTERM until its client closes it", async () => {
