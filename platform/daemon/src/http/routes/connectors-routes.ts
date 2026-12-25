@@ -42,7 +42,8 @@ export function registerConnectorRoutes(app: Hono): void {
 	});
 
 	app.post("/api/harnesses/regenerate", async (c) => {
-		reloadRuntimeConfig(AGENTS_DIR);
+		const config = reloadRuntimeConfig(AGENTS_DIR);
+		if (config?.valid === false) return c.json({ success: false, error: `Invalid agent.yaml: ${config.error}` }, 409);
 		const report = await projectHarnessIdentities(AGENTS_DIR, inspectGeneratedMemory);
 		if (report.source === "missing")
 			return c.json({ success: false, error: `No AGENTS.md in ${AGENTS_DIR} to regenerate from` }, 404);

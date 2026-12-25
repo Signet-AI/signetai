@@ -55,7 +55,8 @@ test("POST /api/harnesses/regenerate projects the configured workspace into conn
 		fixture,
 		`
 import { strict as assert } from "node:assert";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { openRuntimeConfig } from ${JSON.stringify(join(import.meta.dir, "../../config/runtime-config-store.ts"))};
 import { Hono } from ${JSON.stringify(require.resolve("hono"))};
 import { registerConnectorRoutes } from ${JSON.stringify(join(import.meta.dir, "connectors-routes.ts"))};
 const app = new Hono();
@@ -68,6 +69,14 @@ const projected = readFileSync(${JSON.stringify(join(home, ".config", "opencode"
 assert.ok(projected.includes("custom workspace instructions"));
 assert.ok(projected.includes(${JSON.stringify(join(workspace, "AGENTS.md"))}));
 assert.equal(existsSync(${JSON.stringify(join(home, ".gemini", "GEMINI.md"))}), false);
+openRuntimeConfig(${JSON.stringify(workspace)});
+writeFileSync(${JSON.stringify(join(workspace, "AGENTS.md"))}, "# edited instructions\\n");
+writeFileSync(${JSON.stringify(join(workspace, "agent.yaml"))}, "identity:\\n  mode: off\\nmemory:\\n  pipelineV2:\\n    reranker:\\n      device: gpu\\n");
+const refused = await app.request("/api/harnesses/regenerate", { method: "POST" });
+assert.equal(refused.status, 409);
+assert.match((await refused.json()).error, /reranker\\.device/);
+assert.equal(readFileSync(${JSON.stringify(join(home, ".config", "opencode", "AGENTS.md"))}, "utf8"), projected);
+writeFileSync(${JSON.stringify(join(workspace, "agent.yaml"))}, "identity:\\n  mode: managed\\n");
 rmSync(${JSON.stringify(join(workspace, "AGENTS.md"))});
 const missing = await app.request("/api/harnesses/regenerate", { method: "POST" });
 assert.equal(missing.status, 404);
