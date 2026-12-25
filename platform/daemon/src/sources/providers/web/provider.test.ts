@@ -253,6 +253,31 @@ describe("web-source-provider", () => {
 		expect(failures[0]?.source_external_id).toMatch(/^failure:[0-9a-f]{16}$/);
 	});
 
+	it("keeps the page after a comment that ends with --!>", async () => {
+		setWebRequestForTest(
+			async () =>
+				new Response(
+					"<html><head><title>Comment page</title></head><body><!-- note --!><article><h1>Comment page</h1><p>Text after the comment.</p></article></body></html>",
+					{ headers: { "content-type": "text/html" } },
+				),
+		);
+		const added = addWebSource({ url: "https://example.com/comment" }, dir);
+		if (added.ok === false) throw new Error(added.error);
+		await webSourceProvider.sync?.({
+			source: added.source,
+			agentsDir: dir,
+			agentId: "web-test-agent",
+			shouldContinue: () => true,
+		});
+		const page = getDbAccessor().withReadDb(
+			(db) =>
+				db
+					.prepare("SELECT content FROM memory_artifacts WHERE source_id = ? AND source_kind = 'source_web_page'")
+					.get(added.source.id) as Record<string, string> | undefined,
+		);
+		expect(page?.content).toContain("Text after the comment.");
+	});
+
 	it("treats a malformed canonical link as absent", async () => {
 		setWebRequestForTest(
 			async () =>
