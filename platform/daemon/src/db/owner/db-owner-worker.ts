@@ -21,6 +21,7 @@ import {
 	ownerOrphaned,
 	type Connection,
 	type CoreHandle,
+	type MaintenanceCommand,
 	maintenanceCall,
 } from "@signet/core-binding";
 import { DbOwnerEpochRetiredError, DbOwnerError } from "./errors";
@@ -151,6 +152,25 @@ export function shouldRecordDbOwnerCancellation(
 ): boolean {
 	if (jobId === activeJobId) return false;
 	return foregroundJobs.some((job) => job.id === jobId) || maintenanceJobs.some((job) => job.id === jobId);
+}
+
+function withinOwnerDeadline(command: MaintenanceCommand, deadlineAt: number): MaintenanceCommand {
+	const remainingMs = Math.max(1, Math.floor(deadlineAt - Date.now()));
+	if (command.op === "integrity.check") {
+		const { budget } = command.payload;
+		const deadlineMs = Math.min(budget.deadlineMs, remainingMs);
+		return { ...command, payload: { ...command.payload, budget: { ...budget, deadlineMs } } };
+	}
+	if (command.op === "integrity.step") {
+		const { limits } = command.payload;
+		if (remainingMs * 2 < limits.deadlineMs)
+			throw Object.assign(new Error("Integrity slice deadline was consumed by the owner queue"), {
+				code: "DB_OWNER_DEADLINE",
+			});
+		const deadlineMs = Math.min(limits.deadlineMs, remainingMs);
+		return { ...command, payload: { ...command.payload, limits: { ...limits, deadlineMs } } };
+	}
+	return command;
 }
 
 export function runDbOwnerWorker(): void {
@@ -1594,7 +1614,11 @@ export function runDbOwnerWorker(): void {
 					(job.lane === "verify" && (job.request.kind !== "integrity" || coreConnection.epoch <= 0)))
 			)
 				throw new Error("Mutating core operation requires a writable owner lane");
-			const result = maintenanceCall(coreHandle, op, payload);
+			const result = maintenanceCall(
+				coreHandle,
+				op,
+				withinOwnerDeadline(job.request.command, context.deadlineAt).payload,
+			);
 			if ("requestId" in payload) context.committed = true;
 			return result;
 		}
