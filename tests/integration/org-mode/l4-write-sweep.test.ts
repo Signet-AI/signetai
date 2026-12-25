@@ -13,7 +13,7 @@ test("A16 actual HTTP writes reject classified destinations without persisted si
 	const deadline = Date.now() + 180_000;
 	const sweep = await WriteSweep.create();
 	try {
-		await sweep.seed();
+		await sweep.seed(deadline);
 		const snapshot = () =>
 			sweep.read((db) =>
 				Object.fromEntries(
@@ -115,6 +115,11 @@ test("A16 actual HTTP writes reject classified destinations without persisted si
 					);
 				}),
 			"startup FTS recovery durably complete",
+			Math.max(0, deadline - Date.now() - 5_000),
+		);
+		await until(
+			() => Bun.file(join(sweep.daemon.workspace, "l4-vector-settled")).exists(),
+			"first vector maintenance pass settled",
 			Math.max(0, deadline - Date.now() - 5_000),
 		);
 		const auditsBefore = sweep.read((db) =>

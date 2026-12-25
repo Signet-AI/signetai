@@ -75,13 +75,20 @@ export class WriteSweep {
 			db.close();
 		}
 	}
-	async seed(): Promise<void> {
+	async seed(snapshotDeadline?: number): Promise<void> {
 		await this.daemon.stop();
 		const db = new Database(join(this.daemon.workspace, "data/signet.db"));
 		try {
 			const extension = findSqliteVecExtension();
 			assert(extension);
 			db.loadExtension(extension);
+			if (snapshotDeadline !== undefined) {
+				this.daemon.preload = join(import.meta.dir, "l4-snapshot-preload.ts");
+				const updated = db
+					.query("UPDATE auth_sessions SET last_used_at=? WHERE user_id=? AND kind='browser'")
+					.run(new Date(snapshotDeadline).toISOString(), this.userId);
+				assert.equal(updated.changes, 1);
+			}
 			for (const suffix of ["agent", "session", "source"]) {
 				db.query("INSERT INTO classifications(id,name) VALUES(?,?)").run(`cls_l4_${suffix}`, `L4 ${suffix}`);
 				db.query("INSERT INTO classification_audience VALUES(?,'user',?)").run(`cls_l4_${suffix}`, this.userId);
