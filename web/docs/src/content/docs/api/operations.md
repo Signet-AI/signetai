@@ -968,19 +968,18 @@ outcome, success }`. Refusals give `error`, `reason`, `outcome`, and `success: f
 | `404` | `reason: "no_backup"`. No rollback backup is waiting for verification. |
 | `409` | `reason: "not_parked"` (the daemon is usually still verifying automatically) or `"in_progress"` (another manual verification is running). |
 
-### GET /api/repair/integrity-check
+### POST /api/repair/integrity-check
 
 Run SQLite `integrity_check` on the whole database. If it finds a problem, also
-run `quick_check`.
+run `quick_check`. Takes no body.
 
 **Response**: `{ ok, messages, quickCheck, fullCheck, clearedFindings }`.
 `quickCheck` and `fullCheck` are each `{ ok, messages }`; the top-level `ok` and
 `messages` repeat `fullCheck`. A result with problems is still `200`.
 
-`clearedFindings` lists the tables that failed an earlier background check and
-passed this one. When it is not empty, the daemon starts a new background check
-to update `databaseIntegrity`. A table that still has a problem keeps its
-finding.
+If the whole database passes, `clearedFindings` lists the tables that failed an
+earlier background check, and the daemon starts a new background check to update
+`databaseIntegrity`. If anything fails, nothing is cleared.
 
 | Status | Meaning |
 |---|---|

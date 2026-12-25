@@ -76,10 +76,10 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 | Also in `databaseIntegrity` | Action |
 | --- | --- |
 | `repairGuidance` names `signet repair migration-verify` | Run [that command](/cli/operations/#signet-repair-migration-verify). |
-| `incrementalProgress.unverifiedIndexes` lists indexes, rows too large to read in one slice, or a damaged or repaired table that could not be checked again | Run [`GET /api/repair/integrity-check`](/api/operations/#get-apirepairintegrity-check) at a quiet time to check the whole database. See below. |
+| `incrementalProgress.unverifiedIndexes` lists indexes, rows too large to read in one slice, or a damaged or repaired table that could not be checked again | Run [`POST /api/repair/integrity-check`](/api/operations/#post-apirepairintegrity-check) at a quiet time to check the whole database. See below. |
 | Neither | The check is still running or stopped early. Look at `phase`, `incrementalProgress`, and the daemon log. |
 
-Signet remembers a table that failed a check until the table passes one. If the table has since grown too large for the background check, it stays listed even after you fix the data. Run the full check to clear it: `clearedFindings` in the response names the tables it cleared, and the daemon then starts a new background check to update `/health`. A table that still has a problem stays listed. While the full check runs, other database work waits, up to 15 minutes on a large database.
+Signet remembers a table that failed a check until a check of that table passes. If the table has since grown too large for the background check, or was renamed or dropped, it stays listed even after you fix the data. Run the full check to clear it. If the whole database passes, `clearedFindings` in the response names the tables it cleared, and the daemon starts a new background check to update `/health`. If anything still fails, every table stays listed. While the full check runs, other database work waits, up to 15 minutes on a large database.
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If that check finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
 

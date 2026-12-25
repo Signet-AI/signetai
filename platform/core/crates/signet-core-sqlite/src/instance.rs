@@ -598,12 +598,12 @@ impl Instance {
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                let scan = signet_core::executor::run_read(&mut self.conn, |tx| {
+                let check = signet_core::executor::run_read(&mut self.conn, |tx| {
                     tx.with_maintenance_budget(&request.budget, |tx| {
                         signet_core::integrity_ops::full_check_scan(tx, &request)
                     })
                 })?;
-                let response = if scan.check.ok || !scan.cleared_findings.is_empty() {
+                let response = if check.ok && matches!(check.phase, IntegrityPhase::Complete) {
                     signet_core::executor::run_write(
                         &mut self.conn,
                         self.epoch,
@@ -613,12 +613,16 @@ impl Instance {
                         &request.now,
                         |tx| {
                             tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-                                signet_core::integrity_ops::full_check_commit(tx, &request, &scan)
+                                signet_core::integrity_ops::full_check_commit(tx, &request, &check)
                             })
                         },
                     )?
                 } else {
-                    scan
+                    IntegrityFullCheckResponse {
+                        check,
+                        cleared_findings: Vec::new(),
+                        sweep_restarted: false,
+                    }
                 };
                 serde_json::to_value(response)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))

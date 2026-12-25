@@ -655,7 +655,7 @@ export function registerRepairRoutes(
 		}
 	});
 
-	app.get("/api/repair/integrity-check", async (c) => {
+	app.post("/api/repair/integrity-check", async (c) => {
 		try {
 			return json(c, await runOperatorIntegrityCheck(resolveRepairContext(c)));
 		} catch (error) {

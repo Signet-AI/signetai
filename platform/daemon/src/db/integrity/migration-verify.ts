@@ -621,7 +621,7 @@ export async function runOperatorIntegrityCheck(
 			const budget = committedFullIntegrityBudget(deadlineMs);
 			const { initialization, staleEpoch } = owner.health();
 			const recordable = initialization === "ready" && staleEpoch !== true;
-			const { check, clearedFindings } = recordable
+			const { check, clearedFindings, sweepRestarted } = recordable
 				? await submit<IntegrityFullCheckResponse>({
 						op: "integrity.fullCheck",
 						payload: {
@@ -639,6 +639,7 @@ export async function runOperatorIntegrityCheck(
 							payload: { principal, mode: "full", budget },
 						}),
 						clearedFindings: [],
+						sweepRestarted: false,
 					};
 			const fullCheck = checkStatus(check);
 			const quickCheck = fullCheck.ok
@@ -654,7 +655,7 @@ export async function runOperatorIntegrityCheck(
 						messages: [error instanceof Error ? error.message : String(error)],
 					}));
 			if (fullCheck.ok) invalidateDegradedIntegritySweep(previousSweep);
-			if (clearedFindings.length > 0) runtime.resweep?.();
+			if (sweepRestarted) runtime.resweep?.();
 			runtime.log?.("Manual database integrity check finished", {
 				ok: fullCheck.ok,
 				problems: fullCheck.messages.length,
@@ -718,7 +719,7 @@ export async function verifyParkedMigration(
 				status = resolved.checkpoint.status;
 				messages = resolved.messages;
 				auditId = resolved.auditId ?? null;
-				if (resolved.clearedFindings.length > 0) runtime.resweep?.();
+				if (resolved.sweepRestarted) runtime.resweep?.();
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				runtime.log?.("Manual migration verification owner reply failed; checking durable status", {

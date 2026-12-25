@@ -1,6 +1,6 @@
 use crate::{Error, Params, Result, Rows, Value, executor::Tx};
 
-pub(crate) const STATE_SEPARATOR: char = '\u{1f}';
+const STATE_SEPARATOR: char = '\u{1f}';
 const MAX_FINDINGS: usize = 16;
 const MAX_STALLS: u32 = 16;
 pub(crate) const MIN_INDEX_PAGE: u32 = 64;
@@ -8,7 +8,15 @@ pub(crate) const MIN_INDEX_PAGE: u32 = 64;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct IntegrityFinding {
     pub(crate) table: String,
+    #[serde(default)]
+    pub(crate) rootpage: i64,
     pub(crate) messages: Vec<String>,
+}
+
+impl IntegrityFinding {
+    pub(crate) fn covers(&self, table: &str, rootpage: i64) -> bool {
+        self.table == table && self.rootpage == rootpage
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
