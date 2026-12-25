@@ -37,7 +37,7 @@ The daemon has one folder per feature under `platform/daemon/src`: `memory/`, `r
 
 `platform/core/src` is the older TypeScript package `@signet/core`. It still exports shared types and helpers, but new storage logic goes into the Rust crates.
 
-Only one SQLite library may open a workspace database in a process. Two separately linked SQLite copies keep separate lock state and can corrupt the file, so every workspace connection, including test fixtures, goes through the core binding.
+Two separately linked SQLite copies in one process can corrupt a database, so every workspace connection, including test fixtures, goes through the core binding.
 
 ## How data moves
 
@@ -77,14 +77,6 @@ Transcripts, source files, and memories the user wrote are evidence. Signet stor
 
 `MEMORY.md` is a projection of the memory head stored in the database. If the file and the database disagree, the database wins. A user-authored `MEMORY.md` blocks the projection instead of being overwritten.
 
-### Content normalization
-
-Before storing a memory, Signet converts line endings to `\n` and trims leading and trailing whitespace. Internal whitespace is kept. A separate normalized form lowercases the text, collapses runs of whitespace, and drops trailing `.,!?;:`. That form feeds the content hash used for deduplication, so two inputs can match without either stored copy being rewritten. See [Content normalization and deduplication](/pipeline/extraction-decisions/#content-normalization-and-deduplication).
-
-### Retention
-
-Retention removes expired tombstones and the rows derived from them in bounded batches. It does not rewrite evidence that is still live. The windows and batch sizes are in [Retention](/pipeline/workers-maintenance/#retention).
-
 ### Workspace
 
 A workspace holds identity files, skills, configuration, transcripts, source artifacts, and the SQLite database. The daemon is the supported writer; editing the database by hand is not supported. See [Workspace and identity](/configuration/workspace-identity/) and [Workspace v2](/workspace-v2/) for the layout.
@@ -94,9 +86,7 @@ A workspace holds identity files, skills, configuration, transcripts, source art
 These services surround the evidence path. Each one has an owning page.
 
 - **Authentication.** The daemon enforces auth mode, roles, scopes, and rate limits in its HTTP middleware. See [Modes](/auth/#modes), [Roles and scopes](/auth/#roles-and-scopes), and [Rate limits](/auth/#rate-limits).
-- **Usage analytics.** `telemetry/usage/analytics.ts` keeps in-memory counters per endpoint, actor, provider, and connector, a ring buffer of recent errors, and latency histograms. They reset when the daemon restarts. Durable history lives in `memory_history` and the logs. Routes are in [Telemetry and logs](/api/telemetry-logs/).
-- **Sources.** Source providers (Obsidian, GitHub, Notion, Discord, web pages, and harness memory files) live under `sources/providers/`, and file imports under `sources/imports/`. Providers index external content in place. `sources/lifecycle/` owns what every kind shares: settings changes, index jobs, health, and removal, which purges what a source indexed. See [Sources](/sources/).
-- **Diagnostics.** `telemetry/diagnostics/diagnostics.ts` reads health signals for the queue, storage, index, provider, mutation, duplicate, connector, update, and graph domains and combines them into a weighted score from 0 to 1. A score of 0.8 or more is `healthy`, 0.5 or more is `degraded`, and anything lower is `unhealthy`. Routes are in [Operations API](/api/operations/).
-- **Repair and maintenance.** Repair actions in `db/maintenance/repair-actions.ts` pass a gate that checks the `autonomous` settings and, for agent callers, cooldowns and hourly budgets. The maintenance worker reads diagnostics on a timer and runs or logs the recommended repairs. See [Maintenance](/pipeline/workers-maintenance/#maintenance) and [Repair gate and audit](/diagnostics/#repair-gate-and-audit).
+- **Sources.** Source providers (Obsidian, GitHub, Notion, Discord, web pages, and harness memory files) live under `sources/providers/`, and file imports under `sources/imports/`. Providers index external content in place. `sources/lifecycle/` owns what every kind shares. See [Sources](/sources/).
+- **Repair and maintenance.** Repair actions pass a gate that checks the `autonomous` settings. The maintenance worker reads diagnostics on a timer and runs or logs the recommended repairs. See [Maintenance](/pipeline/workers-maintenance/#maintenance) and [Repair gate and audit](/diagnostics/#repair-gate-and-audit).
 
 For routes and request schemas, see the [HTTP API reference](/api/).

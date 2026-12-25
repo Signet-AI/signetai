@@ -3,8 +3,6 @@ title: "Telemetry and logs API"
 description: "Analytics, telemetry, log, and MCP endpoints."
 ---
 
-Analytics, telemetry, log, and MCP endpoints.
-
 [Back to HTTP API overview](/api/).
 
 For what the telemetry collector records, consent, and configuration, see
@@ -72,15 +70,14 @@ header; requests without it are not counted there.
 ```
 
 `errors` is oldest first and may include `requestId`, `memoryId`, and `actor`.
-The daemon keeps the last 500 errors. `summary` counts all kept errors by
-`code`, ignoring the query filters.
+`summary` counts errors by `code`, ignoring the query filters.
 
 ### GET /api/analytics/latency
 
 Returns `{ p50, p95, p99, count, mean }` in milliseconds for each group:
 `remember`, `recall`, `mutate`, `jobs`, `predictor_score`, and
-`predictor_train`. Each group keeps its last 1,000 samples. A group with no
-samples reports zeros.
+`predictor_train`. A group with no samples reports
+zeros.
 
 ### GET /api/analytics/logs
 
@@ -99,12 +96,10 @@ organization, but requires `analytics`.
 }
 ```
 
-`mutation` is the database owner's mutation diagnostics. `recentErrors` is up
-to 50 recent errors with stage `mutation`, shaped as in
+`mutation` holds mutation diagnostics. `recentErrors` is up to 50 recent errors
+with stage `mutation`, shaped as in
 [`GET /api/analytics/errors`](#get-apianalyticserrors). `errorSummary` is the
-same as `summary` there. Returns `503` with
-`{ "error": "Database owner unavailable" }` when the database owner is not
-running.
+same as `summary` there. Returns `503` when the database is unavailable.
 
 ### GET /api/analytics/continuity
 
@@ -173,11 +168,8 @@ All telemetry routes require the `analytics` permission.
 The events, stats, export, and health routes read the daemon's telemetry
 collector. When the collector is off (see [Opt out](/analytics/#opt-out)),
 events, stats, and health return the empty responses noted below, and export
-returns `404`. A failed collector read also looks
-empty: events returns an empty list, stats returns zero counts with
-`enabled: true`, and export returns an empty `200` body. The memory-search
-routes read the local
-recall QA ledger, which records searches only while
+returns `404`. The memory-search routes read the local recall QA ledger,
+which records searches only while
 `memory.pipelineV2.telemetry.memorySearchQaEnabled` is `true`. That ledger
 stores query text and result content.
 
@@ -248,12 +240,12 @@ A summary of the collector's delivery state, without event contents.
 
 | Field | Meaning |
 |---|---|
-| `status` | `local-only` when no delivery host is configured. `degraded` when delivery has failed in the last 24 hours, failures are ongoing, or the oldest unsent event is older than two flush intervals. Otherwise `healthy`. |
+| `status` | `local-only` when no delivery host is configured. `degraded` when delivery has failed recently or unsent events are overdue. Otherwise `healthy`. |
 | `bufferedEventCount` | Events in memory not yet written locally. |
 | `queuedUnsentEventCount` | Buffered plus stored events not yet delivered. |
 | `*AgeSec` | Seconds since that event. `null` when it has not happened. |
 | `recentDelivery*Count` | Delivery attempts in the current 24-hour window. |
-| `backoffActive` | `true` after repeated consecutive failures, while delivery backs off. |
+| `backoffActive` | `true` while delivery is paused after repeated failures. |
 
 Returns `{ "enabled": false }` when the collector is off.
 
@@ -306,15 +298,9 @@ Aggregates over the newest 10,000 collector events at or after `since`.
       "cacheAccountingAvailablePasses": 8,
       "cacheAccountingUnavailablePasses": 4,
       "hitRate": 0.75,
-      "byProvider": [
-        { "provider": "anthropic", "cacheRequests": 12, "cacheHits": 6, "cacheMisses": 2, "cacheUnknown": 4, "cacheWrites": 2, "cacheAccountingAvailablePasses": 8, "cacheAccountingUnavailablePasses": 0, "hitRate": 0.75 }
-      ],
-      "byModel": [
-        { "model": "claude-test", "cacheRequests": 12, "cacheHits": 6, "cacheMisses": 2, "cacheUnknown": 4, "cacheWrites": 2, "cacheAccountingAvailablePasses": 8, "cacheAccountingUnavailablePasses": 0, "hitRate": 0.75 }
-      ],
-      "byWorkloadClass": [
-        { "workloadClass": "memory_extraction", "cacheRequests": 12, "cacheHits": 6, "cacheMisses": 2, "cacheUnknown": 4, "cacheWrites": 2, "cacheAccountingAvailablePasses": 8, "cacheAccountingUnavailablePasses": 0, "hitRate": 0.75 }
-      ]
+      "byProvider": [{ "provider": "anthropic", "cacheRequests": 12, "...": "same counters and hitRate" }],
+      "byModel": [{ "model": "claude-test", "cacheRequests": 12, "...": "same counters and hitRate" }],
+      "byWorkloadClass": [{ "workloadClass": "memory_extraction", "cacheRequests": 12, "...": "same counters and hitRate" }]
     },
     "cost": 0.45,
     "artifactsConsidered": 36,
@@ -335,33 +321,7 @@ Aggregates over the newest 10,000 collector events at or after `since`.
       { "code": "completed", "calls": 8 },
       { "code": "no_work", "calls": 4 }
     ],
-    "byMode": [
-      {
-        "mode": "incremental",
-        "calls": 12,
-        "tokensInput": 180000,
-        "tokensOutput": 24000,
-        "cost": 0.45,
-        "cacheRequests": 12,
-        "cacheHits": 6,
-        "cacheMisses": 2,
-        "cacheUnknown": 4,
-        "cacheWrites": 2,
-        "cacheAccountingAvailablePasses": 8,
-        "cacheAccountingUnavailablePasses": 4,
-        "hitRate": 0.75,
-        "artifactsConsidered": 36,
-        "memoriesCreated": 8,
-        "memoriesUpdated": 0,
-        "memoriesSuperseded": 3,
-        "memoriesRetired": 1,
-        "claimsChanged": 11,
-        "relationshipsChanged": 4,
-        "provenanceLinksChanged": 14,
-        "toolCalls": 96,
-        "durationMs": 182000
-      }
-    ]
+    "byMode": [{ "mode": "incremental", "calls": 12, "...": "see the table below" }]
   },
   "recall": {
     "calls": 80,
@@ -423,10 +383,11 @@ Returns `{ "enabled": false }` when the collector is off.
 
 | Block | Notes |
 |---|---|
-| `llm`, `embedding`, `dreaming`, `sessions` | Each also has a `coverage` object keyed by `provider_reported`, `locally_estimated`, `configured_rate`, `local_zero_cost`, `unavailable`, and `mixed`, each with `calls`, `tokens`, and `cost`. `mixed` is a session total that combines more than one accounting source; it is not missing accounting. |
+| `llm`, `embedding`, `dreaming`, `sessions` | Each also has a `coverage` object keyed by how usage was accounted (`provider_reported`, `locally_estimated`, `configured_rate`, `local_zero_cost`, `unavailable`, or `mixed`), each with `calls`, `tokens`, and `cost`. |
 | `llm.p50`, `llm.p95`, `recall.p50`, `recall.p95` | Milliseconds. |
 | `embedding` | Costs are USD. `bySource` is sorted by tokens, largest first. |
-| `dreaming.cacheAccounting` | Counts only passes where the provider reported cache fields. `cacheAccountingUnavailablePasses` counts the rest; their counters are not treated as zero. `hitRate` is `cacheHits / (cacheHits + cacheMisses)`, or `null` when both are zero. `byProvider`, `byModel`, and `byWorkloadClass` use the same fields; `byMode` repeats the cache totals per Dreaming mode. |
+| `dreaming.cacheAccounting` | Cache counts cover only passes where the provider reported cache fields. `hitRate` is `cacheHits / (cacheHits + cacheMisses)`, or `null` when both are zero. |
+| `dreaming.byMode` | Per Dreaming mode: `calls`, `tokensInput`, `tokensOutput`, `cost`, the cache totals, the counts from `artifactsConsidered` through `toolCalls`, and `durationMs`. |
 | `recall.outcomes` | `returned` counts outcomes with delivery state `returned`; `delivered` counts `injected` or `consumed`. |
 | `sessions` | Totals from `session.end` events. These overlap event-level totals; do not add them together. |
 | `pipelineErrors`, `pipelineErrorsByStage`, `pipelineErrorsByCode` | Raw failed attempts. |
@@ -529,14 +490,12 @@ except `offset`. Each record has the item shape shown there.
 
 | Parameter | Type | Description |
 |---|---|---|
-| `limit` | integer | Most records to export. Default 10000, clamped to 1-10000. A missing or non-numeric value uses 10000. |
+| `limit` | integer | Most records to export. Default 10000, clamped to 1-10000. |
 
-**Response**: `200`, `Content-Type: application/x-ndjson`, streamed. Records are
-separated by a newline, with no trailing newline. The daemon reads the ledger
-in pages and writes as the client reads, so a slow client slows the export.
+**Response**: `200`, `Content-Type: application/x-ndjson`, streamed.
 
-Once the response has started, a failure is reported in-band: the last record
-is `{ "kind": "error", "error": "<code>" }` and the export is incomplete.
+If the export fails after the response has started, the last record is
+`{ "kind": "error", "error": "<code>" }` and the export is incomplete.
 
 | `error` | When |
 |---|---|
@@ -544,8 +503,7 @@ is `{ "kind": "error", "error": "<code>" }` and the export is incomplete.
 | `export_row_too_large` | A single record is larger than 4 MiB. The export stops at that record. |
 | `export_failed` | A database read or encoding failed. |
 
-Closing the connection stops further reads. Scope and permission errors are
-returned before the stream starts, with the statuses listed for
+Errors before the stream starts use the statuses listed for
 `GET /api/telemetry/memory-search`.
 
 ## Logs
@@ -566,7 +524,7 @@ Recent entries from the daemon's log files, oldest first.
 
 | Parameter | Type | Description |
 |---|---|---|
-| `limit` | integer | Most recent entries to return. Default 100. Outside an organization, filters apply to the latest `2 × limit` lines of each log file, so an empty result does not prove that no older entry matches. |
+| `limit` | integer | Most recent entries to return. Default 100. Filters search recent entries only; raise `limit` to look further back. |
 | `level` | string | Minimum level: `debug`, `info`, `warn`, or `error`. |
 | `category` | string | Exact category, for example `memory` or `pipeline`. |
 | `since` | string | ISO timestamp lower bound. |
@@ -601,8 +559,8 @@ shape above, as it is written:
 data: {"timestamp":"2026-02-21T10:00:00.000Z","level":"info","category":"memory","message":"Memory saved"}
 ```
 
-The stream stays open until the client disconnects. If the client falls behind,
-entries are dropped.
+The stream stays open until the client disconnects. A client that reads too
+slowly misses entries.
 
 ### Logs in an organization
 
@@ -619,40 +577,34 @@ invalid value returns `400 invalid_log_query`.
 
 Entries have `timestamp`, `level`, `category`, `message`, and
 `redacted: true`. `GET /api/logs` returns
-`{ logs, count, redacted: true }` from a bounded set of recent entries; not
-every entry the daemon has logged is kept. Recent entries are grouped by
-agent and compartment, plus one group for system logs, and the daemon keeps
-at most 1,024 groups after it starts. Entries for a new group past that limit
-are not kept. The stream still delivers them.
+`{ logs, count, redacted: true }` from recent entries only.
 
 `GET /api/logs/stream` first sends
 `{ "type": "connected", "redacted": true, "maxDurationMs": 60000, "maxEvents": <limit> }`.
 It closes after 60 seconds or when the session expires, after `limit` entries,
 or after an event `{ "type": "error", "reason": "scope_changed" | "log_capacity" }`.
-Reconnect to keep reading. The daemon allows 32 log streams at once and 2 per
-user; beyond that the request gets `429 log_capacity`. See
+Reconnect to keep reading. Each user can have 2 log streams open; past that,
+or when the daemon is at its limit, the request gets `429 log_capacity`. See
 [Organization administration](/organization/administration/).
 
 ## MCP server
 
 ### ALL /mcp
 
-Model Context Protocol endpoint over Streamable HTTP. The daemon is stateless:
-it creates a transport for each request and closes it when the request ends.
-No session id is issued. For the tools it exposes, see
+Model Context Protocol endpoint over Streamable HTTP. It is stateless: no
+session id is issued. For the tools it exposes, see
 [MCP server](/mcp/).
 
-Tool calls run through the daemon's HTTP API with the request's
-`Authorization` header (and session cookie and `x-signet-csrf` header, when
-present), so each tool is subject to its route's permissions. The `agentId`
+Tool calls use the request's credentials, so each tool is subject to its
+route's permissions. The `agentId`
 query parameter or the `x-signet-agent-id` header selects a default agent
 that many tools use. To choose the agent explicitly, pass the tool's
-`agent_id` argument where it has one, as in `memory_get`.
+`agent_id` argument where it has one.
 
 | Method | Behavior |
 |---|---|
 | `POST` | JSON-RPC message or batch. The `Accept` header must list both `application/json` and `text/event-stream` (`406` otherwise), and `Content-Type` must be `application/json` (`415` otherwise). Responses are JSON, except that a body with only notifications or responses gets `202` with an empty body. |
-| `GET` | Requires `Accept: text/event-stream` (`406` otherwise). The transport closes when the request ends, so the server sends no notifications. |
+| `GET` | Requires `Accept: text/event-stream` (`406` otherwise). The server sends no notifications. |
 | `DELETE` | Returns `200` with an empty body. |
 | Other | `405` with `Allow: GET, POST, DELETE`. |
 
@@ -665,7 +617,7 @@ that many tools use. To choose the agent explicitly, pass the tool's
 | `413` | The JSON body is larger than 512 KiB (JSON-RPC error `-32000`). |
 | `503` | Too many MCP requests are running. See [Busy responses](/api/#busy-responses). |
 
-The `503` admission response is a JSON-RPC error with `reason: "admission"`:
+The `503` response is a JSON-RPC error with `reason: "admission"`:
 
 ```json
 {

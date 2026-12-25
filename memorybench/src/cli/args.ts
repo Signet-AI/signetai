@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import type { BenchmarkConfig } from "../types/benchmark"
 
+
 export function parseCommaSeparated(value: string | undefined): string[] {
   if (!value) return []
   return value

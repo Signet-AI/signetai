@@ -3,7 +3,6 @@ title: "Memory API"
 description: "Create, retrieve, revise, recall, and embed memories."
 ---
 
-HTTP routes for memories, from writes through recall and embedding inspection.
 For what memory is and how Signet uses it, see [Memory](/memory/).
 
 ## In this section

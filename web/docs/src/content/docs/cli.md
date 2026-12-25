@@ -3,9 +3,7 @@ title: "CLI Reference"
 description: "Every signet command, what it does, and where it is documented."
 ---
 
-`signet` is the command-line interface to Signet. It sets up a workspace, runs the daemon, reads and writes memory, connects harnesses, and administers organizations. Run `signet <command> --help` for the options in your installed release, and `signet --version` for its version.
-
-> Workspace note: check which workspace a command will use with `signet workspace status`. The resolution order is in [Workspace selection](/configuration/workspace-identity/#workspace-selection).
+`signet` is the command-line interface to Signet. Run `signet <command> --help` for the options in your installed release, and `signet --version` for its version.
 
 Global options such as `--json`, `--local`, `--org`, `--url`, and `--agent` are listed in [Choose a target](/cli/organization/#choose-a-target). Exit codes are in [Exit codes and automation](/cli/environment/).
 

@@ -26,18 +26,17 @@ All three accept `--url` and `--json`.
 `signet login`:
 
 - Prints an approval URL and a code, and opens the URL in your browser. `--device-code` prints them without opening a browser.
-- Waits up to 10 minutes for you to approve.
-- Saves the sign-in privately and remembers the URL as your default target. The credential is never printed.
-- Then lists the harnesses it detects on this machine. In a terminal it asks before connecting each one; otherwise it prints the `signet connect` command to run.
+- Remembers the URL as your default target.
+- Offers to connect the harnesses it finds on this machine.
 - Refuses `--non-interactive`. In scripts, provide a credential through the environment instead. See [Environment variables](/configuration/environment/).
 
-`signet logout` always clears the local sign-in. If the server could not confirm the sign-out, it prints "Signed out locally; server revocation was not confirmed."
+`signet logout` always clears the local sign-in.
 
 A personal workspace needs no login. To manage devices, sessions, and your password, see [`signet auth`](/cli/organization/#signet-auth).
 
 ## `signet remote`
 
-Makes this Signet reachable from your other devices over HTTPS. Run it on the machine that hosts Signet. It talks to the daemon over the private socket, so it needs no login.
+Makes this Signet reachable from your other devices over HTTPS. Run it on the machine that hosts Signet. It needs no login.
 
 ```bash
 signet remote enable
@@ -50,7 +49,7 @@ signet remote disable
 |---|---|
 | `signet remote enable` | Share this Signet with `tailscale serve`, or through your own HTTPS proxy with `--public-url`. Prints the `signet setup --join` command for your other devices. |
 | `signet remote status` | Show whether remote access is on. |
-| `signet remote disable` | Remove Signet's `tailscale serve` handler, clear the public URL, and remove the trusted proxies `enable` added. |
+| `signet remote disable` | Turn remote access off and undo what `enable` set up. |
 
 `enable` options:
 
@@ -64,21 +63,13 @@ signet remote disable
 
 What `enable` does:
 
-1. On a personal workspace, it offers to run [`signet org convert`](/cli/organization/#signet-org-convert) first. If you decline, or run without a terminal and without `--yes`, it prints `signet org convert` and exits `2`.
-2. With Tailscale, it adds `tailscale serve --bg --https=443 http://127.0.0.1:<port>` and trusts loopback as a proxy.
-3. It checks the HTTPS URL with a one-time code before it reports success. If the check fails, it undoes its remote-access changes. If that undo also fails, the daemon returns `remote_enable_rollback_failed`; run `signet remote disable`, then check `signet remote status`. A conversion from step 1 stays; undo it with `signet org convert --revert` if you need to.
+1. On a personal workspace, it offers to run [`signet org convert`](/cli/organization/#signet-org-convert) first. Without a terminal, pass `--yes --password-stdin`.
+2. With Tailscale, it shares the daemon through `tailscale serve` on port 443.
+3. It checks the HTTPS URL before it reports success. If the check fails, it undoes its remote-access changes but keeps the conversion from step 1; undo that with `signet org convert --revert`. If it fails with `remote_enable_rollback_failed`, run `signet remote disable`, then check `signet remote status`.
 
-It refuses while Tailscale Funnel forwards to Signet, and it never replaces another app's serve handler. `status` and `disable` also work on a personal workspace, where they clean up anything left from an earlier organization. All three are safe to repeat.
+It refuses while Tailscale Funnel forwards to Signet.
 
-| Exit code | Meaning |
-|---:|---|
-| `0` | Done. |
-| `1` | Other failure, including a `SIGNET_DAEMON_URL` that is not this machine. |
-| `2` | Convert the workspace first, or finish `signet setup --host`; or a password is required. |
-| `3` | Not signed in (HTTP 401). |
-| `4` | The daemon refused a caller that is not on the host (`host_operation_local_only`). |
-
-See [Remote connectors](/remote-connectors/) for connecting the other devices.
+See [Exit codes](/cli/environment/#exit-codes) for scripts, and [Remote connectors](/remote-connectors/) for connecting the other devices.
 
 ## `signet connect`, `signet disconnect`, and `signet connector`
 
@@ -94,12 +85,12 @@ signet disconnect codex
 
 | Command | What it does |
 |---|---|
-| `signet connect <harness>` | Get a key for a harness, store it in a private key file, and install the harness integration. |
+| `signet connect <harness>` | Install the harness integration and, for an organization, its key. |
 | `signet connector install <harness>` | Same as `connect`. |
 | `signet connector rotate <harness>` | Replace the harness key, then request revocation of the old key. |
 | `signet disconnect <harness>` | Remove the integration and its stored credential, then request revocation of the key. |
 | `signet connector list [--json]` | List connected harnesses with key validity, expiry, and last use. |
-| `signet connector doctor [--json]` | Check keys, key file permissions, keys pasted inline into harness config, and pending or quarantined session uploads. |
+| `signet connector doctor [--json]` | Check keys, key files, harness config, and pending session uploads. |
 | `signet connector mcp <harness>` | Run the MCP server for a harness using its stored key. Harness configs call this. |
 
 Options for `connect`, `install`, `rotate`, and `disconnect`:
@@ -114,9 +105,9 @@ Options for `connect`, `install`, `rotate`, and `disconnect`:
 | `--json` | Print JSON. |
 | `--purge-outbox` | `disconnect` only. Also delete session evidence still waiting to upload. |
 
-Against an organization, `connect` needs your signed-in session; it then issues a connector key bound to one agent. `--agent` takes an agent ID or the name of an agent you can use. If several agents share the name, the command lists their IDs and changes nothing.
+Against an organization, run `signet login` before `connect`. The connector key it issues is bound to one agent. If several agents share the name you pass to `--agent`, the command lists their IDs and changes nothing.
 
-The output of `connect`, `rotate`, and `disconnect` includes a `revocation` field: `revoked`, `pending` (the revocation request did not succeed yet), or `none`. `signet connector doctor` retries pending revocations and lists any that remain. If a rotated key could not be installed, run `signet connect` again. Never put a key on the command line or in harness settings.
+The output of `connect`, `rotate`, and `disconnect` includes a `revocation` field: `revoked`, `pending`, or `none`. If it is `pending`, run `signet connector doctor` to retry. If a rotated key could not be installed, run `signet connect` again. Never put a key on the command line or in harness settings.
 
 See [Remote connectors](/remote-connectors/) for supported harnesses and recovery.
 
@@ -133,11 +124,11 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook stop` | Record the reply that ends a turn. |
 | `signet hook session-end` | Close the session and queue its transcript for Dreaming. |
 | `signet hook pre-compaction` | Return summary instructions before the harness compacts the session. |
-| `signet hook compaction-complete` | Save the summary after compaction. If transcript admission refuses it, prints `Summary not saved` and the reason. For a bypassed or temporary session it prints `Summary saved` although nothing is stored ([#2555](https://github.com/Signet-AI/signetai/issues/2555)). |
-| `signet hook synthesis` | Print the rendered `MEMORY.md` projection. It does not write `MEMORY.md` or start Dreaming; for that, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
-| `signet hook remember`, `signet hook recall` | Translate old harness memory commands. They read a JSON payload from stdin. |
+| `signet hook compaction-complete` | Save the summary after compaction. |
+| `signet hook synthesis` | Print the rendered `MEMORY.md` without writing it. To run Dreaming, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
+| `signet hook remember`, `signet hook recall` | Save or recall memories from a JSON payload on stdin, for older integrations. |
 
-Most subcommands require `-H, --harness <harness>`, for example `claude-code`, `opencode`, or `openclaw`. The CLI uses that harness's stored target and key; hooks never take a key on the command line.
+Most subcommands require `-H, --harness <harness>`, for example `claude-code`, `opencode`, or `openclaw`.
 
 Other options:
 
@@ -148,20 +139,12 @@ Other options:
 | `--context <context>` | `session-start` | Extra context. |
 | `--codex-json` | `session-start`, `user-prompt-submit`, `notifications` | Print Codex hook JSON. |
 | `--hook <hook>`, `--hook-json` | `notifications` | Native hook name; print native hook JSON. |
-| `--max-wait-seconds <n>`, `--no-wait`, `--hook-json` | `wake` | Wait budget (default 3300); try once; print Codex Stop hook JSON. |
+| `--max-wait-seconds <n>`, `--no-wait`, `--hook-json` | `wake` | Seconds to wait (default 3300); try once; print Codex Stop hook JSON. |
 | `--message-count <count>` | `pre-compaction` | Messages in the session. |
 | `-s, --summary <summary>`, `--session-key <key>` | `compaction-complete` | Summary text and session key. |
 | `--json` | most | Print JSON. On `signet hook` itself, print failures as JSON. |
 
-Behavior:
-
-- Hooks read the harness payload from stdin. They prefer `session_key` or `sessionKey` over the older `session_id`.
-- `session-end` sends both the transcript path and inline transcript content.
-- `stop` writes nothing to stdout, because Claude Code reads Stop hook output as a decision. On the usual path it skips the call when the payload has no session or no reply, waits at most 10 seconds, and retries an HTTP 503 up to 3 times. Against a remote instance, a payload that carries a transcript is sent as a session end instead, with a 60-second limit.
-- `compaction-complete` uses the payload's `cwd` as the project when none is known yet.
-- When the daemon is down or slow, most hooks exit `0` so the harness keeps working. `hook remember` and `hook recall` exit `1`. See [Exit codes](/cli/environment/#exit-codes).
-- A `0` exit does not prove the server stored anything. Session-end evidence stays in a local outbox until it can be delivered.
-- Authentication failures exit `3` (HTTP 401) or `4` (HTTP 403). With `--json` the reason is included.
+Hooks read the harness payload from stdin. See [Exit codes](/cli/environment/#exit-codes).
 
 ## `signet sync`
 
@@ -169,7 +152,7 @@ Behavior:
 signet sync
 ```
 
-Reinstalls built-in hooks, extensions, templates, and skills into the workspace, and re-registers hooks for the harnesses listed in `agent.yaml`. Run it after an upgrade if skills or hooks look stale. It does not change harnesses that are not listed. It also moves an OpenClaw install on the old hook path to the plugin path.
+Reinstalls built-in hooks, extensions, templates, and skills into the workspace, and re-registers hooks for the harnesses listed in `agent.yaml`. Run it after an upgrade if skills or hooks look stale.
 
 ## `signet secret`
 
@@ -188,11 +171,11 @@ Manages encrypted [secrets](/secrets/). Values are never printed.
 `exec`:
 
 - Put `-s, --secret` options before the command.
-- Secrets reach the command through its environment. The shell does not expand `$VAR` in the command line.
+- Read secrets from the environment inside the command. `$VAR` in the command line is not expanded.
 - `--timeout <seconds>` stops the command after that time. Default 300.
 - With the daemon running, the job is queued and the command prints its ID. Without the daemon, it runs directly and exits with the command's exit code.
 
-Local secret commands use the daemon when it runs, and the encrypted store directly when it does not. That keeps them working in cron and systemd jobs. Against a signed-in organization, `put`, `list`, `delete`, `get`, and `has` act on the organization.
+The other local secret commands also work without the daemon. Against a signed-in organization, `put`, `list`, `delete`, `get`, and `has` act on the organization.
 
 ### 1Password
 
@@ -225,7 +208,7 @@ Local secret commands use the daemon when it runs, and the encrypted store direc
 
 ## `signet skill`
 
-Manages agent [skills](/skills/). Skills are installed in `$SIGNET_WORKSPACE/skills/`. Some connectors also link them into the harness; see the [harness pages](/harnesses/).
+Manages agent [skills](/skills/). Skills are installed in `$SIGNET_WORKSPACE/skills/`.
 
 | Command | What it does |
 |---|---|
@@ -235,11 +218,9 @@ Manages agent [skills](/skills/). Skills are installed in `$SIGNET_WORKSPACE/ski
 | `signet skill search <query>` | Search for skills. |
 | `signet skill show <name>` | Print an installed skill's `SKILL.md`. |
 
-`search` says it searches skills.sh, but it queries GitHub ([#2336](https://github.com/Signet-AI/signetai/issues/2336)). Unauthenticated GitHub searches are limited to 10 per minute.
-
 ## `signet git`
 
-Syncs the workspace with a Git remote. To push, Signet uses SSH for `git@` remotes. For HTTPS remotes it uses your Git credential helper. For GitHub it can also use a `GITHUB_TOKEN` secret (`signet secret put GITHUB_TOKEN`) or your `gh auth login` token.
+Syncs the workspace with a Git remote. SSH remotes use your SSH keys, and HTTPS remotes use your Git credential helper. For GitHub, Signet can also use a `GITHUB_TOKEN` secret (`signet secret put GITHUB_TOKEN`) or your `gh auth login` token.
 
 | Command | What it does |
 |---|---|
@@ -260,7 +241,7 @@ Syncs the workspace with a Git remote. To push, Signet uses SSH for `git@` remot
 
 All three accept `--json`.
 
-`create` on a local daemon:
+`create` on a personal workspace:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -268,8 +249,6 @@ All three accept `--json`.
 | `--connector <connector>` | | Harness the key is for, such as `pi` or `codex`. |
 | `--agent-id <id>` | | Limit the key to one agent. |
 | `--expires-at <iso>` | none | Expiry time. |
-
-Against an unclaimed `team` daemon with an admin credential in `SIGNET_API_KEY`, `create` ignores `--role` and `--connector`, sets a 30-day expiry, and does not limit the key to `--agent-id`. The key it prints is rejected with `401 empty_scope` ([#2399](https://github.com/Signet-AI/signetai/issues/2399)). Use the dashboard there instead. See [Teams](/teams/).
 
 `create` against a signed-in organization:
 
@@ -292,15 +271,15 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 | `signet sources add github --repo <owner/repo> --resource-type <type>` | Index GitHub issues, pull requests, discussions, and docs. Both options are required. |
 | `signet sources add notion --token-ref <secret>` | Index Notion pages shared with an integration. `--token-ref` is required. |
 | `signet sources add discord` | Index Discord servers, or the local Discord Desktop cache. |
-| `signet sources remove <sourceId>` | Disconnect a source and delete its data. `disconnect` is an alias. Run it while the daemon is up; see [Removing a source](/sources/#removing-a-source). |
+| `signet sources remove <sourceId>` | Disconnect a source and delete its data. `disconnect` is an alias. Run it while the daemon is up. See [Removing a source](/sources/#removing-a-source). |
 | `signet sources snapshot export <sourceId> [--out <path>]` | Export a source's data as JSON. |
 | `signet sources snapshot import <sourceId> <file>` | Import a snapshot into an existing source. |
 | `signet sources import <files...>` | Import transcript files. See [Data and portability](/cli/data-portability/#import-exported-transcripts). |
 | `signet sources imports ...` | Check and control transcript imports. Same page. |
 
-`add github`, `add notion`, and `add discord` go through the daemon, which queues an index job. If a local daemon can't be reached or doesn't answer in time, the CLI saves the settings itself and does not queue a job. Start the daemon and run the same command again to index the source. After a timeout, the daemon may already have queued the job, so check the source first. `add obsidian` writes the settings itself, and a running daemon picks the vault up on its next scan.
+`add github`, `add notion`, and `add discord` need the daemon to index the source. If it is not running, the CLI only saves the settings; start the daemon and run the same command again.
 
-Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again: options that have a default, such as GitHub state and labels or Discord mode and channels, replace the stored value when you leave them out.
+Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again, because options with a default go back to it when you leave them out.
 
 `add obsidian` options: `--name <name>`, and `--exclude <glob>` (repeatable; dot-folders and Obsidian internals are already skipped).
 
@@ -310,12 +289,12 @@ Running `add` again for the same source updates it. For GitHub and Discord, pass
 |---|---|---|
 | `--repo <owner/repo>` | | Required. Repository, or `owner/*`. Repeatable. |
 | `--token-ref <secret>` | | Secret that holds a GitHub token. |
-| `--resource-type <type>` | | Required today: without it the command fails ([#2554](https://github.com/Signet-AI/signetai/issues/2554)). `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
+| `--resource-type <type>` | | Required. `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
 | `--state <state>` | `all` | `open`, `closed`, or `all`. |
 | `--label <label>` | | Only these labels. Repeatable. |
 | `--doc-path <path>` | | Markdown paths or globs. Repeatable. |
 | `--no-include-comments` | | Skip comments. |
-| `--max-items <count>` | | Most items per repository and resource type. |
+| `--max-items <count>` | | Most items per repository. |
 | `--name <name>` | | Display name. |
 
 `add notion` options: `--token-ref <secret>` (required), `--max-pages <count>` (most recently edited first), and `--name <name>`.

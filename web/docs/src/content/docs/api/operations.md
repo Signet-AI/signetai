@@ -3,9 +3,6 @@ title: "Operations API"
 description: "Git sync, updates, diagnostics, repair, and pipeline operation endpoints."
 ---
 
-Git sync, updates, diagnostics, repair, local core maintenance, and pipeline
-operation endpoints.
-
 [Back to HTTP API overview](/api/).
 
 Health probes, `GET /api/status`, and queue diagnostics are documented in the
@@ -83,9 +80,6 @@ Update the in-memory git configuration. Changes are not written to
 | `syncInterval` | number or numeric string | Seconds, clamped to 60–86400. |
 | `remote` | string | Non-empty. |
 | `branch` | string | Non-empty. |
-
-Fields with the wrong type are ignored. When `autoSync` or `syncInterval` is
-supplied, the sync timer is stopped and restarted if `autoSync` is on.
 
 **Response**: `{ "success": true, "config": { ... } }`.
 
@@ -242,14 +236,12 @@ In organization mode returns
 
 One domain of the cached report. `domain` is `composite`, `queue`, `storage`,
 `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`,
-or `openclaw`. `queue`, `openclaw`, and `workloads` are served by their own
-routes. Unknown domains return `400 { "error": "Unknown domain: <name>" }`.
+or `openclaw`. Unknown domains return `400 { "error": "Unknown domain: <name>" }`.
 In organization mode returns the `scoped_totals_omitted` body.
 
 ### GET /api/diagnostics/workloads
 
-In-flight workload pressure for one agent. Counts are held in memory except
-the `dreaming` block, which reads stored pass and attention rows.
+In-flight workload pressure for one agent.
 
 **Query parameters**: `agentId`.
 
@@ -300,7 +292,7 @@ Transcript capture and artifact diagnostics for one agent.
 | `capture` | Capture queue counts (`pending`, `processing`, `completed`, `failed`, `dead`, `oldestPendingAt`, `lastError`) plus `quarantined`, `stuckSessions`, `waiting`, and `dropped` (defined in [`GET /api/status`](/api/health-status/#get-apistatus)). |
 | `sessionStore` | `{ rows, oldestUpdatedAt, newestUpdatedAt }` for stored session transcripts. |
 | `artifacts` | `manifests`, `transcriptArtifacts`, `summaryArtifacts`, `pendingSummaries`, `failedSummaries`, `missingTranscriptArtifacts`, `missingSummaryArtifacts`. |
-| `audit` | `{ latestLogs, finalLogs, newestAuditAt }`. For agent-scoped requests the counts are `0` and `omittedReason` explains that legacy audit logs are not agent-scoped. |
+| `audit` | `{ latestLogs, finalLogs, newestAuditAt }`. `omittedReason` is set when the counts are not available for the agent. |
 
 Quarantined captures are retried with
 [`POST /api/diagnostics/queue/repair`](/api/health-status/#post-apidiagnosticsqueuerepair)
@@ -333,16 +325,16 @@ returns the `scoped_totals_omitted` body.
 
 ### POST /api/diagnostics/openclaw/heartbeat
 
-Record an OpenClaw plugin heartbeat. The heartbeat is held in memory.
+Record an OpenClaw plugin heartbeat.
 
 **Request body**
 
 | Field | Type | Description |
 |---|---|---|
-| `pluginVersion` | string, required | Truncated to 128 characters. |
-| `hooksRegistered` | string[] | Up to 50 names, 128 characters each. |
-| `lastHookCall` | string | Truncated to 512 characters. |
-| `lastError` | string | Truncated to 512 characters. |
+| `pluginVersion` | string, required | |
+| `hooksRegistered` | string[] | |
+| `lastHookCall` | string | |
+| `lastError` | string | |
 | `latencyMs` | number | |
 | `hooksSucceeded` | number | Added to the running success total. |
 | `hooksFailed` (or `errorCount`) | number | Added to the running failure total. |
@@ -423,39 +415,21 @@ them and records fixed audit metadata)
 | `x-signet-actor-type` | `operator` (default), `agent`, or `daemon`. |
 | `x-signet-request-id` | Audit request ID. Default: a random UUID. |
 
-**Policy gate.** The actions in the cooldown table below run through a gate:
+**Limits.** Most repair actions are refused while
+`memory.pipelineV2.autonomous.frozen` is set. With
+`x-signet-actor-type: agent`, they are also refused when `autonomous.enabled`
+is `false`, and limited by a cooldown and an hourly budget. The settings are in
+[Pipeline configuration](/configuration/pipeline/#repair).
 
-- When `memory.pipelineV2.autonomous.frozen` is set, every gated action is
-  refused.
-- With `x-signet-actor-type: agent`, the action is refused when
-  `autonomous.enabled` is `false`, and otherwise limited by a per-action
-  cooldown and hourly budget. Operator and daemon requests skip this cooldown
-  and budget. A live re-embed also takes the embedding-repair lease, whose
-  cooldown and `reembedHourlyBudget` apply to every actor.
-
-Unless noted, gated actions return `RepairResult`:
+Unless noted, repair actions return `RepairResult`:
 `{ action, success, outcome, affected, message, preview?, totalMatching?, details? }`.
 
-**Cooldowns and hourly budgets** (agent actors only; config keys under
-`memory.pipelineV2.repair`)
-
-| Actions | Cooldown | Hourly budget |
-|---|---|---|
-| requeue-dead, release-leases, clean-orphans | `requeueCooldownMs` (60 s) | `requeueHourlyBudget` (50) |
-| check-fts | `reembedCooldownMs` (300 s) | 5 |
-| re-embed, resync-vec | `reembedCooldownMs` (300 s) | `reembedHourlyBudget` (10) |
-| re-embed-migration | none | `reembedHourlyBudget` (10) |
-| deduplicate | `dedupCooldownMs` (600 s) | `dedupHourlyBudget` (3) |
-| prune-chunk-groups | 60 s | 5 |
-| prune-singleton-entities, prune-generic-entities | 60 s | 10 |
-
-**Request bodies.** Routes that take a JSON body check it against Signet's
-generated request schemas. A wrong type, a value outside the listed
-range, an empty `ids` list, or an unknown field returns `400` with `error` and
+**Request bodies.** A wrong type, a value outside the listed range, an empty
+`ids` list, or an unknown field returns `400` with `error` and
 `outcome: { "status": "invalid", "field", "reason" }`; nothing is changed.
 Malformed JSON returns `400` with `reason: "invalid_request"`.
 
-**Outcomes.** Gated actions, retention-sweep, migration-verify, and
+**Outcomes.** Actions that return `RepairResult`, migration-verify, and
 [queue repair](/api/health-status/#post-apidiagnosticsqueuerepair) return an
 `outcome` object. It sets the HTTP status unless the route documents another
 one:
@@ -470,32 +444,24 @@ one:
 | `unavailable` | `503` | Retry later, after `Retry-After` when it is present. |
 | `failed` | `500` | `code` and `reason` describe the failure. `affected` counts changes already committed. |
 
-A `429` from the per-action gate has `outcome.retryAfterMs` and a
-`Retry-After` header. A `429` from the embedding-repair lease has neither;
-`message` gives the reason.
+When a `429` has a `Retry-After` header, wait that long; otherwise read
+`message`.
 
 relink-entities, backfill-hints, dead-memories/forget, cluster-entities,
-rebuild-indexes, and the `GET` routes return their own shapes on success,
-without `outcome` or `success`. Errors raised outside the repair itself can
-return only `error`.
+rebuild-indexes, and the `GET` routes return their own shapes, without
+`outcome` or `success`. Some errors return only `error`.
 
 **Agent scope.** Entity and memory repairs act on one agent, resolved like the
 other agent-scoped routes, except backfill-hints and rebuild-indexes, which
 cover every agent. Pruning, deduplicate, and dead-memories/forget never remove
 pinned rows. deduplicate, prune-chunk-groups, and prune-singleton-entities
-also accept `"scope": "all"` (without `agentId`; `400` with it) to run once per
-agent. With more than one agent, the result sums `affected`, joins the
-messages, sets `details.agents` to the number of agents, and uses the first
-`outcome` that is not `completed`. With `x-signet-actor-type: agent`, the
-cooldown and budget are checked again for each agent, so one agent's run can
-cause the rest to be refused with `429` ([#2557](https://github.com/Signet-AI/signetai/issues/2557)). Read `affected` and
-`message` to see whether anything changed before the refusal.
+also accept `"scope": "all"`, without `agentId`, to run once per agent. With
+several agents, the result sums `affected`, joins the messages, and sets
+`details.agents` to their number.
 
 **Resumable cursors.** relink-entities, backfill-hints, re-embed-migration, and
 prune-generic-entities return an opaque `cursor` string. Send it back unchanged
-to the same route for the same agent. A cursor issued for another agent or
-another repair, or one that is not a cursor the daemon issued, returns `400`
-with `outcome: { "status": "invalid", "field": "cursor" }` and changes nothing.
+to the same route for the same agent. Any other cursor returns `400`.
 
 ### POST /api/repair/requeue-dead
 
@@ -515,8 +481,8 @@ Return up to 50 dead memory jobs to `pending`. Takes no body.
 
 ### POST /api/repair/release-leases
 
-Release memory job leases older than the worker lease timeout. Jobs with
-retries left return to `pending`; jobs at `max_attempts` move to `dead`.
+Release stale memory job leases. Jobs with retries left return to `pending`;
+the others move to `dead`. Takes no body.
 
 ```json
 {
@@ -528,31 +494,21 @@ retries left return to `pending`; jobs at `max_attempts` move to `dead`.
 }
 ```
 
-Takes no body. The release runs in batches of 1,000 with a 30-second limit;
-batches already committed stay released. When the database owner is
-unavailable or the limit is reached, the request fails with a `500` or `503`
-error instead of a `RepairResult`; send it again to continue.
+After a `500` or `503`, send the request again to continue.
 
 ### POST /api/repair/check-fts
 
-Check the memory full-text index against the memories table and detect
-tokenizer drift.
+Check the memory full-text index against the stored memories.
 
-**Request body** (optional): `{ "repair": true }` rebuilds or recreates the
-index when it is inconsistent. For agent and daemon actors, a row-count
-mismatch is rebuilt only when a second repair request still finds it; an
-operator request rebuilds on the first. If a rebuild is already running, the
-request reports that and does not start another.
+**Request body** (optional): `{ "repair": true }` requests a rebuild of an
+inconsistent index.
 
 Returns `RepairResult`. `success: true` means the check ran, not that the
-index is consistent; read `message`. When the index state is missing, the
-response reports success without rebuilding and its `message` asks you to
-restart the daemon. Returns `503` while database maintenance is closing.
+index is consistent; read `message`.
 
 ### POST /api/repair/retention-sweep
 
 Run a retention cleanup sweep now instead of waiting for the retention worker.
-Not gated.
 
 ```json
 {
@@ -617,23 +573,17 @@ batches.
 | `maxVectorBytes` | positive integer | 4 MiB | Values above 16 MiB are reduced to 16 MiB. |
 | `runBudgetMs` | positive integer | 30000 | Values above 120000 are reduced to 120000. |
 
-`maxBatches` is accepted and ignored: each request runs one batch.
-
-With `fullSweep: true`, `details` normally has the `operationId`, `status`,
-and `remaining`. While `details.status` is `running`, repeat the request with
-that `operationId` to process the next batch. Other requests ignore
-`operationId`.
-
-For a full sweep that is not a dry run and passes the repair gate, an unknown
-`operationId` returns `400`. Dry runs and single batches do not look up the ID.
-A `failed` operation cannot be resumed; start a new sweep without an
-`operationId`.
+Each request runs one batch. With `fullSweep: true`, `details` has the
+`operationId`, `status`, and `remaining`. While `details.status` is `running`,
+repeat the request with that `operationId` to process the next batch. An
+unknown `operationId` returns `400`. A `failed` operation cannot be resumed;
+start a new sweep without an `operationId`.
 
 | Result | HTTP | `outcome` |
 |---|---|---|
 | The batch ran, or nothing is missing | `200` | `completed` |
 | Stopped by the time or byte limit, or by the client disconnecting, with no failures | `200` | `partial` |
-| Another embedding repair holds the lease | `409` | `refused`, `conflict` |
+| Another embedding repair is running | `409` | `refused`, `conflict` |
 | The repair's cooldown or hourly budget is used up, or every remaining memory is waiting out a retry delay | `429` | `refused`, `cooldown` or `budget` |
 | Some memories could not be embedded or saved | `500` | `failed`, `code: "repair_incomplete"`. Memories already embedded are kept and counted in `affected`. |
 
@@ -678,10 +628,10 @@ is `0`. Other results:
   `details.cursor` is `null`. Memories already re-embedded are kept and
   counted in `affected`.
 
-`dryRun: true` returns `totalMatching` and `details`: a `null` `cursor`, `selected`,
-`selectedThisBatch`, `agentId`, `sources` (source model and dimensions;
-`provider` is `not-recorded`), `target` (`provider`, `model`, `dimensions`),
-`estimatedBatches`, `vecDimensions`, and `vectorIndexRebuildRequired`.
+`dryRun: true` returns `totalMatching` and `details`: `selected`,
+`selectedThisBatch`, `agentId`, `sources` (source model and dimensions),
+`target` (`provider`, `model`, `dimensions`), `estimatedBatches`,
+`vecDimensions`, and `vectorIndexRebuildRequired`.
 
 ```json
 {
@@ -704,21 +654,19 @@ is `0`. Other results:
 
 ### POST /api/repair/resync-vec
 
-Insert canonical embeddings that are missing from the derived vector index,
-for one agent. Vector rows without a canonical embedding are kept.
+Add stored embeddings that are missing from the vector index, for one agent.
 
 **Request body** (optional)
 
 | Field | Type | Description |
 |---|---|---|
 | `agentId` | string | Also `agent_id`, query parameter, or header. |
-| `batchSize` | positive integer | Rows per owner batch; default and maximum 50. |
+| `batchSize` | positive integer | Rows per batch; default and maximum 50. |
 | `maxVectorBytes` | positive integer | Vector bytes per batch; default and maximum 256 KiB. |
 | `maxBatches` | positive integer | Batches per request; default and maximum 20. |
 | `runBudgetMs` | positive integer | Time per request in milliseconds; default 10000, maximum 15000. |
 
-Values above a maximum are reduced to it. `allAgents: true` or `scope: "all"`
-returns `403` with only `error`.
+Values above a maximum are reduced to it.
 
 **Response**
 
@@ -745,18 +693,13 @@ returns `403` with only `error`.
 }
 ```
 
-- Progress is checkpointed per operation and agent. Repeat the request while
-  `status` is `running`. `success` is `true` only when `status` is
-  `complete`.
-- Paused work returns `200` with `outcome.status: "partial"`. A failure
-  returns `500` with `code: "vector_repair_failed"`; its `status` can still be
-  `running`, so read `outcome` for the result of the request.
-- A gate refusal has `status: "failed"`, `checkpointId: "not-created"`, and no
-  `details`.
-- `remaining` is a presence marker (`0` none, `1` some), not a count;
-  `remainingStatus` is `none` or `some`.
-- `skipped` counts malformed or oversized canonical vectors. `failed` counts
-  retryable write failures.
+- Repeat the request while `outcome.status` is `partial`. `success` is `true`
+  only when the repair is complete.
+- A failure returns `500` with `code: "vector_repair_failed"`.
+- `remainingStatus` is `none` or `some`. `remaining` is `0` or `1`, not a
+  count.
+- `skipped` counts embeddings that cannot be indexed. `failed` counts write
+  failures that can be retried.
 
 ### POST /api/repair/clean-orphans
 
@@ -784,9 +727,8 @@ the agent's active memories.
 ### POST /api/repair/deduplicate
 
 Deduplicate one agent's memories by content hash, and optionally by vector
-similarity. Each group keeps one memory, which takes the tags of the others;
-the others are soft-deleted. Pinned memories and memories with a manual
-override are excluded.
+similarity. Each group keeps one memory; the others are soft-deleted. Pinned
+memories and memories with a manual override are excluded.
 
 **Request body** (optional)
 
@@ -794,20 +736,19 @@ override are excluded.
 |---|---|---|---|
 | `agentId` | string | credential's agent, else daemon agent | Also `agent_id`, query parameter, or header. |
 | `scope` | `agent` or `all` | `agent` | `all` runs once per agent. |
-| `batchSize` | integer | `memory.pipelineV2.repair.dedupBatchSize` (100) | Most groups to process, 1–500. A dry run with `semanticEnabled` applies it to exact and similar groups separately. |
+| `batchSize` | integer | `memory.pipelineV2.repair.dedupBatchSize` (100) | Most groups to process, 1–500. |
 | `dryRun` | boolean | `false` | Count without deleting. |
 | `semanticEnabled` | boolean | `false` | Also match by vector similarity. |
 | `semanticThreshold` | number | `memory.pipelineV2.repair.dedupSemanticThreshold` (0.92) | 0–1. |
 
 Use `semanticEnabled` only in a workspace with one agent.
 
-Returns `RepairResult` plus `clusters`. A `"scope": "all"` result for more than
-one agent has no `clusters`.
+Returns `RepairResult` plus `clusters` when it covers one agent.
 
 ### POST /api/repair/relink-entities
 
 Link memories that have no entity mentions to existing entities named in their
-content, for one agent. Does not create entities and is not gated.
+content, for one agent. Does not create entities.
 
 **Request body** (optional)
 
@@ -838,12 +779,10 @@ content, for one agent. Does not create entities and is not gated.
 }
 ```
 
-Memories are visited in id order. Each response returns an opaque `cursor`
-(past the last memory visited), `affected` (memories that gained links; `0` in
-a dry run), and `complete`. Send `cursor` back to continue until `complete` is
-`true`. A live call reports `remaining` as the number of unlinked memories
-after `cursor`. A dry run reports `remaining` as all unlinked memories and
-`projectedRemaining` as the number that would remain after applying the batch.
+`affected` counts memories that gained links. `remaining` counts unlinked
+memories; in a dry run, `projectedRemaining` is the number that would remain
+after applying the batch. Send `cursor` back to continue until `complete` is
+`true`.
 
 ### POST /api/repair/prune-generic-entities
 
@@ -855,13 +794,9 @@ Delete non-concrete, unpinned entities for one agent. Dry run is the default.
 |---|---|---|---|
 | `agentId` | string | credential's agent, else daemon agent | Also `agent_id`, query parameter, or header. |
 | `dryRun` | boolean | `true` | |
-| `candidateLimit` | integer | `100` | Matching entities per request; 1–500. `batchSize` is accepted as a fallback. |
+| `candidateLimit` | integer | `100` | Matching entities per request; 1–500. |
 | `inspectionLimit` | integer | `max(1000, candidateLimit × 10)` | Inspected entities per request; 1–5000. |
 | `cursor` | string | | Pass back the opaque `details.cursor` from the previous response. |
-
-Each request also stops after 5 seconds of scanning. A cursor for a different
-agent or repair, or a malformed one, returns `400`. A cursor from an older scan
-generation restarts the scan.
 
 **Response for an unfinished scan**
 
@@ -887,11 +822,9 @@ generation restarts the scan.
 ```
 
 Read `details.complete`, not `outcome`, to tell whether the scan is finished.
-`reason` is `candidate_limit`, `inspection_limit`, `deadline`, `cancelled`,
-`pressure`, or `changed`. A complete scan has `status: "complete"`,
-`remaining: 0`, and no `reason`. A live run that stops with `pressure` or
-`cancelled` deletes nothing, returns `outcome.status: "partial"`, and returns
-the cursor it was given, so resuming re-inspects the unapplied candidates.
+While it is `false`, send `details.cursor` back to continue. `reason` says why
+the request stopped: `candidate_limit`, `inspection_limit`, `deadline`,
+`cancelled`, `pressure`, or `changed`.
 
 ### POST /api/repair/prune-chunk-groups
 
@@ -914,7 +847,6 @@ default 200), `dryRun` (default `false`), `maxMentions` (1–100, default 1).
 
 Run community detection over one agent's entity graph. The agent comes from
 the `agentId` query parameter or `x-signet-agent-id` header, not the body.
-Not gated.
 
 **Response**: `{ communities, modularity, quality, members }`.
 
@@ -931,8 +863,6 @@ Statistics for archived (cold-tier) memories.
   "byReason": { "retention_decay": 12 }
 }
 ```
-
-Before the cold tier exists, returns `{ "count": 0, "message": "Cold tier not yet initialized (migration pending)" }`.
 
 ### GET /api/repair/dead-memories
 
@@ -959,48 +889,33 @@ other agents' memories are skipped.
 **Request body**: `{ "ids": ["mem-1", "mem-2"], "agentId": "default" }`. `ids`
 must be a non-empty array of at most 500 non-empty strings; otherwise `400`.
 
-**Response**: `{ "forgotten": 1, "requested": 2, "skipped": 1 }`, after the
-delete has committed. `requested` counts distinct IDs. `skipped` counts those
-that were pinned, already deleted, not found, or owned by another agent.
+**Response**: `{ "forgotten": 1, "requested": 2, "skipped": 1 }`. `skipped`
+counts IDs that were pinned, already deleted, not found, or owned by another
+agent.
 
 ### POST /api/repair/migration-verify
 
-Re-verify a parked migration rollback backup. Runs one full integrity check
-through the DB owner and records the outcome. Used by
-`signet repair migration-verify`.
+Verify the database again when automatic verification after a migration has
+stopped and the rollback backup is still kept.
 
-**Request body** (optional): empty, or `{ "reason": "..." }` with a
-nonblank string of at most 2000 UTF-8 bytes. Without it, the
-`x-signet-reason` header (same limit) or a generic reason is recorded. Any
-other body returns `400` before any work starts, as described under
-[Repair](#repair).
+**Request body** (optional): `{ "reason": "..." }`, an audit reason of at most
+2000 bytes. The `x-signet-reason` header also works.
 
-The DB owner runs the full integrity check itself and records the outcome
-in the same job; no caller-supplied result is accepted. The check can take up
-to 15 minutes on a large database, and other database work waits for it. If an
-earlier run recorded `complete` but did not finish releasing the backup, the route
-finishes the release and returns `200`.
+The check can take up to 15 minutes on a large database, and other database
+work waits for it.
 
 **Response**:
 `{ status, checkpointKey, checkpointStatus, backup, messages, elapsedMs,
 attemptDeadlineMs, auditId, migrationBackupPending, ftsStartupRecovery,
 outcome, success }`. Refusals give `error`, `reason`, `outcome`, and `success: false`.
-The route uses the standard repair outcomes, with HTTP `422` for an integrity
-finding and `404` for a missing backup.
 
 | Status | Meaning |
 |---|---|
-| `200` | `status: "pass"`. The checkpoint is `complete`, the parked-to-complete change is audited, and that backup is deleted. `ftsStartupRecovery: "next_start"` applies only when no migration backup remains. Otherwise `migrationBackupPending: true` and `ftsStartupRecovery: "blocked"`. |
-| `422` | `status: "failed"`. The check found corruption. The checkpoint is `failed:integrity-unverified`, writes are blocked, and the backup is kept. |
-| `503` | `status: "incomplete"` when the check missed its deadline or the daemon is shutting down; the checkpoint stays parked. Also `reason: "unavailable"` before integrity maintenance starts or when the database owner is unavailable. |
+| `200` | `status: "pass"`. The database is verified and that backup is deleted. `migrationBackupPending: true` means another backup still needs verification. |
+| `422` | `status: "failed"`. The check found corruption. Writes are blocked and the backup is kept. Restore the database from a verified backup. |
+| `503` | `status: "incomplete"` or `reason: "unavailable"`. The check did not finish or could not start; try again. |
 | `404` | `reason: "no_backup"`. No rollback backup is waiting for verification. |
-| `409` | `reason: "not_parked"` (the backup is not parked, usually because the daemon is still verifying it automatically) or `"in_progress"` (another manual verification is running). |
-
-After verification finds corruption, the daemon answers every request other
-than `GET`, `HEAD`, and `OPTIONS` with `503` and only `error` and
-`repairGuidance`. This route does the same instead of returning `409` with
-`reason: "failed_terminal"` ([#2556](https://github.com/Signet-AI/signetai/issues/2556)). Restore the database from a
-verified backup.
+| `409` | `reason: "not_parked"` (the daemon is usually still verifying automatically) or `"in_progress"` (another manual verification is running). |
 
 ### GET /api/repair/integrity-check
 
@@ -1010,18 +925,14 @@ Run SQLite `quick_check` and `integrity_check`.
 `fullCheck` are each `{ ok, messages }`; the top-level `ok` and `messages`
 repeat `fullCheck`.
 
-Both checks scan the whole database inside the daemon process, so on a large
-database other requests wait until they finish
-([#1782](https://github.com/Signet-AI/signetai/issues/1782)). For routine
-checks, read `databaseIntegrity` in
-[`GET /health`](/api/health-status/#get-health).
+Both checks scan the whole database. For routine checks, read
+`databaseIntegrity` in [`GET /health`](/api/health-status/#get-health).
 
 ### POST /api/repair/rebuild-indexes
 
 Run the integrity check, a full-text index check with repair, and a re-embed
 pass of up to 200 memories missing embeddings, across all agents. Takes no
-body. The later steps run even when the integrity check reports problems
-([#1782](https://github.com/Signet-AI/signetai/issues/1782)).
+body.
 
 **Response** (`200`, also when a step finds a problem)
 
@@ -1034,13 +945,10 @@ body. The later steps run even when the integrity check reports problems
 }
 ```
 
-`embeddings.totalMissing` counts the memories in this batch that are still
-missing an embedding, not all of them; use
+Read `fts.message` for the full-text result. `embeddings.totalMissing` covers
+only this batch; use
 [`GET /api/repair/embedding-gaps`](#get-apirepairembedding-gaps) for one
 agent's totals.
-Read `fts.message` for the full-text result. `summary` says `FTS: consistent`
-whenever nothing was rebuilt, including when the check was refused
-([#2558](https://github.com/Signet-AI/signetai/issues/2558)).
 
 ### POST /api/repair/backfill-hints
 
@@ -1051,14 +959,12 @@ agent-scoped. Returns `400` when `memory.pipelineV2.hints.enabled` is not
 **Request body** (optional): `batchSize` (1–200, default 50), `cursor`.
 
 **Response**: `{ action: "backfill-hints", enqueued, processed, affected,
-remaining, cursor, complete, message }`. A memory that already has a pending or
-leased hint job is never queued twice. Send `cursor` back while `complete` is
+remaining, cursor, complete, message }`. Send `cursor` back while `complete` is
 `false`.
 
 ### POST /api/repair/backfill-skipped
 
-Retired. Always returns `410` with an error explaining that session
-transcripts are completed at session end and consumed by Dreaming.
+Retired. Always returns `410`.
 
 ### GET /api/troubleshoot/commands
 
@@ -1087,34 +993,24 @@ a missing `signet` executable returns `500`.
 | `error` | `message` |
 
 The command is stopped after 60 seconds. `daemon-stop` and `daemon-restart`
-send `started`, `stdout`, and `exit` immediately, then stop the daemon about
-one second later; `daemon-restart` starts a new daemon about one second after
-that.
+send `exit` before the daemon stops.
 
 ## Local core maintenance
 
-Typed maintenance operations that run through the daemon's database owner:
-inspection, physical snapshots, portable exports, and internal CLI
-telemetry. They never open a second workspace writer and cannot migrate a
-live workspace. When the owner is unavailable they return a structured error.
+Inspect, snapshot, and export the workspace database while the daemon runs.
 
 **Access.** All three routes require `admin` and a local connection: the
-host's private socket, or a direct loopback connection whose `Host` is
-`localhost`, `127.0.0.1`, or `[::1]` and that carries no forwarding headers.
-They cannot be enabled as organization remote features. In a claimed
-organization they work only over the host's private socket (TCP, even direct
-loopback, returns `403 host_operation_local_only`). There, the request must
-carry the organization owner's session as a bearer credential (administrator
-role alone is not enough), and `storage.snapshot` instead requires a request
-without a credential, which acts as the daemon's OS user. Run snapshots with
-the CLI on the instance host; a dashboard session cannot request one. The
-daemon derives the maintenance principal from authentication and transport;
-identities in the payload grant nothing.
+host's private socket, or a direct loopback connection. In a claimed
+organization they work only over the private socket; other connections get
+`403 host_operation_local_only`. There, the request must carry the
+organization owner's session as a bearer credential, except
+`storage.snapshot`, which requires a request without a credential. Run
+snapshots with the CLI on the instance host.
 
 Errors are `{ "error": { "code", "message" } }`: `400` (`INVALID_REQUEST` or
 `LIMIT_EXCEEDED`) for invalid bodies and exceeded limits, `403`
-(`UNAUTHORIZED`) for refused principals or operations, `429` for export
-concurrency, and `503` when the owner or the native operation is unavailable.
+(`UNAUTHORIZED`) for refused callers or operations, `429` for too many open
+exports, and `503` when the operation is unavailable.
 
 ### POST /api/maintenance/core
 
@@ -1124,40 +1020,23 @@ concurrency, and `503` when the owner or the native operation is unavailable.
 
 Returns the operation's typed response. Allowed `op` values:
 `offline.inspect`, `offline.vectorInspect`, `storage.snapshot`,
-`offline.exportOpen`, `offline.exportPage`, `offline.exportClose`, and the
-internal `telemetry.cliEnqueue`, `telemetry.cliClaim`, and
-`telemetry.cliFinish`. Any other operation, including import and vector
-migration, returns `403`; those run only offline with the workspace lock held.
-Each call has a 30-second deadline.
+`offline.exportOpen`, `offline.exportPage`, and `offline.exportClose`. Import
+and vector migration run only offline and return `403` here.
 
 **Inspect.** `offline.inspect` returns `current`, `schemaKind`,
-`userVersion`, `latestVersion`, and `memoryCount` when requested. Asking for a
-count when the memories table is absent is an error, not `0`.
+`userVersion`, `latestVersion`, and `memoryCount` when requested.
 
-**Snapshot.** Omit `destination` (`400` if sent). The daemon allocates a new
-file under the workspace's `backups/core` directory (mode `0700`; the file is
-`0600` on Unix), supplies the filesystem's free space, and returns
-`snapshotPath` after native verification. The copy needs room for the larger
-of the database file and its logical size, plus the WAL and a 16 MiB margin,
-and is limited to 1 GiB. A failed copy leaves no file. Up to 64 snapshots can
-be outstanding.
+**Snapshot.** Omit `destination` (`400` if sent). The daemon writes a verified
+copy under the workspace's `backups/core` directory and returns
+`snapshotPath`. Snapshots are limited to 1 GiB.
 
-**Export.** `offline.exportOpen` returns a token bound to the scope, the
-principal, and an optional `clientNonce` (1 to 128 bytes; send a fresh one
-per CLI invocation and repeat it on page and close). Every page reads the same
-database version through a read-only transaction pinned at open; online export
-requires WAL mode. A principal can hold four open exports and one per nonce;
-the daemon holds 64. Beyond that the route returns `429` with
-`retryable: true` and `Retry-After: 1`. A token expires after five minutes
-without a page, and six hours after open in any case. Pages hold up to 10,000
-rows in about 1 MiB (`maxExportPageRows` in maintenance capabilities); a
-single record can be up to 16 MiB minus 64 KiB. An open export can delay WAL
-checkpoints until it is closed or expires. Expired tokens fail with code
-`SNAPSHOT_EXPIRED` and tokens from before an owner restart with
-`RESTART_REQUIRED` (both `503`; open a new export); unknown or foreign tokens
-return `400 INVALID_REQUEST`. If the caller's read authority changes while an
-export is open, `409 AUTHORITY_CHANGED` means the caller must discard the
-partial export and start a new one.
+**Export.** `offline.exportOpen` returns a token. Send it with each
+`offline.exportPage`, then close the export. If you send a `clientNonce` on
+open, repeat it on page and close. Every page reads the same database version.
+Too many open exports return `429` with `Retry-After`. A token expires after
+five minutes without a page, and six hours after open in any case. On
+`SNAPSHOT_EXPIRED` or `RESTART_REQUIRED` (both `503`), open a new export. On
+`409 AUTHORITY_CHANGED`, discard the partial export and start a new one.
 
 Agent-scoped exports contain only memories of the requested visibility,
 project, and session; entities and relations are exported only in a
@@ -1167,22 +1046,18 @@ they are not full workspace backups.
 
 ### POST /api/maintenance/core/snapshots/:id
 
-Renews a snapshot allocation for another five minutes so a slow copy is not
-reclaimed. `:id` is the UUID file name without `.db`. Returns
-`{ "renewed": true }`. A snapshot is reclaimed five minutes after it
-completes or was last renewed, and never lives more than six hours.
+Keep a snapshot for another five minutes while you copy it. `:id` is the file
+name without `.db`. Returns `{ "renewed": true }`. A snapshot is deleted five
+minutes after it completes or was last renewed, and after six hours in any
+case.
 
 ### DELETE /api/maintenance/core/snapshots/:id
 
-Removes a snapshot allocation after the caller has copied it. Returns
-`{ "released": true }`.
+Remove a snapshot after you have copied it. Returns `{ "released": true }`.
 
-For both routes, only the principal that created the snapshot can use it;
-unknown or foreign IDs return `403`. An allocation that already expired
-returns `409 SNAPSHOT_EXPIRED` for six hours (or until restart). A removal
-failure returns `503` and keeps the allocation for a retry. Before its first
-snapshot after a restart, the daemon removes leftover allocations it recorded,
-not other files in `backups/core`.
+For both routes, unknown IDs and snapshots created by another caller return
+`403`, and an expired snapshot returns `409 SNAPSHOT_EXPIRED`. If removal
+fails, the route returns `503`; try again.
 
 ## Pipeline
 
@@ -1197,20 +1072,15 @@ Pipeline status snapshot for the dashboard. Standard daemon authentication.
 | `workers` | Worker state: `llmConcurrency`, `summary`, `document` (`running`, `inFlight`, `maxInFlight`), `retention`, `maintenance`, `synthesis`, `hints`, `dreaming`. |
 | `databaseMaintenance.vacuumConversion` | `{ state, attempts, maxAttempts, requestedAt, startedAt, completedAt, updatedAt, lastError }` for the SQLite conversion. `state` is `not_required`, `pending`, `running`, `completed`, or `failed`. |
 | `providerResolution` | As in `GET /api/status`. |
-| `queues` | `{ memory, summary }`, each with `pending`, `leased`, `completed`, `failed`, `dead` counts. `summary` is always zero. |
+| `queues` | `{ memory, summary }`, each with `pending`, `leased`, `completed`, `failed`, `dead` counts. |
 | `diagnostics` | The cached diagnostics report. |
 | `latency`, `errorSummary` | Request analytics. |
 | `mode` | `disabled`, `paused`, `frozen`, `shadow`, or `controlled-write`, checked in that order. |
 | `feedback` | Feedback telemetry. |
 | `traversal` | `{ enabled, lastRun }`. |
 
-`document.inFlight` counts leased document jobs still processing; the worker
-does not lease another while it equals `maxInFlight`.
-
-Returns `503 { "error": "DB owner maintenance is unavailable" }` when DB owner
-maintenance is not registered. While the owner is closing, queue counts are
-returned as zeros. In organization mode returns
-`{ "status": "unavailable", "reason": "scoped_totals_omitted" }`.
+Returns `503` when the database owner is unavailable. In organization mode
+returns `{ "status": "unavailable", "reason": "scoped_totals_omitted" }`.
 
 ### POST /api/pipeline/pause
 
@@ -1249,24 +1119,11 @@ must not be bound to an agent or limited to projects.
 | `503` | `pipeline_unavailable`, `config_read_deadline` | The pipeline runtime is not initialized, or the config read timed out. |
 | `500` | `pipeline_transition_failed` | The transition failed. The daemon tries to restore the previous file and runtime; the rollback can also fail. |
 
-Pause and resume are the only API routes that change
-`memory.pipelineV2.paused`; `POST /api/config` rejects a save that changes it.
-
 ### POST /api/pipeline/resume
 
 Set `memory.pipelineV2.paused: false` and restart the pipeline runtime.
 Permission, response shape, and errors are the same as
 [`POST /api/pipeline/pause`](#post-apipipelinepause).
-
-```json
-{
-  "success": true,
-  "changed": true,
-  "paused": false,
-  "file": "/home/user/.agents/agent.yaml",
-  "mode": "controlled-write"
-}
-```
 
 ### Pipeline model catalog
 
@@ -1277,7 +1134,7 @@ daemon authentication.
 |---|---|---|
 | GET | `/api/pipeline/models` | `{ models, registry }`. Query `provider` filters by provider; `deprecated=true` includes deprecated entries. |
 | GET | `/api/pipeline/models/by-provider` | Object of provider name to model entries. |
-| POST | `/api/pipeline/models/refresh` | `{ models, registry }`, with `models` grouped by provider. Limited to one call per 60 seconds; a call within the window returns `429` with the same body plus `throttled: true`. The catalog is built in, so refresh does not change it. |
+| POST | `/api/pipeline/models/refresh` | `{ models, registry }`, with `models` grouped by provider. More than one call per 60 seconds returns `429` with the same body plus `throttled: true`. |
 
 Each model entry is `{ id, provider, label, tier, deprecated }`. `registry` is
 `{ initialized, lastRefreshAt, modelCounts }`.

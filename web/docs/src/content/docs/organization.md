@@ -23,10 +23,10 @@ Start with organization mode for anything new. A `team` daemon behaves as descri
 
 - A **person** has an account with a username, a display name, a role, and optional teams.
 - A **device** is a computer where that person signed in with `signet login`. Each device gets its own session.
-- A **connector key** lets one harness on one device capture and recall as that person. It belongs to the person and the device. A harness name is not an identity.
+- A **connector key** lets one harness on one device capture and recall as that person.
 - An **API key** is a credential for scripts. It carries a subset of its owner's permissions and an expiry.
 
-Revoking a device, session, or key stops it on the next request. Deactivating a person revokes all of their credentials.
+Role changes, team changes, and revoking a device, session, or key take effect on the next request. Deactivating a person revokes all of their credentials.
 
 ## Roles
 
@@ -41,7 +41,7 @@ Revoking a device, session, or key stops it on the next request. Deactivating a 
 
 ## Teams
 
-A team is a group of people that shares team agents. An administrator creates a team. Its owners manage its members and its agents. Administrators assign team owners. Once a team has an owner, its last owner cannot be removed or demoted until another owner is assigned. An identity provider can manage team membership through [SSO](/organization/people/#single-sign-on).
+A team is a group of people that shares team agents. An administrator creates a team. Its owners manage its members and its agents. An identity provider can manage team membership through [SSO](/organization/people/#single-sign-on).
 
 **Everyone** is a built-in team that always contains every active person. Nobody can rename it, delete it, or change its members by hand.
 
@@ -53,7 +53,7 @@ Agents organize memory. A role says what someone can do; teams decide which shar
 |---|---|
 | Personal agent | One person's own memory. |
 | Team agent | Memory shared by one team. |
-| Agent for everyone | A team agent owned by Everyone, such as a support bot. Every active person can use it, including people who join later. |
+| Agent for everyone | A team agent owned by Everyone, such as a support bot. |
 | Organization agent | Reads across every agent your classifications allow. There is exactly one. |
 
 ### Who can use an agent
@@ -81,15 +81,11 @@ The default agent model is `personal`:
 
 With the `single` model, default writes go to the organization agent. Administrators choose the model under **Settings → General → Agent model**.
 
-A connector key is bound to one agent. A request that names a different agent is refused, not redirected. The daemon records the person from the credential, not from anything the request claims about its author. A connector key acts as a member, even for an administrator: it holds at most a member's permissions and the permissions it was issued with.
+A connector key is bound to one agent. A request that names a different agent is refused. A connector key grants no more than a member's permissions, even when issued to an administrator.
 
 ## Classifications
 
 A classification is a label with an audience, such as `HR` readable only by one team. Material that carries it is hidden from everyone outside the audience, including administrators. Compliance users create classifications and apply them. See [Classifications](/classifications/).
-
-## Authentication freshness
-
-Role and team changes, deactivation, and credential revocation take effect on the next request. A revoked credential has no grace period. Credential expiry is checked on every request.
 
 ## Next steps
 

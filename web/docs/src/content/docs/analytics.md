@@ -15,8 +15,6 @@ Consent is stored in `agent.yaml` at `memory.pipelineV2.telemetryEnabled`:
 | `false`   | Declined.                                  |
 | missing   | Not answered yet. Treated as off.          |
 
-The key must be nested under `memory.pipelineV2`. A top-level `pipelineV2` key is ignored.
-
 Signet asks once in these places:
 
 - interactive `signet setup`;
@@ -25,7 +23,7 @@ Signet asks once in these places:
 
 The CLI prompts default to **No**. The dashboard asks you to choose **Share usage data** or **Don't share**.
 
-Runs without a terminal on stdin and non-interactive setup (`--non-interactive`, `--file`, `--json`) never ask and never write a choice. A workspace that already has a value is not asked again.
+Non-interactive runs never ask and never write a choice. A workspace that already has a value is not asked again.
 
 Show or change consent:
 
@@ -39,13 +37,13 @@ signet telemetry off
 
 ## Opt out
 
-`signet telemetry off` writes `telemetryEnabled: false`. The daemon then stops its collector, aborts a delivery in progress, and tries to delete events not yet sent from the local table. If that delete fails, the daemon logs a warning and the events stay. Events already sent stay in the local table, and every event already written to the [audit log](#audit-log) stays in that file.
+`signet telemetry off` writes `telemetryEnabled: false`. The daemon then stops collecting and sending events. Events already recorded can remain in the workspace database and the [audit log](#audit-log).
 
 `SIGNET_TELEMETRY_OPTOUT=1` (or `true`) turns telemetry off for one process regardless of `agent.yaml`:
 
 - it disables the daemon collector, CLI command events, and consent prompts;
 - it skips the npm installer's install count;
-- `signet daemon start` passes it on to the daemon it starts. If a daemon is already running, `signet daemon start` leaves it running with its old environment. Stop the daemon first, or use `signet telemetry off`.
+- `signet daemon start` passes it on to the daemon it starts. Stop a running daemon first, or use `signet telemetry off`.
 
 ```bash
 SIGNET_TELEMETRY_OPTOUT=1 npm install -g signetai
@@ -56,23 +54,17 @@ Set it in CI and other automated environments. The Docker Compose file passes it
 
 ## Where events go
 
-- **PostHog**, US region (`https://us.i.posthog.com`). The key shipped with Signet is a public ingest key. PostHog sees the IP address requests come from.
-- **The workspace database**, table `telemetry_events`.
+- **PostHog** (US region by default). PostHog sees each request's IP address.
+- **The workspace database**.
 - **A local audit log**, described in [Audit log](#audit-log).
 
 Daemon and CLI events carry a random install ID created on first use and stored in the workspace database. Each install count from the npm installer uses a new random ID.
 
-Delivery is best effort and never blocks the daemon:
-
-- The daemon records events in memory and writes them to `telemetry_events`. On each flush it sends up to `flushBatchSize` unsent events, with a 10-second request timeout.
-- A failed request leaves the events queued. After 3 consecutive failures, the flush interval is multiplied by 5 until a delivery succeeds.
-- Delivery is at least once. If the daemon stops after PostHog accepts a batch but before it marks the batch sent, the batch is sent again after a 10-minute claim timeout.
-- Undelivered events are capped at 20,000 for the daemon and 5,000 for the CLI. The oldest are dropped first.
-- The CLI queues its event through the running daemon, or directly under the workspace lock when no daemon runs, and starts a background delivery with a 2-second request timeout. It never creates or migrates the database: with no database or an outdated schema, the event is not queued. With no database, it still appends the event to the workspace telemetry log, then skips queueing and delivery silently. When queueing or delivery fails with an error, such as a request timeout, it prints `Signet CLI telemetry unavailable; command continues.` once and the command runs normally.
+Delivery is best effort. If the CLI prints `Signet CLI telemetry unavailable; command continues.`, the command itself still runs normally.
 
 ## Configuration
 
-These keys live under `memory.pipelineV2` in `agent.yaml`. This page owns them; [Pipeline configuration](/configuration/pipeline/) links here.
+These keys live under `memory.pipelineV2` in `agent.yaml`. Restart the daemon after you change a `telemetry.*` key.
 
 | Key                               | Default                    | Range or values                                                        | Meaning                                                                                          |
 | --------------------------------- | -------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -81,14 +73,12 @@ These keys live under `memory.pipelineV2` in `agent.yaml`. This page owns them; 
 | `telemetry.posthogApiKey`         | shipped public key         | string or `""`                                                         | Ingest key. `""` keeps events local only.                                                        |
 | `telemetry.flushIntervalMs`       | `60000`                    | 5,000–600,000                                                          | Time between daemon flushes.                                                                     |
 | `telemetry.flushBatchSize`        | `50`                       | 1–500                                                                  | Events per delivery request.                                                                     |
-| `telemetry.retentionDays`         | `90`                       | 1–365                                                                  | Days to keep delivered events in `telemetry_events`. Undelivered events are not pruned by age. |
+| `telemetry.retentionDays`         | `90`                       | 1–365                                                                  | Days to keep delivered events. Undelivered events are not pruned by age. |
 | `telemetry.deploymentRole`        | `unknown`                  | `personal`, `service`, `automation`, `development`, `ci`, `unknown`    | Tag sent with every event.                                                                       |
 | `telemetry.installChannel`        | `unknown`                  | `desktop`, `package-manager`, `source`, `container`, `unknown`         | Tag sent with every event.                                                                       |
 | `telemetry.memorySearchQaEnabled` | `false`                    | `true`, `false`                                                        | Local recall QA ledger. Stores query text and result snapshots on this machine. Never sent.      |
 
-- Numbers outside a range are clamped to it. A non-number, or a value not in a list, falls back to the default.
-- `SIGNET_TELEMETRY_DEPLOYMENT_ROLE` and `SIGNET_TELEMETRY_INSTALL_CHANNEL` override the last two tags. `SIGNET_TELEMETRY_ENV=dev` sets the role to `development` and adds `-dev` to the reported version. It is not an opt-out.
-- The daemon reads `telemetry.*` when its collector starts. Restart the daemon after you change them. The CLI reads them from `agent.yaml` on each command.
+[Environment variables](/configuration/environment/#telemetry) can override `deploymentRole` and `installChannel`.
 
 Embedding cost estimates use `embedding.costRates`, in USD per million input tokens. See [Workspace and identity](/configuration/workspace-identity/).
 
@@ -100,11 +90,9 @@ After you opt in, every daemon and CLI event is also appended, one JSON object p
 <workspace>/runtime/telemetry/events.jsonl
 ```
 
-- This file is the record of what Signet recorded. The npm install count is not in it.
-- The daemon rotates the file at 10 MiB, keeps 5 rotated files, and deletes rotated files older than 90 days.
-- It is workspace-private. Review it before you attach it to a public issue.
+Read this file to see what Signet recorded. The npm install count is not in it, and old entries are rotated out. Review it before you attach it to a public issue.
 
-`GET /api/telemetry/health` and the dashboard show delivery state (queue size, oldest unsent event, failures, backoff) without event contents. The other local telemetry and analytics endpoints are in [Analytics and logs API](/api/telemetry-logs/).
+`GET /api/telemetry/health` and the dashboard show delivery state without event contents. The other local endpoints are in [Analytics and logs API](/api/telemetry-logs/).
 
 ## What is never collected
 
@@ -116,13 +104,13 @@ Normal usage events never include:
 - Raw session keys. Session events carry a hash of the session key.
 - Credentials as event properties.
 
-Crash reports (`error.occurred`) are different. They contain the error type, the error message truncated to 400 characters, up to eight lines of the stack when there is one, and uptime. The message and stack can include local paths and other text from the error. Resource and runtime-pressure data is sent as coarse buckets, not raw values.
+Crash reports (`error.occurred`) are different. They can contain the error type, message, stack, and uptime. The message and stack can include local paths and other text from the error. Resource and runtime-pressure data is sent as coarse buckets, not raw values.
 
 ## Events
 
 Sent before consent, by the npm installer:
 
-- `install.ping`: version, platform, deployment role, and `installChannel: package-manager`. Skipped with `SIGNET_TELEMETRY_OPTOUT`, with `SIGNET_SKIP_NATIVE_POSTINSTALL=1`, and in a source checkout.
+- `install.ping`: version, platform, deployment role, and `installChannel: package-manager`. Skipped with `SIGNET_TELEMETRY_OPTOUT=1`.
 
 Sent by the daemon after opt-in:
 
@@ -132,7 +120,7 @@ Sent by the daemon after opt-in:
 - `daemon.started`: daemon boot.
 - `daemon.previous_exit`: how the previous run ended (`clean`, `error`, or `unrecorded`).
 - `daemon.heartbeat`: every 5 minutes. Version, platform, uptime, memory count, active connectors, pipeline mode, extraction and embedding providers, and bucketed resource and queue pressure.
-- `telemetry.health`: delivery state, on each scheduled flush.
+- `telemetry.health`: delivery state.
 - `version.observed`, `version.upgraded`: version changes.
 - `session.start`, `session.turn`, `session.end`: harness and hashed session key; `session.end` adds token and cost totals.
 - `llm.generate`: provider, model, latency, success, tokens, and cost.
@@ -163,5 +151,3 @@ The marketing site uses PostHog only on `signetai.sh` and `www.signetai.sh`, in 
 - `marketing.outbound_clicked`: a destination category (`github`, `discord`, `npm`, `social`, `docs`, or `external`), not the URL.
 
 The documentation site does not load PostHog.
-
-Related: [Diagnostics](/diagnostics/), [Analytics and logs API](/api/telemetry-logs/), [Configuration](/configuration/).

@@ -3,15 +3,9 @@ title: "SDK"
 description: "Typed TypeScript client for the Signet daemon HTTP API."
 ---
 
-The Signet SDK is a typed HTTP client for the Signet daemon. The root entry runs in browsers and does not import Node built-ins. The `node` entry adds target resolution, credential storage, login refresh, and durable session-end delivery.
+The Signet SDK is a typed HTTP client for the Signet daemon. The root entry runs in browsers. The `node` entry adds target resolution, credential storage, login refresh, and durable session-end delivery.
 
 ## Package
-
-The workspace package is `@signet/sdk`. Release staging publishes it to npm as `@signetai/sdk` and rewrites the imports inside the published files to that name. The examples in this section use the published name.
-
-:::caution
-The public npm registry does not serve `@signetai/sdk` yet ([#2460](https://github.com/Signet-AI/signetai/issues/2460)). Inside the Signet monorepo, depend on the `@signet/sdk` workspace package instead and import from `@signet/sdk` in place of `@signetai/sdk`.
-:::
 
 ```bash
 bun add @signetai/sdk
@@ -25,7 +19,7 @@ The package is ESM only. Optional peer dependencies: `react` 18 or later for the
 
 | Import | Contents |
 |---|---|
-| `@signetai/sdk` | `SignetClient` (also exported as `SignetSDK` and `Signet`), `SignetTransport`, error classes, response types |
+| `@signetai/sdk` | `SignetClient`, `SignetTransport`, error classes, response types |
 | `@signetai/sdk/node` | `resolveTarget`, `createNodeClient`, `NodeTransport`, `ConnectorRegistry`, key-file helpers, `LoginStore`, `DurableOutbox` |
 | `@signetai/sdk/react` | `SignetProvider`, `useSignet`, `useMemorySearch`, `useMemory` |
 | `@signetai/sdk/ai-sdk` | `memoryTools`, `getMemoryContext` |

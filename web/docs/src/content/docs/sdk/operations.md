@@ -30,7 +30,7 @@ await client.installSkill("skill-name", "owner/repository");
 | `installSkill(name, source?)` | `POST /api/skills/install` |
 | `uninstallSkill(name)` | `DELETE /api/skills/:name` |
 
-The plugin routes require the `admin` permission. `listPluginAuditEvents` accepts a `limit` from 1 to 500 (default 100). `installSkill` and `getSkill` take positional arguments, not an options object.
+The plugin routes require the `admin` permission. `listPluginAuditEvents` accepts a `limit` from 1 to 500 (default 100).
 
 ## Analytics and runtime status
 
@@ -55,7 +55,7 @@ const queue = await client.diagnostics("queue");
 
 The `/api/analytics/*` routes require the `analytics` permission. Error `stage` values are `extraction`, `decision`, `embedding`, `mutation`, `connector`, and `predictor`.
 
-`diagnostics()` without a domain returns the full report. Domains are `composite`, `queue`, `storage`, `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`, `openclaw`, `transcripts`, and `workloads`. On a daemon that is not in organization mode, another name returns HTTP 400. On an organization daemon, the full report and most domains return `{ status: "unavailable", reason: "scoped_totals_omitted" }` instead of a report; `queue` returns scoped queue diagnostics. The method is typed as returning `unknown`.
+`diagnostics()` without a domain returns the full report. Domains are `composite`, `queue`, `storage`, `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`, `openclaw`, `transcripts`, and `workloads`. On an organization daemon, the full report and most domains return `{ status: "unavailable", reason: "scoped_totals_omitted" }`.
 
 ## Telemetry
 
@@ -67,7 +67,7 @@ The `/api/analytics/*` routes require the `analytics` permission. Error `stage` 
 | `getMemorySearchTelemetry(opts?)` | `GET /api/telemetry/memory-search` | `agentId`, `sessionKey`, `route`, `since`, `until`, `noHits`, `limit`, `offset` |
 | `exportMemorySearchTelemetry(opts?)` | `GET /api/telemetry/memory-search/export` | Same as above, without `offset` |
 
-The telemetry routes require the `analytics` permission. On an organization daemon, the analytics and telemetry routes return HTTP 403 with reason `org_policy`, except the continuity and memory-search routes. The two export methods resolve to NDJSON text, not to parsed objects. The memory-search methods send their options as snake_case query parameters (`agent_id`, `session_key`, `no_hits`).
+The telemetry routes require the `analytics` permission. On an organization daemon, the analytics and telemetry routes return HTTP 403 with reason `org_policy`, except the continuity and memory-search routes. The two export methods return NDJSON text, not parsed objects.
 
 ## Repair and embeddings
 
@@ -95,11 +95,9 @@ const preview = await client.deduplicateMemories({ dryRun: true });
 | `getEmbeddingHealth()` | `GET /api/embeddings/health` | none |
 | `getEmbeddingProjection({ dimensions? })` | `GET /api/embeddings/projection` | `dimensions`: `2` or `3` |
 
-The `/api/repair/*` routes require the `admin` permission. On an organization daemon they return HTTP 409 with reason `tracked_job_required`. Most repair methods resolve to `{ action, success, affected, message? }`. `requeueDeadJobs`, `releaseStaleLeases`, and `checkFts` are rate limited; when the limit is hit, the daemon answers HTTP 429 and the call rejects with `SignetApiError`. `triggerRetentionSweep` returns HTTP 503 when the retention worker is not running.
+The `/api/repair/*` routes require the `admin` permission. On an organization daemon they return HTTP 409 with reason `tracked_job_required`. Most repair methods resolve to `{ action, success, affected, message? }`. `requeueDeadJobs`, `releaseStaleLeases`, and `checkFts` are rate limited and reject with HTTP 429 when called too often.
 
 `reembedMissing` takes `agentId`, `batchSize` (default 20), `dryRun`, `fullSweep`, and `operationId`. `pruneSingletonEntities` takes `agentId`, `scope: "all"`, `batchSize`, `dryRun`, and `maxMentions`.
-
-Repair calls change daemon state. Run them deliberately and check the result.
 
 ## Configuration and identity
 
@@ -115,7 +113,7 @@ const identity = await client.getIdentity();
 | `writeConfig(file, content)` | `POST /api/config` |
 | `getIdentity()` | `GET /api/identity` |
 
-`writeConfig` requires the `admin` permission. `file` is a bare file name ending in `.md` or `.yaml`, with no `/` or `..`. Content is limited to 1 MiB. The whole request body, including the JSON wrapper, is also limited to 1 MiB, so content just under the limit can still get HTTP 413. On an organization daemon, `listConfig()` and `getIdentity()` reject with HTTP 403 and reason `org_policy`. On an organization daemon reached over the network, `POST /api/config` accepts operator settings instead of raw files and answers 400 to a `{ file, content }` body.
+`writeConfig` requires the `admin` permission. `file` is a bare file name ending in `.md` or `.yaml`, with no `/` or `..`. The request is limited to 1 MiB. On an organization daemon, `listConfig()` and `getIdentity()` reject with HTTP 403 and reason `org_policy`, and `writeConfig` does not work over the network.
 
 ## Harnesses and git sync
 
@@ -130,4 +128,4 @@ const identity = await client.getIdentity();
 | `getGitConfig()` | `GET /api/git/config` |
 | `updateGitConfig(patch)` | `POST /api/git/config`, returns `{ success, config }` |
 
-`gitPull()`, `gitPush()`, and `gitSync()` resolve with `{ success, message }` even when the operation fails, such as in a directory that is not a git repository. `gitPull` and `gitPush` may add `changes`, and `gitSync` may add `pulled` and `pushed`. Check `success` instead of treating a resolved call as a completed sync.
+`gitPull()`, `gitPush()`, and `gitSync()` resolve with `{ success, message }` even when the operation fails, so check `success`. `gitPull` and `gitPush` may add `changes`, and `gitSync` may add `pulled` and `pushed`.

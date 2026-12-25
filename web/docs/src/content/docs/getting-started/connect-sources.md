@@ -41,7 +41,7 @@ signet secret put GITHUB_TOKEN
    - **Notion**: the **Token secret** for an internal integration. Share the
      pages you want indexed with that integration.
    - **Discord**: a 17–20 digit **Guild ID** and the **Token secret** for a bot.
-3. Choose **Connect & index**. The dialog closes and Signet queues an index job.
+3. Choose **Connect & index**.
 4. Expand the source's row on Home to [follow the job](#check-a-source).
 
 The forms have no filters, sync modes, or item limits. Set those with
@@ -51,7 +51,7 @@ The forms have no filters, sync modes, or item limits. Set those with
 ## Add a web page
 
 Select **Web page**, enter a public HTTP or HTTPS address under **Public URL**, and
-choose **Add & index**. Signet queues an index job for that page.
+choose **Add & index**.
 
 ## Import local documents
 
@@ -60,11 +60,9 @@ choose **Add & index**. Signet queues an index job for that page.
    **Choose from desktop** to pick files on the daemon's machine. With a remote
    daemon, upload from your browser.
 3. Pick an option under **If a content hash already exists**.
-4. Choose **Import & index**. The dialog stays open and shows a result for each
-   file, or one error if Signet rejects the whole import.
-5. If some files failed, fix the cause and choose **Retry failed imports**. If the
-   whole import was rejected, change the selection and choose **Import & index**
-   again.
+4. Choose **Import & index**. The dialog shows a result for each file, or one
+   error if Signet rejects the whole import.
+5. If some files failed, fix the cause and choose **Retry failed imports**.
 
 The browser chooser accepts `.txt`, `.md`, `.markdown`, `.json`, `.html`, `.htm`,
 `.csv`, `.doc`, `.docx`, `.docm`, `.odt`, `.rtf`, `.pdf`, `.ppt`, `.pptx`, `.ppsx`,
@@ -79,26 +77,19 @@ and indexes a text version of it.
 - 25 MiB per file, before and after conversion to text.
 - 100 MiB per import.
 
-Too many files or any `.jsonl` file rejects the whole import. Import `.jsonl`
-exports through [**Agent transcripts**](#import-agent-transcripts) instead. Going
-over 100 MiB can reject the whole import or fail only some files. Any other empty,
-unsupported, oversized, or unreadable file fails on its own and the others
-continue. Status codes and response fields are in the
-[file import API](/api/documents-sources/#file-imports).
+Import `.jsonl` exports through [**Agent transcripts**](#import-agent-transcripts)
+instead. An empty, unsupported, or unreadable file fails on its own and the
+others continue.
 
 ### Duplicate handling
 
 Signet compares the converted text, not the file name, with the target agent's
 earlier imports:
 
-- **Skip duplicate** (the default) keeps the existing source and reports the file
-  as a duplicate. If the earlier import never finished, Signet indexes it again.
+- **Skip duplicate** (the default) keeps the existing source.
 - **Replace and re-index** indexes the file as a new source, then removes the old
   one from your sources.
 - **Import as a new source** keeps both.
-
-In an organization, the same file imported under a different classification is not
-a duplicate.
 
 ## Import agent transcripts
 
@@ -107,18 +98,12 @@ Use this for Signet transcript exports in JSONL format. To create one, see
 
 1. Select **Agent transcripts** in **Add a source**.
 2. Choose **Choose JSONL transcript files** and pick up to 25 files.
-3. Select the **Target agent** that will own the conversations. When the daemon
-   runs in `local` auth mode, only its own agent works; any other agent in the list
-   fails with `agent scope denied` ([#2580](https://github.com/Signet-AI/signetai/issues/2580)).
-4. Choose **Import & index**. The dialog creates a job and shows its ID, then
-   uploads the files and starts the job. Keep the dialog open until the
-   "Importing" message is gone, and check that no error replaced it.
+3. Select the **Target agent**. In `local` mode, choose the daemon's own agent.
+4. Choose **Import & index**. Keep the dialog open until the "Importing" message
+   is gone, and check that no error replaced it.
 
 Follow the job under **Settings → Data & files → File imports**. To pause, resume,
 retry, or cancel it, use [`signet sources imports`](/sources/#transcript-imports).
-
-`signet import` is a different command. It restores a
-[portable bundle](/cli/data-portability/#export-and-import-a-portable-bundle).
 
 ## Import into an organization
 
@@ -133,8 +118,7 @@ You can open the same dialog from **Settings → Data & files** with
 ## Check a source
 
 Expand a source row on Home to see its path, its artifact, chunk, and indexed
-counts, its last index time, and its index job. Home refreshes every 30 seconds
-while it is visible.
+counts, its last index time, and its index job.
 
 The job line shows one of:
 
@@ -145,9 +129,6 @@ The job line shows one of:
 | `indexed N` | The last job finished. |
 | `error` | The last job failed, or finished with items it could not fetch. |
 | `no job` | The dashboard has no job status to show. This is normal after a restart, for imported files, and in an organization. |
-
-`no job` also appears when an Obsidian job paused because the embedding provider is
-unavailable ([#2579](https://github.com/Signet-AI/signetai/issues/2579)).
 
 A row with a problem is labeled **Degraded**, **Unhealthy**, **Empty**, or
 **Couldn't check**, with the number of failures if there are any. A healthy row has
@@ -170,10 +151,8 @@ to refresh a GitHub, Notion, Discord, or web source added from the dashboard.
   indexed from the source. Your original vault, repository, or pages are not
   changed. Removing an imported file also deletes the copy Signet kept.
 
-If the row says "Removal is still in progress", the daemon still has cleanup to
-finish. If an action reports that another operation is in progress or that the
-source changed, wait for the row to refresh and try again. See
-[Removing a source](/sources/#removing-a-source).
+If an action reports that another operation is in progress, wait for the row to
+refresh and try again. See [Removing a source](/sources/#removing-a-source).
 
 ## If something fails
 

@@ -102,12 +102,26 @@ async function stopDaemonChild(): Promise<void> {
 	});
 }
 
+async function removeSmokeHome(home: string): Promise<void> {
+	const deadline = Date.now() + 10_000;
+	while (true) {
+		try {
+			rmSync(home, { recursive: true, force: true });
+			return;
+		} catch (error) {
+			const busy = error instanceof Error && "code" in error && error.code === "EBUSY";
+			if (!busy || Date.now() >= deadline) throw error;
+		}
+		await Bun.sleep(100);
+	}
+}
+
 afterEach(async () => {
 	await stopDaemonChild();
 	if (smokeHome === null) return;
-	rmSync(smokeHome, { recursive: true, force: true });
+	await removeSmokeHome(smokeHome);
 	smokeHome = null;
-});
+}, 20_000);
 
 describe("compiled native first use", () => {
 	const smoke = enabled ? test : test.skip;

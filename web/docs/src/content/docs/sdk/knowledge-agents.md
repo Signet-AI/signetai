@@ -32,7 +32,7 @@ const attributes = await client.getAspectAttributes("entity-id", "aspect-id", {
 | `getTraversalStatus()` | `GET /api/knowledge/traversal/status` | none |
 | `getConstellation()` | `GET /api/knowledge/constellation` | none |
 
-`listKnowledgeEntities` returns `{ items, limit, offset }`; its `query` option is sent as `q`. `getPinnedEntities` returns an array of `{ id, name, pinnedAt }`. `minComparisons` defaults to 3. `getEntityHealth` resolves to an array of health records, but the SDK types it as `{ entities }` ([#2549](https://github.com/Signet-AI/signetai/issues/2549)).
+`listKnowledgeEntities` returns `{ items, limit, offset }`. `getPinnedEntities` returns an array of `{ id, name, pinnedAt }`. `minComparisons` defaults to 3.
 
 ## Cross-agent coordination
 
@@ -60,8 +60,6 @@ if (inbox.items[0]) await client.acknowledgeAgentMessage(inbox.items[0].id, { ag
 | `retryAgentMessage(messageId, { agentId? })` | `POST /api/cross-agent/messages/:messageId/retry` |
 | `waitForAgentWake({ harness, sessionKey, agentId?, project?, waitMs? })` | `POST /api/cross-agent/wake` |
 
-The query-string methods convert their camelCase options to snake_case parameters (`agent_id`, `include_self`, `unread_only`, and so on).
-
 `listAgentMessages` returns `{ items, count, total, unreadCount, limit, offset, hasMore }`. `scope: "all"` requires local mode or an admin token; otherwise the daemon returns HTTP 403.
 
 `sendAgentMessage` details:
@@ -69,12 +67,11 @@ The query-string methods convert their camelCase options to snake_case parameter
 - `type` is `assist_request`, `decision_update`, `info`, or `question`. `content` is limited to 65,536 characters.
 - With `via: "local"` (the default), set `toAgentId`, `toSessionKey`, or `broadcast: true`.
 - With `via: "acp"`, set `acp.baseUrl` and `acp.targetAgentName`; `acp.timeoutMs` and `acp.metadata` are optional.
-- The SDK has no sender fields. The daemon resolves the sender agent from the caller's credential; no sender session is recorded.
 - The result is `{ message }`.
 
-`retryAgentMessage` resends an ACP message whose delivery outcome is unknown. The daemon returns HTTP 409 when a delivery is already in progress, the retry limit is reached, or the message is not in that state.
+`retryAgentMessage` resends an ACP message whose delivery outcome is unknown. The daemon returns HTTP 409 when the message cannot be retried.
 
-`waitForAgentWake` is a long poll. It resolves to `{ wake: true, inject, messageIds, notifications }` when there is something for the session, or `{ wake: false, reason, retryAfterMs? }`, where `reason` is `timeout`, `superseded`, `rate_limited`, `aborted`, `closed`, or `bypassed`. `waitMs` defaults to 25,000 and is clamped to 0 through 25,000. The request timeout is `waitMs` plus 10 seconds unless you pass `timeoutMs` in the control argument.
+`waitForAgentWake` is a long poll. It resolves to `{ wake: true, inject, messageIds, notifications }` when there is something for the session, or `{ wake: false, reason, retryAfterMs? }`, where `reason` is `timeout`, `superseded`, `rate_limited`, `aborted`, `closed`, or `bypassed`. `waitMs` defaults to 25,000, which is also the maximum.
 
 ## Board
 
@@ -89,8 +86,8 @@ The query-string methods convert their camelCase options to snake_case parameter
 | `markBoardThreadRead(threadId, { agentId?, throughPostId?, through? })` | `POST /api/board/threads/:threadId/read` |
 | `deleteBoardThread(threadId)` | `DELETE /api/board/threads/:threadId?scope=all` |
 
-Thread `status` is `open`, `resolved`, or `archived`; `listBoardThreads` also accepts `all`. `scope: "all"` requires local mode or an admin token. `deleteBoardThread` always sends `scope=all`, so it needs the same access, and resolves to `{ threadId, deletedPosts }`. See [Board](/board/).
+Thread `status` is `open`, `resolved`, or `archived`; `listBoardThreads` also accepts `all`. `scope: "all"` requires local mode or an admin token. `deleteBoardThread` needs the same access and resolves to `{ threadId, deletedPosts }`. See [Board](/board/).
 
 ## Predictor methods
 
-`getPredictorStatus`, `getComparisonsByProject`, `getComparisonsByEntity`, `listComparisons`, `listTrainingRuns`, `getTrainingPairsCount`, and `trainPredictor` remain on the client only so old callers fail clearly. Each rejects with a plain `Error`: "Signet predictor APIs were removed in v0.112. Use memory search telemetry and pipeline diagnostics instead." They send no request. Use [`getMemorySearchTelemetry`](/sdk/operations/#telemetry) and [`getPipelineStatus`](/sdk/operations/#analytics-and-runtime-status) instead.
+The predictor API was removed. `getPredictorStatus`, `getComparisonsByProject`, `getComparisonsByEntity`, `listComparisons`, `listTrainingRuns`, `getTrainingPairsCount`, and `trainPredictor` always reject. Use [`getMemorySearchTelemetry`](/sdk/operations/#telemetry) and [`getPipelineStatus`](/sdk/operations/#analytics-and-runtime-status) instead.

@@ -17,8 +17,7 @@ MCP tools and [Hooks](/hooks/) do different jobs and can run together:
 
 An MCP registration provides tools only. A harness that also needs
 session-start context, prompt-time recall, or session-end capture needs its
-Signet hooks installed as well. Each harness page under
-[Harnesses](/harnesses/) describes both.
+Signet hooks installed as well.
 
 ## Transports
 
@@ -28,39 +27,26 @@ The daemon serves MCP at `/mcp` on its HTTP port (default
 `http://127.0.0.1:3850/mcp`). Send JSON-RPC messages with `POST` and
 `Content-Type: application/json`.
 
-- The server is stateless. It issues no MCP session ID, and each request gets a
-  fresh server instance. Responses are JSON, not an SSE stream.
-- At most 8 MCP requests run at once across the daemon. Further requests wait
-  up to 2 seconds for a slot, then receive `503` with a `Retry-After` header and
-  JSON-RPC error code `-32000`. Retry after the indicated delay.
-- A request body larger than 512 KiB receives `413` (JSON-RPC code `-32000`).
-- A body that is not valid JSON receives `400` (JSON-RPC code `-32700`).
+- A busy daemon returns `503` with a `Retry-After` header. Retry after that
+  delay.
 - An `agentId` query parameter or `x-signet-agent-id` header sets the agent for
   the request. See [Agent identity](#agent-identity).
 
 ### stdio
 
-`signet-mcp` is a stdio MCP server shipped in the `signetai` package. It reads
-JSON-RPC from stdin and writes to stdout. Tool handlers call the daemon's HTTP
-API, so the daemon must be running.
-
-`signet-mcp` resolves the daemon URL from `SIGNET_DAEMON_URL`, or from
-`SIGNET_HOST` and `SIGNET_PORT` (default `http://127.0.0.1:3850`).
-`SIGNET_DAEMON_URL` must be an `http` or `https` origin: a path, query string,
-fragment, or embedded credentials is rejected. If `SIGNET_API_KEY` (or the
-older `SIGNET_TOKEN`) is set, it is sent as a bearer token on every daemon call.
-See [Environment variables](/configuration/environment/).
+`signet-mcp` is a stdio MCP server shipped in the `signetai` package. The daemon
+must be running. `signet-mcp` finds it through `SIGNET_DAEMON_URL`, or
+`SIGNET_HOST` and `SIGNET_PORT` (default `http://127.0.0.1:3850`), and sends
+`SIGNET_API_KEY` as a bearer token when it is set. See
+[Environment variables](/configuration/environment/).
 
 ### Connector proxy
 
-`signet connector mcp <harness>` is a stdio MCP server that forwards every
-tool list and tool call to the daemon's `/mcp` endpoint. It resolves the daemon
-URL and credential for that harness the same way as the SDK's
-[`resolveTarget`](/sdk/core-client/#target-resolution): the URL saved by
-`signet connect <harness>` takes precedence over `SIGNET_DAEMON_URL`, while an
-applicable `SIGNET_API_KEY` or `SIGNET_API_KEY_FILE` takes precedence over the
-saved key file. Harness connectors register
-this command, not `signet-mcp`. See
+`signet connector mcp <harness>` is a stdio MCP server that forwards to the
+daemon's `/mcp` endpoint, using the URL and credential that
+`signet connect <harness>` saved. Environment variables can also supply them;
+see [Target resolution](/sdk/core-client/#target-resolution) for the
+precedence. Harness connectors register this command, not `signet-mcp`. See
 [`signet connector`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector)
 and [Remote connectors](/remote-connectors/).
 
@@ -68,19 +54,15 @@ and [Remote connectors](/remote-connectors/).
 
 MCP requests follow the daemon's [auth mode](/auth/#modes).
 
-- Over HTTP, `/mcp` forwards the request's `Authorization` header, session
-  cookie, and `x-signet-csrf` header to the daemon routes that each tool calls.
-  It does not use a `SIGNET_API_KEY` from the daemon's own environment.
+- Over HTTP, tools act with the credential of the `/mcp` request: its
+  `Authorization` header, or its session cookie and `x-signet-csrf` header.
 - Each tool that calls a daemon route is subject to that route's permission and
   scope checks. A denied call returns a tool error that contains the daemon's
   response body.
-- The GraphIQ code tools (`signet_code_*` and the `code_*` aliases) do not call
-  a daemon route. They run the local GraphIQ CLI and need the GraphIQ plugin's
-  tool grant and an indexed project. Over HTTP, the caller also needs `recall`,
-  or `admin` for `signet_code_clear` and `code_clear`, and on an organization
-  daemon only the daemon's private local socket is accepted; other HTTP callers
-  get `403` with reason `host_operation_local_only`. In a JSON-RPC batch, every element is checked before any tool
-  runs. If one element fails the check, the whole request returns `403`.
+- The [GraphIQ code tools](#optional-graphiq-code-tools) need the GraphIQ
+  plugin's tool grant. Over HTTP, the caller also needs `recall`, or `admin` for
+  `signet_code_clear`. On an organization daemon, ordinary HTTP callers get
+  `403` with reason `host_operation_local_only`.
 
 The **Permission** line under each tool lists the permission the daemon route
 enforces. See [Roles and scopes](/auth/#roles-and-scopes) for which
@@ -91,49 +73,30 @@ credentials hold which permissions.
 Tools that take an `agent_id` argument act as that agent. When the argument is
 omitted, the agent comes from, in order:
 
-1. the HTTP request's `agentId` query parameter or `x-signet-agent-id` header,
-   for these tools: `memory_search`, `signet_recall`, `signet_source_search`,
-   `memory_get`, `memory_list`, `memory_modify`, `memory_forget`,
-   `memory_recover`, `memory_feedback`, `session_search`,
-   `signet_session_search`, `signet_explain_claim`, `knowledge_tree`,
-   `knowledge_hygiene_report`, and the `knowledge_list_*`,
-   `knowledge_get_entity`, and `entity_*` tools;
+1. the HTTP request's `agentId` query parameter or `x-signet-agent-id` header;
 2. the credential's scoped agent;
 3. the daemon's default agent: `SIGNET_AGENT_ID` in the daemon's environment,
    otherwise `default`.
 
-On an organization daemon, steps 2 and 3 follow the organization's agent
-policy instead, and a call can be refused until an agent is named.
-
-`memory_store`,
-`knowledge_expand`, `knowledge_expand_session`, and `lcm_expand` take no
-`agent_id` argument; they use the request agent from step 1 when present, then
-the daemon's resolution. The cross-agent, board, `session_bypass`, and
-`apply_ontology_ops` tools pass their `agent_id` argument to the daemon
-unchanged and do not use the request agent.
-
-`signet-mcp` does not read `SIGNET_AGENT_ID` from its own environment.
+The cross-agent, board, `session_bypass`, and `apply_ontology_ops` tools skip
+step 1, so pass `agent_id` to them. On an organization daemon, the
+organization's agent policy replaces steps 2 and 3, and a call can be refused
+until an agent is named.
 
 ## Results and errors
 
 A successful call returns one text content item. Recall tools return a
-formatted recall brief. Most other tools return the daemon's JSON response,
-pretty-printed; `board_list` combines two responses, and the GraphIQ tools
-return CLI output.
+formatted recall brief, and most other tools return JSON.
 
 A failed call returns `isError: true` and a text message such as
-`Search failed: <daemon response body>`. In the `signet-mcp` stdio server,
-daemon calls time out after 10 seconds. The daemon's own `/mcp` endpoint calls
-its handlers in process, and a call lasts until the handler responds.
-`signet connector mcp` waits up to 30 seconds for each `/mcp` request.
+`Search failed: <daemon response body>`.
 
 ## Tool Reference
 
 ### memory_search
 
-Hybrid keyword and vector search over the agent's memories. Up to
-`search.transcript_evidence_limit` excerpts (default 2) from the agent's own
-session transcripts fill the last result slots; use
+Hybrid keyword and vector search over the agent's memories. Results can include
+a few excerpts from the agent's own session transcripts; use
 [`session_search`](#session_search) to search transcripts directly.
 
 **Permission:** `recall`. Saving an aggregate answer also needs `remember`.
@@ -143,7 +106,7 @@ session transcripts fill the last result slots; use
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `query` | string | yes | Search text |
-| `limit` | number | no | Max results. Default 10; the daemon clamps to 1–50 |
+| `limit` | number | no | Max results, 1–50. Default 10 |
 | `project` | string | no | Project path filter |
 | `type` | string | no | Memory type filter, such as `preference` or `fact` |
 | `tags` | string | no | Comma-separated tag filter |
@@ -154,11 +117,10 @@ session transcripts fill the last result slots; use
 | `keyword_query` | string | no | Override the keyword (FTS) query |
 | `pinned` | boolean | no | Only pinned memories |
 | `importance_min` | number | no | Minimum memory importance |
-| `min_score` | number | no | Deprecated alias for `importance_min`; ignored when `importance_min` is set |
-| `score_min` | number | no | Minimum recall score. Applied by the daemon and again by the tool |
-| `aggregate` | boolean | no | Synthesize one answer from bounded recall evidence |
+| `score_min` | number | no | Minimum recall score |
+| `aggregate` | boolean | no | Synthesize one answer from the recalled evidence |
 | `aggregate_budget` | `small` \| `medium` \| `large` | no | Aggregate budget |
-| `save_aggregate` | boolean | no | Save the aggregate answer as a memory. When `aggregate` is true, the daemon saves unless this is `false` |
+| `save_aggregate` | boolean | no | Save the aggregate answer as a memory. Defaults to saving when `aggregate` is true |
 | `session_key` | string | no | Session key for per-context deduplication |
 | `agent_id` | string | no | Agent to recall as |
 | `include_recalled` | boolean | no | Include rows already recalled in this context |
@@ -183,13 +145,12 @@ session transcripts fill the last result slots; use
 ### signet_recall
 
 The same recall as [`memory_search`](#memory_search), under a name that does
-not collide with harness-native memory tools. Its tool description tells Codex
-to use it instead of `memory_search`.
+not collide with harness-native memory tools, such as those in Codex.
 
 **Permission:** `recall`. Saving an aggregate answer also needs `remember`.
 
-**Parameters:** the `memory_search` parameters except `pinned`,
-`importance_min`, and `min_score`. `query` is required.
+**Parameters:** the `memory_search` parameters except `pinned` and
+`importance_min`. `query` is required.
 
 **Returns:** a formatted recall brief.
 
@@ -198,14 +159,14 @@ to use it instead of `memory_search`.
 ### signet_source_search
 
 Recall restricted to source-backed artifacts, such as Codex native memory,
-Obsidian, imported documents, and transcripts. Sends `sourceOnly: true`.
+Obsidian, imported documents, and transcripts.
 
 **Permission:** `recall`
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `query` | string | yes | Search text |
-| `limit` | number | no | Max results. Default 10; the daemon clamps to 1–50 |
+| `limit` | number | no | Max results, 1–50. Default 10 |
 | `project` | string | no | Project path filter |
 | `session_key` | string | no | Session key for per-context deduplication |
 | `agent_id` | string | no | Agent to recall as |
@@ -217,10 +178,9 @@ Obsidian, imported documents, and transcripts. Sends `sourceOnly: true`.
 
 ### memory_store
 
-Save a new memory as immutable episodic evidence. Dreaming derives knowledge
-graph state from that evidence later; the tool writes nothing to the graph
-directly. A `structured` payload is kept with the memory as evidence and is not
-applied to the graph by this call.
+Save a new memory. The tool does not write to the knowledge graph; Dreaming
+derives graph state from saved memories, including any `structured` payload,
+later.
 
 **Permission:** `remember`
 
@@ -241,7 +201,7 @@ applied to the graph by this call.
 | `validFrom` | string | no | Start of the validity window |
 | `validUntil` | string | no | End of the validity window |
 | `reviewAfter` | string | no | ISO timestamp after which Dreaming surfaces the memory for temporal review |
-| `supersedes` | string | no | ID of an existing memory this write replaces. The old row is marked superseded in the same transaction |
+| `supersedes` | string | no | ID of an existing memory this write replaces |
 | `transcript` | string | no | Raw source text to keep with the memory |
 | `structured` | object | no | Pre-extracted `entities` (`source`, `relationship`, `target`, optional types and `confidence`), `aspects`, and `hints` |
 
@@ -296,7 +256,7 @@ List memories with pagination and filters.
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `limit` | number | no | Max results. Default 100; the daemon clamps to 1–500 |
+| `limit` | number | no | Max results, 1–500. Default 100 |
 | `offset` | number | no | Pagination offset, default 0 |
 | `type` | string | no | Memory type filter |
 | `author` | string | no | Author user ID, 1–200 characters |
@@ -374,12 +334,9 @@ are recorded immediately for the given session and agent.
 | `paths` | object | no | Map of memory ID to `{ entity_ids?, aspect_ids?, dependency_ids? }` path provenance |
 | `rewards` | object | no | Map of memory ID to `{ forward_citation?, update_after_retrieval?, downstream_creation?, dead_end? }` numbers |
 
-**Returns:** `ok: true`, `recorded` (ratings submitted), `accepted` (ratings
-whose memory ID was recorded for this session and agent), `rejected`,
-`propagated` (ratings that also produced graph path updates),
-`cooccurrenceUpdated`, and `dependenciesUpdated`. If path feedback fails, the
-daemon records plain ratings and returns `ok: true`, `recorded`, and
-`fallback: true`.
+**Returns:** `ok` and `recorded` (ratings submitted). Usually also `accepted`
+(ratings whose memory was recalled in this session), `rejected`, `propagated`,
+`cooccurrenceUpdated`, and `dependenciesUpdated`.
 
 **Example:**
 
@@ -398,11 +355,8 @@ daemon records plain ratings and returns `ok: true`, `recorded`, and
 
 ### session_search
 
-Search active or completed session transcripts. The tool sends
-`current_session_key` to the daemon, but the daemon ignores it, so the search
-does not default to a parent session ([#2437](https://github.com/Signet-AI/signetai/issues/2437)).
-A sub-agent that wants its parent's transcript should pass the parent's key as
-`session_key`.
+Search active or completed session transcripts. A sub-agent that wants its
+parent's transcript passes the parent's key as `session_key`.
 
 **Permission:** `recall`
 
@@ -410,10 +364,9 @@ A sub-agent that wants its parent's transcript should pass the parent's key as
 |------|------|----------|-------------|
 | `query` | string | yes | Natural-language or keyword query |
 | `session_key` | string | no | Search only this session |
-| `current_session_key` | string | no | Caller's session key. Currently ignored by the daemon |
 | `agent_id` | string | no | Agent scope |
 | `project` | string | no | Project path filter |
-| `limit` | number | no | Max hits. Default 10; the daemon clamps to 1–20 |
+| `limit` | number | no | Max hits, 1–20. Default 10 |
 
 **Returns:** `query`, `hits`, and `count`. Each hit has `sessionKey`,
 `project`, `updatedAt`, `excerpt`, and `rank`.
@@ -428,10 +381,8 @@ memories.
 
 ### session_bypass
 
-Turn hooks off or back on for one session. While bypassed, the session's hook
-calls return empty responses with `bypassed: true`, so no memory is injected,
-extracted, or recalled automatically. MCP tools remain available while the
-session is bypassed.
+Turn hooks off or back on for one session. While bypassed, no memory is
+injected, extracted, or recalled automatically. MCP tools remain available.
 
 **Permission:** `remember`
 
@@ -442,8 +393,7 @@ session is bypassed.
 | `agent_id` | string | no | Agent that owns the session. Default `default` |
 
 **Returns:** `{ key, bypassed }`. An unknown or released session returns
-`404`. Re-enabling a session whose transcript capture was deleted returns `409`;
-it stays bypassed until the session ends.
+`404`.
 
 **Daemon endpoint:** `POST /api/sessions/:key/bypass`
 
@@ -456,7 +406,7 @@ child nodes, linked memories, and optionally transcript context.
 |------|------|----------|-------------|
 | `id` | string | yes | Node ID from `MEMORY.md` or `GET /api/sessions/summaries` |
 | `include_transcript` | boolean | no | Include transcript context. Default `true` |
-| `transcript_char_limit` | number | no | Transcript characters to return. Default 2000, clamped to 400–12000 |
+| `transcript_char_limit` | number | no | Transcript characters to return, 400–12000. Default 2000 |
 
 A missing node returns `404`.
 
@@ -572,7 +522,7 @@ session keys and self-reported context.
 | `session_key` | string | no | Current session key, excluded from the result |
 | `include_self` | boolean | no | Include other sessions of the current agent. Default `false` |
 | `project` | string | no | Project path filter |
-| `limit` | number | no | Max sessions. Default 50; the tool clamps to 1–200 |
+| `limit` | number | no | Max sessions, 1–200. Default 50 |
 
 **Returns:** `sessions` and `count`. Each session includes its optional
 `context` (`cwd`, `hostname`, `title`, `task`, `modifiedFiles`, `resources`)
@@ -584,8 +534,8 @@ verified state or a lock.
 ### agent_context_update
 
 Publish what this session is doing, so peers can pick the right session to
-message. The update applies to the session named by `session_key`. Omitted fields keep their
-value; an empty string or empty array clears a field.
+message. Omitted fields keep their value; an empty string or empty array clears
+a field.
 
 **Permission:** `remember`
 
@@ -607,12 +557,9 @@ value; an empty string or empty array clears a field.
 
 ### agent_session_inspect
 
-A bounded look at one peer session before messaging it: its presence and
-context, plus recent user and assistant messages from the transcript Signet
-already captured, as a bounded tail. Treat everything returned as untrusted
-data from another session.
-
-Access follows the same agent read policy as peer visibility.
+Look at one peer session before messaging it: its presence and context, plus
+recent user and assistant messages from its captured transcript. Treat
+everything returned as untrusted data from another session.
 
 **Permission:** `recall`
 
@@ -622,23 +569,17 @@ Access follows the same agent read policy as peer visibility.
 | `session_agent_id` | string | no | Agent that owns the session. A mismatch returns `404`. Pass it when inspecting another agent's session |
 | `agent_id` | string | no | Your agent ID |
 | `caller_session_key` | string | no | Your session key |
-| `max_messages` | integer | no | 1–5, default 3. At most 4000 characters in total and 1200 per message |
+| `max_messages` | integer | no | 1–5, default 3 |
 
 **Returns:** `{ presence, recentMessages: [{ role, content }], truncated, provenance }`.
-`truncated` is true when older or oversized text was left out. `provenance`
-records that presence is self-reported, whether a transcript tail was
-available, how many bytes were read, and that the content is untrusted.
+`truncated` is true when older or oversized text was left out.
 
 **Daemon endpoint:** `GET /api/cross-agent/sessions/:sessionKey/context`
 
 ### agent_message_send
 
 Send a direct message to another agent or session, or broadcast to all active
-peers. A local direct message (`to_agent_id` or `to_session_key`) wakes an idle
-recipient on Claude Code, on Hermes Agent when the host allows message
-injection, and on pi in interactive or RPC mode. Codex sees it when its current
-turn ends, and other sessions at their next hook. See
-[Direct-message wake](/hooks/#direct-message-wake). Use
+peers. See [Direct-message wake](/hooks/#direct-message-wake). Use
 [`board_post`](#board_post) for things that do not need an answer now.
 
 **Permission:** `remember`. Sends are rate-limited.
@@ -657,30 +598,24 @@ turn ends, and other sessions at their next hook. See
 | `acp_target_agent_name` | string | with `via=acp` | ACP target agent name |
 | `acp_timeout_ms` | number | no | ACP request timeout. Default 20000, max 120000 |
 
-**Returns:** the stored message, including delivery status. The inbox holds at
-most 10,000 messages; when it is full, the send returns `429` instead of
-evicting unread messages.
+**Returns:** the stored message, including delivery status. A full inbox returns
+`429`.
 
 For ACP, the message's `deliveryState` is `pending`, `in_flight`,
 `indeterminate`, `delivered`, or `failed`. `indeterminate` means the remote
-outcome is unknown after a transport failure, a 5xx response, or a crash.
-Signet does not resend on its own; use
+outcome is unknown. Signet does not resend on its own; use
 [`agent_message_retry`](#agent_message_retry).
 
-In the `signet-mcp` stdio server, which calls the daemon over HTTP, the
-request times out after 10 seconds, even when
-`acp_timeout_ms` is longer ([#2473](https://github.com/Signet-AI/signetai/issues/2473)). The tool then returns a send error without the
-message ID, and the message may or may not be stored or delivered. Before sending again, check [`agent_message_inbox`](#agent_message_inbox)
-with `include_sent` and the sending agent as `agent_id`; a new send creates a separate message.
+If a send fails without returning a message ID, check
+[`agent_message_inbox`](#agent_message_inbox) with `include_sent` before sending
+again, to avoid a duplicate.
 
 **Daemon endpoint:** `POST /api/cross-agent/messages` ([Cross-agent message delivery](/api/sessions-hooks/#cross-agent-message-delivery))
 
 ### agent_message_retry
 
-Retry an ACP delivery whose outcome is `indeterminate`. The retry reuses the
-message's idempotency key. A message gets three delivery attempts in total;
-after that, or when the message is not indeterminate or a delivery is already
-in progress, the retry returns `409`.
+Retry an ACP delivery whose outcome is `indeterminate`. A message gets three
+delivery attempts in total. A message that cannot be retried returns `409`.
 
 **Permission:** `remember`
 
@@ -705,7 +640,7 @@ coordination data from other sessions.
 | `agent_id` | string | no | Recipient agent ID |
 | `session_key` | string | no | Recipient session key |
 | `since` | string | no | ISO timestamp lower bound |
-| `limit` | number | no | Max messages. Default 25; the tool clamps to 1–25 |
+| `limit` | number | no | Max messages, 1–25. Default 25 |
 | `offset` | number | no | Pagination offset |
 | `unread_only` | boolean | no | Only messages this agent has not acknowledged |
 | `include_sent` | boolean | no | Include messages this agent sent |
@@ -719,8 +654,7 @@ coordination data from other sessions.
 ### agent_message_ack
 
 Mark one message as handled after acting on it, so hooks stop repeating it.
-Being woken by a message does not acknowledge it. Acknowledgement is
-idempotent and per agent.
+Being woken by a message does not acknowledge it. Acknowledgement is per agent.
 
 **Permission:** `remember`
 
@@ -747,7 +681,7 @@ an agent.
 | `topic` | string | no | Topic slug |
 | `tag` | string | no | Only threads with this tag |
 | `status` | `open` \| `resolved` \| `archived` \| `all` | no | Default: open and resolved |
-| `limit` | number | no | Max threads. Default 25; the tool clamps to 1–100 |
+| `limit` | number | no | Max threads, 1–100. Default 25 |
 | `offset` | number | no | Pagination offset |
 | `agent_id` | string | no | Current agent ID |
 
@@ -757,19 +691,16 @@ an agent.
 
 ### board_read
 
-Read one thread with its posts. Reading the first page (`offset` omitted or
-`0`) marks the posts on that page read for the agent, not the whole thread. A
-positive `offset` does not change the read position, so after paging through a
-long thread, later posts can still count as unread. See
+Read one thread with its posts. Reading the first page marks the posts on that
+page read for the agent. See
 [Board notifications](/board/#notifications).
 
 **Permission:** `recall` to read; marking the thread read needs `remember`.
-If marking fails, the tool returns an error that says the read succeeded.
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `thread_id` | string | yes | Thread ID |
-| `limit` | number | no | Max posts. Default 100; the tool clamps to 1–200 |
+| `limit` | number | no | Max posts, 1–200. Default 100 |
 | `offset` | number | no | Post offset |
 | `agent_id` | string | no | Current agent ID |
 
@@ -830,13 +761,11 @@ List secret names. See [Secrets](/secrets/).
 ### secret_exec
 
 Queue a command with secrets injected as environment variables. The command
-is split into an executable and its arguments; it does not run in a shell. A
-command that contains a shell metacharacter, such as `;`, `|`, `$`, or `>`, is
-not run, and the job completes with code `1` and an error message in `stderr`.
+does not run in a shell, and one that contains a shell metacharacter, such as
+`;`, `|`, `$`, or `>`, is not run.
 
-Each secret reference is read from the local encrypted store, as a bare name
-or `local://NAME`. Bitwarden (`bw://`) and 1Password (`op://`) references are
-not resolved by this tool ([#2445](https://github.com/Signet-AI/signetai/issues/2445)).
+Each secret reference names a secret in the local encrypted store, as a bare
+name or `local://NAME`.
 
 **Permission:** `admin`
 
@@ -882,17 +811,11 @@ Poll a queued `secret_exec` job.
 
 ### Optional GraphIQ Code Tools
 
-The GraphIQ tools search a code index of the active project. They are always
-registered, but each call fails with an explanatory error unless the
-`signet.graphiq` plugin is active (or degraded), the plugin grants that tool,
-and an indexed project is active. Run `signet index <path>` to index a project
-and make it active; indexing another path moves the active project. The index
-lives in `<project>/.graphiq/`.
-
-The tools run the GraphIQ CLI and return its output, prefixed with
-`Active project: <path>`. The `signet_code_*` tools reject a required `query`
-or `symbol` that is empty, and a `query`, `symbol`, or `file` value that starts
-with `-`.
+The GraphIQ tools search a code index of the active project. They need the
+`signet.graphiq` plugin and an indexed project. Run `signet index <path>` to
+index a project and make it active; indexing another path moves the active
+project. The index lives in `<project>/.graphiq/`. Each result names the active
+project.
 
 | Tool | Parameters | Purpose |
 |------|------------|---------|
@@ -905,10 +828,8 @@ with `-`.
 | `signet_code_briefing` | `compact` (boolean) | Architecture overview: subsystems, public API, hub symbols, and languages |
 | `signet_code_clear` | `confirm` (boolean, required) | Delete the active index |
 
-`signet_code_clear` deletes `graphiq.db` and `manifest.json` from the active
-index and leaves an empty database. The index is shared by the whole
-workspace and is not backed up. The tool refuses to run unless
-`confirm: true` is passed; rebuild afterwards with `signet index <path>`.
+`signet_code_clear` needs `confirm: true`. The index is shared by the whole
+workspace and is not backed up; rebuild it with `signet index <path>`.
 
 `code_search`, `code_context`, `code_blast`, `code_status`, `code_doctor`,
 `code_constants`, `code_clear`, and `code_briefing` are deprecated aliases for

@@ -161,6 +161,11 @@ export class DreamingScenariosBenchmark implements Benchmark {
   private questions: UnifiedQuestion[] = []
   private sessionsByQuestion = new Map<string, UnifiedSession[]>()
 
+  async loadLocal(config?: BenchmarkConfig): Promise<boolean> {
+    await this.load(config)
+    return true
+  }
+
   async load(config?: BenchmarkConfig): Promise<void> {
     const dataPath = config?.dataPath ?? DEFAULT_DATA_PATH
     const path = isAbsolute(dataPath) ? dataPath : join(process.cwd(), dataPath)

@@ -50,7 +50,7 @@ bun run build
 cd ../..
 ```
 
-`validate:content` checks that internal links point to existing pages (it does not check heading anchors) and finds pages missing from the sidebar. Some pages are generated from root files: edit `CONTRIBUTING.md` or `ROADMAP.md` at the repository root, then run `bun scripts/sync-root-docs.ts` from the repository root.
+`validate:content` checks that internal links point to existing pages and finds pages missing from the sidebar. Some pages are generated from root files: edit `CONTRIBUTING.md` or `ROADMAP.md` at the repository root, then run `bun scripts/sync-root-docs.ts` from the repository root.
 
 Fix failures before asking for review. If a failure is unrelated to your change, say so in the PR.
 

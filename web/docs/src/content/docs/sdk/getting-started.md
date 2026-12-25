@@ -3,6 +3,8 @@ title: "SDK quickstart"
 description: "Construct a Signet SDK client and make the first memory calls."
 ---
 
+Install the package with `bun add @signetai/sdk` or `npm install @signetai/sdk`, and start the [daemon](/daemon/).
+
 ## Node and Bun
 
 ```typescript
@@ -16,7 +18,7 @@ const found = await signet.recall("package manager", { limit: 5 });
 console.log(found.results.map((row) => row.content));
 ```
 
-`resolveTarget` picks the daemon URL and a credential from options, environment variables, the connector registry entry for `harness`, and the stored login for that origin. With none of these set, it targets `http://127.0.0.1:3850` and uses a stored login for that origin if one exists. It does not probe the daemon or fall back to a different one. Resolve once and reuse the client. See [Target resolution](/sdk/core-client/#target-resolution) for the precedence rules.
+`resolveTarget` picks the daemon URL and a credential from options, environment variables, saved connector settings for `harness`, and the stored login. With none of these set, it targets `http://127.0.0.1:3850`. Resolve once and reuse the client. See [Target resolution](/sdk/core-client/#target-resolution) for the precedence rules.
 
 ## Browser or embedded host
 
@@ -28,15 +30,11 @@ const signet = new SignetClient({
   cookieAuth: true,
 });
 
-const controller = new AbortController();
-const found = await signet.recall("project context", undefined, {
-  deadline: Date.now() + 5000,
-  signal: controller.signal,
-});
+const found = await signet.recall("project context");
 ```
 
-The root constructor needs `daemonUrl` or a `transport`; without either it throws `TypeError`. `cookieAuth: true` sends the browser session cookie and CSRF header. A host that holds a bearer credential passes `credentialProvider: async () => token` instead.
+`cookieAuth: true` uses the browser's Signet session. A host that holds a bearer credential passes `credentialProvider: async () => token` instead.
 
 ## Next steps
 
-Methods return promises and accept an optional final request-control argument. Most reject with an SDK error class; `sessionEndFireAndForget` returns nothing and discards errors, and the `OrThrow` helpers and the removed predictor methods reject with a plain `Error`. See [Core client](/sdk/core-client/) for options, retries, deadlines, credentials, and durable delivery, and [Errors](/sdk/types-migration/#errors) for the error classes.
+See [Core client](/sdk/core-client/) for options, retries, deadlines, credentials, and durable delivery, and [Errors](/sdk/types-migration/#errors) for the error classes that methods reject with.

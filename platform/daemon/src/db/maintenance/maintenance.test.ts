@@ -499,6 +499,9 @@ describe("DB owner FTS maintenance", () => {
 				},
 			}),
 		).resolves.toMatchObject({ status: "running", processed: 2 });
+		const exitDeadline = Date.now() + 10_000;
+		while (owner.health().state === "ready" && Date.now() < exitDeadline) await Bun.sleep(5);
+		expect(owner.health().state).toBe("dead");
 
 		await expect(maintenance.backfillFts({ checkpointKey: "fts.crash-resume", chunkSize: 2 })).resolves.toMatchObject({
 			status: "complete",

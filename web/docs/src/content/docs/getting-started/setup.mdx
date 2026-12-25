@@ -27,8 +27,6 @@ For a new workspace, setup writes `agent.yaml`, creates the [v2 layout](/workspa
 
 If you have not answered the usage-data question, the CLI asks it before opening onboarding. The default answer is no. Setting `SIGNET_TELEMETRY_OPTOUT=1` skips the question.
 
-The new workspace starts with identity management off, embeddings off, and Dreaming on. Dreaming does no work until a model connection is ready.
-
 ## Complete onboarding
 
 The steps are **Welcome → How it works → Identity → Harnesses → Connection → Sources → Search → First memory → Usage data → Summary**. **Usage data** is skipped if you already answered or opted out through the environment.
@@ -46,10 +44,10 @@ Under **Identity preset**, leave **Keep identity in my existing tools** selected
 |---|---|
 | **Minimal** | `AGENTS.md` |
 | **Hermes** | `SOUL.md`, `AGENTS.md` |
-| **OpenClaw** | `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`; also lists `HEARTBEAT.md` and `BOOTSTRAP.md` as special files |
+| **OpenClaw** | `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md` |
 | **Custom** | The files you select |
 
-Changing the file selection switches the preset to **Custom**. See [Workspace and identity](/configuration/workspace-identity/) for the configuration this writes.
+See [Workspace and identity](/configuration/workspace-identity/) for the configuration this writes.
 
 ### Harnesses
 
@@ -75,9 +73,9 @@ Choose one of the listed connections, or pick from **Use another provider**. Sig
 
 For **Local model**, enter the address of an OpenAI-compatible server and a model name. The address starts as `http://127.0.0.1:1234/v1`. This screen accepts only `127.0.0.1`, `localhost`, or `[::1]`; configure a remote gateway later in Settings.
 
-Select **Test and enable memory**. Signet saves the model settings, sends a short test prompt, turns on the memory pipeline, and restarts it. Provider charges may apply. If the pipeline is paused, frozen, or in shadow mode, the step reports an error; review those controls in Settings, then retry.
+Select **Test and enable memory**. Signet sends a short test prompt and turns on the memory pipeline. Provider charges may apply.
 
-The **Dreaming** switch saves when you toggle it. Dreaming organizes memory in the background once the connection passes its test. See [Pipeline](/pipeline/).
+The **Dreaming** switch is on by default. Dreaming organizes memory in the background once the connection passes its test. See [Pipeline](/pipeline/).
 
 To continue without a model, choose **Set up later**. Saving memories and keyword search still work. Connect a provider later under **Settings → Inference**.
 
@@ -111,13 +109,15 @@ If **Usage data** appears, choose **Share usage data** or **Don't share**. At **
 
 ## Reopen setup
 
-On a configured workspace, `signet setup` starts the daemon if needed and reopens onboarding with your current settings. Choices you already saved stay saved if you leave early. The browser remembers your place, but never returns you past **Connection**, so you run the model test again.
+On a configured workspace, `signet setup` starts the daemon if needed and reopens onboarding with your current settings. Choices you already saved stay saved if you leave early.
 
 To change an existing workspace, use the dashboard. In a terminal, `signet setup` rejects configuration flags for an existing workspace unless you add `--non-interactive`; see [Existing workspaces](#existing-workspaces) for what that applies.
 
 ## Headless setup
 
-Use this on a new workspace when no terminal or browser is available:
+Use this on a new workspace when no terminal or browser is available.
+
+If the directory already has a `.gitignore`, back it up first. Setup can replace it with Signet's template ([#2386](https://github.com/Signet-AI/signetai/issues/2386)).
 
 ```bash
 signet setup --non-interactive \
@@ -133,8 +133,6 @@ This creates the workspace, connects Claude Code, starts the daemon, and prepare
 
 To see the resolved configuration without changing anything, add `--dry-run`. For every flag and accepted value, run `signet setup --help` or see [`signet setup`](/cli/getting-started/#signet-setup).
 
-Setup exits `1` on an invalid provider, harness, or identity value. It does not reject an invalid `--network-mode` or `--openclaw-runtime-path`, or an OpenAI `--embedding-model` it does not know; it uses the default instead ([#2573](https://github.com/Signet-AI/signetai/issues/2573)). Check the `--dry-run` output for these.
-
 ### Defaults
 
 Headless defaults differ from dashboard onboarding. Set these explicitly in scripts:
@@ -148,9 +146,7 @@ Headless defaults differ from dashboard onboarding. Set these explicitly in scri
 | Inference | Detected | See [Inference provider](#inference-provider). |
 | Dreaming | On | Waits for a working inference route. To turn it off, use a [setup plan](#setup-plans) with `"dreamingEnabled": false`. |
 | Network mode | `localhost` | |
-| Git | On | Creates a repository and commits the setup. `--skip-git` prevents both, except when a new workspace is set up in a directory that is already a Git repository, where setup still commits ([#2582](https://github.com/Signet-AI/signetai/issues/2582)). |
-
-In a directory that already has a `.gitignore`, setup replaces that file with Signet's template ([#2386](https://github.com/Signet-AI/signetai/issues/2386)). Back it up first.
+| Git | On | Creates a repository and commits the setup. With `--skip-git`, setup does not create one. |
 
 If OpenClaw uses the workspace and the workspace has no Git `origin`, setup stops until you choose a protection option. `--create-local-backup` saves a snapshot outside the workspace. `--allow-unprotected-workspace` continues without one.
 
@@ -182,7 +178,7 @@ signet setup --non-interactive --dry-run \
   --extraction-provider none > plan.json
 ```
 
-`--dry-run` writes only the plan to stdout; status text goes to stderr. The plan looks like this, shortened:
+The plan looks like this, shortened:
 
 ```json
 {
@@ -221,13 +217,13 @@ On a workspace that already has a database, `signet setup --non-interactive` app
 - `--create-local-backup` and `--allow-unprotected-workspace`
 - `--open-dashboard`
 
-It ignores other configuration flags, including the name, provider, and remote URL flags, and still exits `0` ([#2319](https://github.com/Signet-AI/signetai/issues/2319)). Change those in the dashboard or in [`agent.yaml`](/configuration/).
+Change other settings in the dashboard or in [`agent.yaml`](/configuration/).
 
-On a directory that has identity files or `agent.yaml` but no database, setup works in place: it creates or updates `agent.yaml`, adds missing workspace files, and connects the harnesses it detects. Back up any file you need to keep unchanged. In this case:
+On a directory that has identity files or `agent.yaml` but no database, setup works in place. It creates or updates `agent.yaml`, adds missing workspace files, and can connect harnesses it finds on this machine.
 
-- It ignores `--harness`, `--name`, `--network-mode`, and `--remote-url`, and starts a local daemon ([#2571](https://github.com/Signet-AI/signetai/issues/2571)). Run `signet connect <harness>` afterward.
-- It lists Kimi as found but does not connect it ([#2572](https://github.com/Signet-AI/signetai/issues/2572)). Run `signet connect kimi`.
-- It fails with `Workspace startup lock is owned or unavailable` if a daemon is running on that workspace ([#2507](https://github.com/Signet-AI/signetai/issues/2507)). Stop the daemon first.
+1. Stop any daemon that uses the directory, and back up the files you need to keep unchanged.
+2. Run setup.
+3. Run `signet connect <harness>` for any other harness you want to use.
 
 ### Organization setup
 
@@ -273,8 +269,7 @@ Approve the sign-in in the browser with your Signet password. `signet connect` g
 
 Good to know:
 
-- The daemon still listens only on loopback. Tailscale provides HTTPS.
-- `signet remote enable` never turns on Tailscale Funnel. It refuses to run while Funnel is on for Signet, and it leaves another app's `tailscale serve` handler alone.
+- `signet remote enable` refuses to run while Tailscale Funnel is on for Signet.
 - Without Tailscale, put your own HTTPS reverse proxy in front of `http://127.0.0.1:3850` and run `signet remote enable --public-url https://signet.example.com`. The proxy must set `X-Forwarded-Proto` and `X-Forwarded-Host`.
 - Lost a device? Revoke it in **Settings → Devices & sessions**, or with `signet auth devices revoke <id>`.
 - `signet remote disable` removes Signet's serve handler and clears the public URL. Devices that already signed in keep their sessions until you revoke them.
@@ -284,7 +279,6 @@ Good to know:
 | Message | What to do |
 |---|---|
 | `signet setup is interactive and requires a TTY.` | Use an interactive terminal or [headless setup](#headless-setup). |
-| `Keychain access requires interactive mode` | When `SIGNET_DAEMON_URL` is set or your selected workspace has a `daemon.url`, headless setup can stop here while looking for a saved sign-in ([#2570](https://github.com/Signet-AI/signetai/issues/2570)). For local setup, add `--local`. |
 | `Another workspace is running at this address.` | Stop that daemon, or select its workspace, before you continue. |
 | `Could not start Signet.` or `Signet is not ready` | Run `signet doctor`. Setup keeps the workspace. |
 | `Workspace saved, but these agent integrations failed` | Run `signet sync`, then `signet setup`. |

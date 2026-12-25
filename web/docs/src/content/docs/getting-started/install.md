@@ -11,9 +11,9 @@ Choose one method and use it for the whole machine. Signet runs on macOS and Lin
 curl -fsSL https://signetai.sh/install.sh | bash
 ```
 
-The script downloads the binary for your platform, checks its SHA-256 against the release manifest, and installs it as `~/.local/bin/signet`. It also checks and unpacks the runtime files that harness connectors use, into `~/.local/runtime`. If a Signet daemon was already running, run `signet daemon restart` afterward and [check the running version](/upgrading/#verify-the-running-daemon).
+The script downloads the binary for your platform, checks its SHA-256, and installs it as `~/.local/bin/signet`. If a Signet daemon was already running, run `signet daemon restart` afterward and [check the running version](/upgrading/#verify-the-running-daemon).
 
-If the installer says `~/.local/bin` is not on your `PATH`, run the commands it prints. A piped install never edits your shell profile. For the current Bash or Zsh session:
+If the installer says `~/.local/bin` is not on your `PATH`, run the commands it prints. For the current Bash or Zsh session:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -21,7 +21,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Add the same line to your shell profile to keep it.
 
-To install somewhere else, pass `--bin-dir`. The runtime files go in a `runtime` folder next to that directory:
+To install somewhere else, pass `--bin-dir`:
 
 ```bash
 curl -fsSL https://signetai.sh/install.sh | bash -s -- --bin-dir "$HOME/tools/bin"
@@ -67,8 +67,6 @@ To use a browser download:
 
    If `~/.local/bin/signet` already exists, this keeps the old binary. To replace it, [back up your workspace](/upgrading/#before-updating), then add `--force`.
 
-If you use the [`bun-js` daemon runtime](/daemon/), also download `signet-daemon-js-<version>.tar.gz` and pass it with `--daemon-js-assets`.
-
 ## Windows
 
 Run in PowerShell:
@@ -77,7 +75,7 @@ Run in PowerShell:
 iwr -useb https://signetai.sh/install.ps1 | iex
 ```
 
-The script checks the size and SHA-256 of each download, installs `signet.exe` to `%LOCALAPPDATA%\Programs\Signet`, and adds that directory to your user `PATH`. Open a new PowerShell window afterward. If it could not update `PATH`, add the directory it prints yourself.
+The script checks each download, installs `signet.exe` to `%LOCALAPPDATA%\Programs\Signet`, and adds that directory to your user `PATH`. Open a new PowerShell window afterward. If it could not update `PATH`, add the directory it prints yourself.
 
 Two environment variables change this. Set them before you run the script:
 
@@ -106,7 +104,7 @@ bun add -g signetai
 
 Every method installs the same compiled Signet binary. npm and Bun get it from the matching native package. They also add the `signet-mcp` command, which the native installers do not.
 
-A postinstall script checks the binary and downloads the connector files. Bun may block that script. If `signet` reports that install assets are incomplete, reinstall and trust the script:
+Bun may block the package's install script. If `signet` reports that install assets are incomplete, reinstall and trust the script:
 
 ```bash
 bun add -g --trust signetai
@@ -114,7 +112,7 @@ bun add -g --trust signetai
 
 If assets are still missing, use npm or a native installer. If `signet` prints `Signet native binary is missing` after an npm 12 install, run the npm 12 command above.
 
-The postinstall script also sends one anonymous install count: version, platform, deployment role, and install channel. Set `SIGNET_TELEMETRY_OPTOUT=1` before installing to skip it. All other usage data is opt-in; see [Telemetry](/analytics/).
+With npm or Bun, the package's install script also sends one anonymous install count: version, platform, deployment role, and install channel. Set `SIGNET_TELEMETRY_OPTOUT=1` before installing to skip it. All other usage data is opt-in; see [Telemetry](/analytics/).
 
 ## Other packages
 

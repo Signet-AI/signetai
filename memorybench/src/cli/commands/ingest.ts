@@ -1,7 +1,6 @@
-import type { ProviderName } from "../../types/provider"
-import type { BenchmarkConfig, BenchmarkName } from "../../types/benchmark"
+import type { BenchmarkConfig } from "../../types/benchmark"
 import type { ConcurrencyConfig } from "../../types/concurrency"
-import type { SamplingConfig, SampleType } from "../../types/checkpoint"
+import type { SampleType } from "../../types/checkpoint"
 import { orchestrator, CheckpointManager } from "../../orchestrator"
 import { getAvailableProviders } from "../../providers"
 import { getAvailableBenchmarks } from "../../benchmarks"
@@ -13,6 +12,7 @@ import {
   parseCommaSeparated,
   readIdListFile,
 } from "../args"
+import { resolveRunIntent } from "../intent"
 
 interface IngestArgs {
   provider?: string
@@ -151,69 +151,15 @@ export async function ingestCommand(args: string[]): Promise<void> {
     return
   }
 
-  const checkpointManager = new CheckpointManager()
-
-  if (checkpointManager.exists(parsed.runId)) {
-    const checkpoint = checkpointManager.load(parsed.runId)!
-
-    if (parsed.provider && parsed.provider !== checkpoint.provider) {
-      logger.error(
-        `Run ${parsed.runId} exists with provider ${checkpoint.provider}, not ${parsed.provider}`
-      )
-      return
-    }
-    if (parsed.benchmark && parsed.benchmark !== checkpoint.benchmark) {
-      logger.error(
-        `Run ${parsed.runId} exists with benchmark ${checkpoint.benchmark}, not ${parsed.benchmark}`
-      )
-      return
-    }
-
-    parsed.provider = checkpoint.provider
-    parsed.benchmark = checkpoint.benchmark
-    logger.info(
-      `Continuing ingest for ${parsed.runId} (${checkpoint.provider}/${checkpoint.benchmark})`
-    )
-  } else {
-    if (!parsed.provider || !parsed.benchmark) {
-      logger.error("New run requires -p/--provider and -b/--benchmark")
-      return
-    }
-
-    if (!getAvailableProviders().includes(parsed.provider as ProviderName)) {
-      console.error(`Invalid provider: ${parsed.provider}`)
-      return
-    }
-
-    if (!getAvailableBenchmarks().includes(parsed.benchmark as BenchmarkName)) {
-      console.error(`Invalid benchmark: ${parsed.benchmark}`)
-      return
-    }
+  const resolved = resolveRunIntent("ingest", parsed, new CheckpointManager().load(parsed.runId))
+  if ("error" in resolved) {
+    logger.error(resolved.error)
+    return
+  }
+  const { intent, resumed } = resolved
+  if (resumed) {
+    logger.info(`Continuing ingest for ${intent.runId} (${intent.provider}/${intent.benchmark})`)
   }
 
-  let sampling: SamplingConfig | undefined
-  if (parsed.sample) {
-    sampling = {
-      mode: "sample",
-      sampleType: parsed.sampleType || "consecutive",
-      perCategory: parsed.sample,
-    }
-  } else if (parsed.limit) {
-    sampling = {
-      mode: "limit",
-      limit: parsed.limit,
-    }
-  }
-
-  await orchestrator.ingest({
-    provider: parsed.provider as ProviderName,
-    benchmark: parsed.benchmark as BenchmarkName,
-    runId: parsed.runId,
-    questionIds: parsed.questionIds,
-    questionTypes: parsed.questionTypes,
-    sampling,
-    concurrency: parsed.concurrency,
-    benchmarkConfig: parsed.benchmarkConfig,
-    force: parsed.force,
-  })
+  await orchestrator.run(intent)
 }

@@ -4,9 +4,7 @@ description: "Create, read, revise, recover, and forget memories through the HTT
 ---
 
 Routes that create, read, change, and delete individual memories. For search
-and recall, see [Recall and search](/api/memory/recall-search/). For a typed
-client, see the [SDK](/sdk/). For what memories are and how Signet uses them,
-see [Memory](/memory/).
+and recall, see [Recall and search](/api/memory/recall-search/).
 
 [Back to HTTP API overview](/api/).
 
@@ -33,8 +31,8 @@ and a `Retry-After` header. A missing permission returns `403` with
 |---|---|---|
 | `401` | `{ error: "A write requires an explicit author", reason: "missing_credential" }` | A `POST`, `PATCH`, or `DELETE` under `/api/memory/`, `/api/memories/`, or `/api/hook/remember` carries no identifiable author. `POST /api/memory/recall` is exempt. |
 | `503` | `{ error: "Mutations are frozen (kill switch active)" }` | `memory.pipelineV2.mutationsFrozen` is on. Every write route on this page checks it. |
-| `503` | `{ error: "another owner took over this workspace", code: "STALE_EPOCH" }` | Another database owner took over the workspace. The daemon treats this as not retryable; where the body includes `retryable`, it is `false`. `POST /api/memory/remember` and its aliases return this explicitly; other routes can return it through the shared error handler. |
-| `503` | `{ error, code, retryable: true }`, `Retry-After: 1` | The database owner is temporarily unavailable. Retry after the interval. Routes with their own error handling can return `500` instead. |
+| `503` | `{ error: "another owner took over this workspace", code: "STALE_EPOCH" }` | Another daemon took over the workspace. Not retryable. |
+| `503` | `{ error, code, retryable: true }`, `Retry-After: 1` | The database is temporarily unavailable. Retry after the interval. |
 
 ### Agent resolution
 
@@ -59,11 +57,8 @@ organization mode, only `GET /api/memories`, `GET /api/memory/timeline`, and
 Save one memory, or several chunks when the content is long. Requires
 `remember` permission.
 
-At most 8 requests to this path run at once. Further requests wait up to
-2 seconds (at most 64 waiting); after that they get `503` with
-`reason: "admission"` and a `Retry-After` header of 1 to 30 seconds. Retry
-after the interval. The `/api/memory/save` and `/api/hook/remember` aliases are
-not counted against this limit.
+When too many requests run at once, the route returns `503` with
+`reason: "admission"` and a `Retry-After` header. Retry after the interval.
 
 **Request body**
 
@@ -81,10 +76,10 @@ not counted against this limit.
 | `scope` | string \| null | Exact memory scope, such as `world:alpha`. Recall without the same `scope` does not return it. |
 | `sourceType` | string | Default `manual`. |
 | `sourceId` | string | External source ID. Used for [deduplication](#deduplication) and as the session key for `transcript`. |
-| `sourcePath` / `source_path` / `source` | string | Original source path. |
-| `runtimePath` / `runtime_path` | string | Runtime-relative path. |
-| `idempotencyKey` / `idempotency_key` | string | Stable key for safe retries. See [deduplication](#deduplication). |
-| `metadata` | object | Importers may put `sourcePath`, `source_path`, `source`, `runtimePath`, `runtime_path`, `idempotencyKey`, or `idempotency_key` here instead. |
+| `sourcePath` | string | Original source path. |
+| `runtimePath` | string | Runtime-relative path. |
+| `idempotencyKey` | string | Stable key for safe retries. See [deduplication](#deduplication). |
+| `metadata` | object | Importers may put `sourcePath`, `runtimePath`, or `idempotencyKey` here instead. |
 | `createdAt` | ISO 8601 | Source time to record instead of now. |
 | `occurredAt`, `observedAt`, `sourceCreatedAt` | ISO 8601 | Time facets attached to the memory. |
 | `validFrom`, `validUntil` | ISO 8601 | Validity window. `validUntil` must be after `validFrom`. |
@@ -116,24 +111,17 @@ not counted against this limit.
 | Field | Meaning |
 |---|---|
 | `embedded` | `true` when a vector was stored with the write. `false` means the memory is saved without one. |
-| `entities_linked` | Always `0`. Remember does not write the knowledge graph. |
 | `hints_written` | Hints stored. |
 | `structured` | `true` when the request had a `structured` object. |
-| `structured_applied` | Always `false`. |
+| `entities_linked`, `structured_applied` | Always `0` and `false`: remember does not write the knowledge graph. |
 | `superseded` | Present when `supersedes` was set: `superseded`, or `already_superseded` if the target already pointed at this memory. |
-
-Every save is stored as episodic evidence. Dreaming, not this route, derives
-entities and claims from it; see
-[Remember does not write the graph](/architecture/pipeline-storage/#remember-does-not-write-the-graph).
 
 #### Content prefixes
 
 - `critical: <content>` (case-insensitive) sets `pinned: true` and `importance: 1.0`.
 - `[tag1,tag2]: <content>` sets tags, lowercased.
 
-Prefixes are removed from the stored content, except when the content is long
-enough to be chunked: then the prefix stays in the first chunk's text but
-still sets the fields above ([#2452](https://github.com/Signet-AI/signetai/issues/2452)). Body fields override prefix values.
+Body fields override prefix values.
 
 #### Projects
 
@@ -163,15 +151,13 @@ A match stores nothing new and returns `200` with the existing memory:
   "pinned": false,
   "importance": 0.9,
   "content": "User prefers vim keybindings",
-  "embedded": true,
   "deduped": true
 }
 ```
 
-- `embedded` is always `true` on a deduplicated response, whether or not the existing memory has a vector ([#2439](https://github.com/Signet-AI/signetai/issues/2439)).
-- `structured`, `structured_applied`, `entities_linked`, and `hints_written` are omitted. Hints, `structured`, `transcript`, and `supersedes` are not applied.
+- Hints, `structured`, `transcript`, and `supersedes` are not applied, and their response fields are omitted.
 - On a `sourceId` or content match, temporal fields in the request (`occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`/`validUntil`) are added to the existing memory.
-- On an `idempotencyKey` match (a replay), nothing is changed. The response carries the stored `type`, `tags`, `pinned`, `importance`, and `content`. If any of those differ from the request, it adds `replayMismatch: true`; choose a new key if you meant a new memory. The response can instead be only `{ id, deduped: true }`.
+- On an `idempotencyKey` match, nothing is changed. If the stored `type`, `tags`, `pinned`, `importance`, or `content` differ from the request, the response can include `replayMismatch: true`; choose a new key if you meant a new memory.
 
 #### Supersession
 
@@ -189,10 +175,9 @@ Read the chain with [`GET /api/memory/:id/lineage`](#get-apimemoryidlineage).
 
 #### Hints
 
-Top-level `hints` and `structured.hints` are combined. Each hint is trimmed;
-hints shorter than 5 or longer than 300 characters are skipped. Hints are
-written after the memory, best-effort: a hint failure does not fail the
-request, and `hints_written` reports how many were stored. See
+Top-level `hints` and `structured.hints` are combined. Hints shorter than 5 or
+longer than 300 characters are skipped, and a hint failure does not fail the
+request; `hints_written` reports how many were stored. See
 [Prospective hints](/architecture/pipeline-storage/#prospective-hints).
 
 #### Long content
@@ -205,10 +190,9 @@ of about `chunkTargetChars` (default 600). The response is:
 { "chunked": true, "chunk_count": 3, "ids": ["uuid1", "uuid2", "uuid3"], "group_id": "group-uuid" }
 ```
 
-- Each chunk is its own memory with `sourceType: "chunk"` and the group ID as its `sourceId`. The group ID is `sourceId` when given, otherwise derived from `idempotencyKey`, otherwise random.
+- Each chunk is its own memory with `sourceType: "chunk"` and the group ID as its `sourceId`.
 - Every chunk gets the requested `type`; without one, the type is inferred per chunk.
-- Chunked writes ignore `createdAt`, the temporal facet fields, `hints`, and `transcript` ([#2440](https://github.com/Signet-AI/signetai/issues/2440)).
-- Each chunk's idempotency key is `<idempotencyKey>:chunk:<n>`. Retrying the same content with the same key returns the same chunk IDs with `deduped: true` and no `embedded` field.
+- Retrying the same content with the same `idempotencyKey` returns the same chunk IDs with `deduped: true`.
 
 Chunk errors return `409`: `idempotencyKey already used for non-chunk content`,
 `idempotencyKey already used for different chunked content`,
@@ -230,12 +214,12 @@ key was used for chunked content returns `409`
 ### POST /api/memory/save
 
 Alias for [`POST /api/memory/remember`](#post-apimemoryremember): same body,
-response, and permission. Not subject to the remember admission limit.
+response, and permission.
 
 ### POST /api/hook/remember
 
 Alias for [`POST /api/memory/remember`](#post-apimemoryremember): same body,
-response, and permission. Not subject to the remember admission limit.
+response, and permission.
 
 ### POST /api/memory/codex-native-note
 
@@ -307,14 +291,13 @@ are memories superseded by one the caller can read.
 ```
 
 `stats.total` counts every memory that matches the scope and filters, not just
-the page. `critical` counts
-memories with importance of at least 0.9. In organization mode, rows with
-classifications include `classifications: [{ id, name }]`.
+the page. `critical` counts memories with importance of at least 0.9. In
+organization mode, rows with classifications include
+`classifications: [{ id, name }]`.
 
 Errors: `403` for an agent outside the credential's scope or `all` without
 `admin`; `413` `Result is too large; request a smaller limit`; `500`
-`Failed to load memories`. The `413` and `500` bodies still include
-`memories: []` and zeroed `stats`.
+`Failed to load memories`.
 
 ### GET /api/memory/:id
 
@@ -399,10 +382,8 @@ found. Deleted memories keep their history.
 
 ### GET /api/memory/:id/lineage
 
-The supersession chain that contains a memory, oldest first. Starting from
-the requested memory, the route follows newer versions forward and older
-versions back, stopping at a deleted memory or one it cannot resolve. Returns
-`404` when the requested memory itself is deleted or not found.
+The supersession chain that contains a memory, oldest first. Returns `404`
+when the requested memory is deleted or not found.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -456,8 +437,6 @@ Activity summary for the dashboard. Requires `recall` permission. Accepts
 | `buckets` | Three buckets, `today`, `last_week`, `one_month`, each with `start`, `end`, `memoriesAdded`, `trackedEvents`, `evolved`, `strengthened`, `recovered`, `avgImportance`, `pinned`, and `typeBreakdown`, `sourceBreakdown` (by `who`), `topTags` as `[{ key, count }]`. |
 | `dailyBuckets` | 252 days of `{ date, memoriesAdded }`, oldest first. |
 
-On failure the route returns `500` with `error` and the same fields zeroed.
-
 ### GET /api/memory/review-queue
 
 History events from the last 30 days that may need a human look: `DEDUP`,
@@ -466,8 +445,7 @@ Results follow the resolved agent's read policy. Returns at most 200 items,
 newest first.
 
 Response: `{ "items": [{ id, memory_id, event, old_content, new_content, reason, metadata, created_at, session_id, current_content, memory_type, importance, authorUserId }] }`.
-`metadata` is the stored JSON string. On failure: `500`
-`{ error: "Failed to fetch review queue", items: [] }`.
+`metadata` is the stored JSON string.
 
 ### GET /api/memory/jobs/:id
 
@@ -497,10 +475,6 @@ Status of one pipeline job. An unknown job returns `404`.
 }
 ```
 
-`attempt_count` repeats `attempts`, and `last_error` repeats `error`.
-`next_attempt_at` and `last_error_code` are always `null`. Errors: `404`
-`Job not found`.
-
 ## Change and delete
 
 ### Mutation scope
@@ -515,10 +489,9 @@ A memory the route cannot resolve returns `404` with
 `{ id, status: "not_found", error: "Not found" }`. Batch routes leave it out of
 the candidates (`forget`) or report it as `not_found` (`modify`).
 
-Change routes record the actor. In organization mode it is
-`key:<credential ID>` or `user:<user ID>`. With a legacy token it is the token
-subject. Otherwise it is the `x-signet-actor` header, then `changed_by` in the
-body, then `daemon`.
+Change routes record the actor: the authenticated credential or user,
+otherwise the `x-signet-actor` header, then `changed_by` in the body, then
+`daemon`.
 
 ### POST /api/memory/:id/recover
 
@@ -631,7 +604,7 @@ Soft-delete a batch of memories in two steps: preview, then execute. Requires
 |---|---|---|
 | `mode` | string | `preview` (default) or `execute`. |
 | `ids` | string[] | Explicit memory IDs. When present, the filters below are ignored. |
-| `query` | string | Keyword query. Invalid query syntax falls back to a substring match. |
+| `query` | string | Keyword query. |
 | `type`, `tags`, `who`, `source_type`, `since`, `until`, `scope` | string | Filters. |
 | `limit` | integer | Max candidates, default 20, capped at 200. |
 | `reason` | string | **Required** in `execute` mode. |
@@ -639,10 +612,7 @@ Soft-delete a batch of memories in two steps: preview, then execute. Requires
 | `confirm_token` | string | Required in `execute` mode when the preview reported `requiresConfirm: true`. |
 | `changed_by` | string | Actor label in `local` mode. |
 
-One of `ids`, `query`, or a filter is required. Outside organization mode,
-`ids` beyond `limit` are ignored; send `limit` up to 200 to cover them
-([#2441](https://github.com/Signet-AI/signetai/issues/2441)). In organization mode, `ids` are deduplicated, capped at
-200, and all considered.
+One of `ids`, `query`, or a filter is required.
 
 **Preview response**
 
@@ -656,11 +626,9 @@ One of `ids`, `query`, or a filter is required. Outside organization mode,
 }
 ```
 
-`requiresConfirm` is `true` when there are more than 25 candidates. Execute
-checks `confirm_token` only when its own selection has more than 25
-candidates; the token is derived from the candidate IDs, so it must come from
-a preview of the same set. In organization mode with `ids`, `results` lists
-requested IDs that are not candidates with `status: "not_found"`.
+`requiresConfirm` is `true` when there are more than 25 candidates. Pass the
+preview's `confirmToken` as `confirm_token` when you execute the same
+selection.
 
 **Execute response**
 
@@ -768,10 +736,8 @@ Soft-delete a memory for curation, including pinned memories. Requires
 
 Response: `{ "id": "uuid", "status": "tombstoned", "currentVersion": 3, "newVersion": 4, "idempotent": false }`.
 Tombstoning an already-deleted memory returns `200` with `idempotent: true`.
-`404` `{ id, status: "not_found" }` when not found or outside the
-[mutation scope](#mutation-scope); `409` with the underlying status and
-`error: "Tombstone failed"` otherwise (for example `autonomous_force_denied`
-for a `pipeline` actor on a pinned memory).
+`404` when not found or outside the [mutation scope](#mutation-scope); `409`
+with `error: "Tombstone failed"` otherwise.
 
 ### POST /api/memories/:id/supersede
 
@@ -797,3 +763,12 @@ Repeating the same supersession returns `idempotent: true`.
 | other | 409 | For example `deleted`, `target_deleted`, or `already_superseded_by_other`, with `error: "Supersede failed"` |
 
 `400` for invalid JSON or a missing `superseded_by`.
+
+## Troubleshooting
+
+### Long memories lose their date, hints, or transcript
+
+When remember splits [long content](#long-content), it does not store
+`createdAt`, the time fields, `hints`, or `transcript`. Send `"structured": {}`
+with the request to save the content as one memory
+([#2440](https://github.com/Signet-AI/signetai/issues/2440)).

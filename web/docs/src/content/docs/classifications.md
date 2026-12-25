@@ -9,12 +9,10 @@ In an [organization](/organization/), agents organize work and classifications c
 
 - A reader must be in the audience of **every** classification on a row. Material labeled both HR and Legal is visible only to people in both audiences.
 - Administrators and compliance officers are not in an audience automatically. No role bypasses an audience, and there is no break-glass access.
-- An empty audience means nobody can read the material in organization mode. Local mode stays trusted.
+- An empty audience means nobody can read the material in organization mode.
 - Team membership and audience changes take effect on the next read.
 - People outside an audience cannot see its definition in lists. Requesting it directly returns `404`.
-- Compliance officers can see and manage every definition and its assigned targets. Seeing a definition does not let them read the material it covers.
-
-Classifying changes who can read material. It does not change the source text or the meaning of a claim.
+- Compliance officers can see and manage every definition and its assigned targets.
 
 ## Create a classification
 
@@ -30,7 +28,7 @@ signet classification list
 
 `audience` replaces the whole audience. Creating a classification does not add you to its audience.
 
-From the dashboard, open **Settings → Classifications** and choose **Create classification**. Give it a name, an optional color and description, an **Audience**, and optional **Appliers**. Use **Edit…** to change it later, or archive it. If the daemon does not return the current audience, the dashboard turns off audience editing instead of saving an empty list.
+From the dashboard, open **Settings → Classifications** and choose **Create classification**. Give it a name, an optional color and description, an **Audience**, and optional **Appliers**. Use **Edit…** to change it later, or archive it.
 
 An archived classification cannot be applied to new material.
 
@@ -47,7 +45,7 @@ An **Appliers** list narrows this: only listed people and teams, plus compliance
 
 ## Apply a classification
 
-You can classify a memory, a session, a managed source, or a whole agent. A session or source classification also covers its evidence and the claims derived directly from it. A claim's memory, hints, and embeddings move with it.
+You can classify a memory, a session, a managed source, or a whole agent. A session or source classification also covers its evidence and the claims derived directly from it.
 
 From the CLI:
 
@@ -64,24 +62,16 @@ From the dashboard, choose **Classify…** on a memory, session, source, or agen
 
 ### What happens next
 
-Applying or removing a classification starts a tracked job. A `202` reply means the job was accepted, not finished. Through the API, add `?wait=1` to wait for it.
+Applying or removing a classification starts a tracked job that continues after a daemon restart.
 
 - Matching material hides as soon as the job is accepted, before it finishes.
-- Until the job finishes, search ranking and result counts can still reflect the newly hidden rows.
-- Jobs continue after a daemon restart. Jobs for the same agent run one at a time.
-- After five failed batches in a row, the job fails with a recorded error. The restriction it applied stays in place. Retry the classification, or have a compliance officer remove it.
-- If one item has more derived rows than a single batch allows, the job fails with `classification_fanout_budget_exceeded` instead of applying part of it. Inspect the job before you retry.
-- Job reads report progress only as `{"done": true|false}`, because row counts could reveal material you cannot read.
-
-Authorized maintenance can move material into an audience the caller is not part of. That does not give the caller read access, and nobody can write new evidence into a destination they cannot read.
+- If the job fails, the restriction stays in place. Retry the classification, or have a compliance officer remove it.
 
 ### Superseded memories
 
 A memory can be superseded only by one that all of its readers can read. Superseding public material with HR material is refused with `supersede_narrows_audience`.
 
-If you classify a memory that already supersedes another, and some readers of the older memory could no longer read its replacement, Signet detaches the link. The older memory becomes current again for everyone. The classified memory's history keeps a `supersede_detached` record that only its audience can read.
-
-Removing the classification can restore the link. It does so only when both memories still exist, the older memory has no other replacement, and the newer memory's readers again include everyone who can read the older one.
+If you classify a memory that already supersedes another, and some readers of the older memory could no longer read its replacement, Signet detaches the link, and the older memory becomes current again for everyone.
 
 ## Import classified material
 
@@ -96,14 +86,13 @@ Rules for organization imports:
 - To choose a classification, you must be in its audience and allowed to apply it.
 - Imported material also inherits every classification already on the destination agent.
 - Credentials limited to a project cannot start these imports.
-- A refused import creates no job and stores no evidence.
 - People outside the audience do not see the import job, file names, source listing, or exported records.
 
-Signet deduplicates imports by content, agent, and label set. Importing the same bytes under different labels creates a separate source. Changing the labels of an existing import of your own returns `409` with `reason: import_classification_conflict`; Signet never merges or drops labels silently. Retrying with the same labels is safe. To remove an imported source and everything derived from it, delete the source.
+Retrying an import with the same labels is safe. Importing your own file again with different labels returns `409` with `reason: import_classification_conflict`. To remove an imported source and everything derived from it, delete the source.
 
 ## Find classified material
 
-Audience members can list the items that carry a classification: **View items** in **Settings → Classifications**, or `GET /api/classifications/:id/items`. The list includes sources backed by imported transcripts. It applies your agent, project, and audience access before paging, so you never receive IDs you cannot read.
+Audience members can list the items that carry a classification: **View items** in **Settings → Classifications**, or `GET /api/classifications/:id/items`. The list includes only items you can read.
 
 ## Purge a departed author's material
 

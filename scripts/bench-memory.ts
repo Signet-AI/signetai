@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
@@ -7,6 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { z } from "zod";
+import { parseRoutingConfig } from "../platform/core/src/routing";
+import { printableUrl } from "../memorybench/src/utils/url";
 
 const repoRoot = resolve(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const openRouterBaseUrl = "https://openrouter.ai/api/v1";
@@ -37,6 +41,7 @@ interface ParsedArgs {
 	full: boolean;
 	ingestOpenRouter: boolean;
 	keepWorkspace: boolean;
+	localOnly: boolean;
 	port?: number;
 	profile: BenchProfile;
 	reset: boolean;
@@ -50,6 +55,7 @@ function parseArgs(raw: string[]): ParsedArgs {
 	let full = process.env.SIGNET_BENCH_FULL === "1";
 	let ingestOpenRouter = process.env.SIGNET_BENCH_INGEST_OPENROUTER === "1";
 	let keepWorkspace = process.env.SIGNET_BENCH_KEEP_WORKSPACE === "1";
+	let localOnly = false;
 	let port: number | undefined;
 	let profile: BenchProfile = isBenchProfile(process.env.SIGNET_BENCH_PROFILE)
 		? process.env.SIGNET_BENCH_PROFILE
@@ -69,6 +75,8 @@ function parseArgs(raw: string[]): ParsedArgs {
 			ingestOpenRouter = true;
 		} else if (arg === "--keep-workspace") {
 			keepWorkspace = true;
+		} else if (arg === "--local-only") {
+			localOnly = true;
 		} else if (arg === "--workspace") {
 			const next = raw[++i];
 			if (!next) throw new Error("--workspace requires a path");
@@ -103,6 +111,7 @@ function parseArgs(raw: string[]): ParsedArgs {
 		full,
 		ingestOpenRouter,
 		keepWorkspace,
+		localOnly,
 		port,
 		profile,
 		reset,
@@ -154,6 +163,10 @@ async function findFreePort(): Promise<number> {
 	});
 }
 
+function printableArgs(args: readonly string[]): string {
+	return args.map((arg) => (arg.includes("://") ? printableUrl(arg) : arg)).join(" ");
+}
+
 function run(command: string, args: string[], env?: NodeJS.ProcessEnv, cwd = repoRoot): Promise<void> {
 	return new Promise((resolveRun, reject) => {
 		const child = spawn(command, args, {
@@ -166,7 +179,7 @@ function run(command: string, args: string[], env?: NodeJS.ProcessEnv, cwd = rep
 			if (code === 0) {
 				resolveRun();
 			} else {
-				reject(new Error(`${command} ${args.join(" ")} failed with ${signal ?? code}`));
+				reject(new Error(`${command} ${printableArgs(args)} failed with ${signal ?? code}`));
 			}
 		});
 	});
@@ -207,6 +220,7 @@ export interface BenchModelConfig {
 export const BENCH_CREDENTIAL_ENV = "SIGNET_BENCH_DREAMING_API_KEY";
 const BENCH_ACCOUNT = "memorybench";
 const ZAI_CODING_ENDPOINT = "https://open.bigmodel.cn/api/coding/paas/v4";
+const BENCH_EMBEDDING_PROVIDER = "native";
 
 export function resolveBenchModel(env: NodeJS.ProcessEnv = process.env): BenchModelConfig {
 	const providerFamily = env.SIGNET_BENCH_DREAMING_PROVIDER_FAMILY?.trim() || "zai-coding-cn";
@@ -238,7 +252,7 @@ export function buildSetupArgs(agentsDir: string, port: number, model: BenchMode
 		"memorybench",
 		"--skip-git",
 		"--embedding-provider",
-		"native",
+		BENCH_EMBEDDING_PROVIDER,
 		"--extraction-provider",
 		"openai-compatible",
 		"--extraction-model",
@@ -682,11 +696,17 @@ export function openRouterSnapshotApiKey(env: NodeJS.ProcessEnv): string {
 
 export function openRouterSnapshotModels(
 	env: NodeJS.ProcessEnv,
-	providerFamily: string,
+	dreaming: readonly Pick<PlannedModel, "model" | "provider">[],
 	args: readonly string[] = [],
+	planned?: MemoryBenchPlan,
 ): string[] {
-	const models = new Set<string>();
-	if (providerFamily === "openrouter") models.add(resolveBenchModel(env).model);
+	const models = new Set(dreaming.filter(({ provider }) => provider === "openrouter").map(({ model }) => model));
+	if (planned) {
+		for (const role of [planned.extraction, planned.answering, planned.judge]) {
+			if (role?.provider === "openrouter") models.add(role.model);
+		}
+		return [...models];
+	}
 	for (const name of ["SIGNET_BENCH_ANSWERING_MODEL", "SIGNET_BENCH_JUDGE"]) {
 		const raw = env[name]?.trim();
 		if (raw?.startsWith(OPENROUTER_MODEL_PREFIX)) models.add(raw.slice(OPENROUTER_MODEL_PREFIX.length));
@@ -697,14 +717,6 @@ export function openRouterSnapshotModels(
 		}
 	}
 	return [...models];
-}
-
-export function openRouterSnapshotNeeded(
-	env: NodeJS.ProcessEnv,
-	providerFamily: string,
-	args: readonly string[] = [],
-): boolean {
-	return providerFamily === "openrouter" || openRouterSnapshotModels(env, providerFamily, args).length > 0;
 }
 
 function snapshotErrorMessage(error: unknown): string {
@@ -718,7 +730,8 @@ async function fetchOpenRouterKeyStatus(baseUrl: string, apiKey: string): Promis
 		headers: { authorization: `Bearer ${apiKey}` },
 		signal: AbortSignal.timeout(OPENROUTER_SNAPSHOT_TIMEOUT_MS),
 	});
-	if (!response.ok) throw new Error(`GET ${baseUrl}/key failed with ${response.status} ${response.statusText}`);
+	if (!response.ok)
+		throw new Error(`GET ${printableUrl(`${baseUrl}/key`)} failed with ${response.status} ${response.statusText}`);
 	const body = (await response.json()) as { data?: unknown };
 	if (typeof body.data !== "object" || body.data === null) {
 		throw new Error("OpenRouter key status response had no data object");
@@ -743,7 +756,8 @@ async function fetchOpenRouterEndpoints(
 		headers: { authorization: `Bearer ${apiKey}` },
 		signal: AbortSignal.timeout(OPENROUTER_SNAPSHOT_TIMEOUT_MS),
 	});
-	if (!response.ok) throw new Error(`GET ${baseUrl}/models/${modelId}/endpoints failed with ${response.status}`);
+	if (!response.ok)
+		throw new Error(`GET ${printableUrl(`${baseUrl}/models/${modelId}/endpoints`)} failed with ${response.status}`);
 	const body = (await response.json()) as { data?: { endpoints?: unknown } };
 	const endpoints = body.data?.endpoints;
 	if (!Array.isArray(endpoints)) throw new Error(`OpenRouter endpoints response for ${modelId} had no endpoint list`);
@@ -792,10 +806,135 @@ export function writeOpenRouterSnapshot(root: string, stage: "start" | "end", sn
 	return path;
 }
 
-function defaultedDevSample(raw: string[], full: boolean): boolean {
-	const command = getMemoryBenchCommand(raw);
-	const args = command === raw[0] ? raw.slice(1) : raw;
-	return command === "run" && !isContinuationCommand(command, args) && !full && !hasSelection(args);
+interface PlannedModel {
+	readonly model: string;
+	readonly provider: string;
+	readonly endpoint: string | null;
+}
+
+interface MemoryBenchPlan {
+	readonly runId: string;
+	readonly provider: string | null;
+	readonly benchmark: string | null;
+	readonly questions: { readonly mode: string; readonly count: number | null };
+	readonly extraction?: PlannedModel;
+	readonly answering?: PlannedModel;
+	readonly judge?: PlannedModel;
+}
+
+function resolveMemoryBenchPlan(args: string[], env: NodeJS.ProcessEnv): MemoryBenchPlan {
+	const result = spawnSync(process.execPath, ["src/index.ts", "plan", ...args], {
+		cwd: join(repoRoot, "memorybench"),
+		env,
+		encoding: "utf8",
+	});
+	if (result.status !== 0) throw new Error(`MemoryBench could not resolve the run plan:\n${result.stderr}`);
+	return JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
+}
+
+const SIGNET_PROVIDERS: ReadonlySet<string> = new Set(["signet", "signet-dreaming", "signet-supermemory-parity"]);
+
+const workspaceAgentSchema = z.object({
+	inference: z.object({ enabled: z.unknown() }).partial().optional(),
+	embedding: z
+		.object({ provider: z.string().optional(), base_url: z.string().optional(), endpoint: z.string().optional() })
+		.optional(),
+	memory: z
+		.object({ dreaming: z.object({ policies: z.record(z.string(), z.string()).optional() }).optional() })
+		.optional(),
+});
+
+interface DreamingModel extends PlannedModel {
+	readonly target: string;
+}
+
+interface BenchModels {
+	readonly dreaming: readonly DreamingModel[];
+	readonly keyFor: string | null;
+	readonly providerFamily: string;
+}
+
+const LOCAL_EXECUTORS: ReadonlySet<string> = new Set(["openai-compatible", "ollama", "llama-cpp"]);
+
+function newWorkspaceModels({ model, endpoint, providerFamily }: BenchModelConfig): BenchModels {
+	const keyless = isLocalEndpoint(endpoint) || benchUsesSubscription(providerFamily);
+	const kept = providerFamily === "openai-compatible" ? printableUrl(endpoint) : null;
+	return {
+		dreaming: [{ target: "background/default", model, provider: providerFamily, endpoint: kept }],
+		keyFor: keyless ? null : printableUrl(endpoint),
+		providerFamily,
+	};
+}
+
+function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSchema> & BenchModels) | null {
+	if (!isSetUp(agentsDir)) return null;
+	const config: unknown = parseYaml(readFileSync(join(agentsDir, "agent.yaml"), "utf8"));
+	const routing = parseRoutingConfig(config);
+	if (!routing.ok) throw new Error(routing.error.message);
+	const workspace = workspaceAgentSchema.parse(config);
+	const { accounts, enabled, targets } = routing.value;
+	const models = Object.entries(targets).flatMap(([targetId, target]) =>
+		Object.entries(target.models).map(([modelId, { model }]) => ({
+			target: `${targetId}/${modelId}`,
+			model,
+			provider: target.executor,
+			endpoint: target.endpoint && target.executor !== "acpx" ? printableUrl(target.endpoint) : null,
+		})),
+	);
+	const turnedOff = !enabled && workspace.inference?.enabled !== undefined;
+	if (models.length === 0 && !turnedOff) throw new Error("The workspace has no inference target with a model");
+	const keyed = Object.values(targets).filter(
+		({ account = "" }) => enabled && accounts[account]?.credentialRef === BENCH_CREDENTIAL_ENV,
+	);
+	const remote = keyed.find(
+		({ endpoint, executor }) => !(endpoint ? isLocalEndpoint(endpoint) : LOCAL_EXECUTORS.has(executor)),
+	);
+	return {
+		...workspace,
+		dreaming: enabled ? models : [],
+		keyFor: remote ? (remote.endpoint ? printableUrl(remote.endpoint) : remote.executor) : null,
+		providerFamily: accounts[(remote ?? keyed[0])?.account ?? ""]?.providerFamily ?? "",
+	};
+}
+
+function workspaceEmbedding(workspace: ReturnType<typeof readBenchWorkspace>): { provider: string; endpoint?: string } {
+	if (!workspace) return { provider: BENCH_EMBEDDING_PROVIDER };
+	const provider = workspace.embedding?.provider ?? BENCH_EMBEDDING_PROVIDER;
+	const endpoint = (workspace.embedding?.base_url ?? workspace.embedding?.endpoint)?.trim();
+	return endpoint ? { provider, endpoint: printableUrl(endpoint) } : { provider };
+}
+
+function isLocalEmbedding({ provider, endpoint }: { provider: string; endpoint?: string }): boolean {
+	if (provider === "none") return true;
+	return endpoint ? isLocalEndpoint(endpoint) : ["native", "local", "ollama", "llama-cpp"].includes(provider);
+}
+
+function remoteOllamaHost(env: NodeJS.ProcessEnv): string | null {
+	const host = env.OLLAMA_HOST;
+	return host && URL.canParse(host) && !isLocalEndpoint(host) ? printableUrl(host) : null;
+}
+
+function sha256(text: string): string {
+	return createHash("sha256").update(text).digest("hex");
+}
+
+function describeBenchPolicies(
+	env: NodeJS.ProcessEnv,
+	workspacePolicies: Record<string, string> | undefined,
+): "default" | { readonly file: string | null; readonly sha256: string; readonly content?: string } {
+	const file = env.SIGNET_BENCH_DREAMING_POLICIES_FILE?.trim();
+	if (file && benchDreamingPolicies(env)) return { file, sha256: sha256(readFileSync(file, "utf8")) };
+	if (!workspacePolicies) return "default";
+	const content = JSON.stringify(workspacePolicies);
+	return { file: null, sha256: sha256(content), content };
+}
+
+function isLocalModel({ endpoint }: PlannedModel): boolean {
+	return endpoint !== null && isLocalEndpoint(endpoint);
+}
+
+function describeModel({ model, provider, endpoint }: PlannedModel): string {
+	return `${model} (${provider} ${endpoint ?? "default endpoint"})`;
 }
 
 function buildOpenRouterIngestEnv(): NodeJS.ProcessEnv {
@@ -813,24 +952,33 @@ async function main(): Promise<void> {
 	loadEnvFile(join(repoRoot, "memorybench", ".env"));
 	const parsed = parseArgs(process.argv.slice(2));
 	const command = getMemoryBenchCommand(parsed.passthrough);
+	const resolvesPlan = command === "run" || command === "ingest";
+	if (parsed.localOnly && !resolvesPlan) throw new Error("--local-only applies to run and ingest");
 	const useOpenRouterIngest = parsed.ingestOpenRouter && command === "ingest";
 	const port = parsed.port ?? (await findFreePort());
 	const baseUrl = `http://127.0.0.1:${port}`;
-	const root = parsed.workspace ?? (await mkdtemp(join(tmpdir(), "signet-memorybench-")));
-	const home = join(root, "home");
-	const agentsDir = join(root, "agents");
-	mkdirSync(home, { recursive: true });
+	const existing = parsed.workspace ? readBenchWorkspace(join(parsed.workspace, "agents")) : null;
 	const model = resolveBenchModel();
-	const apiKey = resolveBenchApiKey(process.env, model.providerFamily);
-	if (!apiKey && !isLocalEndpoint(model.endpoint) && !benchUsesSubscription(model.providerFamily)) {
+	const { dreaming, keyFor, providerFamily } = existing ?? newWorkspaceModels(model);
+	const apiKey = resolveBenchApiKey(process.env, providerFamily);
+	if (!apiKey && keyFor) {
 		throw new Error(
-			`The benchmark daemon needs an API key for ${model.endpoint}; set ${BENCH_CREDENTIAL_ENV} or ${benchApiKeyEnv(model.providerFamily)} in memorybench/.env`,
+			`The benchmark daemon needs an API key for ${keyFor}; set ${BENCH_CREDENTIAL_ENV} or ${benchApiKeyEnv(providerFamily)} in memorybench/.env`,
 		);
 	}
+	if (!parsed.dryRun) {
+		const runtimeMismatch = pinnedBunMismatch(
+			(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { packageManager?: unknown }).packageManager,
+		);
+		if (runtimeMismatch !== null) throw new Error(runtimeMismatch);
+	}
 
-	const usesDefaultSample = defaultedDevSample(parsed.passthrough, parsed.full);
 	const runId = resolveBenchRunId(parsed.passthrough, parsed.profile);
 	const memorybenchArgs = buildMemoryBenchArgs(parsed.passthrough, parsed.full, parsed.profile, parsed.reset, runId);
+	const temporaryRoot = join(tmpdir(), "signet-memorybench-");
+	const root = parsed.workspace ?? (parsed.dryRun ? `${temporaryRoot}dry-run` : await mkdtemp(temporaryRoot));
+	const home = join(root, "home");
+	const agentsDir = join(root, "agents");
 	const env = {
 		...process.env,
 		...(useOpenRouterIngest ? buildOpenRouterIngestEnv() : {}),
@@ -844,46 +992,68 @@ async function main(): Promise<void> {
 		SIGNET_BENCH_AGENT_ID: process.env.SIGNET_BENCH_AGENT_ID || "memorybench",
 		SIGNET_BENCH_PROFILE: parsed.profile,
 		SIGNET_BENCH_PROJECT: process.env.SIGNET_BENCH_PROJECT || "memorybench",
+		...(parsed.localOnly ? { SIGNET_TELEMETRY_OPTOUT: "1" } : {}),
 	};
 	const setupArgs = buildSetupArgs(agentsDir, port, model);
 	const snapshotApiKey = openRouterSnapshotApiKey(process.env);
-	const snapshotModels = openRouterSnapshotModels(process.env, model.providerFamily, parsed.passthrough);
-	const snapshotNeeded = openRouterSnapshotNeeded(process.env, model.providerFamily, parsed.passthrough);
 	const snapshotDir = openRouterSnapshotDir(runId);
-
-	console.log(`MemoryBench run: ${runId}`);
-	console.log(`MemoryBench workspace: ${root}`);
-	console.log(`Isolated Signet daemon: ${baseUrl} (dashboard at ${baseUrl}/)`);
-	console.log(`Inference: ${model.model} via ${model.endpoint} (${model.providerFamily})`);
-	if (usesDefaultSample) {
-		console.log("Using dev-sized LongMemEval sample. Pass --full or --limit/--sample for a different run size.");
-	}
-	console.log(`Benchmark profile: ${parsed.profile}`);
-	if (parsed.ingestOpenRouter && !useOpenRouterIngest) {
-		console.log("--ingest-openrouter only applies to bench:ingest; leaving current command model config unchanged.");
-	}
-	if (useOpenRouterIngest) {
-		console.log("OpenRouter ingestion: enabled.");
-	}
-	console.log(`Workspace setup: bun ${setupArgs.join(" ")}`);
-	console.log(`MemoryBench command: bun src/index.ts ${memorybenchArgs.join(" ")}`);
-
-	if (parsed.dryRun) {
-		if (!parsed.keepWorkspace) await rm(root, { recursive: true, force: true });
-		return;
-	}
-	if (snapshotNeeded) {
-		const snapshot = await captureOpenRouterSnapshot(openRouterApiBaseUrl(), snapshotApiKey, snapshotModels);
-		console.log(`OpenRouter snapshot: ${writeOpenRouterSnapshot(snapshotDir, "start", snapshot)}`);
-	}
-
-	const runtimeMismatch = pinnedBunMismatch(
-		(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { packageManager?: unknown }).packageManager,
-	);
-	if (runtimeMismatch !== null) throw new Error(runtimeMismatch);
-
 	let daemon: ReturnType<typeof spawn> | null = null;
+	let snapshotModels: string[] = [];
+	let snapshotStarted = false;
+
 	try {
+		const memorybench = resolvesPlan
+			? resolveMemoryBenchPlan(memorybenchArgs, { ...env, HOME: process.env.HOME })
+			: null;
+		snapshotModels = openRouterSnapshotModels(process.env, dreaming, parsed.passthrough, memorybench ?? undefined);
+		const snapshotNeeded = snapshotModels.length > 0;
+		const embeddings = workspaceEmbedding(existing);
+		if (parsed.localOnly) {
+			const refused = dreaming
+				.filter((planned) => !(isLocalModel(planned) && LOCAL_EXECUTORS.has(planned.provider)))
+				.map((planned) => `a remote model: dreaming ${planned.target} ${describeModel(planned)}`);
+			for (const role of ["extraction", "answering", "judge"] as const) {
+				const planned = memorybench?.[role];
+				if (planned && !isLocalModel(planned)) refused.push(`a remote model: ${role} ${describeModel(planned)}`);
+			}
+			if (!SIGNET_PROVIDERS.has(memorybench?.provider ?? ""))
+				refused.push(`MemoryBench provider ${memorybench?.provider}`);
+			if (!isLocalEmbedding(embeddings)) {
+				refused.push(`embedding provider ${embeddings.provider} (${embeddings.endpoint ?? "default endpoint"})`);
+			}
+			const ollamaHost = remoteOllamaHost(env);
+			if (ollamaHost && embeddings.provider !== "none")
+				refused.push(`OLLAMA_HOST ${ollamaHost}, which embeddings fall back to`);
+			if (snapshotNeeded) refused.push("the OpenRouter price snapshot");
+			if (refused.length > 0) throw new Error(`--local-only refuses ${refused.join(", ")}`);
+		}
+		const plan = {
+			...memorybench,
+			runId,
+			profile: parsed.profile,
+			command: memorybenchArgs,
+			dreaming,
+			embeddings,
+			policies: describeBenchPolicies(process.env, existing?.memory?.dreaming?.policies),
+		};
+
+		console.log(`MemoryBench run: ${runId}`);
+		console.log(`MemoryBench workspace: ${root}`);
+		console.log(`Isolated Signet daemon: ${baseUrl} (dashboard at ${baseUrl}/)`);
+		console.log(`Run plan: ${JSON.stringify(plan)}`);
+		if (parsed.ingestOpenRouter && !useOpenRouterIngest) {
+			console.log("--ingest-openrouter only applies to bench:ingest; leaving current command model config unchanged.");
+		}
+		if (!existing) console.log(`Workspace setup: bun ${printableArgs(setupArgs)}`);
+		console.log(`MemoryBench command: bun src/index.ts ${memorybenchArgs.join(" ")}`);
+		if (parsed.dryRun) return;
+
+		mkdirSync(home, { recursive: true });
+		if (snapshotNeeded) {
+			const snapshot = await captureOpenRouterSnapshot(openRouterApiBaseUrl(), snapshotApiKey, snapshotModels);
+			console.log(`OpenRouter snapshot: ${writeOpenRouterSnapshot(snapshotDir, "start", snapshot)}`);
+			snapshotStarted = true;
+		}
 		if (parsed.build) {
 			await run(process.execPath, ["run", "build"]);
 		}
@@ -926,7 +1096,7 @@ async function main(): Promise<void> {
 			daemon.kill("SIGTERM");
 			await new Promise((resolveKill) => daemon?.once("exit", resolveKill));
 		}
-		if (snapshotNeeded) {
+		if (snapshotStarted) {
 			try {
 				const snapshot = await captureOpenRouterSnapshot(openRouterApiBaseUrl(), snapshotApiKey, snapshotModels);
 				console.log(`OpenRouter snapshot: ${writeOpenRouterSnapshot(snapshotDir, "end", snapshot)}`);
@@ -934,9 +1104,9 @@ async function main(): Promise<void> {
 				console.error(`OpenRouter end snapshot failed: ${snapshotErrorMessage(error)}`);
 			}
 		}
-		if (parsed.keepWorkspace) {
+		if (parsed.keepWorkspace && !parsed.dryRun) {
 			console.log(`Kept MemoryBench workspace: ${root}`);
-		} else {
+		} else if (!parsed.keepWorkspace && !parsed.dryRun) {
 			await rm(root, { recursive: true, force: true });
 		}
 	}

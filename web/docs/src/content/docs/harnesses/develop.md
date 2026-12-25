@@ -9,14 +9,14 @@ Read `integrations/AGENTS.md` before you start. Check every event, payload, and 
 
 ## Choose how the harness reaches Signet
 
-Pick the paths your harness supports. Most connectors combine two or three.
+Pick the paths your harness supports.
 
 - **Hook commands.** If the harness runs shell commands on session events, the connector writes entries that run `signet hook <event> -H <id>`. The events are `session-start`, `user-prompt-submit`, `stop`, `session-end`, `pre-compaction`, `compaction-complete`, `notifications`, and `wake`. The CLI reads the harness's JSON payload on stdin and sends `x-signet-runtime-path: legacy`. Claude Code, Codex, Kimi, and Muse Code work this way.
 - **In-process plugin.** If the harness loads plugins or extensions, the plugin calls the hook routes directly and sends `x-signet-runtime-path: plugin`. OpenCode, OpenClaw, Pi, Oh My Pi, and Hermes Agent work this way. Request and response shapes are in [Sessions and hooks API](/api/sessions-hooks/).
 - **MCP server.** If the harness supports MCP, register a server named `signet` whose command runs `signet connector mcp <id>`. `resolveHarnessMcpCommand(<id>)` from `@signet/connector-base` builds that entry. The proxy connects to the daemon that `signet connect` saved for the harness.
 - **Identity file.** A harness without a session-start hook can still read identity from a file in its config directory. ForgeCode and Gemini CLI work this way. Write the file only when the identity mode is `managed` (`loadIdentityMode()` from `@signet/core`).
 
-A session can have only one active runtime path. If a plugin and hook commands both claim the same session, the daemon skips the second path's hooks or rejects them with `409`. Install one path per harness.
+A session can have only one active runtime path, so install either a plugin or hook commands, not both.
 
 ## Create the package
 
@@ -52,13 +52,13 @@ A session can have only one active runtime path. If a plugin and hook commands b
    runConnectorInstaller("example", ExampleConnector);
    ```
 
-   `runConnectorInstaller` accepts `install`, `uninstall`, and `status` with `--url`, `--api-key-stdin`, `--agent-id`, and `--path`. It rejects `--api-key` and `--token`. For `install` with `--url` or `--api-key-stdin`, or when `SIGNET_DAEMON_URL` is set, it runs `signet connect <id>` instead of installing directly. `uninstall` and `status` always run in place.
+   `runConnectorInstaller` accepts `install`, `uninstall`, and `status` with `--url`, `--api-key-stdin`, `--agent-id`, and `--path`. A remote `install` runs `signet connect <id>`.
 
 ## Write install and uninstall
 
 Use the `@signet/connector-base` helpers instead of writing config files by hand:
 
-- `atomicWriteJson()` and `atomicWriteText()` write through a temporary file and rename. `writeConfigText()` writes in place.
+- `atomicWriteJson()` and `atomicWriteText()` write config files safely.
 - `resolveSignetCliCommand()` finds the `signet` launcher for hook commands. `readMcpLauncher()` and `cliFromMcp()` keep a launcher the user already registered.
 - `this.stripLegacySignetBlock(basePath)` removes an old Signet block from the workspace `AGENTS.md`. Call it at the start of `install()`.
 - `this.symlinkSkills(source, target)` links each child directory of `source` into `target`. Pass the skills directories themselves, for example `this.symlinkSkills(join(basePath, "skills"), join(harnessHome, "skills"))`.
@@ -94,7 +94,7 @@ A harness with no lifecycle hooks uses `sessionEndEvent: null` and `events: {}`.
 
 ## Register the connector
 
-Add the harness ID and connector class in each of these places. Searching the repository for an existing connector, such as `connector-forge`, shows the same list.
+Add the harness ID and connector class in each of these places:
 
 | File | What to add |
 |---|---|

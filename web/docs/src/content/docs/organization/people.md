@@ -5,8 +5,6 @@ description: "Invite people, set up email, manage roles, teams, and agent access
 
 These tasks run on a claimed [organization](/organization/). Most need an administrator. Each task shows the dashboard path and the CLI command; every flag is in [Organization commands](/cli/organization/). In the CLI, use server IDs for people and teams (`usr_...`, `grp_...`); `signet org users list` and `signet org teams list` show them.
 
-Some CLI commands on this page currently work only on the instance host: `signet org invites`, `org email`, `org settings`, `org keys`, `org agents show|create`, `org access explain|grant|revoke`, `auth password`, and `auth profile`. From another device they stop with "This manages a local daemon" ([#2405](https://github.com/Signet-AI/signetai/issues/2405)). Use the dashboard for those tasks from other devices.
-
 ## Invite people
 
 In **Settings → People**, choose **Invite people**. Pick a role and, optionally, teams and an email address.
@@ -69,22 +67,21 @@ signet org email disable
 
 ### Delivery and status
 
-Signet queues each message and sends it in the background. A temporary failure (a `4xx` answer, a timeout, a dropped connection) is retried with backoff, up to five attempts. A rejection fails at once. Signet keeps each message's status for 30 days.
+Signet sends messages in the background and retries temporary failures.
 
 **Settings → People → Pending invitations** shows each email as queued, retrying, sent, failed with the server's reason, or not sent with the reason. `signet org invites list` shows the same as `email_status` and `email_error`.
 
-A retry sends a new link, and the link from the failed attempt stops working. If a daemon stops mid-send, the person may get two emails. Tell people to use the newest one.
+A retry sends a new link. If someone gets two emails, the newest one works.
 
 ### Password reset by email
 
 With email and a public URL set, the sign-in page offers **Forgot password?**. Signet emails a link to the account's address.
 
-- A link works once and expires after 30 minutes. An account has at most three working links.
-- Requests are limited to ten per client every 15 minutes, and three emails per address an hour.
+- A link works once and expires after 30 minutes. Repeated requests are rate-limited.
 - The answer is the same whether or not an account uses that address.
 - Choosing a new password signs the person out of every browser, CLI, and desktop session. API and connector keys keep working.
 
-Links stop working when the password changes, the email address changes, the account is deactivated, password sign-in or reset is turned off, or the public URL changes. Turning reset off: **Settings → Email**, or `signet org email set --password-reset off`.
+To turn reset off, use **Settings → Email** or `signet org email set --password-reset off`.
 
 Signet does not email people when their role changes or when they are offboarded.
 
@@ -101,7 +98,7 @@ Both ask for your current password and sign out every other session you have, in
 If you forget your password:
 
 - Use **Forgot password?** if [email reset](#password-reset-by-email) is on.
-- While you are the only person in the organization, run `signet org password reset` on the instance host. It works only through the host's private socket, not from a browser.
+- While you are the only person in the organization, run `signet org password reset` on the instance host.
 - Otherwise, ask another administrator.
 
 ## Roles
@@ -116,7 +113,7 @@ Roles are `admin`, `operator`, `member`, and `readonly`. See [Roles](/organizati
 
 ## Teams
 
-Administrators create teams in **Settings → Teams** or with `signet org teams create`. The Teams page walks new owners through adding members and creating a team agent.
+Administrators create teams in **Settings → Teams** or with `signet org teams create`.
 
 ```bash
 signet org teams create payments --description "Billing and payouts"
@@ -168,7 +165,7 @@ Administrators and owners of the agent's team can change access. Grant and revok
 
 **Remove** never removes a team owner. Change their team role first.
 
-Access views show only what you can read yourself. An agent or classification whose audience you are not in does not appear, not even as a count.
+Access views show only what you can read yourself.
 
 ## API keys
 
@@ -183,7 +180,7 @@ signet api-key revoke <id>
 
 - A personal key uses a subset of your permissions. The CLI defaults to your permissions and a 30-day expiry. The longest allowed expiry is 365 days.
 - `--agent <id>` asks for a shared-agent key. Only administrators and owners of the agent's team can create one.
-- The secret is printed once. Lists never include it.
+- The secret is printed once.
 - `signet api-key list --all` lists everyone's keys and needs an administrator. `signet org keys list` shows every API and connector key in the organization.
 
 The desktop app cannot create keys or invitations from its window; use the browser dashboard or the CLI. It can list and revoke keys.
@@ -206,7 +203,7 @@ signet agent list                         # agents you can use; usedBy "everyone
 signet connect codex --agent "Support bot"
 ```
 
-Run the command again to change the agent. **Settings → Devices & sessions → Connect a device** shows the same command.
+Run the command again to change the agent.
 
 Connector keys:
 
@@ -220,11 +217,9 @@ Signet supports OIDC. Set the [public URL](/organization/setup/#run-behind-a-rev
 
 1. Register `<public URL>/api/auth/sso/callback` as a redirect URI with your identity provider.
 2. Store the client secret in Signet Secrets on the instance.
-3. In **Settings → Security**, fill in **Single sign-on (OIDC)**: the issuer, the client ID, the secret's name, and the allowed email domains. Optionally add a group claim and a group-to-team map.
+3. In **Settings → Security**, fill in **Single sign-on (OIDC)**: the issuer, the client ID, the secret's name, and at least one allowed email domain. Optionally add a group claim and a group-to-team map.
 
-List at least one allowed domain. Although the form says an empty list allows any domain, Signet refuses every SSO sign-in while the list is empty ([#2401](https://github.com/Signet-AI/signetai/issues/2401)).
-
-From the CLI, either name a stored secret or pipe the secret in. There is no argument that takes the secret value. The command has no option for allowed domains and saves the configuration with none, so add them in **Settings → Security** afterward ([#2401](https://github.com/Signet-AI/signetai/issues/2401)).
+From the CLI, either name a stored secret or pipe the secret in. Then set the allowed email domains in **Settings → Security**.
 
 ```bash
 signet auth sso set --issuer https://idp.example.com --client-id signet \
@@ -233,14 +228,13 @@ op read op://vault/signet-oidc/secret | \
   signet auth sso set --issuer https://idp.example.com --client-id signet --client-secret-stdin
 ```
 
-`--client-secret-ref` defaults to `SIGNET_OIDC_CLIENT_SECRET`. The name is resolved by the instance's secret store, not your machine. `--client-secret-stdin` reads at most 16 KiB. If the instance's secret store is locked, the command fails with `secret_store_unavailable`. Replacing a secret does not delete the old one; remove it from Secrets yourself once the new configuration works.
+The secret name refers to the instance's secret store, not your machine's. Replacing a secret does not delete the old one; remove it from Secrets once the new configuration works.
 
 How sign-in behaves:
 
 - A person with a verified email address in an allowed domain can join on first sign-in.
 - Accounts are linked by issuer and subject. An existing account with the same email is not linked automatically; that sign-in is refused.
 - Mapped provider groups sync at each sign-in. The provider is the source of truth for the memberships it manages, including team owners. Memberships you added by hand stay. **Everyone** is never synced.
-- Sign-in state expires after ten minutes.
 
 Signet refuses to turn off password sign-in until OIDC is configured. **Require SSO** (`signet org settings set --require-sso on`) stops password sign-in. Changing sign-in policy does not end existing sessions; revoke sessions or devices if you need to.
 
@@ -250,11 +244,11 @@ A member can bring selected memories from a personal Signet into the organizatio
 
 1. On your own computer, run `signet --local export` to get `memories.jsonl`.
 2. In **Settings → Data & files**, choose that file. The browser accepts up to 4 MiB and 1,000 memories.
-3. Choose the original agent, select memories one by one, and choose a destination classification. Nothing is selected by default.
+3. Choose the original agent, select memories one by one, and choose a destination classification.
 4. **Preview selected copy** shows what will be sent without uploading anything.
 5. **Copy selected memories** uploads only that selection.
 
-The copies are stored as imported source evidence, with you as the author. Dreaming derives organization memory from them. Your personal export and workspace are not changed. To remove the copies, delete the imported source under Sources.
+The copies are stored as imported source evidence, with you as the author. Your personal export and workspace are not changed. To remove the copies, delete the imported source under Sources.
 
 ## Offboard someone
 
@@ -274,9 +268,9 @@ signet org users deactivate usr_bob --mode transfer --transfer-to usr_alice --co
 signet org users reactivate usr_bob
 ```
 
-- The plan counts the memories, transcripts, documents, keys, sessions, and agents you can read. It never counts material hidden from you. A plan larger than 1,000 items fails with `plan_limit`. The error asks you to narrow the plan to an agent, but `deactivate` has no option to do that. ([#2419](https://github.com/Signet-AI/signetai/issues/2419))
+- The plan counts the memories, transcripts, documents, keys, sessions, and agents you can read.
 - Deactivation revokes the person's credentials before it returns. Their next request fails, including from a connector.
-- `--wait` follows the job for up to five minutes. A timeout does not cancel the job. Check it with `signet org jobs <id>` before you retry.
+- If `--wait` times out, the job keeps running. Check it with `signet org jobs <id>` before you retry.
 - A purge can end `incomplete`, for example with `hidden_material_remains` when some of their material is in a classification you are not in. Ask someone in that audience to purge it from the classification's page.
 - Reactivation does not restore revoked sessions or keys.
 
@@ -287,3 +281,13 @@ signet audit --action user.deactivated --since 2026-11-01T00:00:00Z --json
 ```
 
 To set how long audit events are kept, see [`signet org settings`](/cli/organization/#signet-org-settings). To export the log, see [`signet audit`](/cli/organization/#signet-audit).
+
+## Troubleshooting
+
+### A command stops with "This manages a local daemon"
+
+Some commands on this page, such as `signet org invites`, `signet org email`, and `signet auth password`, run only on the instance host. From another device, use the dashboard ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
+
+### Every SSO sign-in is refused
+
+The list of allowed email domains is empty. Add your domain in **Settings → Security**. Do this again after each `signet auth sso set`, which clears the list ([#2401](https://github.com/Signet-AI/signetai/issues/2401)).

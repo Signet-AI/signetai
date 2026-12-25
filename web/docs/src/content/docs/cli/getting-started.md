@@ -3,7 +3,7 @@ title: "Install and configure"
 description: "Install Signet, run setup, choose a workspace, and manage GraphIQ code retrieval."
 ---
 
-For a first local install, use [Quickstart](/quickstart/). This page is the command reference. For scripted setup, see [Headless setup](/getting-started/setup/#headless-setup).
+For a first local install, use [Quickstart](/quickstart/). For scripted setup, see [Headless setup](/getting-started/setup/#headless-setup).
 
 ## Installation
 
@@ -43,7 +43,7 @@ Copies the running `signet` binary to a directory on `PATH`. Run it from the com
 | `--daemon-js-assets <path>` | | Bun daemon bundle tarball to unpack next to the binary. |
 | `--json` | off | Print the result as JSON. |
 
-In an interactive terminal, it adds the directory to your Bash or Zsh profile if it is not already on your `PATH`, without asking first. Otherwise, it prints how to add it yourself. If a daemon is running, it restarts it on the new binary.
+If the directory is not on your `PATH`, the command adds it to your Bash or Zsh profile in an interactive terminal, or prints how to add it. If a daemon is running, use `signet daemon restart` afterward.
 
 ## `signet setup`
 
@@ -56,7 +56,7 @@ signet setup --schema
 signet setup --file ./setup-plan.json --dry-run
 ```
 
-With no options in a terminal, setup asks whether to set up Signet for yourself, join an organization, or host one. For yourself, it creates the workspace and opens onboarding in Signet Desktop, or in your browser if Desktop is not installed or the workspace is not the default one. If neither opens, it prints the onboarding URL. It does not reset an existing workspace.
+With no options in a terminal, setup asks whether to set up Signet for yourself, join an organization, or host one. For yourself, it creates the workspace and opens onboarding in Signet Desktop or your browser. It does not reset an existing workspace.
 
 ### Organization options
 
@@ -78,9 +78,9 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 | `--file <path>` | Apply a setup plan from a JSON file. |
 | `--json <plan>` | Apply an inline JSON setup plan. |
 | `--schema` | Print the JSON Schema for setup plans and exit. |
-| `--dry-run` | Print the resolved plan as JSON on stdout without applying it. Status text goes to stderr. With flags instead of a plan, it exits `1` if the workspace already has a Signet installation. With `--host`, it prints the host settings instead. It has no effect with `--join`, which still signs in. |
+| `--dry-run` | Print the resolved plan, or the `--host` settings, as JSON without applying it. It does not apply to `--join`, which still signs in. |
 
-A plan is for a fresh setup. It does not carry credentials for an interactive provider sign-in. Reconfigure an existing workspace in the dashboard or with `--non-interactive`. The retired `extractionConnect` plan field is rejected.
+A plan is for a fresh setup. Reconfigure an existing workspace in the dashboard or with `--non-interactive`.
 
 ### Identity, location, and harness options
 
@@ -112,7 +112,7 @@ Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, 
 | `--aggregate-recall-provider`, `--aggregate-recall-model`, `--aggregate-recall-endpoint` | A separate provider for aggregate recall. |
 | `--enable-dreaming` | Turn on Dreaming for an existing workspace. New workspaces have it on. |
 
-Explicit provider options override defaults inferred from `--deployment-type`. If you choose Ollama and it is not reachable, setup keeps Ollama and reports the problem; it does not switch to native embeddings. Run `signet doctor` after Ollama is ready.
+If you choose Ollama and it is not reachable, setup keeps Ollama and reports the problem. Run `signet doctor` after Ollama is ready.
 
 ### Other options
 
@@ -162,7 +162,7 @@ signet index .
 signet index . --no-install
 ```
 
-Indexes a project with GraphIQ and makes it the active code project. The index is stored in `<path>/.graphiq/`. If GraphIQ is missing, the command offers to install it; `--no-install` skips that. GraphIQ does not put the project index into Signet memory.
+Indexes a project with GraphIQ and makes it the active code project. The index is stored in `<path>/.graphiq/`, not in Signet memory. On a personal workspace, it offers to install GraphIQ if missing; `--no-install` skips that.
 
 ## `signet graphiq`
 
@@ -176,4 +176,4 @@ Indexes a project with GraphIQ and makes it the active code project. The index i
 | `signet graphiq update` | Update the GraphIQ binary on the daemon host. Needs the daemon. |
 | `signet graphiq uninstall [--purge-indexes]` | Disable the plugin. `--purge-indexes` also deletes known `.graphiq` directories. |
 
-On a workspace in organization mode, `index`, `install`, `status`, and `uninstall` go through the running daemon and print its JSON reply. `--purge-indexes` is not available that way and fails.
+On a workspace in organization mode, `index`, `install`, `status`, and `uninstall` need the running daemon, and `--purge-indexes` is not available.
