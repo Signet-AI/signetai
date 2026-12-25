@@ -1294,7 +1294,6 @@
     "ClassificationJobPhase": {
       "enum": [
         "preparing-shards",
-        "prepared-shards",
         "waiting-vector-projection",
         "cancelling-shards",
         "reversing",

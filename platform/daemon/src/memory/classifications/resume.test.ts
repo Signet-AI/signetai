@@ -54,11 +54,7 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 				mutation({ op: "execute", principal: { kind: "systemJob", jobId, agentId: "default" }, jobId }),
 				first,
 			);
-			if (
-				result.op !== "execute" ||
-				(result.result.phase !== "preparing-shards" && result.result.phase !== "prepared-shards")
-			)
-				break;
+			if (result.op !== "execute" || result.result.phase !== "preparing-shards") break;
 		}
 		expect(await query(first)).toMatchObject({ status: "running" });
 		await first.close();

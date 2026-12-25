@@ -449,8 +449,7 @@ impl Store<'_, '_> {
             .ok_or_else(|| denied(IsolationErrorCode::JobNotPending))?;
         let request = Enqueued::parse(text(&job, "params_json"))
             .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
-        let preparing = text(&job, "kind") == Some("classify-preparing");
-        if preparing {
+        if text(&job, "kind") == Some("classify-preparing") {
             self.admit_job(&request)?;
             let fence = JobFence::open(self.tx, job_id)?;
             match prepare_fence_in_tx(self.tx, &fence, &mut turn)? {
@@ -460,13 +459,10 @@ impl Store<'_, '_> {
                         ClassificationJobPhase::WaitingVectorProjection,
                     ));
                 }
-                FencePhase::Preparing => {
+                FencePhase::Prepared if turn.has_work() => publish_fence_in_tx(self.tx, &fence)?,
+                FencePhase::Preparing | FencePhase::Prepared => {
                     return Ok(running(job_id, ClassificationJobPhase::PreparingShards));
                 }
-                FencePhase::Prepared => publish_fence_in_tx(self.tx, &fence)?,
-            }
-            if turn.expired() {
-                return Ok(running(job_id, ClassificationJobPhase::PreparedShards));
             }
         }
         if text(&job, "status") == Some("pending") && !self.admit_pending(job_id, &request)? {
@@ -491,7 +487,6 @@ impl Store<'_, '_> {
         let mut done = false;
         let mut inspected = 0;
         while inspected < TURN_INSPECTED
-            && (!preparing || !turn.expired())
             && usize::try_from(cursor.updated - initial).unwrap_or(usize::MAX) < TURN_ROWS
         {
             let (rows, next, finished) = if request.target.kind == ClassificationTargetKind::Memory

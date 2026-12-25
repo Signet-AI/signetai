@@ -634,38 +634,27 @@ test("classification publishes keyword membership without a shared-statistics wi
 			);
 		const before = read();
 		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
-		const observed: ReturnType<typeof read>[] = [];
-		const turnUntilFailure = () => {
-			for (let turn = 1; turn <= 100; turn++) {
-				try {
-					executeTurn(raw, jobId, "alice");
-				} catch (error) {
-					return { turn, failure: error instanceof Error ? error.message : String(error) };
-				} finally {
-					observed.push(read());
-					if (Bun.deepEquals(observed.at(-1), before)) expect(preparing(raw, jobId)).toBe(true);
-				}
-			}
-			throw new Error("fault was not reached");
-		};
-		raw.exec(
-			"CREATE TRIGGER fail_publish BEFORE UPDATE OF active_generation ON fts_shard_repairs WHEN old.job_id IS NOT NULL AND old.active_generation IS NOT new.active_generation BEGIN SELECT RAISE(ABORT,'publish_failed'); END",
-		);
-		const unpublished = turnUntilFailure();
-		expect(unpublished.failure).toContain("publish_failed");
-		expect(unpublished.turn).toBeGreaterThan(1);
-		expect(observed).toEqual(observed.map(() => before));
-		raw.exec("DROP TRIGGER fail_publish");
 		raw.exec(
 			"CREATE TRIGGER fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END",
 		);
-		expect(turnUntilFailure().failure).toContain("apply_failed");
+		let turns = 0;
+		let failure = "";
+		for (; turns < 100 && failure === ""; turns++) {
+			try {
+				expect(executeTurn(raw, jobId, "alice").phase).toBe("preparing-shards");
+			} catch (error) {
+				failure = error instanceof Error ? error.message : String(error);
+			}
+			expect(read()).toEqual(before);
+			expect(preparing(raw, jobId)).toBe(true);
+		}
+		expect(turns).toBeGreaterThan(1);
+		expect(failure).toContain("apply_failed");
 		raw.exec("DROP TRIGGER fail_apply");
 		runJob(raw, jobId, "alice");
 		drainAdmission(raw);
 		const after = read();
 		expect(after.map((row) => row.id)).toEqual(["V2"]);
-		for (const rows of observed) expect([before, after]).toContainEqual(rows);
 		db.prepare("UPDATE memories SET content='alpha alpha alpha secret beta' WHERE id='V1'").run();
 		expect(read()).toEqual(after);
 		const rowid = raw.prepare<{ rowid: number }, []>("SELECT rowid FROM memories WHERE id='V1'").get()?.rowid;
@@ -675,6 +664,34 @@ test("classification publishes keyword membership without a shared-statistics wi
 		expect(
 			raw.prepare("SELECT COUNT(*) n FROM fts_shard_members WHERE base='memories_fts' AND rowid=?").get(rowid),
 		).toEqual({ n: 0 });
+	} finally {
+		raw.close();
+	}
+});
+
+test("a slow publication commits with its label in the same turn", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha status','alice','global','2026-12-09','2026-12-09')",
+		).run();
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
+		raw.exec(
+			"CREATE TEMP TRIGGER slow_publish AFTER UPDATE OF active_generation ON fts_shard_repairs WHEN old.job_id IS NOT NULL BEGIN SELECT (WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT max(i) FROM n); END",
+		);
+		const published = () =>
+			raw.query("SELECT active_generation FROM fts_shard_repairs WHERE base='memories_fts'").get();
+		const before = published();
+		let turn = executeTurn(raw, jobId, "alice");
+		for (let turns = 1; turns < 100 && turn.status !== "complete"; turns++) {
+			expect(turn.phase).toBe("preparing-shards");
+			expect(published()).toEqual(before);
+			turn = executeTurn(raw, jobId, "alice");
+		}
+		expect(turn.status).toBe("complete");
+		expect(published()).not.toEqual(before);
+		drainAdmission(raw);
+		expect(keywordSearch(raw, "alpha", 10)).toEqual([]);
 	} finally {
 		raw.close();
 	}

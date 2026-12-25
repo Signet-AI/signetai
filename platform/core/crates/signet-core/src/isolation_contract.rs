@@ -2520,7 +2520,6 @@ pub enum ClassificationJobStatus {
 #[serde(rename_all = "kebab-case")]
 pub enum ClassificationJobPhase {
     PreparingShards,
-    PreparedShards,
     WaitingVectorProjection,
     CancellingShards,
     Reversing,

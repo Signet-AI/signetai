@@ -28,7 +28,7 @@ impl RepairTurn {
         })
     }
 
-    pub(crate) fn expired(&self) -> bool {
+    fn expired(&self) -> bool {
         self.expired.as_ref().is_some_and(|expired| expired())
     }
 
