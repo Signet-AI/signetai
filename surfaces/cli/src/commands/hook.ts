@@ -966,15 +966,15 @@ export function buildSessionStartBody(
 	runtimePath: typeof LEGACY_RUNTIME_PATH;
 } {
 	const body = input;
-	const nativeAgentId = options.harness === "claude-code" || hasParentReference(body) ? pickString(body?.agent_id) : "";
+	const subagentId = hasParentReference(body) ? pickString(body?.agent_id) : nativeAgentId(body, options.harness);
 	const signetAgentId = pickString(
 		options.agentId,
 		body?.signet_agent_id,
 		body?.signetAgentId,
 		body?.agentId,
-		nativeAgentId ? "" : body?.agent_id,
+		subagentId || HARNESS_AGENT_IDS.has(options.harness) ? "" : body?.agent_id,
 	);
-	const harnessAgentId = pickString(body?.harness_agent_id, body?.harnessAgentId, nativeAgentId);
+	const harnessAgentId = pickString(body?.harness_agent_id, body?.harnessAgentId, subagentId);
 	const parentSessionKey = pickString(
 		body?.parent_session_key,
 		body?.parentSessionKey,
@@ -1015,7 +1015,7 @@ export function buildUserPromptSubmitBody(
 	runtimePath: typeof LEGACY_RUNTIME_PATH;
 } {
 	const body = input;
-	const userPrompt = pickString(body?.prompt, body?.user_prompt, body?.userPrompt);
+	const userPrompt = pickString(promptText(body?.prompt), body?.user_prompt, body?.userPrompt);
 	const userMessage = pickString(body?.user_message, body?.userMessage, userPrompt);
 	const lastAssistantMessage = readLastAssistantMessage(body);
 	const agentId = pickHookAgentId(body, harness);
@@ -1053,13 +1053,12 @@ export function buildCompactionCompleteBody(
 	runtimePath: typeof LEGACY_RUNTIME_PATH;
 } {
 	const body = input;
-	const nativeAgentId = harness === "claude-code" ? pickString(body?.agent_id) : "";
 	const agentId = pickString(
 		overrides.agentId,
 		body?.signet_agent_id,
 		body?.signetAgentId,
 		body?.agentId,
-		nativeAgentId ? "" : body?.agent_id,
+		HARNESS_AGENT_IDS.has(harness) ? "" : body?.agent_id,
 	);
 	const sessionKey = pickString(overrides.sessionKey, pickSessionKey(body));
 	const project = pickString(overrides.project, body?.project, body?.cwd);
@@ -1132,8 +1131,21 @@ export function buildStopBody(
 	};
 }
 
+const HARNESS_AGENT_IDS: ReadonlySet<string> = new Set(["claude-code", "kimi"]);
+const KIMI_MAIN_AGENT = "main";
+
 function nativeAgentId(input: Record<string, unknown> | null, harness: string): string {
-	return harness === "claude-code" ? pickString(input?.agent_id) : "";
+	const id = HARNESS_AGENT_IDS.has(harness) ? pickString(input?.agent_id) : "";
+	return harness === "kimi" && id === KIMI_MAIN_AGENT ? "" : id;
+}
+
+function promptText(prompt: unknown): string {
+	if (!Array.isArray(prompt)) return pickString(prompt);
+	return prompt
+		.filter((part): part is object => typeof part === "object" && part !== null)
+		.map((part) => (Reflect.get(part, "type") === "text" ? pickString(Reflect.get(part, "text")) : ""))
+		.filter(Boolean)
+		.join("\n");
 }
 
 function pickHookAgentId(input: Record<string, unknown> | null, harness: string): string {
@@ -1141,7 +1153,7 @@ function pickHookAgentId(input: Record<string, unknown> | null, harness: string)
 		input?.signet_agent_id,
 		input?.signetAgentId,
 		input?.agentId,
-		nativeAgentId(input, harness) ? "" : input?.agent_id,
+		HARNESS_AGENT_IDS.has(harness) ? "" : input?.agent_id,
 	);
 }
 

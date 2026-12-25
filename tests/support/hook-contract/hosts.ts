@@ -57,6 +57,7 @@ type HookInvocation = readonly string[] | { readonly installed: string };
 interface CliEvents {
 	readonly start?: HookInvocation;
 	readonly prompt: HookInvocation;
+	readonly promptPayload?: (prompt: string) => object;
 	readonly reply?: HookInvocation;
 	readonly compact?: HookInvocation;
 	readonly exit?: { readonly args: HookInvocation; readonly payload: object };
@@ -94,11 +95,18 @@ function cliHost(harness: string, events: CliEvents): HostFactory {
 					`${JSON.stringify({ type: role, sessionId: sessionKey, cwd: root, message: { role, content } })}\n`,
 				);
 		};
-		if (events.start) await hook(events.start, { hook_event_name: "SessionStart", source: "startup" });
+		if (events.start) {
+			const output = await hook(events.start, { hook_event_name: "SessionStart", source: "startup" });
+			if (!text(field(JSON.parse(output), "hookSpecificOutput", "additionalContext")))
+				throw new Error(`${harness} ignores session-start output without additionalContext: ${output}`);
+		}
 		return {
 			agentId: "default",
 			prompt: async (prompt) => {
-				const context = await hook(events.prompt, { hook_event_name: "UserPromptSubmit", prompt });
+				const context = await hook(events.prompt, {
+					hook_event_name: "UserPromptSubmit",
+					...(events.promptPayload?.(prompt) ?? { prompt }),
+				});
 				await append("user", prompt);
 				if ("installed" in events.prompt || !events.prompt.includes("--codex-json")) return context;
 				return text(field(JSON.parse(context), "hookSpecificOutput", "additionalContext"));
@@ -354,6 +362,12 @@ export const hosts: Readonly<Record<string, HostFactory>> = {
 	kimi: cliHost("kimi", {
 		start: kimiHook("SessionStart"),
 		prompt: kimiHook("UserPromptSubmit"),
+		promptPayload: (prompt) => ({
+			prompt: [{ type: "text", text: prompt }],
+			session_title: "New session",
+			agent_id: "main",
+			is_steer: false,
+		}),
 		exit: { args: kimiHook("SessionEnd"), payload: { hook_event_name: "SessionEnd", reason: "exit" } },
 		transcript: false,
 	}),

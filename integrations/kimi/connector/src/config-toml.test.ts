@@ -105,7 +105,7 @@ describe("KimiConnector.install — config.toml hook registration", () => {
 		expect(content).toContain("event = 'SessionStart'");
 		expect(content).toContain("event = 'UserPromptSubmit'");
 		expect(content).toContain("event = 'SessionEnd'");
-		expect(content).toContain("command = 'signet hook session-start -H kimi'");
+		expect(content).toContain("command = 'signet hook session-start -H kimi --codex-json'");
 		expect(content).toContain("command = 'signet hook user-prompt-submit -H kimi'");
 		expect(content).toContain("command = 'signet hook session-end -H kimi'");
 	});
@@ -380,10 +380,10 @@ describe("KimiConnector.isInstalled", () => {
 });
 
 describe("buildKimiHookEntries", () => {
-	test("builds the three lifecycle entries with plain-text output", () => {
+	test("builds the three lifecycle entries in the formats Kimi Code reads", () => {
 		const entries = buildKimiHookEntries(["signet"]);
 		expect(entries.map((e) => e.event)).toEqual(["SessionStart", "UserPromptSubmit", "SessionEnd"]);
-		expect(entries[0]?.command).toBe("signet hook session-start -H kimi");
+		expect(entries[0]?.command).toBe("signet hook session-start -H kimi --codex-json");
 		expect(entries[1]?.command).toBe("signet hook user-prompt-submit -H kimi");
 		expect(entries[2]?.command).toBe("signet hook session-end -H kimi");
 	});

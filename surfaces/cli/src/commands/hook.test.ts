@@ -218,6 +218,34 @@ describe("buildSessionEndBody", () => {
 	});
 });
 
+describe("Kimi Code prompt payload", () => {
+	const payload = (agentId: string) => ({
+		session_id: "kimi-session",
+		cwd: "/work",
+		agent_id: agentId,
+		prompt: [
+			{ type: "text", text: "compare these" },
+			{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+			{ type: "text", text: "two files" },
+		],
+	});
+
+	it("reads the text parts and does not take Kimi's main agent for a Signet agent", () => {
+		const body = buildUserPromptSubmitBody(payload("main"), "kimi", "/work");
+
+		expect(body).toMatchObject({ userPrompt: "compare these\ntwo files", userMessage: "compare these\ntwo files" });
+		expect(body).not.toHaveProperty("agentId");
+		expect(body).not.toHaveProperty("harnessAgentId");
+	});
+
+	it("reports a Kimi subagent as the harness agent", () => {
+		const body = buildUserPromptSubmitBody(payload("agent-1"), "kimi", "/work");
+
+		expect(body).toMatchObject({ harnessAgentId: "agent-1" });
+		expect(body).not.toHaveProperty("agentId");
+	});
+});
+
 describe("buildSessionStartBody", () => {
 	test("keeps harness agent ids separate from Signet agent scope", () => {
 		expect(
