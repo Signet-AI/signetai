@@ -29,7 +29,7 @@ Dreaming reads explicit memories, source artifacts, and completed transcripts th
 
 ### 2. Reason with bounded capabilities
 
-The model works through a fixed set of tools. It can search evidence, read the agent's graph, check a proposed change, acknowledge what it reviewed, and submit changes. It cannot run SQL or edit memories. The same tools are available over MCP, HTTP, and the CLI.
+The model works through a fixed set of tools. It can search evidence, read the agent's graph, check a proposed change, acknowledge what it reviewed, and submit changes. It cannot run SQL or edit memories.
 
 Evidence counts as reviewed only when the pass acknowledges it or cites it in a successful change. Anything else stays queued for a later pass.
 
@@ -47,7 +47,7 @@ These are instructions to a model, not guarantees. You can replace them with `me
 
 ### 4. Validate and apply ontology operations
 
-The daemon checks every change before writing it, including its scope, its citations, duplicate entities, and write caps. Each change applies on its own, so one failure does not undo or stop the others. Applied changes keep their evidence and version history.
+The daemon checks every change before writing it, including its scope, its citations, duplicate entities, and write caps. A rejected change does not undo or stop the others. Applied changes keep their evidence and version history.
 
 To submit operations yourself, see [`POST /api/dream/operations`](/api/knowledge-ontology/#post-apidreamoperations).
 
@@ -55,13 +55,13 @@ To submit operations yourself, see [`POST /api/dream/operations`](/api/knowledge
 
 Each pass records its status, tool calls, applied and failed changes, and a summary. [`GET /api/dream/status`](/api/knowledge-ontology/#get-apidreamstatus) returns recent passes.
 
-A content pass also publishes a new `MEMORY.md`. If the pass fails, the previous one stays current.
+A successful content pass also updates the [working-memory summary](/pipeline/#memorymd). If the pass fails, the previous one stays current.
 
 ## When Dreaming runs
 
 Scheduled passes run while Dreaming and Pipeline V2 are enabled, the pipeline is not paused, `mutationsFrozen` is off, and an inference provider is available. [Triggering a pass yourself](/api/knowledge-ontology/#post-apidreamtrigger) works with `dreaming.enabled` off, but still needs the rest.
 
-Fresh installs enable Dreaming by default. For an existing workspace, run `signet setup --enable-dreaming`.
+Fresh installs enable Dreaming by default. For an existing workspace, run `signet setup --non-interactive --enable-dreaming`.
 
 If no inference provider is connected, the scheduler reports `blocked` with `reason: "inference_unavailable"` and resumes by itself once one is available. See [Inference and routing](/configuration/inference-routing/) for model selection and [Pipeline configuration](/configuration/pipeline/#dreaming) for thresholds and intervals.
 
@@ -73,7 +73,7 @@ If no inference provider is connected, the scheduler reports `blocked` with `rea
 
 Before storing content, Signet normalizes line endings and trims leading and trailing whitespace. Internal whitespace and casing are kept.
 
-To find duplicates, Signet compares a second form that is lowercased, has whitespace collapsed, and has trailing punctuation removed. Two inputs that differ only in those ways count as the same content.
+When looking for duplicates, Signet ignores differences in case, spacing, and common trailing punctuation.
 
 ## Source truth and semantic truth
 

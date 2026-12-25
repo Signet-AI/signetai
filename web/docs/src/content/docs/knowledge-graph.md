@@ -9,7 +9,7 @@ The knowledge graph stores entities, aspects, claim values, links, proposals, an
 
 ### Entities
 
-An entity has a name, a type, an optional description, a mention count, and a status of `active` or `archived`. It can be pinned; entity lists show pinned entities first, then the most mentioned.
+An entity has a name, a type, an optional description, a mention count, and a status of `active` or `archived`. It can be pinned; entity lists show pinned entities first.
 
 Types: `person`, `project`, `system`, `tool`, `concept`, `skill`, `task`, `source`, `artifact`, `agent`, `policy`, `action`, `workflow`, `event`, `object_type`, `interface`, `observation`, `claim_slot`, `claim_value`, and `unknown`.
 
@@ -66,6 +66,8 @@ Signet records a contradiction when two active values in the same claim slot con
 | Claim values | `add_claim_value`, `set_claim_value`, `supersede_claim_value`, `archive_claim_value`, `restore_claim_version` |
 | Links | `create_link`, `update_link`, `archive_link` |
 | Policies and interfaces | `create_policy`, `create_action_type`, `create_interface`, `attach_interface` |
+
+Pins and [aliases](/api/knowledge-ontology/#entity-aliases) have their own API routes.
 
 ### Modes
 

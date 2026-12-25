@@ -127,7 +127,7 @@ Revert refuses with:
 
 - `conversion_has_members`: someone else has joined. Export your material or transfer the administrator role instead.
 - `conversion_labeling`: private labeling has not finished yet. Wait, then try again.
-- `503 conversion_unlabeling` or `503 revert_incomplete`: revert stopped partway. Remote access may already be removed. Check `signet org convert --status`, fix the cause, and run revert again.
+- `503 conversion_unlabeling` or `503 revert_incomplete`: revert stopped partway. Remote access may already be removed. Check `signet org convert --status`.
 
 A claimed or converted organization cannot drop back to `local` or `hybrid` by editing `agent.yaml`. See [Modes](/auth/#modes).
 
@@ -143,7 +143,7 @@ This applies to a `team` or `hybrid` workspace that already had API keys and age
 4. Set the deadline for legacy keys.
 5. Confirm the exact revision you reviewed.
 
-Nothing changes until you confirm. Until then you can edit every mapping or cancel.
+Agents and keys do not change until you confirm. Until then you can edit every mapping or cancel.
 
 Confirmation starts a tracked job that keeps running if you close the wizard. If it stops on a conflict, fix the conflict and choose **Retry continuation**.
 

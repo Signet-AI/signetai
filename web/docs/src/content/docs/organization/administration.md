@@ -84,7 +84,7 @@ signet logs --category system
 signet logs --follow             # stream new events
 ```
 
-You need the `admin` role and a signed-in session, not an API key.
+You need an unrestricted administrator session, not an API key.
 
 Organization logs show only each event's time, level, and category. You see events for agents you can use and for system categories.
 
@@ -132,7 +132,7 @@ In the dashboard, **Settings → Instance health → Diagnostics → Maintenance
 signet restart --org --wait
 ```
 
-Use this when the instance needs a restart and you are not on the server. Signet's own systemd service or launchd job must run the daemon. Otherwise the command refuses with `supervisor_required`, and you restart it on the server.
+Use this when the instance needs a restart and you are not on the server. The daemon must run as a systemd service or Signet's launchd job. Otherwise the command refuses with `supervisor_required`, and you restart it on the server.
 
 You need an administrator device or SSO session, not an API key. In the dashboard, use **Restart** under **Settings → Instance health → Diagnostics**.
 
@@ -144,7 +144,7 @@ signet export --org --author <user-id> --output alice.ndjson
 signet export --org --all --output everything.ndjson
 ```
 
-By default you export the memories, transcripts, and artifacts you authored that you can read. `--author` and `--all` are for administrators. Every export leaves out material outside your classification audiences.
+By default you export the memories, transcripts, and artifacts you authored that you can read. Only administrators can use `--all` or export another author. Every export leaves out material outside your classification audiences.
 
 The output is NDJSON evidence, not a workspace bundle. It has no embeddings, identity files, or configuration.
 

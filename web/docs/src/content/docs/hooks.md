@@ -47,7 +47,7 @@ Signet recognizes these `reason` values: `clear`, `session.deleted`, `session_br
 Session start returns its context in parts, so a harness can keep its prompt cache valid:
 
 - `stableSystemPrompt` is the fixed Signet prefix. It is the same in every session.
-- `dynamicContext` holds everything that changes: identity, `MEMORY.md`, memory previews, and peer state. Harnesses deliver it through a hidden or provider-bound channel, not as part of the user's message.
+- `dynamicContext` holds everything that changes: identity, `MEMORY.md`, memory previews, and peer state.
 - `inject` combines both for older connectors, wrapped in a `<signet-memory-context>` envelope.
 
 Prompt submit returns the current time separately in `clockContext`, so a new timestamp does not invalidate cached context.
@@ -70,7 +70,7 @@ Session evidence moves through three stages:
 
 1. **Live turns.** Prompt submit and stop record turns while the session runs. They become searchable shortly afterward, even if the session never ends cleanly.
 2. **Canonical transcript.** A recognized session end queues capture of the harness transcript. Signet stores a cleaned, conversation-only record and marks it complete.
-3. **Dreaming.** Only completed transcripts go to [Dreaming](/pipeline/), which decides what becomes memory and publishes `MEMORY.md`.
+3. **Dreaming.** [Dreaming](/pipeline/) reviews completed transcripts, decides what becomes memory, and updates `MEMORY.md`.
 
 A transcript is evidence, not memory. Hooks do not extract memories from it, but explicit recall can search it directly.
 
@@ -86,7 +86,7 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 | Codex (`codex`) | `Stop` | `Stop` | Explicit Signet final reasons only |
 | Muse Code (`muse-code`) | `Stop` | `Stop` | Explicit Signet final reasons only |
 | Kimi (`kimi`) | `SessionEnd` | None | `SessionEnd` |
-| Hermes Agent (`hermes-agent`) | `on_session_end` | Existing live-turn recording | `on_session_end`, even without a textual reason |
+| Hermes Agent (`hermes-agent`) | `on_session_end` | Existing live-turn recording | `on_session_end` |
 | OpenCode (`opencode`) | None | `session.idle` | `session.deleted` |
 | OpenClaw (`openclaw`) | None | `agent_end` | Explicit Signet final reasons only |
 | Pi (`pi`) | None | Existing live prompt recording | `session_shutdown`, `session_switch`, `session_fork` |
@@ -97,7 +97,7 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 
 Codex, Muse Code, and OpenClaw have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
 
-A connector that targets a remote instance reads the transcript file on your machine and uploads its contents. The instance never reads a path on your machine, and an interrupted upload resumes. See [Remote harness connectors](/remote-connectors/).
+A connector that targets a remote instance reads the transcript file on your machine and uploads its contents. The instance never reads a path on your machine. See [Remote harness connectors](/remote-connectors/).
 
 ## Cross-agent notifications
 

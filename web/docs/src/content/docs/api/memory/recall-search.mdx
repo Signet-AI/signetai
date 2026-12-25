@@ -29,7 +29,7 @@ Four endpoints read memories. Use `POST /api/memory/recall` unless one of the ot
 
 The daemon checks permission, resolves the agent and its read policy, runs the search, and then applies `minScore` to the ranked result. How candidates are gathered and ranked is described in [How recall ranks candidates](/architecture/pipeline-storage/#how-recall-ranks-candidates).
 
-These errors are shared by `POST /api/memory/recall`, `GET /api/memory/search`, and `GET /memory/search`:
+`POST /api/memory/recall` and `GET /api/memory/search` share these errors:
 
 | Status | Body | When |
 |---|---|---|
@@ -45,7 +45,7 @@ Runs hybrid recall for one query and returns ranked memories.
 		Permission: "`recall`",
 		Body: "JSON, up to 10 MiB",
 		Deadline: "30 s",
-		"Rate limit": "`auth.rateLimits.recallLlm`, 60 per minute per credential, when the LLM reranker or `aggregate` is on and auth mode is not `local`",
+		"Rate limit": "`auth.rateLimits.recallLlm`, 60 per minute, when the LLM reranker or `aggregate` is on and auth mode is not `local`",
 		Clients: "`signet recall` · `SignetClient.recall()` · MCP `memory_search`, `signet_recall`",
 	}}
 />
@@ -215,7 +215,7 @@ const { results } = await signet.recall("editor preferences", {
 
 </Fields>
 
-The daemon reads camelCase fields. The SDK and the other canonical clients translate snake_case options before sending; see [client compatibility](#client-compatibility).
+Use the field names above. The SDK and the other canonical clients translate snake_case options before sending; see [client compatibility](#client-compatibility).
 
 ### Response
 
@@ -551,7 +551,7 @@ The agent comes from `agentId` or `agent_id`, the `x-signet-agent-id` header, an
 |---|---|---|
 | 401, 403 | | Same as recall. Also 403 for `agentId=all` without `admin` permission. |
 | 413 | `Result is too large; request a smaller limit` | The result is too large to return. |
-| 503 | | See [How recall runs](#how-recall-runs). |
+| 503 | `Keyword index repair pending` | See [How recall runs](#how-recall-runs). |
 | 500 | `Search failed` | The query failed. |
 
 ## GET /memory/similar

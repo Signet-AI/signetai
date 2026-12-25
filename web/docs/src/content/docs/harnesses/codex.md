@@ -18,7 +18,7 @@ The hooks capture transcripts and send hook events. They do not write memories. 
 signet connect codex
 ```
 
-`signet setup --harness codex` installs the same files during setup. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
+Selecting Codex during `signet setup` installs the same files. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
 `npx -y @signetai/codex-plugin install` runs the same connector. It still needs the Signet CLI.
 
@@ -26,14 +26,14 @@ Restart Codex after connecting. Codex asks you to review new plugin hooks at sta
 
 ### What connect changes
 
-`$CODEX_HOME` is `~/.codex` unless you set it. What Signet writes depends on whether it finds a Codex executable that supports `codex plugin`.
+`$CODEX_HOME` is `~/.codex` unless you set it. Signet installs a native plugin when it can and falls back to a compatibility install.
 
-**Native plugin.** With a usable Codex executable, Signet:
+**Native plugin.** Signet:
 
 - writes a local plugin marketplace to `$CODEX_HOME/.tmp/signet-plugin-marketplace/`. The plugin holds the hooks, the MCP server, and four skills: `signet-recall`, `signet-sessions`, `signet-ontology`, and `signet-save-note`;
 - installs it with `codex plugin`, which records `[marketplaces.signet-local]` and `[plugins."signet@signet-local"]` in `config.toml`.
 
-**Compatibility install.** Otherwise, Signet:
+**Compatibility install.** Signet:
 
 - adds its hooks to `$CODEX_HOME/hooks.json` and their trust entries to `config.toml`. Hooks from other tools stay in place;
 - links your workspace skills into `$CODEX_HOME/skills`. Your own skills are kept;

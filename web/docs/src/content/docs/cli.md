@@ -5,7 +5,7 @@ description: "Every signet command, what it does, and where it is documented."
 
 `signet` is the command-line interface to Signet. Run `signet <command> --help` for the options in your installed release, and `signet --version` for its version.
 
-To check which workspace a command will use, run `signet workspace status`. See [Workspace selection](/configuration/workspace-identity/#workspace-selection).
+To see your active local workspace, run `signet workspace status`. See [Workspace selection](/configuration/workspace-identity/#workspace-selection).
 
 Global options such as `--json`, `--local`, `--org`, `--url`, and `--agent` are listed in [Choose a target](/cli/organization/#choose-a-target). Exit codes are in [Exit codes and automation](/cli/environment/).
 

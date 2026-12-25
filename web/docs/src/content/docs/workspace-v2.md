@@ -161,11 +161,4 @@ A folder, an empty file, or a file over 25 MiB in `files/` can stop other files
 from importing ([#2574](https://github.com/Signet-AI/signetai/issues/2574)).
 Move it out of `files/`.
 
-### The layout upgrade is blocked on Windows
-
-The upgrade can fail at every start with `EPERM` or `EBUSY`
-([#2173](https://github.com/Signet-AI/signetai/issues/2173)). Signet keeps
-working on v1, so leave the workspace as it is and do not move the folders by
-hand.
-
 Previous: [Upgrading](/upgrading/). Next: [Dashboard](/dashboard/).

@@ -11,7 +11,7 @@ The dashboard is a web app served by the Signet daemon. Use it to browse memory,
 signet dashboard
 ```
 
-This opens the daemon the CLI is configured for, `http://127.0.0.1:3850` by default, and starts the local daemon if it isn't running. To open a daemon elsewhere, set `SIGNET_DAEMON_URL`, or `daemon.url` in `agent.yaml`.
+By default, this opens the local daemon at `http://127.0.0.1:3850`, starting it if needed. To open a daemon elsewhere, set `SIGNET_DAEMON_URL`, or `daemon.url` in `agent.yaml`.
 
 You can also open the daemon's address in any browser.
 
@@ -21,7 +21,7 @@ A daemon in `local` mode needs no sign-in. In `team` mode, or in `hybrid` mode w
 
 - **Username** and **Password** appear when the daemon has password login configured. Password sign-in gives an admin session.
 - **Use an API key instead** exchanges an API key for a browser session. The dashboard does not store the key.
-- `signet dashboard` opens the page already signed in when `SIGNET_API_KEY` is set.
+- `signet dashboard` can sign you in with `SIGNET_API_KEY`.
 
 A browser session lasts for `auth.sessionTokenTtlSeconds`, and never longer than the API key it came from. It has the same role, scope, and permissions as that key. Shortly before it ends, a notice offers **Sign in again**. If the session ends while you work, the sign-in dialog opens over the current page, so you keep your place and unsaved input.
 
@@ -106,7 +106,7 @@ The Memory page draws the knowledge graph in 2D: entities, their aspects, claim 
 - **Graph key and controls** shows counts, the meaning of each node type, gesture help, and switches to hide **Entities**, **Documents**, **Aspects**, **Claim slots**, **Facts**, **Constraints**, or **Evidence**.
 - The color menu (**Color the graph by**) switches between **Category** (entity type, the default), **Mentions** (how often each entity is mentioned), and **Age** (how long ago nodes were created).
 
-When the graph is too large to draw in full, the page shows **Limited view**. Admins and local sessions start with **All agents** and can pick one agent. Other credentials see their own agent plus agents whose read policy is `shared`.
+When the graph is too large to draw in full, the page shows **Limited view**. Outside organization mode, admins and local sessions start with **All agents** and can pick one agent. Other credentials see their own agent plus agents whose read policy is `shared`.
 
 ## Ask Signet
 

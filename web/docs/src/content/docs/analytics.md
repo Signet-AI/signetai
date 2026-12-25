@@ -60,7 +60,7 @@ Set it in CI and other automated environments. The Docker Compose file passes it
 
 Daemon and CLI events carry a random install ID created on first use and stored in the workspace database. Each install count from the npm installer uses a new random ID.
 
-Delivery is best effort. Events that cannot be sent stay queued in the workspace database and are retried. If the CLI prints `Signet CLI telemetry unavailable; command continues.`, the command itself still runs normally.
+Delivery is best effort. If the CLI prints `Signet CLI telemetry unavailable; command continues.`, the command itself still runs normally.
 
 ## Configuration
 
@@ -104,7 +104,7 @@ Normal usage events never include:
 - Raw session keys. Session events carry a hash of the session key.
 - Credentials as event properties.
 
-Crash reports (`error.occurred`) are different. They contain the error type, message, stack, and uptime. The message and stack can include local paths and other text from the error. Resource and runtime-pressure data is sent as coarse buckets, not raw values.
+Crash reports (`error.occurred`) are different. They can contain the error type, message, stack, and uptime. The message and stack can include local paths and other text from the error. Resource and runtime-pressure data is sent as coarse buckets, not raw values.
 
 ## Events
 

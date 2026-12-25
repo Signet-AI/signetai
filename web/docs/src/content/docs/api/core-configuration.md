@@ -94,9 +94,6 @@ Open. Returns the identity of the request's credential and what it may do.
 }
 ```
 
-On an unclaimed `team` daemon, a non-admin credential without a scope gets
-`401 empty_scope`. See [`POST /api/auth/api-keys`](#post-apiauthapi-keys).
-
 Profile, preference, connector key, device, session-list, and invitation
 routes exist only in an organization. See
 [Organization API](/api/organization/#sign-in-and-sessions).
@@ -236,7 +233,7 @@ as [`POST /api/auth/session`](#post-apiauthsession).
 
 | Status | When |
 |---|---|
-| `400` | `code` is missing or invalid, or `confirm` is present and not `true`. |
+| `400` | `code` is missing or malformed, or `confirm` is present and not `true`. |
 | `401` | The code is unknown, expired, or already redeemed. |
 | `429` | Rate limited. |
 
@@ -374,7 +371,7 @@ get `401 empty_scope`.
 
 | Status | When |
 |---|---|
-| `400` | The body has an unknown field, an empty or too-long `name`, an invalid `role` or permission, or an `expiresAt` that is not an ISO date-time with a time zone. |
+| `400` | The body has an unknown field, an empty or too-long `name`, or an invalid `role`, permission, or `expiresAt`. |
 | `403` | The credential lacks `admin`. |
 | `429` | Rate limited. |
 

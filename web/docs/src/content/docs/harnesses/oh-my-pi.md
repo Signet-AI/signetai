@@ -25,7 +25,7 @@ The extension captures transcripts and sends hook events. It does not write memo
 signet connect oh-my-pi
 ```
 
-`signet setup --harness oh-my-pi` installs the same extension during setup. For a daemon on another machine, see [Remote connectors](/remote-connectors/). Flags for `signet connect` are listed in [CLI: integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector).
+`signet setup --non-interactive --harness oh-my-pi` installs the same extension during setup. For a daemon on another machine, see [Remote connectors](/remote-connectors/). Flags for `signet connect` are listed in [CLI: integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector).
 
 The connector writes these files:
 

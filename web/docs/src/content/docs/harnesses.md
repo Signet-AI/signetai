@@ -45,7 +45,7 @@ For ForgeCode and Gemini CLI, regenerate the file after you edit your identity:
 signet sync
 ```
 
-`signet sync` runs the install again for every harness in the `harnesses:` list, which also refreshes hooks, built-in skills, and templates. `signet setup` writes that list; `signet connect` does not add to it. For a harness that is not in the list, run `signet connect <id>` again.
+`signet sync` runs the install again for every harness in the `harnesses:` list, which also refreshes hooks, built-in skills, and templates. A fresh `signet setup` writes that list; `signet connect` does not add to it. For a harness that is not in the list, run `signet connect <id>` again.
 
 The daemon also writes `agents/<name>/workspace/AGENTS.md` for each named agent in the workspace. Signet-managed OpenClaw agents use these directories as their workspaces.
 

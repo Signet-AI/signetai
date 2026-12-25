@@ -5,7 +5,7 @@ description: "Connect Obsidian vaults, GitHub, Notion, Discord, and web pages to
 
 A source is a body of knowledge that already lives somewhere else: an Obsidian vault, a GitHub repository, a Notion workspace, a Discord server, or a web page. Signet indexes it and recalls from it, but the original stays the source of truth. Signet never changes anything inside a source.
 
-A source hit in recall carries a `source_path` pointing at the original, so an agent can open the real file when it needs exact context. [Dreaming](/pipeline/) reads source content like any other evidence and files claims that cite it.
+A source hit in recall carries a `source_path` that identifies the indexed item. [Dreaming](/pipeline/) reads source content like any other evidence and files claims that cite it.
 
 Signet also indexes some harnesses' own memory files without any setup: Codex's `memories/` folder, Claude Code's per-project `memory/` folders, and Hermes Agent's `MEMORY.md` and `USER.md`.
 
@@ -132,7 +132,7 @@ When a file changes, claims that cite it stay. A claim written by Dreaming is fl
 The source row on the dashboard shows the source's health. [`GET /api/sources/:sourceId/health`](/api/documents-sources/#get-apisourcessourceidhealth) returns the details. The status is one of:
 
 - `healthy`: content was found and there are no problems.
-- `degraded`: there are fetch failures, an incomplete sync, or leftover entries for removed items.
+- `degraded`: something needs attention, such as fetch failures or an incomplete sync.
 - `unhealthy`: the operating system denied access to the folder. On macOS, grant Full Disk Access as the message describes.
 - `empty`: nothing has been indexed.
 - `unknown`: the check itself failed; `error` says why.

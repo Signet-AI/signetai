@@ -7,7 +7,7 @@ This guide connects an agent harness on one machine, such as a laptop, VM, or se
 
 The remote daemon must be a claimed [organization](/organization/): `signet login` and `signet connect` use its device sign-in, which an unclaimed [Teams](/teams/) daemon does not offer. To set one up, see [Set up an organization](/organization/setup/).
 
-A harness connects to one Signet daemon. Signet stores the target and credential itself, not in hook commands, MCP configuration, or harness environment settings. That connection takes precedence over `SIGNET_DAEMON_URL`. A remote connection never silently switches to the local daemon when the remote daemon is unavailable.
+A harness connects to one Signet daemon. That connection takes precedence over `SIGNET_DAEMON_URL`. A remote connection never silently switches to the local daemon when the remote daemon is unavailable.
 
 ## 1. Prepare the Signet daemon machine
 
@@ -71,7 +71,7 @@ Rotation installs a replacement key and then revokes the old one. If installatio
 
 Disconnect uninstalls the integration, deletes its key file, and revokes the key on the server. If revocation fails, the command reports it and exits nonzero. Run `signet connector doctor` to retry once you are connected or signed in again.
 
-Session evidence that has not been uploaded is kept by default. To delete it for this harness, run `signet disconnect codex --purge-outbox`.
+Session evidence that has not been uploaded is kept by default. To delete it for this harness, add `--purge-outbox` when you disconnect.
 
 ## Hermes profiles
 

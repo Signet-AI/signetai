@@ -75,6 +75,6 @@ The reranker lives under `memory.pipelineV2.reranker`:
 | `device` | `default` | `default`, `cpu`, `cuda`, `metal` | Where the cross-encoder runs |
 | `useExtractionModel` | `false` | | Rerank with your configured LLM instead. Errors from this reranker fail the recall. |
 
-While the model is loading, busy, or too slow, recall ranks by embeddings instead. `meta.reranker` in the recall response says which reranker ran, on which device, and why it fell back.
+While the model is loading, busy, or too slow, recall ranks without it. `meta.reranker` in the recall response says which reranker ran, on which device, and why it fell back.
 
 See [Memory and recall](/memory/) for how reranking fits into recall.

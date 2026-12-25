@@ -117,7 +117,7 @@ To change an existing workspace, use the dashboard. In a terminal, `signet setup
 
 Use this on a new workspace when no terminal or browser is available.
 
-If the directory already has a `.gitignore`, back it up first. Setup replaces it with Signet's template ([#2386](https://github.com/Signet-AI/signetai/issues/2386)).
+If the directory already has a `.gitignore`, back it up first. Setup can replace it with Signet's template ([#2386](https://github.com/Signet-AI/signetai/issues/2386)).
 
 ```bash
 signet setup --non-interactive \
@@ -219,7 +219,7 @@ On a workspace that already has a database, `signet setup --non-interactive` app
 
 Change other settings in the dashboard or in [`agent.yaml`](/configuration/).
 
-On a directory that has identity files or `agent.yaml` but no database, setup works in place. It creates or updates `agent.yaml`, adds missing workspace files, and connects harnesses it finds on this machine.
+On a directory that has identity files or `agent.yaml` but no database, setup works in place. It creates or updates `agent.yaml`, adds missing workspace files, and can connect harnesses it finds on this machine.
 
 1. Stop any daemon that uses the directory, and back up the files you need to keep unchanged.
 2. Run setup.

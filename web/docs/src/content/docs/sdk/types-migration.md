@@ -89,7 +89,7 @@ Client construction:
 
 Method arguments and results:
 
-- Session and memory hook methods require `harness`.
+- Pass `harness` to session and memory hooks.
 - `remember` no longer accepts `mode`.
 - `reembedMissing` takes `batchSize` instead of `limit`. `pruneSingletonEntities` takes `maxMentions` instead of `minMentions`.
 - `getPinnedEntities` returns an array of `PinnedEntity`.

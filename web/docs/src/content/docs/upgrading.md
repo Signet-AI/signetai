@@ -37,7 +37,7 @@ signet daemon restart
 
 If the check reports an error, fix that before you install. Always restart after installing. Until you do, the old version can keep running.
 
-`signet update install` installs the new version the same way Signet was installed: with npm, pnpm, Bun, or Yarn, or as a native download that it verifies first. It then refreshes built-in skills and harness hooks. If you have a source checkout at `<workspace>/signetai`, it tries to update that too. If it stashes local changes there, it prints how to restore them.
+`signet update install` installs the new version the same way Signet was installed: with npm, pnpm, Bun, or Yarn, or as a native download that it verifies first. It then refreshes built-in skills and the hooks of some harnesses. If you have a source checkout at `<workspace>/signetai`, it tries to update that too. If it stashes local changes there, it prints how to restore them.
 
 If a native install and a package-manager copy are both present, it updates the native one and prints how to remove the copy.
 

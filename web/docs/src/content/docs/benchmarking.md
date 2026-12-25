@@ -37,7 +37,7 @@ workspace.
 The default run takes one question per LongMemEval question type. Before it
 starts, it prints the run id, the daemon's dashboard URL, and a `Run plan:` line
 with the models, endpoints, and question selection it will use. The question
-count is `null` until the dataset has been downloaded.
+count can be `null` until the dataset is downloaded.
 
 ### Choose questions
 
@@ -72,12 +72,12 @@ The wrapper passes every flag it does not know to MemoryBench.
 | `--local-only` | Refuse a `run` or `ingest` configured to use a model or embedding provider off this machine, or a memory provider other than Signet. Turns off daemon telemetry. Dataset and embedding model downloads are still allowed. |
 | `--full` | Run every question instead of the default sample. |
 | `--profile <name>` | `dreaming` (default), `rules`, or `supermemory-parity`. See [Profiles](#profiles). |
-| `--no-build` | Skip the build. |
+| `--no-build` | Skip the workspace build. |
 | `--keep-workspace` | Keep the temporary workspace after the run. |
 | `--workspace <path>` | Use this workspace and keep it. An existing one is reused. |
 | `--port <n>` | Daemon port instead of a free one. |
 | `--resume` | Continue an existing run instead of restarting it. |
-| `--reset` | Restart the run (the default). Overrides `SIGNET_BENCH_RESUME=1`. |
+| `--reset` | Ignore `SIGNET_BENCH_RESUME=1`. |
 | `--ingest-openrouter` | With `bench:ingest` and the `rules` profile, extract through OpenRouter. |
 
 ### Continue a run
@@ -103,9 +103,8 @@ restart it.
 
 Do not report `rules` or `supermemory-parity` numbers as Signet results.
 
-`bun run bench` measures a default Signet install, apart from the settings under
-[Environment variables](#environment-variables). When a benchmark shows a better
-value, change the product default instead of adding bench-only configuration.
+When a benchmark shows a better value, change the product default instead of
+adding bench-only configuration.
 
 ## Models
 
@@ -145,7 +144,7 @@ It is a JSON object keyed by model id. Each entry accepts `provider`,
 MEMORYBENCH_OPENROUTER_MODELS='{"openai/gpt-4.1-mini":{"provider":{"allow_fallbacks":true},"maxTokens":2048}}'
 ```
 
-Runs that use OpenRouter save prices and key usage before and after the run in
+OpenRouter price and key usage snapshots are saved in
 `memorybench/data/openrouter-snapshots/<run id>/`.
 
 ### Local model servers

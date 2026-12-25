@@ -125,7 +125,7 @@ behave as described here.
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | GET | `/api/auth/methods` | Open | `{ mode, organization: { name, claimed }, providers }`. |
-| GET | `/api/auth/whoami` | Open | Organization (with `solo: true` for a single-person organization), user (with `ssoManaged`), groups (each with `managedBy`: `idp` or `signet`), credential, permissions, default read and write agents, providers, `hybridProxyDetected`, and `accessMode` (`open`, `authenticated`, or `none`). |
+| GET | `/api/auth/whoami` | Open | Organization (with `solo`), user (with `ssoManaged`), groups (each with `managedBy`: `idp` or `signet`), credential, permissions, default read and write agents, providers, `hybridProxyDetected`, and `accessMode` (`open`, `authenticated`, or `none`). |
 | POST | `/api/auth/login` | Open | `{ username, password, client?: "browser" }`. Sets session cookies. Returns `{ user, expiresAt, csrf }`. |
 | GET | `/api/auth/sso/start` | Open | Redirects to the OIDC provider. Optional `continuation` code from an invitation; never an invitation token. |
 | GET | `/api/auth/sso/callback` | Open | Completes OIDC sign-in and redirects to `/`. |

@@ -5,7 +5,7 @@ description: "How Signet keeps evidence, runs Dreaming and background workers, r
 
 Signet keeps canonical evidence separate from the structures it derives for retrieval and maintenance.
 
-Evidence is the canonical JSONL transcripts and their `session_transcripts` index, memory rows, source artifacts, and imported documents. Embeddings, full-text indexes, hints, graph projections, and `MEMORY.md` are derived: each one stays attributable to its evidence, can be rebuilt from it, and is purged with it. See [Workspace v2](/workspace-v2/) for where these files live.
+Evidence is the canonical JSONL transcripts and their `session_transcripts` index, memory rows, source artifacts, and imported documents. Embeddings, full-text indexes, hints, graph projections, and `MEMORY.md` are derived from it. See [Workspace v2](/workspace-v2/) for where these files live.
 
 No provider call runs inside a SQLite write transaction. Model calls, embeddings, URL fetches, and agent runs finish first; a separate transaction applies the result.
 
@@ -117,5 +117,5 @@ Graph state lives in `entities`, `entity_aspects`, `entity_attributes`, `entity_
 
 - Reindexing and repair keep agent scope, project scope, source attribution, classification, and tombstones.
 - Removing a source purges what it indexed. It never changes the external source and never silently deletes unrelated Dreaming history.
-- Source sync writes structure only: source, folder, and document entities and their links, never aspects or claims. Dreaming claims that cite an edited source stay. If the cited quote is gone or the file was deleted, the claim is flagged for review.
+- Source sync writes structure only: source, folder, and document entities and their links, never aspects or claims. Dreaming claims that cite an edited source stay and can be flagged for review.
 - Every semantic change is attributable to a scoped actor, an exact evidence quote, or a validated hygiene attention record.

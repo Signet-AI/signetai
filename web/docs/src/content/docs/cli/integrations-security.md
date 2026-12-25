@@ -64,7 +64,7 @@ signet remote disable
 
 What `enable` does:
 
-1. On a personal workspace, it offers to run [`signet org convert`](/cli/organization/#signet-org-convert) first. Without a terminal, pass `--yes`.
+1. On a personal workspace, it offers to run [`signet org convert`](/cli/organization/#signet-org-convert) first. Without a terminal, pass `--yes --password-stdin`.
 2. With Tailscale, it shares the daemon through `tailscale serve` on port 443.
 3. It checks the HTTPS URL before it reports success. If the check fails, it undoes its remote-access changes but keeps the conversion from step 1; undo that with `signet org convert --revert`. If it fails with `remote_enable_rollback_failed`, run `signet remote disable`, then check `signet remote status`.
 
@@ -94,7 +94,7 @@ signet disconnect codex
 
 | Command | What it does |
 |---|---|
-| `signet connect <harness>` | Get a key for a harness, store it, and install the harness integration. |
+| `signet connect <harness>` | Install the harness integration and, for an organization, its key. |
 | `signet connector install <harness>` | Same as `connect`. |
 | `signet connector rotate <harness>` | Replace the harness key, then request revocation of the old key. |
 | `signet disconnect <harness>` | Remove the integration and its stored credential, then request revocation of the key. |
@@ -250,7 +250,7 @@ Syncs the workspace with a Git remote. SSH remotes use your SSH keys, and HTTPS 
 
 All three accept `--json`.
 
-`create` on a local daemon:
+`create` on a personal workspace:
 
 | Option | Default | Meaning |
 |---|---|---|

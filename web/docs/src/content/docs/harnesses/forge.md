@@ -25,7 +25,7 @@ Connect replaces an existing `AGENTS.md` in the Forge config directory, even one
 signet connect forge
 ```
 
-`signet setup --harness forge` installs the same integration during setup. For a daemon on another machine, see [Remote connectors](/remote-connectors/). Flags for `signet connect` are listed in [CLI: integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector).
+`signet setup --non-interactive --harness forge` installs the same integration during setup. For a daemon on another machine, see [Remote connectors](/remote-connectors/). Flags for `signet connect` are listed in [CLI: integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector).
 
 The connector writes into Forge's config directory: `FORGE_CONFIG` when set, otherwise `~/forge` if it exists, otherwise `~/.forge`.
 

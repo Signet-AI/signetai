@@ -15,13 +15,13 @@ It installs no lifecycle hooks, so there is no automatic recall or transcript ca
 
 ## Connect
 
-Connect replaces an existing `~/.gemini/GEMINI.md`, even one you wrote yourself. Back it up first ([#2520](https://github.com/Signet-AI/signetai/issues/2520)).
+Connect replaces your Gemini instruction file (`~/.gemini/GEMINI.md` by default), even one you wrote yourself. Back it up first ([#2520](https://github.com/Signet-AI/signetai/issues/2520)).
 
 ```bash
 signet connect gemini
 ```
 
-`signet setup --harness gemini` installs the same files during setup. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
+Selecting Gemini CLI during `signet setup` installs the same files. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
 `npx -y @signetai/connector-gemini install` runs the same connector. It still needs the Signet CLI.
 

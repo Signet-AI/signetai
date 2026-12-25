@@ -41,7 +41,7 @@ signet doctor hermes
 | `-p, --path <path>` | Workspace to check. |
 | `--json` | Print the report and findings as JSON. |
 
-Doctor checks the workspace, daemon, and installation, and prints a fix for each problem it finds. The `database_inspection_unavailable` finding means the database could not be read, not that it is empty.
+Doctor checks the workspace, daemon, and installation, and suggests fixes. The `database_inspection_unavailable` finding means the database could not be read, not that it is empty.
 
 | Exit code | Status |
 |---:|---|
@@ -211,7 +211,7 @@ signet repair queue requeue --older-than 1d --apply
 signet repair queue requeue --tables capture --apply
 ```
 
-The command exits `1` when the repair fails or is refused. Against an organization, exit `0` without `--wait` means only that the job was submitted. See [Exit codes](/cli/environment/#exit-codes).
+The command exits `1` when the repair fails. Against an organization, exit `0` without `--wait` means only that the job was submitted. See [Exit codes](/cli/environment/#exit-codes).
 
 See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
 
@@ -247,7 +247,7 @@ signet repair migration-verify
 
 After an install, run `signet daemon restart` to use the new version.
 
-If you have both a native install and an npm, Bun, pnpm, or Yarn one, the updater updates the native binary, and `signet doctor` prints a command that removes only the duplicate launcher. Do not uninstall the whole package, because it may also provide `signet-mcp`.
+If you have both a native install and an npm, Bun, pnpm, or Yarn one, the updater updates the native binary, and `signet doctor` reports the duplicate. Do not uninstall the whole package, because it may also provide `signet-mcp`.
 
 ## `signet telemetry`
 

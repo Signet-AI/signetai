@@ -69,7 +69,7 @@ A call is retried at most `retries` times, with backoff, inside the single `time
 
 ## Responses
 
-A JSON response is parsed and returned. Other content types are returned as a string.
+A response body is returned as parsed JSON or as text.
 
 A non-2xx status rejects with `SignetApiError`, `SignetUnauthorizedError` (401), or `SignetForbiddenError` (403). See [Errors](/sdk/types-migration/#errors).
 
@@ -163,7 +163,7 @@ The transport writes the request to the outbox, sends it, and removes the entry 
 - If the request cannot be queued, the call rejects with `SignetOutboxAdmissionError`. It may still be delivered later, so a retry can create a duplicate.
 - Put scope such as the agent and session in the JSON body. Query parameters and most per-call headers reject with `TypeError`.
 
-On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hook calls. An interrupted upload resumes on replay. On a loopback target the path is sent as is. `userPromptSubmit` never sends a transcript.
+On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hook calls. An interrupted upload resumes on replay. `userPromptSubmit` never sends a transcript.
 
 ### Outbox rules
 
@@ -229,7 +229,7 @@ if (!saved.chunked) {
 
 `remember` returns one of two shapes. Content that the daemon splits into chunks returns `{ chunked: true, ids, group_id, chunk_count }` with no `id`. Otherwise the result has `id` and optional `deduped`, `embedded`, `type`, `tags`, `pinned`, `importance`, and `content`. Check `chunked` before you read `id`.
 
-`recall` options (`SdkRecallOptions`): `limit` (default 10, max 100), `keywordQuery`, `project`, `type`, `tags`, `who`, `pinned`, `importance_min`, `since`, `until`, `time`, `expand`, `agentId`, `sessionKey`, `includeRecalled`, `scope`, `sourceOnly`, `aggregate`, `aggregateBudget` (`small`, `medium`, or `large`), `saveAggregate`, `recallSurface`, and `minScore`, which drops results scoring below it.
+`recall` options (`SdkRecallOptions`): `limit` (default 10, max 50), `keywordQuery`, `project`, `type`, `tags`, `who`, `pinned`, `importance_min`, `since`, `until`, `time`, `expand`, `agentId`, `sessionKey`, `includeRecalled`, `scope`, `sourceOnly`, `aggregate`, `aggregateBudget` (`small`, `medium`, or `large`), `saveAggregate`, `recallSurface`, and `minScore`, which drops results scoring below it.
 
 `batchForget` takes `mode` plus `query`, `ids` (up to 200), or at least one of `type`, `tags`, `who`, `source_type`, `since`, and `until`. Execute mode requires `reason`. When a preview matches more than 25 memories, execute also requires the preview's `confirmToken` as `confirm_token`.
 
@@ -275,7 +275,7 @@ const issued = await client.createToken({
 const caller = await client.whoami();
 ```
 
-Tokens are not available in local mode (400) or on an organization daemon (403 with reason `org_policy`). `whoami()` calls `GET /api/auth/whoami` and returns `{ authenticated, claims }`. Roles and scopes are described in [Authentication](/auth/).
+Tokens are not available in local mode (400) or on an organization daemon (403 with reason `org_policy`). `whoami()` calls `GET /api/auth/whoami` and is typed as `{ authenticated, claims }`. Roles and scopes are described in [Authentication](/auth/).
 
 Keep issued tokens out of source control and logs.
 

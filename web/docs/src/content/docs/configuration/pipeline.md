@@ -5,7 +5,7 @@ description: "Reference for memory.pipelineV2 and memory.dreaming keys: defaults
 
 Background work is configured under `memory.pipelineV2` and `memory.dreaming` in `agent.yaml`. Model selection is not configured here. See [Inference and routing](/configuration/inference-routing/).
 
-Missing keys use their defaults, and a number outside its range is clamped to the nearest limit. [Retired keys](/configuration/#retired-keys) reject the whole file.
+Missing keys use their defaults, and out-of-range numbers are usually clamped to the nearest limit. [Retired keys](/configuration/#retired-keys) reject the whole file.
 
 Most of these settings need a restart. [When changes apply](/configuration/#when-changes-apply) lists the ones that apply live. After any other change, run:
 
@@ -154,7 +154,7 @@ Dreaming settings live under `memory.dreaming`, not `memory.pipelineV2`. [Dreami
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `enabled` | `false` | | Run scheduled passes. `signet setup --enable-dreaming` sets it. |
+| `enabled` | `false` | | Run scheduled passes. `signet setup --non-interactive --enable-dreaming` sets it on an existing workspace. |
 | `tokenThreshold` | `100000` | 10000–1000000 | Unprocessed evidence, in tokens, that starts a pass |
 | `maxInterval` | `21600000` (6 h) | 300000–604800000 | Start a pass when evidence is waiting and this many ms have passed since the last one |
 | `backfillOnFirstRun` | `true` | | Run a first pass when evidence exists and no pass has run |

@@ -26,11 +26,11 @@ Exports identity files, `agent.yaml`, memories, entities, relations, and install
 | `--include-embeddings` | off | Include stored vectors. Import restores them only when the target uses the same embedding model and dimensions. |
 
 - You do not need to stop the daemon.
-- The output path must not exist yet, or must be an empty directory. Export never overwrites a file.
+- Use a new output path or, without `--json`, an empty directory.
 - If export fails with `EXPORT_PUBLISH_UNSUPPORTED`, write to a filesystem that supports hard links.
 - Unreadable skill files are skipped with warnings.
 
-In a claimed organization, an export through the running daemon contains only what the signed-in owner can read, and its manifest has `audienceScoped: true`. Run it on the instance host as `signet export --local`, after the owner runs `signet login` there. It is not a full backup; for one, stop the daemon and then export.
+In a claimed organization, an export through the running daemon contains only what the signed-in owner can read, and its manifest has `audienceScoped: true`. Run it on the instance host as `signet export --local`, after the owner runs `signet login` there. It is not a full backup.
 
 ### `signet export bundle` against an organization
 
@@ -155,7 +155,7 @@ Stop the daemon first. If the command stops partway, run it again to continue. I
 
 ## Setup workspace snapshots
 
-`signet setup --create-local-backup` copies the workspace into a new directory under `~/.signet/backups`, or `~/.signet-backups` if the workspace contains that directory. See [Headless setup](/getting-started/setup/#headless-setup). If the snapshot fails, it leaves no partial copy; make a separate verified backup instead.
+When OpenClaw uses a workspace that has no Git `origin`, `signet setup --non-interactive --create-local-backup` copies it into a new directory under `~/.signet/backups`. See [Headless setup](/getting-started/setup/#headless-setup). If the snapshot fails, make a separate verified backup.
 
 ## Audit embedding coverage
 
@@ -179,4 +179,4 @@ signet embed backfill --model-mismatch --dry-run
 | `--json` | off | Print JSON. |
 | `--wait` | off | Organization targets: wait for the job. |
 
-Both commands need the daemon and exit `5` when it is [not running](/cli/environment/#daemon-not-running). Against a signed-in organization they run as tracked jobs and refuse `--all` and `--model-mismatch`; run those on the host with `--local`.
+Locally, both commands exit `5` when the daemon is [not running](/cli/environment/#daemon-not-running). Against a signed-in organization they run as tracked jobs and refuse `--all` and `--model-mismatch`; run those on the host with `--local`.

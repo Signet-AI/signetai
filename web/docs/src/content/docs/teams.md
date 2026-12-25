@@ -52,7 +52,7 @@ Use `team`, not `hybrid`. In `hybrid` mode, a request that reaches the daemon th
 
 An unclaimed `team` daemon also prints an organization setup URL and writes a one-time token to `runtime/setup-token`. Ignore them to stay in team mode. Anyone with the token can [claim the daemon](/organization/setup/#claim-the-organization), so keep the workspace private.
 
-The Docker deployment already runs in team mode. Get the first admin credential from [First admin credential](/self-hosting/#first-admin-credential), then continue at step 3.
+A fresh Docker volume starts in team mode. Get the first admin credential from [First admin credential](/self-hosting/#first-admin-credential), then continue at step 3.
 
 ## 2. Set an admin password
 
@@ -77,7 +77,7 @@ signet daemon restart
 
 Open the daemon's address in a browser, for example `http://signet-host:3850` or your HTTPS domain. Sign in with the admin username and password. [Dashboard: Signing in](/dashboard/#signing-in) describes the session notices and the topbar menu.
 
-Behind a reverse proxy, list the proxy's address in `auth.trustedProxies` first. Otherwise sign-in is refused with `403 org_policy`. See [Reverse proxies and browser origins](/auth/#reverse-proxies-and-browser-origins).
+Behind a reverse proxy, list the proxy's address in `auth.trustedProxies` first. Otherwise sign-in can fail with `403 org_policy`. See [Reverse proxies and browser origins](/auth/#reverse-proxies-and-browser-origins).
 
 ## 4. Create a key for each person and device
 

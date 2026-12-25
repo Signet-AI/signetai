@@ -298,9 +298,9 @@ Aggregates over the newest 10,000 collector events at or after `since`.
       "cacheAccountingAvailablePasses": 8,
       "cacheAccountingUnavailablePasses": 4,
       "hitRate": 0.75,
-      "byProvider": [{ "provider": "anthropic", "cacheRequests": 12, "...": "same fields as cacheAccounting" }],
-      "byModel": [{ "model": "claude-test", "cacheRequests": 12, "...": "same fields as cacheAccounting" }],
-      "byWorkloadClass": [{ "workloadClass": "memory_extraction", "cacheRequests": 12, "...": "same fields as cacheAccounting" }]
+      "byProvider": [{ "provider": "anthropic", "cacheRequests": 12, "...": "same counters and hitRate" }],
+      "byModel": [{ "model": "claude-test", "cacheRequests": 12, "...": "same counters and hitRate" }],
+      "byWorkloadClass": [{ "workloadClass": "memory_extraction", "cacheRequests": 12, "...": "same counters and hitRate" }]
     },
     "cost": 0.45,
     "artifactsConsidered": 36,
@@ -386,7 +386,7 @@ Returns `{ "enabled": false }` when the collector is off.
 | `llm`, `embedding`, `dreaming`, `sessions` | Each also has a `coverage` object keyed by how usage was accounted (`provider_reported`, `locally_estimated`, `configured_rate`, `local_zero_cost`, `unavailable`, or `mixed`), each with `calls`, `tokens`, and `cost`. |
 | `llm.p50`, `llm.p95`, `recall.p50`, `recall.p95` | Milliseconds. |
 | `embedding` | Costs are USD. `bySource` is sorted by tokens, largest first. |
-| `dreaming.cacheAccounting` | Counts only passes where the provider reported cache fields; `cacheAccountingUnavailablePasses` counts the rest. `hitRate` is `cacheHits / (cacheHits + cacheMisses)`, or `null` when both are zero. |
+| `dreaming.cacheAccounting` | Cache counts cover only passes where the provider reported cache fields. `hitRate` is `cacheHits / (cacheHits + cacheMisses)`, or `null` when both are zero. |
 | `dreaming.byMode` | Per Dreaming mode: `calls`, `tokensInput`, `tokensOutput`, `cost`, the cache totals, the counts from `artifactsConsidered` through `toolCalls`, and `durationMs`. |
 | `recall.outcomes` | `returned` counts outcomes with delivery state `returned`; `delivered` counts `injected` or `consumed`. |
 | `sessions` | Totals from `session.end` events. These overlap event-level totals; do not add them together. |

@@ -8,7 +8,7 @@ Signet reads most settings from `agent.yaml`. The environment variables below ov
 ## Where variables take effect
 
 - **Daemon.** The daemon reads its environment when it starts. Restart it after changing a daemon variable.
-- **Daemon started by `signet daemon start`.** On Linux and macOS, the CLI passes these variables from your shell to the daemon: `SIGNET_PATH`, `SIGNET_HOST`, `SIGNET_BIND`, `SIGNET_DAEMON_RUNTIME`, the `SIGNET_TELEMETRY_*` variables, `HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `HERMES_HOME`, `KIMI_SHARE_DIR`, and `KIMI_CODE_HOME`. For other variables, see [Troubleshooting](#troubleshooting).
+- **Daemon started by `signet daemon start`.** With systemd or launchd, the CLI passes these variables from your shell to the daemon: `SIGNET_PATH`, `SIGNET_HOST`, `SIGNET_BIND`, `SIGNET_DAEMON_RUNTIME`, the `SIGNET_TELEMETRY_*` variables, `HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `HERMES_HOME`, `KIMI_SHARE_DIR`, and `KIMI_CODE_HOME`. For other variables, see [Troubleshooting](#troubleshooting).
 - **CLI.** Each `signet` command reads the environment of the shell that runs it.
 - **Generated harness config.** `signet sync`, `signet setup`, and `signet connector install` write some variables, such as the daemon URL, agent ID, and hook timeouts, into the harness's own config files. Rerun `signet sync` after changing them. See [Remote harness connectors](/remote-connectors/).
 - **Runtime plugins.** The OpenCode, pi, Oh My Pi, OpenClaw, and Hermes Agent integrations read variables from the harness process.
@@ -149,4 +149,4 @@ What is collected and how to turn it off are described in [Telemetry](/analytics
 
 ### The daemon does not see a variable you exported
 
-On Linux and macOS, `signet daemon start` does not pass most shell variables, such as provider API keys, to the daemon ([#2371](https://github.com/Signet-AI/signetai/issues/2371)). Store API keys as [Signet secrets](/secrets/), and on Linux set other variables in your systemd user environment before you start the daemon.
+With systemd or launchd, `signet daemon start` does not pass most shell variables, such as provider API keys, to the daemon ([#2371](https://github.com/Signet-AI/signetai/issues/2371)). Store API keys as [Signet secrets](/secrets/), and on Linux set other variables in your systemd user environment before you start the daemon.

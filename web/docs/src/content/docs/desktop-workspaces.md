@@ -43,7 +43,7 @@ The workspace screen shows your organization name and when your session expires.
 
 A network failure never switches you to local mode.
 
-**Sign out** revokes the session and removes the shared CLI and desktop login. If the instance can't confirm it, you stay signed in and can try again.
+**Sign out** revokes the session and removes the shared CLI and desktop login. If sign-out fails, try again.
 
 ## Return to local memory
 

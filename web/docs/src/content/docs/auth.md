@@ -16,7 +16,7 @@ The daemon decides who may call it from `auth.mode`, the credential on each requ
 |---|---|---|
 | `local` (default) | Never. Every request has every permission. The daemon answers only direct requests from this machine. | A single-user machine. |
 | `team` | On every request except the [open routes](#open-routes), including requests from localhost. | Any daemon that another machine or person can reach. |
-| `hybrid` | Only on requests that do not come from localhost. A localhost request without a credential has every permission, including `admin`. | A daemon reached directly over the network, with no proxy, tunnel, or port forward on the daemon host. |
+| `hybrid` | On every request except direct ones from localhost. Without a credential, those have every permission, including `admin`. | A daemon reached directly over the network, with no proxy, tunnel, or port forward on the daemon host. |
 
 In `hybrid` mode, an SSH tunnel or port forward makes the requests it forwards look local, so they get full access without a credential. So does any local user or process on the daemon host. Use `team` unless none of this applies.
 
@@ -48,7 +48,7 @@ A connector key is bound to one agent, and can never do more than its user. Requ
 |---|---|---|
 | `401` | varies | The credential is missing, invalid, expired, or revoked. |
 | `400` | `agent_conflict` | The request names more than one agent. |
-| `403` | `project is required for this credential` | The credential allows several projects and the request names none. |
+| `403` | `project is required for this credential` | The credential allows several projects and the write names none. |
 | `403` | `project_not_permitted` | The project is outside the credential's list. |
 | `403` | `classified_destination` | You cannot read the classifications on the destination you are writing to. |
 
@@ -216,7 +216,7 @@ curl -fsS "$SIGNET_DAEMON_URL/api/auth/whoami" \
   -H "Authorization: Bearer $SIGNET_API_KEY"
 ```
 
-`authenticated: true` means the credential was accepted. `claims` shows its role and scope, and `permissions` lists what it may do. A rejected credential returns the reason in `error`, for example `api key revoked`, `api key expired`, `token expired`, or `invalid api key`. In `local` mode, and for localhost requests without a credential in `hybrid` mode, `authenticated` is `false` and `effectiveAccess` is `true`. The full response is in the [API reference](/api/core-configuration/#get-apiauthwhoami).
+`authenticated: true` means the credential was accepted. `claims` shows its role and scope, and `permissions` lists what it may do. A rejected credential returns the reason in `error`, for example `api key revoked`, `api key expired`, `token expired`, or `invalid api key`. In `local` mode, and for direct localhost requests without a credential in `hybrid` mode, `authenticated` is `false` and `effectiveAccess` is `true`. The full response is in the [API reference](/api/core-configuration/#get-apiauthwhoami).
 
 ## Rotate and recover
 

@@ -43,7 +43,7 @@ Copies the running `signet` binary to a directory on `PATH`. Run it from the com
 | `--daemon-js-assets <path>` | | Bun daemon bundle tarball to unpack next to the binary. |
 | `--json` | off | Print the result as JSON. |
 
-If the directory is not on your `PATH`, the command adds it to your Bash or Zsh profile in an interactive terminal, or prints how to add it. If a daemon is running, it restarts on the new binary.
+If the directory is not on your `PATH`, the command adds it to your Bash or Zsh profile in an interactive terminal, or prints how to add it. If a daemon is running, use `signet daemon restart` afterward.
 
 ## `signet setup`
 
@@ -162,7 +162,7 @@ signet index .
 signet index . --no-install
 ```
 
-Indexes a project with GraphIQ and makes it the active code project. The index is stored in `<path>/.graphiq/`, not in Signet memory. If GraphIQ is missing, the command offers to install it; `--no-install` skips that.
+Indexes a project with GraphIQ and makes it the active code project. The index is stored in `<path>/.graphiq/`, not in Signet memory. On a personal workspace, it offers to install GraphIQ if missing; `--no-install` skips that.
 
 ## `signet graphiq`
 

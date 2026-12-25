@@ -18,7 +18,7 @@ The plugin captures transcripts and sends hook events. It does not write memorie
 signet connect opencode
 ```
 
-`signet setup --harness opencode` installs the same files during setup. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
+Selecting OpenCode during `signet setup` installs the same files. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
 `npx -y @signetai/connector-opencode install` runs the same connector. It still needs the Signet CLI.
 
@@ -49,7 +49,7 @@ The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun
 
 | OpenCode event or hook | Signet route | What it does |
 |---|---|---|
-| Plugin load, and the start of each turn | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Fetches identity and memory context |
+| Plugin load, and the first use of a session | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Fetches identity and memory context |
 | `chat.message` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the user turn and fetches recall and the current time |
 | `experimental.chat.system.transform`, `tool.execute.before` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Fetches unread messages from other agents |
 | `tool.execute.after` for the `skill` tool | `POST /api/hooks/skill-invocation` | Records the skill use |

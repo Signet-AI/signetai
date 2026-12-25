@@ -85,17 +85,15 @@ Set these in the environment Claude Code starts from. After you change a timeout
 
 ## Disconnect
 
-```bash
-signet disconnect claude-code
-```
+In the dashboard, open **Settings → Connectors** and disconnect Claude Code.
 
 If `claude-code` is listed under `harnesses` in `agent.yaml`, remove it first, or `signet sync` installs the hooks again.
 
-Disconnect removes the Signet hooks from `~/.claude/settings.json` and `mcpServers.signet` from `~/.claude.json`. It leaves your own hooks, the skill symlinks in `~/.claude/skills`, and captured session evidence. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
+Disconnect removes the Signet hooks from `~/.claude/settings.json` and `mcpServers.signet` from `~/.claude.json`. It leaves your own hooks, the skill symlinks in `~/.claude/skills`, and captured session evidence.
 
 ## Troubleshooting
 
-**Disconnect fails with "Harness integration removal could not be verified".** The hooks and MCP entry are gone, but the saved connection stays. To avoid this, disconnect Claude Code from **Settings → Connectors** in the dashboard ([#2481](https://github.com/Signet-AI/signetai/issues/2481)).
+**`signet disconnect claude-code` fails with "Harness integration removal could not be verified".** The hooks and MCP entry are gone, but the saved connection stays. To avoid this, disconnect Claude Code from **Settings → Connectors** in the dashboard ([#2481](https://github.com/Signet-AI/signetai/issues/2481)).
 
 **Signet hooks come back after an update.** `signet update install` installs the hooks again even if you disconnected Claude Code. Disconnect again after the update ([#2482](https://github.com/Signet-AI/signetai/issues/2482)).
 

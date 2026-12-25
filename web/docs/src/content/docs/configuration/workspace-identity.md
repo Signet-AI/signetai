@@ -61,7 +61,7 @@ Do not point two daemons at the same workspace.
 |---|---|---|
 | `agent.yaml` | You | Configuration. See [Configuration](/configuration/). |
 | `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md` | You | Identity and user context. See [Identity files](#identity-files). |
-| `HEARTBEAT.md`, `BOOTSTRAP.md` | You | Prompts for heartbeat and bootstrap sessions, loaded by the harness |
+| `HEARTBEAT.md`, `BOOTSTRAP.md` | You | Prompts for heartbeat and bootstrap sessions |
 | `MEMORY.md` | Daemon | Working-memory projection written by Dreaming. See [MEMORY.md](/pipeline/#memorymd). |
 | `SIGNET-ARCHITECTURE.md` | Daemon | Generated file. The daemon overwrites your edits. |
 | `.sigignore` | You | Ignore patterns for the workspace file watcher |

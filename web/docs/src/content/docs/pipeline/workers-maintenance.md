@@ -3,7 +3,7 @@ title: "Workers and maintenance"
 description: "What the daemon's background workers do: document ingest, retention, maintenance, embeddings, and queue repair."
 ---
 
-The daemon runs a small set of background workers. They ingest documents, purge expired data, check and repair storage health, and keep embeddings current. They do not write knowledge; [Dreaming](/pipeline/extraction-decisions/) does that.
+The daemon runs a small set of background workers. They ingest documents, purge expired data, check and repair storage health, and keep embeddings current. [Dreaming](/pipeline/extraction-decisions/) derives new knowledge.
 
 ## Worker model
 
@@ -32,7 +32,7 @@ When a soft-deleted memory expires, its embeddings and entity mentions are delet
 
 ## Maintenance
 
-The maintenance worker checks the job queue, full-text index, embeddings, storage, duplicates, and graph on a timer (every 30 minutes by default). It combines the results into a health score from 0 to 1 and repairs what it finds. It can:
+The maintenance worker checks the job queue, full-text index, embeddings, storage, duplicates, and graph on a timer (every 30 minutes by default). It combines the results into a health score from 0 to 1 and, by default, runs recommended repairs. It can:
 
 - re-embed memories with missing or outdated embeddings;
 - requeue dead jobs and release stale leases;
@@ -40,7 +40,7 @@ The maintenance worker checks the job queue, full-text index, embeddings, storag
 - run a retention sweep;
 - merge duplicate memories.
 
-Set `autonomous.maintenanceMode: observe` to log recommendations without running them. The worker stops repeating a repair that does not improve the score. Settings are under [Maintenance](/configuration/pipeline/#maintenance), and [Diagnostics](/diagnostics/) covers running repairs by hand.
+Set `autonomous.maintenanceMode: observe` to log recommendations without running them. Settings are under [Maintenance](/configuration/pipeline/#maintenance), and [Diagnostics](/diagnostics/) covers running repairs by hand.
 
 When [aspect decay](/knowledge-graph/#aspect-weights-and-maintenance) is enabled, the worker also lowers the weight of stale aspects.
 
