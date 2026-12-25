@@ -319,7 +319,7 @@ export function runDbOwnerWorker(): void {
 
 	function send(event: DbOwnerEvent): void {
 		if (exiting) return;
-		if (authorityEpochReady && !staleEpoch && event.type === "result" && !orphanedBy(undefined)) {
+		if (authorityEpochReady && event.type === "result" && !orphanedBy(undefined) && !ownerWritesRetired()) {
 			const epoch = db.prepare("SELECT epoch FROM temp.signet_authority_epoch WHERE id=1").get()?.epoch;
 			if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 0)
 				throw new Error("Invalid authority epoch");
@@ -331,7 +331,17 @@ export function runDbOwnerWorker(): void {
 			const dirty = db.prepare("SELECT cache_key FROM temp.signet_head_dirty").all<{ cache_key: string }>();
 			for (const row of dirty) scopedHeads.invalidate(row.cache_key);
 			if (dirty.length > 0) writeTemporary(() => coreConnection.exec("DELETE FROM temp.signet_head_dirty"));
-			if (activeJob?.jobId === event.jobId && activeJob.lane !== "read") flushFtsAdmissionWrites(db);
+			if (activeJob?.jobId === event.jobId && activeJob.lane !== "read") {
+				try {
+					flushFtsAdmissionWrites(db);
+				} catch (error) {
+					if (
+						!(error instanceof Error && "code" in error && error.code === RETIRING_ERROR.code && ownerWritesRetired())
+					)
+						throw error;
+					retireWrites();
+				}
+			}
 		}
 		let frames: Iterable<string>;
 		try {
