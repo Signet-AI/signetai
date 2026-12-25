@@ -83,6 +83,7 @@ beforeEach(() => {
 	process.env.XDG_DATA_HOME = join(home, ".local", "share");
 	process.env.OPENCLAW_CONFIG_PATH = join(home, ".openclaw", "openclaw.json");
 	process.env.HERMES_HOME = join(home, ".hermes");
+	process.env.SIGNET_DAEMON_URL = "http://127.0.0.1:9";
 	for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "KIMI_SHARE_DIR", "FORGE_CONFIG", "PI_CODING_AGENT_DIR"])
 		delete process.env[key];
 });
