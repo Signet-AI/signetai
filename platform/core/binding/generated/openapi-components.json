@@ -7243,19 +7243,19 @@
         "limits": {
           "$ref": "#/components/schemas/MaintenanceBudget"
         },
-        "nominalDeadlineMs": {
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "queueWaitMs": {
           "format": "uint32",
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
-        },
-        "now": {
-          "type": "string"
-        },
-        "principal": {
-          "$ref": "#/components/schemas/MaintenancePrincipal"
         },
         "requestId": {
           "type": "string"

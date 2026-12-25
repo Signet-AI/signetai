@@ -409,18 +409,18 @@ impl Instance {
                 }
                 request.scope.validate()?;
                 request.principal.require_workspace()?;
-                request.limits.validate()?;
+                let limits = request.slice_limits()?;
                 time::OffsetDateTime::parse(
                     &request.now,
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
                 let started = Instant::now();
-                let deadline = request.limits.deadline_ms;
+                let deadline = limits.deadline_ms;
                 let reserve = (deadline / 8).max(1);
                 let within = |deadline_ms: u64| MaintenanceBudget {
                     deadline_ms: deadline_ms.max(1),
-                    ..request.limits.clone()
+                    ..limits.clone()
                 };
                 let mut scan = None;
                 let read = signet_core::executor::run_read(&mut self.conn, |tx| {
