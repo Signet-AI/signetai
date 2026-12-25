@@ -29,9 +29,8 @@ A credential scoped to one agent that names another gets `403`. In an
 organization, selectors that name different agents return `400` with
 `reason: "agent_conflict"` instead of applying this order.
 
-**Ontology, pin, and reflection write routes**: name the agent with the
-`agent_id` query parameter (`agentId` on reflection routes) unless the
-credential is scoped to one.
+**Ontology, pin, and reflection write routes**: to select an
+agent, use the `agent_id` query parameter (`agentId` on reflection routes).
 
 **Dreaming routes** (`/api/dream/*`) read the agent from `agentId` or
 `agent_id` in the JSON body or query, or `x-signet-agent-id`, then the

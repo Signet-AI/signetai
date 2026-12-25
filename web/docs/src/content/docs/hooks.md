@@ -105,7 +105,7 @@ Delivery is not acknowledgement. An agent must call `agent_message_ack` after it
 
 Hooks run only while a session is working, so an idle session would not see a message until its user came back. A direct message, sent to an agent or to a session, can wake the recipient when the harness supports it. Broadcasts never wake a session.
 
-A message sent to an agent wakes that agent's most recently active waiting session.
+A message sent to an agent can wake its most recently active waiting session.
 
 To support wake in your own integration, see [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake).
 

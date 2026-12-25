@@ -26,7 +26,7 @@ Commands with their own exit codes:
 | `signet secret has <name>` | `0` if the secret exists, `1` if not |
 | `signet secret exec` | The exit code of the command it ran. `0` if the job was only queued. `1` if the request failed |
 | `signet secret exec-status <id>` | The job's exit code once it has a result, otherwise `0`. `1` if the request failed |
-| `signet hook <name>` (except `wake`, `remember`, `recall`) | `0` when the local daemon cannot be reached, so the harness keeps running; the reason goes to stderr. Nonzero when the daemon refuses the request or the hook options are invalid |
+| `signet hook <name>` (except `wake`, `remember`, `recall`) | `0` when the local daemon cannot be reached, so the harness keeps running; the reason goes to stderr. Nonzero when authorization fails or the hook options are invalid |
 | `signet hook wake` | `2` with the message on stderr when a message arrives. `0` otherwise, and always `0` with `--hook-json` |
 | `signet hook remember`, `signet hook recall` | `1` when the payload is missing or the daemon request fails |
 

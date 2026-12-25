@@ -16,7 +16,7 @@ The daemon decides who may call it from `auth.mode`, the credential on each requ
 |---|---|---|
 | `local` (default) | Never. Every request has every permission. The daemon answers only direct requests from this machine. | A single-user machine. |
 | `team` | On every request except the [open routes](#open-routes), including requests from localhost. | Any daemon that another machine or person can reach. |
-| `hybrid` | On every request except direct ones from localhost. Without a credential, those have every permission, including `admin`. | A daemon reached directly over the network, with no proxy, tunnel, or port forward on the daemon host. |
+| `hybrid` | As `team`, except direct requests from localhost. Without a credential, those have every permission, including `admin`. | A daemon reached directly over the network, with no proxy, tunnel, or port forward on the daemon host. |
 
 In `hybrid` mode, an SSH tunnel or port forward makes the requests it forwards look local, so they get full access without a credential. So does any local user or process on the daemon host. Use `team` unless none of this applies.
 

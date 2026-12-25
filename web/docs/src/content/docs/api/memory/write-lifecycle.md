@@ -489,7 +489,7 @@ A memory the route cannot resolve returns `404` with
 `{ id, status: "not_found", error: "Not found" }`. Batch routes leave it out of
 the candidates (`forget`) or report it as `not_found` (`modify`).
 
-Change routes record the actor: the credential or user in organization mode,
+Change routes record the actor: the authenticated credential or user,
 otherwise the `x-signet-actor` header, then `changed_by` in the body, then
 `daemon`.
 

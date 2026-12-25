@@ -54,7 +54,7 @@ Set it in CI and other automated environments. The Docker Compose file passes it
 
 ## Where events go
 
-- **PostHog**, US region (`https://us.i.posthog.com`). PostHog sees the IP address requests come from.
+- **PostHog** (US region by default). PostHog sees each request's IP address.
 - **The workspace database**.
 - **A local audit log**, described in [Audit log](#audit-log).
 

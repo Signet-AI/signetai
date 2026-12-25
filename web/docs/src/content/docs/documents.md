@@ -33,7 +33,7 @@ Each chunk is a memory with `type: "document_chunk"`. `GET /api/documents/:id/ch
 
 ## Delete a document
 
-`DELETE /api/documents/:id?reason=<reason>` removes the document and its chunks from recall, and returns:
+`DELETE /api/documents/:id?reason=<reason>` removes the document from recall and returns:
 
 ```json
 { "deleted": true, "memoriesRemoved": 3 }

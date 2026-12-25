@@ -47,7 +47,7 @@ These are instructions to a model, not guarantees. You can replace them with `me
 
 ### 4. Validate and apply ontology operations
 
-The daemon checks every change before writing it, including its scope, its citations, duplicate entities, and write caps. A rejected change does not undo or stop the others. Applied changes keep their evidence and version history.
+The daemon checks every change before writing it, including its scope, its citations, duplicate entities, and write caps. Applied changes keep their evidence and version history.
 
 To submit operations yourself, see [`POST /api/dream/operations`](/api/knowledge-ontology/#post-apidreamoperations).
 
@@ -71,4 +71,4 @@ If no inference provider is connected, the scheduler reports `blocked` with `rea
 
 ## Content normalization and deduplication
 
-When looking for duplicates, Signet ignores differences in case, spacing, and common trailing punctuation.
+When looking for duplicates, Signet ignores case, extra whitespace, and common trailing punctuation.

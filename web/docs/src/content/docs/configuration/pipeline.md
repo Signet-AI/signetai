@@ -50,7 +50,7 @@ memory:
 
 ## Maintenance
 
-The maintenance worker runs diagnostics on a timer and repairs what it finds. [Diagnostics](/diagnostics/) covers running repairs by hand.
+The maintenance worker runs diagnostics and repairs on a timer. [Diagnostics](/diagnostics/) covers running repairs by hand.
 
 ### `autonomous`
 
