@@ -222,8 +222,8 @@ export class CoreHandle {
 	}
 	call<T>(op: string, payload: unknown, requestId?: string): T {
 		const encoded =
-			op === "content.redactPointers"
-				? pointerWirePayload(payload, true)
+			op === "content.redactPointers" || op === "content.publicResponse"
+				? pointerWirePayload(payload, op === "content.redactPointers")
 				: { payload: wirePayload(payload), escaped: false };
 		return decodePointerResult(
 			invoke(() =>
