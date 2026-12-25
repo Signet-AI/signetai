@@ -180,17 +180,19 @@ export async function installConnector(
 			: undefined;
 	const pending = new PendingRevokes(deps);
 	let swapping = false;
+	let warnings: readonly string[] = [];
 	try {
 		await installer.transact(path, async () => {
 			const previousUrl = process.env.SIGNET_DAEMON_URL;
 			process.env.SIGNET_DAEMON_URL = target.url;
 			const { HermesAgentConnector } = await import("@signet/connector-hermes-agent");
 			try {
-				await connectHarness(installer, path, () =>
+				const result = await connectHarness(installer, path, () =>
 					installer instanceof HermesAgentConnector
 						? installer.install(path, { agentId, memoryPolicy: options.memory, policyGroup: options.group })
 						: installer.install(path),
 				);
+				warnings = result.warnings ?? [];
 			} finally {
 				if (previousUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
 				else process.env.SIGNET_DAEMON_URL = previousUrl;
@@ -266,6 +268,7 @@ export async function installConnector(
 				keyId: issued?.key.id,
 				expiresAt: issued?.key.expiresAt,
 				installed: true,
+				warnings,
 				revocation,
 			},
 			null,

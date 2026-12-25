@@ -109,7 +109,7 @@ Against an organization, run `signet login` before `connect`. The connector key 
 
 The output of `connect`, `rotate`, and `disconnect` includes a `revocation` field: `revoked`, `pending`, or `none`. If it is `pending`, run `signet connector doctor` to retry. If a rotated key could not be installed, run `signet connect` again. Never put a key on the command line or in harness settings.
 
-`disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. Its output lists the files it left in place under `kept`, with the saved copies of originals it did not put back; delete those copies when you no longer need them. It refuses to disconnect a harness that is connected to another workspace; pass that workspace with `--path`.
+`connect` leaves your own files alone and names each one under `warnings`. `disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. Its output lists the files it left in place under `kept`, with the saved copies of originals it did not put back; delete those copies when you no longer need them. It refuses to disconnect a harness that is connected to another workspace; pass that workspace with `--path`.
 
 See [Remote connectors](/remote-connectors/) for supported harnesses and recovery.
 

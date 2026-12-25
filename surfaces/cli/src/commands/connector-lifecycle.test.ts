@@ -131,6 +131,18 @@ test.skipIf(process.platform === "win32")(
 	},
 );
 
+test.skipIf(process.platform === "win32")("connect reports the file it left alone", async () => {
+	const own = join(home, ".gemini", "GEMINI.md");
+	mkdirSync(join(home, ".gemini"));
+	writeFileSync(own, "mine\n");
+
+	const result = await signet("connect", "gemini", "--path", workspace);
+
+	expect(result.code, result.stderr).toBe(0);
+	expect(report(result.stdout)).toMatchObject({ harness: "gemini", warnings: [expect.stringContaining(own)] });
+	expect(readFileSync(own, "utf-8")).toBe("mine\n");
+});
+
 test.skipIf(process.platform === "win32")("disconnect refuses another workspace's install", async () => {
 	const settings = join(home, ".claude", "settings.json");
 	expect((await signet("connect", "claude-code", "--path", workspace)).code).toBe(0);
