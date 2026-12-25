@@ -385,6 +385,8 @@ pub struct IntegrityCheckpoint {
     pub object_cursor: String,
     #[serde(default)]
     pub unverified_indexes: Vec<String>,
+    #[serde(skip)]
+    pub(crate) needs_integrity_check: Vec<crate::integrity_index::IntegrityFinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub object_rowid: Option<String>,

@@ -20,6 +20,8 @@ An attempt counts only if queue wait took at most 10% of the granted deadline; l
 
 The sweep repairs telemetry indexes one per slice: the slice that finds the damage only records it, each later slice runs one `REINDEX` with its audit event, and a last slice checks the table again. A `REINDEX` that does not fit rolls back and is retried under the same 16-attempt limit, then skipped, and the last check reports the table as failed. Only `PRAGMA integrity_check` clears the recorded damage, whatever the table's size by then. If that check does not fit a slice in 16 attempts, index probes run instead; they cannot see `CHECK` or `NOT NULL` damage, so the table is reported as unverified at best.
 
+A failed `PRAGMA integrity_check` on any table that can switch to index probes is also saved in the checkpoint as a finding, and it outlives the sweep. When a sweep restarts, for any reason including a schema change, each table with a finding starts as unverified, and its turn runs `PRAGMA integrity_check` again before any probe. Only a passing check or a dropped table removes the finding. A table that has outgrown the check for a slice therefore stays `degraded` even after its data is fixed.
+
 Why: a slice that outlives the owner's hard deadline retires the owner, and every queued foreground job fails with it.
 
 Trap: SQLite's progress handler does not bound `PRAGMA integrity_check`. It counts B-tree pages, not the overflow pages behind them, so one row with a long overflow chain is read to the end without a callback. `sqlite3_interrupt` is polled at the same points.
