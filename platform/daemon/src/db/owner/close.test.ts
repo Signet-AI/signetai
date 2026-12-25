@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { closeDbAccessor, initDbAccessor } from "./accessor";
+import { closeDbAccessor, initDbAccessor, initDbAccessorReadOnly } from "./accessor";
 import { registerDbAccessorCloseParticipant } from "./accessor-lifecycle";
 import { createDbOwnerClient, isDbOwnerUnavailable } from "./client";
 import {
@@ -174,8 +174,12 @@ for (const accessor of [false, true]) {
 			entered.resolve();
 			return hold.promise;
 		});
-		if (accessor) initDbAccessor(dbPath, { agentsDir: directory });
 		try {
+			if (accessor) {
+				initDbAccessor(dbPath, { agentsDir: directory });
+				await closeDbAccessor();
+				initDbAccessorReadOnly(dbPath, "builtin:sqlite-vec");
+			}
 			await registerDbOwnerClient(dbPath, owner);
 			const replacing = startDbOwnerWithRole(dbPath, "generic");
 			const settled = reason(replacing);
@@ -191,7 +195,9 @@ for (const accessor of [false, true]) {
 				hold.resolve();
 				await settled;
 			}
-			expect((await replacing).health().state).toBe("ready");
+			const replacement = await replacing;
+			await replacement.initialize(directory);
+			expect(replacement.health()).toMatchObject({ state: "ready", databaseReady: true });
 		} finally {
 			close.mockRestore();
 			await owner.close();
