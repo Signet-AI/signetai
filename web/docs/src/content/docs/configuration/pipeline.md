@@ -82,7 +82,7 @@ Cooldowns and hourly budgets limit repairs requested by agents. Operator request
 |---|---|---|---|
 | `documents.workerIntervalMs` | `10000` | 1000–300000 | Time between document worker polls |
 | `documents.chunkSize` | `2000` | 200–50000 | Characters per document chunk |
-| `documents.chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks. Must be smaller than `chunkSize`. |
+| `documents.chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks. A value not smaller than `chunkSize` becomes half of `chunkSize`. |
 | `documents.maxContentBytes` | `10485760` | 1024–104857600 | Largest response body accepted when the worker fetches a URL document |
 
 See [Documents](/documents/) and [Sources](/sources/) for ingest behavior.

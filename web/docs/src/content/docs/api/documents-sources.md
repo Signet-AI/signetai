@@ -51,8 +51,10 @@ in the request.
 { "id": "uuid", "status": "queued", "jobId": "memory-job-uuid" }
 ```
 
-When a `url` request matches an existing document in the same agent and
-project, the route can return `200` with that document and its current status:
+When a `url` request matches an existing document in the same agent, project,
+and classification that is not `failed` or deleted, the route returns `200` with that
+document and its current status. If an unfinished document has no ingest job,
+the request queues one and also returns its `jobId`:
 
 ```json
 { "id": "existing-uuid", "status": "chunking", "deduplicated": true }
@@ -65,7 +67,7 @@ project, the route can return `200` with that document and its current status:
 | `400` | Invalid JSON, invalid `source_type`, or missing `content`/`url`. |
 | `401` | No authenticated author. |
 | `403` | Agent or project scope refused. |
-| `500` | The request failed. |
+| `500` | The request failed and nothing was stored. |
 
 ### GET /api/documents
 
@@ -617,7 +619,7 @@ can partly succeed. Requires `documents` and an authenticated author.
 
 **Headers**: `Idempotency-Key` (optional): 1 to 256 characters of
 `A-Z a-z 0-9 . _ : -`. The key applies per file name. Replaying it
-for the same file with different content returns `409`.
+for the same file with different content fails that file.
 
 **Formats**
 
@@ -649,7 +651,8 @@ for the same file with different content returns `409`.
       "sourceId": "import:abc123",
       "format": "json",
       "duplicate": false,
-      "extraction": { "documentEntityId": "entity-abc123" }
+      "extraction": { "documentEntityId": "entity-abc123" },
+      "outcome": "imported"
     }
   ]
 }
@@ -662,7 +665,10 @@ follow the request: uploaded `files` in order, then `paths` in order.
 |----------|--------|
 | `imported` | `sourceId`, `format`, `duplicate`, `extraction` |
 | `duplicate` | `sourceId`, and `extraction` when the existing source has a recorded outcome |
-| `failed` | `error` (for example `File is empty`, `Unsupported file format: .xyz`, a size limit, or a `paths` entry the daemon could not resolve) |
+| `failed` | `error` (for example `File is empty`, `Unsupported file format: .xyz`, a size limit, a `paths` entry the daemon could not resolve, or an `Idempotency-Key` conflict) |
+
+Every entry also has an `outcome`: `imported`, `already_imported`, `rejected`
+(sending the same file again cannot succeed), or `retry` (a temporary failure).
 
 `extraction.documentEntityId` is the source-document entity the import linked,
 or `null`.
@@ -673,7 +679,7 @@ or `null`.
 |--------|------|
 | `400` | Not a multipart form, no files, a `.jsonl` file, a non-loopback `paths` request, a private workspace path, an invalid `Idempotency-Key`, or an invalid `classificationId`. |
 | `403` | Agent scope refused, no author, or `paths` without `admin`. |
-| `409` | `Idempotency-Key` replayed with different content. |
+| `409` | The request's only file replayed an `Idempotency-Key` with different content. With several files, that file is `failed` in a `207`. |
 | `413` | More than 25 files, or the batch exceeds 100 MiB. |
 
 ## Durable transcript imports
@@ -945,7 +951,10 @@ Return the job's record counts by outcome.
 ### GET /api/sources/imports/export/transcripts
 
 Export the agent's stored conversations, one record at a time, in the
-`signet-export` shape.
+`signet-export` shape. Text without role markers exports as one message with
+role `unknown`. Conversations with no message text are left out, and the daemon
+logs how many. Records over the import size limits are still exported, but an
+import rejects them.
 
 **Query parameters**
 
