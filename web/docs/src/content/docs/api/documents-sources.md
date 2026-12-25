@@ -67,7 +67,7 @@ the request queues one and also returns its `jobId`:
 | `400` | Invalid JSON, invalid `source_type`, or missing `content`/`url`. |
 | `401` | No authenticated author. |
 | `403` | Agent or project scope refused. |
-| `500` | The request failed and nothing was stored. |
+| `500` | The request failed. If the daemon lost the reply, the document may still be stored; check `GET /api/documents` before you retry. |
 
 ### GET /api/documents
 
