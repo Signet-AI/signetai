@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=a25feef378ca490fa9f59769bb03fdfa97c032c1 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **詐欺警告: Signet にトークンやコインは存在しません。** Signet の名前を使ったトークンやコインは、本プロジェクトとは一切関係ありません。「Signet を支援するから」といった理由で購入しないでください。
 
@@ -97,7 +97,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## Harnesses
 
-Harness とは、エージェントが動作するアプリや環境のことです。Signet は各 Harness が備えるフック、プラグイン、拡張機能を通じて接続します。ライフサイクルフックを持つ Harness では、作業中はバックグラウンドでメモリを提供し、トランスクリプトを取り込み、フックイベントを送信するため、エージェントを乗り換えても一からやり直す必要はありません。Gemini CLI は MCP のみで接続するため、エージェントがメモリにアクセスするのは Signet のツールを呼び出したときだけです。Kimi Code のセッションフックとプロンプトフックは現在失敗します（[#2350](https://github.com/Signet-AI/signetai/issues/2350)）。
+Harness とは、エージェントが動作するアプリや環境のことです。Signet は各 Harness が備えるフック、プラグイン、拡張機能を通じて接続します。ライフサイクルフックを持つ Harness では、作業中はバックグラウンドでメモリを提供し、トランスクリプトを取り込み、フックイベントを送信するため、エージェントを乗り換えても一からやり直す必要はありません。Gemini CLI は MCP のみで接続するため、エージェントがメモリにアクセスするのは Signet のツールを呼び出したときだけです。
 
 |Harness|統合方式|
 |---|---|
