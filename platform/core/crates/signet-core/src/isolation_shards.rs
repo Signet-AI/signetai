@@ -430,13 +430,10 @@ pub(crate) fn prepare_fence_in_tx(
                 .and_then(Value::as_str)
                 != Some("prepared")
             {
-                let result = turn.run(|page| {
-                    let (phase, updated) = vectors::step_job(tx, base, page)?;
-                    let updated =
-                        usize::try_from(updated).map_err(|e| Error::Invalid(e.to_string()))?;
-                    Ok((phase, updated))
-                })?;
-                prepared &= matches!(result, Some((VectorRepairPhase::Prepared, _)));
+                prepared &= matches!(
+                    vectors::step_job(tx, base, turn)?,
+                    VectorRepairPhase::Prepared
+                );
             }
         }
         if prepared && tx.fts_prepare_fence(job, turn)? {

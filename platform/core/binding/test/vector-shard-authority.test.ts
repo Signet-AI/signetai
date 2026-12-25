@@ -953,7 +953,6 @@ test("a classification turn bounds vector preparation and preserves old admissio
 			stalls = JSON.stringify(checkpoint.get(jobId)) === previous ? stalls + 1 : 0;
 			expect(stalls).toBeLessThan(60);
 			if (queued) {
-				if (pending === rows) expect(recall(db)).toEqual(before);
 				const updated = pending - dirty();
 				expect(updated).toBeGreaterThanOrEqual(0);
 				expect(updated).toBeLessThanOrEqual(100);

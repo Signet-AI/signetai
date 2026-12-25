@@ -195,9 +195,9 @@ function enqueue(
 	return queued.result.jobId;
 }
 
-function drive(handle: CoreHandle, jobId: string, agentId: string): string {
+function drive(handle: CoreHandle, jobId: string, agentId: string, maxTurns = 50): string {
 	const principal: IsolationPrincipal = { kind: "systemJob", jobId, agentId };
-	for (let turn = 0; turn < 50; turn++) {
+	for (let turn = 0; turn < maxTurns; turn++) {
 		const result = mutate(handle, { op: "execute", principal, jobId });
 		if (result.op !== "execute") throw new Error("unexpected response");
 		if (result.result.status !== "running" && result.result.status !== "pending") return result.result.status;
@@ -225,11 +225,12 @@ const memory = (id: string, agentId: string): ClassificationTarget => ({ kind: "
 describe("classification transitions", () => {
 	test("a costly classification fence yields before its row cap and resumes from committed progress", () => {
 		const { handle, db } = workspace();
+		const rowCount = 300;
 		db.prepare(
-			`WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<300)
+			`WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<?)
 			 INSERT INTO memories(id,content,agent_id,visibility,type,created_at,updated_at,author_user_id)
 			 SELECT 'fence-'||n,'fence content','agent-a','global','fact',?,?,'alice' FROM rows`,
-		).run(now, now);
+		).run(rowCount, now, now);
 		db.exec("CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3])");
 		const repair = isolationCall(handle, "index.project", {
 			requestId: `r-${request++}`,
@@ -253,21 +254,18 @@ describe("classification transitions", () => {
 			 ON r.base=m.base AND r.building_generation=m.generation WHERE r.job_id=?`,
 				jobId,
 			);
-		let elapsed = 0;
-		for (let turn = 0; turn < 50 && copied() === 0; turn++) {
-			const start = performance.now();
+		for (let turn = 0; turn < rowCount + 16 && copied() === 0; turn++) {
 			const result = mutate(handle, { op: "execute", principal, jobId });
-			elapsed = performance.now() - start;
 			expect(result.op === "execute" && result.result.phase).toBe("preparing-shards");
 		}
 		const partial = copied();
 		expect(partial).toBeGreaterThan(0);
-		expect(partial, `copied ${partial} rows in ${elapsed.toFixed(1)} ms`).toBeLessThan(100);
+		expect(partial).toBeLessThan(100);
 		expect(labels(db, "memories", "m-a")).toEqual([]);
 		db.exec("DROP TRIGGER slow_fence_copy");
 		mutate(handle, { op: "execute", principal, jobId });
 		expect(copied()).toBeGreaterThan(partial);
-		expect(drive(handle, jobId, "agent-a")).toBe("complete");
+		expect(drive(handle, jobId, "agent-a", 2 * rowCount + 32)).toBe("complete");
 		expect(labels(db, "memories", "m-a")).toEqual([id]);
 		expect(copied()).toBe(0);
 	});

@@ -7,42 +7,45 @@ use crate::{Changes, Connection, Error, Params, Result, Rows, Value};
 mod fts_writer;
 
 pub(crate) struct RepairTurn {
-    remaining: usize,
-    expired: Box<dyn Fn() -> bool>,
+    limit: i64,
+    used: i64,
+    expired: Option<Box<dyn Fn() -> bool>>,
 }
 
 impl RepairTurn {
-    pub(crate) fn new(tx: &Tx<'_>, rows: usize, budget: std::time::Duration) -> Result<Self> {
+    pub(crate) fn rows(limit: i64) -> Self {
+        Self {
+            limit,
+            used: 0,
+            expired: None,
+        }
+    }
+
+    pub(crate) fn new(tx: &Tx<'_>, limit: i64, budget: std::time::Duration) -> Result<Self> {
         Ok(Self {
-            remaining: rows,
-            expired: tx.conn.deadline(budget)?,
+            expired: Some(tx.conn.deadline(budget)?),
+            ..Self::rows(limit)
         })
     }
 
     pub(crate) fn expired(&self) -> bool {
-        (self.expired)()
+        self.expired.as_ref().is_some_and(|expired| expired())
+    }
+
+    pub(crate) fn remaining(&self) -> i64 {
+        self.limit - self.used
     }
 
     pub(crate) fn has_work(&self) -> bool {
-        self.remaining > 0 && !self.expired()
+        self.remaining() > 0 && (self.used == 0 || !self.expired())
     }
 
-    pub(crate) fn run<T>(
-        &mut self,
-        mut step: impl FnMut(i64) -> Result<(T, usize)>,
-    ) -> Result<Option<(T, usize)>> {
-        let mut result = None;
-        let mut total = 0;
-        while self.has_work() {
-            let (phase, updated) = step(1)?;
-            total += updated;
-            self.remaining = self.remaining.saturating_sub(updated);
-            result = Some((phase, total));
-            if updated == 0 {
-                break;
-            }
+    pub(crate) fn take(&mut self) -> bool {
+        if !self.has_work() {
+            return false;
         }
-        Ok(result)
+        self.used += 1;
+        true
     }
 }
 

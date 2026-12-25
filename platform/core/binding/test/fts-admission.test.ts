@@ -373,13 +373,13 @@ test("startup duplicate scanning does not schedule work while a fence owns the b
 	}
 });
 
-test("background repair commits a deadline-shortened turn and resumes on the next owner", () => {
+test("background repair commits progress on expired turns and resumes on the next owner", () => {
 	const dir = mkdtempSync(join(tmpdir(), "fts-deadline-"));
 	const path = join(dir, "index.db");
 	const { raw } = fixture(path);
 	const turn = (owner: Database) => {
 		owner.exec("BEGIN IMMEDIATE");
-		const result = repairFtsAdmissionStepInTx(owner, "memories_fts", 100, performance.now() + 20);
+		const result = repairFtsAdmissionStepInTx(owner, "memories_fts", 100, performance.now() - 1);
 		owner.exec("COMMIT");
 		return result;
 	};
@@ -387,20 +387,16 @@ test("background repair commits a deadline-shortened turn and resumes on the nex
 		owner.prepare("SELECT count(*) n FROM fts_shard_members WHERE base='memories_fts'").get()?.n;
 	try {
 		bulk(raw, "deadline-", "alice", 100);
-		raw.exec(`CREATE TEMP TRIGGER slow_repair BEFORE INSERT ON fts_shard_members
-			 WHEN new.base='memories_fts' BEGIN SELECT length(hex(randomblob(1048576))); END`);
 		const partial = turn(raw);
-		expect(partial.phase).toBe("copying");
-		expect(partial.updated).toBeGreaterThan(0);
-		expect(partial.updated).toBeLessThan(100);
+		expect(partial).toEqual({ phase: "copying", updated: 1 });
 		expect(admitted(raw)).toBe(partial.updated);
 		raw.close();
 		const restarted = connect(path);
 		try {
 			expect(admitted(restarted)).toBe(partial.updated);
 			let resumed = turn(restarted);
-			expect(resumed.updated).toBeGreaterThan(0);
-			for (let turns = 0; turns < 25 && resumed.phase !== "ready"; turns++) resumed = turn(restarted);
+			expect(resumed.updated).toBe(1);
+			for (let turns = 0; turns < 100 && resumed.phase !== "ready"; turns++) resumed = turn(restarted);
 			expect(resumed.phase).toBe("ready");
 			expect(hasPendingFtsAdmissionRepair(restarted, "memories_fts")).toBe(false);
 			expect(admitted(restarted)).toBe(100);
@@ -442,7 +438,7 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
 			owner.exec("BEGIN");
 			const expired = repairFtsAdmissionStepInTx(owner, "memories_fts", 1, performance.now() - 1);
-			expect(expired.updated).toBe(0);
+			expect(expired.updated).toBe(1);
 			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
 			expect(repairFtsAdmissionStepInTx(owner, "memories_fts", 1).updated).toBeLessThanOrEqual(1);
 			owner.exec("ROLLBACK");
@@ -929,10 +925,17 @@ test("a fence does identical work regardless of another agent's retired partitio
 			expect(bobBefore.filter((row) => row.retired_generation !== null)).toHaveLength(bobJob ? 800 : 0);
 			const jobId = stageClassification(raw, "cls_shared", { kind: "agent", id: "alice", agentId: "alice" });
 			raw.exec(`CREATE TEMP TABLE fence_work(operation TEXT, base TEXT, unit INTEGER);
-				 CREATE TEMP TRIGGER fence_cursor AFTER UPDATE ON fts_shard_repairs
-				 WHEN (old.job_id IS NOT NULL OR new.job_id IS NOT NULL) AND
-				 (old.phase IS NOT new.phase OR old.cursor IS NOT new.cursor OR old.partition_cursor IS NOT new.partition_cursor)
-				 BEGIN INSERT INTO fence_work VALUES(new.phase,new.base,new.cursor); END;
+				 CREATE TEMP TRIGGER fence_phase AFTER UPDATE ON fts_shard_repairs
+				 WHEN (old.job_id IS NOT NULL OR new.job_id IS NOT NULL) AND old.phase IS NOT new.phase
+				 BEGIN INSERT INTO fence_work VALUES(new.phase,new.base,0); END;
+				 CREATE TEMP TRIGGER fence_verify AFTER UPDATE OF cursor,partition_cursor ON fts_shard_repairs
+				 WHEN old.job_id IS NOT NULL AND old.phase='verify' AND new.phase='verify' AND
+				 (new.cursor IS NOT old.cursor OR new.partition_cursor IS NOT old.partition_cursor)
+				 BEGIN INSERT INTO fence_work
+				 SELECT 'verified',new.base,m.rowid FROM fts_shard_members m
+				 WHERE m.partition_id=CASE WHEN new.cursor=0 THEN new.partition_cursor-1 ELSE new.partition_cursor END
+				 AND m.rowid>CASE WHEN m.partition_id=old.partition_cursor THEN old.cursor ELSE 0 END
+				 AND (new.cursor=0 OR m.rowid<=new.cursor) ORDER BY m.rowid; END;
 				 CREATE TEMP TRIGGER fence_insert AFTER INSERT ON fts_shard_members
 				 BEGIN INSERT INTO fence_work VALUES(CASE WHEN EXISTS(
 				 SELECT 1 FROM fts_shard_repairs WHERE base=new.base AND building_generation=new.generation AND job_id IS NOT NULL
@@ -947,7 +950,7 @@ test("a fence does identical work regardless of another agent's retired partitio
 				.all();
 			const memoryWork = work.filter((row) => row.base === "memories_fts");
 			expect(memoryWork.filter((row) => row.operation === "copy")).toHaveLength(121);
-			expect(memoryWork.filter((row) => row.operation === "verify" && row.unit > 0)).toHaveLength(121);
+			expect(memoryWork.filter((row) => row.operation === "verified")).toHaveLength(121);
 			expect(memoryWork.filter((row) => row.operation === "prepared")).toHaveLength(1);
 			expect(bobMembers.all()).toEqual(bobBefore);
 			expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "bob")).toBe(bobJob);

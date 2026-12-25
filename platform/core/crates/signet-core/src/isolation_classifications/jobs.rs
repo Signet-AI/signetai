@@ -17,7 +17,7 @@ use crate::{Error, Result, Value};
 
 pub(super) const TURN_ROWS: usize = 1024;
 const TURN_INSPECTED: usize = 256;
-const FENCE_ROWS: usize = 100;
+const FENCE_ROWS: i64 = 100;
 const CLASSIFICATION_TURN_MS: u64 = 20;
 const REBUILD_PAGE: usize = 2000;
 const RECOVERY_PAGE: i64 = 100;
