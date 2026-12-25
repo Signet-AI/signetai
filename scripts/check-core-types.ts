@@ -22,6 +22,7 @@ const readOperations = new Set([
 	"ContentPublicResponseRequest",
 	"ContentRedactPointersRequest",
 	"ClassificationReadRequest",
+	"IndexVectorRepairNeededRequest",
 	"SearchKeywordRequest",
 	"SearchVectorRequest",
 	"SearchHybridRequest",

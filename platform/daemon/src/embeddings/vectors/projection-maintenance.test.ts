@@ -10,6 +10,7 @@ import { ensureEmbeddingIndexState } from "../index/state";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { startVectorProjectionMaintenance, VECTOR_PROJECTION_MAINTENANCE_INTERVAL_MS } from "./projection-maintenance";
+import { repairVectorAdmissionThroughOwner } from "./projection";
 
 async function withMissingProjection(run: (ready: () => Promise<boolean>) => Promise<void>): Promise<void> {
 	const dir = mkdtempSync(join(tmpdir(), "signet-vector-maintenance-"));
@@ -76,6 +77,44 @@ test("owner maintenance builds a missing vector projection without any classific
 		} finally {
 			await handle.stop();
 		}
+	});
+}, 60_000);
+
+test("a ready projection pass leaves receipts unchanged, but projection work records its result", async () => {
+	await withMissingProjection(async (ready) => {
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.exec(
+				"CREATE VIRTUAL TABLE IF NOT EXISTS vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[768] distance_metric=cosine)",
+			);
+		});
+		const receipts = () =>
+			getSyncDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT request_id FROM core_request_results WHERE op='index.project' ORDER BY request_id").all(),
+			);
+		const owner = await getDbOwner();
+		const before = receipts();
+		await repairVectorAdmissionThroughOwner(owner);
+		expect(await ready()).toBe(true);
+		expect(
+			getSyncDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT projection,phase FROM vector_shard_repairs ORDER BY projection").all(),
+			),
+		).toEqual([
+			{ projection: "vec_embeddings", phase: "ready" },
+			{ projection: "vec_embeddings_staging", phase: "ready" },
+		]);
+		const afterWork = receipts();
+		expect(afterWork.length).toBeGreaterThan(before.length);
+		await repairVectorAdmissionThroughOwner(owner);
+		expect(receipts()).toEqual(afterWork);
+		getSyncDbAccessor().withWriteTx((db) => {
+			const shard = db.prepare("SELECT active_slot FROM vector_shard_repairs WHERE projection='vec_embeddings'").get();
+			if (shard?.active_slot !== 0 && shard?.active_slot !== 1) throw new Error("Missing active projection slot");
+			db.exec(`DROP TABLE vec_embeddings__admission_${shard.active_slot}`);
+		});
+		await repairVectorAdmissionThroughOwner(owner);
+		expect(await ready()).toBe(true);
+		expect(receipts().length).toBeGreaterThan(afterWork.length);
 	});
 }, 60_000);
 

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { FTS_BASES, type FtsBase } from "@signet/core";
 import type { IndexProjectMode, IndexProjectRequest, IndexProjectResponse } from "@signet/core-binding";
-import type { DbOwnerClient } from "../../db/owner/client";
+import type { DbOwnerClient, DbOwnerJobHandle } from "../../db/owner/client";
 export interface EmbeddingProjectionRequest {
 	readonly store: "embeddings" | "embeddings_staging";
 	readonly projection: "vec_embeddings" | "vec_embeddings_staging";
@@ -49,6 +49,17 @@ export async function projectEmbeddingRows(
 	return await submitProjection(owner, request, "embedding-index.project-shards", 60000).result;
 }
 
+async function projectionResult<T>(handle: DbOwnerJobHandle<T>, signal?: AbortSignal): Promise<T> {
+	const cancel = () => handle.cancel();
+	signal?.addEventListener("abort", cancel, { once: true });
+	if (signal?.aborted) cancel();
+	try {
+		return await handle.result;
+	} finally {
+		signal?.removeEventListener("abort", cancel);
+	}
+}
+
 export async function repairFtsAdmissionThroughOwner(owner: DbOwnerClient, signal?: AbortSignal): Promise<void> {
 	const deadline = Date.now() + 300_000;
 	for (const ftsBase of FTS_BASES) {
@@ -62,15 +73,7 @@ export async function repairFtsAdmissionThroughOwner(owner: DbOwnerClient, signa
 				"embedding-index.repair-fts-admission",
 				Math.min(5000, deadline - Date.now()),
 			);
-			const cancel = () => handle.cancel();
-			signal?.addEventListener("abort", cancel, { once: true });
-			if (signal?.aborted) cancel();
-			let result: IndexProjectResponse;
-			try {
-				result = await handle.result;
-			} finally {
-				signal?.removeEventListener("abort", cancel);
-			}
+			const result = await projectionResult(handle, signal);
 			if (result.phase === "ready" || result.phase === "unavailable" || result.phase === "busy") {
 				finished = true;
 				break;
@@ -87,6 +90,27 @@ export async function repairVectorAdmissionThroughOwner(owner: DbOwnerClient, si
 		["vec_embeddings", "embeddings"],
 		["vec_embeddings_staging", "embeddings_staging"],
 	] as const) {
+		signal?.throwIfAborted();
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) throw new Error("vector_admission_repair_deadline");
+		const needed = await projectionResult(
+			owner.submit<boolean>(
+				{
+					kind: "embedding_projection",
+					command: { op: "index.vectorRepairNeeded", payload: { principal: { kind: "local" }, projection } },
+				},
+				{
+					operation: "embedding-index.vector-repair-needed",
+					lane: "read",
+					workloadClass: "maintenance",
+					deadlineMs: Math.min(60_000, remaining),
+					estimatedWorkUnits: 1,
+				},
+			),
+			signal,
+		);
+		if (needed === false) continue;
+		if (needed !== true) throw new Error("invalid_vector_admission_readiness");
 		let finished = false;
 		for (let page = 0; page < 10_000; page++) {
 			signal?.throwIfAborted();
@@ -97,15 +121,7 @@ export async function repairVectorAdmissionThroughOwner(owner: DbOwnerClient, si
 				"embedding-index.repair-admission",
 				60_000,
 			);
-			const cancel = () => handle.cancel();
-			signal?.addEventListener("abort", cancel, { once: true });
-			if (signal?.aborted) cancel();
-			let result: IndexProjectResponse;
-			try {
-				result = await handle.result;
-			} finally {
-				signal?.removeEventListener("abort", cancel);
-			}
+			const result = await projectionResult(handle, signal);
 			if (result.phase === "ready" || result.phase === "unavailable" || result.phase === "busy") {
 				finished = true;
 				break;

@@ -6920,6 +6920,23 @@
       "title": "IndexProjectResponse",
       "type": "object"
     },
+    "IndexVectorRepairNeededRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "principal": {
+          "$ref": "#/components/schemas/IsolationPrincipal"
+        },
+        "projection": {
+          "$ref": "#/components/schemas/MaintenanceProjection"
+        }
+      },
+      "required": [
+        "principal",
+        "projection"
+      ],
+      "title": "IndexVectorRepairNeededRequest",
+      "type": "object"
+    },
     "IntegrityCheckMode": {
       "enum": [
         "quick",
@@ -7570,6 +7587,7 @@
         "classification.import",
         "classification.reconcileSupersede",
         "index.project",
+        "index.vectorRepairNeeded",
         "fts.partition",
         "search.keyword",
         "search.vector",

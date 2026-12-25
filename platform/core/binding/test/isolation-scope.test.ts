@@ -630,6 +630,10 @@ describe("V: authorization runs before replay", () => {
 			});
 		expect(code(() => fts(user("u1", "s1"), "f1"))).toBe("permission");
 		expect(fts(local, "f2").phase).toEqual(expect.any(String));
+		const needsRepair = (principal: IsolationPrincipal) =>
+			isolationCall(handle, "index.vectorRepairNeeded", { principal, projection: "vec_embeddings_staging" });
+		expect(code(() => needsRepair(user("u1", "s1")))).toBe("unauthorized");
+		expect(needsRepair(local)).toBe(false);
 	});
 	test("classification import requires remember and an actable agent", () => {
 		const { handle } = workspace({ claimed: true });

@@ -35,6 +35,8 @@ pub enum IsolationOperation {
     ClassificationReconcileSupersede,
     #[serde(rename = "index.project")]
     IndexProject,
+    #[serde(rename = "index.vectorRepairNeeded")]
+    IndexVectorRepairNeeded,
     #[serde(rename = "fts.partition")]
     FtsPartition,
     #[serde(rename = "search.keyword")]
@@ -46,7 +48,7 @@ pub enum IsolationOperation {
 }
 
 impl IsolationOperation {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::ScopeResolveWrite,
         Self::ContentRead,
         Self::ContentPublicResponse,
@@ -56,6 +58,7 @@ impl IsolationOperation {
         Self::ClassificationImport,
         Self::ClassificationReconcileSupersede,
         Self::IndexProject,
+        Self::IndexVectorRepairNeeded,
         Self::FtsPartition,
         Self::SearchKeyword,
         Self::SearchVector,
@@ -73,6 +76,7 @@ impl IsolationOperation {
             Self::ClassificationImport => "classification.import",
             Self::ClassificationReconcileSupersede => "classification.reconcileSupersede",
             Self::IndexProject => "index.project",
+            Self::IndexVectorRepairNeeded => "index.vectorRepairNeeded",
             Self::FtsPartition => "fts.partition",
             Self::SearchKeyword => "search.keyword",
             Self::SearchVector => "search.vector",
@@ -2931,6 +2935,14 @@ pub struct SearchHybridResponse {
     pub lag: Option<u64>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndexVectorRepairNeededRequest {
+    pub principal: IsolationPrincipal,
+    pub projection: MaintenanceProjection,
+}
+
 pub enum IsolationRequest {
     ScopeResolveWrite(ScopeResolveWriteRequest),
     ContentRead(ContentReadRequest),
@@ -2941,6 +2953,7 @@ pub enum IsolationRequest {
     ClassificationImport(ClassificationImportRequest),
     ClassificationReconcileSupersede(ClassificationReconcileSupersedeRequest),
     IndexProject(IndexProjectRequest),
+    IndexVectorRepairNeeded(IndexVectorRepairNeededRequest),
     FtsPartition(FtsPartitionRequest),
     SearchKeyword(SearchKeywordRequest),
     SearchVector(SearchVectorRequest),
@@ -3029,6 +3042,9 @@ impl IsolationRequest {
                 Self::ClassificationReconcileSupersede(typed(payload)?)
             }
             IsolationOperation::IndexProject => Self::IndexProject(typed(payload)?),
+            IsolationOperation::IndexVectorRepairNeeded => {
+                Self::IndexVectorRepairNeeded(typed(payload)?)
+            }
             IsolationOperation::FtsPartition => Self::FtsPartition(typed(payload)?),
             IsolationOperation::SearchKeyword => Self::SearchKeyword(typed(payload)?),
             IsolationOperation::SearchVector => Self::SearchVector(typed(payload)?),
@@ -3065,6 +3081,7 @@ impl IsolationRequest {
                 IsolationOperation::ClassificationReconcileSupersede
             }
             Self::IndexProject(_) => IsolationOperation::IndexProject,
+            Self::IndexVectorRepairNeeded(_) => IsolationOperation::IndexVectorRepairNeeded,
             Self::FtsPartition(_) => IsolationOperation::FtsPartition,
             Self::SearchKeyword(_) => IsolationOperation::SearchKeyword,
             Self::SearchVector(_) => IsolationOperation::SearchVector,
@@ -3244,6 +3261,13 @@ pub fn execute(tx: &mut Tx<'_>, request: &IsolationRequest) -> Result<serde_json
         ),
         IsolationRequest::IndexProject(request) => {
             encode(crate::isolation_shards::index_project(tx, request)?)
+        }
+        IsolationRequest::IndexVectorRepairNeeded(request) => {
+            crate::isolation_shards::authorize(&request.principal)?;
+            encode(crate::offline_vector::repair_needed(
+                tx,
+                &request.projection,
+            )?)
         }
         IsolationRequest::FtsPartition(request) => {
             encode(crate::isolation_shards::fts_partition(tx, request)?)

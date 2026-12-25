@@ -155,6 +155,7 @@ async function executeInlineOwnerRequest(
 		"command" in request &&
 		(request.kind === "classification" ||
 			request.kind === "content_read" ||
+			request.kind === "embedding_projection" ||
 			request.kind === "vector_search" ||
 			request.kind === "recall")
 	) {
@@ -375,7 +376,6 @@ async function executeInlineOwnerRequest(
 		case "connector_errors":
 		case "organization_purge_plan":
 		case "operator_job":
-		case "embedding_projection":
 		case "initialize":
 		case "recall":
 		case "source_snapshot_import":

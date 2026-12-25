@@ -358,22 +358,21 @@ pub(crate) fn bound_store(
     ))
 }
 
-pub(crate) fn repair_kernel(
+enum RepairTarget {
+    Missing,
+    Busy,
+    Unavailable,
+    Available(u32),
+}
+
+fn repair_target(
     tx: &mut Tx<'_>,
     base: &str,
     store: &str,
     expected_generation: Option<u64>,
-    budget: &MaintenanceBudget,
-) -> Result<IndexAdmissionRepairStepResponse> {
+) -> Result<RepairTarget> {
     if !exists(tx, "vector_shard_repairs")? || !exists(tx, store)? || !exists(tx, base)? {
-        return Ok(IndexAdmissionRepairStepResponse {
-            phase: VectorRepairPhase::Unavailable,
-            cursor: None,
-            generation: 0,
-            processed: 0,
-            unresolved: 0,
-            complete: false,
-        });
+        return Ok(RepairTarget::Missing);
     }
     let initial = state(tx, base)?;
     let current_generation = natural(generation(&initial)?)?;
@@ -381,16 +380,50 @@ pub(crate) fn repair_kernel(
         return Err(Error::Invalid("Vector repair generation conflict".into()));
     }
     if initial.first("job_id") != Some(&Value::Null) {
-        return response(tx, base, VectorRepairPhase::Busy, 0);
+        return Ok(RepairTarget::Busy);
     }
     let Some(dims) = vector_definition(tx, base)?.or(dimensions(tx, store)?) else {
-        return response(tx, base, VectorRepairPhase::Unavailable, 0);
+        return Ok(RepairTarget::Unavailable);
     };
     if !(1..=65536).contains(&dims) {
         return Err(Error::Invalid(
             "Embedding dimensions unavailable or invalid".into(),
         ));
     }
+    Ok(RepairTarget::Available(dims))
+}
+
+pub(crate) fn repair_needed(tx: &mut Tx<'_>, projection: &MaintenanceProjection) -> Result<bool> {
+    let base = projection_name(projection);
+    let store = bound_store(tx, projection)?;
+    Ok(matches!(
+        repair_target(tx, base, store, None)?,
+        RepairTarget::Available(_)
+    ) && !projection_ready(tx, base, store)?)
+}
+
+pub(crate) fn repair_kernel(
+    tx: &mut Tx<'_>,
+    base: &str,
+    store: &str,
+    expected_generation: Option<u64>,
+    budget: &MaintenanceBudget,
+) -> Result<IndexAdmissionRepairStepResponse> {
+    let dims = match repair_target(tx, base, store, expected_generation)? {
+        RepairTarget::Available(dims) => dims,
+        RepairTarget::Busy => return response(tx, base, VectorRepairPhase::Busy, 0),
+        RepairTarget::Unavailable => return response(tx, base, VectorRepairPhase::Unavailable, 0),
+        RepairTarget::Missing => {
+            return Ok(IndexAdmissionRepairStepResponse {
+                phase: VectorRepairPhase::Unavailable,
+                cursor: None,
+                generation: 0,
+                processed: 0,
+                unresolved: 0,
+                complete: false,
+            });
+        }
+    };
     tx.prepare_vector_writer(base, store)?;
     let state = state(tx, base)?;
     let phase = text(&state, "phase")?;
@@ -595,6 +628,10 @@ pub(crate) fn projection_ready(tx: &mut Tx<'_>, base: &str, store: &str) -> Resu
     if state.first("phase").and_then(Value::as_str) != Some("ready")
         || state.first("job_id") != Some(&Value::Null)
         || state.first("store").and_then(Value::as_str) != Some(store)
+        || !matches!(
+            state.first("active_slot").and_then(Value::as_i64),
+            Some(0 | 1)
+        )
         || !state
             .first("active_generation")
             .and_then(Value::as_i64)

@@ -444,7 +444,7 @@ export interface DbOwnerIsolationKinds {
 		| "classification.reconcileSupersede";
 	readonly content_read: "content.read" | "content.publicResponse";
 	readonly fts_partition: "fts.partition";
-	readonly embedding_projection: "index.project";
+	readonly embedding_projection: "index.project" | "index.vectorRepairNeeded";
 	readonly vector_search: "search.vector";
 	readonly recall: "search.keyword" | "search.hybrid";
 }
@@ -462,6 +462,7 @@ export type DbOwnerIsolationRequest = {
 export type DbOwnerWiredIsolationOperation =
 	| "scope.resolveWrite"
 	| "index.project"
+	| "index.vectorRepairNeeded"
 	| "fts.partition"
 	| "classification.read"
 	| "classification.mutate"

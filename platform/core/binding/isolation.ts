@@ -11,6 +11,7 @@ export interface IsolationRequests {
 	readonly "classification.import": Wire.ClassificationImportRequest;
 	readonly "classification.reconcileSupersede": Wire.ClassificationReconcileSupersedeRequest;
 	readonly "index.project": Wire.IndexProjectRequest;
+	readonly "index.vectorRepairNeeded": Wire.IndexVectorRepairNeededRequest;
 	readonly "fts.partition": Wire.FtsPartitionRequest;
 	readonly "search.keyword": Wire.SearchKeywordRequest;
 	readonly "search.vector": Wire.SearchVectorRequest;
@@ -27,6 +28,7 @@ export interface IsolationResponses {
 	readonly "classification.import": Wire.ClassificationImportResponse;
 	readonly "classification.reconcileSupersede": Wire.ClassificationReconcileSupersedeResponse;
 	readonly "index.project": Wire.IndexProjectResponse;
+	readonly "index.vectorRepairNeeded": boolean;
 	readonly "fts.partition": Wire.FtsPartitionResponse;
 	readonly "search.keyword": Wire.SearchKeywordResponse;
 	readonly "search.vector": Wire.SearchVectorResponse;
