@@ -12,23 +12,19 @@ In OpenClaw, Signet runs as a memory plugin, `signet-memory-openclaw`. The plugi
 
 ## Connect
 
-1. Install the plugin package and configure OpenClaw:
+```bash
+signet connect openclaw
+```
 
-   ```bash
-   signet setup --non-interactive --harness openclaw
-   ```
+This installs the plugin package, configures OpenClaw, and makes your Signet workspace OpenClaw's agent workspace. If the package cannot be installed, the connect fails and undoes its changes. Flags are on [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
-   On an existing workspace this keeps your other settings. See [Headless setup](/getting-started/setup/#headless-setup) for the other flags.
+To keep OpenClaw's own agent workspace, run this instead. On an existing Signet workspace it keeps your other settings:
 
-2. To make your Signet workspace OpenClaw's agent workspace, or to use a daemon on another machine, also run:
+```bash
+signet setup --non-interactive --harness openclaw
+```
 
-   ```bash
-   signet connect openclaw
-   ```
-
-   For another machine, sign in and add `--url <daemon-url>` as described in [Remote harness connectors](/remote-connectors/). This command does not install the plugin package, so run step 1 first. Its flags are on [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector).
-
-3. Restart OpenClaw.
+See [Headless setup](/getting-started/setup/#headless-setup) for the other flags. Restart OpenClaw after either command.
 
 ### What changes
 
@@ -48,7 +44,7 @@ It then sets these keys in every OpenClaw config file it finds, such as `~/.open
 | `hooks.internal.entries.signet-memory.enabled` | `false`, unless you use the [legacy hook path](#legacy-hook-path) |
 | `agents.defaults.workspace` | The Signet workspace. `signet connect` always sets it; `signet setup` sets it only when asked |
 
-Signet saves the previous configuration as `<config>.signet-backup`. Keep it as private as the config itself.
+Before connect changes a config, it saves the earlier version, without Signet API keys, under `~/.config/signet/connector-installs` (`%APPDATA%\signet\connector-installs` on Windows). Keep that folder as private as the config itself.
 
 ## What happens during a session
 
@@ -86,7 +82,7 @@ The plugin reads `SIGNET_SESSION_START_TIMEOUT` and `SIGNET_WORKSPACE` from the 
 
 The legacy path replaces the plugin with an internal hook that adds three commands: `/remember <content>`, `/recall <query>`, and `/context`. It sends no session events, so there is no automatic context, recall, or transcript capture.
 
-On a fresh setup, `--openclaw-runtime-path legacy` selects it. To move a legacy install to the plugin, run `signet sync` with `openclaw` listed under `harnesses` in `agent.yaml`.
+On a fresh setup, `--openclaw-runtime-path legacy` selects it. To move a legacy install to the plugin, run `signet sync`.
 
 ## Check that it works
 
@@ -104,27 +100,28 @@ In OpenClaw's log, a loaded plugin prints `signet-memory: registered (daemon: <u
 signet disconnect openclaw
 ```
 
-In every OpenClaw config file, this:
+An OpenClaw config that has not changed since you connected gets its earlier contents back. In a config that has changed, disconnect:
 
-- sets `plugins.slots.memory` to `memory-core`
+- restores your earlier `plugins.slots.memory`, or sets it to `memory-core`
 - disables the Signet plugin entries and the legacy hook
-- sets `agents.defaults.memorySearch.enabled` back to `true`
+- restores `agents.defaults.memorySearch.enabled`, or sets it to `true`
 - removes `signet-memory-openclaw` from `plugins.allow`
+- leaves `plugins.load.paths` and `agents.defaults.workspace` as they are
 
-It then deletes the stored connector credential, if any, and requests its revocation.
+It also removes the extension link and the files Signet wrote to `<workspace>/hooks/agent-memory/`. It then deletes the stored connector credential, if any, and requests its revocation.
 
-It leaves the global plugin package and its link, `plugins.load.paths`, `agents.defaults.workspace`, and the `.signet-backup` files. Memories and transcripts stay in Signet. Session evidence that has not been uploaded is kept unless you pass `--purge-outbox`.
+It leaves the global plugin package. Memories and transcripts stay in Signet. Session evidence that has not been uploaded is kept unless you pass `--purge-outbox`.
 
 ## Troubleshooting
 
-**Nothing changed in OpenClaw.** Start OpenClaw once so it creates its config, or set `OPENCLAW_CONFIG_PATH`, then run the setup command again.
+**Connect fails with "verification failed after install".** Signet found no OpenClaw config it could change. Start OpenClaw once so it creates its config, or set `OPENCLAW_CONFIG_PATH`, then connect again.
 
 **Setup stops with "OpenClaw workspace is linked to this Signet path without an origin remote".** Add a git `origin` remote to the workspace, or run setup again with `--create-local-backup` to take a local snapshot first, or with `--allow-unprotected-workspace` to continue without one.
 
-**OpenClaw cannot find the plugin.** Run `signet setup --non-interactive --harness openclaw` to install the package, then restart OpenClaw.
+**OpenClaw cannot find the plugin.** Run `signet sync` to install and link the package again, then restart OpenClaw.
 
 **`signet doctor` reports a dual-system conflict.** The legacy hook and the plugin are both enabled. Set `hooks.internal.entries["signet-memory"].enabled` to `false` in the OpenClaw config.
 
 **`signet doctor` reports no plugin heartbeat.** Restart OpenClaw so the plugin registers. If it still fails, check OpenClaw's log for `signet-memory` lines.
 
-**A warning says a config was skipped.** Signet could not parse that file, or its `plugins` section has an unexpected shape. Fix the file and run the setup command again.
+**A warning says a config was skipped.** Signet could not parse that file, or its `plugins` section has an unexpected shape. Fix the file and connect again.

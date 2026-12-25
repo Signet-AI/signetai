@@ -30,7 +30,7 @@ The connector writes two files:
 
 | File | Purpose |
 |---|---|
-| `<agent dir>/extensions/signet-pi.js` | The extension. Signet rewrites it on `signet connect`, and on `signet sync` when `pi` is listed under `harnesses` in `agent.yaml`. Do not edit it. |
+| `<agent dir>/extensions/signet-pi.js` | The extension. Signet rewrites it on `signet connect` and `signet sync`. Do not edit it. |
 | `~/.config/signet/pi.json` | Records the Pi agent directory Signet installed into. Uses `$XDG_CONFIG_HOME` when set. |
 
 The agent directory is `PI_CODING_AGENT_DIR` when set, then the directory recorded in `pi.json`, then `~/.pi/agent`. Other Pi extensions are left alone.

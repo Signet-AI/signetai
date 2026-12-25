@@ -106,7 +106,7 @@ Add `--profile <name>` for a profile install. This:
 
 - removes the provider copies that Signet installed
 - restores the previous `memory.provider`
-- removes Signet's lines from `.env`
+- removes Signet's lines from `.env` and restores the `SIGNET_*` settings you had before, except Signet API keys
 - deletes the stored connector credential, if any, and requests its revocation
 
 Memories, transcripts, and the copies of Hermes memory files stay in Signet. Session evidence that has not been uploaded is kept unless you pass `--purge-outbox`.

@@ -55,7 +55,7 @@ Change `memory.pipelineV2.paused` with `signet daemon pause` and `signet daemon 
 | `auth` | Authentication mode, tokens, login, and rate limits | [Authentication](/auth/) |
 | `network.mode` | `localhost` or `tailscale` bind mode | [Daemon](/daemon/#network-binding) |
 | `daemon.url` | The daemon that the CLI talks to | [Remote connectors](/remote-connectors/) |
-| `harnesses` | Harnesses whose managed configuration Signet syncs | [Harnesses](/harnesses/) |
+| `harnesses` | Harnesses selected during setup. `signet sync` updates the connected harnesses, not this list | [Harnesses](/harnesses/) |
 | `agents.roster` | Named agents and their memory read policies | [Memory and recall](/memory/#who-can-see-what) |
 | `git` | Workspace auto-commit and sync | [Operations API](/api/operations/) |
 | `configVersion` | Migration level | [Startup migrations](#startup-migrations) |

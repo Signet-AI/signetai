@@ -94,7 +94,7 @@ Session bypass through the API is described in [Bypass](/hooks/#bypass).
 
 | Variable | Default | Effect | Read by |
 |---|---|---|---|
-| `CODEX_HOME` | `~/.codex` | Codex state folder the connector writes to. The daemon's `signet_save_note` MCP tool also writes under it | Codex install, daemon |
+| `CODEX_HOME` | `~/.codex` | Codex state folder the connector writes to. The daemon also reads Codex's memory files from it, and its `signet_save_note` MCP tool writes under it | Codex install, daemon |
 | `CODEX_CLI_PATH` | unset | Codex executable to try first when the connector looks for one that supports `codex plugin` | Codex install |
 | `CODEX_APP_PATH`, `CHATGPT_APP_PATH` | unset | Extra desktop app folders to search for a bundled Codex executable | Codex install |
 

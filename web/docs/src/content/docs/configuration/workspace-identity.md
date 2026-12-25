@@ -119,7 +119,7 @@ identity:
 
 | Mode | Behavior |
 |---|---|
-| `managed` (default) | Identity files load at session start, and the daemon syncs identity into the configured harnesses' files |
+| `managed` (default) | Identity files load at session start, and the daemon syncs identity into the connected harnesses' files |
 | `passthrough` | Identity files load at session start. The daemon does not sync harness identity files and removes stale ones it generated. |
 | `off` | No identity files load |
 

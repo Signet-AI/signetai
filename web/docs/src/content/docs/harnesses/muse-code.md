@@ -70,8 +70,6 @@ The connector writes your workspace path, daemon URL, and any hook timeout varia
 signet disconnect muse-code
 ```
 
-If `muse-code` is listed under `harnesses` in `agent.yaml`, remove it first, or `signet sync` installs the hooks again.
-
 Disconnect removes the Signet hooks and `mcp_servers.signet` and keeps the rest of the file. Captured session evidence stays. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
 
 ## Troubleshooting

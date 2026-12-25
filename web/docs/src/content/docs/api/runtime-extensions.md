@@ -356,18 +356,21 @@ One connector status. `404` for an unsupported id.
 Install Signet's integration for a harness. Requires `admin`. Takes no body.
 One harness action runs at a time.
 
-**Response:** `{ "success": true, "id", "action": "connect", "message" }`.
+**Response:** `{ "success": true, "id", "action": "connect", "message", "kept": [] }`.
 
 | Status | Meaning |
 |---|---|
 | `400` | Unsupported id. Use the CLI for that integration. |
 | `409` | Another harness action is running. |
-| `500` | The action failed or timed out. Partial files may remain; run the same action again. |
+| `500` | The action failed, timed out, or was cancelled. A failed connect undoes its changes. If `error` says some files may remain, run the same action again. |
 
 ### POST /api/harnesses/:id/disconnect
 
 Remove Signet's integration for a harness. It does not remove the harness or
-any memories. Same permission, response shape, and errors as connect.
+any memories. Same permission, response shape, and errors as connect. `kept`
+lists the files left in place because they changed after Signet wrote them, and
+saved copies of originals that were not put back. Returns `500` and changes
+nothing when the harness is connected to another workspace.
 
 ### Repair and reinitialize
 
@@ -391,13 +394,16 @@ needs the body `{ "confirm": true }`; otherwise it returns `400` with
 
 ### POST /api/harnesses/regenerate
 
-Run `$SIGNET_WORKSPACE/scripts/generate-harness-configs.py` with Python 3 to
-rebuild harness config files.
+Rebuild the generated [identity file](/harnesses/#identity-file-sync) of each
+connected harness that has one. When the identity mode is not `managed`, remove
+those files instead. Files Signet did not generate are left unchanged.
 
-**Response:** `{ "success": true, "message": "Configs regenerated successfully", "output": "..." }`.
+**Response:** `{ "success": true, "message": "Configs regenerated successfully", "output": "...", "omitted": [] }`.
+`output` lists the files written or removed, one per line. `omitted` names
+identity files that could not be read or checked and were left out.
 
-**Errors:** `404` if the script does not exist. `500` if Python 3 is not found
-or the script fails.
+**Errors:** `404` if the workspace has no `AGENTS.md`. `500` if a file could not
+be updated; `error` names it.
 
 ## GraphIQ
 

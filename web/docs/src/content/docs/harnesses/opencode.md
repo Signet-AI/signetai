@@ -18,13 +18,13 @@ signet connect opencode
 
 Selecting OpenCode during `signet setup` installs the same files. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
-The connector writes to `~/.config/opencode`:
+The connector writes to `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode` when `XDG_CONFIG_HOME` is unset:
 
 | Path | Change |
 |---|---|
 | `plugins/signet.mjs` | The plugin. Overwritten on every connect |
 | `opencode.jsonc`, `opencode.json`, or `config.json` | Adds the plugin, `mcp.signet`, and a hidden `agent.signet-pipeline` entry to the first of these files that exists. Creates `opencode.jsonc` if there is none. Comments and other settings stay |
-| `AGENTS.md` | Generated from your workspace identity. See [Identity file sync](/harnesses/#identity-file-sync) |
+| `AGENTS.md` | Generated from your workspace identity. If you already have your own file there, it stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync) |
 | `skills/<name>` | One link per folder in the workspace `skills/` folder. Your own skills are kept |
 
 The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
@@ -86,13 +86,13 @@ The output should include `opencode`. Your OpenCode config file should list `./p
 signet disconnect opencode
 ```
 
-Disconnect removes the plugin, the generated `AGENTS.md`, and Signet's config entries. It then deletes the stored connector key, if there is one, and requests its revocation.
+Disconnect removes the plugin, the generated `AGENTS.md`, the skill links it made, and Signet's config entries. It then deletes the stored connector key, if there is one, and requests its revocation.
 
-It leaves the links in `~/.config/opencode/skills`, everything already in Signet, and any session evidence still waiting to upload. Pass `--purge-outbox` to delete that evidence.
+It leaves everything already in Signet and any session evidence still waiting to upload. Pass `--purge-outbox` to delete that evidence.
 
 ## Troubleshooting
 
-**Connect fails with "Cannot update OpenCode config".** One of `opencode.jsonc`, `opencode.json`, or `config.json` in `~/.config/opencode` cannot be parsed. Fix or remove it, then connect again.
+**Connect fails with "Cannot update OpenCode config".** One of `opencode.jsonc`, `opencode.json`, or `config.json` cannot be parsed. Fix or remove it, then connect again.
 
 **OpenCode does not load Signet.** Check that the plugin entry is in the config file OpenCode reads.
 
