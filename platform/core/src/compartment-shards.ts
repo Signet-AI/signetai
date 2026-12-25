@@ -123,10 +123,27 @@ export function repairFtsAdmissionStepInTx(
 	db: MigrationDb,
 	base: FtsBase,
 	limit = 100,
-	_deadline?: number,
+	deadline?: number,
 	agentId?: string,
 ): { phase: string; updated: number } {
-	return coreCall(db, "shards.fts_repair_step", { base, limit, agentId: agentId ?? null });
+	const step = (page: number) =>
+		coreCall<{ phase: string; updated: number }>(db, "shards.fts_repair_step", {
+			base,
+			limit: page,
+			agentId: agentId ?? null,
+		});
+	if (deadline === undefined) return step(limit);
+	if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isFinite(deadline))
+		throw new RangeError("fts_repair_admission_limit");
+	let updated = 0;
+	let phase: string | undefined;
+	while (updated < limit && performance.now() < deadline) {
+		const result = step(1);
+		phase = result.phase;
+		if (result.updated === 0) break;
+		updated += result.updated;
+	}
+	return { phase: phase ?? (hasPendingFtsAdmissionRepair(db, base, agentId) ? "copying" : "ready"), updated };
 }
 const ftsSynchronizedConnections = new WeakMap<MigrationDb, () => void>();
 export function flushFtsAdmissionWrites(db: MigrationDb): void {

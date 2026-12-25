@@ -400,6 +400,9 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 			const owner = admissionWrites(reopened);
 			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
 			owner.exec("BEGIN");
+			const expired = repairFtsAdmissionStepInTx(owner, "memories_fts", 1, performance.now() - 1);
+			expect(expired.updated).toBe(0);
+			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
 			expect(repairFtsAdmissionStepInTx(owner, "memories_fts", 1).updated).toBeLessThanOrEqual(1);
 			owner.exec("ROLLBACK");
 			drainAdmission(owner);
