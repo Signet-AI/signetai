@@ -335,3 +335,16 @@ fn expired_classification_turn_defers_dirty_fts_publication() {
     assert_eq!(state.first("dirty").and_then(Value::as_i64), Some(1));
     fence.finish();
 }
+
+#[test]
+fn job_owned_fts_base_drains_dirty_rows_before_publication() {
+    let mut fence = Fence::new("owned-fence");
+    fence.conn.expire_after = Some("SELECT");
+    assert!((0..500).any(|_| {
+        assert_eq!(fence.turn()["phase"], "preparing-shards");
+        fence.repair_state().first("job_id") != Some(&Value::Null)
+    }));
+    fence.dirty_a_row();
+    fence.conn.expire_after = None;
+    fence.finish();
+}

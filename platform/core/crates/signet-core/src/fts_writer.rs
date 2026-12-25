@@ -1062,7 +1062,10 @@ fn prepare_fence(tx: &mut Tx<'_>, job: &str, turn: &mut RepairTurn) -> Result<bo
                 return Ok(false);
             }
             begin(tx, base, Some(job))?;
-        } else if state.first("job_id").and_then(Value::as_str) != Some(job) {
+        } else if state.first("job_id").and_then(Value::as_str) != Some(job)
+            || synchronize(tx, Some(base), turn, owner)? > 0
+            || !turn.has_work()
+        {
             return Ok(false);
         }
         if advance(tx, base, turn)?.phase != "prepared" {
