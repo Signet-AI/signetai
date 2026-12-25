@@ -104,6 +104,7 @@ pub struct Changes {
 }
 
 pub const MAINTENANCE_VM_STEPS_PER_UNIT: u64 = 100;
+pub const MAINTENANCE_WORK_EXCEEDED: &str = "Maintenance work budget exceeded";
 pub const INDEX_PAGE_WORK_EXCEEDED: &str = "Index page work allowance exceeded";
 
 thread_local! {

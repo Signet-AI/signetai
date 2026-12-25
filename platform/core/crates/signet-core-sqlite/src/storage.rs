@@ -1,8 +1,9 @@
+use crate::read_fence::ReadFence;
 use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{OpenFlags, Statement, StatementStatus, ToSql, ffi};
 use signet_core::storage::{
-    INDEX_PAGE_WORK_EXCEEDED, MAINTENANCE_VM_STEPS_PER_UNIT as WORK_UNIT_STEPS, RowVisitor,
-    index_page_scope,
+    INDEX_PAGE_WORK_EXCEEDED, MAINTENANCE_VM_STEPS_PER_UNIT as WORK_UNIT_STEPS,
+    MAINTENANCE_WORK_EXCEEDED, RowVisitor, index_page_scope,
 };
 use signet_core::{Changes, Connection, Error, Params, Result, Rows, Value};
 use std::collections::HashMap;
@@ -12,7 +13,6 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 const NESTED_SCOPE_RESERVE: u64 = 4;
-const MAINTENANCE_WORK_EXCEEDED: &str = "Maintenance work budget exceeded";
 
 static OWNER_ORPHANED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SQLITE_CONSTRAINT_COMMITHOOK: i32 = 531;
@@ -137,8 +137,9 @@ pub fn value(value: ValueRef<'_>) -> Result<Value> {
     })
 }
 
-struct MaintenanceScope {
+pub(crate) struct MaintenanceScope {
     started: std::time::Instant,
+    fenced: bool,
     budget: signet_core::maintenance_contract::MaintenanceBudget,
     work: std::sync::atomic::AtomicU64,
     page_limit: Option<&'static str>,
@@ -171,8 +172,12 @@ fn orphaned_from(expected: u32) -> bool {
 }
 
 impl MaintenanceScope {
+    pub(crate) fn expired(&self) -> bool {
+        self.started.elapsed().as_millis() >= u128::from(self.budget.deadline_ms)
+    }
+
     fn check(&self) -> Result<()> {
-        if self.started.elapsed().as_millis() >= u128::from(self.budget.deadline_ms) {
+        if self.expired() {
             return Err(Error::Deadline);
         }
         let work = self.work.load(Relaxed);
@@ -198,6 +203,7 @@ pub struct Sqlite {
     budgets: Vec<std::sync::Arc<MaintenanceScope>>,
     owner: OwnerFence,
     guarding_maintenance: bool,
+    fence: Option<ReadFence>,
     pub(crate) db: Box<rusqlite::Connection>,
     _lock: Option<File>,
     read_guard: bool,
@@ -325,6 +331,62 @@ impl Sqlite {
                 result
             }
             Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    fn begin_budget(
+        &mut self,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+        fenced: bool,
+    ) -> Result<()> {
+        budget.validate_check(&signet_core::maintenance_contract::IntegrityCheckMode::Full)?;
+        let mut admitted = budget.clone();
+        let page_limit = if index_page_scope() {
+            for parent in &self.budgets {
+                parent.check()?;
+                let remaining = parent
+                    .budget
+                    .max_work_units
+                    .saturating_sub(parent.work.load(Relaxed));
+                admitted.max_work_units = admitted
+                    .max_work_units
+                    .min(remaining.saturating_sub(NESTED_SCOPE_RESERVE));
+            }
+            if admitted.max_work_units == 0 {
+                return Err(Error::LimitExceeded(MAINTENANCE_WORK_EXCEEDED.into()));
+            }
+            Some(if admitted.max_work_units < budget.max_work_units {
+                MAINTENANCE_WORK_EXCEEDED
+            } else {
+                INDEX_PAGE_WORK_EXCEEDED
+            })
+        } else {
+            None
+        };
+        let scope = std::sync::Arc::new(MaintenanceScope {
+            started: std::time::Instant::now(),
+            fenced,
+            budget: admitted,
+            work: std::sync::atomic::AtomicU64::new(0),
+            page_limit,
+            parent: self.owner.parent,
+        });
+        self.budgets.push(scope);
+        if let Err(error) = self.install_progress_handler() {
+            self.budgets.pop();
+            return Err(error);
+        }
+        self.fence_reads();
+        Ok(())
+    }
+
+    fn fence_reads(&mut self) {
+        self.fence = None;
+        if self.budgets.last().is_some_and(|scope| scope.fenced) {
+            self.fence = Some(ReadFence::install(
+                unsafe { self.db.handle() },
+                &self.budgets,
+            ));
         }
     }
 
@@ -505,6 +567,7 @@ impl Sqlite {
             budgets: Vec::new(),
             owner: OwnerFence::default(),
             guarding_maintenance: false,
+            fence: None,
             db: Box::new(db),
             _lock: lock,
             read_guard: false,
@@ -843,7 +906,7 @@ impl Connection for Sqlite {
             IntegrityCheckMode, IntegrityCheckResponse, IntegrityPhase,
         };
         budget.validate_check(mode)?;
-        self.begin_maintenance_budget(budget)?;
+        self.begin_budget(budget, true)?;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let schema_version = self
                 .query("PRAGMA schema_version", Params::None)?
@@ -904,6 +967,9 @@ impl Connection for Sqlite {
                 messages.push(message.to_owned());
                 Ok(true)
             })?;
+            if self.budgets.iter().any(|scope| scope.expired()) {
+                return Err(Error::Deadline);
+            }
             Ok(IntegrityCheckResponse {
                 ok: messages.len() == 1 && messages[0] == "ok",
                 checked: messages.len() as u64,
@@ -926,43 +992,10 @@ impl Connection for Sqlite {
         &mut self,
         budget: &signet_core::maintenance_contract::MaintenanceBudget,
     ) -> Result<()> {
-        budget.validate_check(&signet_core::maintenance_contract::IntegrityCheckMode::Full)?;
-        let mut admitted = budget.clone();
-        let page_limit = if index_page_scope() {
-            for parent in &self.budgets {
-                parent.check()?;
-                let remaining = parent
-                    .budget
-                    .max_work_units
-                    .saturating_sub(parent.work.load(Relaxed));
-                admitted.max_work_units = admitted
-                    .max_work_units
-                    .min(remaining.saturating_sub(NESTED_SCOPE_RESERVE));
-            }
-            if admitted.max_work_units == 0 {
-                return Err(Error::LimitExceeded(MAINTENANCE_WORK_EXCEEDED.into()));
-            }
-            Some(if admitted.max_work_units < budget.max_work_units {
-                MAINTENANCE_WORK_EXCEEDED
-            } else {
-                INDEX_PAGE_WORK_EXCEEDED
-            })
-        } else {
-            None
-        };
-        let scope = std::sync::Arc::new(MaintenanceScope {
-            started: std::time::Instant::now(),
-            budget: admitted,
-            work: std::sync::atomic::AtomicU64::new(0),
-            page_limit,
-            parent: self.owner.parent,
-        });
-        self.budgets.push(scope);
-        if let Err(error) = self.install_progress_handler() {
-            self.budgets.pop();
-            return Err(error);
-        }
-        Ok(())
+        let writing =
+            unsafe { rusqlite::ffi::sqlite3_txn_state(self.db.handle(), c"main".as_ptr()) }
+                == rusqlite::ffi::SQLITE_TXN_WRITE;
+        self.begin_budget(budget, !writing)
     }
 
     fn end_maintenance_budget(&mut self) -> Result<()> {
@@ -970,6 +1003,7 @@ impl Connection for Sqlite {
             .budgets
             .pop()
             .ok_or_else(|| Error::Invalid("No maintenance budget to restore".into()))?;
+        self.fence_reads();
         self.install_progress_handler()?;
         scope.check()
     }

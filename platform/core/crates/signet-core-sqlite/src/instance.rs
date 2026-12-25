@@ -415,9 +415,13 @@ impl Instance {
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                let started = Instant::now();
+                let deadline = request.limits.deadline_ms;
                 let mut scan = None;
+                let mut limits = request.limits.clone();
+                limits.deadline_ms = (deadline - deadline / 8).max(1);
                 let read = signet_core::executor::run_read(&mut self.conn, |tx| {
-                    tx.with_maintenance_budget(&request.limits, |tx| {
+                    tx.with_maintenance_budget(&limits, |tx| {
                         scan = signet_core::integrity_ops::step_scan(tx, &request)?;
                         match &scan {
                             Some(scan) => scan.read_result(),
@@ -432,6 +436,9 @@ impl Instance {
                 {
                     return Err(error);
                 }
+                limits.deadline_ms = deadline
+                    .saturating_sub(started.elapsed().as_millis().try_into().unwrap_or(u64::MAX))
+                    .max(1);
                 serde_json::to_value(signet_core::executor::run_write(
                     &mut self.conn,
                     self.epoch,
@@ -440,7 +447,7 @@ impl Instance {
                     fingerprint,
                     &request.now,
                     |tx| {
-                        tx.with_maintenance_budget(&request.limits, |tx| {
+                        tx.with_maintenance_budget(&limits, |tx| {
                             signet_core::integrity_ops::step_commit(tx, &request, scan)
                         })
                     },

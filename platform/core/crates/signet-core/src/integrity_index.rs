@@ -2,11 +2,16 @@ use crate::{Error, Params, Result, Rows, Value, executor::Tx};
 
 const STATE_SEPARATOR: char = '\u{1f}';
 const MAX_FINDINGS: usize = 16;
+const MAX_STALLS: u32 = 16;
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChunkState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chunk: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stalls: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +81,12 @@ impl ChunkState {
         self.index = next;
         self.key = None;
         self.pending_key = None;
+    }
+
+    pub(crate) fn stalled_out(&mut self) -> bool {
+        let stalls = self.stalls.unwrap_or(0) + 1;
+        self.stalls = (stalls < MAX_STALLS).then_some(stalls);
+        self.stalls.is_none()
     }
 
     pub(crate) fn problems(&self) -> u64 {

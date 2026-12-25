@@ -292,6 +292,22 @@ fn remaining(tx: &mut Tx<'_>, cursor: &str) -> Result<u64> {
     Ok(number(&rows, "n")? + u64::from(telemetry))
 }
 
+fn share(limits: &MaintenanceBudget, parts: u64) -> MaintenanceBudget {
+    MaintenanceBudget {
+        deadline_ms: (limits.deadline_ms / parts).max(1),
+        max_work_units: (limits.max_work_units / parts).max(1),
+        ..limits.clone()
+    }
+}
+
+fn paused(error: &Error) -> bool {
+    match error {
+        Error::Deadline => true,
+        Error::LimitExceeded(reason) => reason == crate::storage::MAINTENANCE_WORK_EXCEEDED,
+        _ => false,
+    }
+}
+
 fn check_budget() -> MaintenanceBudget {
     MaintenanceBudget {
         max_rows: MAX_BUDGET_ROWS,
@@ -552,15 +568,11 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                 skipped = true;
             } else if chunkable {
                 let resumed = ChunkState::decode(&cp.object_cursor, &cursor);
+                let read_parts = if resumed.is_some() { 2 } else { 6 };
                 let large = if resumed.is_some() {
                     true
                 } else {
-                    let probe_budget = MaintenanceBudget {
-                        deadline_ms: (request.limits.deadline_ms / 4).max(1),
-                        max_work_units: (request.limits.max_work_units / 4).max(1),
-                        ..request.limits.clone()
-                    };
-                    let count = tx.with_maintenance_budget(&probe_budget, |tx| {
+                    let count = tx.with_maintenance_budget(&share(&request.limits, 4), |tx| {
                         tx.query(
                             &format!(
                                 "SELECT count(*) AS n FROM (SELECT 1 FROM {} LIMIT ?)",
@@ -606,15 +618,33 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                                 Error::Invalid("Integrity index cursor is out of range".into())
                             })?;
                             let page = scan_chunk_rows.min(request.limits.max_rows);
-                            let outcome = match integrity_index::page_index(
-                                tx,
-                                plan,
-                                page,
-                                request.limits.max_work_units,
-                                &mut state,
-                            ) {
-                                Ok(outcome) => outcome,
-                                Err(Error::Deadline | Error::LimitExceeded(_)) => {
+                            let mut retry = state.clone();
+                            let page_budget = MaintenanceBudget {
+                                deadline_ms: (request.limits.deadline_ms * 3 / 4).max(1),
+                                ..request.limits.clone()
+                            };
+                            let paged = tx.with_maintenance_budget(&page_budget, |tx| {
+                                integrity_index::page_index(
+                                    tx,
+                                    plan,
+                                    page,
+                                    request.limits.max_work_units,
+                                    &mut state,
+                                )
+                            });
+                            let outcome = match paged {
+                                Ok(outcome) => {
+                                    state.stalls = None;
+                                    outcome
+                                }
+                                Err(Error::Deadline) if retry.stalled_out() => {
+                                    state = retry;
+                                    integrity_index::PageOutcome::Unverified
+                                }
+                                Err(error @ (Error::Deadline | Error::LimitExceeded(_))) => {
+                                    if matches!(error, Error::Deadline) {
+                                        cp.object_cursor = retry.encode(&cursor)?;
+                                    }
                                     phase = IntegrityPhase::TimedOut;
                                     finished = false;
                                     return Ok(());
@@ -641,6 +671,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                         }
                         let chunk_limit = (scan_chunk_rows.min(request.limits.max_rows)
                             / u32::try_from(plans.len() + 1).unwrap_or(u32::MAX))
+                        .min(state.chunk.unwrap_or(u32::MAX))
                         .max(1);
                         let width = declared
                             .iter()
@@ -658,13 +689,15 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                             values.push(value.into());
                         }
                         values.push(i64::from(chunk_limit).into());
-                        let chunks = tx.query(&format!("SELECT CAST({alias} AS TEXT) AS r, {width} AS w FROM {} {where_clause} ORDER BY {alias} LIMIT ?",identifier(&name)), Params::Positional(&values));
-                        match chunks {
-                            Ok(chunks) => {
-                                let mut last = after.map(str::to_owned);
-                                for i in 0..chunks.len() {
-                                    let bytes = chunks
-                                        .value(i, "w")
+                        let mut last = after.map(str::to_owned);
+                        let mut stopped = false;
+                        let read = tx.with_maintenance_budget(&share(&request.limits, read_parts), |tx| {
+                            tx.query_each(
+                                &format!("SELECT CAST({alias} AS TEXT) AS r, {width} AS w FROM {} {where_clause} ORDER BY {alias} LIMIT ?", identifier(&name)),
+                                Params::Positional(&values),
+                                &mut |_, row| {
+                                    let bytes = row
+                                        .get(1)
                                         .and_then(Value::as_i64)
                                         .and_then(|v| u64::try_from(v).ok())
                                         .ok_or_else(|| {
@@ -676,25 +709,77 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                                                 "Integrity row exceeds byte budget".into(),
                                             ));
                                         }
-                                        break;
+                                        stopped = true;
+                                        return Ok(false);
                                     }
                                     scanned_rows += 1;
                                     scanned_bytes += bytes;
-                                    last = chunks
-                                        .value(i, "r")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_owned);
+                                    last = row.first().and_then(Value::as_str).map(str::to_owned);
+                                    Ok(true)
+                                },
+                            )
+                        });
+                        let read = match read {
+                            Err(error) if paused(&error) => {
+                                if scanned_rows == 0 {
+                                    if state.stalled_out() {
+                                        let row = tx.query(&format!("SELECT CAST({alias} AS TEXT) AS r FROM {} {where_clause} ORDER BY {alias} LIMIT 1", identifier(&name)), Params::Positional(&values[..values.len() - 1]))?;
+                                        let rowid = text(&row, "r")?;
+                                        state.over_budget.push(format!("{name} row {rowid}"));
+                                        last = Some(rowid);
+                                    }
+                                    cp.object_cursor = state.encode(&cursor)?;
+                                    cp.object_rowid = last;
+                                    phase = IntegrityPhase::TimedOut;
+                                    finished = false;
+                                    return Ok(());
                                 }
-                                scanned = true;
+                                stopped = true;
+                                Ok(())
+                            }
+                            read => read,
+                        };
+                        match read {
+                            Ok(()) => {
                                 if let Some(last) = last.as_deref()
                                     && scanned_rows > 0
                                 {
-                                    integrity_index::probe_rows(
-                                        tx, &plans, after, last, &mut state,
-                                    )?;
+                                    let mut retry = state.clone();
+                                    let probed = tx.with_maintenance_budget(
+                                        &share(&request.limits, 4),
+                                        |tx| {
+                                            integrity_index::probe_rows(
+                                                tx, &plans, after, last, &mut state,
+                                            )
+                                        },
+                                    );
+                                    match probed {
+                                        Err(error) if paused(&error) => {
+                                            retry.chunk = Some(
+                                                u32::try_from(scanned_rows / 2)
+                                                    .unwrap_or(u32::MAX)
+                                                    .max(1),
+                                            );
+                                            cp.object_rowid = after.map(str::to_owned);
+                                            if scanned_rows == 1 && retry.stalled_out() {
+                                                retry
+                                                    .over_budget
+                                                    .push(format!("{name} row {last}"));
+                                                cp.object_rowid = Some(last.to_owned());
+                                            }
+                                            cp.object_cursor = retry.encode(&cursor)?;
+                                            scanned_rows = 0;
+                                            scanned_bytes = 0;
+                                            phase = IntegrityPhase::TimedOut;
+                                            finished = false;
+                                            return Ok(());
+                                        }
+                                        probed => probed?,
+                                    }
                                 }
-                                let rows_done = scanned_rows == chunks.len() as u64
-                                    && chunks.len() < chunk_limit as usize;
+                                scanned = true;
+                                state.stalls = None;
+                                let rows_done = !stopped && scanned_rows < u64::from(chunk_limit);
                                 if rows_done && !plans.is_empty() {
                                     state.index = Some(0);
                                     state.key = None;
@@ -705,6 +790,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                                     messages
                                         .extend(integrity_index::finish_findings(&plans, &state));
                                     unverified_indexes.extend(unverified);
+                                    unverified_indexes.append(&mut state.over_budget);
                                 } else {
                                     cp.object_cursor = state.encode(&cursor)?;
                                     cp.object_rowid = if rows_done { None } else { last };
@@ -729,11 +815,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
             }
             if full {
                 let budget = if chunkable {
-                    MaintenanceBudget {
-                        deadline_ms: (request.limits.deadline_ms / 2).max(1),
-                        max_work_units: (request.limits.max_work_units / 2).max(1),
-                        ..request.limits.clone()
-                    }
+                    share(&request.limits, 2)
                 } else {
                     request.limits.clone()
                 };

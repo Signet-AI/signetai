@@ -1717,4 +1717,101 @@ describe("Rust integrity operation owner", () => {
 		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0 });
 		expect(last?.checkpoint.scannedTables).toBe(1);
 	});
+
+	function overflowFixture(
+		rows: number,
+		bytes: number,
+		journal = "DELETE",
+	): { readonly handle: CoreHandle; readonly table: string; readonly unboundedMs: number } {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec("PRAGMA synchronous=OFF; PRAGMA journal_mode=DELETE; PRAGMA page_size=512; VACUUM");
+		db.exec(`PRAGMA journal_mode=${journal}; PRAGMA wal_autocheckpoint=0`);
+		db.exec(`CREATE VIRTUAL TABLE zzzz_fts USING fts5(body UNINDEXED);
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${rows})
+		INSERT INTO zzzz_fts SELECT hex(zeroblob(${bytes / 2})) FROM n`);
+		const table = "zzzz_fts_content";
+		expect(check(handle, "table", table).ok).toBe(true);
+		const started = performance.now();
+		expect(check(handle, "table", table).ok).toBe(true);
+		return { handle, table, unboundedMs: performance.now() - started };
+	}
+
+	it.each(["DELETE", "WAL"])(
+		"stops a table check at its deadline inside %s overflow chains",
+		(journal) => {
+			const { handle, table, unboundedMs } = overflowFixture(32, 4 * 1024 * 1024, journal);
+			const deadlineMs = Math.max(1, Math.floor(unboundedMs / 8));
+			const started = performance.now();
+			expect(() =>
+				handle.call("integrity.check", { principal, mode: "table", table, budget: { ...budget, deadlineMs } }),
+			).toThrow("deadline");
+			expect(performance.now() - started).toBeLessThan(unboundedMs / 2);
+			expect(check(handle, "table", table)).toMatchObject({ ok: true, messages: ["ok"] });
+		},
+		120_000,
+	);
+
+	it("sweeps an overflow-heavy FTS shadow table in slices that each end by their deadline", () => {
+		const { handle, table, unboundedMs } = overflowFixture(32, 4 * 1024 * 1024);
+		const deadlineMs = Math.max(1, Math.floor(unboundedMs / 2));
+		const slices: number[] = [];
+		let started = performance.now();
+		const cursor = `${table}:table`;
+		const { last, failures } = sweepFrom(
+			handle,
+			"overflow.deadline",
+			"zzzz_fts_config:table",
+			{ limits: { ...budget, deadlineMs } },
+			() => {
+				slices.push(performance.now() - started);
+				started = performance.now();
+			},
+			cursor,
+		);
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+		expect(last?.checkpoint).toMatchObject({ checkedTables: 1, scannedTables: 1, skippedTables: 0 });
+		expect(slices.length).toBeGreaterThan(2);
+		expect(Math.max(...slices)).toBeLessThan(deadlineMs + unboundedMs / 4);
+	}, 120_000);
+
+	it("records a row it can never read within a slice and finishes the table", () => {
+		const { handle, table, unboundedMs } = overflowFixture(1, 128 * 1024 * 1024);
+		const cursor = `${table}:table`;
+		const { last } = sweepFrom(
+			handle,
+			"overflow.stalled",
+			"zzzz_fts_config:table",
+			{ limits: { ...budget, deadlineMs: Math.max(1, Math.floor(unboundedMs / 6)) } },
+			undefined,
+			cursor,
+		);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [`${table} row 1`] });
+		expect(last?.checkpoint.status).toBe("degraded:integrity-unverified");
+	}, 120_000);
+
+	it("shrinks a row chunk whose index probes exhaust their share until it advances", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const names = Array.from({ length: 8 }, (_, i) => `zzzz_probe_${i}`);
+		db.exec(`CREATE TABLE zzzz_probe(a,b,c,d); ${names.map((name) => `CREATE INDEX ${name} ON zzzz_probe(a,b,c,d);`).join("")}
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000)
+		INSERT INTO zzzz_probe SELECT i,i,i,i FROM n`);
+		const phases = new Set<string>();
+		const cursor = "zzzz_probe:table";
+		const { last, failures } = sweepFrom(
+			handle,
+			"probe.shrink",
+			"zzzz_probe:",
+			{ largeTableRows: 1, scanChunkRows: 45_000, limits: { ...budget, maxWorkUnits: 4_000 } },
+			(step) => phases.add(step.phase),
+			cursor,
+			cursor,
+		);
+		expect(failures).toEqual([]);
+		expect(phases).toContain("timed_out");
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+		expect(last?.checkpoint.scannedTables).toBe(1);
+	}, 60_000);
 });
