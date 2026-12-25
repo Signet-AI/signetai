@@ -638,6 +638,46 @@ describe("Rust integrity operation owner", () => {
 		}
 	});
 
+	it("refuses native maintenance writes and snapshot publication after retirement", () => {
+		const root = mkdtempSync(join(tmpdir(), "integrity-retired-maintenance-"));
+		const owner = open(join(root, "signet.db"), { networkFilesystem: false, now, deferMigrations: true });
+		const db = owner.connection();
+		try {
+			db.exec(`CREATE TABLE fixture (data BLOB); CREATE INDEX fixture_index ON fixture(length(data));
+				WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<500)
+				INSERT INTO fixture SELECT randomblob(4000) FROM rows;
+				DELETE FROM fixture; INSERT INTO fixture VALUES (X'01')`);
+			const pages = () => db.query<{ page_count: number }>("PRAGMA page_count").get()?.page_count;
+			const before = pages();
+			expect(before).toBeGreaterThan(500);
+			const preparedVacuum = db.prepare("VACUUM");
+			owner.retireWrites();
+			const retired = expect.objectContaining({ code: "DB_OWNER_RETIRING" });
+			expect(() => preparedVacuum.run()).toThrow(retired);
+			expect(() => db.exec("VACUUM")).toThrow(retired);
+			const destination = join(root, "retired-snapshot.db");
+			expect(() =>
+				owner.call("storage.snapshot", { destination, now, principal, budget, freeBytes: 2_000_000_000 }),
+			).toThrow(retired);
+			expect(existsSync(destination)).toBe(false);
+			for (const sql of [
+				"REINDEX",
+				"ANALYZE",
+				"PRAGMA optimize",
+				"PRAGMA incremental_vacuum(2)",
+				'PRAGMA "main"."wal_checkpoint"(TRUNCATE)',
+				"PRAGMA journal_mode=DELETE",
+			])
+				expect(() => db.exec(sql)).toThrow(retired);
+			expect(db.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+			expect(pages()).toBe(before);
+			expect(db.query("SELECT hex(data) AS data FROM fixture").all()).toEqual([{ data: "01" }]);
+		} finally {
+			owner.close();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it.skipIf(process.platform !== "win32")("opens a connection with a no-op parent binding on Windows", () => {
 		const root = mkdtempSync(join(tmpdir(), "integrity-parent-"));
 		try {

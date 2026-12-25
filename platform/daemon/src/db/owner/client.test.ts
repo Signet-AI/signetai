@@ -2795,7 +2795,7 @@ process.stdin.on("data", (chunk) => {
 		}
 	});
 
-	test("reports completion when cancellation lands during vacuum conversion", async () => {
+	test.each(["cancellation", "retirement"] as const)("fences vacuum conversion across %s", async (signal) => {
 		const database = makeLegacyVacuumDb();
 		directory = database.directory;
 		const activeFile = join(database.directory, "vacuum-conversion-active");
@@ -2813,17 +2813,25 @@ process.stdin.on("data", (chunk) => {
 			);
 			await waitFor(() => client?.health().activeJobId === conversion.job.id);
 			await waitFor(() => existsSync(activeFile));
-			client.cancel(conversion.job.id);
-			expect(await conversion.result).toEqual({ converted: true });
+			if (signal === "retirement") {
+				client.retireWrites();
+				await expect(conversion.result).rejects.toMatchObject({ code: "STALE_EPOCH" });
+			} else {
+				client.cancel(conversion.job.id);
+				expect(await conversion.result).toEqual({ converted: true });
+			}
 
 			const verification = new Database(database.path, { readonly: true });
-			expect((verification.prepare("PRAGMA auto_vacuum").get() as { auto_vacuum: number }).auto_vacuum).toBe(2);
-			expect(
-				verification
-					.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_signet_vacuum_converted'")
-					.get(),
-			).toBeDefined();
-			verification.close(true);
+			try {
+				expect(verification.query("PRAGMA auto_vacuum").get()).toEqual({
+					auto_vacuum: signal === "retirement" ? 0 : 2,
+				});
+				expect(
+					verification.query("SELECT name FROM sqlite_master WHERE name = '_signet_vacuum_converted'").get(),
+				).toEqual(signal === "retirement" ? null : { name: "_signet_vacuum_converted" });
+			} finally {
+				verification.close(true);
+			}
 		} finally {
 			if (previousPause === undefined) Reflect.deleteProperty(process.env, "SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS");
 			else process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS = previousPause;

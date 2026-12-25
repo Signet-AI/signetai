@@ -353,14 +353,21 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		dirname(options.dbPath),
 		`${CANCEL_REGISTRY_PREFIX}${process.pid}-${randomUUID()}`,
 	);
+	const retirementPath = `${cancellationRegistryPath}.retired`;
 	const pending = new Map<string, PendingJob<unknown>>();
 	const abandonedMetrics = new Map<string, (value: DbOwnerJobMetrics | undefined) => void>();
 	const abandonedWorkloadClasses = new Map<string, DbOwnerWorkloadClass>();
 
 	function unlinkCancellationRegistry(): void {
-		try {
-			unlinkSync(cancellationRegistryPath);
-		} catch {}
+		const paths =
+			staleEpoch && child === null && retiredChildClose === null
+				? [cancellationRegistryPath, retirementPath]
+				: [cancellationRegistryPath];
+		for (const path of paths) {
+			try {
+				unlinkSync(path);
+			} catch {}
+		}
 	}
 
 	function recordCancellation(jobId: string): void {
@@ -912,6 +919,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				SIGNET_DB_OWNER_WORKER: "1",
 				...(options.sqlitePath === undefined ? {} : { SIGNET_DB_OWNER_SQLITE_PATH: options.sqlitePath }),
 				SIGNET_DB_OWNER_CANCEL_REGISTRY: cancellationRegistryPath,
+				SIGNET_DB_OWNER_RETIREMENT_PATH: retirementPath,
 				SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
 			};
 			delete workerEnv.SIGNET_DAEMON_ENTRYPOINT;
@@ -1351,6 +1359,12 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			lastError = "another owner took over this workspace";
 			if (child !== null) {
 				const owner = child;
+				try {
+					appendFileSync(retirementPath, "", { mode: 0o600 });
+				} catch (error) {
+					retireOwner(error instanceof Error ? error : new Error(String(error)), owner, "dead", true);
+					return;
+				}
 				void write(owner, { type: "retire_writes" }).catch((error: unknown) => {
 					if (child === owner)
 						retireOwner(error instanceof Error ? error : new Error(String(error)), owner, "dead", true);

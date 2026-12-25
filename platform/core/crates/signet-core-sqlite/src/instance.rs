@@ -52,6 +52,7 @@ pub struct OpenOptions {
     pub maintenance: bool,
     pub resource_idle_ms: Option<u64>,
     pub bind_to_parent: Option<u32>,
+    pub retirement_path: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -219,6 +220,22 @@ impl Instance {
     }
 
     pub fn maintenance_call(
+        &mut self,
+        op: &str,
+        payload: serde_json::Value,
+        envelope_id: Option<&str>,
+        fingerprint: &str,
+    ) -> Result<serde_json::Value> {
+        if envelope_id.is_some() || op == "offline.importOpen" {
+            self.guard_maintenance(|instance| {
+                instance.execute_maintenance_call(op, payload, envelope_id, fingerprint)
+            })
+        } else {
+            self.execute_maintenance_call(op, payload, envelope_id, fingerprint)
+        }
+    }
+
+    fn execute_maintenance_call(
         &mut self,
         op: &str,
         payload: serde_json::Value,
@@ -722,21 +739,8 @@ impl Instance {
                         "Read/resource operation must not carry a request id".into(),
                     ));
                 }
-                request.principal.require_workspace()?;
-                request.budget.validate()?;
-                time::OffsetDateTime::parse(
-                    &request.now,
-                    &time::format_description::well_known::Rfc3339,
-                )
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                serde_json::to_value(
-                    self.conn
-                        .inner_mut()
-                        .with_maintenance_budget(&request.budget, |db| {
-                            crate::snapshot::snapshot(db, &request)
-                        })?,
-                )
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                serde_json::to_value(crate::snapshot::snapshot(self.conn.inner_mut(), &request)?)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             _ => Err(signet_core::Error::Invalid(
                 "Unknown maintenance operation".into(),
@@ -807,15 +811,17 @@ impl Instance {
             signet_core::Error::Invalid(format!("Unknown offline store operation: {operation}"))
         })?;
         if mutation {
-            signet_core::executor::run_write(
-                &mut self.conn,
-                self.epoch,
-                Some(&request.request_id),
-                &format!("offline_store.{operation}"),
-                fingerprint,
-                &request.now,
-                |tx| tx.offline_store(operation, request),
-            )
+            self.guard_maintenance(|instance| {
+                signet_core::executor::run_write(
+                    &mut instance.conn,
+                    instance.epoch,
+                    Some(&request.request_id),
+                    &format!("offline_store.{operation}"),
+                    fingerprint,
+                    &request.now,
+                    |tx| tx.offline_store(operation, request),
+                )
+            })
         } else {
             signet_core::executor::run_read(&mut self.conn, |tx| {
                 tx.offline_store(operation, request)
@@ -864,6 +870,11 @@ impl Instance {
                 "Schema migration requires a staged or repair-open connection".into(),
             ));
         }
+        self.guard_maintenance(|instance| instance.write_legacy_schema(operation, now))
+    }
+
+    fn write_legacy_schema(&mut self, operation: &str, now: &str) -> Result<Vec<u8>> {
+        use signet_core::migrations::legacy;
         match operation {
             "ensure" => Ok(crate::dispatch::encode(Ok(legacy::ensure_unified_schema(
                 &mut self.conn,
@@ -896,6 +907,15 @@ impl Instance {
         now: &str,
         progress: &mut dyn FnMut(signet_core::migrations::runner::Progress),
     ) -> Result<signet_core::migrations::runner::Outcome> {
+        self.guard_maintenance(|instance| instance.migrate_guarded(target, now, progress))
+    }
+
+    fn migrate_guarded(
+        &mut self,
+        target: Option<u32>,
+        now: &str,
+        progress: &mut dyn FnMut(signet_core::migrations::runner::Progress),
+    ) -> Result<signet_core::migrations::runner::Outcome> {
         if self.readonly {
             return Err(signet_core::Error::Sqlite {
                 code: 8,
@@ -903,7 +923,10 @@ impl Instance {
             });
         }
         if self.repair && self.epoch == 0 && target.is_none() {
-            policy::configure(&mut self.conn, false, self.network_filesystem, false)?;
+            let check = Box::new(self.conn.inner().owner_check());
+            crate::maintenance_io::run(check, || {
+                policy::configure(&mut self.conn, false, self.network_filesystem, false)
+            })?;
         }
         if self.epoch != 0 {
             signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
@@ -924,6 +947,12 @@ impl Instance {
     }
 
     pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u64> {
+        self.admit_maintenance(sql)?;
+        if maintenance_write(sql) {
+            return Err(signet_core::Error::Invalid(
+                "Maintenance requires a non-streaming statement".into(),
+            ));
+        }
         self.conn.inner_mut().cursor(sql, params)
     }
     pub fn cursor_next<R>(
@@ -938,6 +967,7 @@ impl Instance {
     }
 
     pub fn retain(&mut self, sql: &str) -> Result<u64> {
+        self.admit_maintenance(sql)?;
         self.conn.inner_mut().retain(sql)
     }
     pub fn retained_metadata(&self, id: u64) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
@@ -954,10 +984,10 @@ impl Instance {
         params: Params<'_>,
         readonly: bool,
     ) -> Result<Changes> {
-        let own = self.start(sql, readonly)?;
-        self.conn.invalidate_for_sql(sql);
-        let result = self.conn.inner_mut().retained_execute(id, params);
-        self.finish(own, result)
+        self.execute_statement(sql, readonly, |instance| {
+            instance.conn.invalidate_for_sql(sql);
+            instance.conn.inner_mut().retained_execute(id, params)
+        })
     }
 
     pub fn retained_each(
@@ -968,12 +998,12 @@ impl Instance {
         readonly: bool,
         visit: impl FnMut(crate::storage::RowView<'_>) -> Result<bool>,
     ) -> Result<()> {
-        let own = self.start(sql, readonly)?;
-        if !readonly {
-            self.conn.invalidate_for_sql(sql);
-        }
-        let result = self.conn.inner_mut().retained_each(id, params, visit);
-        self.finish(own, result)
+        self.execute_statement(sql, readonly, |instance| {
+            if !readonly {
+                instance.conn.invalidate_for_sql(sql);
+            }
+            instance.conn.inner_mut().retained_each(id, params, visit)
+        })
     }
 
     pub fn retire_writes(&mut self) -> Result<()> {
@@ -1122,9 +1152,56 @@ impl Instance {
     }
 
     pub fn execute(&mut self, sql: &str, params: Params<'_>, readonly: bool) -> Result<Changes> {
-        let own = self.start(sql, readonly)?;
-        let result = self.conn.execute(sql, params);
-        self.finish(own, result)
+        self.execute_statement(sql, readonly, |instance| instance.conn.execute(sql, params))
+    }
+
+    fn admit_maintenance(&self, sql: &str) -> Result<()> {
+        if maintenance_write(sql) {
+            self.conn.inner().require_live_owner()?;
+        }
+        Ok(())
+    }
+
+    fn guard_maintenance<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let guarded = self.conn.inner_mut().begin_guarded_maintenance()?;
+        let result = run(self);
+        self.conn
+            .inner_mut()
+            .end_guarded_maintenance(guarded, result)
+    }
+
+    fn execute_statement<T>(
+        &mut self,
+        sql: &str,
+        readonly: bool,
+        run: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let guarded = if maintenance_write(sql) {
+            self.conn.inner_mut().begin_guarded_maintenance()?
+        } else {
+            false
+        };
+        let start = self.start(sql, readonly);
+        let start = match start {
+            Ok(start) => start,
+            Err(error) => {
+                return self
+                    .conn
+                    .inner_mut()
+                    .end_guarded_maintenance(guarded, Err(error));
+            }
+        };
+        let result = if guarded && (first_keyword(sql) == "VACUUM" || nontransactional_pragma(sql))
+        {
+            crate::maintenance_io::run(Box::new(self.conn.inner().owner_check()), || run(self))
+        } else {
+            run(self)
+        };
+        let result = self
+            .conn
+            .inner_mut()
+            .end_guarded_maintenance(guarded, result);
+        self.finish(start, result)
     }
 
     pub fn exec(&mut self, sql: &str) -> Result<()> {
@@ -1132,6 +1209,7 @@ impl Instance {
             .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
         let mut offset = 0;
         while offset < sql.len() {
+            self.admit_maintenance(&sql[offset..])?;
             let length = self.conn.inner_mut().statement_prefix(&source, offset)?;
             if length == 0 {
                 break;
@@ -1192,26 +1270,35 @@ fn prepare(
             "repairWrite requires a file-locked writable repair open".into(),
         ));
     }
-    let mut conn = Sqlite::open(
+    if options.bind_to_parent.is_none() && options.retirement_path.is_some() {
+        return Err(signet_core::Error::Invalid(
+            "Owner retirement path requires a parent-bound connection".into(),
+        ));
+    }
+    let mut conn = Sqlite::open_with_owner_io(
         path,
         options.readonly,
         options.lock == Some(Lock::External),
         options.create.unwrap_or(!options.repair_write),
         options.require_workspace_lock,
+        options.bind_to_parent.is_some(),
     )?;
     if let Some(expected) = options.bind_to_parent {
-        conn.bind_maintenance_to_parent(expected)?;
+        conn.bind_maintenance_to_parent(expected, options.retirement_path.clone())?;
     }
     if let Some(epoch) = options.join_epoch {
         signet_core::ordering::check_epoch(&mut conn, epoch)?;
     }
     signet_core::migrations::configure_evidence_purge_connection(&mut conn)?;
-    policy::configure(
-        &mut conn,
-        options.readonly,
-        options.network_filesystem,
-        options.repair,
-    )?;
+    let check = Box::new(conn.owner_check());
+    crate::maintenance_io::run(check, || {
+        policy::configure(
+            &mut conn,
+            options.readonly,
+            options.network_filesystem,
+            options.repair,
+        )
+    })?;
     if options.join_epoch.is_some() && !options.network_filesystem {
         conn.execute_batch("PRAGMA synchronous=NORMAL")?;
     }
@@ -1270,7 +1357,30 @@ pub fn migrate(
     drop(conn);
     Ok(outcome)
 }
+fn maintenance_write(sql: &str) -> bool {
+    match first_keyword(sql).as_str() {
+        "VACUUM" | "ANALYZE" | "REINDEX" => true,
+        "PRAGMA" => {
+            let (name, argument) = pragma_head(sql);
+            match name.to_ascii_lowercase().as_str() {
+                "wal_checkpoint" | "incremental_vacuum" | "optimize" => true,
+                "journal_mode" | "auto_vacuum" | "application_id" | "user_version"
+                | "schema_version" | "default_cache_size" | "page_size" | "max_page_count" => {
+                    sql_head(argument).starts_with(['=', '('])
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 fn nontransactional_pragma(sql: &str) -> bool {
+    let (name, _) = pragma_head(sql);
+    name.eq_ignore_ascii_case("journal_mode") || name.eq_ignore_ascii_case("wal_checkpoint")
+}
+
+fn pragma_head(sql: &str) -> (&str, &str) {
     let remaining = sql_head(sql).get(6..).unwrap_or("");
     fn word(sql: &str) -> (&str, &str) {
         let sql = sql_head(sql);
@@ -1291,17 +1401,16 @@ fn nontransactional_pragma(sql: &str) -> bool {
         (&sql[..length], &sql[length..])
     }
     let (name, remaining) = word(remaining);
-    let name = if let Some(remaining) = sql_head(remaining).strip_prefix('.') {
-        word(remaining).0
+    if let Some(remaining) = sql_head(remaining).strip_prefix('.') {
+        word(remaining)
     } else {
-        name
-    };
-    name.eq_ignore_ascii_case("journal_mode") || name.eq_ignore_ascii_case("wal_checkpoint")
+        (name, remaining)
+    }
 }
 
 fn sql_head(mut sql: &str) -> &str {
     loop {
-        sql = sql.trim_start();
+        sql = sql.trim_start_matches(|c: char| c.is_whitespace() || c == ';' || c == '\u{feff}');
         if let Some(rest) = sql.strip_prefix("--") {
             sql = rest.split_once('\n').map_or("", |(_, tail)| tail);
         } else if let Some(rest) = sql.strip_prefix("/*") {

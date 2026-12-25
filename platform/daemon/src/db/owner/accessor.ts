@@ -1501,7 +1501,7 @@ function finishDbAccessorInit(
 	const vecDimensions = embeddingIndexState.active.dimensions;
 	ensureVecTable(writeConn, vecDimensions);
 	const pendingVecBackfill = hasMissingVecEmbeddings(writeConn, vecDimensions);
-	accessor = createAccessor(writeConn);
+	accessor = createAccessor(writeConn, { sharedWriter: opts?.connection === writeConn });
 	return { pendingVecBackfill, extensionPath: "builtin:sqlite-vec", deferredMigrationVerification: false };
 }
 
@@ -1536,7 +1536,7 @@ export function initDbAccessorLite(
 	const writeConn = openJoinedWriter();
 	accessor = createAccessor(
 		writeConn,
-		false,
+		{},
 		() => {
 			const health = ownerHealth();
 			if (health.staleEpoch) throw new DbOwnerEpochRetiredError();
@@ -1561,7 +1561,7 @@ export function initDbAccessorReadOnly(
 			readonly: true,
 		}),
 	);
-	accessor = createAccessor(readConn, true);
+	accessor = createAccessor(readConn, { readonly: true });
 }
 export function ensureFtsTable(db: SqliteDatabase, options: { readonly deferBackfill?: boolean } = {}): void {
 	const sql = readMemoriesFtsSql(db);
@@ -1919,7 +1919,7 @@ function yieldToEventLoop(): Promise<void> {
 
 function createAccessor(
 	rawWriteConn: SqliteDatabase,
-	readonly = false,
+	{ readonly = false, sharedWriter = false }: { readonly readonly?: boolean; readonly sharedWriter?: boolean } = {},
 	ownerEpoch?: () => number | undefined,
 	rejoin?: () => Connection,
 	retireWrites?: () => void,
@@ -1948,11 +1948,13 @@ function createAccessor(
 		}
 	}
 	function retireStaleWriter(error: unknown): unknown {
-		if (error instanceof TransactionRollbackError) {
+		if (
+			error instanceof TransactionRollbackError ||
+			(error instanceof Error && "code" in error && error.code === "ROLLBACK_FAILED")
+		) {
 			if (writerAvailable) {
-				releaseConnectionStatements(writeConn);
-				writeConn.close(true);
 				writerAvailable = false;
+				if (!sharedWriter) writeConn.close(true);
 			}
 			return error;
 		}
