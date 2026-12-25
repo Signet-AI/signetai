@@ -7145,13 +7145,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "sweepRestarted": {
+          "type": "boolean"
         }
       },
       "required": [
         "checkpoint",
         "messages",
         "checked",
-        "clearedFindings"
+        "clearedFindings",
+        "sweepRestarted"
       ],
       "title": "IntegrityCheckpointResolveParkedResponse",
       "type": "object"
@@ -7257,11 +7261,15 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "sweepRestarted": {
+          "type": "boolean"
         }
       },
       "required": [
         "check",
-        "clearedFindings"
+        "clearedFindings",
+        "sweepRestarted"
       ],
       "title": "IntegrityFullCheckResponse",
       "type": "object"
