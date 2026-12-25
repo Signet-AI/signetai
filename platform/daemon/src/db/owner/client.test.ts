@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -2840,6 +2841,45 @@ process.stdin.on("data", (chunk) => {
 			else process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = previousActiveFile;
 		}
 	});
+
+	test("reports retirement during vacuum copy-back without committing the rewrite", async () => {
+		const database = makeLegacyVacuumDb();
+		directory = database.directory;
+		const seed = openConnection(database.path, { networkFilesystem: false, now: new Date().toISOString() });
+		const pages = "PRAGMA page_count";
+		const before = (() => {
+			try {
+				seed.exec(`CREATE TABLE rewrite_fixture(data BLOB);
+					WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<40000)
+					INSERT INTO rewrite_fixture SELECT zeroblob(8192) FROM n;
+					DELETE FROM rewrite_fixture WHERE rowid % 4 = 0`);
+				return seed.query(pages).get();
+			} finally {
+				seed.close();
+			}
+		})();
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		const walBytes = () => statSync(`${database.path}-wal`, { throwIfNoEntry: false })?.size ?? 0;
+		const initialWal = walBytes();
+		const conversion = client.submit(
+			{ kind: "vacuum_conversion" },
+			{ operation: "maintenance.vacuum-copyback-retire", lane: "maintenance", deadlineMs: 45_000 },
+		);
+		const failure = rejected(conversion.result);
+		await waitFor(() => walBytes() > initialWal + 4 * 1024 * 1024, 30_000);
+		client.retireWrites();
+		expect(await failure).toMatchObject({ code: "STALE_EPOCH" });
+		await client.close();
+		const reopened = new Database(database.path, { readonly: true });
+		try {
+			expect(reopened.query(pages).get()).toEqual(before);
+			expect(reopened.query("PRAGMA auto_vacuum").get()).toEqual({ auto_vacuum: 0 });
+		} finally {
+			reopened.close(true);
+		}
+		expect(readdirSync(database.directory).some((name) => name.endsWith(".retired"))).toBe(false);
+	}, 60_000);
 
 	test("does not retain cancellation IDs for completed or active jobs", () => {
 		const completedJobs = Array.from({ length: 1_000 }, (_, index) => ({ id: `completed-${index}` }));
