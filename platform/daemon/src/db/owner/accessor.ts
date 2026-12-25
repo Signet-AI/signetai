@@ -575,7 +575,7 @@ export function readMigrationBackupVerdictStatus(backupPath: string): string | u
 	}
 }
 
-function isTerminalMigrationBackupStatus(status: string | undefined): boolean {
+export function isTerminalMigrationBackupStatus(status: string | undefined): boolean {
 	return (
 		status === MIGRATION_CHECKPOINT_FAILED_STATUS ||
 		status === MIGRATION_CHECKPOINT_PARKED_STATUS ||
@@ -707,46 +707,33 @@ function hasPendingMigrations(db: MigrationBackupDb): boolean {
 		throw new Error("Pending migration inspection requires a core connection");
 	return db.hasPendingMigrations();
 }
+export function migrationBackupsAwaitingVerdict(
+	dbPath: string,
+	deps: MigrationBackupDeps = migrationBackupDeps,
+): Array<{ readonly name: string; readonly path: string; readonly label: string }> {
+	const source = deps.statSync(dbPath);
+	return migrationBackups(dbPath, deps).flatMap(({ name }) => {
+		const path = join(dirname(dbPath), name);
+		const cursor = migrationBackupCursor(dbPath, path);
+		if (isCursorlessLegacyMigrationBackup(path, cursor))
+			return [{ name, path, label: "retained legacy rollback file" }];
+		if (cursor === undefined) return [];
+		const uncopied = cursor.offset === 0 && (source.size ?? 0) > 0;
+		if (!uncopied && cursor.sourceSize === source.size && cursor.sourceMtimeMs === source.mtimeMs) return [];
+		return [{ name, path, label: "retained rollback file" }];
+	});
+}
 function shouldDeferPendingMigration(dbPath: string, db: MigrationBackupDb, deps: MigrationBackupDeps): boolean {
 	if (!existsSync(dbPath) || !hasPendingMigrations(db)) return false;
-	const source = deps.statSync(dbPath);
 	let deferred = false;
-	for (const backup of migrationBackups(dbPath, deps)) {
-		const backupPath = join(dirname(dbPath), backup.name);
-		const cursor = migrationBackupCursor(dbPath, backupPath);
-		if (isCursorlessLegacyMigrationBackup(backupPath, cursor)) {
-			const legacyStatus = readMigrationBackupCheckpointStatus(backupPath, db, deps);
-			if (legacyStatus === MIGRATION_CHECKPOINT_COMPLETE_STATUS) continue;
-			if (isTerminalMigrationBackupStatus(legacyStatus)) {
-				throw new MigrationBackupAdmissionError(
-					"retained-unverified-backup",
-					terminalMigrationBackupRefusal("retained legacy rollback file", backup.name, legacyStatus),
-				);
-			}
-			deferred = true;
-			continue;
-		}
-		if (cursor?.offset === 0 && (source.size ?? 0) > 0) {
-			const status = readMigrationBackupCheckpointStatus(backupPath, db, deps);
-			if (isTerminalMigrationBackupStatus(status)) {
-				throw new MigrationBackupAdmissionError(
-					"retained-unverified-backup",
-					terminalMigrationBackupRefusal("retained rollback file", backup.name, status),
-				);
-			}
-			if (status !== MIGRATION_CHECKPOINT_COMPLETE_STATUS) deferred = true;
-			continue;
-		}
-		if (cursor === undefined || (cursor.sourceSize === source.size && cursor.sourceMtimeMs === source.mtimeMs))
-			continue;
-		const status = readMigrationBackupCheckpointStatus(backupPath, db, deps);
+	for (const backup of migrationBackupsAwaitingVerdict(dbPath, deps)) {
+		const status = readMigrationBackupCheckpointStatus(backup.path, db, deps);
 		if (status === MIGRATION_CHECKPOINT_COMPLETE_STATUS) continue;
-		if (isTerminalMigrationBackupStatus(status)) {
+		if (isTerminalMigrationBackupStatus(status))
 			throw new MigrationBackupAdmissionError(
 				"retained-unverified-backup",
-				terminalMigrationBackupRefusal("retained rollback file", backup.name, status),
+				terminalMigrationBackupRefusal(backup.label, backup.name, status),
 			);
-		}
 		deferred = true;
 	}
 	if (deferred) deps.log("[db-accessor] migration deferred pending prior-generation verification");

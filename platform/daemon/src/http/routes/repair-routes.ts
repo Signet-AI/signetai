@@ -1,7 +1,13 @@
 import { spawnHidden } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
-import { ParkedMigrationReverifyRefused, reverifyParkedMigration } from "../../db/integrity/migration-verify";
+import {
+	MAX_REVERIFY_REASON_BYTES,
+	ParkedMigrationReverifyRefused,
+	parkedReverifyOutcome,
+	parkedReverifyRefusal,
+	reverifyParkedMigration,
+} from "../../db/integrity/migration-verify";
 import { getDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { getDreamingWorkerAgentIds } from "../../dreaming/passes/worker";
 import { type AuthConfig, requirePermission } from "../../auth";
@@ -585,18 +591,15 @@ export function registerRepairRoutes(
 		const body = await decodeBody(c, "MigrationVerifyBody");
 		const context = resolveRepairContext(c);
 		const reason = body.reason ?? context.reason;
-		if (Buffer.byteLength(reason) > 2000) return respondInvalid(c, "reason", "Must be at most 2000 UTF-8 bytes");
+		if (Buffer.byteLength(reason) > MAX_REVERIFY_REASON_BYTES)
+			return respondInvalid(c, "reason", "Must be at most 2000 UTF-8 bytes");
 		try {
 			const result = await reverifyParkedMigration({ actor: context.actor, reason });
-			if (result.status === "pass") return respondRepair(c, { ...result, outcome: { status: "completed" } });
-			const detail = result.messages.join("; ");
-			if (result.status === "failed")
-				return respondRepair(
-					c,
-					{ ...result, outcome: { status: "failed", code: "integrity_failed", reason: detail } },
-					422,
-				);
-			return respondRepair(c, { ...result, outcome: { status: "unavailable", reason: detail, retryAfterMs: 1000 } });
+			return respondRepair(
+				c,
+				{ ...result, outcome: parkedReverifyOutcome(result) },
+				result.status === "failed" ? 422 : undefined,
+			);
 		} catch (error) {
 			if (
 				isDbOwnerUnavailable(error) ||
@@ -608,15 +611,7 @@ export function registerRepairRoutes(
 					outcome: { status: "unavailable", reason: error.message, retryAfterMs: 1000 },
 				});
 			if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
-			return respondRepair(
-				c,
-				{
-					error: error.message,
-					reason: error.reason,
-					outcome: { status: "refused", kind: "conflict", reason: error.message },
-				},
-				error.reason === "no_backup" ? 404 : undefined,
-			);
+			return respondRepair(c, parkedReverifyRefusal(error), error.reason === "no_backup" ? 404 : undefined);
 		}
 	});
 

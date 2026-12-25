@@ -222,13 +222,13 @@ If an update needs a migration while such a backup is waiting, the daemon refuse
 | Option | Default | Meaning |
 |---|---|---|
 | `--reason <text>` | `manual migration verification` | Reason recorded in the audit log. |
-| `--json` | off | Print the daemon response as JSON. |
+| `--json` | off | Print the result as JSON. |
 
 - If the check passes, the daemon deletes the backup and clears this degraded state.
 - If it finds corruption, writes are blocked and the backup is kept. Restore from a verified backup.
 - If it cannot finish, run the command again later.
 
-Other database work waits while the check runs, up to 15 minutes on a large database. Run the command on the instance host, with `--local` if the CLI there targets a remote instance.
+While the daemon runs the check, other database work waits, up to 15 minutes on a large database. With the daemon stopped, other local commands that need the database fail with `Workspace startup lock is owned or unavailable`. Run them again after the check finishes. Run this command on the instance host, with `--local` if the CLI there targets a remote instance.
 
 ```bash
 signet repair migration-verify
