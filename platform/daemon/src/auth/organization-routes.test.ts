@@ -3011,6 +3011,12 @@ describe("organization HTTP flows", () => {
 		{ path: "/api/knowledge/expand", body: { entity: "revocation" }, afterVisibility: true, status: 404 },
 		{ path: "/api/ontology/consolidate", body: {} },
 		{ path: "/api/documents", body: { source_type: "text", content: "revocation" }, status: 201 },
+		{
+			path: "/api/documents",
+			body: { source_type: "url", url: "https://example.test/revocation" },
+			afterVisibility: true,
+			status: 201,
+		},
 		{ path: "/api/sources", afterRead: "source_access" },
 		{ path: "/api/sources/:id/health", afterRead: "sources.health_live_paths" },
 		{ path: "/api/reflections/missing/answer", body: { answer: "test" }, status: 404 },

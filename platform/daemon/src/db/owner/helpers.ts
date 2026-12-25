@@ -7,7 +7,8 @@ import {
 import { createRequire } from "node:module";
 import { auditAuthoredWriteInTx, type WriteAuthor } from "../../auth/audit-owner";
 import type { DocumentAdmissionInput, DocumentAdmissionResult } from "../../sources/imports/document-admission";
-import { readScopeSql } from "../../recall/scope/read-scope";
+import { readScopeSql, scopeReader } from "../../recall/scope/read-scope";
+import { nativeScopePredicates } from "./statement-scope";
 import {
 	attempt,
 	type CompartmentWriteScope,
@@ -403,14 +404,17 @@ export function writeCommunityProjectionInTx(
 export function admitDocumentInTx(db: WriteDb, input: DocumentAdmissionInput): DocumentAdmissionResult {
 	const { source, agentId, project, author } = input;
 	const now = new Date().toISOString();
+	const [access] = nativeScopePredicates(db, { ...scopeReader(input.scope) }, [
+		{ alias: "d", kind: "evidence", cols: { memory: null, session: null, source: "id" } },
+	]);
+	if (!access) throw new Error("document scope was not resolved");
 	const compartment = compartmentForWrite(db, input.writeScope);
 	if (source.url !== null) {
-		const access = readScopeSql("d", input.scope, { visibility: null, memory: null, session: null, source: "id" });
 		const existing = prepareTypedStatement<{ id: string; status: string }>(
 			db,
 			`SELECT id, status FROM documents d
 			 WHERE source_url = ? AND status NOT IN ('failed', 'deleted') AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ?${access.sql} ORDER BY d.id LIMIT 1`,
-		).get(source.url, agentId, project, compartment, ...access.args);
+		).get(source.url, agentId, project, compartment, ...access.params);
 		if (existing) {
 			const jobId = existing.status === "done" ? undefined : ensureDocumentJobInTx(db, existing.id, now);
 			return { deduplicated: true, id: existing.id, status: existing.status, jobId };
