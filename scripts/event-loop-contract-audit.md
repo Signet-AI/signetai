@@ -4,23 +4,23 @@ This report is generated from the deterministic migration ledger in `scripts/eve
 
 ## Current inventory
 
-- Exact ledger inventory: 670 sites
+- Exact ledger inventory: 664 sites
 - Synchronous `withWriteTx()` sites: 41
 - Synchronous `withReadDb()` sites: 45
-- Async-named DB sites: 110
-- Async-named ON-PARENT DB sites: 109
+- Async-named DB sites: 104
+- Async-named ON-PARENT DB sites: 103
 - Async-named OFF-PARENT DB sites: 1
 - Synchronous filesystem/process sites: 474
 - Compile-visible legacy DB sites remaining: 86
   - `withWriteTx`: 41
   - `withReadDb`: 45
 
-The 670-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 45 synchronous reads, and 110 async-named DB sites are the complete database-call inventory; 86 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 109 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
+The 664-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 45 synchronous reads, and 104 async-named DB sites are the complete database-call inventory; 86 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 103 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
 
 ## Execution-home inventory
 
-- Database accessor sites classified: 196
-- ON-PARENT callback execution: 195
+- Database accessor sites classified: 190
+- ON-PARENT callback execution: 189
 - OFF-PARENT callback execution: 1
 - Ratchet: new ON-PARENT async-named sites fail the audit; the campaign target is ON-PARENT → 0
 
@@ -160,16 +160,10 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:memory.session.paths` (withReadDbAsync)
 - `db:memory.noise.sessions` (withReadDbAsync)
 - `db:sources.snapshot.export.read` (withReadDb)
-- `sources/providers/discord/desktop-cache-source.ts:484` (withReadDbAsync)
-- `sources/providers/discord/desktop-cache-source.ts:500` (withWriteTxAsync)
 - `db:discord-source-provider.site.573` (withReadDbAsync)
-- `db:discord-source-provider.site.587` (withWriteTxAsync)
 - `db:discord-source-provider.site.630` (withReadDbAsync)
 - `db:discord-source-provider.site.875` (withReadDbAsync)
-- `db:discord-source-provider.site.959` (withReadDbAsync)
-- `db:discord-source-provider.site.974` (withWriteTxAsync)
 - `db:github-source-provider.site.460` (withReadDbAsync)
-- `db:github-source-provider.site.502` (withWriteTxAsync)
 - `db:obsidian-source.initial-profile` (withReadDb)
 - `db:obsidian-source.write-profile` (withReadDb)
 - `db:obsidian-source.persist-chunk` (withWriteTx)
